@@ -496,19 +496,39 @@ impl Workspace {
         }
     }
 
-    /// Whether an agent works in the checkout on `root`. Where git has not told a pane's repository
-    /// (yet), its folder decides.
+    /// Whether an agent works in the checkout on `root`.
     pub(crate) fn agent_works_in(&self, root: &str, cx: &App) -> bool {
-        let here = |id: PaneId, pane: &super::Pane| match pane.git.root() {
+        self.panes
+            .keys()
+            .any(|&id| self.pane_state(id, cx) == Some(AgentState::Working) && self.is_on(id, root))
+    }
+
+    /// Whether pane `id` is in the checkout on `root`. Where git has not told its repository (yet),
+    /// its folder decides.
+    fn is_on(&self, id: PaneId, root: &str) -> bool {
+        let Some(pane) = self.panes.get(&id) else { return false };
+        match pane.git.root() {
             Some(at) => same_path(at, root, cfg!(windows)),
             None => {
                 let folder = self.pane_folder(id).filter(|_| pane.launch.ssh.is_none());
                 folder.is_some_and(|at| inside(&at.to_string_lossy(), root, cfg!(windows)))
             }
+        }
+    }
+
+    /// The panes whose agent works on the files of the checkout on `root`, the one on screen, and what
+    /// they are called: those in the tabs of its project, or the loose ones that are in it. None on
+    /// another machine, which has other files.
+    pub(crate) fn agents_at(&self, root: &str, cx: &App) -> Vec<(PaneId, gpui::SharedString)> {
+        let panes = match self.chosen_place() {
+            Some(place) => self.agents_in(&place, cx),
+            None => (0..self.tabs.count())
+                .flat_map(|index| self.panes_in_tab(index))
+                .filter(|&pane| self.runs_agent(pane, cx) && self.is_on(pane, root))
+                .collect(),
         };
-        self.panes.iter().any(|(&id, pane)| {
-            self.pane_state(id, cx) == Some(AgentState::Working) && here(id, pane)
-        })
+        let local = |id: &PaneId| self.panes.get(id).is_some_and(|pane| pane.launch.ssh.is_none());
+        panes.into_iter().filter(local).map(|id| (id, self.pane_label(id))).collect()
     }
 
     /// The checkout in `folder` in front, as a click on its row in the sidebar would do. `false`: no
@@ -1634,6 +1654,139 @@ mod tests {
         click("menu-row-2", cx);
         asked("", cx);
         assert_eq!(says(&view, cx), changed);
+    }
+
+    /// Claude sits at its empty prompt in pane 1, and what was typed there so far is forgotten.
+    fn claude_waits(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        use crate::workspace::pulse::tests::set_info;
+        use trunkr_pulse::{Key, PulseInfo};
+        let rule = "\u{2500}".repeat(12);
+        let screen =
+            format!("\x1b[?2004h\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n{rule}\r\n\u{276f} \r\n{rule}");
+        cx.update(|_, cx| {
+            let pane = view.read(cx).panes[&1].view.read(cx);
+            pane.feed_output(screen.as_bytes());
+            pane.take_sent();
+        });
+        let status = Status::Idle;
+        set_info(view, 1, PulseInfo { status, key: Some(Key::Ready), ..Default::default() }, cx);
+        draw(cx);
+    }
+
+    /// What Claude got in pane 1, with the Enter after it.
+    fn claude_got(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let got = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).take_sent());
+        got.replace("\x1b[200~", "").replace("\x1b[201~", "").replace('\r', "\n")
+    }
+
+    fn notes(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| {
+            let panel = view.read(cx).git_panel.clone().unwrap();
+            panel.update(cx, |panel, cx| panel.notes_say(cx))
+        })
+    }
+
+    /// Lines are picked in the gutter and get a note, which follows them while the file changes, is
+    /// listed over all files, and goes to the agent of the checkout.
+    #[gpui::test]
+    fn a_note_on_lines_reaches_the_agent(cx: &mut TestAppContext) {
+        let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "b\n")], cx);
+        let write = |name: &str, text: &str| {
+            std::fs::write(PathBuf::from(shop).join(name), text).unwrap();
+        };
+        write("a.txt", "one\n2\n3\n");
+        write("b.txt", "b\nc\n");
+        let (view, cx) = tabs_in(&[shop], cx);
+        wait_until_ended(&view, cx);
+        assert_eq!(says(&view, cx), ["Changes 2", "a.txt", "b.txt"]);
+        click("git-row-Changes-a.txt", cx);
+        let rows = ["@Line 1", " one", "-two", "-three", "+2", "+3"].map(str::to_owned);
+        assert_eq!(diff(&view, cx), Some(rows.to_vec()));
+        assert!(cx.debug_bounds("button:notes-list").is_none(), "there are none yet");
+
+        // Esc drops what was typed, and the document stays.
+        click("diff-gutter-1", cx);
+        cx.simulate_input("nothing");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("diff-card").is_none());
+        assert!(diff(&view, cx).is_some());
+        assert_eq!(notes(&view, cx), Vec::<String>::new());
+
+        // One over two lines, one on a line that is gone.
+        let at = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center()
+        };
+        let (from, to) = (at("diff-gutter-4", cx), at("diff-gutter-5", cx));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        cx.simulate_input("Say it in words");
+        cx.simulate_keystrokes(enter);
+        draw(cx);
+        assert!(cx.debug_bounds("diff-card").is_none());
+        assert!(cx.debug_bounds("diff-dot-5").is_some());
+        click("diff-gutter-2", cx);
+        cx.simulate_input("Keep it?");
+        // On to the next file without a save: what was typed is a note.
+        click("diff-next-file", cx);
+        assert_eq!(notes(&view, cx), ["a.txt:2-3 Say it in words", "a.txt:2 Keep it?"]);
+
+        // The agent goes on writing: one note moves, the other's line is back as it was.
+        write("a.txt", "zero\none\ntwo\n2\n3\n");
+        look_again(&view, cx);
+        click("button:notes-list", cx);
+        assert_eq!(notes(&view, cx), ["a.txt:4-5 Say it in words", "a.txt:2 Keep it?"]);
+        // By their lines: the second one is the first.
+        click("menu-row-1", cx);
+        assert_eq!(diff(&view, cx).unwrap()[1], "+zero");
+        assert!(cx.debug_bounds("diff-card").is_some(), "its card is open");
+        click("button:note-delete", cx);
+        assert_eq!(notes(&view, cx), ["a.txt:2 Keep it?"]);
+
+        // Nobody there to send it to; the clipboard always takes it.
+        click("button:notes-send", cx);
+        assert_eq!(notes(&view, cx), ["a.txt:2 Keep it?"]);
+        click("button:notes-copy", cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert!(copied.ends_with("a.txt:2 (removed line)\n> two\nKeep it?"), "{copied}");
+        claude_waits(&view, cx);
+        click("button:notes-send", cx);
+        assert_eq!(claude_got(&view, cx), format!("{copied}\n"));
+        assert_eq!(notes(&view, cx), ["a.txt:2 Keep it? (sent)"]);
+        // It was sent: no question.
+        click("button:notes-clear", cx);
+        assert_eq!(notes(&view, cx), Vec::<String>::new());
+        draw(cx);
+        assert!(cx.debug_bounds("button:notes-list").is_none());
+    }
+
+    /// The agent is asked to resolve what is in conflict, by name.
+    #[gpui::test]
+    fn an_agent_is_asked_about_conflicts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n"), ("b.txt", "b\n")], cx);
+        git(shop, &["checkout", "-qb", "other"]);
+        commit(shop, "a.txt", "theirs\n", "Theirs");
+        git(shop, &["checkout", "-q", "main"]);
+        commit(shop, "a.txt", "mine\n", "Mine");
+        let mut merge = std::process::Command::new("git");
+        merge.args(["merge", "-q", "other"]).current_dir(shop);
+        assert!(!merge.output().unwrap().status.success());
+        let (view, cx) = tabs_in(&[shop], cx);
+        wait_until_ended(&view, cx);
+        assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
+        claude_waits(&view, cx);
+        click("button:git-ask-agent", cx);
+        let asked = "Resolve the merge conflicts in: a.txt. Do not commit.\n";
+        assert_eq!(claude_got(&view, cx), asked);
     }
 
     fn ask(pane: PaneId, cwd: &str) -> Ask {

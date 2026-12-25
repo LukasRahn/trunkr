@@ -523,7 +523,7 @@ fn label_text(
         let name = if look.list { name.whitespace_normal() } else { name.whitespace_nowrap() };
         let row = div().flex().flex_1().min_w(px(0.0)).debug_selector(sel).child(name).child(about);
         return match tip {
-            Some(tip) => Tip::new(id, tip, row).flex_1().into_any_element(),
+            Some(tip) => Tip::new(id, tip, row).flex_1().min_w(px(0.0)).into_any_element(),
             None => row.into_any_element(),
         };
     }

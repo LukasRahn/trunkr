@@ -6,6 +6,9 @@
 //! texts as they are drawn, their colours, where the changes begin. The rows are of one height and
 //! only those in view are made, so 20,000 of them scroll as 20 do. For that no line wraps: a long one
 //! is moved sideways, the numbers stay.
+//!
+//! The gutter takes the notes ([`super::notes`]): a press on a line, or a drag over several, opens the
+//! card one is written in, and a noted line has a dot.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -14,9 +17,9 @@ use std::sync::Arc;
 
 use gpui::{
     Action, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Div, EventEmitter, FocusHandle,
-    FontWeight, HitboxBehavior, KeyBinding, Pixels, Point, ScrollStrategy, ScrollWheelEvent,
-    SharedString, StyledText, UniformListScrollHandle, Window, actions, canvas, div, font, point,
-    prelude::*, px,
+    FontWeight, HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollStrategy, ScrollWheelEvent, SharedString, StyledText,
+    UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, font, point, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::diff_lines::{DiffKind, DiffLine, hunk_start};
@@ -25,13 +28,15 @@ use trunkr_core::syntax::{Lang, Token, highlight};
 use trunkr_core::theme_file::Palette;
 use trunkr_git::changes::Entry;
 use trunkr_git::diff::{FileDiff, Side};
+use trunkr_git::notes::Lines;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, chrome, cut_text, hsla, rpx};
 
 use super::changes::{Group, why_not_open};
 use super::history::Picked;
-use super::{PATIENCE, middle, running};
+use super::notes::{self, Noted};
+use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
 use crate::icons;
 use crate::workspace::onboarding::probe;
@@ -69,7 +74,7 @@ pub(super) fn bindings() -> Vec<KeyBinding> {
 }
 
 /// The height of a row.
-const LINE: f32 = 20.0;
+pub(super) const LINE: f32 = 20.0;
 /// How far one press of an arrow key moves the text sideways, in characters.
 const SIDESTEP: f32 = 8.0;
 /// Longer lines end in "…": what comes after so many characters is data, not text to read.
@@ -144,12 +149,15 @@ impl Subject {
         last: Option<Arc<Sheet>>,
         watch: &Watch,
     ) -> Result<Arc<Sheet>, String> {
-        let path = &self.entry.path;
-        let diff = git.file_diff(&self.at, &self.side(), path, self.from(), watch)?;
+        let diff = self.diff(git, watch)?;
         Ok(match last {
             Some(last) if last.diff == diff => last,
-            _ => Arc::new(Sheet::new(diff, Lang::for_path(path))),
+            _ => Arc::new(Sheet::new(diff, Lang::for_path(&self.entry.path))),
         })
+    }
+
+    pub(super) fn diff(&self, git: &Git, watch: &Watch) -> Result<FileDiff, String> {
+        git.file_diff(&self.at, &self.side(), &self.entry.path, self.from(), watch)
     }
 }
 
@@ -186,6 +194,8 @@ pub(super) enum DiffOut {
     StageFile,
     /// The same with one of its changes, by its number.
     StageHunk(usize),
+    /// Why the note that was being written when its file went is not in the list.
+    NotKept(&'static str),
     Close,
 }
 
@@ -364,11 +374,14 @@ fn sideways(delta: Point<Pixels>, shift: bool) -> Option<Pixels> {
 }
 
 pub(super) struct DiffDoc {
+    /// Has the strip with the notes of the checkout.
+    panel: WeakEntity<GitPanel>,
     /// Takes the keys when the document comes in front.
-    focus: FocusHandle,
-    subject: Option<Subject>,
+    pub(super) focus: FocusHandle,
+    pub(super) subject: Option<Subject>,
     place: Place,
-    sheet: Option<Arc<Sheet>>,
+    pub(super) sheet: Option<Arc<Sheet>>,
+    pub(super) noted: Noted,
     /// Why the last read failed. What was read before that stays on screen.
     failed: Option<String>,
     /// Counts the files shown: an answer about an earlier one is dropped.
@@ -380,25 +393,28 @@ pub(super) struct DiffDoc {
     again: bool,
     /// "Reading…" is said by now.
     slow: bool,
-    list: UniformListScrollHandle,
+    pub(super) list: UniformListScrollHandle,
     /// The change stepped to last.
     cursor: Option<usize>,
     /// How far the text is moved to the left.
     x: Pixels,
     /// Where the head and the rows were painted last.
     head_at: Rc<Cell<Bounds<Pixels>>>,
-    rows_at: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) rows_at: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl EventEmitter<DiffOut> for DiffDoc {}
 
 impl DiffDoc {
-    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(panel: WeakEntity<GitPanel>, cx: &mut Context<Self>) -> Self {
+        notes::watch(cx);
         DiffDoc {
+            panel,
             focus: cx.focus_handle(),
             subject: None,
             place: Place::default(),
             sheet: None,
+            noted: Noted::default(),
             failed: None,
             epoch: 0,
             watch: Watch::default(),
@@ -439,6 +455,8 @@ impl DiffDoc {
     /// Shows `subject`. The file that is open already stays where it is scrolled to.
     pub(super) fn open(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
         if !self.subject.as_ref().is_some_and(|open| open.is(&subject)) {
+            self.keep_card(cx);
+            self.noted = Noted::default();
             self.forget();
             self.list = UniformListScrollHandle::new();
             (self.cursor, self.x) = (None, px(0.0));
@@ -458,12 +476,19 @@ impl DiffDoc {
                 subject.entry = entry;
                 self.read(cx);
             }
-            None => self.forget(),
+            None => {
+                self.forget();
+                if let Some(card) = &mut self.noted.card {
+                    card.gone = true;
+                }
+            }
         }
         cx.notify();
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.keep_card(cx);
+        self.noted = Noted::default();
         self.forget();
         self.subject = None;
         cx.notify();
@@ -530,8 +555,13 @@ impl DiffDoc {
         match read {
             Ok(sheet) => {
                 self.cursor = self.cursor.filter(|&at| at < sheet.hunks.len());
+                // The rows a drag went over are other ones now.
+                if !self.sheet.as_ref().is_some_and(|last| Arc::ptr_eq(last, &sheet)) {
+                    self.noted.pick = None;
+                }
                 self.sheet = Some(sheet);
                 self.failed = None;
+                self.look_at_notes(cx);
             }
             Err(why) => self.failed = Some(why),
         }
@@ -539,7 +569,7 @@ impl DiffDoc {
     }
 
     /// The first row on screen that shows whole, and the one after the last.
-    fn view(&self) -> Range<usize> {
+    pub(super) fn view(&self) -> Range<usize> {
         let list = self.list.0.borrow().base_handle.clone();
         let rows = |pixels: Pixels| f32::from(pixels) / LINE;
         let top = rows(-list.offset().y);
@@ -557,7 +587,7 @@ impl DiffDoc {
         cx.notify();
     }
 
-    fn scroll_by(&self, rows: f32, cx: &mut Context<Self>) {
+    pub(super) fn scroll_by(&self, rows: f32, cx: &mut Context<Self>) {
         let list = self.list.0.borrow().base_handle.clone();
         let (offset, least) = (list.offset(), -list.max_offset().y.max(px(0.0)));
         list.set_offset(point(offset.x, (offset.y - px(rows * LINE)).clamp(least, px(0.0))));
@@ -590,7 +620,7 @@ impl DiffDoc {
             digits => sign * digits.max(3) as f32 + px(tokens::SPACE_SM),
         };
         let numbers = (number(sheet.digits.0), number(sheet.digits.1));
-        let gutter = numbers.0 + numbers.1 + sign * 2.0 + px(tokens::SPACE_SM);
+        let gutter = px(MARK) + numbers.0 + numbers.1 + sign * 2.0 + px(tokens::SPACE_SM);
         let room = self.rows_at.get().size.width - gutter - px(tokens::SPACE_MD);
         let most = (sign * sheet.widest as f32 - room).max(px(0.0));
         Columns { sign, numbers, gutter, most }
@@ -765,31 +795,40 @@ impl DiffDoc {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let said = |line: SharedString| {
-            let line = cut_text("diff-note", line).max_w_full().text_color(hsla(t.text_faint));
-            middle().child(line).into_any_element()
+            middle().child(cut_text("diff-note", line).max_w_full().text_color(hsla(t.text_faint)))
         };
-        if !self.place.listed {
-            return said("No changes left".into());
-        }
-        let Some(sheet) = self.sheet.clone() else {
-            return match &self.failed {
-                Some(why) => said(why.clone().into()),
-                None if self.slow => {
-                    let wait = running("diff-reading", "Reading\u{2026}", t, cx);
-                    middle().child(wait).into_any_element()
-                }
-                None => middle().into_any_element(),
-            };
+        let instead = match (&self.sheet, &self.failed) {
+            _ if !self.place.listed => Some(said("No changes left".into())),
+            (Some(sheet), _) => sheet.diff.note.map(|note| said(note.into())),
+            (None, Some(why)) => Some(said(why.clone().into())),
+            (None, None) => {
+                let wait = || running("diff-reading", "Reading\u{2026}", t, cx);
+                Some(middle().children(self.slow.then(wait)))
+            }
         };
-        if let Some(note) = sheet.diff.note {
-            return said(note.into());
-        }
+        let sheet = self.sheet.clone().filter(|_| instead.is_none());
+        let Some(sheet) = sheet else {
+            // A note that is being written stays, whatever became of its lines.
+            let card = self.render_card(None, t, window, cx);
+            return div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_col()
+                .children(instead)
+                .children(card)
+                .into_any_element();
+        };
         // The document became wider, or the long line is gone.
-        self.x = self.x.min(self.columns(&sheet, window).most);
+        let columns = self.columns(&sheet, window);
+        self.x = self.x.min(columns.most);
+        let card = self.render_card(Some(&columns), t, window, cx);
         let count = sheet.lines.len();
         let rows = cx.processor(move |this, range: Range<usize>, window, cx| {
             let look = Look {
                 columns: this.columns(&sheet, window),
+                held: this.held(),
                 t: *chrome(cx),
                 palette: crate::theme::palette(cx),
             };
@@ -817,14 +856,17 @@ impl DiffDoc {
                     .text_size(px(tokens::UI_FONT_SM))
                     .line_height(px(LINE))
                     .child(UniformScroll::new("diff-rows", &self.list, count, rows))
-                    .child(self.wheel(cx)),
+                    .child(self.mouse(cx))
+                    .children(card),
             )
             .into_any_element()
     }
 
-    /// Takes the turns of the wheel that go sideways, before the list takes them as up and down.
-    fn wheel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Takes the turns of the wheel that go sideways, before the list takes them as up and down, and
+    /// follows a drag down the gutter wherever the mouse goes.
+    fn mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (this, rows_at) = (cx.weak_entity(), self.rows_at.clone());
+        let (turned, moved) = (this.clone(), this.clone());
         canvas(
             move |bounds, window, _| {
                 if rows_at.replace(bounds).size.width != bounds.size.width {
@@ -842,7 +884,27 @@ impl DiffDoc {
                     let delta = e.delta.pixel_delta(px(LINE));
                     let Some(by) = sideways(delta, e.modifiers.shift) else { return };
                     cx.stop_propagation();
-                    let _ = this.update(cx, |this, cx| this.move_text(-by, window, cx));
+                    let _ = turned.update(cx, |this, cx| this.move_text(-by, window, cx));
+                });
+                let picks = |this: &WeakEntity<Self>, cx: &gpui::App| {
+                    this.upgrade().is_some_and(|this| this.read(cx).noted.pick.is_some())
+                };
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture || !picks(&moved, cx) {
+                        return;
+                    }
+                    let held = e.pressed_button == Some(MouseButton::Left);
+                    let _ = moved.update(cx, |this, cx| match held {
+                        true => this.drag_gutter(e.position.y, cx),
+                        // It went up outside of the window.
+                        false => this.leave_gutter(cx),
+                    });
+                });
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    let up = phase == DispatchPhase::Capture && e.button == MouseButton::Left;
+                    if up && picks(&this, cx) {
+                        let _ = this.update(cx, |this, cx| this.leave_gutter(cx));
+                    }
                 });
             },
         )
@@ -882,12 +944,14 @@ impl DiffDoc {
             (token.range.clone(), style)
         });
         let text = StyledText::new(line.text.clone()).with_highlights(styles);
-        div()
+        let held = look.held.as_ref().is_some_and(|lines| lines.hold(row));
+        let ground = held.then(|| div().absolute().inset_0().bg(hsla(t.text).opacity(HELD)));
+        // git's own note, and a line without a number, take no notes.
+        let line_of = row.old_line.or(row.new_line).is_some();
+        let gutter = div()
             .flex()
-            .w_full()
-            .h(px(LINE))
-            .whitespace_nowrap()
-            .when_some(colour, |d, colour| d.bg(hsla(colour).opacity(CHANGED)))
+            .flex_none()
+            .child(self.render_mark(row, at, line_of, t))
             .children(number(columns.numbers.0, row.old_line))
             .children(number(columns.numbers.1, row.new_line))
             .child(
@@ -898,6 +962,26 @@ impl DiffDoc {
                     .text_color(colour.map_or(hsla(t.text_faint), hsla))
                     .child(sign),
             )
+            .when(line_of, |d| {
+                d.debug_selector(move || format!("diff-gutter-{at}"))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.press_gutter(at, cx)
+                        }),
+                    )
+            });
+        div()
+            .group(LINE_ROW)
+            .relative()
+            .flex()
+            .w_full()
+            .h(px(LINE))
+            .whitespace_nowrap()
+            .when_some(colour, |d, colour| d.bg(hsla(colour).opacity(CHANGED)))
+            .children(ground)
+            .child(gutter)
             .child(
                 div().flex_1().min_w(px(0.0)).overflow_hidden().child(
                     div()
@@ -914,6 +998,58 @@ impl DiffDoc {
                 ),
             )
             .into_any_element()
+    }
+
+    /// The left end of a row: the dot of a note that ends there, the line down to it, or under the
+    /// mouse the sign that one can be written.
+    fn render_mark(&self, row: &DiffLine, at: usize, line_of: bool, t: &ChromeTheme) -> Div {
+        let marks = &self.noted.marks;
+        let through = marks.iter().any(|mark| mark.row > at && mark.lines.hold(row));
+        let mark = marks.iter().rev().find(|mark| mark.row == at);
+        let from = mark.is_some_and(|mark| mark.lines.first != mark.lines.last);
+        let line = (through || from).then(|| {
+            let line = div().absolute().left(px(MARK / 2.0 - 0.5)).top_0().w(px(1.0));
+            let line = if through { line.bottom_0() } else { line.h(px(LINE / 2.0)) };
+            line.bg(hsla(t.text_faint))
+        });
+        let sign = match mark {
+            Some(mark) => {
+                let colour = if mark.sent { t.text_faint } else { t.text };
+                let dot = div()
+                    .debug_selector(move || format!("diff-dot-{at}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(MARK))
+                    .h(px(LINE))
+                    .child(div().size(px(7.0)).rounded_full().bg(hsla(colour)));
+                Some(Tip::new(("diff-dot", at), mark.text.clone(), dot).into_any_element())
+            }
+            None if line_of && self.noted.pick.is_none() => {
+                let plus = div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .rounded(rpx(4.0))
+                    .bg(hsla(t.bg_active))
+                    .child(icons::icon(icons::PLUS, 12.0).text_color(hsla(t.text)));
+                let plus = Tip::new(("diff-plus", at), "Write a note. Drag for more lines", plus);
+                let hidden = div().invisible().group_hover(LINE_ROW, |s| s.visible()).child(plus);
+                Some(hidden.into_any_element())
+            }
+            None => None,
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(MARK))
+            .h(px(LINE))
+            .children(line)
+            .children(sign)
     }
 
     /// The row over a change: where it is, and the button that stages it.
@@ -967,15 +1103,21 @@ impl DiffDoc {
 
 /// How strong the ground of an added or a removed line is.
 const CHANGED: f32 = 0.12;
+/// How strong the ground of a line is that is picked for a note.
+const HELD: f32 = 0.1;
+/// The room for a note's dot.
+const MARK: f32 = 20.0;
+/// The group of a row's parts, for what shows under the mouse.
+const LINE_ROW: &str = "diff-line";
 
 /// The widths of the rows' parts.
-struct Columns {
+pub(super) struct Columns {
     /// One character.
     sign: Pixels,
     /// The old file's numbers and the new one's.
     numbers: (Pixels, Pixels),
     /// All that stays while the text moves.
-    gutter: Pixels,
+    pub(super) gutter: Pixels,
     /// How far the text can be moved.
     most: Pixels,
 }
@@ -983,6 +1125,8 @@ struct Columns {
 /// What every row of a frame is drawn with.
 struct Look {
     columns: Columns,
+    /// The lines a note is written on.
+    held: Option<Lines>,
     t: ChromeTheme,
     palette: Palette,
 }
@@ -991,8 +1135,10 @@ impl Render for DiffDoc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let focus = self.focus.clone();
+        // The keys of the document are signs and steps in a text that is written in it.
+        let typing = !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
         let doc = div()
-            .key_context(CONTEXT)
+            .when(!typing, |d| d.key_context(CONTEXT))
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -1021,7 +1167,9 @@ impl Render for DiffDoc {
         let Some(subject) = self.subject.clone() else { return doc };
         let head = self.render_head(&subject, &t, cx);
         let line = div().flex_none().h(trunkr_ui::line()).bg(hsla(t.border));
-        doc.child(head).child(line).child(self.render_body(&t, window, cx))
+        let body = self.render_body(&t, window, cx);
+        let notes = self.panel.update(cx, |panel, cx| panel.render_notes(cx)).ok().flatten();
+        doc.child(head).child(line).child(body).children(notes)
     }
 }
 
