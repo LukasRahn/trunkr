@@ -9,6 +9,7 @@ use gpui::{Context, Div, Render, Window, div, point, prelude::*, px};
 use trunkr_core::chrome::tokens;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
+use trunkr_git::changes::BRANCH_MOVED;
 use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step, There};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
@@ -334,6 +335,9 @@ impl GitPanel {
             MenuItem::item(label, move |window, cx| {
                 let (branch, from) = (branch.clone(), from.clone());
                 let _ = this.update(cx, |this, cx| {
+                    if !this.still_at(&at, window, cx) {
+                        return;
+                    }
                     this.past_agent(&at, what, yes, window, cx, move |this, window, cx| {
                         this.join(how, branch, from, window, cx)
                     })
@@ -347,7 +351,11 @@ impl GitPanel {
         let rebase = if open.has_changes() { rebase.disabled().tip(NOT_CLEAN) } else { rebase };
         let this = cx.weak_entity();
         let force = MenuItem::item("Force push\u{2026}", move |window, cx| {
-            let _ = this.update(cx, |this, cx| this.ask_force(Shows::Next, window, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.still_at(&at, window, cx) {
+                    this.ask_force(Shows::Next, window, cx)
+                }
+            });
         });
         vec![merge, rebase, MenuItem::Separator, force]
     }
@@ -389,12 +397,25 @@ impl GitPanel {
         shows: Shows,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
-        let Some(branch) = &standing.branch else { return Vec::new() };
+        let (Some(at), Some(branch)) = (self.checkout(), &standing.branch) else {
+            return Vec::new();
+        };
         let item = |remote: &String| {
             let (this, to) = (cx.weak_entity(), There::new(remote, branch));
+            let (at, branch) = (at.clone(), branch.clone());
             MenuItem::item(visible_name(remote), move |window, cx| {
                 let to = to.clone();
-                let _ = this.update(cx, |this, cx| this.push_to(to, true, shows, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if !this.still_at(&at, window, cx) {
+                        return;
+                    }
+                    // Another one would go there under this one's name.
+                    let now = this.open().and_then(|open| open.standing.branch.as_ref());
+                    if now != Some(&branch) {
+                        return this.tell(Err(BRANCH_MOVED), window, cx);
+                    }
+                    this.push_to(to, true, shows, window, cx)
+                });
             })
         };
         standing.remotes.iter().map(item).collect()

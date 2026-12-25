@@ -609,7 +609,7 @@ impl GitPanel {
         match out {
             HistoryOut::Changes => self.show_part(Part::Changes, cx),
             HistoryOut::File(commit, at) => self.open_commit_file(commit.clone(), *at, cx),
-            HistoryOut::Branch(id) => self.ask_branch_at(*id, window, cx),
+            HistoryOut::Branch(at, id) => self.ask_branch_at(at.clone(), *id, window, cx),
             HistoryOut::Leave => {
                 let workspace = self.workspace.clone();
                 window.defer(cx, move |window, cx| {
@@ -1049,6 +1049,15 @@ impl GitPanel {
         }
         self.problem.clear();
         true
+    }
+
+    /// Whether a row of a menu still counts: it is about the checkout that was on screen when it
+    /// opened, and the tab goes along with an agent that moves to another one.
+    fn still_at(&self, at: &RepoAt, window: &Window, cx: &mut App) -> bool {
+        if !self.is_at(at) {
+            self.tell(Err("Another folder shows by now"), window, cx);
+        }
+        self.is_at(at)
     }
 
     /// Runs `go` in the checkout `at`, after a question while an agent works in it. `what`: what it

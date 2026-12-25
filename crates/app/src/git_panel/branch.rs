@@ -398,6 +398,7 @@ impl GitPanel {
     }
 
     fn ask_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.checkout().cloned() else { return };
         let opts = PromptOptions {
             title: "New branch".into(),
             initial: "".into(),
@@ -408,15 +409,26 @@ impl GitPanel {
         };
         let this = cx.weak_entity();
         prompt(window, cx, opts, move |name, window, cx| {
-            if let Some(name) = name {
-                let _ = this.update(cx, |this, cx| this.switch(To::New(name), window, cx));
-            }
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.still_at(&at, window, cx) {
+                    this.switch(To::New(name), window, cx);
+                }
+            });
         });
     }
 
-    /// Makes a branch at a commit of the history. The one checked out stays.
-    pub(super) fn ask_branch_at(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.checkout().cloned() else { return };
+    /// Makes a branch at a commit of the history of `at`. The one checked out stays.
+    pub(super) fn ask_branch_at(
+        &mut self,
+        at: RepoAt,
+        id: Oid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.still_at(&at, window, cx) {
+            return;
+        }
         let opts = PromptOptions {
             title: format!("New branch at {}", id.short()).into(),
             initial: "".into(),
@@ -429,7 +441,7 @@ impl GitPanel {
         prompt(window, cx, opts, move |name, window, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.may_start(&at, window, cx) {
+                if this.still_at(&at, window, cx) && this.may_start(&at, window, cx) {
                     this.branch_at(name, id, window, cx);
                 }
             });
@@ -512,9 +524,13 @@ impl GitPanel {
         let (status, standing) = (&open.changes.status, &open.standing);
         let this = cx.weak_entity();
         let item = |label: &str, why_not: Option<&'static str>, press: PressMenu| {
-            let this = this.clone();
+            let (this, at) = (this.clone(), open.at.clone());
             let item = MenuItem::item(SharedString::from(label.to_owned()), move |window, cx| {
-                let _ = this.update(cx, |this, cx| press(this, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if this.still_at(&at, window, cx) {
+                        press(this, window, cx)
+                    }
+                });
             });
             match why_not {
                 Some(why) => item.disabled().tip(why),

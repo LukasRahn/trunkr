@@ -631,11 +631,15 @@ impl PullRequests {
     /// "Merge ▾": the ways the repository allows.
     fn merge_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
-        let this = cx.weak_entity();
         let item = |&way: &Way| {
-            let this = this.clone();
+            let (this, key) = (cx.weak_entity(), self.key());
             MenuItem::item(way_name(way), move |window, cx| {
-                let _ = this.update(cx, |this, cx| this.ask_merge(way, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    // The tab may have gone along with an agent to another branch.
+                    if this.key() == key {
+                        this.ask_merge(way, window, cx)
+                    }
+                });
             })
         };
         let items = shown.rules.ways.iter().map(item).collect();

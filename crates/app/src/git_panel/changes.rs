@@ -752,9 +752,13 @@ impl GitPanel {
         let this = cx.weak_entity();
         let bad_name = (!entry.has_valid_name()).then_some(NO_NAME);
         let item = |label: &'static str, why_not: Option<&'static str>, press: PressRow| {
-            let (this, entry) = (this.clone(), entry.clone());
+            let (this, at, entry) = (this.clone(), checkout.clone(), entry.clone());
             let item = MenuItem::item(label, move |window, cx| {
-                let _ = this.update(cx, |this, cx| press(this, group, &entry, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if this.still_at(&at, window, cx) {
+                        press(this, group, &entry, window, cx)
+                    }
+                });
             });
             match why_not {
                 Some(why) => item.disabled().tip(why),

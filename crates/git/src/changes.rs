@@ -46,7 +46,7 @@ pub(crate) const CONFLICT: &str = "resolve its conflict first";
 const GONE: &str = "gone meanwhile";
 
 const STAGED_MOVED: &str = "Staged files changed. Look again";
-pub(crate) const BRANCH_MOVED: &str = "The branch moved on. Look again";
+pub const BRANCH_MOVED: &str = "The branch moved on. Look again";
 
 /// A checkout's state and its files that differ from the last commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
