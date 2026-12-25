@@ -549,23 +549,27 @@ impl Workspace {
         self.activate(id, window, cx);
     }
 
+    /// Starts the blink ([`Self::start_blink`]) and draws it.
+    pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_blink(window, cx) {
+            cx.notify();
+        }
+    }
+
     /// Starts the blink, unless it runs already or nothing blinks; it stops itself once nothing
     /// does. It looks at each frame of the main window, not at a timer, and draws again only when
     /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`trunkr_ui::motion`) it
     /// does not run: the frame stays tinted.
-    pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A minimized main window takes the frames up again when it comes back; a window of
         // its own could close with the blink still waiting for its next frame.
         let elsewhere = window.window_handle() != self.main_window;
-        if self.blink.is_some() || elsewhere || !motion::moving(cx) {
-            return;
-        }
-        if !self.blinking(cx) {
-            return;
+        if self.blink.is_some() || elsewhere || !motion::moving(cx) || !self.blinking(cx) {
+            return false;
         }
         self.blink = Some(Blink::start(mono_ms()));
-        cx.notify();
         cx.on_next_frame(window, Self::blink_frame);
+        true
     }
 
     /// A frame of the main window while the blink runs: drawn again if the look moved on a step,
@@ -582,7 +586,7 @@ impl Workspace {
         if moved {
             // Only the blinking frames are drawn again: a notify of the workspace would draw every
             // card.
-            for &id in self.panes.keys() {
+            for &id in &self.on_screen {
                 if self.blink_color_of(id, cx).is_some() {
                     self.notify_part(Part::Card(id), cx);
                 }
@@ -591,9 +595,9 @@ impl Workspace {
         cx.on_next_frame(window, Self::blink_frame);
     }
 
-    /// Whether a frame blinks: a pane needs the user.
+    /// Whether a frame blinks: a pane on screen needs the user.
     fn blinking(&self, cx: &App) -> bool {
-        self.panes.keys().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou))
+        self.on_screen.iter().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou))
     }
 
     /// The colour pane `id`'s frame blinks in, if it does: it needs the user.
@@ -1185,6 +1189,20 @@ pub(super) mod tests {
         assert!(blink(&view, cx).is_none());
     }
 
+    /// An agent that waits in a tab behind another blinks for nobody; it does once its tab
+    /// shows, and only as long.
+    #[gpui::test]
+    fn a_pane_in_a_hidden_tab_blinks_once_it_shows(cx: &mut TestAppContext) {
+        let (view, _wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
+        set_status(&view, 2, Status::Waiting, cx);
+        assert!(blinks(&view, 2, cx) && blink(&view, cx).is_none(), "nobody sees it");
+        crate::workspace::parts::tests::show_tab_of(&view, 2, cx);
+        assert!(blink(&view, cx).is_some(), "it stands still");
+        crate::workspace::parts::tests::show_tab_of(&view, 1, cx);
+        next_frame(cx);
+        assert!(blink(&view, cx).is_none(), "it goes on behind another tab");
+    }
+
     /// #510: a pane whose output flips done and working as fast as it likes raises one
     /// notification, not one per flip.
     #[gpui::test]
@@ -1376,7 +1394,7 @@ pub(super) mod tests {
 
     /// How often chrome part `part` was drawn.
     fn draws(view: &Entity<Workspace>, part: Part, cx: &mut VisualTestContext) -> usize {
-        cx.update(|_, cx| view.read(cx).parts.0[&part].read(cx).draws)
+        cx.update(|_, cx| view.read(cx).parts.views[&part].read(cx).draws)
     }
 
     #[gpui::test]

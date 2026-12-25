@@ -634,6 +634,8 @@ pub struct TerminalView {
     /// When the system was last asked whether the pane's shell runs a program, and its answer
     /// ([`Self::runs_program`]).
     busy: Cell<Option<(u64, bool)>>,
+    /// A window drew it last time, and no frame since was without it.
+    on_screen: Cell<bool>,
     /// When the shell started and when the last status came, in ms since the epoch (0: none).
     started: u64,
     status_at: u64,
@@ -829,6 +831,7 @@ impl TerminalView {
             command_look: CommandLook { ran_on: attached, ..CommandLook::default() },
             draft: Cell::new(false),
             busy: Cell::new(None),
+            on_screen: Cell::new(false),
             started,
             status_at: 0,
             composing: None,
@@ -903,7 +906,11 @@ impl TerminalView {
                     view.take_pulse(cx);
                     view.take_program(cx);
                     view.take_title(cx);
-                    cx.notify();
+                    // One in a tab behind another is drawn anew when it is shown again. A notify
+                    // would draw the window, which reads every pane, for output nobody sees.
+                    if view.on_screen.get() {
+                        cx.notify();
+                    }
                 });
                 // The window that drew it last closed (a torn-off pane back in its tab): gpui
                 // knows no window for it until a frame draws it again. This batch is taken again
@@ -2216,6 +2223,7 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn_in = Some(window.window_handle());
+        self.on_screen.set(true);
         let terminal = self.terminal.clone();
         let placement = self.placement.clone();
         let view = cx.entity().downgrade();

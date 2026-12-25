@@ -298,6 +298,8 @@ impl FilesPanel {
             }
             DocOut::Close => this.ask_close(window, cx),
         });
+        // The tree marks the file it shows.
+        cx.observe(&doc, |_, _, cx| cx.notify()).detach();
         // The panel is not on the focus path the action comes down, so it listens app-wide and
         // opens the file once the window is free again.
         #[cfg(debug_assertions)]

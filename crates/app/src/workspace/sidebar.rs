@@ -121,7 +121,20 @@ impl SidebarState {
 
     /// The list goes on below what is on screen.
     fn goes_on(&self) -> bool {
-        self.scroll.max_offset().y + self.scroll.offset().y > px(1.0)
+        goes_on(&self.scroll)
+    }
+
+    /// Below the list, which knows its size and its end only once it is laid out: the sidebar is
+    /// drawn once more when either is another than its rows were built with.
+    fn drawn_again_if_moved(&self, went_on: bool) -> impl IntoElement + use<> {
+        let (scroll, size) = (self.scroll.clone(), self.scroll.bounds().size);
+        let look = move |_: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            if goes_on(&scroll) != went_on || scroll.bounds().size != size {
+                let sidebar = window.current_view();
+                window.on_next_frame(move |_, cx| cx.notify(sidebar));
+            }
+        };
+        gpui::canvas(look, |_, _, _, _| {}).absolute().size_0()
     }
 
     /// For a window `width` wide: on the way under [`NARROW_WINDOW`] the sidebar goes and its
@@ -136,6 +149,10 @@ impl SidebarState {
     pub(super) fn setting(&self) -> bool {
         self.wide.unwrap_or(self.visible)
     }
+}
+
+fn goes_on(list: &gpui::ScrollHandle) -> bool {
+    list.max_offset().y + list.offset().y > px(1.0)
 }
 
 /// What the user is in: the active pane, or the checkout chosen without one.
@@ -238,8 +255,8 @@ impl Workspace {
             .bar_in_margin()
             .child(rows);
         // What a theme fills the sidebar with has no one colour to fade to.
-        let goes_on = self.sidebar.goes_on() && crate::theme::style(cx).sidebar.is_none();
-        let end = goes_on.then(|| fade_out(&t));
+        let goes_on = self.sidebar.goes_on();
+        let end = (goes_on && crate::theme::style(cx).sidebar.is_none()).then(|| fade_out(&t));
         let library =
             Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
         let account = account_button(&rail, cx);
@@ -247,6 +264,7 @@ impl Workspace {
         takes_folders(rail_card(&t, cx), &t, cx)
             .child(super::onboarding::probe(&rail.column))
             .child(div().relative().flex_1().min_h(px(0.0)).child(list).children(end))
+            .child(self.sidebar.drawn_again_if_moved(goes_on))
             .child(foot)
     }
 

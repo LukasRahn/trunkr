@@ -3,13 +3,15 @@
 //! (`SidebarState`, `SidePanel`), and leave out what a pane shows meanwhile (#940). A page (Home, a
 //! wizard) stands beside the sidebar, where the other two are otherwise.
 
-use gpui::{AnyElement, Context, Div, Entity, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, StyleRefinement, Window, div, prelude::*, px};
 use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::sidebar::fit_side_columns;
 use trunkr_core::window_layout::Block;
-use trunkr_ui::{chrome, motion};
+use trunkr_ui::chrome;
 
+use super::parts::Part;
 use super::side_panel::SideTab;
+use super::tab_strip;
 use super::{GUTTER, Workspace};
 
 impl Workspace {
@@ -21,7 +23,7 @@ impl Workspace {
     }
 
     /// Whether a pane draws what `tab` shows (#940).
-    fn in_pane(&self, tab: SideTab) -> bool {
+    pub(super) fn in_pane(&self, tab: SideTab) -> bool {
         tab.block().is_some_and(|block| self.block_pane_of(block).is_some())
     }
 
@@ -33,28 +35,26 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
-        let tabs: Vec<SideTab> =
-            SideTab::ALL.into_iter().filter(|tab| !self.in_pane(*tab)).collect();
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         let panel = self.side.shown_width();
         let wide = Self::row_width(window);
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
         let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };
         let middle = wide - beside(sidebar.is_some(), left) - beside(panel.is_some(), right);
-        let strip = self.render_tab_strip(middle, &t, cx);
+        self.strip_width = middle;
+        let own = StyleRefinement::default().flex_none();
+        let at = own.clone().w_full().h(px(tab_strip::HEIGHT));
+        let strip = self.cached_part(Part::Strip, at, cx);
         let panes = panes.debug_selector(|| "area-panes".into());
         let column = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col();
         let column = column.child(strip).child(panes.flex_1().min_w(px(0.0)).min_h(px(0.0)));
         let mut row = self.body_row(left, &t, cx).child(column);
-        // It fades in when it is shown, as the sidebar does.
         if panel.is_some() {
-            let area = self.render_side_panel(&tabs, &t, cx).debug_selector(|| "area-right".into());
-            let area = area.flex_none().w(px(right));
-            row = row.child(self.render_side_divider(&t, cx)).child(motion::fade_in(
-                area,
-                "side-panel",
-                cx,
-            ));
+            // Now, not as it draws: the tabs are told of this frame before that.
+            let (_, shown) = self.side_tabs();
+            self.side.drawn.insert(shown);
+            let area = self.cached_part(Part::SidePanel, own.w(px(right)), cx);
+            row = row.child(self.render_side_divider(&t, cx)).child(area);
         }
         row.into_any_element()
     }
@@ -80,14 +80,14 @@ impl Workspace {
     }
 
     /// The body's row, with the sidebar in it while it shows, `left` wide.
-    fn body_row(&self, left: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    fn body_row(&mut self, left: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let row = div().flex_1().min_h(px(0.0)).flex().px(px(GUTTER)).pb(px(GUTTER));
         if !self.sidebar.visible {
             return row;
         }
-        let area = self.render_sidebar(cx).debug_selector(|| "area-left".into());
-        let area = area.flex_none().w(px(left));
-        row.child(motion::fade_in(area, "sidebar", cx)).child(self.render_sidebar_divider(t, cx))
+        let own = StyleRefinement::default().flex_none().w(px(left));
+        let area = self.cached_part(Part::Sidebar, own, cx);
+        row.child(area).child(self.render_sidebar_divider(t, cx))
     }
 
     /// The SFTP browser's view in the main window, made the first frame a pane shows it (#940), in

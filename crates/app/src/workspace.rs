@@ -347,6 +347,10 @@ pub struct Workspace {
     strip_free: Rc<Cell<Bounds<Pixels>>>,
     /// Where the whole strip was drawn last.
     strip_at: Rc<Cell<Bounds<Pixels>>>,
+    /// How wide the body has the tab strip.
+    strip_width: f32,
+    /// The panes this window draws, as of its last frame.
+    on_screen: Vec<PaneId>,
     /// What the window's own title says now.
     window_title: String,
     /// The prompt library's column a pane shows (#940).
@@ -780,6 +784,8 @@ impl Workspace {
             sidebar: sidebar::SidebarState::load(cx),
             strip_free: Rc::default(),
             strip_at: Rc::default(),
+            strip_width: 0.0,
+            on_screen: Vec::new(),
             window_title: String::new(),
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
@@ -2467,6 +2473,18 @@ impl Workspace {
         }
     }
 
+    /// This frame draws the panes `drawn`. The output of any other one, unless it is out in a
+    /// window of its own, draws nothing until it is shown again.
+    fn put_on_screen(&mut self, drawn: &[PaneId], window: &mut Window, cx: &mut Context<Self>) {
+        for (id, pane) in &self.panes {
+            if !drawn.contains(id) && !self.detached.panes.contains_key(id) {
+                pane.view.read(cx).off_screen();
+            }
+        }
+        self.on_screen = drawn.to_vec();
+        self.start_blink(window, cx);
+    }
+
     fn render_node(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
         if tree::is_leaf(node) {
             return match layout::pane_of(tree::id_of(node)) {
@@ -2849,6 +2867,10 @@ fn fade_cover(id: impl Into<ElementId>, t: &ChromeTheme, cx: &gpui::App) -> impl
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.parts.frames += 1;
+        }
         self.refresh_detached_origins(cx);
         let width = f32::from(window.viewport_size().width);
         self.sidebar.fit_window(width);
@@ -2881,6 +2903,7 @@ impl Render for Workspace {
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
         let drawn = if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
+        self.put_on_screen(&drawn, window, cx);
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
