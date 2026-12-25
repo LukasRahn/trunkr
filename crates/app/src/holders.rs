@@ -17,6 +17,7 @@ use trunkr_core::names;
 
 use portable_pty::{Child, ChildKiller, ExitStatus};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use trunkr_askpass::service::HELPER;
 use trunkr_config::atomic::write_atomic;
@@ -27,7 +28,7 @@ use trunkr_core::palette::{Theme, ThemeId};
 use trunkr_core::ssh_guard::SshGuards;
 use trunkr_holder::{Spec, client, launch, token_ok};
 use trunkr_secrets::SafeStorage;
-use trunkr_term::{Remote, SpawnSpec, Terminal, WindowSize};
+use trunkr_term::{Before, Remote, SpawnSpec, Terminal, WindowSize};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The registry, in the data folder.
@@ -45,6 +46,12 @@ const GUESS: WindowSize =
 const SEAL_TAG: &str = names::SEAL_HOLDER_TOKEN;
 /// What a pane's sealed agent tools token starts with: no holder token opens as one.
 const TOOLS_TAG: &str = names::SEAL_HOLDER_TOOLS;
+/// How long the entries of ended holders are collected for one write ([`Holders::forget`]).
+const ENDED_WAIT: Duration = Duration::from_millis(200);
+/// What a pane shows until its holder answers.
+const UNREACHED: &str = "Its terminal still runs. Connecting\u{2026}\r\n";
+/// Why a pane did not start: its terminal from before runs, or may, and cannot be shown.
+pub const MAY_RUN: &str = "Its terminal from before may still run";
 /// The agent tools listener's name for this data folder (#765), in [`FOLDER`].
 const TOOLS_NAME: &str = "tools.id";
 
@@ -77,6 +84,10 @@ struct Entry {
     /// another process now. `None`: an older build's, or a system whose starts never repeat.
     #[serde(default)]
     boot: Option<String>,
+    /// The account its program started with, by id: a terminal that comes back without its tab
+    /// (`Workspace::reopen_lost`) still runs on that one.
+    #[serde(default)]
+    account: Option<String>,
     /// What the pane shows of it after a restart: the program its pty runs, the folder it
     /// started in, and when (ms since the epoch).
     program: PathBuf,
@@ -209,6 +220,9 @@ pub struct Holders {
     storage: SafeStorage,
     /// One change of the registry at a time.
     registry: Mutex<()>,
+    /// The holders this run ended whose entries are still in the file, by leaf and address: they
+    /// go with its next change, one of their own soon ([`Holders::forget`]).
+    ended: Mutex<Vec<(String, String)>>,
     copied: OnceLock<Option<PathBuf>>,
     /// Whether the copy ran here once ([`Holders::copy_runs`]): only a yes is kept.
     copy_ran: Mutex<bool>,
@@ -243,6 +257,8 @@ impl Hold {
 /// What a pane shows of a holder it attached to at the start.
 pub struct Kept {
     pub hold: Hold,
+    /// The account its program started with.
+    pub account: Option<String>,
     pub program: PathBuf,
     pub cwd: PathBuf,
     pub started: u64,
@@ -304,6 +320,7 @@ impl Holders {
             short,
             storage,
             registry: Mutex::default(),
+            ended: Mutex::default(),
             copied: OnceLock::new(),
             copy_ran: Mutex::new(false),
             keeping: AtomicBool::new(true),
@@ -319,6 +336,7 @@ impl Holders {
     /// The app is quitting: every holder runs on.
     pub fn keep(&self) {
         self.keeping.store(true, Ordering::SeqCst);
+        self.write_ended();
     }
 
     /// How many holders the registry names that still run.
@@ -352,7 +370,7 @@ impl Holders {
     }
 
     /// The holders that run but that no leaf of `leaves` names (#765): one whose tab closed
-    /// while the app was down, or that could not be attached to. Each is named `<leaf>@<pid>`
+    /// while the app was down. Each is named `<leaf>@<pid>`
     /// from now on, a key no pane ever has, so a new pane's leaf never takes its entry over; one
     /// that ended goes. By key.
     pub fn lost(&self, leaves: &[String]) -> Vec<String> {
@@ -452,11 +470,13 @@ impl Holders {
         all.values().filter(|entry| entry.runs()).map(|entry| entry.bin.clone()).collect()
     }
 
-    /// Starts `spec` in a new holder for leaf `leaf` (`layout::leaf_id`) and attaches to it. One
-    /// that cannot be attached to or named in the registry is ended again.
+    /// Starts `spec`, which runs on `account`, in a new holder for leaf `leaf`
+    /// (`layout::leaf_id`) and attaches to it. One that cannot be attached to or named in the
+    /// registry is ended again.
     pub fn spawn(
         self: &Arc<Self>,
         leaf: &str,
+        account: Option<&str>,
         spec: &SpawnSpec,
         size: WindowSize,
         theme: ThemeId,
@@ -482,7 +502,8 @@ impl Holders {
         let started = launch::start(&binary, &held);
         held.token.zeroize();
         let started = started?;
-        match self.register(leaf, spec, &token, &address, (started.holder, started.program)) {
+        let processes = (started.holder, started.program);
+        match self.register(leaf, account, spec, &token, &address, processes) {
             Ok(hold) => {
                 started.keep();
                 Ok(hold)
@@ -499,6 +520,7 @@ impl Holders {
     fn register(
         self: &Arc<Self>,
         leaf: &str,
+        account: Option<&str>,
         spec: &SpawnSpec,
         token: &str,
         address: &str,
@@ -519,6 +541,7 @@ impl Holders {
             bin: self.binary().as_deref().and_then(bin_name),
             process,
             boot: this_boot().map(Into::into),
+            account: account.map(Into::into),
             program: spec.program.clone(),
             cwd: spec.cwd.clone(),
             started: epoch_now_ms(),
@@ -539,52 +562,40 @@ impl Holders {
             make_room(all, leaf);
             all.insert(leaf.to_owned(), entry.clone());
         })?;
-        self.connect(leaf, &entry, token).inspect_err(|_| {
-            let _ = self.forget(leaf, &entry.address);
-        })
+        self.connect(leaf, &entry, token).inspect_err(|_| self.forget(leaf, &entry.address))
     }
 
-    /// Leaf `leaf`'s holder, attached to, while it runs: its pane after a restart. `None` when
-    /// none runs for it (an entry of one that ended goes).
+    /// Leaf `leaf`'s holder, attached to, while it runs: its pane after a restart. One that runs
+    /// but does not answer is the pane's all the same ([`unreached`]): nothing starts beside it,
+    /// and the pane tries again. `None` when none runs for it (an entry of one that ended goes).
     pub fn attach(self: &Arc<Self>, leaf: &str) -> Option<Kept> {
         self.attach_at(leaf, None)
     }
 
-    /// [`Holders::attach`], only to the holder at `address` when one is given. One that runs but
-    /// cannot be attached to at a start stays in the registry under another name, which no leaf
-    /// has: it is not taken for the leaf's next holder, and step 5's card for lost holders finds
-    /// it. A pane attaching again (`address` given) keeps it: it tries again (#809).
+    /// [`Holders::attach`]; with `address` only to the holder there, and `None` where that does
+    /// not answer: its pane, attaching again, tries later (#809).
     fn attach_at(self: &Arc<Self>, leaf: &str, address: Option<&str>) -> Option<Kept> {
         let entry = self.read().ok()?.remove(leaf)?;
         if address.is_some_and(|address| address != entry.address) {
             return None;
         }
         if !entry.runs() {
-            let _ = self.forget(leaf, &entry.address);
+            self.forget(leaf, &entry.address);
             return None;
         }
-        let hold = self.token_of(&entry).and_then(|token| self.connect(leaf, &entry, &token));
-        match hold {
-            Ok(hold) => {
-                let tools = self.tools_of(&entry);
-                let (program, cwd, started) = (entry.program, entry.cwd, entry.started);
-                Some(Kept { hold, program, cwd, started, tools })
-            }
+        let hold = match self.token_of(&entry).and_then(|t| self.connect(leaf, &entry, &t)) {
+            Ok(hold) => hold,
             Err(e) => {
                 log::error!("the holder of {leaf} runs, but no attach: {e}");
                 if address.is_some() {
                     return None;
                 }
-                let lost = format!("{leaf}@{}", entry.holder);
-                let _ = self.change(|all| {
-                    if all.get(leaf).is_some_and(|e| e.address == entry.address) {
-                        all.remove(leaf);
-                        all.insert(lost, entry);
-                    }
-                });
-                None
+                self.hold(leaf, &entry, unreached(&entry), GUESS, None)
             }
-        }
+        };
+        let tools = self.tools_of(&entry);
+        let Entry { account, program, cwd, started, .. } = entry;
+        Some(Kept { hold, account, program, cwd, started, tools })
     }
 
     /// The token of `entry`, if it was sealed for that very holder.
@@ -616,8 +627,22 @@ impl Holders {
 
     fn connect(self: &Arc<Self>, leaf: &str, entry: &Entry, token: &str) -> io::Result<Hold> {
         let attached = client::attach(&entry.address, entry.holder, token)?;
+        let (cols, rows) = (attached.state.cols, attached.state.rows);
+        let size = WindowSize { num_cols: cols, num_lines: rows, ..GUESS };
+        Ok(self.hold(leaf, entry, attached.remote, size, attached.state.title))
+    }
+
+    /// The end of leaf `leaf`'s terminal on `entry`'s holder, over `remote`.
+    fn hold(
+        self: &Arc<Self>,
+        leaf: &str,
+        entry: &Entry,
+        remote: Remote,
+        size: WindowSize,
+        title: Option<String>,
+    ) -> Hold {
         let armed = Arc::new(AtomicBool::new(true));
-        let child = attached.remote.child;
+        let child = remote.child;
         let ender = Ender {
             inner: child.clone_killer(),
             holders: self.clone(),
@@ -625,31 +650,30 @@ impl Holders {
             address: entry.address.clone(),
             armed: armed.clone(),
         };
-        let remote = Remote { child: Box::new(Held { child, ender }), ..attached.remote };
-        let (cols, rows) = (attached.state.cols, attached.state.rows);
-        let size = WindowSize { num_cols: cols, num_lines: rows, ..GUESS };
-        let title = attached.state.title;
+        let remote = Remote { child: Box::new(Held { child, ender }), ..remote };
         let on_holder = OnHolder {
             holders: self.clone(),
             leaf: leaf.to_owned(),
             address: entry.address.clone(),
             armed,
         };
-        Ok(Hold { remote, size, title, on_holder })
+        Hold { remote, size, title, on_holder }
     }
 
-    /// The registry; empty when there is none yet. One that cannot be read is an error: it is
-    /// never written over.
+    /// The registry, without the holders this run ended; empty when there is none yet. One that
+    /// cannot be read is an error: it is never written over.
     fn read(&self) -> io::Result<BTreeMap<String, Entry>> {
-        read_registry(&self.dir)
+        let mut all = read_registry(&self.dir)?;
+        take_out(&mut all, &lock(&self.ended));
+        Ok(all)
     }
 
     /// One change of the registry, written whole.
-    // shortcut: a synced write on the caller's thread, the UI's when a pane opens or closes;
-    // step 6 measures closing a tab of many.
     fn change(&self, edit: impl FnOnce(&mut BTreeMap<String, Entry>)) -> io::Result<()> {
-        let _one = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all = self.read()?;
+        let _one = lock(&self.registry);
+        let mut all = read_registry(&self.dir)?;
+        let ended = std::mem::take(&mut *lock(&self.ended));
+        take_out(&mut all, &ended);
         edit(&mut all);
         let text = serde_json::to_vec_pretty(&all).map_err(io::Error::other)?;
         write_atomic(&self.dir.join(REGISTRY), &text)
@@ -659,32 +683,167 @@ impl Holders {
     /// Leaf `leaf`'s holder at `address` ends by its process, and only then its entry goes
     /// (#809): a kill queued on its connection may never be written before the app ends, and a
     /// holder never runs on that no entry names. Its socket goes too: it cannot remove it itself.
-    fn end_one(&self, leaf: &str, address: &str) -> io::Result<()> {
+    fn end_one(self: &Arc<Self>, leaf: &str, address: &str) -> io::Result<()> {
         let entry = self.read()?.remove(leaf).filter(|entry| entry.address == address);
-        if let Some(entry) = entry.filter(Entry::runs) {
+        let Some(entry) = entry else { return Ok(()) };
+        if entry.runs() {
             end_process(entry.holder);
             trunkr_holder::transport::remove(&entry.address);
         }
-        self.forget(leaf, address)
+        self.forget(leaf, address);
+        Ok(())
     }
 
     /// Leaf `leaf`'s entry goes, if it is still the holder at `address` (a pane started again
-    /// has a new one by the time the old terminal ends).
-    fn forget(&self, leaf: &str, address: &str) -> io::Result<()> {
-        self.change(|all| {
-            if all.get(leaf).is_some_and(|entry| entry.address == address) {
-                all.remove(leaf);
+    /// has a new one by the time the old terminal ends). For this run at once, in the file with
+    /// all that go about now in one write off the caller's thread, the UI's when panes close. An
+    /// app that ends before leaves the entry of a holder that runs no more, which the next start
+    /// passes over.
+    fn forget(self: &Arc<Self>, leaf: &str, address: &str) {
+        let mut ended = lock(&self.ended);
+        ended.push((leaf.to_owned(), address.to_owned()));
+        if ended.len() > 1 {
+            return;
+        }
+        drop(ended);
+        let holders = Arc::downgrade(self);
+        let write = std::thread::Builder::new().name("holders-ended".into()).spawn(move || {
+            std::thread::sleep(ENDED_WAIT);
+            if let Some(holders) = holders.upgrade() {
+                holders.write_ended();
             }
-        })
+        });
+        if write.is_err() {
+            self.write_ended();
+        }
+    }
+
+    /// The entries of the holders this run ended go from the file now.
+    fn write_ended(&self) {
+        if !lock(&self.ended).is_empty() {
+            let _ = self.change(|_| {});
+        }
     }
 }
 
-/// Data folder `dir`'s registry ([`Holders::read`]).
+fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `all` without the entries `ended` names, by leaf and address.
+fn take_out(all: &mut BTreeMap<String, Entry>, ended: &[(String, String)]) {
+    for (leaf, address) in ended {
+        if all.get(leaf).is_some_and(|entry| entry.address == *address) {
+            all.remove(leaf);
+        }
+    }
+}
+
+/// The end of a terminal on a holder that runs but did not answer, or whose token does not open:
+/// it says so and its connection is lost at once, with no exit, so its pane attaches again until
+/// it works (#809), and a close of it ends the holder.
+fn unreached(entry: &Entry) -> Remote {
+    Remote {
+        reader: Box::new(io::Cursor::new(UNREACHED)),
+        writer: Box::new(io::sink()),
+        resize: Box::new(|_| {}),
+        child: Box::new(Unreached(entry.process.map(|(pid, _)| pid))),
+        before: Before::default(),
+    }
+}
+
+/// The program of a holder that did not answer, by its pid where the registry has it.
+#[derive(Clone, Debug)]
+struct Unreached(Option<u32>);
+
+impl ChildKiller for Unreached {
+    fn kill(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+impl Child for Unreached {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.wait().map(Some)
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        Err(io::Error::new(io::ErrorKind::NotConnected, "its holder did not answer"))
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        self.0
+    }
+
+    #[cfg(windows)]
+    fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        None
+    }
+}
+
+/// Data folder `dir`'s registry ([`Holders::read`]). An entry that does not read (a newer
+/// build's) goes, the others stay. `InvalidData`: it is no registry at all; any other error says
+/// nothing about it (a virus scanner has it open), so it is asked for a few times.
 fn read_registry(dir: &Path) -> io::Result<BTreeMap<String, Entry>> {
-    match std::fs::read(dir.join(REGISTRY)) {
-        Ok(text) => serde_json::from_slice(&text).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e),
+    let file = dir.join(REGISTRY);
+    let mut tries = 0;
+    let text = loop {
+        match std::fs::read(&file) {
+            Ok(text) => break text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) if tries == 5 => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+        tries += 1;
+    };
+    let all: BTreeMap<String, Value> = serde_json::from_slice(&text)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let entry = |(leaf, entry): (String, Value)| match serde_json::from_value(entry) {
+        Ok(entry) => Some((leaf, entry)),
+        Err(e) => {
+            log::error!("the kept terminal of {leaf} does not read: {e}");
+            None
+        }
+    };
+    Ok(all.into_iter().filter_map(entry).collect())
+}
+
+/// The session's terminals that run on from before, by leaf, as the registry names them at a
+/// start: none of their programs is started a second time beside itself, nor its conversation
+/// resumed, where this run cannot show them.
+#[derive(Default)]
+pub struct RunsOn(BTreeMap<String, Entry>);
+
+impl RunsOn {
+    /// Those of `leaves`, from data folder `dir`'s registry. `None`: it does not say, so any of
+    /// them may run on. One that is no registry (a disk fault, a hand edit) is set aside: later
+    /// panes have a new one. From before the system started it names none: no holder outlives that.
+    pub fn of(dir: &Path, leaves: &[String]) -> Option<RunsOn> {
+        let e = match read_registry(dir) {
+            Ok(mut all) => {
+                all.retain(|leaf, _| leaves.contains(leaf));
+                return Some(RunsOn(all));
+            }
+            Err(e) => e,
+        };
+        let file = dir.join(REGISTRY);
+        log::error!("the kept terminals could not be read: {e}");
+        let old = before_boot(&file);
+        if e.kind() == io::ErrorKind::InvalidData
+            && let Err(e) = set_aside(&file)
+        {
+            log::error!("{REGISTRY} was not set aside: {e}");
+        }
+        old.then(RunsOn::default)
+    }
+
+    /// Whether `leaf`'s still runs.
+    pub fn runs(&self, leaf: &str) -> bool {
+        self.0.get(leaf).is_some_and(|entry| entry.runs() && entry.program_runs())
     }
 }
 
@@ -758,8 +917,8 @@ fn tools_folder(sock_dir: &Path, dir: &Path, short: Option<&Path>, name: &str) -
     path.parent().filter(|folder| *folder != sock_dir).map(Path::to_path_buf)
 }
 
-/// "Delete my data" (#806), once the app was found not running: every holder data folder `dir`'s
-/// registry names ends, its program with it. Nothing of the data folder is deleted here: its own
+/// "Delete my data" (#806) and every other uninstall (`--end-kept-terminals`), once the app was
+/// found not running: every holder data folder `dir`'s registry names ends, its program with it. Nothing of the data folder is deleted here: its own
 /// delete follows no link and tries again while the holders' copies are let go (`uninstall`).
 /// The sockets' folder outside it goes here (#1164), which that delete does not reach.
 pub fn end_for_uninstall(dir: &Path) {
@@ -1112,9 +1271,9 @@ pub(crate) mod tests {
     use trunkr_term::{SpawnSpec, Terminal};
 
     use super::{
-        BINARY, Ender, Entry, FOLDER, GUESS, HELPER, Hold, Holders, OnHolder, REGISTRY, SEAL_TAG,
-        TOOLS_TAG, bin_name, copy_binary, end_for_uninstall, identity, sealed_text, socket_folders,
-        this_boot, tools_folder, tools_identity, yes_kept,
+        BINARY, Ender, Entry, FOLDER, GUESS, HELPER, Hold, Holders, OnHolder, REGISTRY, RunsOn,
+        SEAL_TAG, TOOLS_TAG, bin_name, copy_binary, end_for_uninstall, identity, sealed_text,
+        socket_folders, this_boot, tools_folder, tools_identity, yes_kept,
     };
 
     /// A line the shell answers with 37035, which neither the line nor a prompt shows.
@@ -1196,7 +1355,7 @@ pub(crate) mod tests {
         holders.end_with_panes();
         let spec =
             SpawnSpec { program: shell(), args: Vec::new(), cwd: dir.into(), env: Vec::new() };
-        let hold = holders.spawn("pane-1", &spec, GUESS, ThemeId::default()).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, ThemeId::default()).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         (holders, hold, Reap(entry))
     }
@@ -1397,7 +1556,7 @@ pub(crate) mod tests {
         let cwd = root.path().into();
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd, env: Vec::new() };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         assert_eq!(entry.bin, holders.binary().as_deref().and_then(bin_name), "its folder named");
@@ -1507,11 +1666,14 @@ pub(crate) mod tests {
                 all.insert("pane-1".into(), entry("new", start));
             })
             .unwrap();
-        holders.forget("pane-1", "old").unwrap();
+        holders.forget("pane-1", "old");
         let all = holders.read().unwrap();
         assert!(all.contains_key("pane-1"), "the old terminal's end leaves the new one");
-        holders.forget("pane-1", "new").unwrap();
-        assert!(holders.read().unwrap().is_empty());
+        holders.forget("pane-1", "new");
+        assert!(holders.read().unwrap().is_empty(), "gone at once for this run");
+        let file = || std::fs::read_to_string(dir.path().join(REGISTRY)).unwrap();
+        assert!(file().contains("pane-1"), "written once for all that end about now");
+        assert!(soon(|| !file().contains("pane-1")));
     }
 
     /// A holder no tab names, as a start finds one (#809): process `pid` stands in for it.
@@ -1528,6 +1690,11 @@ pub(crate) mod tests {
                 all.insert(key.to_owned(), entry);
             })
             .unwrap();
+    }
+
+    /// The program of the holder of `key` started on `account`.
+    pub(crate) fn name_account(holders: &Holders, key: &str, account: &str) {
+        holders.change(|all| all.get_mut(key).unwrap().account = Some(account.into())).unwrap();
     }
 
     /// Process `pid` named as the program of the holder of `key` (#869).
@@ -1618,7 +1785,7 @@ pub(crate) mod tests {
             cwd: root.path().into(),
             env: vec![],
         };
-        let hold = holders.spawn("pane-1", &spec, GUESS, ThemeId::default()).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, ThemeId::default()).unwrap();
         let reap = Reap(holders.read().unwrap().remove("pane-1").expect("in the registry"));
         let watched = |pid: u32| {
             let start = trunkr_askpass::peer::root(pid).unwrap().1;
@@ -1708,6 +1875,7 @@ pub(crate) mod tests {
             bin: None,
             process: None,
             boot: this_boot().map(Into::into),
+            account: None,
             program: PathBuf::new(),
             cwd: PathBuf::new(),
             started: 0,
@@ -1758,7 +1926,7 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let token = "0".repeat(64);
-        assert!(holders.register("pane-1", &spec, &token, "nowhere", (me, me)).is_err());
+        assert!(holders.register("pane-1", None, &spec, &token, "nowhere", (me, me)).is_err());
         let keys: Vec<String> = holders.read().unwrap().into_keys().collect();
         assert_eq!(keys, [format!("pane-1@{me}")]);
     }
@@ -1812,18 +1980,62 @@ pub(crate) mod tests {
             assert!(holders.tools_of(&entry).is_none());
         }
 
-        // One that runs but opens to nothing is not attached to, and stays for step 5's card
-        // under a name no leaf has.
+        // One that runs but opens to nothing gets nothing sent, and stays its leaf's: the pane
+        // says that it runs on, and tries again.
         let foreign = Entry { token: seal("hunter2"), ..mine(start) };
         holders
             .change(|all| {
                 all.insert("pane-1".into(), foreign);
             })
             .unwrap();
-        assert!(holders.attach("pane-1").is_none());
-        let all = holders.read().unwrap();
-        assert!(!all.contains_key("pane-1"), "the leaf's next holder does not take its place");
-        assert!(all.contains_key(&format!("pane-1@{}", std::process::id())));
+        let kept = holders.attach("pane-1").expect("its pane shows that it runs");
+        assert!(holders.read().unwrap().contains_key("pane-1"));
+        let theme = *ThemeId::default().terminal();
+        let (wake, woken) = async_channel::bounded(1);
+        let (terminal, on_holder) = kept.hold.terminal(theme, wake, None).unwrap();
+        assert!(soon(|| woken.is_closed()), "its connection is lost, so the pane tries again");
+        assert!(shows(&terminal, "still runs"), "{:?}", terminal.screen_rows());
+        assert!(terminal.exit_code().is_none(), "not shown as ended");
+        let (wake, _woken) = async_channel::bounded(1);
+        assert_eq!(on_holder.reattach(theme, wake).err(), Some(true), "it runs on");
+    }
+
+    /// What a start without holders of its own goes by: a leaf whose terminal runs on is named,
+    /// and a registry that does not say so names none for sure. An entry that does not read takes
+    /// no other with it; what is no registry at all is set aside, so later panes have a new one.
+    #[test]
+    fn a_start_knows_which_terminals_run_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let holders = fake(dir.path());
+        let (_, start) = me();
+        holders
+            .change(|all| {
+                all.insert("runs".into(), mine(start));
+                all.insert("ended".into(), mine(start + 1));
+                all.insert("odd".into(), mine(start));
+                all.insert("no-tab".into(), mine(start));
+            })
+            .unwrap();
+        let file = dir.path().join(REGISTRY);
+        let mut all: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        all["odd"]["holder"] = "of a later build".into();
+        std::fs::write(&file, all.to_string()).unwrap();
+        let leaves = ["runs", "ended", "odd"].map(String::from);
+        let of = || RunsOn::of(dir.path(), &leaves);
+        let runs_on = of().expect("it reads");
+        assert!(runs_on.runs("runs"));
+        assert!(!runs_on.runs("ended") && !runs_on.runs("no-tab"));
+        assert_eq!(holders.running(), 2, "the entries that read are still known");
+
+        std::fs::write(&file, b"{ half").unwrap();
+        assert!(of().is_none(), "any may run on");
+        assert!(!file.exists(), "set aside");
+        assert!(of().is_some_and(|runs_on| !runs_on.runs("runs")));
+        std::fs::write(&file, b"{ half").unwrap();
+        let long_ago = std::time::SystemTime::now() - super::since_boot() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
+        assert!(of().is_some(), "no terminal outlives the system's start");
     }
 
     /// What keeps the data folder where it is at a start (`crate::rename`): a holder that runs, and
@@ -1864,7 +2076,6 @@ pub(crate) mod tests {
         let file = dir.path().join(REGISTRY);
         std::fs::write(&file, b"{ half").unwrap();
         assert!(holders.read().is_err());
-        assert!(holders.forget("pane-1", "here").is_err());
         assert!(holders.change(|all| all.clear()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{ half");
         std::fs::remove_file(&file).unwrap();
@@ -1887,7 +2098,7 @@ pub(crate) mod tests {
         ];
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd: dir.path().into(), env };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         assert!(entry.runs());
@@ -1973,7 +2184,7 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         let (wake, woken) = async_channel::bounded(1);
@@ -2046,7 +2257,7 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         let (wake, _woken) = async_channel::bounded(1);
@@ -2082,8 +2293,8 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let first = holders.spawn("pane-1", &spec(1), GUESS, theme).unwrap();
-        let second = holders.spawn("pane-2", &spec(2), GUESS, theme).unwrap();
+        let first = holders.spawn("pane-1", None, &spec(1), GUESS, theme).unwrap();
+        let second = holders.spawn("pane-2", None, &spec(2), GUESS, theme).unwrap();
         let all = holders.read().unwrap();
         let mut entries: Vec<Entry> = all.values().cloned().collect();
         // Their programs, watched as a holder is: the pid with its start.
@@ -2123,9 +2334,9 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let _one = holders.spawn("pane-1", &spec, GUESS, theme).unwrap();
-        let _nine = holders.spawn("pane-9", &spec, GUESS, theme).unwrap();
-        let _ten = holders.spawn("pane-10", &spec, GUESS, theme).unwrap();
+        let _one = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
+        let _nine = holders.spawn("pane-9", None, &spec, GUESS, theme).unwrap();
+        let _ten = holders.spawn("pane-10", None, &spec, GUESS, theme).unwrap();
         let entries: Vec<Entry> = holders.read().unwrap().values().cloned().collect();
         let _reap: Vec<Reap> = entries.iter().cloned().map(Reap).collect();
         // Lost ones get names no pane has: a new tab's pane-9 or pane-10 takes no entry over.
@@ -2201,7 +2412,7 @@ pub(crate) mod tests {
         let cwd = root.path().into();
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd, env: Vec::new() };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         let own = socket_folders(&dir, Some(short.as_path())).remove(1);
@@ -2244,7 +2455,7 @@ pub(crate) mod tests {
         std::fs::create_dir(&dir).unwrap();
         let holders = fake(&dir);
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd: dir.clone(), env: vec![] };
-        let Err(why) = holders.spawn("pane-1", &spec, GUESS, ThemeId::default()) else {
+        let Err(why) = holders.spawn("pane-1", None, &spec, GUESS, ThemeId::default()) else {
             panic!("a holder without a socket");
         };
         let why = why.to_string();

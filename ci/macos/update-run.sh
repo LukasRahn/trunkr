@@ -150,24 +150,24 @@ say "the key's partitions: $partitions"
 cp "$work/keep/Cargo.toml" crates/app/Cargo.toml
 cp "$work/keep/Cargo.lock" Cargo.lock
 
-# --- the feed: latest-mac.yml as the release writes it, signed with the throwaway key -------
+# --- the feed: trunkr-mac.yml as the release writes it, signed with the throwaway key -------
 dist=$work/dist-0.0.2
 dmg=Trunkr-0.0.2-universal.dmg
 sha512=$(openssl dgst -sha512 -binary "$dist/$dmg" | base64)
 size=$(stat -f %z "$dist/$dmg")
 printf '%s\n' 'version: 0.0.2' 'files:' "  - url: $dmg" "    sha512: $sha512" "    size: $size" \
-  "path: $dmg" "sha512: $sha512" "releaseDate: '2026-01-01T00:00:00.000Z'" > "$dist/latest-mac.yml"
+  "path: $dmg" "sha512: $sha512" "releaseDate: '2026-01-01T00:00:00.000Z'" > "$dist/trunkr-mac.yml"
 UPDATE_SIGNING_KEY=$(cat "$work/test-key.pem") UPDATE_TEST_PUBKEY=$(cat "$work/test-pub.pem") \
-  node ci/installer/sign-release.mjs "$dist/latest-mac.yml"
+  node ci/installer/sign-release.mjs "$dist/trunkr-mac.yml"
 feed=$work/feed
 mkdir -p "$feed/releases/latest/download" "$feed/releases/download/v0.0.2"
-cp "$dist/latest-mac.yml" "$feed/releases/latest/download/"
+cp "$dist/trunkr-mac.yml" "$feed/releases/latest/download/"
 cp "$dist/$dmg" "$feed/releases/download/v0.0.2/"
 node ci/installer/serve-feed.mjs "$feed" "$port" > "$work/feed.log" 2>&1 &
 server=$!
 url=http://127.0.0.1:$port/releases/
 for _ in $(seq 30); do
-  curl -fsS -o /dev/null "${url}latest/download/latest-mac.yml" && break
+  curl -fsS -o /dev/null "${url}latest/download/trunkr-mac.yml" && break
   sleep 1
 done
 

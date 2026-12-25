@@ -288,7 +288,7 @@ impl Updater {
         }
     }
 
-    /// The macOS updater: `latest-mac.yml`, the dmg, and the swap of the bundle `mac.exe` runs in.
+    /// The macOS updater: `trunkr-mac.yml`, the dmg, and the swap of the bundle `mac.exe` runs in.
     pub fn with_mac(mut self, mac: MacTarget) -> Updater {
         self.mac = Some(mac);
         self

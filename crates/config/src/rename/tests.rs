@@ -177,17 +177,18 @@ fn a_stop_after_any_change_is_finished_by_the_next_start() {
 }
 
 /// A kept terminal runs from the old data folder, and its programs work in the old home: all of it
-/// stays, but the config's name.
+/// stays, the config's name too. The older app started again must find it: without one it would run
+/// on defaults and sync those, and the next start here would delete what it does not know from
+/// every device.
 #[test]
 fn a_running_holder_puts_the_move_off() {
     let user = User::with_older_install();
-    let want = user.moved();
+    let (before, want) = (files(user.root.path()), user.moved());
     let run = settle(&user.places, false, &|dir| dir == user.places.old_data, &mut |_| {}).unwrap();
     assert_eq!(run.data_dir, user.places.old_data);
     assert!(run.old_home && run.instance.is_some());
-    assert!(config_path(&run.data_dir).ends_with(names::CONFIG_FILE));
+    assert_eq!(files(user.root.path()), before);
     assert!(sync_reset_marker(&config_path(&run.data_dir)).is_file());
-    assert!(run.data_dir.join(names::OLD_SKILLS_DIR).is_dir());
     assert!(!user.places.data.exists() && !user.places.home.exists());
     assert_eq!(user.places.in_use(), (user.places.old_data.clone(), true));
     drop(run);
@@ -225,7 +226,14 @@ fn a_folder_in_use_is_moved_by_a_later_start() {
     let run = user.start();
     assert_eq!(run.data_dir, user.places.old_data);
     assert!(!run.old_home && run.instance.is_some(), "the lock is taken again");
-    assert!(user.places.home.join(PROFILES).join("work/.credentials.json").is_file());
+    let work = user.places.home.join(PROFILES).join("work");
+    assert!(work.join(".credentials.json").is_file());
+    // The account's plugins are where it is now, not where it was.
+    for file in ["installed_plugins.json", "known_marketplaces.json"] {
+        let text = fs::read_to_string(work.join("plugins").join(file)).unwrap();
+        assert!(!text.contains(names::OLD_HOME_DIR), "{text}");
+    }
+    assert!(config_path(&run.data_dir).ends_with(names::OLD_CONFIG_FILE));
     drop((run, key));
     user.start();
     assert_eq!(files(user.root.path()), want);

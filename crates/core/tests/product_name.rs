@@ -21,6 +21,11 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("README.md", &["~-releases"]),
     ("ci/installer/electron-builder.yml", &["~-releases"]),
     ("crates/update/src/feed.rs", &["~-releases"]),
+    // The older app's program, which the setup asks to close; `takeover.test.mjs` holds it to
+    // `names.rs`.
+    ("ci/installer/build/installer.nsh", &["\"~\""]),
+    // That app's own signed feed, carried on as it is.
+    ("ci/installer/older-app/latest-mac.yml", &["~-0.63.0-universal.dmg"]),
     // Scripts that run in the agents, out of reach of a Rust constant, and answer for a pane from
     // under the former name; a test holds them to `names.rs` (`trunkr_pulse`).
     ("crates/pulse/hook.cjs", &["777;~;", "~-pulse", "~_", "called ~"]),
