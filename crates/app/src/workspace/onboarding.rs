@@ -128,7 +128,7 @@ impl Onboarding {
         Onboarding { welcome: None, tour: None, spots: Spots::default() }
     }
 
-    /// The tour is up: a split it demonstrates offers no workspace.
+    /// The tour is up.
     pub(super) fn touring(&self) -> bool {
         self.tour.is_some()
     }

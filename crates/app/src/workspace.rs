@@ -1974,7 +1974,6 @@ impl Workspace {
         if let Some(root) = self.moved_root(self.active, launch.cwd.as_deref(), cx) {
             launch.cwd = Some(root.into());
         }
-        let before = layout::panes(self.tabs.active()).len();
         // In the tab first: a pane of a workspace starts with the workspace's command and shell.
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, dir, id, &launch) {
@@ -1983,11 +1982,6 @@ impl Workspace {
         }
         self.start_pane(id, launch, window, cx);
         self.activate(id, window, cx);
-        // A plain tab that grows from one pane to two by a split is offered as a workspace, but not
-        // by the tour's demo split.
-        if before == 1 && !self.onboarding.touring() {
-            self.prompt_save_tab(id, window, cx);
-        }
     }
 
     fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
