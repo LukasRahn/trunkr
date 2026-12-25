@@ -69,7 +69,7 @@ const SMALL: f32 = 0.2;
 /// The list of servers gets a search over it from this many on.
 const MANY: usize = 12;
 /// The placeholder of a "Run on open" box (this page's and Settings').
-pub(crate) const COMMANDS_EXAMPLE: &str = "one command per line, e.g.\ncd apps/web\nnpm run dev";
+pub(crate) const COMMANDS_EXAMPLE: &str = "One command per line, e.g.\ncd apps/web\nnpm run dev";
 /// What the command of every pane is about.
 const RUNS_TIP: &str = "One command per line, run in order when the tab opens. A pane on a server runs \
     only its own.";
@@ -500,7 +500,7 @@ impl Wizard {
         let seq = self.check_seq;
         let target = resolve_folder_input(raw, &self.folder, &self.pickers.home, WINDOWS);
         let Some(target) = target else {
-            return self.set_missing(Some(raw.trim()), cx);
+            return self.set_missing(true, cx);
         };
         self.checking = true;
         self.folder_field.update(cx, |f, cx| f.set_text(&target, cx));
@@ -519,7 +519,7 @@ impl Wizard {
         }
         self.checking = false;
         let create = std::mem::take(&mut self.create_after);
-        self.set_missing((!ok).then_some(target.as_str()), cx);
+        self.set_missing(!ok, cx);
         if ok {
             self.folder = target;
             if create {
@@ -529,13 +529,12 @@ impl Wizard {
     }
 
     /// The field turns red over a folder that is not there.
-    fn set_missing(&mut self, folder: Option<&str>, cx: &mut Context<Self>) {
-        match folder {
-            Some("") => self.problem.set("Type a folder"),
-            Some(folder) => self.problem.set(format!("Folder not found: {folder}")),
-            None => self.problem.clear(),
+    fn set_missing(&mut self, missing: bool, cx: &mut Context<Self>) {
+        self.problem.clear();
+        if missing {
+            self.problem.set("This folder does not exist");
         }
-        self.folder_field.update(cx, |f, cx| f.set_invalid(folder.is_some(), cx));
+        self.folder_field.update(cx, |f, cx| f.set_invalid(missing, cx));
         cx.notify();
     }
 
@@ -549,7 +548,7 @@ impl Wizard {
             return self.close_suggestions(cx);
         }
         if self.problem.is_set() {
-            self.set_missing(None, cx);
+            self.set_missing(false, cx);
         }
         let base = completion(&raw, &self.folder, &self.pickers.home, WINDOWS);
         let Some(base) = base.filter(|base| !is_network_path(&base.dir)) else {
@@ -734,7 +733,7 @@ impl Wizard {
         }
         let Pickers { targets, groups, accounts, default_account, .. } = &self.pickers;
         if !targets.is_empty() {
-            let mut names: Vec<SharedString> = vec!["This computer".into()];
+            let mut names: Vec<SharedString> = vec!["This PC".into()];
             names.extend(targets.iter().map(|t| SharedString::from(visible_name(&t.name))));
             names.extend(groups.iter().map(|(name, targets)| {
                 let count = group_pane_count(targets.len());
@@ -777,7 +776,7 @@ impl Wizard {
         picks
     }
 
-    /// Entry `index` of the server list: this computer, a server, or a whole group.
+    /// Entry `index` of the server list: this PC, a server, or a whole group.
     fn pick_server(&mut self, index: usize, cx: &mut Context<Self>) {
         let servers = self.pickers.targets.len();
         if index > servers {
@@ -808,6 +807,16 @@ impl Wizard {
         let target =
             self.pickers.targets.iter().find(|t| ssh_ref_json(&t.reference) == *reference)?;
         target.init_command.clone()
+    }
+
+    /// What pane `index` runs when the tab opens: its own command, else on a server the server's, here
+    /// the one for all panes.
+    fn runs(&self, index: usize, meta: &PaneMeta, cx: &App) -> Option<String> {
+        let all = || match meta.ssh {
+            Some(_) => self.on_connect(index),
+            None => Some(self.start.read(cx).text(cx).to_string()),
+        };
+        meta.start_command.clone().or_else(all)
     }
 
     fn box_of(&self, which: Runs) -> &Entity<TextArea> {
@@ -1080,8 +1089,8 @@ impl Wizard {
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
         });
-        let runs = start_command_lines(meta.start_command.as_deref());
-        let runs = (!small && !runs.is_empty()).then(|| {
+        let runs = start_command_lines(self.runs(i, &meta, cx).as_deref());
+        let runs = (!small && shows.is_none() && !runs.is_empty()).then(|| {
             cut_text(("wiz-pane-runs", i), visible_name(&runs.join(" \u{23ce} ")))
                 .font_family(mono_font())
                 .text_size(px(tokens::UI_FONT_XS))
@@ -1296,8 +1305,9 @@ impl Render for Wizard {
         // As tall as what it holds, so the actions sit right under it; a page taller than the window
         // scrolls above them, and they stay at the window's foot.
         let page = trunkr_ui::ScrollArea::new("wiz-scroll", &self.scroll).fit().child(page);
+        // `tabbing`'s context too: an element has one, and the last one set counts.
         tabbing(div())
-            .key_context("Wizard")
+            .key_context("Wizard UiTabbing")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
@@ -1605,12 +1615,12 @@ mod tests {
     }
 
     /// The page of a new saved tab in a window of `width`.
-    fn page<'a>(
+    fn page(
         start: WizardStart,
         pickers: Pickers,
         width: f32,
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<Wizard>, &'a mut gpui::VisualTestContext) {
+        cx: &mut TestAppContext,
+    ) -> (Entity<Wizard>, &mut gpui::VisualTestContext) {
         cx.update(trunkr_ui::init);
         cx.update(|cx| cx.bind_keys(bindings()));
         let (wizard, cx) =
@@ -1790,11 +1800,11 @@ mod tests {
             })
         });
         let typed = format!("{root}{MAIN_SEPARATOR}sr");
+        cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
-            wizard.update(cx, |w, cx| {
-                window.focus(&w.folder_field.focus_handle(cx), cx);
-                w.folder_field.update(cx, |f, cx| f.set_text(&typed, cx));
-            })
+            let field = wizard.read(cx).folder_field.clone();
+            assert!(field.focus_handle(cx).is_focused(window), "Tab does not leave Name");
+            field.update(cx, |f, cx| f.set_text(&typed, cx));
         });
         drawn(cx);
         let names = |cx: &mut gpui::VisualTestContext| {

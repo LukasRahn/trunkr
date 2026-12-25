@@ -94,9 +94,9 @@ pub(super) fn add_to_codex(window: &mut Window, cx: &mut App) {
 fn codex_said(written: &crate::agent_tools::CodexWritten, library: bool) -> String {
     let file = written.file.display();
     let said = match (written.changed, library) {
-        (true, false) => format!("Added to {file}: new Codex sessions get the tools"),
+        (true, false) => format!("Added to {file}: Codex has the tools from its next start"),
         (false, false) => format!("{file} has Trunkr's tools already"),
-        (true, true) => format!("Updated {file}: new Codex sessions get these servers"),
+        (true, true) => format!("Updated {file}: Codex has these servers from its next start"),
         (false, true) => format!("{file} is up to date"),
     };
     match written.taken.as_slice() {
@@ -2211,7 +2211,7 @@ impl Workspace {
             Card::HandOff { path, cwd, title, .. } => {
                 // Without Pulse nothing would see the new agent ready, and it would never hear.
                 if !crate::pulse::enabled(cx) {
-                    return Err("Not started: Pulse is off".into());
+                    return Err("Not started: Agent status is off".into());
                 }
                 // Gone since the ask: it would start beside the asking agent, in that one's files.
                 if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
@@ -2844,7 +2844,7 @@ impl Workspace {
     ) {
         use trunkr_pulse::handoff::HANDOFFS_DIR;
         if !crate::pulse::enabled(cx) {
-            let why = "Trunkr's Pulse is off: it could not tell when a new agent is ready.";
+            let why = "Trunkr's Agent status is off: it could not tell when a new agent is ready.";
             return self.refuse(pane, &reply, why);
         }
         if !self.panes.contains_key(&pane) || self.tabs.tab_of(pane).is_none() {
@@ -7758,7 +7758,7 @@ pub(super) mod tests {
         };
         cx.update(|_, cx| view.read(cx).launcher.agent_tools().unwrap().mark_asking(1));
         let off = done(&view, hand("# Fix login"), cx);
-        assert!(off.is_error && off.text.contains("Pulse is off"), "{off:?}");
+        assert!(off.is_error && off.text.contains("Agent status is off"), "{off:?}");
         assert!(!asking(&view, 1, cx), "refused: the question is free");
         cx.update(|_, cx| {
             let config = data.path().join(trunkr_core::names::CONFIG_FILE);

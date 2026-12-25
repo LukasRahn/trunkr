@@ -760,7 +760,7 @@ impl Home {
                 this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
             }));
         // The launcher's own SSH scope: hosts, profiles and ad-hoc user@host in one place.
-        let ssh = row("ssh", icons::SERVER, "SSH", "Connect to a host")
+        let ssh = row("ssh", icons::SERVER, "SSH", "Connect to a server")
             .on_click(ask(OpenPicker { query: "@".into() }));
         let actions = actions
             .child(hovering("add-project", add, action_look(t)))

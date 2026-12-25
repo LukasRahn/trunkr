@@ -70,7 +70,7 @@ play() {
   chmod 700 "$home/r"
   if [ ! -f "$home/data/$config" ]; then
     cat > "$home/data/$config" <<'EOF'
-{"settings":{"titleBarCat":false,"discordPresence":false,"sounds":false},"ui":{"welcomeSeen":true,"tourDone":true,"syncOn":["themes"]}}
+{"settings":{"titleBarCat":false,"discordPresence":false,"sounds":false},"ui":{"syncOn":["themes"]}}
 EOF
   fi
   # A GNOME desktop, so the keystore is the Secret Service (never KWallet), in a short runtime

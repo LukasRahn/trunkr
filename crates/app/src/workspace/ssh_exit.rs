@@ -247,11 +247,9 @@ fn look_of(ended: &Ended) -> EndedLook {
             (message.clone(), vec![(Press::Again, label)])
         }
         EndedState::Exited { code: Some(code) } => {
-            (format!("Session exited (code {code})"), vec![(Press::Again, "Restart")])
+            (format!("Exited (code {code})"), vec![(Press::Again, "Restart")])
         }
-        EndedState::Exited { code: None } => {
-            ("Session ended".into(), vec![(Press::Again, "Restart")])
-        }
+        EndedState::Exited { code: None } => ("Ended".into(), vec![(Press::Again, "Restart")]),
     };
     EndedLook { message, detail: ended.detail.clone(), buttons }
 }
@@ -366,7 +364,7 @@ mod tests {
         let state = super::EndedState::Exited { code: Some(130) };
         ws_state.ended = Some(super::Ended { detail: None, state });
         let look = super::look_of(ws_state.ended.as_ref().unwrap());
-        assert_eq!(look.message, "Session exited (code 130)");
+        assert_eq!(look.message, "Exited (code 130)");
         assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
         assert_eq!(super::exited_label(Some(3)), "Exited (3)");
     }
@@ -377,7 +375,7 @@ mod tests {
     fn a_shell_that_ended_without_a_code_says_session_ended() {
         let state = super::EndedState::Exited { code: None };
         let look = super::look_of(&super::Ended { detail: None, state });
-        assert_eq!(look.message, "Session ended");
+        assert_eq!(look.message, "Ended");
         assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
         assert_eq!(super::exited_label(None), "Ended");
     }
@@ -554,7 +552,7 @@ mod tests {
     }
 
     /// #424: a local pane (its launch has no target) whose shell never started says why, with
-    /// Retry, not "Session exited".
+    /// Retry, not "Exited".
     #[gpui::test]
     fn a_local_pane_that_never_started_says_why(cx: &mut gpui::TestAppContext) {
         let (view, cx) = setup(cx);

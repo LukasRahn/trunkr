@@ -124,7 +124,7 @@ show_tooltips = false
 EOF
 
 cat > "$data/$(stored CONFIG_FILE)" <<'EOF'
-{"settings":{"pulse":{"enabled":true},"agentTools":true,"agentToolsAllowAll":true,"discordPresence":true,"sounds":true,"titleBarCat":false},"ui":{"welcomeSeen":true,"tourDone":true}}
+{"settings":{"pulse":{"enabled":true},"agentTools":true,"agentToolsAllowAll":true,"discordPresence":true,"sounds":true,"titleBarCat":false}}
 EOF
 
 node "$here/model.mjs" 8789 "$out" > "$out/model.log" 2>&1 &

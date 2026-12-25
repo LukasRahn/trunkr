@@ -189,15 +189,17 @@ impl Home {
     }
 
     /// The calendar `width` wide: as many weeks as fit, up to a year, today's last. `None` where
-    /// Claude Code never worked, or before the first read on this device has ended.
+    /// Claude Code never worked; the first read on this device keeps its place until that is known,
+    /// so no list moves under the pointer.
     pub(super) fn render_calendar(
         &self,
         width: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let record = cx.try_global::<Activity>()?.record.clone()?;
-        if !record.days.values().any(Day::active) {
+        let activity = cx.try_global::<Activity>()?;
+        let record = activity.record.clone()?;
+        if !activity.reading && !record.days.values().any(Day::active) {
             return None;
         }
         let title = section_title("Activity", None, t);
@@ -448,10 +450,14 @@ mod tests {
         assert_eq!(at(cx), before, "let go");
     }
 
-    /// Where Claude Code never worked there is no calendar of empty squares.
+    /// Where Claude Code never worked there is no calendar of empty squares; its place is kept until
+    /// the first read says so.
     #[gpui::test]
     fn without_a_day_of_work_there_is_no_calendar(cx: &mut TestAppContext) {
         let (_, cx) = home_with(Record { days: BTreeMap::new(), read_at: 1.0 }, cx);
+        assert!(cx.debug_bounds(square(Local::now().date_naive())).is_some());
+        cx.update(|_, cx| cx.global_mut::<Activity>().reading = false);
+        draw(cx);
         assert!(cx.debug_bounds(square(Local::now().date_naive())).is_none());
         assert!(cx.debug_bounds("home-streak").is_none());
     }

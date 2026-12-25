@@ -57,7 +57,7 @@ impl Workspace {
             "Keep terminals running?",
             vec![
                 Choice::new("Cancel", ChoiceKind::Normal, Answer::Cancel),
-                Choice::new("End", ChoiceKind::Danger, Answer::End),
+                Choice::new("End", ChoiceKind::Normal, Answer::End),
                 Choice::new("Keep", ChoiceKind::Primary, Answer::Keep),
             ],
         );

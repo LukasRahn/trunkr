@@ -266,7 +266,7 @@ pub fn ended_message(reason: Stopped, code: i64) -> String {
             format!("{base}. Auto-reconnect gave up after {MAX_ATTEMPTS} failed attempts")
         }
         Stopped::Flapping => format!(
-            "{base}. Auto-reconnect stopped after {MAX_RECONNECTS} reconnects; this host keeps dropping the session"
+            "{base}. Auto-reconnect stopped after {MAX_RECONNECTS} reconnects; this server keeps dropping it"
         ),
         Stopped::CleanExit | Stopped::Auth => base,
     }
