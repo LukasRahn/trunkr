@@ -109,15 +109,17 @@ pub(crate) fn load_from(native: &Path, p: Platform) -> ConfigFile {
     match file.fallback {
         Fallback::None => {}
         Fallback::Missing => log::warn!("no config yet, running on defaults"),
+        Fallback::Repaired { .. } => {
+            log::error!("config: {:?}, a part is the default", file.fallback)
+        }
         // Visible without RUST_LOG (env_logger shows errors only by default).
         _ => log::error!("config: {:?}, running on defaults", file.fallback),
     }
     file
 }
 
-/// What the window says once it opens when the config it runs on is not the user's: the file
-/// could not be read or was damaged (the app runs on defaults). The log has the details; `None`
-/// when all is well.
+/// What the window says once it opens when the config it runs on is not the user's, or not all of
+/// it: the file could not be read or was damaged. The log has the details; `None` when all is well.
 pub fn load_warning(cx: &gpui::App) -> Option<String> {
     startup_warning(&cx.try_global::<AppConfig>()?.0.fallback)
 }
@@ -133,6 +135,13 @@ fn startup_warning(fallback: &Fallback) -> Option<String> {
         Fallback::Corrupt { backup: Some(bak) } => {
             let name = bak.file_name().map(|n| n.to_string_lossy().into_owned());
             Some(format!("Settings file damaged. Using defaults, old one kept as {}", name?))
+        }
+        Fallback::Repaired { backup: None } => {
+            Some("Part of the settings file is damaged. Not saving".into())
+        }
+        Fallback::Repaired { backup: Some(bak) } => {
+            let name = bak.file_name().map(|n| n.to_string_lossy().into_owned());
+            Some(format!("Part of the settings file was damaged. Old one kept as {}", name?))
         }
         Fallback::None | Fallback::Missing => None,
     }
@@ -293,8 +302,12 @@ pub(crate) mod tests {
         let kept = startup_warning(&Fallback::Corrupt { backup: None }).unwrap();
         assert!(kept.contains("damaged") && kept.contains("not saving"));
         let bak = PathBuf::from("dir").join(format!("{CONFIG_FILE}.bak"));
-        let moved = startup_warning(&Fallback::Corrupt { backup: Some(bak) }).unwrap();
-        assert!(moved.ends_with(&format!("kept as {CONFIG_FILE}.bak")), "{moved}");
+        let copied = Fallback::Repaired { backup: Some(bak.clone()) };
+        for kept in [Fallback::Corrupt { backup: Some(bak) }, copied] {
+            let said = startup_warning(&kept).unwrap();
+            assert!(said.ends_with(&format!("kept as {CONFIG_FILE}.bak")), "{said}");
+        }
+        assert!(startup_warning(&Fallback::Repaired { backup: None }).unwrap().contains("Not sav"));
     }
 
     /// #1127: WHEN the app starts on a computer that has the data folder of the app before this one THEN it

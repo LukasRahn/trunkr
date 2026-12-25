@@ -56,7 +56,7 @@ use trunkr_term::SpawnSpec;
 use zeroize::Zeroizing;
 
 use crate::agent_tools::{AgentTools, ServerStart, ToolRequest};
-use crate::holders::{Holders, KeptTools};
+use crate::holders::{Holders, KeptTools, MAY_RUN, RunsOn};
 
 /// A shell ready to start, and the lines to type into it once it runs.
 pub struct Launch {
@@ -107,7 +107,12 @@ impl Launch {
 pub struct Keep {
     pub holders: Arc<Holders>,
     pub leaf: String,
+    /// The account its program is to run on.
+    pub account: Option<String>,
 }
+
+/// Why a pane whose folder is not there does not start: its commands would run in the home folder.
+pub const NOT_HERE: &str = "The folder is not on this PC";
 
 type Which = Box<dyn Fn(&str) -> Option<PathBuf>>;
 /// Opens a stored secret (`apiKeyEnc`, `passwordEnc`). Shared with askpass, which opens a
@@ -198,6 +203,7 @@ pub struct Launcher {
     /// The data folder's holders (#765, flag `KEEP_TERMINALS`), for the run that owns it: every
     /// pane's program runs in one. `None`: in the app's pty.
     holders: Option<Arc<Holders>>,
+    runs_on: RunsOn,
 }
 
 /// The ids of the agents that can have accounts.
@@ -314,6 +320,7 @@ impl Launcher {
             skills: Vec::new(),
             plugins: Vec::new(),
             holders: None,
+            runs_on: RunsOn::default(),
         };
         launcher.reload(config);
         launcher
@@ -588,14 +595,20 @@ impl Launcher {
             guards: None,
             ssh_label: None,
             held,
-            keep: self.keep(id),
+            keep: self.keep(id, pane.account.as_deref()),
         }
     }
 
     /// Pane `id`'s holder to be, when its program is to outlive the app.
-    fn keep(&self, id: PaneId) -> Option<Keep> {
+    fn keep(&self, id: PaneId, account: Option<&str>) -> Option<Keep> {
         let holders = self.holders.clone()?;
-        Some(Keep { holders, leaf: layout::leaf_id(id) })
+        Some(Keep { holders, leaf: layout::leaf_id(id), account: account.map(Into::into) })
+    }
+
+    /// The session's terminals that run on from before and that this run, without holders of its
+    /// own, cannot show: while one does, its pane does not start.
+    pub fn leave_running(&mut self, runs_on: RunsOn) {
+        self.runs_on = runs_on;
     }
 
     /// The data folder's holders (#765): from now on every pane's program runs in one, and the
@@ -657,7 +670,8 @@ impl Launcher {
     }
 
     /// Pane `id` as [`Launcher::launch_in`] starts it, or with the system ssh when it has an SSH
-    /// target; `Err` says why that target does not connect (it never falls back to a shell).
+    /// target; `Err` says why it does not start: that target does not connect (it never falls back
+    /// to a shell), or its folder is not there (it never falls back to the home folder).
     /// `profiles`: `sshProfiles` as the config has them now.
     pub fn launch_pane(
         &self,
@@ -666,8 +680,13 @@ impl Launcher {
         workspace: &PaneLaunch,
         profiles: &[Value],
     ) -> Result<Launch, String> {
+        if self.runs_on.runs(&layout::leaf_id(id)) {
+            return Err(MAY_RUN.into());
+        }
+        let named = pane.cwd.as_deref().filter(|cwd| !cwd.as_os_str().is_empty());
         match &pane.ssh {
             Some(ssh) => self.launch_ssh(id, pane, ssh, profiles),
+            None if named.is_some_and(|cwd| !cwd.is_dir()) => Err(NOT_HERE.into()),
             None => Ok(self.launch_in(id, pane, workspace)),
         }
     }
@@ -765,7 +784,7 @@ impl Launcher {
             guards: Some(SshGuards::new(password, steps, 0)),
             ssh_label: self.ssh_label(pane, profiles),
             held,
-            keep: self.keep(id),
+            keep: self.keep(id, None),
         })
     }
 
@@ -1249,6 +1268,45 @@ mod tests {
         l.keep_terminals(Some(crate::holders::tests::fake(dir.path())));
         let keep = l.launch(4, &PaneLaunch::default()).keep.expect("in a holder");
         assert_eq!(keep.leaf, "pane-4");
+    }
+
+    /// WHEN a pane's folder is not there THEN nothing of it starts: its command never runs in the
+    /// home folder.
+    #[test]
+    fn a_pane_without_its_folder_starts_nothing() {
+        let l = confirmed(launcher(json!({"settings": {"startCommand": "ls"}}), None), &["ls"]);
+        let here = tempfile::tempdir().unwrap();
+        let start = |cwd: Option<&Path>| {
+            let pane = PaneLaunch { cwd: cwd.map(Into::into), ..PaneLaunch::default() };
+            l.launch_pane(1, &pane, &PaneLaunch::default(), &[]).map(|launch| launch.lines)
+        };
+        assert_eq!(start(Some(&here.path().join("gone"))), Err(super::NOT_HERE.into()));
+        for cwd in [Some(here.path()), Some(Path::new("")), None] {
+            assert_eq!(start(cwd), Ok(vec!["ls".into()]));
+        }
+    }
+
+    /// A run without holders of its own cannot show a terminal that runs on from before: its pane
+    /// starts nothing beside it, and starts again once it ended.
+    #[test]
+    fn a_pane_does_not_start_beside_its_terminal_from_before() {
+        use crate::holders::{RunsOn, tests};
+        let dir = tempfile::tempdir().unwrap();
+        let mut held = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+            .args(if cfg!(windows) { ["-n", "60", "127.0.0.1"].as_slice() } else { &["60"] })
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        tests::name_as(&tests::fake(dir.path()), "pane-1", held.id());
+        let mut l = launcher(json!({}), None);
+        l.leave_running(RunsOn::of(dir.path(), &["pane-1".into()]).unwrap());
+        let none = PaneLaunch::default();
+        let refused = |id| l.launch_pane(id, &none, &none, &[]).err();
+        let (its, other) = (refused(1), refused(2));
+        let _ = held.kill();
+        let _ = held.wait();
+        assert_eq!((its.as_deref(), other), (Some(crate::holders::MAY_RUN), None));
+        assert!(tests::soon(|| refused(1).is_none()), "it ended");
     }
 
     #[test]

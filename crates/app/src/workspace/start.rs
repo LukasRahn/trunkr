@@ -151,9 +151,13 @@ impl Workspace {
             self.launcher.ssh_ended(id);
         }
         let Some(pane) = self.panes.get_mut(&id) else { return };
+        let shell = shell.named(&pane.launch);
         pane.cwd = shell.cwd.clone();
         pane.account_error = shell.account_error.clone();
         pane.refusal = shell.refusal.clone();
+        if pane.refusal.is_some() || pane.account_error.is_some() {
+            pane.agent.not_started();
+        }
         pane.view.update(cx, |terminal, cx| terminal.started(shell, window, cx));
         cx.notify();
     }
@@ -291,8 +295,12 @@ mod tests {
                 Some(count) => beta["tree"] = side_by_side(dir.path(), count),
                 None => beta["grid"] = json!({"rows": 3, "cols": 4}),
             }
-            view.update(cx, |ws, _| ws.starts.on_thread = Some(held.starter()));
+            view.update(cx, |ws, cx| {
+                ws.starts.on_thread = Some(held.starter());
+                ws.refresh_missing(cx);
+            });
         });
+        cx.run_until_parked();
         (view, cx, dir, held)
     }
 
@@ -389,6 +397,50 @@ mod tests {
             panes.iter().all(|&p| screen(&view, p, cx).contains("runs in"))
         });
         assert_eq!(sent(&view, second, cx), "ls\r", "what was typed meanwhile reaches its program");
+    }
+
+    /// WHEN the folder of a pane is gone as it starts THEN the pane says so and names that folder,
+    /// nothing runs, and the conversation it was in is still saved for it.
+    #[gpui::test]
+    fn a_pane_without_its_folder_keeps_its_conversation(cx: &mut TestAppContext) {
+        let (view, cx, dir, held) = setup(cx, Some(1));
+        let pane = open(&view, cx)[0];
+        until(cx, "it runs", |cx| screen(&view, pane, cx).contains("runs in 1"));
+        let id = "019b5a00-0001-7222-8333-444455556666";
+        let thread = trunkr_pulse::agent_session::Thread::new(trunkr_pulse::Agent::Codex, id);
+        std::fs::remove_dir(dir.path().join("1")).unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.panes.get_mut(&pane).unwrap().agent.waits = thread)
+        });
+        for _ in 0..2 {
+            restart(&view, pane, dir.path(), 1, cx);
+        }
+        assert_eq!(held.log(), ["start 1", "end 1"], "nothing started without its folder");
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.panes[&pane].refusal.as_deref(), Some(crate::launch::NOT_HERE));
+            assert_eq!(ws.panes[&pane].cwd, dir.path().join("1"), "not the home folder");
+            assert_eq!(ws.panes[&pane].agent.remembered, None, "it is in none now");
+            assert!(ws.session_state().0.to_string().contains(id), "forgotten");
+        });
+    }
+
+    /// WHEN a saved tab whose folder is not on this device is opened THEN its place says so, and
+    /// no pane starts.
+    #[gpui::test]
+    fn a_saved_tab_without_its_folder_opens_its_empty_place(cx: &mut TestAppContext) {
+        let (view, cx, dir, held) = setup(cx, Some(1));
+        dir.close().unwrap();
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.refresh_missing(cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.tab_of_workspace("b"), None);
+            assert!(ws.projects.chosen.is_some(), "its place is in front");
+        });
+        assert!(held.log().is_empty());
     }
 
     /// #862: WHEN one pane's holder does not answer at its start THEN only that pane waits, and

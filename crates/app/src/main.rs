@@ -59,6 +59,7 @@ pub(crate) fn linux_app_id() -> Option<String> {
 /// which it shows notifications and groups windows; the installer's shortcuts carry the same one.
 pub(crate) const APP_ID: &str = "dev.trunkr.app";
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -653,6 +654,17 @@ fn main() {
     // The gallery shows no terminal, so it starts no shell.
     let start = (!options.gallery).then(|| {
         let mut saved = own_session.then(|| session::restore(&config.config)).flatten();
+        // The session's terminals that run on from before. Without holders of its own (no lock on
+        // the folder, no keystore) this run cannot show them, and must not start them again.
+        let leaves = saved
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .flat_map(|t| trunkr_core::tree::all_leaf_ids(&t.tree));
+        let leaves: Vec<String> = leaves.map(Into::into).collect();
+        let runs_on = match data_dir.as_deref().filter(|_| !leaves.is_empty()) {
+            Some(dir) => holders::RunsOn::of(dir, &leaves),
+            None => Some(holders::RunsOn::default()),
+        };
         let left = saved.as_mut().map(|s| s.leave_gone(|folder| Path::new(folder).is_dir()));
         // As this device connects with them: its own SSH key files (#569).
         let settings = config.config.get("settings");
@@ -665,12 +677,19 @@ fn main() {
         let resumes = saved.as_ref().and_then(|s| {
             resume::Resumes::plan(&config.config, s.sessions.clone(), left.unwrap_or_default())
         });
-        let start = (&launcher, profiles.as_slice(), resumes.as_ref(), &config.config);
+        let runs = |leaf: &str| runs_on.as_ref().is_none_or(|on| on.runs(leaf));
+        let start =
+            (&launcher, profiles.as_slice(), resumes.as_ref(), &config.config, &runs as &RunsOn);
         // The user's own window opens on Home where there is nothing to come back to; a run that
         // measures or tests has panes to look at.
         let fresh = if own_session { 0 } else { options.panes as PaneId };
-        start_panes(saved, fresh, &own, start, palette)
+        let started = start_panes(saved, fresh, &own, start, palette);
+        (started, runs_on)
     });
+    let (start, runs_on) = start.unzip();
+    if launcher.holders().is_none() {
+        launcher.leave_running(runs_on.flatten().unwrap_or_default());
+    }
     let paneless =
         |(tabs, _): &(Tabs, _)| tabs.iter().all(|t| layout::panes(t).is_empty()) && !own_session;
     if start.as_ref().is_some_and(paneless) {
@@ -682,9 +701,12 @@ fn main() {
     let (wake, woken) = async_channel::bounded::<()>(1);
     // Bring to front only for the run that owns the folder: one beside it would take its key.
     let owns_folder = instance.is_some();
-    if let Some(instance) = instance {
+    if let (Some(instance), Some(dir)) = (instance, data_dir.clone()) {
+        if !instance.is_reachable() {
+            log::warn!("a later start cannot bring this one forward yet");
+        }
         std::thread::spawn(move || {
-            instance.serve(|| {
+            instance.serve(&dir, || {
                 let _ = wake.try_send(());
             })
         });
@@ -805,10 +827,16 @@ fn main() {
 }
 
 /// How the start's shells are made: the launcher, `sshProfiles`, what the restore resumes
-/// (`resume`), and the config, whose workspaces give their panes a shell
-/// and a run-on-open command.
-type Start<'a> =
-    (&'a launch::Launcher, &'a [serde_json::Value], Option<&'a resume::Resumes>, &'a Config);
+/// (`resume`), the config, whose workspaces give their panes a shell
+/// and a run-on-open command, and which leaves' terminals still run, or may.
+type Start<'a> = (
+    &'a launch::Launcher,
+    &'a [serde_json::Value],
+    Option<&'a resume::Resumes>,
+    &'a Config,
+    &'a RunsOn<'a>,
+);
+type RunsOn<'a> = dyn Fn(&str) -> bool + 'a;
 
 /// The tabs to open and a shell for each of their panes: the saved session, or else one tab of
 /// `count` panes with the picks `own`, none for 0. A pane whose shell does not start says why in
@@ -834,15 +862,16 @@ fn start_panes(
     }
     let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
     // Fresh panes resume nothing.
-    start_shells(Tabs::new(&picks), (start.0, start.1, None, start.3), theme)
+    start_shells(Tabs::new(&picks), (start.0, start.1, None, start.3, &|_| false), theme)
 }
 
 /// A shell for every pane of `tabs`, in its leaf's folder with its shell and command, else its
 /// project's (an SSH leaf's ssh); one that does not start says why in its place, and only a
-/// pane without even that (no pty) is left out (logged). A browser pane gets none.
+/// pane without even that (no pty) is left out (logged). A browser pane gets none. A pane whose
+/// terminal ran on shows that one, and where it cannot, it starts nothing beside it.
 fn start_shells(
     mut tabs: Tabs,
-    (launcher, profiles, resumes, config): Start<'_>,
+    (launcher, profiles, resumes, config, runs): Start<'_>,
     theme: Palette,
 ) -> (Tabs, Vec<(PaneId, PaneLaunch, pane::Shell)>) {
     let no_shell = |id: &PaneId| tabs.leaf(*id).is_some_and(needs_no_shell);
@@ -851,6 +880,18 @@ fn start_shells(
         ids.iter().filter_map(|id| tabs.leaf(*id).map(PaneLaunch::of_leaf)).collect();
     launcher.settle_askpass(&leaves, profiles);
     let levels = workspace::projects::launches(config, &tabs);
+    // #765: the terminals that ran on, side by side: a silent holder takes up to 5 s, before the
+    // window.
+    let mut kept: HashMap<PaneId, holders::Kept> =
+        launcher.holders().map_or_else(HashMap::new, |holders| {
+            std::thread::scope(|scope| {
+                let attach =
+                    |&id: &PaneId| (id, scope.spawn(move || holders.attach(&layout::leaf_id(id))));
+                let tries: Vec<_> = ids.iter().map(attach).collect();
+                let answers = tries.into_iter().map(|(id, one)| (id, one.join().ok().flatten()));
+                answers.filter_map(|(id, kept)| Some((id, kept?))).collect()
+            })
+        });
     let mut ready = Vec::new();
     let mut shells = Vec::new();
     for id in ids {
@@ -861,10 +902,10 @@ fn start_shells(
         let workspace = tabs.tab_of(id).and_then(|i| levels.get(i)).cloned().unwrap_or_default();
         // #765: a pane whose program ran on in its holder shows it again, started and resumed
         // nothing; it still runs its Claude session, and its agents' tools answer again.
-        // shortcut: an SSH pane's askpass lease was spent at its login; the attaches go one after
-        // another, a silent holder taking up to 5 s, before the window: attach in the spawns'
-        // threads if a start is seen to wait.
-        if let Some(mut kept) = launcher.holders().and_then(|h| h.attach(&layout::leaf_id(id))) {
+        // shortcut: an SSH pane's askpass lease was spent at its login.
+        let kept = kept.remove(&id);
+        let runs = kept.is_some() || runs(&layout::leaf_id(id));
+        if let Some(mut kept) = kept {
             let label = launcher.ssh_label(&launch, profiles);
             let tools = kept.tools.take();
             match pane::Shell::kept(kept, label, theme.terminal) {
@@ -881,9 +922,14 @@ fn start_shells(
                 Err(e) => log::error!("pane {id}: its holder runs, but no terminal on it: {e:#}"),
             }
         }
-        let mut launched = launcher.launch_pane(id, &launch, &workspace, profiles);
+        let mut launched = match runs {
+            true => Err(holders::MAY_RUN.to_owned()),
+            false => launcher.launch_pane(id, &launch, &workspace, profiles),
+        };
         let resumed = match (&mut launched, resumes) {
             (Ok(started), Some(resumes)) => resumes.apply(id, &launch, started),
+            // It waits in the pane until that starts.
+            (Err(_), Some(resumes)) => resumes.session(id),
             _ => None,
         };
         let label = launcher.ssh_label(&launch, profiles);
@@ -913,6 +959,7 @@ fn start_shells(
                 if let Some(pid) = shell.pid() {
                     launcher.bind_pane(id, pid);
                 }
+                let shell = shell.named(&launch);
                 shells.push((id, launch, shell.resumed(resumed)));
             }
             Err(e) => {
@@ -1117,6 +1164,16 @@ mod tests {
         confirmed: bool,
         launcher: impl FnOnce(&super::Config) -> super::launch::Launcher,
     ) -> (super::Tabs, Vec<(super::PaneId, super::PaneLaunch, super::pane::Shell)>) {
+        restore_where(shell, confirmed, launcher, &|_| false)
+    }
+
+    /// [`restore`], with the leaves whose terminal from before runs on, or may.
+    fn restore_where(
+        shell: &str,
+        confirmed: bool,
+        launcher: impl FnOnce(&super::Config) -> super::launch::Launcher,
+        runs: &super::RunsOn,
+    ) -> (super::Tabs, Vec<(super::PaneId, super::PaneLaunch, super::pane::Shell)>) {
         use super::{PaneLaunch, Tabs};
         let mut config =
             trunkr_config::store::ConfigFile::detached(super::Platform::current()).config;
@@ -1131,7 +1188,7 @@ mod tests {
         tabs.open_tab(3, &PaneLaunch::default());
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
-        super::start_shells(tabs, (&launcher, &[], None, &config), theme)
+        super::start_shells(tabs, (&launcher, &[], None, &config, runs), theme)
     }
 
     /// #424: after a restart a workspace's panes start with its shell and run-on-open command,
@@ -1157,6 +1214,20 @@ mod tests {
         assert!(shell(1).lines().is_empty());
         assert_eq!(shell(1).held.as_deref(), Some("echo ws"));
         assert_eq!(shell(3).held, None, "a plain tab has no command");
+    }
+
+    /// WHEN a pane's terminal from before runs on, or may, and cannot be shown THEN the start opens
+    /// nothing beside it: no shell, no command.
+    #[test]
+    fn a_pane_whose_terminal_may_run_on_is_not_started_beside_it() {
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let launcher = |c: &super::Config| super::launch::Launcher::new(c, None, None);
+        let (tabs, shells) = restore_where(shell, true, launcher, &|leaf| leaf == "pane-1");
+        assert_eq!(super::layout::panes(tabs.iter().next().unwrap()), [1, 2]);
+        let shell = |id| &shells.iter().find(|(p, _, _)| *p == id).expect("kept").2;
+        assert_eq!(shell(1).refusal.as_deref(), Some(super::holders::MAY_RUN));
+        assert!(shell(1).lines().is_empty() && shell(1).pid().is_none());
+        assert_eq!(shell(2).refusal, None);
     }
 
     /// #424: a restored pane whose shell this machine lacks keeps its leaf (name, colour,
