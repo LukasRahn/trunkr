@@ -90,6 +90,8 @@ fn a_new_branch_is_published_under_its_own_name_and_then_only_pushed() {
     let here = &pair.here;
     // Made from the remote's main, which it follows until then.
     plain(&here.dir, &["checkout", "-q", "-b", "feat/x", "--track", "origin/main"]);
+    let at = stands(here);
+    assert_eq!((at.next_step(), at.fresh), (None, true), "nothing of its own to publish yet");
     here.write("a.txt", "mine\n");
     let mine = here.commit("mine");
     let at = stands(here);

@@ -30,6 +30,7 @@ pub mod keep_terminals;
 pub mod keybindings;
 pub mod layout;
 pub mod library_items;
+pub mod library_scope;
 pub mod links;
 pub mod markdown;
 pub mod mcp_import;

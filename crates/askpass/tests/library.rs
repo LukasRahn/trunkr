@@ -27,6 +27,7 @@ fn shell(id: &str, script: &str, on: bool) -> Server {
         },
         on,
         catalog: None,
+        scope: Default::default(),
     }
 }
 
@@ -37,7 +38,7 @@ fn app(dir: &std::path::Path, servers: Vec<Server>) -> ToolServer {
             return Outcome::error("not a server");
         }
         let open = |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}{k}"));
-        spawn_reply(&servers, args, open)
+        spawn_reply(&servers, &[], args, open)
     });
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     ToolServer::start(dir, move || Some(helper.clone()), handler).unwrap()
@@ -123,7 +124,7 @@ fn a_server_that_is_gone_or_off_starts_nothing() {
     let script = format!("echo ran > {}", marker.display());
     let server = app(dir.path(), vec![shell("off", &script, false)]);
     let env = pane(&server, 1);
-    for (id, why) in [("off", "switched off"), ("gone", "not in Trunkr's MCP library")] {
+    for (id, why) in [("off", "switched off"), ("gone", "not in Trunkr's Library")] {
         let out = launch(id, &env, "");
         assert!(!out.status.success(), "{id}");
         assert!(out.stdout.is_empty(), "{id}: {}", text(&out.stdout));

@@ -23,12 +23,14 @@ use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{Dir, PaneId, TabKey, and_more, is_new_title};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
 use trunkr_core::sidebar::{SidebarDrag, chosen_sidebar_width, sidebar_width_in};
+use trunkr_pulse::Key;
 use trunkr_pulse::state::{AgentState, roll_up};
 use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
     open_dropdown_above, turn, ui_font,
 };
 
+use super::pane_agent::BUSY_MS;
 use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
@@ -235,7 +237,8 @@ impl Workspace {
         // What a theme fills the sidebar with has no one colour to fade to.
         let goes_on = self.sidebar.goes_on() && crate::theme::style(cx).sidebar.is_none();
         let end = goes_on.then(|| fade_out(&t));
-        let library = Flags::this_build().mcp_library.then(|| library_row(&t, cx));
+        let library =
+            Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
         let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(
             div()
                 .relative()
@@ -622,13 +625,15 @@ impl Workspace {
     }
 
     /// Pane `id`'s agent by its mark ([`Workspace::agent_of`]); the spark for a program that
-    /// reports its status and is none of the catalog's (#759). `None`: no agent.
+    /// reports its status and is none of the catalog's (#759), while it runs. `None`: no agent.
     fn agent_mark_of(&self, id: PaneId, cx: &App) -> Option<PaneMark> {
         if let Some(def) = self.agent_of(id, cx) {
             return Some(PaneMark::Agent(def.id));
         }
         let info = self.pulse_of(id, cx)?;
-        (info.agent == trunkr_pulse::Agent::Program).then_some(PaneMark::Icon(icons::AGENT))
+        let ran = info.agent == trunkr_pulse::Agent::Program && info.key != Some(Key::Idle);
+        let view = self.panes.get(&id).filter(|_| ran)?.view.read(cx);
+        (view.runs_program(BUSY_MS) != Some(false)).then_some(PaneMark::Icon(icons::AGENT))
     }
 
     /// A tab row's title: the inline field while it is being renamed, else the name, which a
@@ -852,12 +857,12 @@ fn trunk(top: f32, bottom: f32, fill: Option<Rgba>, t: &ChromeTheme) -> Div {
 }
 
 /// The way to the Library, at the foot.
-fn library_row(t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    row("library-row", Inset::TOP, None, t)
+fn library_row(shows: bool, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    row("library-row", Inset::TOP, shows.then_some(t.bg_active), t)
         .debug_selector(|| "library-row".into())
         .cursor_pointer()
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.open_mcp_library(&super::settings::OpenMcpLibrary, window, cx)
+            this.show_library(None, window, cx);
         }))
         .child(icon(icons::NAV_LIBRARY, tokens::ICON).text_color(hsla(t.text_faint)))
         .child(name("Library".into(), &Cut::default(), false, t))

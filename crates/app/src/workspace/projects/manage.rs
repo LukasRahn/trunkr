@@ -278,7 +278,8 @@ impl Workspace {
         });
     }
 
-    /// Hides project `id`, on every device, or shows it again. Its tabs run on.
+    /// Hides project `id`, on every device, or shows it again. Its tabs run on. The user goes on to
+    /// the project beside it when they were in this one: no row of the list would be theirs.
     pub(in crate::workspace) fn hide_project(
         &mut self,
         id: &str,
@@ -290,8 +291,22 @@ impl Workspace {
             return flash_refused(window, cx, REMOVED);
         };
         let ids = project.entries.clone();
+        let built = &self.projects.built;
+        let shown = |p: &Project| !p.hidden;
+        let at = self.chosen_spot().filter(|_| hide && self.page.is_none()).map(|(at, _)| at);
+        let at = at.filter(|&at| shown(&built[at]) && built[at].entries == ids);
+        let beside = at.map(|at| {
+            let after = built[at + 1..].iter().position(shown).map(|next| at + 1 + next);
+            let next = after.or_else(|| built[..at].iter().rposition(shown));
+            next.and_then(|next| self.place_at((next, 0)))
+        });
         config::update(cx, |c| workspaces::set_hidden(c, &ids, hide).unwrap_or_else(|_| c.clone()));
         self.refresh_projects(cx);
+        match beside {
+            Some(Some(place)) => self.go_to_place(place, window, cx),
+            Some(None) => self.show_home(window, cx),
+            None => {}
+        }
         flash(window, cx, if hide { "Moved to Hidden" } else { "Shown again" });
         cx.notify();
     }

@@ -35,12 +35,13 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::icons::PaneMark;
+use crate::workspace::library;
 use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
     AddProject, CloneRepository, ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, GitFetch,
-    GitPull, GitPush, HideProject, NewAgent, NewSavedTab, NewTab, NewWorktree, OpenBlockPane,
-    OpenFolder, OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab,
-    SplitBrowser, SplitDown, SplitRight, SwitchBranch, SwitchPaneSsh, ToggleMaximize,
+    GitHistory, GitPull, GitPush, HideProject, NewAgent, NewSavedTab, NewTab, NewWorktree,
+    OpenBlockPane, OpenFolder, OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane,
+    ShowSideTab, SplitBrowser, SplitDown, SplitRight, SwitchBranch, SwitchPaneSsh, ToggleMaximize,
     ToggleSidePanel, ToggleSidebar, WriteCommit,
 };
 
@@ -349,6 +350,10 @@ impl Render for Picker {
                 cx.emit(PickerEvent::Closed(Some(Box::new(AddProject))));
             }))
             .child("+ Add project…");
+        // It stands in the list already, among the actions.
+        let listed = self.rows.iter().any(
+            |row| matches!(row, Row::Entry(entry) if matches!(entry.target, Target::Action { id: "add-project", .. })),
+        );
         let card = div()
             .id("picker")
             .key_context(CONTEXT)
@@ -364,7 +369,7 @@ impl Render for Picker {
             )
             .child(field_box(&self.input, focused, &t))
             .child(list_box("picker-list", &self.scroll, list))
-            .when(self.switch.is_none(), |card| card.child(add));
+            .when(self.switch.is_none() && !listed, |card| card.child(add));
         place_card(card, "picker-in", window, cx)
     }
 }
@@ -499,6 +504,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "git-pull" => Box::new(GitPull),
         "git-push" => Box::new(GitPush),
         "git-fetch" => Box::new(GitFetch),
+        "git-history" => Box::new(GitHistory),
         "git-switch" => Box::new(SwitchBranch),
         "memory" => Box::new(ShowSideTab { tab: "memory".into() }),
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
@@ -507,6 +513,11 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
         "browser-pane" => Box::new(SplitBrowser),
+        "library" => Box::new(library::OpenLibrary),
+        "library-servers" => Box::new(library::OpenServers),
+        "library-skills" => Box::new(library::OpenSkills),
+        "library-plugins" => Box::new(library::OpenPlugins),
+        "library-import" => Box::new(library::ImportServers),
         _ => return None,
     };
     Some(action)

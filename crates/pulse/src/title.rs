@@ -12,7 +12,14 @@
 //! A status another agent reported itself wins: Claude Code animates its title too, and its own
 //! lines say more. Only a pane where no agent reports, the last one's session ended, or Codex was
 //! already read keeps reading the title.
+//!
+//! A few other agents show their state as the title's first character. Which one means what stands
+//! in the catalog ([`TitleRule`]) and is read only in a pane that was started with that agent
+//! ([`rule_status`]): the characters are common ones, and another program's title says nothing.
 
+use trunkr_core::agents::TitleRule;
+
+use crate::program::{program_status, running};
 use crate::{Agent, Key, PulseInfo, Status};
 
 /// Whether `title` is Codex's while a turn runs: a Braille pattern (not the blank one) first, then
@@ -41,6 +48,35 @@ pub fn title_status(title: Option<&str>, current: Option<&PulseInfo>) -> Option<
     }
 }
 
+/// The new status of a pane started with the agent of `rule` after its title became `title`, with
+/// `current` the status it holds; `None` for no change. It is a program's status, whose end is
+/// noticed as any program's. At rest after work the turn is done; at rest after a question the user
+/// answered it with a no, and is there.
+pub fn rule_status(
+    rule: &TitleRule,
+    title: Option<&str>,
+    current: Option<&PulseInfo>,
+) -> Option<PulseInfo> {
+    let mark = title?.trim_start().chars().next();
+    let shows = |marks: &[char]| mark.is_some_and(|mark| marks.contains(&mark));
+    let was = current.filter(|_| running(current)).map(|c| c.status);
+    let (now, key, label) = if shows(rule.working) {
+        (Status::Working, Key::Tool, "Working")
+    } else if shows(rule.ask) {
+        (Status::Waiting, Key::Input, "Needs input")
+    } else if !rule.rest.is_empty() && !shows(rule.rest) {
+        return None;
+    } else if was? == Status::Working {
+        (Status::Done, Key::Done, "Done")
+    } else {
+        (Status::Idle, Key::Ready, "Ready")
+    };
+    if was == Some(now) {
+        return None;
+    }
+    program_status(PulseInfo { agent: Agent::Program, ..status(now, key, label) }, current)
+}
+
 fn status(status: Status, key: Key, label: &str) -> PulseInfo {
     PulseInfo {
         agent: Agent::Codex,
@@ -53,8 +89,9 @@ fn status(status: Status, key: Key, label: &str) -> PulseInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{spinner_title, title_status};
+    use super::{rule_status, spinner_title, title_status};
     use crate::{Agent, Key, PulseInfo, Status};
+    use trunkr_core::agents::{StateFrom, TitleRule, find};
 
     fn claude(status: Status, key: Key) -> PulseInfo {
         PulseInfo { status, key: Some(key), ..PulseInfo::default() }
@@ -87,6 +124,49 @@ mod tests {
         assert!(title_status(Some("\u{2807} proj"), Some(&ready)).is_some(), "the next turn");
         // A title without the spinner in a pane nobody spoke in says nothing.
         assert_eq!(title_status(Some("proj"), None), None);
+    }
+
+    fn rule_of(agent: &str) -> &'static TitleRule {
+        match &find(agent).unwrap().state {
+            StateFrom::Title(rule) => rule,
+            other => panic!("{agent}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_agents_first_character_is_its_state() {
+        let after = |agent: &str, titles: &[&str]| {
+            let mut current: Option<PulseInfo> = None;
+            for title in titles {
+                let next = rule_status(rule_of(agent), Some(title), current.as_ref());
+                current = next.or(current);
+            }
+            current.map(|info| (info.agent, info.status))
+        };
+        let is = |status| Some((Agent::Program, status));
+        let working = "\u{2726}  Working\u{2026} (shop)";
+        let silent = "\u{23f2}  Working\u{2026} (shop)";
+        let asks = "\u{270b}  Action Required (shop)";
+        let rest = "\u{25c7}  Ready (shop)";
+        assert_eq!(after("gemini", &[rest]), None, "nothing happened yet");
+        assert_eq!(after("gemini", &[rest, working]), is(Status::Working));
+        assert_eq!(after("gemini", &[silent]), is(Status::Working));
+        assert_eq!(after("gemini", &[working, asks]), is(Status::Waiting));
+        assert_eq!(after("gemini", &[working, asks, working, rest]), is(Status::Done));
+        assert_eq!(after("gemini", &[working, asks, rest]), is(Status::Idle));
+        assert_eq!(after("gemini", &[working, "PowerShell"]), is(Status::Working), "no word");
+        // Whatever else its title is, Qoder rests.
+        assert_eq!(after("qoder", &["shop"]), None);
+        assert_eq!(after("qoder", &["\u{2726} shop", "\u{25b2} shop"]), is(Status::Waiting));
+        assert_eq!(after("qoder", &["\u{2726} shop", "shop"]), is(Status::Done));
+
+        let gemini = rule_of("gemini");
+        let busy = rule_status(gemini, Some(working), None).unwrap();
+        assert_eq!(rule_status(gemini, Some(silent), Some(&busy)), None, "the same again");
+        assert_eq!(rule_status(gemini, None, Some(&busy)), None);
+        // An agent that reports itself wins.
+        let claude = claude(Status::Working, Key::Thinking);
+        assert_eq!(rule_status(gemini, Some(working), Some(&claude)), None);
     }
 
     /// Claude Code animates its title too: a pane where Claude reports keeps Claude's status.

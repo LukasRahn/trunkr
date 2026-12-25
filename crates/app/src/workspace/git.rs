@@ -34,7 +34,7 @@ use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::git_panel::Wanted;
 
 // The tab Git with the keyboard in the commit's message (the picker's Commit), or at one of its steps.
-actions!(workspace, [WriteCommit, GitPull, GitPush, GitFetch, SwitchBranch]);
+actions!(workspace, [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, SwitchBranch]);
 
 /// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
@@ -416,6 +416,15 @@ impl Workspace {
 
     pub(super) fn git_fetch(&mut self, _: &GitFetch, window: &mut Window, cx: &mut Context<Self>) {
         self.want_git(Wanted::Fetch, window, cx);
+    }
+
+    pub(super) fn git_history(
+        &mut self,
+        _: &GitHistory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.want_git(Wanted::History, window, cx);
     }
 
     pub(super) fn switch_branch(
@@ -997,6 +1006,202 @@ mod tests {
             let pane = view.read(cx).panes[&1].view.read(cx).focus_handle();
             assert!(pane.is_focused(window));
         });
+    }
+
+    type HistorySays = (Vec<String>, Option<(String, Vec<String>)>);
+
+    /// The history's rows, and the message and files of the picked commit.
+    fn history(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> HistorySays {
+        draw(cx);
+        cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).history_says(cx))
+    }
+
+    /// The part of the window named `kind` that stands for the commit `rev`.
+    fn of_commit(kind: &str, folder: &str, rev: &str) -> &'static str {
+        Box::leak(format!("{kind}-{}", git(folder, &["rev-parse", rev])).into_boxed_str())
+    }
+
+    /// The history lists what the branches lead to with their names, the changes above it; a commit
+    /// shows its message and files, a file its diff, and the keys lead on from there.
+    #[gpui::test]
+    fn the_history_leads_to_a_commit_and_its_diffs(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n"), ("b.txt", "b\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "a\n2\n").unwrap();
+        commit(shop, "b.txt", "c\n", "Both\n\nWhy it was done.");
+        git(shop, &["commit", "-qa", "--amend", "--no-edit"]);
+        git(shop, &["branch", "login"]);
+        commit(shop, "a.txt", "3\n", "Third");
+        let (view, cx) = tabs_in(&[shop], cx);
+        change(&view, cx, |ws, window, cx| ws.git_history(&GitHistory, window, cx));
+        let rows = ["[main] Third", "[login] Both", "first"];
+        assert_eq!(history(&view, cx), (rows.map(str::to_owned).to_vec(), None));
+
+        click(of_commit("git-commit", shop, "login"), cx);
+        let files = vec!["M a.txt".to_owned(), "M b.txt".to_owned()];
+        let said = Some(("Both\n\nWhy it was done.".to_owned(), files));
+        assert_eq!(history(&view, cx).1, said);
+        // The hash is copied whole, and the parent is a link.
+        click("git-history-copy", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(git(shop, &["rev-parse", "login"])));
+
+        click("git-commit-file-a.txt", cx);
+        let shown = |rows: &[&str]| Some(rows.iter().map(|row| (*row).to_owned()).collect());
+        assert_eq!(diff(&view, cx), shown(&["@Line 1", " a", "+2"]));
+        let tip = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let docs = ws.side.docs_in(ws.chosen_place().as_ref());
+                docs.first().map(|doc| doc.info.tip.to_string())
+            })
+        };
+        let short = &git(shop, &["rev-parse", "login"])[..7];
+        assert_eq!(tip(cx), Some(format!("a.txt \u{b7} {short}")));
+        // A commit is as it is: nothing of it is staged or discarded.
+        assert!(cx.debug_bounds("diff-hunk-0").is_none());
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(diff(&view, cx), shown(&["@Line 1", "-b", "+c"]));
+        assert_eq!(tip(cx), Some(format!("b.txt \u{b7} {short}")));
+
+        // From the list again: down to the first commit, whose file opens with Enter.
+        click(of_commit("git-parent", shop, "login^"), cx);
+        let first = |cx: &mut VisualTestContext| history(&view, cx).1.map(|(said, _)| said);
+        assert_eq!(first(cx).as_deref(), Some("first"));
+        cx.simulate_keystrokes("up up up");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_eq!(first(cx).as_deref(), Some("Third"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(diff(&view, cx), shown(&["@Line 1", "-a", "-2", "+3"]));
+        // Esc closes the diff, then the commit, then gives the keyboard back.
+        cx.simulate_keystrokes("escape");
+        assert_eq!((diff(&view, cx), first(cx).as_deref()), (None, Some("Third")));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(first(cx), None);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|window, cx| {
+            let pane = view.read(cx).panes[&1].view.read(cx).focus_handle();
+            assert!(pane.is_focused(window));
+        });
+    }
+
+    /// The changes stand over the history and lead to their list; what is committed anywhere in the
+    /// repository comes in by itself, and "This branch" leaves the others out.
+    #[gpui::test]
+    fn the_history_follows_the_repository(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop, side] = &folders(&dir, ["shop", "side"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::remove_dir(side).unwrap();
+        git(shop, &["worktree", "add", "-q", "-b", "agent", side]);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "mine\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-part-history", cx);
+        let rows = |cx: &mut VisualTestContext| history(&view, cx).0;
+        assert_eq!(rows(cx), ["Changes 1", "[main agent] first"]);
+        commit(side, "b.txt", "b\n", "By the agent");
+        cx.update(|window, _| window.activate_window());
+        cx.executor().advance_clock(Duration::from_secs(3));
+        assert_eq!(rows(cx), ["Changes 1", "[agent] By the agent", "[main] first"]);
+        click("git-history-scope", cx);
+        click("menu-row-1", cx);
+        assert_eq!(rows(cx), ["Changes 1", "[main] first"]);
+        click("git-history-changes", cx);
+        assert!(cx.debug_bounds("git-row-Changes-a.txt").is_some());
+        // Committed here: the changes are gone from above it.
+        git(shop, &["commit", "-qam", "Mine"]);
+        look_again(&view, cx);
+        click("git-part-history", cx);
+        assert_eq!(rows(cx), ["[main] Mine", "first"]);
+    }
+
+    /// "New branch here…" makes it at the commit and stays on the one that is checked out.
+    #[gpui::test]
+    fn a_branch_is_made_at_a_commit(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        let first = head(shop);
+        commit(shop, "a.txt", "b\n", "Second");
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-part-history", cx);
+        let row = cx.debug_bounds(of_commit("git-commit", shop, "HEAD^")).unwrap().center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        draw(cx);
+        // Copy hash, Copy message, a line, New branch here.
+        click("menu-row-1", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("first"));
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        draw(cx);
+        click("menu-row-3", cx);
+        assert_eq!(question(cx), Some(format!("New branch at {}", &first[..7])));
+        cx.simulate_input("old");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(history(&view, cx).0, ["[main] Second", "[old] first"]);
+        assert_eq!(git(shop, &["rev-parse", "old"]), first);
+        assert_eq!(git(shop, &["branch", "--show-current"]), "main");
+    }
+
+    /// The next pages come in on the way down, and a parent that is far below is read and picked.
+    #[gpui::test]
+    fn a_parent_far_below_is_read_and_picked(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        // 3,000 in a line, and beside it one from the first of them.
+        let mut lines = String::new();
+        let mut commit = |mark: usize, branch: &str, from: &str| {
+            let head = format!("commit refs/heads/{branch}\nmark :{mark}\n");
+            let who = format!("committer t <t@t> {} +0000\n", 1_800_000_000 + mark);
+            let said = format!("Number {mark}");
+            lines += &format!("{head}{who}data {}\n{said}\n{from}\n", said.len());
+        };
+        commit(1, "main", "from refs/heads/main^0\n");
+        (2..=3_000).for_each(|mark| commit(mark, "main", ""));
+        commit(3_001, "side", "from :1\n");
+        let file = dir.path().join("commits");
+        std::fs::write(&file, lines).unwrap();
+        let ran = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(shop)
+            .stdin(std::fs::File::open(&file).unwrap())
+            .status();
+        assert!(ran.unwrap().success());
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-part-history", cx);
+        let (rows, _) = history(&view, cx);
+        assert_eq!((rows.len(), rows[0].as_str()), (1_001, "[side] Number 3001"));
+        assert_eq!(rows[1_000], "End");
+        click(of_commit("git-commit", shop, "side"), cx);
+        click(of_commit("git-parent", shop, "side^"), cx);
+        let (rows, picked) = history(&view, cx);
+        assert_eq!((rows.len(), rows[3_001].as_str()), (3_002, "first"));
+        assert_eq!(picked.unwrap().0, "Number 1");
+        let row = cx.debug_bounds(of_commit("git-commit", shop, "side^"));
+        assert!(row.is_some(), "it is not in view");
+    }
+
+    #[gpui::test]
+    fn a_repository_without_a_commit_has_no_history(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        make(shop);
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(shop);
+        cx.update(|cx| use_git(Git::new(Box::new(run_git), store), cx));
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-part-history", cx);
+        assert_eq!(history(&view, cx), (vec![], None));
+        commit(shop, "a.txt", "a\n", "first");
+        look_again(&view, cx);
+        assert_eq!(history(&view, cx).0, ["[main] first"]);
     }
 
     /// "Stage hunk" stages the change it stands over and leaves the others, and "Unstage hunk" takes

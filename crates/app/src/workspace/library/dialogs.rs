@@ -1,0 +1,674 @@
+//! The Library's dialogs for MCP servers: install, a server of your own, edit, remove, the import
+//! from other apps, who gets one, and the servers of one project.
+//!
+//! Every install is the user's click on a dialog that shows the command or the address first.
+
+use std::rc::Rc;
+
+use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px};
+use trunkr_core::chrome::tokens;
+use trunkr_core::library_items::Kind;
+use trunkr_core::library_scope::Scope;
+use trunkr_core::mcp_import::Found;
+use trunkr_core::mcp_library::{self as library, Entry, EntryRun, Server};
+use trunkr_core::mcp_registry;
+use trunkr_ui::{
+    AreaLook, Checkbox, Choice, ChoiceKind, DialogOptions, TextArea, TextField, TextFieldOptions,
+    chrome, confirm, flash_refused, hsla, open_dialog,
+};
+
+use super::scope::{Place, ScopePick};
+use super::{dim, error_line, field_label, lacking, shown_command};
+use crate::mcp_library::{self as app, McpCatalog, OtherApp};
+
+pub(super) fn ask_remove(id: String, name: String, window: &mut Window, cx: &mut App) {
+    let title = format!("Remove {name}?");
+    let body = "Agents started from now on no longer have it. A key stored for it is deleted.";
+    confirm(window, cx, title, body, "Remove", "Cancel", move |remove, _, cx| {
+        if remove {
+            app::remove(cx, &id);
+        }
+    });
+}
+
+/// The install dialog of a catalog entry: what it runs, and a field for each thing it asks for.
+pub(super) struct InstallForm {
+    entry: Entry,
+    /// The installed server this dialog edits (#631); `None`: it installs the entry.
+    editing: Option<Server>,
+    fields: Vec<Entity<TextField>>,
+    lacking: Option<String>,
+    /// Who gets it, asked with the install; an edit leaves that as it is.
+    scope: Option<Entity<ScopePick>>,
+    pub(super) error: Option<SharedString>,
+}
+
+impl InstallForm {
+    /// `editing`: the installed server to change; its fields start with what was entered apart
+    /// from keys, and a key's field says that one is stored.
+    fn new(
+        entry: Entry,
+        editing: Option<Server>,
+        places: Vec<Place>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let typed = editing.as_ref().map(|s| library::typed_values(&entry, s)).unwrap_or_default();
+        let stored = editing.as_ref().map(library::stored_variables).unwrap_or_default();
+        let fields: Vec<Entity<TextField>> = entry
+            .inputs
+            .iter()
+            .map(|input| {
+                let was = typed.iter().find(|(k, _)| *k == input.key).map(|(_, v)| v.clone());
+                let kept = input.secret && stored.contains(&input.key);
+                let hint = match kept {
+                    true => "Stored \u{b7} leave empty to keep it".to_owned(),
+                    false => input.hint.clone().unwrap_or_default(),
+                };
+                let opts = TextFieldOptions {
+                    placeholder: hint.into(),
+                    // An edit shows what is there, not the catalog's default over it.
+                    initial: match (&editing, was) {
+                        (_, Some(was)) => was.into(),
+                        (Some(_), None) => "".into(),
+                        (None, None) => input.default.clone().into(),
+                    },
+                    masked: input.secret,
+                    ..Default::default()
+                };
+                cx.new(|cx| TextField::new(opts, cx))
+            })
+            .collect();
+        let missing = cx.try_global::<McpCatalog>().map(|s| s.missing.clone()).unwrap_or_default();
+        let lacking = lacking(entry.needs(), &missing);
+        // The command shown follows what is typed.
+        for field in &fields {
+            cx.observe(field, |_, _, cx| cx.notify()).detach();
+        }
+        let scope = editing.is_none().then(|| scope_pick(places, cx));
+        InstallForm { entry, editing, fields, lacking, scope, error: None }
+    }
+
+    #[cfg(test)]
+    pub(super) fn field(&self, at: usize) -> Entity<TextField> {
+        self.fields[at].clone()
+    }
+
+    /// What is typed in each field, by its input's key.
+    fn values(&self, cx: &App) -> Vec<(String, String)> {
+        let typed = self.fields.iter().map(|f| f.read(cx).text(cx).to_string());
+        self.entry.inputs.iter().map(|i| i.key.clone()).zip(typed).collect()
+    }
+
+    /// Installs the entry with what was typed; the reason when it is refused.
+    fn install(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let values = self.values(cx);
+        if let Some(server) = &self.editing {
+            let next = library::edited(&self.entry, &values, server, |key| app::seal(cx, key))?;
+            app::replace(cx, next.clone());
+            app::check(cx, &next);
+            return Ok(());
+        }
+        let planned = library::plan(&self.entry, &values)?;
+        let scope = chosen_scope(self.scope.as_ref(), cx)?;
+        let id = library::unique_id(&self.entry.id, &app::servers(cx));
+        let catalog = Some(self.entry.id.clone());
+        let mut server =
+            planned.server(id, self.entry.name.clone(), catalog, |key| app::seal(cx, key))?;
+        server.scope = scope;
+        app::add(cx, server.clone());
+        app::check(cx, &server);
+        Ok(())
+    }
+}
+
+impl Render for InstallForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let address = matches!(self.entry.run, EntryRun::Url(_));
+        let caption = if address { "Connects to" } else { "Runs on this computer" };
+        let keys = self.entry.inputs.iter().any(|i| i.secret);
+        let notes = match address {
+            true => vec!["Your agent asks you to sign in when it first uses it."],
+            false => keys
+                .then_some("Keys are stored encrypted, on this device only.")
+                .into_iter()
+                .chain([STARTED_ONCE])
+                .collect(),
+        };
+        let fields = self.entry.inputs.iter().zip(&self.fields).map(|(input, field)| {
+            div().child(field_label(input_label(input), &t)).child(field.clone())
+        });
+        let small = |text: String, color| {
+            div().text_size(px(tokens::UI_FONT_XS)).text_color(color).child(text)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .mb(px(12.0))
+            .child(dim(self.entry.description.clone(), &t))
+            .child(shown_command(caption, library::preview(&self.entry, &self.values(cx)), &t))
+            .children((self.entry.category == mcp_registry::CATEGORY).then(|| {
+                div()
+                    .debug_selector(|| "mcp-unreviewed".into())
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.warning))
+                    .child(mcp_registry::whose(&self.entry))
+            }))
+            .children(self.lacking.clone().map(|w| small(w, hsla(t.warning))))
+            .children(fields)
+            .children(self.scope.clone())
+            .child(
+                div()
+                    .debug_selector(|| "mcp-notes".into())
+                    .children(notes.into_iter().map(|n| small(n.into(), hsla(t.text_faint)))),
+            )
+            .children(error_line(self.error.clone(), &t))
+    }
+}
+
+/// A new program is started once by itself, so that its row says at once whether it works.
+const STARTED_ONCE: &str = "It is started once now to check it.";
+
+/// Who gets what is about to be added: everyone, until the user changes it.
+fn scope_pick(places: Vec<Place>, cx: &mut App) -> Entity<ScopePick> {
+    ScopePick::new(Scope::default(), None, places, false, cx)
+}
+
+/// What the user chose there; why not when nobody would get it.
+fn chosen_scope(pick: Option<&Entity<ScopePick>>, cx: &App) -> Result<Scope, String> {
+    let Some(pick) = pick.map(|pick| pick.read(cx)) else { return Ok(Scope::default()) };
+    match pick.problem(cx) {
+        Some(why) => Err(why.into()),
+        None => Ok(pick.scope.clone()),
+    }
+}
+
+/// A field's caption in the install dialog: a variable says its name, so what the server is
+/// given is never hidden behind a label (a default filled in included).
+pub(super) fn input_label(input: &library::Input) -> String {
+    // A registry's input is labelled with its name already.
+    let named = match input.arg || input.label == input.key {
+        true => input.label.clone(),
+        false => format!("{} \u{b7} {}", input.label, input.key),
+    };
+    match input.required {
+        true => named,
+        false => format!("{named} \u{b7} optional"),
+    }
+}
+
+/// The dialog that installs `entry`: nothing is stored before its "Install".
+pub(super) fn ask_install(
+    entry: Entry,
+    places: Vec<Place>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InstallForm> {
+    install_dialog(entry, None, places, window, cx)
+}
+
+/// The install dialog, or with `editing` the same dialog as an installed server's edit.
+pub(super) fn install_dialog(
+    entry: Entry,
+    editing: Option<Server>,
+    places: Vec<Place>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InstallForm> {
+    let (title, done) = match &editing {
+        Some(server) => (format!("Edit {}", server.name), "Save"),
+        None => (format!("Install {}", entry.name), "Install"),
+    };
+    let form = cx.new(|cx| InstallForm::new(entry, editing, places, cx));
+    let check = form.clone();
+    let mut install = Choice::new(done, ChoiceKind::Primary, true);
+    install.validate = Some(Rc::new(move |_: &mut Window, cx: &mut App| {
+        let Err(why) = check.update(cx, |form, cx| form.install(cx)) else { return true };
+        check.update(cx, |form, cx| {
+            form.error = Some(why.into());
+            cx.notify();
+        });
+        false
+    }));
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let mut opts = DialogOptions::new(title, vec![cancel, install]);
+    opts.content = Some(form.clone().into());
+    opts.close_button = true;
+    opts.focus = 1;
+    opts.focus_view = form.read(cx).fields.first().map(|f| f.focus_handle(cx));
+    opts.width = 480.0;
+    open_dialog(window, cx, opts, |_, _, _| {});
+    form
+}
+
+/// "Add custom…": a name, a command line or an address, and the variables it needs.
+pub(super) struct CustomForm {
+    /// The installed server this dialog edits (#631); `None`: it adds one.
+    editing: Option<Server>,
+    pub(super) name: Entity<TextField>,
+    pub(super) target: Entity<TextField>,
+    env: Entity<TextArea>,
+    /// Who gets it, as in the install dialog.
+    scope: Option<Entity<ScopePick>>,
+    pub(super) error: Option<SharedString>,
+}
+
+impl CustomForm {
+    /// `editing`: the installed server to change, its name and what it runs filled in. Its
+    /// variables are never shown: the field names them and keeps them while it stays empty.
+    fn new(editing: Option<Server>, places: Vec<Place>, cx: &mut Context<Self>) -> Self {
+        let field = |placeholder: &'static str, initial: String, cx: &mut Context<Self>| {
+            let opts = TextFieldOptions {
+                placeholder: placeholder.into(),
+                initial: initial.into(),
+                ..Default::default()
+            };
+            cx.new(|cx| TextField::new(opts, cx))
+        };
+        let stored = editing.as_ref().map(library::stored_variables).unwrap_or_default();
+        let env = cx.new(|cx| {
+            let mut area = TextArea::new(3, "", cx).look(AreaLook::Settings);
+            let hint = match stored.is_empty() {
+                true => "API_KEY=\u{2026}".to_owned(),
+                false => format!("Stored: {}. Leave empty to keep them.", stored.join(", ")),
+            };
+            area.set_placeholder(hint.into(), cx);
+            area
+        });
+        let name = editing.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        let target = editing.as_ref().map(library::edit_target).unwrap_or_default();
+        CustomForm {
+            name: field("My server", name, cx),
+            target: field("npx -y my-mcp-server   or   https://\u{2026}", target, cx),
+            env,
+            scope: editing.is_none().then(|| scope_pick(places, cx)),
+            editing,
+            error: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fill(form: &Entity<Self>, name: &str, target: &str, cx: &mut App) {
+        let (name_field, target_field) = (form.read(cx).name.clone(), form.read(cx).target.clone());
+        name_field.update(cx, |f, cx| f.set_text(name, cx));
+        target_field.update(cx, |f, cx| f.set_text(target, cx));
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let name = self.name.read(cx).text(cx).to_string();
+        let target = self.target.read(cx).text(cx).to_string();
+        let env = self.env.read(cx).text(cx).to_string();
+        if let Some(server) = &self.editing {
+            let seal = |key: &str| app::seal(cx, key);
+            let next = library::custom_edited(server, &name, &target, &env, seal)?;
+            app::replace(cx, next.clone());
+            app::check(cx, &next);
+            return Ok(());
+        }
+        let (name, planned) = library::custom(&name, &target, &env)?;
+        let scope = chosen_scope(self.scope.as_ref(), cx)?;
+        let id = library::unique_id(&library::slug(&name), &app::servers(cx));
+        let mut server = planned.server(id, name, None, |key| app::seal(cx, key))?;
+        server.scope = scope;
+        app::add(cx, server.clone());
+        app::check(cx, &server);
+        Ok(())
+    }
+}
+
+impl Render for CustomForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .mb(px(12.0))
+            .child(div().child(field_label("Name", &t)).child(self.name.clone()))
+            .child(div().child(field_label("Command or address", &t)).child(self.target.clone()))
+            .child(
+                div()
+                    .child(field_label("Variables \u{b7} optional, one NAME=value per line", &t))
+                    .child(self.env.clone()),
+            )
+            .children(self.scope.clone())
+            .child(
+                div()
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_faint))
+                    .child("Variables are stored encrypted, on this device only.")
+                    .child(div().child("A program is started once now to check it.")),
+            )
+            .children(error_line(self.error.clone(), &t))
+    }
+}
+
+pub(super) fn ask_custom(
+    places: Vec<Place>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<CustomForm> {
+    custom_dialog(None, places, window, cx)
+}
+
+/// The custom dialog, or with `editing` the same dialog as an installed server's edit.
+pub(super) fn custom_dialog(
+    editing: Option<Server>,
+    places: Vec<Place>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<CustomForm> {
+    let (title, done) = match &editing {
+        Some(server) => (format!("Edit {}", server.name), "Save"),
+        None => ("Add a custom server".to_owned(), "Add server"),
+    };
+    let form = cx.new(|cx| CustomForm::new(editing, places, cx));
+    let check = form.clone();
+    let mut add = Choice::new(done, ChoiceKind::Primary, true);
+    add.validate = Some(Rc::new(move |_: &mut Window, cx: &mut App| {
+        let Err(why) = check.update(cx, |form, cx| form.add(cx)) else { return true };
+        check.update(cx, |form, cx| {
+            form.error = Some(why.into());
+            cx.notify();
+        });
+        false
+    }));
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let mut opts = DialogOptions::new(title, vec![cancel, add]);
+    opts.content = Some(form.clone().into());
+    opts.close_button = true;
+    opts.focus = 1;
+    opts.focus_view = Some(form.read(cx).name.focus_handle(cx));
+    opts.width = 480.0;
+    open_dialog(window, cx, opts, |_, _, _| {});
+    form
+}
+
+/// An installed server's Edit (#631): the dialog it was installed with, when the catalog still
+/// has its entry and that entry asks for something; else the custom dialog.
+pub(super) fn ask_edit(server: Server, window: &mut Window, cx: &mut App) {
+    // The catalog's dialog only while the list still makes what is stored (#630).
+    let catalog = cx.try_global::<McpCatalog>().map(|state| &state.catalog);
+    let entry = catalog.and_then(|c| library::edit_entry(c, &server)).cloned();
+    match entry {
+        Some(entry) => {
+            install_dialog(entry, Some(server), Vec::new(), window, cx);
+        }
+        None => {
+            custom_dialog(Some(server), Vec::new(), window, cx);
+        }
+    }
+}
+
+/// A list of things to tick in a dialog: each a checkbox with its name and a line under it.
+fn tick_list(
+    name: &'static str,
+    rows: impl Iterator<Item = (String, String, bool)>,
+    toggle: impl Fn(usize, bool, &mut App) + Clone + 'static,
+) -> Div {
+    let rows = rows.enumerate().map(|(at, (title, line, ticked))| {
+        let toggle = toggle.clone();
+        let id = SharedString::from(format!("{name}-{at}"));
+        let selector = format!("{name}-{at}");
+        let boxed = Checkbox::new(id, ticked)
+            .title(title)
+            .subline(line)
+            .dense()
+            .on_toggle(move |on, _, cx| toggle(at, *on, cx));
+        div().debug_selector(move || selector.clone()).child(boxed)
+    });
+    div().flex().flex_col().gap(px(8.0)).children(rows)
+}
+
+/// The import dialog (#631): the servers other apps have on this computer, app by app, each
+/// with what it runs. Only what is ticked is installed.
+pub(super) struct ImportForm {
+    pub(super) apps: Vec<OtherApp>,
+    /// Per app, per server found: whether it is ticked.
+    pub(super) ticked: Vec<Vec<bool>>,
+    pub(super) error: Option<SharedString>,
+}
+
+impl ImportForm {
+    /// Everything is ticked but a server whose name one installed here has already.
+    fn new(apps: Vec<OtherApp>, cx: &mut Context<Self>) -> Self {
+        let installed = app::servers(cx);
+        let new = |found: &Found| !installed.iter().any(|s| s.id == library::slug(&found.name));
+        let ticked = apps.iter().map(|a| a.import.found.iter().map(new).collect()).collect();
+        ImportForm { apps, ticked, error: None }
+    }
+
+    /// Installs what is ticked; the reason when nothing is, or when one cannot be stored.
+    fn import(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let chosen: Vec<Found> = self
+            .apps
+            .iter()
+            .zip(&self.ticked)
+            .flat_map(|(app, ticked)| app.import.found.iter().zip(ticked))
+            .filter(|(_, ticked)| **ticked)
+            .map(|(found, _)| found.clone())
+            .collect();
+        if chosen.is_empty() {
+            return Err("Tick at least one server.".into());
+        }
+        app::import(cx, &chosen).map(|_| ())
+    }
+}
+
+impl Render for ImportForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let this = cx.weak_entity();
+        let apps = self.apps.iter().zip(&self.ticked).enumerate().map(|(at, (app, ticked))| {
+            let this = this.clone();
+            let rows = app.import.found.iter().zip(ticked);
+            let rows =
+                rows.map(|(found, ticked)| (found.name.clone(), found.planned.line(), *ticked));
+            let list =
+                tick_list(IMPORT_ROWS[at.min(IMPORT_ROWS.len() - 1)], rows, move |row, on, cx| {
+                    let _ = this.update(cx, |form, cx| {
+                        form.ticked[at][row] = on;
+                        form.error = None;
+                        cx.notify();
+                    });
+                });
+            let left_out = (app.import.left_out > 0).then(|| {
+                let text = match app.import.left_out {
+                    1 => "1 more cannot be taken over: it needs a header or a token there.".into(),
+                    n => format!(
+                        "{n} more cannot be taken over: they need a header or a token there."
+                    ),
+                };
+                div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(field_label(app.app, &t).mb(px(0.0)))
+                .child(list)
+                .children(left_out)
+        });
+        div()
+            .debug_selector(|| "mcp-import".into())
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .mb(px(12.0))
+            .children(apps)
+            .child(
+                div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(
+                    "Their variables are stored encrypted here. The other apps keep theirs.",
+                ),
+            )
+            .children(error_line(self.error.clone(), &t))
+    }
+}
+
+/// The names the import dialog's lists go by, one per app shown.
+const IMPORT_ROWS: [&str; 4] = ["mcp-import-0", "mcp-import-1", "mcp-import-2", "mcp-import-3"];
+
+/// "Import…": what the other apps on this computer have, or a word that they have nothing.
+pub(super) fn ask_import(window: &mut Window, cx: &mut App) {
+    let apps = app::found_elsewhere();
+    if apps.is_empty() {
+        return flash_refused(
+            window,
+            cx,
+            "No servers found in Claude Code, Claude Desktop, Cursor or Codex",
+        );
+    }
+    ask_import_of(apps, window, cx);
+}
+
+/// The import dialog for what `apps` have.
+pub(super) fn ask_import_of(
+    apps: Vec<OtherApp>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ImportForm> {
+    let form = cx.new(|cx| ImportForm::new(apps, cx));
+    let check = form.clone();
+    let mut import = Choice::new("Import", ChoiceKind::Primary, true);
+    import.validate = Some(Rc::new(move |_: &mut Window, cx: &mut App| {
+        let Err(why) = check.update(cx, |form, cx| form.import(cx)) else { return true };
+        check.update(cx, |form, cx| {
+            form.error = Some(why.into());
+            cx.notify();
+        });
+        false
+    }));
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let mut opts = DialogOptions::new("Import servers", vec![cancel, import]);
+    opts.content = Some(form.clone().into());
+    opts.close_button = true;
+    opts.focus = 1;
+    opts.width = 500.0;
+    open_dialog(window, cx, opts, |_, _, _| {});
+    form
+}
+
+/// A project's servers (#631): the installed ones, each ticked that its agents get.
+pub(in crate::workspace) struct ChoiceForm {
+    /// All ids of the project.
+    project: Vec<String>,
+    servers: Vec<Server>,
+    ticked: Vec<bool>,
+}
+
+impl ChoiceForm {
+    fn new(project: Vec<String>, cx: &mut Context<Self>) -> Self {
+        let servers = app::servers(cx);
+        let ticked = servers.iter().map(|s| s.scope.in_project(&project)).collect();
+        ChoiceForm { project, servers, ticked }
+    }
+
+    fn save(&self, cx: &mut App) {
+        let ticked = self.servers.iter().zip(&self.ticked).filter(|(_, on)| **on);
+        let ids: Vec<String> = ticked.map(|(s, _)| s.id.clone()).collect();
+        app::choose_for_project(cx, &self.project, &ids);
+    }
+}
+
+impl Render for ChoiceForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let this = cx.weak_entity();
+        let rows = self.servers.iter().zip(&self.ticked).map(|(server, ticked)| {
+            let line = match server.on {
+                true => server.line(),
+                false => format!("Switched off \u{b7} {}", server.line()),
+            };
+            (server.name.clone(), line, *ticked)
+        });
+        let list = tick_list("mcp-choice", rows, move |row, on, cx| {
+            let _ = this.update(cx, |form, cx| {
+                form.ticked[row] = on;
+                cx.notify();
+            });
+        });
+        let small = |text: &'static str| {
+            div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
+        };
+        let none = self.servers.is_empty();
+        div()
+            .debug_selector(|| "mcp-choice".into())
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .mb(px(12.0))
+            .child(if none { small("No servers yet: add them in the Library.") } else { list })
+            .child(small("For agents started from now on. Trunkr's own tools stay."))
+    }
+}
+
+/// "MCP servers…" in a project's menu: which of the installed servers its agents get. `project`:
+/// all its ids.
+pub(in crate::workspace) fn ask_project_servers(
+    project: Vec<String>,
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ChoiceForm> {
+    let form = cx.new(|cx| ChoiceForm::new(project, cx));
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let save = Choice::new("Save", ChoiceKind::Primary, true);
+    let mut opts = DialogOptions::new(format!("MCP servers for {name}"), vec![cancel, save]);
+    opts.content = Some(form.clone().into());
+    opts.close_button = true;
+    opts.focus = 1;
+    opts.width = 480.0;
+    let saved = form.clone();
+    open_dialog(window, cx, opts, move |save, _, cx| {
+        if save {
+            saved.update(cx, |form, cx| form.save(cx));
+        }
+    });
+    form
+}
+
+/// Who gets `title`, changed in a dialog; `keep` stores what was chosen. `kind`: a skill's or a
+/// plugin's; `None`: a server's.
+pub(super) fn ask_scope(
+    title: &str,
+    kind: Option<Kind>,
+    scope: Scope,
+    places: Vec<Place>,
+    keep: impl Fn(Scope, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ScopeForm> {
+    let pick = ScopePick::new(scope, kind, places, true, cx);
+    let form = cx.new(|_| ScopeForm { pick, error: None });
+    let check = form.clone();
+    let mut save = Choice::new("Save", ChoiceKind::Primary, true);
+    save.validate = Some(Rc::new(move |_: &mut Window, cx: &mut App| {
+        let chosen = chosen_scope(Some(&check.read(cx).pick), cx);
+        check.update(cx, |form, cx| {
+            form.error = chosen.as_ref().err().map(|why| why.clone().into());
+            cx.notify();
+        });
+        chosen.map(|scope| keep(scope, cx)).is_ok()
+    }));
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let mut opts = DialogOptions::new(format!("Who gets {title}?"), vec![cancel, save]);
+    opts.content = Some(form.clone().into());
+    opts.close_button = true;
+    opts.focus = 1;
+    open_dialog(window, cx, opts, |_, _, _| {});
+    form
+}
+
+pub(super) struct ScopeForm {
+    pick: Entity<ScopePick>,
+    pub(super) error: Option<SharedString>,
+}
+
+impl Render for ScopeForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let column = div().flex().flex_col().gap(px(tokens::SPACE_MD)).mb(px(tokens::SPACE_MD));
+        column.child(self.pick.clone()).children(error_line(self.error.clone(), &t))
+    }
+}

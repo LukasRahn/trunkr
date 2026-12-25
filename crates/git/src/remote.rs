@@ -92,6 +92,9 @@ impl There {
     }
 }
 
+/// What the branch everybody's work goes to is called where the remote does not say.
+const DEFAULTS: [&str; 2] = ["main", "master"];
+
 /// Where a checkout stands to its remotes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
@@ -106,6 +109,8 @@ pub struct Standing {
     pub set_upstream: bool,
     /// It followed the target, which is gone from the remote: its work was taken in there.
     pub removed: bool,
+    /// Not published, and without a commit another branch does not have: just made.
+    pub fresh: bool,
 }
 
 /// What is next once everything is committed.
@@ -123,10 +128,10 @@ impl Standing {
     pub fn next_step(&self) -> Option<Step> {
         self.branch.as_ref()?;
         let Some(target) = &self.target else {
-            return self.has_remote().then_some(Step::Publish);
+            return (self.has_remote() && !self.fresh).then_some(Step::Publish);
         };
         let Some(apart) = target.apart else {
-            return (!self.removed).then_some(Step::Publish);
+            return (!self.removed && !self.fresh).then_some(Step::Publish);
         };
         match (apart.ahead, apart.behind) {
             (0, 0) => {
@@ -317,8 +322,28 @@ impl Git {
             // Without any this is the clone of an empty repository.
             removed = !self.ask(at, &args)?.trim().is_empty();
         }
+        let fresh = target.as_ref().is_none_or(|to| to.apart.is_none())
+            && self.holds_nothing_new(at, branch, target.as_ref());
         let branch = Some(branch.to_owned());
-        Ok(Standing { remotes, branch, upstream: own.upstream, target, set_upstream, removed })
+        let upstream = own.upstream;
+        Ok(Standing { remotes, branch, upstream, target, set_upstream, removed, fresh })
+    }
+
+    /// Whether every commit of `branch` is on another branch, here or at a remote. Never of the one
+    /// everybody's work goes to: the others are made from that.
+    fn holds_nothing_new(&self, at: &RepoAt, branch: &str, target: Option<&There>) -> bool {
+        let default = match target {
+            Some(target) => self.is_default(at, target),
+            None => DEFAULTS.contains(&branch),
+        };
+        if default {
+            return false;
+        }
+        let (own, but) = (format!("refs/heads/{branch}"), format!("--exclude={branch}"));
+        let others = ["--not", &but, "--branches", "--remotes", "--"];
+        let args = [&["rev-list", "--max-count=1", &own], &others[..]].concat();
+        let out = self.run(&Call::new(&args, &at.root, &SCAN));
+        out.is_ok_and(|out| out.code == 0 && out.stdout.trim().is_empty())
     }
 
     /// The answer of a call that only reads refs.
@@ -350,7 +375,7 @@ impl Git {
         let head = format!("refs/remotes/{}/HEAD", there.remote.as_deref().unwrap_or_default());
         match self.ask(at, &["symbolic-ref", "-q", &head]) {
             Ok(default) => default.trim() == there.full,
-            Err(_) => ["main", "master"].contains(&there.name.as_str()),
+            Err(_) => DEFAULTS.contains(&there.name.as_str()),
         }
     }
 
@@ -611,6 +636,7 @@ mod tests {
         let missing = on(there("origin", "x", None));
         assert_eq!(missing.next_step(), Some(Step::Publish));
         assert_eq!(Standing { removed: true, ..missing.clone() }.next_step(), None);
+        assert_eq!(Standing { fresh: true, ..missing.clone() }.next_step(), None);
         // No branch, no remote, and several of which none is named.
         assert_eq!(Standing { branch: None, ..missing }.next_step(), None);
         let several = |remotes: &[&str]| Standing {

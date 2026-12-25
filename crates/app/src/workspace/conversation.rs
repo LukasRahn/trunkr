@@ -23,6 +23,8 @@ const LOOK_AFTER: Duration = Duration::from_secs(4);
 const STILL_THERE: Duration = Duration::from_secs(2);
 /// How long a start may take until its Codex runs: with none by then, there is none.
 const START: Duration = Duration::from_secs(60);
+/// How long a shell may run programs of its own as it starts (its profile's).
+const SETTLED: Duration = Duration::from_secs(15);
 
 /// A turn of the Codex in a pane.
 #[derive(Clone, Copy)]
@@ -49,7 +51,9 @@ impl Workspace {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let ssh = p.launch.ssh.is_some();
         p.agent.remembered = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
-        let works = codex && info.status == Status::Working && !ssh;
+        // A question in the middle of a turn does not end it.
+        let asks = info.status == Status::Waiting && p.agent.codex_turn.is_some();
+        let works = codex && (info.status == Status::Working || asks) && !ssh;
         match (works, p.agent.codex_turn) {
             (true, None) => {
                 let began = SystemTime::now();
@@ -58,8 +62,11 @@ impl Workspace {
             }
             (false, Some(turn)) => {
                 p.agent.codex_turn = None;
-                if !turn.found && codex {
-                    self.look_for_thread(pane, turn.began, Duration::ZERO, cx);
+                if codex {
+                    if !turn.found {
+                        self.look_for_thread(pane, turn.began, Duration::ZERO, cx);
+                    }
+                    self.codex_turn_over(pane, turn.began, cx);
                 }
             }
             _ => {}
@@ -105,7 +112,7 @@ impl Workspace {
 
     /// Where that look goes and what it is for; `None` once the pane started again (`started`: when
     /// it had) or another agent is in it.
-    fn codex_look(
+    pub(super) fn codex_look(
         &self,
         pane: PaneId,
         started: Instant,
@@ -163,36 +170,47 @@ impl Workspace {
             turn.found = thread.is_some();
         }
         p.agent.remembered = thread;
-        self.watch_codex(pane, true, cx);
+        self.watch_end(pane, true, cx);
     }
 
-    /// As long as pane `pane` remembers a conversation of Codex's: looks every [`STILL_THERE`]
-    /// whether the pane's shell has a program running, and forgets it once Codex has ended, as
-    /// Claude Code's is forgotten at its session's end. `ran`: it is known to have run.
-    pub(super) fn watch_codex(&mut self, pane: PaneId, ran: bool, cx: &mut Context<Self>) {
-        let Some(p) = self.panes.get_mut(&pane).filter(|p| in_codex(p) && !p.agent.codex_watched)
-        else {
+    /// As long as nobody but pane `pane`'s shell can tell that its agent ended
+    /// ([`Workspace::ends_unsaid`]): looks every [`STILL_THERE`] whether a program runs in it. Once
+    /// the agent has ended, its mark goes and a conversation of Codex's is forgotten, as Claude
+    /// Code's is at its session's end. `ran`: it is known to have run.
+    pub(super) fn watch_end(&mut self, pane: PaneId, ran: bool, cx: &mut Context<Self>) {
+        if !self.ends_unsaid(pane, cx) {
             return;
-        };
-        p.agent.codex_watched = true;
+        }
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| !p.agent.end_watched) else { return };
+        p.agent.end_watched = true;
         let started = p.started;
         cx.spawn(async move |this, cx| {
-            let mut ran = ran;
+            let (mut ran, mut seen) = (ran, false);
             loop {
                 cx.background_executor().timer(STILL_THERE).await;
                 let pid = this.update(cx, |ws, cx| {
+                    let unsaid = ws.ends_unsaid(pane, cx);
                     let p = ws.panes.get_mut(&pane).filter(|p| p.started == started)?;
-                    let pid = p.view.read(cx).pid().filter(|_| in_codex(p));
-                    p.agent.codex_watched = pid.is_some();
+                    let pid = p.view.read(cx).pid().filter(|_| unsaid);
+                    p.agent.end_watched = pid.is_some();
                     pid
                 });
                 let Ok(Some(pid)) = pid else { return };
                 let runs = async move { trunkr_askpass::peer::has_children(pid) };
                 let runs = cx.background_executor().spawn(runs).await;
                 ran |= runs;
-                if !runs && (ran || started.elapsed() > START) {
-                    let _ = this.update(cx, |ws, _| ws.codex_ended(pane, started));
+                // What a shell runs as it starts is not the agent.
+                seen |= runs && started.elapsed() > SETTLED;
+                let late = started.elapsed() > START;
+                if !runs && (seen || late) {
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.codex_ended(pane, started);
+                        ws.agent_ended(pane, started, seen, cx);
+                    });
                     return;
+                }
+                if !runs && ran {
+                    let _ = this.update(cx, |ws, _| ws.codex_ended(pane, started));
                 }
             }
         })
@@ -202,15 +220,15 @@ impl Workspace {
     fn codex_ended(&mut self, pane: PaneId, started: Instant) {
         let quits = self.quit.under_way;
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
-        p.agent.codex_watched = false;
         if in_codex(p) && !quits {
             p.agent.remembered = None;
+            p.limit.over();
         }
     }
 }
 
 /// Whether pane `p` remembers a conversation of Codex's.
-fn in_codex(p: &super::Pane) -> bool {
+pub(super) fn in_codex(p: &super::Pane) -> bool {
     p.agent.remembered.as_ref().is_some_and(|thread| thread.agent == Agent::Codex)
 }
 
@@ -237,7 +255,10 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let launch = trunkr_core::shell::PaneLaunch::default();
-                ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
+                // One that ended would end its agent's session at any moment.
+                let (shell, runs) = crate::pane::Shell::silent("");
+                std::mem::forget(runs);
+                ws.new_pane(1, shell, launch, window, cx);
                 ws.panes.get_mut(&1).unwrap().cwd = folder.to_path_buf();
             })
         });

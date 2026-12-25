@@ -166,13 +166,13 @@ fn helper_table(helper: &str, args: &[&str]) -> Table {
     server
 }
 
-/// Codex's `config.toml` with the library in it (#631): `config` is its text (empty when there
-/// is none), `helper` the launcher's program, `servers` the library. Every program that is
-/// switched on gets an entry of its id; an entry that launches a server which is gone, switched
-/// off or an address goes; one whose helper moved is put right. Nothing else changes: the user's
-/// own servers, comments and order stay, and a server of the user's with a library server's name
-/// is left alone ([`CodexChange::taken`]). `Err`: the file does not parse, or `mcp_servers` is no
-/// table, and it is not touched.
+/// Codex's `config.toml` with the library in it (#631): `config` is its text (empty when there is
+/// none), `helper` the launcher's program, `servers` the library. Every program that is switched on
+/// and that Codex is to have gets an entry of its id; an entry that launches a server which is
+/// gone, switched off, not for Codex or an address goes; one whose helper moved is put right.
+/// Nothing else changes: the user's own servers, comments and order stay, and a server of the
+/// user's with a library server's name is left alone ([`CodexChange::taken`]). `Err`: the file does
+/// not parse, or `mcp_servers` is no table, and it is not touched.
 pub fn codex_library(
     config: &str,
     helper: &str,
@@ -183,6 +183,7 @@ pub fn codex_library(
     let wanted: Vec<&str> = servers
         .iter()
         .filter(|s| s.on && matches!(s.run, Run::Program { .. }) && valid_id(&s.id))
+        .filter(|s| s.scope.for_agent("codex"))
         .map(|s| s.id.as_str())
         .collect();
     let existing = match doc.get("mcp_servers") {
@@ -272,12 +273,20 @@ mod tests {
             },
             on,
             catalog: None,
+            scope: Default::default(),
         }
     }
 
     fn at(id: &str) -> Server {
         let run = Run::Url("https://mcp.example.com/mcp".into());
-        Server { id: id.into(), name: id.into(), run, on: true, catalog: None }
+        Server {
+            id: id.into(),
+            name: id.into(),
+            run,
+            on: true,
+            catalog: None,
+            scope: Default::default(),
+        }
     }
 
     fn names(import: &Import) -> Vec<&str> {

@@ -11,7 +11,7 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::context::{ContextSchedule, context_readout};
-use trunkr_pulse::state::{TipFacts, doing, tip};
+use trunkr_pulse::state::{TipFacts, tip};
 use trunkr_pulse::usage::plan::plan_reading_fresh;
 use trunkr_pulse::{Agent, PulseInfo, Status, queue};
 use trunkr_ui::{CheckText, MenuItem, PromptOptions, flash_refused, flash_result, mono_ms, prompt};
@@ -43,8 +43,8 @@ pub(super) struct PaneAgent {
     pub(super) remembered: Option<Thread>,
     /// The turn its Codex is in.
     pub(super) codex_turn: Option<CodexTurn>,
-    /// Somebody looks whether its Codex still runs.
-    pub(super) codex_watched: bool,
+    /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
+    pub(super) end_watched: bool,
 }
 
 impl PaneAgent {
@@ -68,7 +68,7 @@ impl Workspace {
         let info = view.pulse();
         let held = self.held_ms(pane, mono_ms()).unwrap_or(0);
         facts.state = self.pane_state(pane, cx).map(|state| (state, held));
-        facts.doing = info.and_then(doing);
+        facts.doing = self.pane_doing(pane, cx);
         facts.queued = p.agent.queued.len();
         if p.launch.ssh.is_some() {
             facts.connection = Some(p.ssh_label.clone().unwrap_or_else(|| "ssh".into()));

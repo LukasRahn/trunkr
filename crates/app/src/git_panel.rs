@@ -1,5 +1,5 @@
 //! The right panel's tab Git: what changed in the checkout the user is in, looked at, staged and
-//! committed right beside the terminals, and what goes to its remote and comes from it.
+//! committed right beside the terminals, its history, and what goes to its remote and comes from it.
 //!
 //! It reads the checkout when it comes up, after each step of its own, and while the window is in
 //! front whenever git's files say that somebody else ran git ([`Refresher`]). What was read stays on
@@ -12,6 +12,8 @@ mod branch_list;
 mod changes;
 mod diff;
 mod discard;
+mod graph;
+mod history;
 mod operation;
 mod read;
 mod remote;
@@ -33,6 +35,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Counts};
+use trunkr_git::graph::Oid;
 use trunkr_git::operation::{Kind, Operation};
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
 use trunkr_git::remote::{SSH_SIGN_IN, Standing};
@@ -48,16 +51,18 @@ use crate::workspace::{Message, Workspace, git_service, say};
 use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
+use history::{Here, History, HistoryOut, Picked};
 use read::{Found, Help, Off, look};
 
 actions!(git_panel, [Commit]);
 
-/// Ctrl+Enter in the message commits; the diff and the branch list have keys of their own. Bound with
-/// the app's own keys (`bind_all_keys`).
+/// Ctrl+Enter in the message commits; the diff, the history and the branch list have keys of their
+/// own. Bound with the app's own keys (`bind_all_keys`).
 pub fn bindings() -> Vec<KeyBinding> {
     let mut all = vec![KeyBinding::new("secondary-enter", Commit, Some(MESSAGE))];
     all.extend(diff::bindings());
     all.extend(branch_list::bindings());
+    all.extend(history::bindings());
     all
 }
 
@@ -80,6 +85,14 @@ const WHO_ARE_YOU: &str = "Set your git name and email first";
 
 const NOT_READ: &str = "Reading the changes. Try again";
 const AMEND_STOPPED: &str = "There is a new commit. Amend stopped";
+
+/// What stands under the branch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Part {
+    #[default]
+    Changes,
+    History,
+}
 
 /// What the tab shows.
 enum State {
@@ -214,6 +227,8 @@ pub enum Wanted {
     Push,
     /// The branch list.
     Branches,
+    /// The history, with the keyboard in it.
+    History,
 }
 
 /// A checkout with a job, and what was pressed meanwhile.
@@ -231,6 +246,8 @@ pub struct GitPanel {
     shown: bool,
     /// The panel shows it: what is said above the rows is seen.
     in_panel: bool,
+    part: Part,
+    history: Entity<History>,
     /// What changed in one file, over the panes.
     doc: Entity<DiffDoc>,
     /// The roots whose old discards are cleared away by now.
@@ -277,6 +294,7 @@ pub struct GitPanel {
     _typed: Subscription,
     _front: Subscription,
     _doc: Subscription,
+    _history: Subscription,
 }
 
 impl EventEmitter<DocEvent> for GitPanel {}
@@ -290,8 +308,8 @@ impl SideTabView for GitPanel {
         self.doc.read(cx).focus()
     }
 
-    fn close_doc(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_diff(cx);
+    fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_diff(window, cx);
     }
 
     /// What to look at now.
@@ -330,12 +348,18 @@ impl GitPanel {
         let heard = cx.subscribe_in(&doc, window, |this, _, out: &DiffOut, window, cx| {
             this.hear_diff(out, window, cx)
         });
+        let history = cx.new(History::new);
+        let picks = cx.subscribe_in(&history, window, |this, _, out: &HistoryOut, window, cx| {
+            this.hear_history(out, window, cx)
+        });
         GitPanel {
             workspace,
             at: GitWhere::None,
             state: State::Off(Off::Nowhere),
             shown: false,
             in_panel: false,
+            part: Part::default(),
+            history,
             doc,
             cleaned: HashSet::new(),
             front: window.is_window_active(),
@@ -363,6 +387,7 @@ impl GitPanel {
             _typed: typed,
             _front: front,
             _doc: heard,
+            _history: picks,
         }
     }
 
@@ -410,6 +435,7 @@ impl GitPanel {
         self.owed = now.is_some();
         self.show_draft(cx);
         self.wait_to_say(cx);
+        self.follow_history(cx);
     }
 
     /// "Reading…" shows only when the first read takes longer than a moment.
@@ -467,6 +493,7 @@ impl GitPanel {
     /// Refresh in the menu, "Try again": where the repository is gets asked anew too.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.problem.clear();
+        self.history.update(cx, |history, cx| history.look(cx));
         if matches!(self.state, State::Off(_)) {
             self.state = State::Reading;
             self.wait_to_say(cx);
@@ -488,7 +515,62 @@ impl GitPanel {
             Wanted::Pull => self.pull(Shows::Line, window, cx),
             Wanted::Push => self.push(Shows::Line, window, cx),
             Wanted::Branches => self.open_branches(window, cx),
+            Wanted::History => {
+                self.show_part(Part::History, cx);
+                window.focus(&self.history.read(cx).focus(), cx);
+            }
         }
+    }
+
+    fn show_part(&mut self, part: Part, cx: &mut Context<Self>) {
+        if self.part != part {
+            self.part = part;
+            self.follow_history(cx);
+            cx.notify();
+        }
+    }
+
+    /// Tells the history what is checked out here, and whether somebody looks at it.
+    fn follow_history(&mut self, cx: &mut Context<Self>) {
+        let here = self.open().map(|open| Here {
+            at: open.at.clone(),
+            head: Oid::parse(&open.changes.status.oid),
+            changes: open.changes.entries.len(),
+            cut: open.changes.cut,
+        });
+        let shown = self.part == Part::History && self.in_panel;
+        self.history.update(cx, |history, cx| history.follow(here, shown, cx));
+    }
+
+    fn hear_history(&mut self, out: &HistoryOut, window: &mut Window, cx: &mut Context<Self>) {
+        match out {
+            HistoryOut::Changes => self.show_part(Part::Changes, cx),
+            HistoryOut::File(commit, at) => self.open_commit_file(commit.clone(), *at, cx),
+            HistoryOut::Branch(id) => self.ask_branch_at(*id, window, cx),
+            HistoryOut::Leave => {
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+                });
+            }
+        }
+    }
+
+    /// The diff of the file number `index` of a commit.
+    fn open_commit_file(&mut self, commit: Arc<Picked>, index: usize, cx: &mut Context<Self>) {
+        let (Some(open), Some(file)) = (self.open(), commit.files.get(index)) else { return };
+        let place = Place { index, count: commit.files.len(), listed: true };
+        let (at, entry) = (open.at.clone(), file.entry.clone());
+        let commit = Some(commit);
+        self.show_diff(Subject { at, group: Group::Staged, entry, commit }, place, cx);
+    }
+
+    /// The history marks the file whose diff is open.
+    fn mark_file(&self, cx: &mut Context<Self>) {
+        let subject = self.doc.read(cx).subject();
+        let file = subject
+            .and_then(|subject| Some((subject.commit.as_ref()?.id, subject.entry.path.clone())));
+        self.history.update(cx, |history, cx| history.mark_file(file, cx));
     }
 
     /// Keeps the clock going while somebody looks, and reads when that is due.
@@ -498,10 +580,16 @@ impl GitPanel {
         if !(here && self.shown && self.front) {
             self.clock = None;
         } else if self.clock.is_none() {
+            // What happened while nobody looked.
+            self.history.update(cx, |history, cx| history.check(cx));
             self.clock = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TICK).await;
-                    let Ok(look) = this.update(cx, |this, cx| this.look_at_files(cx)) else {
+                    let look = this.update(cx, |this, cx| {
+                        this.history.update(cx, |history, cx| history.check(cx));
+                        this.look_at_files(cx)
+                    });
+                    let Ok(look) = look else {
                         break;
                     };
                     look.await;
@@ -511,6 +599,7 @@ impl GitPanel {
                 }
             }));
         }
+        self.follow_history(cx);
         self.poke(cx);
     }
 
@@ -634,6 +723,9 @@ impl GitPanel {
             *looked = true;
         }
         self.follow_diff(cx);
+        self.follow_history(cx);
+        // A step of the panel's own may have moved a ref the status says nothing of.
+        self.history.update(cx, |history, cx| history.check(cx));
         self.clean_discarded(&ask.0, cx);
         cx.notify();
         Some(ask)
@@ -676,12 +768,14 @@ impl GitPanel {
         self.state = State::Off(off);
         self.close_diff(cx);
         self.show_draft(cx);
+        self.follow_history(cx);
     }
 
     /// Opens the document on `subject`, in front of the panes.
     fn show_diff(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
         let (title, tip) = named(&subject);
         self.doc.update(cx, |doc, cx| doc.open(subject, place, cx));
+        self.mark_file(cx);
         cx.emit(DocEvent::Open { title, tip, front: true });
         cx.notify();
     }
@@ -690,9 +784,9 @@ impl GitPanel {
     fn follow_diff(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.open() else { return };
         let doc = self.doc.read(cx);
-        let Some(subject) = doc.subject().filter(|subject| subject.at.root == open.at.root) else {
-            return;
-        };
+        // What a commit changed stays as it is.
+        let here = |subject: &&Subject| subject.at.root == open.at.root && subject.commit.is_none();
+        let Some(subject) = doc.subject().filter(here) else { return };
         let (place, entry) = changes::find(open, subject.group, &subject.entry.path);
         let entry = entry.cloned();
         self.doc.update(cx, |doc, cx| doc.follow(entry, place, cx));
@@ -705,14 +799,27 @@ impl GitPanel {
     fn close_diff(&mut self, cx: &mut Context<Self>) {
         if self.doc.read(cx).subject().is_some() {
             self.doc.update(cx, |doc, cx| doc.close(cx));
+            self.mark_file(cx);
             cx.emit(DocEvent::Closed);
             cx.notify();
         }
     }
 
+    /// Closes the diff for the user. From one of a commit the keyboard goes back to the history, to go
+    /// on from there.
+    fn leave_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.doc.read(cx);
+        let of_commit = doc.subject().is_some_and(|subject| subject.commit.is_some());
+        let had_keys = doc.focus().contains_focused(window, cx);
+        if of_commit && had_keys && self.in_panel && self.part == Part::History {
+            window.focus(&self.history.read(cx).focus(), cx);
+        }
+        self.close_diff(cx);
+    }
+
     fn hear_diff(&mut self, out: &DiffOut, window: &mut Window, cx: &mut Context<Self>) {
         match *out {
-            DiffOut::Close => return self.close_diff(cx),
+            DiffOut::Close => return self.leave_diff(window, cx),
             DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
             DiffOut::StageHunk(hunk) => return self.stage_hunk(hunk, window, cx),
             DiffOut::OpenFile | DiffOut::StageFile => {}
@@ -957,6 +1064,12 @@ impl GitPanel {
 
 #[cfg(test)]
 impl GitPanel {
+    /// What the history lists, row by row, and what it says of the picked commit.
+    pub(crate) fn history_says(&self, cx: &App) -> (Vec<String>, Option<(String, Vec<String>)>) {
+        let history = self.history.read(cx);
+        (history.says(), history.picked_says())
+    }
+
     /// What the tab shows, line by line: why it is off, else its rows and the problem over them.
     pub(crate) fn says(&self) -> Vec<String> {
         let open = match &self.state {
@@ -1068,7 +1181,14 @@ impl Render for GitPanel {
         let mut body = body
             .child(self.render_branch(open, &t, cx))
             .children(self.problem.row("git-problem", &t, close).map(keeps_keys))
-            .children(self.render_operation(open, &t, cx));
+            .children(self.render_operation(open, &t, cx))
+            .child(self.render_parts(open, &t, cx));
+        if self.part == Part::History {
+            return body
+                .children(self.render_stale(open, &t))
+                .child(div().flex_1().min_h(px(0.0)).child(self.history.clone()))
+                .children(self.render_branches(cx));
+        }
         let typing = self.message.focus_handle(cx).is_focused(window);
         // What the commit took goes with its field; the keyboard goes back to the panes.
         let left = !self.has_field();

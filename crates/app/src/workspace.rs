@@ -24,6 +24,8 @@ mod helpers;
 mod hints;
 mod home;
 mod host_paste;
+pub(crate) mod library;
+mod limits;
 mod memory;
 mod messages;
 pub(crate) mod onboarding;
@@ -49,7 +51,8 @@ mod tearoff;
 mod titlebar;
 
 pub(crate) use git::{
-    GitFetch, GitPull, GitPush, SwitchBranch, WriteCommit, branch_check, service as git_service,
+    GitFetch, GitHistory, GitPull, GitPush, SwitchBranch, WriteCommit, branch_check,
+    service as git_service,
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
@@ -266,6 +269,8 @@ struct Pane {
     account_error: Option<String>,
     /// Its agent's model and queued prompts, for its header's tooltip and its menu.
     agent: agent::PaneAgent,
+    /// Whether its agent met the limit of its plan.
+    limit: limits::PaneLimit,
     /// An SSH pane's target, which its header's tooltip names in place of the folder.
     ssh_label: Option<String>,
     /// Where its saved SSH profile connected as it started (`ssh::connection_of`): an image is
@@ -366,6 +371,8 @@ pub struct Workspace {
     boot: Boot,
     /// Home's page, built once and shown again: what it holds lives across shows.
     home: Entity<home::Home>,
+    /// The Library's page, made when it first shows and kept from then on.
+    library: Option<Entity<library::LibraryPage>>,
     /// The pane whose name is being typed in its header, and the field. While it is up, no
     /// workspace chord acts.
     renaming: Option<Rename>,
@@ -776,6 +783,7 @@ impl Workspace {
                 let workspace = cx.weak_entity();
                 cx.new(|cx| home::Home::new(workspace, window, cx))
             },
+            library: None,
             renaming: None,
             open: Open::default(),
             autosave: Autosave { saver, ..Default::default() },
@@ -834,10 +842,11 @@ impl Workspace {
         this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
         this.refresh_projects(cx);
+        this.show_last_chosen(window, cx);
         // Only now is it known which project's start command each pane got.
         let of_pane = |(id, p): (&PaneId, &Pane)| (*id, this.agent_by_line(*id, &p.launch, cx));
         for (id, def) in this.panes.iter().map(of_pane).collect::<Vec<_>>() {
-            this.panes.get_mut(&id).into_iter().for_each(|p| p.by_line = def);
+            this.started_with(id, def, cx);
         }
         this.launcher.set_agents(crate::agents::found(cx));
         Self::follow_tabs(cx);
@@ -1264,12 +1273,13 @@ impl Workspace {
         let pane = Pane {
             view,
             launch,
-            by_line,
+            by_line: None,
             cwd,
             git,
             pulse,
             account_error,
             agent: agent::PaneAgent::resuming(resumed),
+            limit: limits::PaneLimit::default(),
             ssh_label,
             ssh_connection,
             refusal,
@@ -1279,9 +1289,9 @@ impl Workspace {
             _events: events,
         };
         self.panes.insert(id, pane);
+        self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
-        self.watch_codex(id, false, cx);
         if held.is_some() {
             self.hold_command(cx);
         }
@@ -1466,9 +1476,8 @@ impl Workspace {
             self.close_arm.pane = None;
         }
         let previous = std::mem::replace(&mut self.active, id);
-        // Made the active pane in a window the user is in: looked at. The pane that is active
-        // already when its agent finishes takes a click or a key for that.
-        if previous != id && window.is_window_active() {
+        // The active pane of a window the user is in: looked at.
+        if window.is_window_active() {
             self.pulse_seen(id, cx);
         }
         self.activated.touch(id);
@@ -2643,6 +2652,7 @@ pub(crate) fn picker_flags() -> Vec<Flag> {
     let mut flags = vec![Flag::Sftp];
     flags.extend(on.browser_pane.then_some(Flag::BrowserPane));
     flags.extend(on.port_forwards.then_some(Flag::PortForwards));
+    flags.extend(on.mcp_library.then_some(Flag::Library));
     flags
 }
 
@@ -2675,8 +2685,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_account_settings))
             .on_action(cx.listener(Self::open_sync_settings))
             .on_action(cx.listener(Self::open_admin_settings))
-            .on_action(cx.listener(Self::open_mcp_library))
-            .on_action(cx.listener(Self::workspace_mcp_servers))
+            .on_action(cx.listener(Self::open_tools_settings))
             .on_action(cx.listener(Self::restart_to_update))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
@@ -2720,6 +2729,7 @@ impl Workspace {
             .on_action(cx.listener(Self::git_pull))
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_fetch))
+            .on_action(cx.listener(Self::git_history))
             .on_action(cx.listener(Self::switch_branch))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))
@@ -2730,6 +2740,7 @@ impl Workspace {
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::open_block_pane_action))
+            .map(|d| self.with_library(d, cx))
             .when(cfg!(debug_assertions), |d| {
                 #[cfg(debug_assertions)]
                 let d = d

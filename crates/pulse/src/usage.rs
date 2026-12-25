@@ -301,7 +301,7 @@ pub fn date_parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Option<f64> {
 
 /// A local wall-clock time as a UTC moment, as JavaScript resolves one: in an overlap the earlier
 /// moment, in a gap the offset from before the gap (so the time lands after it).
-fn utc_of_local<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> Option<i64> {
+pub(crate) fn utc_of_local<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> Option<i64> {
     match zone.from_local_datetime(&local) {
         LocalResult::Single(t) => Some(t.timestamp_millis()),
         LocalResult::Ambiguous(a, b) => Some(a.timestamp_millis().min(b.timestamp_millis())),

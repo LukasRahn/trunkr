@@ -33,7 +33,6 @@ use trunkr_core::keybindings::{
     actions_for, chord_from_key, chord_tokens, default_pane_modifier, pane_modifier_options,
     record_verdict, reset_binding, set_binding,
 };
-use trunkr_core::library_items::Kind;
 use trunkr_core::onboarding::{COMMUNITY_DISCORD_URL, secure_storage_notice};
 use trunkr_core::palette::ThemeId;
 use trunkr_core::settings_index::{self as index, row_of};
@@ -57,7 +56,8 @@ mod account_store;
 mod add_account;
 mod agents;
 pub(super) mod forwards;
-mod mcp;
+mod gallery_themes;
+mod own_tools;
 mod ssh;
 mod ssh_sessions;
 mod theme_history;
@@ -70,43 +70,9 @@ actions!(settings, [OpenAccountSettings, OpenSyncSettings, OpenAdminSettings]);
 // `--actions settings::NextPage` steps through the categories, for a screenshot;
 // `settings::AddSshProfile` and `settings::AddSshGroup` open the SSH page's dialogs.
 actions!(settings, [Close, NextPage, AddSshProfile, AddSshGroup, ClearSearch]);
-// The MCP library's page and its dialogs (#629), for a script: `settings::OpenMcpLibrary`,
-// then `settings::AddMcpServer` or `settings::RemoveOwnTools`.
-actions!(settings, [OpenMcpLibrary, AddMcpServer, RemoveOwnTools, ImportMcpServers]);
-// Its skills and plugins (#637) and the gallery's themes (#942): one of these opens its part.
-actions!(settings, [OpenLibrarySkills, OpenLibraryPlugins, OpenGalleryThemes]);
-
-/// `--actions 'settings::InstallLibraryItem={"kind":"plugin","id":"hookify"}'`: the install
-/// dialog of that skill or plugin (#637), as a click on its Install opens it.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = settings)]
-pub struct InstallLibraryItem {
-    pub kind: String,
-    pub id: String,
-}
-
-/// `--actions 'settings::EditMcpServer={"id":"obsidian"}'`: that installed server's Edit dialog.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = settings)]
-pub struct EditMcpServer {
-    pub id: String,
-}
-
-/// `--actions 'settings::WorkspaceMcpServers={"id":"w1"}'`: the dialog in which that saved
-/// workspace chooses its MCP servers (#631), as "MCP servers…" in its menu opens it.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = settings)]
-pub struct WorkspaceMcpServers {
-    pub id: String,
-}
-
-/// `--actions 'settings::InstallMcpServer={"id":"obsidian"}'`: the install dialog of that catalog
-/// entry, as a click on its Install opens it.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = settings)]
-pub struct InstallMcpServer {
-    pub id: String,
-}
+// Agent tools, where the Library's row of Trunkr's own tools leads, and Appearance, where the
+// gallery's themes are (#942).
+actions!(settings, [OpenToolsSettings, OpenGalleryThemes]);
 
 /// `--actions 'settings::RecordKey={"id":"new-tab"}'`: that action's row records, as a click on
 /// its shortcut does, so `--keys` can rebind it in a check run.
@@ -329,8 +295,6 @@ pub(super) enum Cat {
     Agents,
     /// The agent tools (#472), in a build that has them.
     Tools,
-    /// The MCP library (#629), in a build that has it.
-    Library,
     Ssh,
     /// Port forward profiles (#387), in a build that has them.
     Forwards,
@@ -346,13 +310,12 @@ pub(super) enum Cat {
 }
 
 impl Cat {
-    const ALL: [Cat; 13] = [
+    const ALL: [Cat; 12] = [
         Cat::Terminal,
         Cat::Appearance,
         Cat::Keys,
         Cat::Agents,
         Cat::Tools,
-        Cat::Library,
         Cat::Ssh,
         Cat::Forwards,
         Cat::Account,
@@ -369,7 +332,6 @@ impl Cat {
             Cat::Keys => "Keyboard",
             Cat::Agents => "Agents",
             Cat::Tools => "Agent tools",
-            Cat::Library => "MCP library",
             Cat::Ssh => "SSH",
             Cat::Forwards => "Port forwards",
             Cat::Account => "Trunkr account",
@@ -388,7 +350,6 @@ impl Cat {
             Cat::Keys => "Shortcuts for panes and the app.",
             Cat::Agents => "Their accounts, what they may do, and how they reach you.",
             Cat::Tools => "What agents can ask Trunkr for.",
-            Cat::Library => "MCP servers, skills and plugins for your agents.",
             Cat::Ssh => "Servers and groups of servers.",
             Cat::Forwards => "Tunnels through your SSH servers.",
             Cat::Account => "Optional. For Sync and the leaderboard.",
@@ -403,7 +364,7 @@ impl Cat {
     fn group(self) -> &'static str {
         match self {
             Cat::Terminal | Cat::Appearance | Cat::Keys => "General",
-            Cat::Agents | Cat::Tools | Cat::Library => "Agents",
+            Cat::Agents | Cat::Tools => "Agents",
             Cat::Ssh | Cat::Forwards => "Connections",
             Cat::Account | Cat::Sync => "You",
             Cat::Discord | Cat::Help | Cat::Admin => "App",
@@ -417,7 +378,6 @@ impl Cat {
             Cat::Keys => icons::NAV_KEYS,
             Cat::Agents => icons::NAV_AGENTS,
             Cat::Tools => icons::NAV_TOOLS,
-            Cat::Library => icons::NAV_LIBRARY,
             Cat::Ssh => icons::NAV_SSH,
             Cat::Forwards => icons::NAV_FORWARDS,
             Cat::Account => icons::NAV_ACCOUNT,
@@ -439,6 +399,8 @@ pub(super) enum SettingsEvent {
     SignIn(agents::SignIn),
     /// Updates & help's "Restart & install": the panel closes and the restart is asked.
     RestartToUpdate,
+    /// A search found the Library, which is a page of the window.
+    Library,
 }
 
 pub(super) struct SettingsPanel {
@@ -470,8 +432,8 @@ pub(super) struct SettingsPanel {
     agents: Option<Entity<agents::AgentsPage>>,
     /// The Admin page, made when it first shows; its fresh invite codes go with the panel.
     admin: Option<Entity<super::settings_admin::AdminPage>>,
-    /// The MCP library's page (#629), made when it first shows.
-    library: Option<Entity<mcp::LibraryPage>>,
+    /// Appearance's gallery of themes (#942, flag `GALLERY`), made when that page first shows.
+    gallery: Option<Entity<gallery_themes::GalleryThemes>>,
     /// The Trunkr account page's sign-in methods and devices (#634), made when it first shows.
     account_page: Option<Entity<super::settings_account::AccountPage>>,
     /// Codex's config still names the app from before the rename: read when Agent tools shows.
@@ -615,7 +577,7 @@ impl SettingsPanel {
             _discord_status: None,
             agents: None,
             admin: None,
-            library: None,
+            gallery: None,
             account_page: None,
             codex_former: false,
             forwards: None,
@@ -735,8 +697,8 @@ impl SettingsPanel {
         crate::config::confirm_typed(cx, &self.shown_start, &typed);
     }
 
-    /// The pages listed: Agent tools, the MCP library and Port forwards in a build with them,
-    /// Sync where its service runs, Admin only for an admin (the server checks every call anyway).
+    /// The pages listed: Agent tools and Port forwards in a build with them, Sync where its
+    /// service runs, Admin only for an admin (the server checks every call anyway).
     pub(super) fn cats(cx: &App) -> Vec<Cat> {
         let flags = Flags::this_build();
         let admin = crate::account::state(cx).is_admin;
@@ -745,7 +707,6 @@ impl SettingsPanel {
             .into_iter()
             .filter(|cat| match cat {
                 Cat::Tools => flags.agent_tools,
-                Cat::Library => flags.mcp_library,
                 Cat::Forwards => flags.port_forwards,
                 Cat::Sync => sync,
                 Cat::Admin => admin,
@@ -758,7 +719,8 @@ impl SettingsPanel {
     /// row scrolls into view and lights up for a moment.
     fn go(&mut self, hit: Hit, cx: &mut Context<Self>) {
         self.search.update(cx, |f, cx| f.set_text("", cx));
-        self.show_cat(hit.cat, cx);
+        let Some(cat) = hit.cat else { return self.leave(SettingsEvent::Library, cx) };
+        self.show_cat(cat, cx);
         self.reveal = hit.row;
     }
 
@@ -787,22 +749,10 @@ impl SettingsPanel {
         .detach();
     }
 
-    /// The library's page on `part` (#637); false in a build without the library.
-    fn show_library(&mut self, part: mcp::Part, cx: &mut Context<Self>) -> bool {
-        if !Self::cats(cx).contains(&Cat::Library) {
-            return false;
-        }
-        self.show_cat(Cat::Library, cx);
-        if let Some(page) = &self.library {
-            page.update(cx, |p, cx| p.show(part, cx));
-        }
-        true
-    }
-
     /// The page of `cat`, from its top.
     fn show_cat(&mut self, cat: Cat, cx: &mut Context<Self>) {
         self.cat = cat;
-        // A gallery theme tried on the library's page shows only there (#942). Deferred: the
+        // A gallery theme tried on Appearance shows only there (#942). Deferred: the
         // workspace may be the one that called.
         end_trial_soon(&self.workspace, cx);
         // Only this page's rows: a search scrolls by what was drawn here, and the test checks it.
@@ -821,16 +771,9 @@ impl SettingsPanel {
             (Cat::Agents, page) => page,
             _ => None,
         };
-        // Made when it first shows: that is also the first look at the website's list (#629).
-        // It opens on its servers (#637), where a search's rows are.
-        if cat == Cat::Library {
-            match &self.library {
-                Some(page) => page.update(cx, |p, cx| p.show(mcp::Part::Servers, cx)),
-                None => {
-                    let workspace = self.workspace.clone();
-                    self.library = Some(cx.new(|cx| mcp::LibraryPage::new(workspace, cx)));
-                }
-            }
+        if cat == Cat::Appearance && self.gallery.is_none() && Flags::this_build().gallery {
+            let workspace = self.workspace.clone();
+            self.gallery = Some(cx.new(|cx| gallery_themes::GalleryThemes::new(workspace, cx)));
         }
         if cat == Cat::Tools {
             self.codex_former = crate::agent_tools::codex_uses_former();
@@ -1133,6 +1076,7 @@ impl SettingsPanel {
             .when_some(cat_rows, |d, rows| {
                 d.child(eyebrow("Title-bar cat", false, t)).child(card(rows, t))
             })
+            .children(self.gallery.clone())
     }
 
     /// The agents, and under them what tells the user that one waits: agent status, its
@@ -1185,8 +1129,11 @@ impl SettingsPanel {
                 allow_every_tool(cx, i == 1)
             });
         let switch = vec![
-            icheck("set-agent-tools", on, |on, _, cx| set_setting(cx, "agentTools", json!(on)))
-                .into_any_element(),
+            icheck("set-agent-tools", on, |on, window, cx| match on {
+                true => set_setting(cx, "agentTools", json!(true)),
+                false => own_tools::ask_switch_off(window, cx),
+            })
+            .into_any_element(),
             off_while(on, irow("set-agent-tools-all", every, t)).into_any_element(),
         ];
         let auto = || {
@@ -1753,7 +1700,6 @@ impl SettingsPanel {
             Cat::Keys => self.render_keys(t, cx),
             Cat::Agents => self.render_agents(t, cx),
             Cat::Tools => self.render_tools(t, cx),
-            Cat::Library => div().children(self.library.clone()),
             Cat::Ssh => self.render_ssh(t, cx),
             Cat::Forwards => ssh::forwards_page(t, cx).children(self.forwards.clone()),
             Cat::Discord => self.render_discord(t, cx),
@@ -1815,55 +1761,9 @@ impl SettingsPanel {
                 this.show_cat(Cat::Ssh, cx);
                 ssh::open_group(None, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &AddMcpServer, window, cx| {
-                if Self::cats(cx).contains(&Cat::Library) {
-                    this.show_cat(Cat::Library, cx);
-                    mcp::ask_custom(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &RemoveOwnTools, window, cx| {
-                if Self::cats(cx).contains(&Cat::Library) {
-                    this.show_cat(Cat::Library, cx);
-                    mcp::ask_remove_tools(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ImportMcpServers, window, cx| {
-                if Self::cats(cx).contains(&Cat::Library) {
-                    this.show_cat(Cat::Library, cx);
-                    mcp::ask_import(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, e: &EditMcpServer, window, cx| {
-                if Self::cats(cx).contains(&Cat::Library) {
-                    this.show_cat(Cat::Library, cx);
-                    mcp::ask_edit_by_id(&e.id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, e: &InstallMcpServer, window, cx| {
-                if Self::cats(cx).contains(&Cat::Library) {
-                    this.show_cat(Cat::Library, cx);
-                    mcp::ask_install_by_id(&e.id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &OpenLibrarySkills, _, cx| {
-                this.show_library(mcp::Part::Skills, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenLibraryPlugins, _, cx| {
-                this.show_library(mcp::Part::Plugins, cx);
-            }))
             .on_action(cx.listener(|this, _: &OpenGalleryThemes, _, cx| {
-                if Flags::this_build().gallery {
-                    this.show_library(mcp::Part::Themes, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, e: &InstallLibraryItem, window, cx| {
-                let (kind, part) = match e.kind.as_str() {
-                    "plugin" => (Kind::Plugin, mcp::Part::Plugins),
-                    _ => (Kind::Skill, mcp::Part::Skills),
-                };
-                if this.show_library(part, cx) {
-                    mcp::items::ask_install_by_id(kind, &e.id, window, cx);
-                }
+                this.show_cat(Cat::Appearance, cx);
+                this.reveal = Some(gallery_themes::SPOT);
             }))
             .on_action(cx.listener(|this, _: &NextPage, _, cx| {
                 let cats = Self::cats(cx);
@@ -2230,16 +2130,17 @@ fn row_shown(id: &str, cx: &App) -> bool {
         "set-notices" => notices_file().is_some(),
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
         "set-cat" | "set-cat-sound" => Flags::this_build().title_bar_cat,
+        "set-library" => Flags::this_build().mcp_library,
         id if id.starts_with("set-sync-") => super::settings_sync::row_shown(id, cx),
         _ => agents::row_shown(id, cx),
     }
 }
 
-/// A search result (#581): the page, the row (none for the page itself), its label and where it
-/// sits.
+/// A search result (#581): the page (none: the Library, which is no page of Settings), the row
+/// (none for the page itself), its label and where it sits.
 #[derive(Clone, Debug, PartialEq)]
 struct Hit {
-    cat: Cat,
+    cat: Option<Cat>,
     row: Option<&'static str>,
     label: &'static str,
     place: String,
@@ -2253,11 +2154,24 @@ fn hits(query: &str, cx: &App) -> Vec<Hit> {
     let mut hits: Vec<Hit> = cats
         .iter()
         .filter(|c| index::matches(query, &[c.label(), c.description()]))
-        .map(|&cat| Hit { cat, row: None, label: cat.label(), place: cat.group().into() })
+        .map(|&cat| Hit {
+            cat: Some(cat),
+            row: None,
+            label: cat.label(),
+            place: cat.group().into(),
+        })
         .collect();
     for r in index::search(query) {
-        let Some(cat) = listed(r.page).filter(|_| row_shown(r.id, cx)) else { continue };
+        if !row_shown(r.id, cx) {
+            continue;
+        }
+        let cat = listed(r.page);
+        if cat.is_none() && r.page != index::LIBRARY {
+            continue;
+        }
         let place = match r.section {
+            // The page's own name again would say nothing.
+            _ if cat.is_none() => "Servers, skills, plugins".to_owned(),
             "" => r.page.to_owned(),
             section => format!("{} \u{b7} {section}", r.page),
         };
@@ -2267,7 +2181,7 @@ fn hits(query: &str, cx: &App) -> Vec<Hit> {
         let keys = actions_for(MAC, crate::global_key::SUPPORTED)
             .filter(|d| index::matches(query, &[d.name]));
         hits.extend(keys.map(|d| Hit {
-            cat: Cat::Keys,
+            cat: Some(Cat::Keys),
             row: Some(d.id),
             label: d.name,
             place: format!(
@@ -2751,37 +2665,13 @@ impl Workspace {
         self.open_settings_on(Cat::Sync, window, cx);
     }
 
-    pub(super) fn open_mcp_library(
+    pub(super) fn open_tools_settings(
         &mut self,
-        _: &OpenMcpLibrary,
+        _: &OpenToolsSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings_on(Cat::Library, window, cx);
-    }
-
-    /// "MCP servers…" of saved workspace `id` (#631): which of the installed servers its agents
-    /// get. Nothing without the library, or for a workspace that is gone.
-    pub(super) fn ask_mcp_servers(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = config_of(cx).and_then(|c| trunkr_core::workspaces::find(c, id));
-        let name = name.and_then(|w| w.get("name")?.as_str().map(str::to_owned));
-        if let Some(name) = name.filter(|_| Flags::this_build().mcp_library) {
-            mcp::ask_workspace_servers(id.to_owned(), &name, window, cx);
-        }
-    }
-
-    pub(super) fn workspace_mcp_servers(
-        &mut self,
-        e: &WorkspaceMcpServers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ask_mcp_servers(&e.id, window, cx);
+        self.open_settings_on(Cat::Tools, window, cx);
     }
 
     pub(super) fn open_admin_settings(
@@ -2851,6 +2741,9 @@ impl Workspace {
         cx.notify();
         match event {
             SettingsEvent::Closed => {}
+            SettingsEvent::Library => {
+                self.show_library(None, window, cx);
+            }
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
             SettingsEvent::ReplayTour => {
                 self.start_tour_action(&super::onboarding::StartTour, window, cx);
@@ -4471,11 +4364,7 @@ mod tests {
         cx.update(|_, cx| {
             let cx: &App = cx;
             let rows = |q: &str| hits(q, cx).into_iter().filter_map(|h| h.row).collect::<Vec<_>>();
-            // #629: the MCP library's page names OpenCode too, where that page is listed.
-            let library = SettingsPanel::cats(cx).contains(&Cat::Library);
-            let mut found = vec!["set-resume-sessions", "set-tools-opencode"];
-            found.extend(library.then_some("set-mcp-agents"));
-            assert_eq!(rows("opencode"), found);
+            assert_eq!(rows("opencode"), ["set-resume-sessions", "set-tools-opencode"]);
             assert!(rows("claude code").contains(&"set-tools-claude"));
             assert!(!SettingsPanel::cats(cx).contains(&Cat::Sync));
             assert!(rows("trust this device").is_empty(), "a row of a page not listed");
@@ -4568,7 +4457,7 @@ mod tests {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         agents_page(&view, &["claude", "codex", "gemini"], cx);
         let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        for r in index::ROWS {
+        for r in index::ROWS.iter().filter(|r| r.page != index::LIBRARY) {
             let named = Cat::ALL.iter().any(|c| c.label() == r.page);
             assert!(named, "{} is on a page that does not exist: {}", r.id, r.page);
         }
@@ -4643,6 +4532,29 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!open(cx), "the second Esc did not close Settings");
+    }
+
+    /// The Library is a page of the window: the search finds it, and leads there out of Settings.
+    #[gpui::test]
+    fn the_search_leads_to_the_library(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+        });
+        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+        let found = cx.update(|_, cx| hits("library", cx));
+        assert_eq!(
+            (found[0].label, found[0].place.as_str()),
+            ("Library", "Servers, skills, plugins")
+        );
+        let search = cx.update(|_, cx| panel.read(cx).search.clone());
+        search.update(cx, |f, cx| f.set_text("library", cx));
+        search.update(cx, |_, cx| cx.emit(TextFieldEvent::Submit));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.open.settings.is_none() && ws.library.is_some());
+        });
     }
 
     /// #1177: the Theme select picked (it has the keys, as a click gives them), then another

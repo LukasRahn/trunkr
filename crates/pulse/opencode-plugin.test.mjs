@@ -112,6 +112,48 @@ test("the lines name the pane's conversation, a subagent's work too", async () =
   ])
 })
 
+// The events OpenCode 1.18 gives while its provider refuses, as measured.
+test('a plan that is used up is a limit until an answer comes', async () => {
+  const { hooks, out } = plugin()
+  const retry = (action, next) => {
+    const status = { type: 'retry', attempt: 1, message: 'm', action, next }
+    return { event: { type: 'session.status', properties: { sessionID: 's', status } } }
+  }
+  const part = (type) =>
+    ({ event: { type: 'message.part.updated', properties: { part: { sessionID: 's', type } } } })
+  const last = () => lines(out).at(-1)
+  await hooks.event(status('s', 'busy'))
+  await hooks.event(retry(undefined, 5))
+  assert.deepEqual([last().label, last().limit], ['Retrying', undefined], 'a passing refusal')
+  await hooks.event(status('s', 'busy'))
+  await hooks.event(retry({ reason: 'account_rate_limit', provider: 'opencode' }, 1790000000000))
+  const { label, limit, until, provider, sid } = last()
+  assert.deepEqual([label, limit, until, provider, sid], ['Retrying', true, 1790000000000, 'opencode', 's'])
+  // The next try is no work yet, nor is what the user sends meanwhile.
+  const before = out.writes.length
+  await hooks.event(status('s', 'busy'))
+  await hooks.event(part('text'))
+  assert.equal(out.writes.length, before)
+  await hooks.event(retry({ reason: 'free_tier_limit', provider: 'opencode' }, 1790000005000))
+  assert.deepEqual([last().limit, last().until], [true, 1790000005000])
+  await hooks.event(part('step-start'))
+  assert.deepEqual([last().k, last().label, last().limit], ['thinking', 'Thinking', undefined])
+  await hooks.event(status('s', 'idle'))
+  assert.deepEqual([last().k, last().failed], ['done', undefined])
+})
+
+test('a turn that broke off says so', async () => {
+  const { hooks, out } = plugin()
+  const error = { name: 'APIError' }
+  for (const broke of [true, false]) {
+    await hooks.event(status('s', 'busy'))
+    if (broke) await hooks.event({ event: { type: 'session.error', properties: { sessionID: 's', error } } })
+    await hooks.event(status('s', 'idle'))
+    const { k, failed } = lines(out).at(-1)
+    assert.deepEqual([k, failed], ['done', broke || undefined])
+  }
+})
+
 test('a stopped turn ends at the prompt, not done', async () => {
   const { hooks, out } = plugin()
   await hooks.event(status('s', 'busy'))

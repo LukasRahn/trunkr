@@ -191,7 +191,7 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "MCP library",
+                title: "Library",
                 body: Some(
                     "Install MCP servers once, every agent gets them. Skills and plugins for Claude Code.",
                 ),

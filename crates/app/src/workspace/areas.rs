@@ -72,6 +72,9 @@ impl Workspace {
         let (left, _) = fit_side_columns(wide, sidebar, None, GUTTER);
         let width = if sidebar.is_some() { wide - left - GUTTER } else { wide };
         self.home.update(cx, |home, _| home.width = width);
+        if let Some(library) = &self.library {
+            library.update(cx, |library, _| library.width = width);
+        }
         let page = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(page);
         self.body_row(left, &t, cx).child(page).into_any_element()
     }
