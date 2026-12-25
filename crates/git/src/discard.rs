@@ -45,9 +45,6 @@ const MAX_LIST: u64 = 64 << 20;
 /// How long a discarded file can be brought back.
 pub const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
-/// Above this the oldest discards go earlier, but never the last one.
-const KEEP_BYTES: u64 = 1 << 30;
-
 /// Files from the index into the checkout, and their times into the index. The names come on stdin,
 /// each as it is and not as a pattern.
 const CHECKOUT: [&str; 4] = ["checkout-index", "-u", "-z", "--stdin"];
@@ -195,7 +192,7 @@ impl Git {
         self.write_kept_versions(at, &mut shelf, &mut left)?;
         // Without the times of what git wrote an undo keeps its hands off those files.
         let _ = shelf.write();
-        clean(&at.common_dir.join(STORE), epoch_now_ms(), KEEP_BYTES);
+        clean(&at.common_dir.join(STORE), epoch_now_ms());
         match shelf.items.iter().filter(|item| !item.back).count() {
             0 => nothing(&left),
             files => Ok(Discarded { id: shelf.id, files, left }),
@@ -319,12 +316,12 @@ impl Git {
         Ok(Undone { files, left, folder: shelf.folder.join(FILES) })
     }
 
-    /// Deletes what was discarded more than [`KEEP_MS`] ago, and the oldest of a store that has grown
-    /// too large. Every discard does this too; so once a checkout is shown the first time will do.
+    /// Deletes what was discarded more than [`KEEP_MS`] ago. Every discard does this too; so once a
+    /// checkout is shown the first time will do.
     pub fn clean_discarded(&self, at: &RepoAt) {
         if self.is_trusted(&at.root) && only_here(at).is_ok() {
             let _one = lock(&IN_USE);
-            clean(&at.common_dir.join(STORE), epoch_now_ms(), KEEP_BYTES);
+            clean(&at.common_dir.join(STORE), epoch_now_ms());
         }
     }
 }
@@ -361,7 +358,7 @@ impl Git {
         item.wrote = fs::symlink_metadata(root.join(path)).ok().map(|meta| Written::of(&meta));
         shelf.items = vec![item];
         let _ = shelf.write();
-        clean(&at.common_dir.join(STORE), epoch_now_ms(), KEEP_BYTES);
+        clean(&at.common_dir.join(STORE), epoch_now_ms());
         done
     }
 }
@@ -710,29 +707,13 @@ fn ids(store: &Path) -> Vec<u64> {
     ids
 }
 
-/// Deletes the discards older than [`KEEP_MS`], then the oldest while all together are larger than
-/// `most`, but not the last one.
-fn clean(store: &Path, now_ms: u64, most: u64) {
-    let mut size = 0u64;
-    for (n, id) in ids(store).into_iter().enumerate() {
-        let folder = store.join(id.to_string());
-        size = size.saturating_add(size_of(&folder));
-        // A clock that was set back makes one from the future: that is not old.
-        if now_ms.saturating_sub(id) > KEEP_MS || (n > 0 && size > most) {
-            let _ = fs::remove_dir_all(folder);
-        }
+/// Deletes the discards older than [`KEEP_MS`]. No other goes, however large the store is: the app
+/// says that it keeps them that long.
+fn clean(store: &Path, now_ms: u64) {
+    // A clock that was set back makes one from the future: that is not old.
+    for id in ids(store).into_iter().filter(|id| now_ms.saturating_sub(*id) > KEEP_MS) {
+        let _ = fs::remove_dir_all(store.join(id.to_string()));
     }
-}
-
-/// How much the files below `folder` hold. No link is followed.
-fn size_of(folder: &Path) -> u64 {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let sizes = entries.map(|entry| match entry.metadata() {
-        Ok(meta) if meta.is_dir() => size_of(&entry.path()),
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
-    });
-    sizes.fold(0, u64::saturating_add)
 }
 
 #[cfg(test)]
@@ -805,30 +786,27 @@ mod tests {
     }
 
     #[test]
-    fn old_discards_go_and_the_last_one_stays_however_large() {
+    fn a_discard_stays_for_7_days_however_large() {
         let tmp = tempfile::tempdir().unwrap();
         let store = tmp.path().join(STORE);
         let now = 100 * KEEP_MS;
-        let make = |name: &str, bytes: usize| {
-            fs::create_dir_all(store.join(name).join(FILES)).unwrap();
-            fs::write(store.join(name).join(FILES).join("a"), "x".repeat(bytes)).unwrap();
-        };
+        // The two newest are more than 1 GB together, without a byte of it written.
+        for (ago, size) in [(1, 600 << 20), (2, 600 << 20), (3, 1), (KEEP_MS + 1, 1)] {
+            let files = store.join((now - ago).to_string()).join(FILES);
+            fs::create_dir_all(&files).unwrap();
+            fs::File::create(files.join("a")).unwrap().set_len(size).unwrap();
+        }
+        for other in ["mine", "007"] {
+            fs::create_dir_all(store.join(other)).unwrap();
+        }
         let there = || ids(&store);
-        make(&(now - 3).to_string(), 500);
-        make(&(now - 2).to_string(), 50);
-        make(&(now - 1).to_string(), 40);
-        make(&(now - KEEP_MS - 1).to_string(), 1);
-        make("mine", 1);
-        make("007", 1);
-        clean(&store, now, 100);
+        clean(&store, now);
+        assert_eq!(there(), [now - 1, now - 2, now - 3]);
+        clean(&store, now + KEEP_MS - 2);
         assert_eq!(there(), [now - 1, now - 2]);
-        clean(&store, now, 10);
-        assert_eq!(there(), [now - 1], "the last one, though it is larger");
-        clean(&store, now + KEEP_MS - 1, 10);
-        assert_eq!(there(), [now - 1], "for 7 days");
-        clean(&store, 0, 10);
-        assert_eq!(there(), [now - 1], "the clock was set back");
-        clean(&store, now + KEEP_MS, 10);
+        clean(&store, 0);
+        assert_eq!(there(), [now - 1, now - 2], "the clock was set back");
+        clean(&store, now + KEEP_MS);
         assert!(there().is_empty());
         assert!(store.join("mine").exists() && store.join("007").exists(), "not the app's");
     }
