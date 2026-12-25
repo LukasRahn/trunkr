@@ -56,6 +56,23 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Copies the file `from` to `target` as [`write_atomic`] writes one, piece by piece: it can be
+/// far larger than what is saved here. The copy is the user's alone and as old as `from`. `synced`
+/// waits for the disk, as a file that is needed after a power loss has to.
+pub fn copy_atomic(from: &Path, target: &Path, synced: bool) -> io::Result<()> {
+    let tmp = tmp_path(target);
+    let copy = || {
+        let mut source = File::open(from)?;
+        let mut file = create_tmp(&tmp, None)?;
+        io::copy(&mut source, &mut file)?;
+        file.set_modified(source.metadata()?.modified()?)?;
+        if synced { file.sync_all() } else { Ok(()) }
+    };
+    copy().and_then(|()| rename_with_retry(&tmp, target)).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
 /// The data reaches the disk before the rename can: otherwise a power loss may keep the rename
 /// and lose the bytes, leaving an empty file under the real name.
 fn write_synced(path: &Path, data: &[u8], perms: Option<fs::Permissions>) -> io::Result<()> {
@@ -109,7 +126,8 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn is_transient(e: &io::Error) -> bool {
+/// Whether another program that holds the file may be why it failed: again in a moment, it can work.
+pub fn is_transient(e: &io::Error) -> bool {
     // 32 = ERROR_SHARING_VIOLATION, 33 = ERROR_LOCK_VIOLATION; access denied is PermissionDenied.
     e.kind() == io::ErrorKind::PermissionDenied
         || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))

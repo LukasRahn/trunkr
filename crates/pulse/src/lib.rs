@@ -4,8 +4,10 @@
 //! raw output.
 //!
 //! Beside it, what else ties a pane to its agent: the hook's registration ([`hooks`]), the
-//! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]), the prompt queue the hook delivers ([`queue`]), and
-//! Claude Code's own memory notes across those accounts ([`memory`], on [`notes`]). For the user:
+//! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]) and a
+//! conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
+//! ([`queue`]), and Claude Code's own memory notes across those accounts ([`memory`], on
+//! [`notes`]). For the user:
 //! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
 //! notices a status gives ([`display`]), the bell and the messages they go to ([`bell`]), and the
 //! agent start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts:
@@ -18,6 +20,7 @@ pub mod account_card;
 pub mod accounts;
 pub mod agent_session;
 pub mod bell;
+pub mod carry;
 pub mod codex;
 pub mod context;
 pub mod display;
