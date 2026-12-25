@@ -654,6 +654,10 @@ fn below(root: &str, path: &str, folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::ShowSideTab;
+    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::json;
     use std::sync::Mutex;
     use trunkr_git::run::{Call, Failed, Output};
 
@@ -676,6 +680,187 @@ mod tests {
             store.trust(root);
         }
         Git::new(run, store)
+    }
+
+    /// What a pretended git knows: `git status` of each repository, and how it was called.
+    #[derive(Default)]
+    struct Pretend {
+        status: HashMap<String, String>,
+        calls: Vec<String>,
+    }
+
+    const CLEAN: &str = "# branch.oid a1\0# branch.head main\0";
+
+    fn with(records: &str) -> String {
+        format!("{CLEAN}{records}")
+    }
+
+    /// A git for repositories on real folders. What is added is staged and what is committed gone.
+    fn pretend(repositories: &[(&String, String)], cx: &mut TestAppContext) -> Arc<Mutex<Pretend>> {
+        let status =
+            repositories.iter().map(|(root, status)| (root.replace('\\', "/"), status.clone()));
+        let all = Arc::new(Mutex::new(Pretend { status: status.collect(), calls: Vec::new() }));
+        let known = all.clone();
+        let run = move |call: &Call| {
+            let mut known = known.lock().unwrap();
+            let verb = ["worktree", "rev-parse", "status", "add", "commit", "diff"];
+            let verb = verb.into_iter().find(|verb| call.args.contains(verb)).unwrap_or("");
+            let said = call.stdin.map(String::from_utf8_lossy).unwrap_or_default().into_owned();
+            known.calls.push(format!("{verb} {said}").replace('\0', " ").trim().to_owned());
+            let cwd = call.cwd.replace('\\', "/");
+            let Some(status) = known.status.get_mut(&cwd) else {
+                return Ok(Output { code: 128, ..Output::default() });
+            };
+            let stdout = match verb {
+                "rev-parse" if call.args.contains(&"--show-toplevel") => format!("{cwd}\ntrue\n"),
+                "rev-parse" if call.args.contains(&"--git-dir") => {
+                    format!("{cwd}/.git\n{cwd}/.git\n")
+                }
+                "worktree" => {
+                    format!("worktree {cwd}\0HEAD a1\0branch refs/heads/main\0\0")
+                }
+                "status" => status.clone(),
+                "add" => {
+                    *status = status.replace("1 .M", "1 M.");
+                    String::new()
+                }
+                "commit" => {
+                    *status = CLEAN.replace("a1", "b2");
+                    String::new()
+                }
+                _ => String::new(),
+            };
+            Ok::<_, Failed>(Output { stdout, ..Output::default() })
+        };
+        let mut store = TrustStore::open(None, Platform::current());
+        for (root, _) in repositories {
+            store.trust(root);
+        }
+        cx.update(|cx| use_git(Git::new(Box::new(run), store), cx));
+        all
+    }
+
+    const CHANGED: &str = "1 .M N... 100644 100644 100644 aaa aaa src/app.rs\0";
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn says(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        draw(cx);
+        cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(at.center(), Modifiers::none());
+        draw(cx);
+    }
+
+    /// A window with a project and its tab in each folder, and the panel on Git.
+    fn tabs_in<'a>(
+        folders: &[&String],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+        let one = json!({"rows": 1, "cols": 1});
+        let entry = |folder: &&String| json!({"id": folder, "rootCwd": folder, "grid": one});
+        let entries = folders.iter().map(entry).collect();
+        let tabs = folders.iter().zip(1..).map(|(folder, at)| tab(at, "x", folder, None));
+        let (view, cx) = window(entries, tabs.collect(), cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+        });
+        (view, cx)
+    }
+
+    /// Switching tabs switches the checkout, and an answer about the one before is dropped.
+    #[gpui::test]
+    fn the_tab_shows_the_checkout_the_user_is_in(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop, docs, plain] = &folders(&dir, ["shop", "docs", "plain"]);
+        pretend(&[(shop, with("? new.rs\0")), (docs, with(CHANGED))], cx);
+        let (view, cx) = tabs_in(&[shop, docs, plain], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "new.rs"]);
+        // Both are told before git answered for the first.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let panel = ws.git_panel.clone().unwrap();
+                for pane in [2, 1, 3, 2] {
+                    ws.select_tab_of(pane, window, cx);
+                    let context = ws.side_context(SideTab::Git);
+                    panel.update(cx, |panel, cx| panel.set_context(&context, window, cx));
+                }
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(3, window, cx));
+        assert_eq!(says(&view, cx), ["Not a git repository"]);
+    }
+
+    /// Nothing runs in a folder the user did not vouch for, and a click there asks first.
+    #[gpui::test]
+    fn trust_is_asked_for_in_the_tab(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        let git = pretend(&[(shop, with(CHANGED))], cx);
+        cx.update(|cx| service(cx).distrust(shop).unwrap());
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Git is off here"]);
+        let ran = |what: &str| git.lock().unwrap().calls.iter().any(|call| call.contains(what));
+        assert!(!ran("status") && !ran("diff"));
+        click("button:git-trust", cx);
+        assert_eq!(says(&view, cx), ["Git is off here"], "only a question so far");
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        // And back.
+        change(&view, cx, |ws, window, cx| ws.stop_trusting(shop.clone(), window, cx));
+        assert_eq!(says(&view, cx), ["Git is off here"]);
+    }
+
+    /// A row's + stages it, Ctrl+Enter commits what is staged with the message, and then the
+    /// keyboard is back in the pane.
+    #[gpui::test]
+    fn a_file_is_staged_and_committed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        let git = pretend(&[(shop, with(CHANGED))], cx);
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        std::fs::create_dir(PathBuf::from(shop).join("src")).unwrap();
+        std::fs::write(PathBuf::from(shop).join("src/app.rs"), "x").unwrap();
+        // Its button shows under the mouse.
+        assert!(cx.debug_bounds("git-step-Changes-src/app.rs").is_none());
+        let row = cx.debug_bounds("git-row-Changes-src/app.rs").expect("no row");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+        draw(cx);
+        click("git-step-Changes-src/app.rs", cx);
+        assert_eq!(says(&view, cx), ["Staged 1", "src/app.rs"]);
+        // Without a message nothing happens.
+        change(&view, cx, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
+        draw(cx);
+        let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+        cx.simulate_keystrokes(enter);
+        assert_eq!(says(&view, cx), ["Staged 1", "src/app.rs"]);
+        cx.simulate_input("Fix the login");
+        cx.simulate_keystrokes(enter);
+        cx.run_until_parked();
+        assert_eq!(says(&view, cx), Vec::<String>::new());
+        let calls = git.lock().unwrap().calls.clone();
+        let wrote = |call: &&String| call.starts_with("add") || call.starts_with("commit");
+        let wrote: Vec<&String> = calls.iter().filter(wrote).collect();
+        assert_eq!(wrote, ["add src/app.rs", "commit Fix the login"]);
+        assert!(cx.debug_bounds("git-message").is_none(), "there is nothing left to commit");
+        cx.update(|window, cx| {
+            let ws = view.read(cx);
+            assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));
+        });
     }
 
     fn ask(pane: PaneId, cwd: &str) -> Ask {

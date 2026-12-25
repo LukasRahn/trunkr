@@ -16,7 +16,8 @@ use trunkr_ui::{
     flash_refused, hsla, open_menu, rpx,
 };
 
-use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, middle};
+use super::read::native;
+use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, keeps_keys, middle};
 use crate::icons;
 use crate::workspace::{ROW, git_service, nav_button, swap};
 
@@ -291,9 +292,8 @@ impl GitPanel {
                 // The user ended it.
                 Err(why) if why == "Cancelled" => return,
                 Err(why) if why == WHO_ARE_YOU => {
-                    let how = "git config --global user.name \"Your Name\"\n\
-                        git config --global user.email \"you@example.com\"";
-                    return this.failed("Commit", format!("{why}:\n{how}"), here, window, cx);
+                    let how = "git config --global user.name \"Your Name\", then user.email";
+                    return this.failed("Commit", format!("{why}: {how}"), here, window, cx);
                 }
                 Err(why) => return this.failed("Commit", why, here, window, cx),
             };
@@ -411,7 +411,11 @@ impl GitPanel {
             .busy(watch.is_some())
             .disabled(watch.is_some() || next.why_not.is_some())
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.commit(window, cx)));
-        let why = next.why_not.filter(|_| watch.is_none());
+        // An amend may change the message alone, which is not to come as a surprise.
+        let staged = open.changes.status.staged > 0;
+        let alone = next.how == How::Amend && !staged && !open.is_clean();
+        let why = next.why_not.or(alone.then_some("Nothing is staged. Only the message changes"));
+        let why = why.filter(|_| watch.is_none());
         let button = match why {
             Some(why) => Tip::new("git-commit-tip", why, button).into_any_element(),
             None => button.into_any_element(),
@@ -445,7 +449,7 @@ impl GitPanel {
             .text_color(hsla(t.text))
             .child(message)
             .child(
-                div()
+                keeps_keys(div())
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_XS))
@@ -700,9 +704,7 @@ impl GitPanel {
                     this.update(cx, |this, cx| this.step(stage, vec![entry.clone()], window, cx));
             })));
         }
-        let path = std::path::Path::new(&root).join(&entry.path);
-        let path = path.to_string_lossy().into_owned();
-        let path = if cfg!(windows) { path.replace('/', "\\") } else { path };
+        let path = native(&format!("{}/{}", root.trim_end_matches('/'), entry.path));
         items.push(MenuItem::Separator);
         items.push(limit(MenuItem::item("Copy path", move |window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));

@@ -97,7 +97,7 @@ impl Off {
             Off::Owner => Some(format!("git config --global --add safe.directory \"{}\"", shown())),
             Off::Untrusted { root } => Some(format!(
                 "{}\nA repository can make git run its own commands",
-                visible_name(root)
+                visible_name(&native(root))
             )),
         }
     }
@@ -109,6 +109,11 @@ impl Off {
             _ => None,
         }
     }
+}
+
+/// A path as this system writes it: git has a `/` in all of them.
+pub(super) fn native(path: &str) -> String {
+    if cfg!(windows) { path.replace('/', "\\") } else { path.to_owned() }
 }
 
 /// One look at a checkout.
@@ -169,4 +174,56 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();
     let fetched = when(&at.git_dir).max(when(&at.common_dir));
     Ok(Found { changes: Arc::new(changes), at, operation, merge_message, fetched, stamp })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use trunkr_config::repair::Platform;
+    use trunkr_git::run::{Call, Failed, Output};
+    use trunkr_git::trust::TrustStore;
+
+    /// What `look` finds in `path` when git says that its checkout is `root`; `old`: a git from before
+    /// 2.31. And how often git ran.
+    fn found(path: &str, root: &str, whole: bool, old: bool) -> (Result<(), Off>, usize) {
+        let calls = Arc::new(Mutex::new(0));
+        let (count, top) = (calls.clone(), root.to_owned());
+        let run = move |call: &Call| {
+            *count.lock().unwrap() += 1;
+            let stdout = match () {
+                _ if call.args.contains(&"--show-toplevel") => format!("{top}\ntrue\n"),
+                _ if call.args.contains(&"--git-dir") && !old => format!("{top}/.git\n").repeat(2),
+                _ if call.args.contains(&"--version") => "git version 2.25.1\n".into(),
+                _ => String::new(),
+            };
+            Ok::<_, Failed>(Output { stdout, ..Output::default() })
+        };
+        let mut trusted = TrustStore::open(None, Platform::current());
+        trusted.trust(root);
+        let git = Git::new(Box::new(run), trusted);
+        let found = look(&git, path, whole, None, &Watch::default()).map(|_| ());
+        let calls = *calls.lock().unwrap();
+        (found, calls)
+    }
+
+    #[test]
+    fn a_folder_says_why_it_has_no_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = preflight::real(dir.path());
+        let inside = root.join("src");
+        fs::create_dir(&inside).unwrap();
+        let (root, inside) = (root.to_string_lossy(), inside.to_string_lossy());
+        assert_eq!(found(&inside, &root, false, false).0, Ok(()));
+        // Neither a folder that is gone nor one on a share gets a git: it could log in to that one.
+        let gone = format!("{inside}/gone");
+        assert_eq!(found(&gone, &root, false, false), (Err(Off::Gone), 0));
+        assert_eq!(found("//server/share/app", &root, false, false), (Err(Off::Share), 0));
+        // A worktree that was removed: what git finds above it is another checkout.
+        assert_eq!(found(&inside, &root, true, false).0, Err(Off::NotRepo));
+        assert_eq!(found(&root, &root, true, false).0, Ok(()));
+        let old = Off::OldGit(Some("2.25.1".into()));
+        assert_eq!(old.tip(&root).as_deref(), Some("Found 2.25.1"));
+        assert_eq!(found(&inside, &root, false, true).0, Err(old));
+    }
 }

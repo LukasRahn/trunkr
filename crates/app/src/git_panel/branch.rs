@@ -316,7 +316,7 @@ impl GitPanel {
         let pull = item("Pull", Self::pull);
         let pull = match (&status.upstream, status.behind) {
             (None, _) => pull.disabled().tip("This branch follows no other"),
-            (Some(_), Some(behind)) if behind > 0 => pull.right(behind.to_string()),
+            (Some(_), Some(behind)) if behind > 0 => pull.right(format!("\u{2193}{behind}")),
             _ => pull,
         };
         let amending = self.draft().is_some_and(|draft| draft.amend.is_some());

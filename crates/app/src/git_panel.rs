@@ -512,6 +512,7 @@ impl GitPanel {
             }
             return;
         }
+        self.problem.clear();
         self.state = State::Off(off);
         self.show_draft(cx);
     }
@@ -647,9 +648,33 @@ impl GitPanel {
     }
 }
 
+#[cfg(test)]
+impl GitPanel {
+    /// What the tab shows, line by line: why it is off, else its rows and the problem over them.
+    pub(crate) fn says(&self) -> Vec<String> {
+        let open = match &self.state {
+            State::Reading => return vec!["Reading".into()],
+            State::Off(off) => return vec![off.line()],
+            State::Open(open) => open,
+        };
+        let row = |row: &Row| match *row {
+            Row::Head(group, count) => format!("{group:?} {count}"),
+            Row::File(_, at) => open.changes.entries[at].path.clone(),
+        };
+        let problem = self.problem.is_set().then(|| "Problem".to_owned());
+        let above = open.stale.clone().into_iter().chain(problem);
+        above.chain(open.rows.iter().map(row)).collect()
+    }
+}
+
+/// A press on a button in here leaves the keyboard where it is: in a terminal, or in the message.
+fn keeps_keys(d: Div) -> Div {
+    d.capture_any_mouse_down(|_, window, _| window.prevent_default())
+}
+
 /// The middle of the tab, for a line and what stands under it.
 fn middle() -> Div {
-    div()
+    keeps_keys(div())
         .flex_1()
         .min_h(px(0.0))
         .flex()
@@ -686,7 +711,9 @@ impl Render for GitPanel {
             .flex_col()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text))
-            .font_weight(FontWeight::NORMAL);
+            .font_weight(FontWeight::NORMAL)
+            // As `keeps_keys`, where nothing took the press: not on the message.
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
         let open = match &self.state {
             State::Reading if self.slow => {
                 return body.child(middle().child(running(
@@ -706,7 +733,7 @@ impl Render for GitPanel {
         });
         let mut body = body
             .child(self.render_branch(open, &t, cx))
-            .children(self.problem.row("git-problem", &t, close))
+            .children(self.problem.row("git-problem", &t, close).map(keeps_keys))
             .children(self.render_operation(open, &t));
         let typing = self.message.focus_handle(cx).is_focused(window);
         // What the commit took goes with its field; the keyboard goes back to the panes.
@@ -732,5 +759,50 @@ impl Render for GitPanel {
         }
         let State::Open(open) = &self.state else { return body };
         body.children(self.render_stale(open, &t)).child(self.render_changes(open, &t, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_the_app_put_in_goes_with_its_reason() {
+        let mut draft = Draft::default();
+        assert_eq!(draft.follow("a", true, Some("Merge main".into())), None);
+        assert_eq!(draft.text, "Merge main");
+        // Read again while it is open, and then over.
+        draft.follow("a", true, Some("Merge main".into()));
+        draft.follow("b", false, None);
+        assert_eq!(draft, Draft::default());
+        // What the user wrote stays.
+        draft.text = "Fix the login".into();
+        draft.follow("b", true, Some("Merge main".into()));
+        draft.follow("c", false, None);
+        assert_eq!(draft.text, "Fix the login");
+        // A cleared one is not filled in again.
+        draft.text.clear();
+        draft.follow("c", true, Some("Merge main".into()));
+        draft.text.clear();
+        draft.follow("c", true, Some("Merge main".into()));
+        assert_eq!(draft.text, "");
+    }
+
+    #[test]
+    fn an_amend_ends_with_the_commit_it_was_for() {
+        let amend = Draft {
+            text: "Add a list".into(),
+            amend: Some("a".into()),
+            filled: Some("Add a list".into()),
+        };
+        let mut draft = amend.clone();
+        assert_eq!(draft.follow("a", false, None), None);
+        assert_eq!(draft, amend);
+        // An agent committed.
+        assert_eq!(draft.follow("b", false, None), Some(AMEND_STOPPED));
+        assert_eq!(draft, Draft::default());
+        let mut changed = Draft { text: "Add the list".into(), ..amend };
+        assert_eq!(changed.follow("b", false, None), Some(AMEND_STOPPED));
+        assert_eq!((&*changed.text, changed.amend), ("Add the list", None));
     }
 }
