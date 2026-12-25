@@ -16,7 +16,9 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Flags, LineLength};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::{Handler, NamedColor, Processor, Rgb as AnsiRgb};
+use alacritty_terminal::vte::ansi::{
+    Handler, NamedColor, NamedPrivateMode, Processor, Rgb as AnsiRgb,
+};
 use anyhow::Result;
 use portable_pty::{
     Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system,
@@ -567,7 +569,7 @@ impl Terminal {
     }
 
     /// A terminal whose program never started: it ends at once (exit code 1), so a pane that
-    /// could not start keeps its place and can say why.
+    /// could not start keeps its place and can say why. It takes no key, so it shows no cursor.
     pub fn not_started(
         size: WindowSize,
         theme: Theme,
@@ -577,7 +579,9 @@ impl Terminal {
         let pair = native_pty_system().openpty(pty_size(size))?;
         drop(pair.slave);
         let pty = Remote::local(pair.master, Box::new(NeverRan))?;
-        Self::start(pty, size, theme, wake, None, false)
+        let terminal = Self::start(pty, size, theme, wake, None, false)?;
+        terminal.term.lock().unset_private_mode(NamedPrivateMode::ShowCursor.into());
+        Ok(terminal)
     }
 
     /// A terminal for a pane whose program is still starting elsewhere (#862): no pty, no
@@ -1556,6 +1560,7 @@ mod tests {
         let other = Terminal::not_started(size, *ThemeId::Graphite.terminal(), wake).unwrap();
         other.input(b"x");
         assert!(other.take_typed().is_empty(), "only a pending terminal keeps keys");
+        assert!(other.frame().cursor.is_none(), "a cursor where nothing can be typed");
     }
 
     /// #765: a terminal on a holder answers no query (the holder's own terminal does, attached or
