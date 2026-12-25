@@ -12,6 +12,8 @@ use trunkr_core::diff_lines::{DiffKind, DiffLine};
 use trunkr_core::home::same_path;
 use trunkr_core::sftp::visible_name;
 
+use crate::service::THERE;
+
 /// The most notes that are kept, of all folders.
 pub const MAX_NOTES: usize = 500;
 /// The most characters a note has.
@@ -26,6 +28,15 @@ const QUOTED_LAST: usize = 4;
 const MAX_QUOTED: usize = 400;
 
 const FULL: &str = "500 notes at most. Clear some first";
+
+impl Note {
+    /// Whether it is of the checkout `root`. A server tells upper and lower case apart, whatever this
+    /// device does.
+    fn is_of(&self, root: &str) -> bool {
+        let there = root.starts_with(THERE);
+        if there { self.root == root } else { same_path(&self.root, root, cfg!(windows)) }
+    }
+}
 
 /// Lines of one side of a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,9 +239,9 @@ impl Notes {
         format!("{:#}\n", json!({ "version": 1, "notes": notes }))
     }
 
-    /// Those of the checkout at `root`.
+    /// Those of the checkout `root` ([`RepoAt::key`]).
     pub fn of<'a>(&'a self, root: &'a str) -> impl Iterator<Item = &'a Note> {
-        self.0.iter().filter(move |note| same_path(&note.root, root, cfg!(windows)))
+        self.0.iter().filter(move |note| note.is_of(root))
     }
 
     pub fn get(&self, id: u64) -> Option<&Note> {
@@ -271,9 +282,9 @@ impl Notes {
         self.0.retain(|note| note.id != id);
     }
 
-    /// Drops the notes of the checkout at `root`.
+    /// Drops the notes of the checkout `root`.
     pub fn clear(&mut self, root: &str) {
-        self.0.retain(|note| !same_path(&note.root, root, cfg!(windows)));
+        self.0.retain(|note| !note.is_of(root));
     }
 
     /// Drops what was sent long ago.

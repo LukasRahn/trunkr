@@ -275,7 +275,7 @@ const ENGLISH: [(&str, &str); 3] =
 /// What gh gets of its environment besides its own (its sign-in, a proxy). A git it starts finds no
 /// repository, so neither one's settings nor its hooks: `GIT_DIR` names a folder that is not there.
 /// It asks nothing, looks for no new version, colours nothing and tells nobody that it was used.
-const GH_ENV: [(&str, &str); 10] = [
+pub const GH_ENV: [(&str, &str); 10] = [
     ("GIT_DIR", "trunkr-none"),
     ("GH_PROMPT_DISABLED", "1"),
     ("GH_NO_UPDATE_NOTIFIER", "1"),

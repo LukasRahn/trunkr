@@ -154,6 +154,20 @@ pub struct RepoAt {
     pub disk: Disk,
 }
 
+/// What the key of a checkout on a server begins with ([`RepoAt::key`]). No whole path here does.
+pub(crate) const THERE: &str = "ssh:";
+
+impl RepoAt {
+    /// What tells it from every other checkout, on this disk and on any server: a map's key, never
+    /// opened.
+    pub fn key(&self) -> String {
+        match &self.disk {
+            Disk::Here => self.root.clone(),
+            Disk::Server(profile) => format!("{THERE}{profile}:{}", self.root),
+        }
+    }
+}
+
 /// Why git is not asked about a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoRepo {

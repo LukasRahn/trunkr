@@ -36,7 +36,12 @@ pub struct Refresher {
     last: Option<(u64, u64)>,
     /// What git's files looked like when the last read began.
     stamp: Option<Stamp>,
+    /// The checkout is on a server: a read just so is dear there, and git's files say nothing.
+    far: bool,
 }
+
+/// How much longer a server's checkout waits for a read nothing asked for.
+const FAR: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Wanted {
@@ -46,6 +51,11 @@ enum Wanted {
 }
 
 impl Refresher {
+    /// For a checkout on a server.
+    pub fn on_a_server() -> Refresher {
+        Refresher { far: true, ..Refresher::default() }
+    }
+
     /// The list came up or went. It is read at once when it comes up.
     pub fn show(&mut self, shown: bool) {
         if shown && !self.shown {
@@ -87,7 +97,10 @@ impl Refresher {
             let pause = match self.wanted {
                 Some(Wanted::AtOnce) => 0,
                 Some(Wanted::Soon) => took.saturating_mul(3).max(1_000),
-                None => took.saturating_mul(20).clamp(10_000, 120_000),
+                None => {
+                    let pause = took.saturating_mul(20).clamp(10_000, 120_000);
+                    if self.far { pause * FAR } else { pause }
+                }
             };
             now_ms >= ended.saturating_add(pause)
         });
