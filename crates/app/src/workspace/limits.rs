@@ -32,8 +32,11 @@ const LOOKS: [Duration; 4] = [
     Duration::from_millis(1000),
     Duration::from_millis(3000),
 ];
-/// How long before the hint the row that proves it may have been written.
-const BEFORE_MS: u64 = 60_000;
+/// How much older than the start of its turn the row that proves a hit may look: the word of that
+/// start takes its time.
+const SLACK_MS: u64 = 2_000;
+/// The same for a hint whose turn nobody saw.
+const UNSEEN_MS: u64 = 60_000;
 
 /// What the workspace keeps of a pane and its plan's limit.
 #[derive(Default)]
@@ -96,35 +99,52 @@ impl Workspace {
         if (gone || works) && p.limit.over() {
             cx.notify();
         }
-        let worked = p.pulse.since.filter(|(state, _)| *state == AgentState::Working);
+        let now = epoch_now_ms();
+        // When the turn that is over by now began.
+        let began = p.pulse.since.filter(|(state, _)| *state == AgentState::Working);
+        let began = began.map(|(_, since)| {
+            now.saturating_sub((mono_ms() as i64).saturating_sub(since).max(0) as u64)
+        });
         match info.agent {
-            Agent::Claude if info.limit => self.look_at_claude(pane, info, cx),
+            Agent::Claude if info.limit => self.look_at_claude(pane, info, began, cx),
             Agent::OpenCode if info.limit => {
-                if let Some(hit) = opencode_hit(info, epoch_now_ms()) {
+                if let Some(hit) = opencode_hit(info, now) {
                     self.limit_met(pane, &hit, window, cx);
                 }
             }
             Agent::Claude | Agent::OpenCode if info.status == Status::Done && !info.failed => {
-                let Some((_, since)) = worked else { return };
-                let took = (mono_ms() as i64).saturating_sub(since).max(0) as u64;
-                self.turn_was_fine(pane, info.agent, epoch_now_ms().saturating_sub(took), cx);
+                if let Some(began) = began {
+                    self.turn_was_fine(pane, info.agent, began, cx);
+                }
             }
             _ => {}
         }
     }
 
-    /// Claude Code says that a turn ended on too many requests: its plan's limit, or a rush that
-    /// passes. A kept terminal says so again at an attach, long after.
-    fn look_at_claude(&mut self, pane: PaneId, info: &PulseInfo, cx: &mut Context<Self>) {
+    /// Claude Code says that the turn of `began` ended on too many requests: its plan's limit, or a
+    /// rush that passes. A kept terminal says so again at an attach, long after.
+    fn look_at_claude(
+        &mut self,
+        pane: PaneId,
+        info: &PulseInfo,
+        began: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         // One look finds the newest word, however often the hint comes.
         let Some(p) = self.panes.get(&pane).filter(|p| !p.limit.looking) else { return };
         let account = self.running_account(p, Agent::Claude.name());
         let account = account.filter(|_| p.account_error.is_none());
         let side = self.launcher.side(Agent::Claude, account);
         let Some((root, sid)) = side.map(|side| side.folder).zip(info.sid.clone()) else { return };
-        let held = p.view.read(cx).held(AgentState::Done);
-        let since = epoch_now_ms().saturating_sub(held + BEFORE_MS) as f64;
-        let look = move || claude_hit(&root, &sid, since).map_or(TurnEnd::Open, TurnEnd::Limit);
+        let since = match began {
+            Some(began) => began.saturating_sub(SLACK_MS),
+            None => {
+                let held = p.view.read(cx).held(AgentState::Done);
+                epoch_now_ms().saturating_sub(held + UNSEEN_MS)
+            }
+        };
+        let look =
+            move || claude_hit(&root, &sid, since as f64).map_or(TurnEnd::Open, TurnEnd::Limit);
         self.look_for_end(pane, SystemTime::now(), look, cx);
     }
 

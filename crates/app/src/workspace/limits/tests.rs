@@ -30,17 +30,18 @@ fn claude(status: Status, limit: bool) -> PulseInfo {
     PulseInfo { status, sid, limit, failed: limit, ..PulseInfo::default() }
 }
 
-fn stamp() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+fn stamp(ago: i64) -> String {
+    let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+    at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// What Claude Code's conversation in `profile` ends with: the plan's limit, or a rush (`until`:
-/// none).
-fn write_row(profile: &Path, uuid: &str, until: Option<u64>) {
+/// none), written `ago` seconds.
+fn write_row(profile: &Path, uuid: &str, until: Option<u64>, ago: i64) {
     let project = profile.join("projects").join("C--shop");
     std::fs::create_dir_all(&project).unwrap();
     let mut row = json!({
-        "type": "assistant", "uuid": uuid, "timestamp": stamp(),
+        "type": "assistant", "uuid": uuid, "timestamp": stamp(ago),
         "message": {"content": [{"type": "text", "text": "API Error"}]},
         "error": "rate_limit", "isApiErrorMessage": true
     });
@@ -95,7 +96,7 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
     set_info(&view, 2, claude(Status::Working, false), cx);
     set_info(&view, 2, claude(Status::Done, true), cx);
     assert_eq!(lines(&view, cx), [""; 0], "neither before the row is there");
-    write_row(&profile.folder, "row-1", Some(until));
+    write_row(&profile.folder, "row-1", Some(until), 0);
     look_out(cx);
     let said = format!("Limit reached. {resets}");
     assert_eq!(lines(&view, cx), [said.clone()]);
@@ -139,7 +140,8 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
 fn a_passing_rush_is_no_limit(cx: &mut TestAppContext) {
     let (view, cx, _two) = window(cx);
     let profile = cx.update(|_, cx| view.read(cx).launcher.side(Agent::Claude, None).unwrap());
-    write_row(&profile.folder, "row-1", None);
+    // The limit that the turn before met is not this one's either.
+    write_row(&profile.folder, "row-0", Some(reset(3).0), 30);
     set_info(&view, 2, claude(Status::Working, false), cx);
     set_info(&view, 2, claude(Status::Done, true), cx);
     assert_eq!(lines(&view, cx), [""; 0], "not before it is known");
@@ -148,13 +150,23 @@ fn a_passing_rush_is_no_limit(cx: &mut TestAppContext) {
     assert_eq!(state(&view, cx), Some(AgentState::Done));
     assert!(!is_full("claude:system", cx));
 
+    // Nor is there one in the newest row.
+    let told = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).messages.bell.news()[0].id);
+    let first = told(cx);
+    write_row(&profile.folder, "row-1", None, 0);
+    set_info(&view, 2, claude(Status::Working, false), cx);
+    set_info(&view, 2, claude(Status::Done, true), cx);
+    assert_eq!(told(cx), first);
+    look_out(cx);
+    let second = told(cx);
+    assert!(second != first && state(&view, cx) == Some(AgentState::Done));
+
     // It went on before the looks were over: what ended the turn before is no news any more.
     set_info(&view, 2, claude(Status::Working, false), cx);
     set_info(&view, 2, claude(Status::Done, true), cx);
     set_info(&view, 2, claude(Status::Working, false), cx);
     look_out(cx);
-    assert_eq!(lines(&view, cx), ["Done"]);
-    assert_eq!(state(&view, cx), Some(AgentState::Working));
+    assert_eq!((told(cx), state(&view, cx)), (second, Some(AgentState::Working)));
 }
 
 /// A Codex conversation in `home` that began its turn now, in `folder`.
@@ -162,7 +174,7 @@ fn begin(home: &Path, folder: &Path) -> PathBuf {
     let day = home.join("sessions").join("2026").join("12").join("25");
     std::fs::create_dir_all(&day).unwrap();
     let file = day.join(format!("rollout-2026-12-25T01-00-00-{THREAD}.jsonl"));
-    let row = |kind: &str, payload: Value| json!({"timestamp": stamp(), "type": kind, "payload": payload});
+    let row = |kind: &str, payload: Value| json!({"timestamp": stamp(0), "type": kind, "payload": payload});
     let meta = json!({"id": THREAD, "cwd": folder, "source": "cli"});
     let message = json!({"type": "user_message", "message": "go"});
     append(&file, &[row("session_meta", meta), row("event_msg", message)]);
@@ -172,7 +184,7 @@ fn begin(home: &Path, folder: &Path) -> PathBuf {
 /// The turn of Codex's conversation in `file` ends, at its plan's limit if that resets `until`.
 fn end(file: &Path, until: Option<u64>) {
     let row =
-        |payload: Value| json!({"timestamp": stamp(), "type": "event_msg", "payload": payload});
+        |payload: Value| json!({"timestamp": stamp(0), "type": "event_msg", "payload": payload});
     let window =
         json!({"used_percent": 100.0, "window_minutes": 300, "resets_at": until.map(|u| u / 1000)});
     let error = json!({"codex_error_info": "usage_limit_exceeded", "message": "limit"});
