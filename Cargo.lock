@@ -6491,6 +6491,7 @@ dependencies = [
  "trunkr_mcp",
  "trunkr_process",
  "trunkr_pulse",
+ "trunkr_remote",
  "trunkr_secrets",
  "trunkr_sftp",
  "trunkr_sync",
@@ -6648,6 +6649,15 @@ dependencies = [
  "trunkr_core",
  "trunkr_git",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "trunkr_remote"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "trunkr_core",
+ "trunkr_process",
 ]
 
 [[package]]

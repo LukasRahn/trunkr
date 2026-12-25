@@ -6,8 +6,7 @@
 //! never from the remote's default branch.
 
 use crate::changes::BRANCH_MOVED;
-use crate::operation;
-use crate::run::{Call, HOOKS, LOCAL, Opts, Output, SCAN, Watch, one_line};
+use crate::run::{Call, Failed, HOOKS, LOCAL, Opts, Output, SCAN, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
 
 /// The branch itself, what it follows and where git would push it, each with how far apart they are.
@@ -438,7 +437,7 @@ impl Git {
 
     fn join(&self, at: &RepoAt, branch: &str, args: &[&str]) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        if let Some(open) = operation::read(&at.git_dir) {
+        if let Some(open) = self.operation(at) {
             return Err(open.kind.finish_first().into());
         }
         self.still_on(at, branch)?;
@@ -446,7 +445,7 @@ impl Git {
         if out.code == 0 {
             return Ok(Ended::Done);
         }
-        if operation::read(&at.git_dir).is_none() {
+        if self.operation(at).is_none() {
             return Err(why(&out.stderr, &format!("git {} failed", args[0])));
         }
         Ok(Ended::Stopped(self.why_stopped(at, &out)))
@@ -532,7 +531,11 @@ impl Git {
         args.extend(["--", remote, &refs]);
         let opts = self.net(&at.root);
         let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
-        let pushed = answer(&self.write(&call).map_err(not_run)?)?;
+        let ran = self.write(&call).map_err(|failed| match failed {
+            Failed::Lost => "Connection lost. The push may have gone through".into(),
+            failed => not_run(failed),
+        });
+        let pushed = answer(&ran?)?;
         if to.apart.is_none() {
             self.follow(at, remote, to);
         }

@@ -174,7 +174,7 @@ impl GitPanel {
         let Some(open) = self.open() else { return };
         let Some(operation) = open.operation.clone() else { return };
         let mut body = "What you resolved so far is lost.".to_owned();
-        if self.agent_works(&open.at.root, cx) {
+        if self.agent_works(&open.at, cx) {
             body.push_str(" An agent is working here.");
         }
         self.ask_go(words(operation.kind).0, body, "Abort", "Keep going", Go::Back, window, cx);
@@ -202,8 +202,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let asked =
-            |this: &Self| this.open().map(|open| (open.at.root.clone(), open.operation.clone()));
+        let asked = |this: &Self| this.open().map(|open| (open.at.key(), open.operation.clone()));
         let (this, before) = (cx.weak_entity(), asked(self));
         confirm(window, cx, title, body, yes, no, move |sure, window, cx| {
             if sure {
@@ -219,13 +218,12 @@ impl GitPanel {
     }
 
     fn go(&mut self, how: Go, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
-        if !self.may_start(&root, window, cx) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if !self.may_start(&at, window, cx) {
             return;
         }
-        let Some(open) = self.open() else { return };
-        let Some(operation) = open.operation.clone() else { return };
-        let (at, began) = (open.at.clone(), mono_ms());
+        let Some(operation) = self.open().and_then(|open| open.operation.clone()) else { return };
+        let began = mono_ms();
         let (_, what, over) = words(operation.kind);
         let (says, said) = match how {
             Go::On => ("Continuing\u{2026}", over),

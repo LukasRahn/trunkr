@@ -3,17 +3,37 @@
 
 use gpui::{Context, Window};
 use serde_json::Value;
+use trunkr_core::agents::find;
 use trunkr_core::layout::PaneId;
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{PaneLaunch, shell_choices, shell_switch_confirm};
 use trunkr_core::ssh::{
     MenuChoice, THIS_PC, is_own_target, menu_choices, menu_targets, switch_confirm, target_list,
 };
-use trunkr_ui::{MenuItem, confirm};
+use trunkr_ui::{MenuItem, confirm, flash_refused};
 
-use super::{SwitchPaneSsh, Workspace};
+use super::{OpenOnServer, SwitchPaneSsh, Workspace};
 use crate::launch::{config_hosts, give_ssh_session};
 
 impl Workspace {
+    /// A new tab in a server's folder, where the user is.
+    pub(super) fn open_on_server(
+        &mut self,
+        action: &OpenOnServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = ServerPlace::new(&action.profile, &action.folder) else {
+            return flash_refused(window, cx, "Not a folder of a server");
+        };
+        let launch = match action.agent.as_deref().map(find) {
+            None => PaneLaunch::on_server(&at),
+            Some(Some(def)) => self.launcher.server_agent_launch(def, None, &at),
+            Some(None) => return flash_refused(window, cx, "No such agent"),
+        };
+        self.open_tab_at(launch, self.chosen_place(), window, cx);
+    }
+
     /// The rows of the pane's target list, and whether "All SSH targets…" follows them.
     fn ssh_choices(&self, pane: PaneId, cx: &Context<Self>) -> Option<(Vec<MenuChoice>, bool)> {
         let p = self.panes.get(&pane)?;
@@ -197,7 +217,7 @@ impl Workspace {
 
     /// The leaf takes `target` and the pane restarts on it, in the same place, name and colour. A
     /// pane that goes on (or stays on) SSH keeps its tmux session id; back to local drops it, a
-    /// later pick starts a fresh one.
+    /// later pick starts a fresh one. A folder is one of the server it was on.
     pub(super) fn switch_target(
         &mut self,
         pane: PaneId,
@@ -208,6 +228,9 @@ impl Workspace {
         // It may have gone while the question was up.
         let Some(old) = self.panes.remove(&pane) else { return };
         let mut launch = PaneLaunch { ssh: target, ..old.launch.clone() };
+        if launch.ssh != old.launch.ssh {
+            launch.ssh_folder = None;
+        }
         if launch.ssh.is_none() {
             launch.ssh_session = None;
         }
@@ -216,8 +239,7 @@ impl Workspace {
         drop(old);
         self.launcher.ssh_ended(pane);
         self.ssh_panes.remove(&pane);
-        let session = launch.ssh_session.as_deref();
-        self.edit_leaf(pane, |tabs| tabs.set_ssh(pane, launch.ssh.as_ref(), session));
+        self.edit_leaf(pane, |tabs| tabs.set_ssh(pane, &launch));
         self.start_pane(pane, launch, window, cx);
         self.activate_unless_detached(pane, window, cx);
     }

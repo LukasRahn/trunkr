@@ -43,7 +43,7 @@ use crate::account::{clock_label, date_label};
 use crate::icons;
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
-use crate::workspace::{git_service, nav_button};
+use crate::workspace::{git_on, nav_button};
 
 mod commit;
 
@@ -405,7 +405,7 @@ impl History {
     pub(super) fn follow(&mut self, here: Option<Here>, shown: bool, cx: &mut Context<Self>) {
         let came_up = shown && !self.shown;
         self.shown = shown;
-        let root = |here: &Option<Here>| here.as_ref().map(|here| here.at.root.clone());
+        let root = |here: &Option<Here>| here.as_ref().map(|here| here.at.key());
         let (was, now) = (root(&self.here), root(&here));
         if self.here == here && !came_up {
             return;
@@ -567,10 +567,11 @@ impl History {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
+        let Some(git) = self.here.as_ref().map(|here| git_on(&here.at.disk, cx)) else { return };
         self.reading = true;
         self.again = false;
         self.watch = Watch::default();
-        let (git, watch, epoch) = (git_service(cx), self.watch.clone(), self.epoch);
+        let (watch, epoch) = (self.watch.clone(), self.epoch);
         let answer = cx.background_executor().spawn(async move { work(&git, &watch) });
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -677,8 +678,8 @@ impl History {
         self.pick_watch.cancel();
         self.pick_watch = Watch::default();
         self.pick_epoch += 1;
-        let (git, watch, epoch) = (git_service(cx), self.pick_watch.clone(), self.pick_epoch);
-        let at = here.at.clone();
+        let (watch, epoch) = (self.pick_watch.clone(), self.pick_epoch);
+        let (git, at) = (git_on(&here.at.disk, cx), here.at.clone());
         cx.spawn(async move |this, cx| {
             if !pause.is_zero() {
                 cx.background_executor().timer(pause).await;
@@ -813,7 +814,8 @@ impl History {
                 Some(message) => copy(message.clone(), window, cx),
                 None => {
                     let repo = repo.clone();
-                    let read = move |git: &Git| git.message(&repo, id, &Watch::default());
+                    let git = git_on(&repo.disk, cx);
+                    let read = move || git.message(&repo, id, &Watch::default());
                     then(window, cx, read, copy);
                 }
             }
@@ -830,7 +832,8 @@ impl History {
             let remotes = read.remotes.clone();
             items.push(MenuItem::item("Open on GitHub", move |window, cx| {
                 let (repo, remotes) = (repo.clone(), remotes.clone());
-                let page = move |git: &Git| git.commit_page(&repo, &remotes, id);
+                let git = git_on(&repo.disk, cx);
+                let page = move || git.commit_page(&repo, &remotes, id);
                 then(window, cx, page, |page, _, cx| open_link(&page, cx));
             }));
         }
@@ -1092,11 +1095,10 @@ fn copy(text: String, window: &mut Window, cx: &mut gpui::App) {
 fn then(
     window: &mut Window,
     cx: &mut gpui::App,
-    ask: impl FnOnce(&Git) -> Result<String, String> + Send + 'static,
+    ask: impl FnOnce() -> Result<String, String> + Send + 'static,
     go_on: impl FnOnce(String, &mut Window, &mut gpui::App) + 'static,
 ) {
-    let git = git_service(cx);
-    let answer = cx.background_executor().spawn(async move { ask(&git) });
+    let answer = cx.background_executor().spawn(async move { ask() });
     window
         .spawn(cx, async move |cx| {
             let answer = answer.await;

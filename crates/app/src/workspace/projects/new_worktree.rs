@@ -20,7 +20,7 @@ use trunkr_core::projects::{
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_git::branches::{Branch, Branches};
-use trunkr_git::service::{Git, NewBranch, NewWorktree, free_worktree_dir};
+use trunkr_git::service::{Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
@@ -337,10 +337,10 @@ impl NewDialog {
         if self.repo.is_none() || validate_branch_name(&name).is_some() {
             return;
         }
-        let (seq, root) = (self.seq, self.root.clone());
+        let (seq, root, git) = (self.seq, self.root.clone(), service(cx));
         let look = cx
             .background_executor()
-            .spawn(async move { free_worktree_dir(&root, &name, &entries) });
+            .spawn(async move { git.free_worktree_dir(&root, &name, &entries) });
         cx.spawn(async move |this, cx| {
             let folder = look.await;
             let _ = this.update(cx, |this, cx| {

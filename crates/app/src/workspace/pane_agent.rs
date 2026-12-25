@@ -16,6 +16,7 @@ use trunkr_ui::flash_refused;
 use super::Workspace;
 use super::conversation::in_codex;
 use crate::agents::{default_agent, found, look_if_old};
+use crate::pane::{LIST_AGE, TerminalView, lately};
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
 /// the user is in. Under `account`, else the one its new panes get.
@@ -27,9 +28,6 @@ pub struct NewAgent {
     #[serde(default)]
     pub account: Option<String>,
 }
-
-/// How old an answer of the system's process list may be for [`Workspace::runs_agent`].
-pub(super) const BUSY_MS: u64 = 2_000;
 
 /// What a pane's status says of its agent running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +52,9 @@ fn runs(info: Option<&PulseInfo>, by_line: bool) -> Runs {
 }
 
 impl Workspace {
-    /// The agent the start command of a pane with the picks `launch` starts. Not on another
-    /// machine, whose command is typed after the login.
+    /// The agent the start command of a pane with the picks `launch` starts. On a server only in a
+    /// folder there, which the pane was opened for with that command; any other SSH pane is a
+    /// login first.
     pub(super) fn agent_by_line(
         &self,
         pane: PaneId,
@@ -63,7 +62,8 @@ impl Workspace {
         cx: &App,
     ) -> Option<&'static AgentDef> {
         if launch.ssh.is_some() {
-            return None;
+            launch.ssh_folder.as_ref()?;
+            return of_line(launch.start_command.as_deref()?);
         }
         let line = self.launcher.start_command(launch, &self.workspace_launch(pane, cx))?;
         of_line(&line)
@@ -128,24 +128,39 @@ impl Workspace {
         let view = p.view.read(cx);
         // The app's own word that the shell ended names no agent. Nor does, over SSH, that of an
         // agent that it ended: nothing here sees the shell it leaves behind.
-        let left = |info: &&PulseInfo| p.launch.ssh.is_some() && info.key == Some(Key::Idle);
-        let reported = view.pulse().filter(|info| info.status != Status::Exited && !left(info));
+        let left = |info: &PulseInfo| p.launch.ssh.is_some() && info.key == Some(Key::Idle);
+        let left = view.pulse().is_some_and(left);
+        let reported = view.pulse().filter(|info| info.status != Status::Exited && !left);
         let reported = reported.and_then(|info| find(info.agent.name()));
         let codex = || find(Agent::Codex.name()).filter(|_| view.is_codex());
-        reported.or_else(codex).or(p.by_line)
+        reported.or_else(codex).or(p.by_line.filter(|_| !left))
     }
 
     /// Whether an agent runs in pane `pane` right now: its status says so, or, where nobody says
     /// that it ended (Codex, a program's report, an agent without any), the pane's shell still has
-    /// a program running. That answer may be 2 s old, so a row can ask as it draws.
+    /// a program running. That answer may be 2 s old.
     pub(super) fn runs_agent(&self, pane: PaneId, cx: &App) -> bool {
+        self.agent_runs(pane, |view| view.runs_program(lately(LIST_AGE)), cx)
+    }
+
+    /// The same as it was last seen, for what is drawn: it asks the system for nothing.
+    pub(super) fn ran_agent(&self, pane: PaneId, cx: &App) -> bool {
+        self.agent_runs(pane, TerminalView::ran_program, cx)
+    }
+
+    fn agent_runs(
+        &self,
+        pane: PaneId,
+        busy: impl FnOnce(&TerminalView) -> Option<bool>,
+        cx: &App,
+    ) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };
         let view = p.view.read(cx);
         match runs(view.pulse(), p.by_line.is_some()) {
             Runs::Yes => true,
             Runs::No => false,
             // An SSH pane's program is ssh itself, which runs as long as the pane does.
-            Runs::IfBusy => p.launch.ssh.is_none() && view.runs_program(BUSY_MS) == Some(true),
+            Runs::IfBusy => p.launch.ssh.is_none() && busy(view) == Some(true),
         }
     }
 

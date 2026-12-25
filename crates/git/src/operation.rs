@@ -1,6 +1,7 @@
 //! What git is in the middle of in a checkout: a merge, a rebase, a pick that stopped at a conflict.
-//! Read from the files git leaves in the checkout's git folder, without a git process. And the way
-//! out of it: a side for each conflict, then on, over or back.
+//! Read from the files git leaves in the checkout's git folder, without a git process; on a server
+//! from what `git status` says ([`Git::operation`]). And the way out of it: a side for each conflict,
+//! then on, over or back.
 
 use std::fs;
 use std::path::Path;
@@ -10,7 +11,7 @@ use crate::discard::is_plain_path;
 use crate::preflight;
 use crate::remote::{Ended, why};
 use crate::run::{Call, HOOKS, SCAN};
-use crate::service::{Git, RepoAt, failure, not_run};
+use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 /// The most a file read here may hold: a list of picks has a line for each commit.
 const MAX_FILE: u64 = 1 << 20;
@@ -21,6 +22,16 @@ const MAX_MARKED: u64 = 16 << 20;
 const MOVED_ON: &str = "This moved on. Look again";
 const FILE_MOVED: &str = "This file changed. Look again";
 const EMPTY: &str = "Nothing is left of this commit. Skip it";
+
+/// What a person reads: the one answer of git's that names an operation. Nothing is asked about files.
+const SAID: [&str; 6] = [
+    "--no-optional-locks",
+    "status",
+    "--long",
+    "--untracked-files=no",
+    "--ignore-submodules=all",
+    "--no-ahead-behind",
+];
 
 /// One path as git sees it now, by its name and not as a pattern.
 const STATUS_OF_ONE: [&str; 11] = [
@@ -113,7 +124,7 @@ pub struct Operation {
 
 /// The operation open in the checkout `git_dir` belongs to: its own git folder, not the one its
 /// repository's worktrees share. The first match wins, as a rebase leaves the files of a pick too.
-pub fn read(git_dir: &Path) -> Option<Operation> {
+fn read(git_dir: &Path) -> Option<Operation> {
     let text = |name: &str| text(git_dir, name);
     let is_dir =
         |name: &str| fs::symlink_metadata(git_dir.join(name)).is_ok_and(|meta| meta.is_dir());
@@ -165,19 +176,80 @@ pub fn read(git_dir: &Path) -> Option<Operation> {
     text("MERGE_HEAD").and_then(|_| found(Kind::Merge, None, None, &["MERGE_HEAD"]))
 }
 
-/// The message git wrote for the merge that is open, without the lines it has for the user.
-pub fn merge_message(git_dir: &Path) -> Option<String> {
-    let text = text(git_dir, "MERGE_MSG")?;
+/// [`read`] from git's own words, which are English on a server ([`SAID`]). The names of files stand
+/// behind a tab, and what else comes from the repository behind blanks, so no line of it reads as one of
+/// these.
+fn said(status: &str) -> Option<Operation> {
+    let line = |start: &str| status.lines().find_map(|line| line.strip_prefix(start));
+    let found = |kind, id: &str, branch: Option<&str>, step| {
+        Some(Operation { kind, id: id.to_owned(), branch: branch.map(str::to_owned), step })
+    };
+    // "interactive rebase in progress; onto 1234567", the first line of it.
+    let onto = ["interactive rebase in progress; onto ", "rebase in progress; onto "];
+    if let Some(onto) = onto.iter().find_map(|start| line(start)) {
+        // "Last commands done (2 commands done):", "Next command to do (1 remaining command):".
+        let count = |starts: [&str; 2]| -> Option<u32> {
+            let counted = starts.iter().find_map(|start| line(start))?;
+            counted.split_once(' ')?.0.parse().ok()
+        };
+        let done = count(["Last command done (", "Last commands done ("]);
+        let left = count(["Next command to do (", "Next commands to do ("]).unwrap_or(0);
+        let step = done.map(|done| (done, done.saturating_add(left)));
+        // "You are currently rebasing branch 'x' on '1234567'."
+        let doing =
+            ["rebasing", "editing a commit while rebasing", "splitting a commit while rebasing"];
+        let mut doing = doing.iter().map(|what| format!("You are currently {what} branch '"));
+        let named = doing.find_map(|start| line(&start));
+        let branch = named.and_then(|rest| rest.rsplit_once("' on '")).map(|(branch, _)| branch);
+        let id = format!("{onto} {}", done.unwrap_or(0));
+        return found(Kind::Rebase, &id, branch, step);
+    }
+    if line("You are in the middle of an am session.").is_some() {
+        return found(Kind::Am, "am", None, None);
+    }
+    let commit = |start: &str| Some(line(start)?.split(['.', ' ']).next().unwrap_or_default());
+    if let Some(id) = commit("You are currently cherry-picking commit ") {
+        return found(Kind::CherryPick, id, None, None);
+    }
+    if let Some(id) = commit("You are currently reverting commit ") {
+        return found(Kind::Revert, id, None, None);
+    }
+    // Between two of several there is no commit.
+    let several = [
+        ("Cherry-pick currently in progress.", Kind::CherryPick),
+        ("Revert currently in progress.", Kind::Revert),
+    ];
+    if let Some((_, kind)) = several.into_iter().find(|(start, _)| line(start).is_some()) {
+        return found(kind, "", None, None);
+    }
+    let merge = ["You have unmerged paths.", "All conflicts fixed but you are still merging."];
+    merge.iter().any(|start| line(start).is_some()).then(|| found(Kind::Merge, "", None, None))?
+}
+
+/// The message git wrote for the merge that is open, without the lines it has for the user. None for
+/// a server's checkout.
+pub fn merge_message(at: &RepoAt) -> Option<String> {
+    let text = text(&at.git_dir, "MERGE_MSG").filter(|_| at.disk == Disk::Here)?;
     let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
     let message = lines.join("\n").trim().to_owned();
     (!message.is_empty()).then_some(message)
 }
 
 impl Git {
+    /// The operation open in the checkout `at`: on a server git says it, which takes a call.
+    pub fn operation(&self, at: &RepoAt) -> Option<Operation> {
+        if at.disk == Disk::Here {
+            return read(&at.git_dir);
+        }
+        self.gate(&at.root).ok()?;
+        let out = self.run(&Call::new(&SAID, &at.root, &SCAN)).ok()?;
+        said(&out.stdout).filter(|_| out.code == 0)
+    }
+
     /// Takes the operation `shown` one step on, over or back, if it is still where it was.
     pub fn go(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        if read(&at.git_dir).as_ref() != Some(shown) {
+        if self.operation(at).as_ref() != Some(shown) {
             return Err(MOVED_ON.into());
         }
         let how = match how {
@@ -188,7 +260,7 @@ impl Git {
         };
         let command = shown.kind.command();
         let out = self.write(&Call::new(&[command, how], &at.root, &HOOKS)).map_err(not_run)?;
-        match read(&at.git_dir) {
+        match self.operation(at) {
             None => Ok(Ended::Done),
             // At the next commit.
             Some(now) if now != *shown => Ok(Ended::Stopped(self.why_stopped(at, &out))),
@@ -227,7 +299,9 @@ impl Git {
             return Err(FILE_MOVED.into());
         };
         let path = &[shown.path.as_str()];
-        let there = fs::symlink_metadata(Path::new(&at.root).join(&shown.path)).is_ok();
+        // On a server it is taken to be there: git says so itself should it not be.
+        let there = at.disk != Disk::Here
+            || fs::symlink_metadata(Path::new(&at.root).join(&shown.path)).is_ok();
         let side = match (choice, conflict) {
             (Choice::Ours, _) => Some("--ours"),
             (Choice::Theirs, _) => Some("--theirs"),
@@ -246,7 +320,7 @@ impl Git {
                 Some(side) => one(&["checkout", side]),
                 None => one(&["rm", "-q"]),
             })?;
-        } else if !sure && first_mark(&at.root, &shown.path).is_some() {
+        } else if !sure && self.has_marks(at, &shown.path) {
             return Ok(Resolved::MarksLeft);
         }
         if choice != Choice::Delete {
@@ -254,6 +328,18 @@ impl Git {
             one(&["add", "-A"])?;
         }
         Ok(Resolved::Done)
+    }
+}
+
+impl Git {
+    /// Whether the file `path` holds a conflict mark ([`first_mark`]).
+    fn has_marks(&self, at: &RepoAt, path: &str) -> bool {
+        if at.disk == Disk::Here {
+            return first_mark(&at.root, path).is_some();
+        }
+        let marks = "^(<<<<<<<|>>>>>>>) ";
+        let args = ["--literal-pathspecs", "grep", "-q", "-a", "-E", "-e", marks, "--", path];
+        self.run(&Call::new(&args, &at.root, &SCAN)).is_ok_and(|out| out.code == 0)
     }
 }
 
@@ -336,10 +422,18 @@ mod tests {
     #[test]
     fn the_message_of_a_merge_has_none_of_git_s_own_lines() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(merge_message(tmp.path()), None);
+        let mut at = RepoAt {
+            root: "/repo".into(),
+            git_dir: tmp.path().into(),
+            common_dir: tmp.path().into(),
+            disk: Disk::Here,
+        };
+        assert_eq!(merge_message(&at), None);
         let text = "Merge branch 'x'\n\nWhy.\n\n# Conflicts:\n#\ta.txt\n";
         fs::write(tmp.path().join("MERGE_MSG"), text).unwrap();
-        assert_eq!(merge_message(tmp.path()).as_deref(), Some("Merge branch 'x'\n\nWhy."));
+        assert_eq!(merge_message(&at).as_deref(), Some("Merge branch 'x'\n\nWhy."));
+        at.disk = Disk::Server("p1".into());
+        assert_eq!(merge_message(&at), None, "a folder of that name here is another one");
     }
 
     #[cfg(unix)]

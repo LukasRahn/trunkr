@@ -25,7 +25,7 @@ use crate::remote::{Standing, There};
 use crate::run::{
     Call, Failed, GH, GH_LOG, GH_WRITE, LOCAL, Output, Run, SCAN, Watch, one_line, run_gh,
 };
-use crate::service::{Git, RepoAt, failure, not_run};
+use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 const GITHUB: &str = "github.com";
 
@@ -188,7 +188,7 @@ impl Git {
         // The base was never fetched, for example. Nothing is known then of what it would bring.
         let commits = (out.code == 0).then(|| commits(&out.stdout));
         let mut proposal = proposal(branch, commits.as_deref());
-        if proposal.text.is_empty() {
+        if proposal.text.is_empty() && at.disk == Disk::Here {
             proposal.text = template(Path::new(&at.root)).unwrap_or_default();
         }
         Ok(proposal)
@@ -730,8 +730,8 @@ impl Gh {
         }
         let out = (self.start)(&Call { cwd: &self.folder, ..call });
         out.map_err(|failed| match failed {
-            Failed::Spawn => Trouble::NoGh,
-            Failed::TimedOut => Trouble::Offline,
+            Failed::Spawn | Failed::NoFolder => Trouble::NoGh,
+            Failed::TimedOut | Failed::Lost => Trouble::Offline,
             Failed::Cancelled => Trouble::Cancelled,
         })
     }

@@ -999,7 +999,7 @@ mod tests {
         cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
         let draws = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.update(|_, cx| view.read(cx).parts.0[&Part::TitleBar].read(cx).draws)
+            cx.update(|_, cx| view.read(cx).parts.views[&Part::TitleBar].read(cx).draws)
         };
         let look = |cx: &mut VisualTestContext| {
             cx.executor().advance_clock(SFTP_LOOK);

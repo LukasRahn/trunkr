@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use crate::service::RepoAt;
+use crate::service::{Disk, RepoAt};
 use crate::status::RepoStatus;
 
 /// How often [`Refresher::due`] is asked and a [`Stamp`] is taken, while the list shows.
@@ -36,7 +36,12 @@ pub struct Refresher {
     last: Option<(u64, u64)>,
     /// What git's files looked like when the last read began.
     stamp: Option<Stamp>,
+    /// The checkout is on a server: a read just so is dear there, and git's files say nothing.
+    far: bool,
 }
+
+/// How much longer a server's checkout waits for a read nothing asked for.
+const FAR: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Wanted {
@@ -46,6 +51,11 @@ enum Wanted {
 }
 
 impl Refresher {
+    /// For a checkout on a server.
+    pub fn on_a_server() -> Refresher {
+        Refresher { far: true, ..Refresher::default() }
+    }
+
     /// The list came up or went. It is read at once when it comes up.
     pub fn show(&mut self, shown: bool) {
         if shown && !self.shown {
@@ -87,7 +97,10 @@ impl Refresher {
             let pause = match self.wanted {
                 Some(Wanted::AtOnce) => 0,
                 Some(Wanted::Soon) => took.saturating_mul(3).max(1_000),
-                None => took.saturating_mul(20).clamp(10_000, 120_000),
+                None => {
+                    let pause = took.saturating_mul(20).clamp(10_000, 120_000);
+                    if self.far { pause * FAR } else { pause }
+                }
             };
             now_ms >= ended.saturating_add(pause)
         });
@@ -131,20 +144,41 @@ const OWN: [&str; 9] = [
 /// In the one all worktrees of the repository share.
 const SHARED: [&str; 3] = ["packed-refs", "refs/stash", "reftable/tables.list"];
 
+fn look(folder: &Path, name: &str) -> Option<(SystemTime, u64)> {
+    let meta = fs::symlink_metadata(folder.join(name)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 impl Stamp {
     /// Looks at a dozen files, no git process. `status` names the branch and its upstream, whose
-    /// refs count too: a commit made elsewhere, a push, a fetch.
+    /// refs count too: a commit made elsewhere, a push, a fetch. Of a server's checkout there is
+    /// nothing to look at: every stamp of it is the same.
     pub fn read(at: &RepoAt, status: &RepoStatus) -> Stamp {
+        if at.disk != Disk::Here {
+            return Stamp(Vec::new());
+        }
         let branch = status.branch.as_ref().map(|name| format!("refs/heads/{name}"));
         let upstream = status.upstream.as_ref().map(|name| format!("refs/remotes/{name}"));
         let refs = [branch, upstream];
         let shared = SHARED.into_iter().chain(refs.iter().flatten().map(String::as_str));
-        let look = |folder: &Path, name: &str| {
-            let meta = fs::symlink_metadata(folder.join(name)).ok()?;
-            Some((meta.modified().ok()?, meta.len()))
-        };
         let own = OWN.iter().map(|name| look(&at.git_dir, name));
         Stamp(own.chain(shared.map(|name| look(&at.common_dir, name))).collect())
+    }
+
+    /// The same for what a checkout is on and how far that is from its upstream alone: an edit, the
+    /// index or a stash changes nothing of it. `own` and `common` are its two git folders.
+    pub(crate) fn of_refs(own: &Path, common: &Path, status: &RepoStatus) -> Stamp {
+        let local = |name: &String| format!("refs/heads/{name}");
+        let refs = [
+            status.branch.as_ref().map(local),
+            // One that follows a branch of the same repository names it alone.
+            status.upstream.as_ref().map(local),
+            status.upstream.as_ref().map(|name| format!("refs/remotes/{name}")),
+        ];
+        let here = ["HEAD", "reftable/tables.list"].map(|name| look(own, name));
+        let shared = ["packed-refs", "reftable/tables.list", "config"];
+        let shared = shared.into_iter().chain(refs.iter().flatten().map(String::as_str));
+        Stamp(here.into_iter().chain(shared.map(|name| look(common, name))).collect())
     }
 }
 

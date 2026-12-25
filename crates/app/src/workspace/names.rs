@@ -36,7 +36,7 @@ pub(super) fn shell_name(kind: ShellKind, login: Option<&str>) -> SharedString {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
 }
 
 /// Whether a pane with leaf `leaf` shows a block, and which one this version knows.
@@ -272,8 +272,7 @@ impl Workspace {
         if !typed.trim().is_empty() {
             self.name_pane_by(pane, typed, "user", None);
         } else if self.unname_pane(pane) {
-            let p = self.panes.get(&pane);
-            let server = p.filter(|p| p.launch.ssh.is_some()).and_then(|p| p.ssh_label.clone());
+            let server = self.panes.get(&pane).and_then(|p| p.named_after()).map(str::to_owned);
             self.edit_leaf(pane, |tabs| {
                 tabs.name_by_server(pane, server.as_deref());
             });
