@@ -4,9 +4,7 @@
 //! A store is emptied while no page is in it: one that runs on would put back what it still knows.
 //! So the workspace, which knows every pane, closes them all for it ([`BrowserPane::clear_store`]).
 
-use std::future::Future;
-
-use gpui::{FutureExt as _, Task};
+use gpui::Task;
 use trunkr_core::browser_pane::{OWN_DATA_KEY, has_own_data, with_own_data};
 
 use super::*;
@@ -14,7 +12,8 @@ use super::*;
 /// How long a page that was closed may still write what its script had at hand.
 #[cfg(page)]
 const LAST_WRITES: Duration = Duration::from_millis(300);
-/// How long an engine may take to empty a store: a large cache takes its time.
+/// How long an engine may take to empty a store, a large cache too.
+#[cfg(page)]
 const LONGEST: Duration = Duration::from_secs(60);
 
 /// Whether this system keeps the stores of projects apart.
@@ -103,12 +102,14 @@ impl BrowserPane {
         self.sleep(window, cx);
         #[cfg(page)]
         if let Some(page) = page {
+            use gpui::FutureExt as _;
             let store = page::Emptier::of(page);
             return cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(LAST_WRITES).await;
                 let (told, heard) = async_channel::bounded(1);
                 store.empty(told);
-                ended(heard.recv(), cx).await
+                let empty = heard.recv().with_timeout(LONGEST, cx.background_executor()).await;
+                matches!(empty, Ok(Ok(true)))
             });
         }
         // A test's page has no engine.
@@ -153,15 +154,6 @@ impl BrowserPane {
         };
         trunkr_ui::confirm(window, cx, "Clear browsing data?", body, "Clear", "Cancel", asked);
     }
-}
-
-/// What the engine says of a store it was to empty: no word within [`LONGEST`] is a no.
-#[cfg(page)]
-async fn ended(
-    heard: impl Future<Output = Result<bool, async_channel::RecvError>>,
-    cx: &gpui::AsyncApp,
-) -> bool {
-    matches!(heard.with_timeout(LONGEST, cx.background_executor()).await, Ok(Ok(true)))
 }
 
 #[cfg(all(test, page))]

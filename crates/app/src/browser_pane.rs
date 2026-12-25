@@ -416,6 +416,7 @@ impl BrowserPane {
             typed: None,
             begun: false,
         });
+        #[cfg_attr(not(page), allow(unused_mut))]
         let mut this = BrowserPane {
             put: Some(state.url.clone()),
             state,
