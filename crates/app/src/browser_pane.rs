@@ -1,7 +1,7 @@
 //! A browser pane: a pane that shows a web page or a local HTML file instead of a terminal. This
 //! is its state and its stage, where the page goes; what the stage shows besides one is `start`.
 //! Its toolbar is `bar`, the strips under it `strips`, what a page asks `asks`, and the menu of a
-//! right-click `page_menu`.
+//! right-click `page_menu`. A page's own window is `popup`, what it downloads `downloads`.
 //!
 //! On Windows the page is a native window UNDER the app's drawing (`page.rs`): it shows only where
 //! the window paints nothing. So the stage paints its ground around the page and hands the page's
@@ -19,6 +19,7 @@
 
 mod asks;
 mod bar;
+mod downloads;
 #[cfg(page)]
 mod guard;
 mod history;
@@ -32,6 +33,7 @@ mod page;
 mod page;
 #[cfg(page)]
 mod page_menu;
+mod popup;
 mod start;
 mod strips;
 
@@ -54,6 +56,7 @@ use trunkr_core::browser_pane::{
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::Rect;
+use trunkr_core::page_downloads::Downloads;
 use trunkr_core::page_files::{FileServer, html_file};
 use trunkr_core::web_history::{Row, RowKind};
 use trunkr_ui::text_input_actions::{Delete, Down, Up};
@@ -67,6 +70,7 @@ use crate::icons::{self, icon};
 pub use bar::bind_keys;
 
 use asks::Asking;
+use popup::Popup;
 use start::{Failed, Rows, Why};
 use strips::Found;
 
@@ -97,7 +101,7 @@ pub fn wide_folders() -> Vec<std::path::PathBuf> {
     let unix = |path: &str| cfg!(unix).then(|| std::path::PathBuf::from(path));
     let folders = [
         trunkr_config::paths::home_dir(),
-        dirs::download_dir(),
+        trunkr_config::paths::download_dir(),
         dirs::desktop_dir(),
         dirs::document_dir(),
         Some(std::env::temp_dir()),
@@ -152,9 +156,16 @@ pub enum BrowserEvent {
     Save(Value),
     /// The page took the keyboard: this is the active pane now.
     Activate,
-    /// The user wants this address, a link of the page, in a tab of its own.
+    /// The user wants this address, a link of the page, in a tab of its own: behind this one for
+    /// `background`.
     #[cfg_attr(not(page), allow(dead_code))]
-    OpenTab(String),
+    OpenTab { url: String, background: bool },
+    /// A download ended, well (`done`) or not, while nobody saw the pane.
+    #[cfg_attr(not(page), allow(dead_code))]
+    Downloaded { name: String, done: bool },
+    /// What the pane was opened with is a file, and its download has begun: it has no page.
+    #[cfg_attr(not(page), allow(dead_code))]
+    OnlyDownload,
 }
 
 /// Whether the pane has its page.
@@ -255,6 +266,18 @@ pub struct BrowserPane {
     /// Counts its pages: what an earlier one still says is not heard.
     #[cfg(page)]
     page_count: usize,
+    /// The window its page has opened, and how many there were.
+    popup: Option<Popup>,
+    #[cfg(page)]
+    popups: usize,
+    /// The window its page did not get.
+    refused: popup::Refused,
+    /// What its pages download, how they go on, and what is still to be heard of them.
+    downloads: Downloads,
+    #[cfg(page)]
+    loads: Rc<guard::Loads>,
+    #[cfg(page)]
+    load_news: async_channel::Receiver<(u32, guard::LoadNews)>,
     /// The browser takes a while to start, and the stage says so.
     slow_start: bool,
     /// The page gets the keyboard as soon as it is drawn: the user went to it from the field.
@@ -354,6 +377,8 @@ impl BrowserPane {
             }
         })
         .detach();
+        #[cfg(page)]
+        let (loads, load_news) = guard::Loads::new();
         let asked = (!state.url.is_empty()).then(|| Asked {
             url: state.url.clone(),
             typed: None,
@@ -395,6 +420,15 @@ impl BrowserPane {
             page: None,
             #[cfg(page)]
             page_count: 0,
+            popup: None,
+            #[cfg(page)]
+            popups: 0,
+            refused: Default::default(),
+            downloads: Downloads::default(),
+            #[cfg(page)]
+            loads,
+            #[cfg(page)]
+            load_news,
             slow_start: false,
             keys_to_page: Rc::default(),
             #[cfg(page)]
@@ -408,10 +442,10 @@ impl BrowserPane {
         // The window moved: the page's own popups follow it.
         #[cfg(page)]
         this._subscriptions.push(cx.observe_window_bounds(window, |this, _, _| {
-            if let Some(page) = &this.page {
-                page.moved();
-            }
+            this.each_page(|page| page.moved());
         }));
+        #[cfg(page)]
+        this.listen_to_loads(window, cx);
         this.made = match slot {
             // Where no page can be, `open` says why (#487).
             _ if !cfg!(page) => this.open(0, window, cx),
@@ -457,13 +491,13 @@ impl BrowserPane {
         OLDER.call_once(|| page::forget_claude(&folder));
         let (tx, rx) = async_channel::unbounded();
         let store = Store::of(self.asked.as_ref().map_or("", |asked| &asked.url), slot);
-        let known = self.known.clone();
+        let (known, loads) = (self.known.clone(), &self.loads);
         let chords = cx.try_global::<bar::PageKeys>().map(|keys| keys.chords.clone());
         let chords = chords.unwrap_or_default();
         #[cfg(target_os = "linux")]
-        let made = page::Page::open(parent, &folder, store, known, chords, tx, cx);
+        let made = page::Page::open(parent, &folder, store, known, loads, chords, tx, cx);
         #[cfg(not(target_os = "linux"))]
-        let made = page::Page::open(parent, &folder, store, known, chords, tx);
+        let made = page::Page::open(parent, &folder, store, known, loads, chords, tx);
         match made {
             Ok(page) => self.page = Some(Rc::new(page)),
             Err(e) => {
@@ -530,8 +564,10 @@ impl BrowserPane {
             }
             PageEvent::Changed => self.read_page(window, cx),
             PageEvent::Loading(url) => {
-                // Whoever asked is on its way out.
-                self.no_to_all(cx);
+                // Whoever asked is on its way out; a pop-up's page stays.
+                if self.popup.is_none() {
+                    self.no_to_all(cx);
+                }
                 self.shown.loading = true;
                 self.settled = false;
                 self.under_way = self.address_of(&url);
@@ -540,7 +576,9 @@ impl BrowserPane {
                 }
             }
             PageEvent::Commit => {
-                self.new_page_asks();
+                if self.popup.is_none() {
+                    self.new_page_asks();
+                }
                 self.set_found(None, cx);
                 self.page_there(window, cx);
             }
@@ -569,6 +607,15 @@ impl BrowserPane {
             PageEvent::Leave(url) => {
                 self.navigate(&url, window, cx);
             }
+            PageEvent::NewTab { url, background } => self.open_in_tab(&url, background, cx),
+            PageEvent::Popup(page, events) => self.open_popup(Some(*page), events, window, cx),
+            PageEvent::PopupBlocked(url) => self.popup_blocked(&url),
+            // The pane is the user's to close.
+            PageEvent::Closed => {}
+            // Behind a pop-up it is not there to be answered.
+            PageEvent::Ask(id, ..) if self.popup.is_some() => {
+                self.tell(vec![id], trunkr_core::page_asks::Answer::No);
+            }
             PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
             PageEvent::Found { at, of } => self.set_found(Some(Found { at, of }), cx),
             PageEvent::Key(stroke) => self.key_from_page(&stroke, window, cx),
@@ -577,6 +624,7 @@ impl BrowserPane {
             PageEvent::Focus(false) => {}
             // Nothing calls into the dead page again; Reload makes a new one.
             PageEvent::Gone => {
+                self.close_popup(window, cx);
                 self.page = None;
                 self.made = Made::Gone;
                 if let Some(asked) = &mut self.asked {
@@ -627,7 +675,9 @@ impl BrowserPane {
         if self.asked.as_ref().is_some_and(|asked| !asked.begun) {
             return;
         }
-        self.no_to_all(cx);
+        if self.popup.is_none() {
+            self.no_to_all(cx);
+        }
         let (asked, typed) = self.asked.take().map(|a| (a.url, a.typed)).unzip();
         let url = self.under_way.take().or(asked).unwrap_or_else(|| self.page_url().to_owned());
         self.shown.loading = false;
@@ -1004,6 +1054,7 @@ impl BrowserPane {
     /// A new page in the place of this one, which loads what is asked for once it is there.
     fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(slot) = self.slot else { return };
+        self.close_popup(window, cx);
         self.no_to_all(cx);
         self.files = None;
         self.shown = Shown::default();
@@ -1050,21 +1101,33 @@ impl BrowserPane {
     /// Reload past what is kept of the page.
     fn hard_reload(&mut self, _: &mut Context<Self>) {
         #[cfg(page)]
-        if !self.shown.url.is_empty() {
-            self.with_page(|p| p.hard_reload());
+        if let Some(page) = self.front_page().filter(|_| !self.shown.url.is_empty()) {
+            page.hard_reload();
         }
     }
 
     /// The user goes past the certificate of the address that failed.
     fn trust_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(page)]
-        self.with_page(|p| p.trust_host());
-        self.reload(window, cx);
+        if let Some(page) = self.front_page() {
+            page.trust_host();
+        }
+        self.reload_front(window, cx);
+    }
+
+    /// The page in front again.
+    fn reload_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.popup.is_some() {
+            true => self.reload_popup(),
+            false => self.reload(window, cx),
+        }
     }
 
     /// Reload by its button or key: nothing happens where there is nothing to load.
     fn reload_by_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if (self.ready() && !self.is_empty()) || matches!(self.made, Made::Gone) {
+        if self.popup.is_some() {
+            self.reload_popup();
+        } else if (self.ready() && !self.is_empty()) || matches!(self.made, Made::Gone) {
             self.reload(window, cx);
         }
     }
@@ -1095,7 +1158,9 @@ impl BrowserPane {
 
     fn dev_tools(&self) {
         #[cfg(page)]
-        self.with_page(|p| p.dev_tools());
+        if let Some(page) = self.front_page() {
+            page.dev_tools();
+        }
     }
 
     /// Asks before every site's login goes.
@@ -1134,7 +1199,7 @@ impl BrowserPane {
         }
     }
 
-    /// Goes to `url`, which the user typed (`typed`) or picked.
+    /// Goes to `url`, which the user typed (`typed`) or picked: a pop-up ends with that.
     fn go(
         &mut self,
         url: String,
@@ -1147,6 +1212,7 @@ impl BrowserPane {
         #[cfg(not(page))]
         let held = None::<Store>;
         let fresh = held.is_some_and(|held| self.needs_new_page(&held, &url));
+        self.close_popup(window, cx);
         self.ask(url, typed, fresh, window, cx);
     }
 
@@ -1163,7 +1229,9 @@ impl BrowserPane {
             return;
         }
         // Another address is an answer too.
-        self.no_to_all(cx);
+        if self.popup.is_none() {
+            self.no_to_all(cx);
+        }
         self.asked = Some(Asked { url, typed, begun: false });
         if fresh || matches!(self.made, Made::Gone) {
             self.renew(window, cx);
@@ -1258,21 +1326,23 @@ impl BrowserPane {
     // whose mute pauses); pause the media itself if that shows in the CPU.
     fn sound(&self) {
         #[cfg(page)]
-        self.with_page(|p| p.mute(self.hidden || self.muted || self.feed_paused()));
+        self.each_page(|p| p.mute(self.hidden || self.muted || self.feed_paused()));
     }
 
     pub(crate) fn page_has_keys(&self) -> bool {
         #[cfg(page)]
-        if let Some(page) = &self.page {
-            return page.focused();
+        {
+            let popup = self.popup.as_ref().and_then(|popup| popup.page.as_ref());
+            return self.page.iter().chain(popup).any(|page| page.focused());
         }
+        #[cfg(not(page))]
         false
     }
 
     /// The keyboard back to the window, if the page has it: a click anywhere on the app.
     pub fn release_keys(&self) {
         #[cfg(page)]
-        self.with_page(|p| p.release_keys());
+        self.each_page(|p| p.release_keys());
     }
 
     /// Whether this pane has a page (made or being made): one of the four.
@@ -1286,7 +1356,7 @@ impl BrowserPane {
 
     fn hide(&self) {
         #[cfg(page)]
-        self.with_page(|p| p.place(None, false, &[]));
+        self.each_page(|p| p.place(None, false, &[]));
     }
 
     #[cfg(test)]
@@ -1308,7 +1378,7 @@ impl BrowserPane {
     pub fn place(&self) -> SharedString {
         match self.bar_url() {
             "" => "Browser".into(),
-            url => file_page_parts(url).map_or_else(|| host_of(url), |(name, _)| name).into(),
+            url => popup::name_of(url).into(),
         }
     }
 
@@ -1344,7 +1414,7 @@ impl BrowserPane {
         let (ground, line) = (hsla(t.bg), hsla(t.border_soft()));
         let radius = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
         #[cfg(page)]
-        let page = self.page.clone();
+        let (page, behind) = (self.front_page().cloned(), self.page_behind().cloned());
         #[cfg(page)]
         let (keys, focus) = (self.keys_to_page.clone(), self.focus.clone());
         let user_zoom = self.zoom(cx);
@@ -1380,7 +1450,7 @@ impl BrowserPane {
                         .children(tip.map(|tip| div().flex_none().child(info_tip("bp-note", tip)))),
                 )
         });
-        let stopped = self.ready() && self.feed_paused();
+        let stopped = self.ready() && self.popup.is_none() && self.feed_paused();
         let paused = (stopped && self.rows.is_none() && self.shown.error.is_none()).then(|| {
             let tip = "A feed stops when the agents in this tab finish, and plays on when one \
                        works again.";
@@ -1452,6 +1522,10 @@ impl BrowserPane {
                     window.paint_quad(outline(page_box, line, gpui::BorderStyle::Solid));
                 }
                 #[cfg(page)]
+                if let Some(page) = &behind {
+                    page.place(None, false, &[]);
+                }
+                #[cfg(page)]
                 if let Some(page) = &page {
                     let scale = window.scale_factor();
                     let over: Vec<_> = over.iter().map(|card| physical(*card, scale)).collect();
@@ -1487,13 +1561,15 @@ impl BrowserPane {
 
     /// Whether a page is there: no start page, and no error in its place.
     fn shows_a_page(&self) -> bool {
-        self.ready() && !self.shown.url.is_empty() && self.shown.error.is_none()
+        let there = self.popup.is_some() || !self.shown.url.is_empty();
+        self.ready() && there && self.front_shown().error.is_none()
     }
 
     /// Whether its page shows: nothing of the pane's own is in its place.
     fn shows_page(&self) -> bool {
         let rows = self.rows.is_some() && !LIES_UNDER;
-        self.shows_a_page() && !rows && !self.hidden && !self.feed_paused()
+        let paused = self.popup.is_none() && self.feed_paused();
+        self.shows_a_page() && !rows && !self.hidden && !paused
     }
 }
 

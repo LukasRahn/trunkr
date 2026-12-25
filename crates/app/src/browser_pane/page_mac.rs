@@ -5,9 +5,9 @@
 //! - no bridge into the page (no script message handlers, no injected scripts), no inspector, no
 //!   context menu, no JavaScript dialogs (no UI delegate method for them: WebKit answers them
 //!   itself), no file dropped onto it;
-//! - camera and microphone refused, downloads cancelled, new windows refused (one a click asks for
-//!   loads in the pane), no credential prompt, no external program for a
-//!   link without the user's word;
+//! - camera and microphone refused, downloads cancelled, a new window only after a click and as a
+//!   tab of the app's (one that would talk back to the page loads in its place), no credential
+//!   prompt, no external program for a link without the user's word;
 //! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect;
 //!   every other request is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing
 //!   nearer to this computer than the page itself. A page without that list is no page. A
@@ -33,7 +33,7 @@ use gpui::{Bounds, Pixels};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSEvent, NSMenu, NSResponder, NSView};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenu, NSResponder, NSView};
 use objc2_foundation::{
     NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
     NSPoint, NSRect, NSSize, NSString, NSURL, NSURLAuthenticationChallenge,
@@ -50,13 +50,18 @@ use objc2_web_kit::{
 use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_rules};
 use trunkr_core::page_asks::{Answer, AskId};
 
-use super::guard::{Chords, Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
+use super::guard::{
+    Chords, Guard, Known, Loads, NO_RULES, PageEvent, PageState, Redirect, Wish, is_blank,
+};
 
 /// The properties whose change the pane reads again.
 const OBSERVED: [&str; 4] = ["URL", "title", "canGoBack", "canGoForward"];
 
 /// The id file of the data store claude.ai had for itself in older versions (#691).
 const CLAUDE_STORE_ID: &str = "claude-store-id";
+
+/// WebKit's number for the middle button.
+const MIDDLE: isize = 4;
 
 /// The name the rule list is compiled under.
 const RULES: &str = "trunkr-near";
@@ -125,6 +130,7 @@ impl Page {
         folder: &Path,
         store: Store,
         known: Known,
+        loads: &Rc<Loads>,
         _chords: Chords,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
@@ -146,7 +152,7 @@ impl Page {
                 let _: () = msg_send![&*prefs, setElementFullscreenEnabled: false];
             }
         }
-        let guard = Guard::new(known, events.clone());
+        let guard = Guard::new(known, loads, events.clone());
         let ivars = DelegateIvars { guard: guard.clone(), load: Cell::new(null()) };
         let delegate = Delegate::new(mtm, ivars);
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
@@ -182,6 +188,16 @@ impl Page {
     /// The store it was made in: a page of another one needs another `Page`.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Its downloads are another pane's from here on.
+    pub fn loads_go_to(&self, loads: &Rc<Loads>) {
+        self.delegate.ivars().guard.loads_go_to(loads);
+    }
+
+    /// The address of the page shown, by what came: a script never changes its host.
+    pub fn committed(&self) -> String {
+        self.delegate.ivars().guard.page()
     }
 
     /// Loads `url`, which the user typed or picked and the caller has judged
@@ -568,10 +584,13 @@ define_class!(
             } else {
                 WKNavigationActionPolicy::Cancel
             },));
-            if let (Some(url), None) = (&url, &frame)
-                && guard.new_window(url, true)
-            {
-                unsafe { view.loadRequest(&request) };
+            if let (Some(url), None) = (&url, &frame) {
+                let (keys, button) = unsafe { (action.modifierFlags(), action.buttonNumber()) };
+                let background = keys.contains(NSEventModifierFlags::Command) || button == MIDDLE;
+                let wish = Wish { clicked: true, background, ..Wish::default() };
+                if guard.new_window(url, &wish) && !is_blank(url) {
+                    unsafe { view.loadRequest(&request) };
+                }
             }
         }
 

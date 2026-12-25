@@ -1,0 +1,243 @@
+//! What the pane's pages download ([`trunkr_core::page_downloads`]): a strip for each, and a
+//! message for one that ends while nobody looks at the pane. A file a page chose is never opened
+//! from here, only shown in its folder.
+
+#[cfg(page)]
+use trunkr_core::page_downloads::{DONE_STAYS, MAX_RUNNING};
+use trunkr_core::page_downloads::{Download, State};
+use trunkr_ui::ButtonVariant;
+
+use super::strips::strip;
+use super::*;
+
+/// Under this a button has its icon alone.
+const ROOMY: f32 = 360.0;
+
+impl BrowserPane {
+    /// Hears what its downloads say, for as long as it is there; quitting ends them.
+    #[cfg(page)]
+    pub(super) fn listen_to_loads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let news = self.load_news.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok((id, news)) = news.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_load(id, news, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let quits = cx.on_app_quit(|this: &mut Self, cx| {
+            let running = this.downloads.running() > 0;
+            this.loads.end_all();
+            let time = cx.background_executor().timer(Duration::from_millis(150));
+            async move {
+                // The engine takes the part files away.
+                if running {
+                    time.await;
+                }
+            }
+        });
+        self._subscriptions.push(quits);
+    }
+
+    #[cfg(page)]
+    pub(super) fn on_load(
+        &mut self,
+        id: u32,
+        news: guard::LoadNews,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match news {
+            guard::LoadNews::TooMany => {
+                let line = format!("At most {MAX_RUNNING} downloads at once");
+                trunkr_ui::flash_refused(window, cx, line);
+            }
+            guard::LoadNews::Began { path, only } => {
+                self.downloads.add(id, path);
+                if only {
+                    self.only_a_download(window, cx);
+                }
+            }
+            guard::LoadNews::Now(state) => {
+                if let Some(ended) = self.downloads.set(id, state).cloned() {
+                    self.load_ended(ended, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(page)]
+    fn load_ended(&mut self, ended: Download, cx: &mut Context<Self>) {
+        let done = ended.state == State::Done;
+        if self.hidden {
+            cx.emit(BrowserEvent::Downloaded { name: ended.name, done });
+        }
+        if !done {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(DONE_STAYS)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.downloads.remove(ended.id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What was opened turned out to be a file: a pop-up goes, and a pane without a page yet has
+    /// nothing to come back to.
+    #[cfg(page)]
+    fn only_a_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.popup {
+            Some(popup) if popup.shown.url.is_empty() => self.close_popup(window, cx),
+            None if self.shown.url.is_empty() => {
+                self.asked = None;
+                self.under_way = None;
+                self.shown.loading = false;
+                self.state.url.clear();
+                self.put_address(window, cx);
+                cx.emit(BrowserEvent::Save(self.state.to_json()));
+                cx.emit(BrowserEvent::OnlyDownload);
+            }
+            _ => {}
+        }
+    }
+
+    /// The downloads of `from`, a pane that was opened for nothing else, go on in this one.
+    pub(crate) fn take_downloads(
+        &mut self,
+        from: &Entity<BrowserPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(page)]
+        {
+            let (list, unheard) = from.update(cx, |from, _| {
+                from.loads.hand_to(&self.loads);
+                from.each_page(|page| page.loads_go_to(&self.loads));
+                let unheard = std::iter::from_fn(|| from.load_news.try_recv().ok());
+                (std::mem::take(&mut from.downloads), unheard.collect::<Vec<_>>())
+            });
+            self.downloads.take(list);
+            for (id, news) in unheard {
+                self.on_load(id, news, window, cx);
+            }
+            cx.notify();
+        }
+        #[cfg(not(page))]
+        let _ = (from, window, cx);
+    }
+
+    fn end_download(&mut self, id: u32, cx: &mut Context<Self>) {
+        #[cfg(page)]
+        self.loads.end(id);
+        self.downloads.remove(id);
+        cx.notify();
+    }
+
+    /// The strips, the newest download first; the last says how many more there are.
+    pub(super) fn render_downloads(
+        &self,
+        width: f32,
+        fit: usize,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let shown = self.downloads.strips(fit);
+        let more = self.downloads.count() - shown.len();
+        let last = shown.len().saturating_sub(1);
+        let strips = shown.iter().enumerate().map(|(ix, d)| {
+            self.render_download(d, if ix == last { more } else { 0 }, width, t, cx)
+        });
+        strips.collect()
+    }
+
+    fn render_download(
+        &self,
+        d: &Download,
+        more: usize,
+        width: f32,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = d.id;
+        let key = |part: &'static str| ElementId::from((part, id as usize));
+        let faint = |text: Tip| {
+            text.flex_none().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint))
+        };
+        let text = div().whitespace_nowrap().child(d.text());
+        let state = match d.state {
+            State::Failed(why) => {
+                Tip::new(key("bp-load-why"), why, text).flex_none().text_color(hsla(t.danger))
+            }
+            _ => faint(cut_text(key("bp-load-state"), d.text())),
+        };
+        let more = (more > 0).then(|| {
+            let tip = if more == 1 { "1 more download" } else { "More downloads" };
+            faint(Tip::new(key("bp-load-more"), tip, format!("+{more}")))
+        });
+        let ghost = |id: &'static str, label: &'static str| {
+            Button::new(key(id), label).size(Size::Compact).variant(ButtonVariant::Ghost)
+        };
+        let (cancel, show, close) = match d.state {
+            State::Running { .. } => {
+                let end = cx.listener(move |this, _: &trunkr_ui::Pressed, _, cx| {
+                    this.end_download(id, cx);
+                });
+                (Some(ghost("bp-load-cancel", "Cancel").on_press(end)), false, false)
+            }
+            State::Done => (None, true, true),
+            State::Failed(_) => (None, false, true),
+        };
+        let path = d.path.clone();
+        let reveal =
+            move |_: &mut BrowserPane, window: &mut Window, cx: &mut Context<Self>| match path
+                .exists()
+            {
+                true => cx.reveal_path(&path),
+                false => trunkr_ui::flash_refused(window, cx, "The file is gone"),
+            };
+        let show = show.then(|| match width >= ROOMY {
+            true => ghost("bp-load-show", "Show in folder")
+                .on_press(cx.listener(move |this, _, window, cx| reveal(this, window, cx)))
+                .into_any_element(),
+            false => {
+                let (glyph, tip) = (icons::FOLDER, "Show in folder".into());
+                bar::bar_button("bp-load-show", glyph, tip, true, t.text_dim, t)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        reveal(this, window, cx);
+                    }))
+                    .into_any_element()
+            }
+        });
+        let close = close.then(|| {
+            bar::bar_button("bp-load-close", icons::CLOSE, "Close".into(), true, t.text_dim, t)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.end_download(id, cx);
+                }))
+        });
+        strip(t)
+            .id(key("bp-load"))
+            .debug_selector(move || format!("bp-load-{id}"))
+            .child(cut_text(key("bp-load-name"), d.name.clone()))
+            .child(state)
+            .child(div().flex_1())
+            .children(more)
+            .children(cancel.map(|cancel| {
+                div().flex_none().debug_selector(|| "bp-load-cancel".into()).child(cancel)
+            }))
+            .children(
+                show.map(|show| {
+                    div().flex_none().debug_selector(|| "bp-load-show".into()).child(show)
+                }),
+            )
+            .children(close)
+            .into_any_element()
+    }
+}

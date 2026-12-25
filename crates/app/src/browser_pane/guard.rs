@@ -8,13 +8,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use trunkr_core::browser_pane::{
-    LoadError, Move, Zone, frame_allowed, host_of, near_origin, request_allowed, top_move,
+    LoadError, Move, NewWindow, Zone, frame_allowed, host_of, near_origin, new_window,
+    request_allowed, top_move,
 };
 use trunkr_core::page_asks::{Answer, Ask, AskId};
+use trunkr_core::page_downloads::{MAX_RUNNING, State};
 
 /// Why there is no page where WebKit takes no rules for what a page may ask for.
 #[cfg_attr(windows, allow(dead_code))]
@@ -52,6 +56,17 @@ pub enum PageEvent {
     Menu(PageMenu),
     /// The user clicked a link out of a file's folder: a page of its own.
     Leave(String),
+    /// The user clicked what opens in a new window: a tab, behind this one for `background`.
+    NewTab { url: String, background: bool },
+    /// The page opened a real window, which talks back to it: a page of its own, set up, with
+    /// what it says from now on.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Popup(Box<super::page::Page>, Receiver<PageEvent>),
+    /// It wanted a window for this address and got none.
+    PopupBlocked(String),
+    /// A pop-up closes itself.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Closed,
     /// The page took the keyboard, or gave it up.
     Focus(bool),
     /// Its browser process ended: this page is dead, only a new one shows anything. WebKit only
@@ -118,14 +133,108 @@ pub enum Redirect {
     Maybe,
 }
 
+/// What a page says of a window it asks for, besides its address.
+#[derive(Default)]
+pub struct Wish {
+    pub name: String,
+    pub has_size: bool,
+    pub clicked: bool,
+    /// The user clicked with Ctrl (Cmd) or the middle button.
+    pub background: bool,
+}
+
+/// What a download says of itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum LoadNews {
+    /// It began, into this file. `only`: its page has shown nothing, it was opened for this.
+    Began {
+        path: PathBuf,
+        only: bool,
+    },
+    Now(State),
+    /// One more than may run at once: refused.
+    TooMany,
+}
+
+/// What a pane's pages download. The pane has it, so one goes on where its page closes; it ends
+/// with the pane.
+pub struct Loads {
+    news: Sender<(u32, LoadNews)>,
+    /// How each that runs is ended, its part file with it.
+    running: RefCell<HashMap<u32, Box<dyn FnOnce()>>>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Loads {
+    pub fn new() -> (Rc<Loads>, Receiver<(u32, LoadNews)>) {
+        let (news, heard) = async_channel::unbounded();
+        (Rc::new(Loads { news, running: RefCell::default() }), heard)
+    }
+
+    /// Whether one more may run; says so where not.
+    pub fn has_room(&self) -> bool {
+        let room = self.running.borrow().len() < MAX_RUNNING;
+        if !room {
+            let _ = self.news.try_send((0, LoadNews::TooMany));
+        }
+        room
+    }
+
+    /// One began, which `end` ends: its number, no other pane's.
+    fn begins(&self, path: PathBuf, only: bool, end: impl FnOnce() + 'static) -> u32 {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let id = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+        self.running.borrow_mut().insert(id, Box::new(end));
+        let _ = self.news.try_send((id, LoadNews::Began { path, only }));
+        id
+    }
+
+    /// Nothing more is heard of one that was ended.
+    fn now(&self, id: u32, state: State) {
+        let ended = !matches!(state, State::Running { .. });
+        let mut running = self.running.borrow_mut();
+        if !running.contains_key(&id) {
+            return;
+        }
+        if ended {
+            running.remove(&id);
+        }
+        let _ = self.news.try_send((id, LoadNews::Now(state)));
+    }
+
+    pub fn end(&self, id: u32) {
+        // Out of the map first: the engine may say at once how it is.
+        let end = self.running.borrow_mut().remove(&id);
+        if let Some(end) = end {
+            end();
+        }
+    }
+
+    pub fn end_all(&self) {
+        let running = std::mem::take(&mut *self.running.borrow_mut());
+        running.into_values().for_each(|end| end());
+    }
+
+    /// Those that run are `other`'s from here on.
+    pub fn hand_to(&self, other: &Loads) {
+        other.running.borrow_mut().extend(self.running.borrow_mut().drain());
+    }
+}
+
+impl Drop for Loads {
+    fn drop(&mut self) {
+        self.end_all();
+    }
+}
+
 /// What the engine does with the user's answer.
 type Told = Box<dyn FnOnce(Answer)>;
 
 pub struct Guard {
     events: Sender<PageEvent>,
-    /// The questions the engine waits with.
+    /// The questions the engine waits with, numbered with those of the pane's other page.
     waiting: RefCell<HashMap<AskId, Told>>,
-    asks: Cell<u64>,
+    asks: Rc<Cell<u64>>,
     /// The zone the last [`Guard::ask`] picked.
     zone: Cell<Zone>,
     known: Known,
@@ -137,21 +246,58 @@ pub struct Guard {
     asked: Cell<bool>,
     /// The last load that began was the pane's.
     by_user: Cell<bool>,
+    /// A pop-up that has gone nowhere yet: its empty page is its opener's, and so is what is
+    /// written there. `page` names the opener's until it has one of its own.
+    blank: Cell<bool>,
+    /// A page has shown.
+    has_shown: Cell<bool>,
+    /// There while the pane has a pop-up: a pane has one at most.
+    popup: RefCell<Weak<()>>,
+    loads: RefCell<Weak<Loads>>,
 }
 
 impl Guard {
-    pub fn new(known: Known, events: Sender<PageEvent>) -> Rc<Guard> {
+    pub fn new(known: Known, loads: &Rc<Loads>, events: Sender<PageEvent>) -> Rc<Guard> {
         Rc::new(Guard {
             events,
             waiting: RefCell::default(),
-            asks: Cell::new(0),
+            asks: Rc::default(),
             zone: Cell::default(),
             known,
             page: RefCell::default(),
             under_way: RefCell::default(),
             asked: Cell::new(false),
             by_user: Cell::new(false),
+            blank: Cell::new(false),
+            has_shown: Cell::new(false),
+            popup: RefCell::default(),
+            loads: RefCell::new(Rc::downgrade(loads)),
         })
+    }
+
+    /// The guard of a pop-up of this page, and what the pop-up's page holds as long as it is
+    /// there. Where it goes first is judged from its opener.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn popup(&self, events: Sender<PageEvent>) -> (Rc<Guard>, Rc<()>) {
+        let open = Rc::new(());
+        *self.popup.borrow_mut() = Rc::downgrade(&open);
+        let page = self.page();
+        let guard = Guard {
+            events,
+            waiting: RefCell::default(),
+            asks: self.asks.clone(),
+            zone: self.zone.clone(),
+            known: self.known.clone(),
+            page: RefCell::new(page.clone()),
+            under_way: RefCell::new(page),
+            asked: Cell::new(false),
+            by_user: Cell::new(false),
+            blank: Cell::new(true),
+            has_shown: Cell::new(false),
+            popup: self.popup.clone(),
+            loads: self.loads.clone(),
+        };
+        (Rc::new(guard), open)
     }
 
     pub fn send(&self, event: PageEvent) {
@@ -229,6 +375,9 @@ impl Guard {
     /// Whether the top frame may go to `to`. What it may not is the pane's to tell or to ask, by
     /// whether the user clicked or gave the address that led there.
     pub fn top(&self, to: &str, redirect: Redirect, clicked: bool) -> bool {
+        if self.blank.get() && is_blank(to) {
+            return true;
+        }
         if redirect == Redirect::No || self.asked.get() {
             self.by_user.set(self.asked.get());
         }
@@ -240,6 +389,7 @@ impl Guard {
         }
         self.known.borrow_mut().extend(near_origin(to));
         *self.under_way.borrow_mut() = to.to_owned();
+        self.blank.set(false);
         true
     }
 
@@ -276,17 +426,61 @@ impl Guard {
         goes_there || self.frame(to)
     }
 
-    /// A new window the page asks for never opens. The one a user's click asks for (a sign-in's)
-    /// loads in the pane itself: whether the engine is to do that with `to`.
-    pub fn new_window(&self, to: &str, clicked: bool) -> bool {
-        if !clicked || to.is_empty() || to.starts_with("about:") {
+    /// The page asks for a new window at `to`. The pane hears of a tab to open and of a pop-up
+    /// that was blocked. Whether the engine is to make a pop-up, under [`Guard::popup`].
+    pub fn new_window(&self, to: &str, wish: &Wish) -> bool {
+        let (judged, from) = match is_blank(to) {
+            true => (Move::Go, String::new()),
+            false => self.judge(to, Redirect::No),
+        };
+        if !matches!(judged, Move::Go | Move::Leave) {
+            // No user asked for one that comes without a click.
+            if wish.clicked {
+                self.held(judged, from, to, true);
+            }
             return false;
         }
-        let (judged, from) = self.judge(to, Redirect::No);
-        if judged != Move::Go {
-            self.held(judged, from, to, true);
+        let url = to.to_owned();
+        match new_window(to, &wish.name, wish.has_size, wish.clicked, wish.background) {
+            // Out of a file's folder nobody is to be answered.
+            NewWindow::Popup if judged == Move::Leave => {
+                self.send(PageEvent::NewTab { url, background: false });
+            }
+            NewWindow::Popup if self.popup.borrow().upgrade().is_none() => return true,
+            NewWindow::Tab { background } => self.send(PageEvent::NewTab { url, background }),
+            NewWindow::Popup | NewWindow::Blocked => self.send(PageEvent::PopupBlocked(url)),
         }
-        judged == Move::Go
+        false
+    }
+
+    /// Whether the file at `from` may be downloaded: one the page may ask for, or where its top
+    /// frame is on its way to. One more than may run at once is refused too.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn download(&self, from: &str) -> bool {
+        let goes_there = near_origin(from) == near_origin(&self.under_way.borrow());
+        let may = goes_there || request_allowed(&self.page.borrow(), from);
+        may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room())
+    }
+
+    /// The download [`Guard::download`] let begin goes into the file at `path`; `end` ends it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn load_begins(&self, path: PathBuf, end: impl FnOnce() + 'static) -> Option<u32> {
+        let loads = self.loads.borrow().upgrade()?;
+        Some(loads.begins(path, !self.has_shown.get(), end))
+    }
+
+    /// How download `id` stands.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn load_now(&self, id: u32, state: State) {
+        if let Some(loads) = self.loads.borrow().upgrade() {
+            loads.now(id, state);
+        }
+    }
+
+    /// Another pane's list has the page's downloads from here on.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn loads_go_to(&self, loads: &Rc<Loads>) {
+        *self.loads.borrow_mut() = Rc::downgrade(loads);
     }
 
     /// Whether the page may open `to` elsewhere, without asking: what its menu offers.
@@ -305,6 +499,7 @@ impl Guard {
     pub fn committed(&self, shows: bool) {
         *self.page.borrow_mut() = self.under_way.borrow().clone();
         if shows {
+            self.has_shown.set(!self.blank.get());
             self.send(PageEvent::Commit);
         }
     }
@@ -332,13 +527,26 @@ impl Guard {
     }
 }
 
+/// The empty page a new window without an address has.
+pub fn is_blank(url: &str) -> bool {
+    matches!(url, "" | "about:blank")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn guard() -> (Rc<Guard>, async_channel::Receiver<PageEvent>) {
+    fn guard() -> (Rc<Guard>, Receiver<PageEvent>) {
         let (tx, rx) = async_channel::unbounded();
-        (Guard::new(Known::default(), tx), rx)
+        (Guard::new(Known::default(), &Loads::new().0, tx), rx)
+    }
+
+    fn click() -> Wish {
+        Wish { clicked: true, ..Wish::default() }
+    }
+
+    fn all(events: &Receiver<PageEvent>) -> Vec<PageEvent> {
+        std::iter::from_fn(|| events.try_recv().ok()).collect()
     }
 
     /// Goes to `url` as the engine reports it: begun, then shown.
@@ -409,9 +617,123 @@ mod tests {
             events.try_recv(),
             Ok(PageEvent::Ask(_, Ask::External { url, .. }, true)) if url == "mailto:a@b.example"
         ));
-        assert!(!guard.new_window("file:///C:/x.html", true));
+        assert!(!guard.new_window("file:///C:/x.html", &click()));
         assert!(matches!(events.try_recv(), Ok(PageEvent::Blocked(_, true))));
         assert!(!guard.leads_to("http://localhost:3000/") && guard.leads_to("http://a.example/"));
+    }
+
+    /// A click opens a tab or a real window, one a pane; a script gets neither, and the user hears
+    /// of it only where they could go there.
+    #[test]
+    fn a_new_window_needs_a_click_and_a_place() {
+        let (guard, events) = guard();
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        all(&events);
+        let to = "https://example.org/";
+        assert!(!guard.new_window(to, &Wish { background: true, ..click() }));
+        assert!(
+            matches!(&all(&events)[..], [PageEvent::NewTab { url, background: true }] if url == to)
+        );
+        assert!(!guard.new_window(to, &Wish::default()));
+        assert!(matches!(&all(&events)[..], [PageEvent::PopupBlocked(url)] if url == to));
+        assert!(!guard.new_window("http://localhost:3000/", &Wish::default()));
+        assert!(all(&events).is_empty(), "nobody asked");
+        assert!(!guard.new_window("http://localhost:3000/", &click()));
+        assert!(matches!(&all(&events)[..], [PageEvent::Ask(_, Ask::Inward { .. }, true)]));
+
+        let sized = Wish { has_size: true, ..click() };
+        assert!(guard.new_window(to, &sized) && guard.new_window("about:blank", &click()));
+        let (tx, _of_popup) = async_channel::unbounded();
+        let (popup, open) = guard.popup(tx);
+        assert!(!guard.new_window(to, &sized) && !popup.new_window(to, &sized));
+        assert!(matches!(&all(&events)[..], [PageEvent::PopupBlocked(_)]));
+        drop(open);
+        assert!(guard.new_window(to, &sized));
+    }
+
+    /// A pop-up starts as its opener's: what it may do first is judged from there, and its
+    /// questions are told apart from the opener's.
+    #[test]
+    fn a_popup_is_judged_from_its_opener() {
+        let (guard, events) = guard();
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        all(&events);
+        let (tx, of_popup) = async_channel::unbounded();
+        let (popup, _open) = guard.popup(tx);
+        assert!(popup.top("about:blank", Redirect::No, false));
+        popup.started();
+        popup.committed(true);
+        assert_eq!(popup.page(), "https://example.com/");
+        all(&of_popup);
+        // Never as if the user had typed it.
+        assert!(!popup.top("http://localhost:3000/", Redirect::No, false));
+        assert!(!popup.frame("http://localhost:3000/"));
+        guard.top("http://localhost:3000/", Redirect::No, false);
+        let id = |events: &Receiver<PageEvent>| match &all(events)[..] {
+            [PageEvent::Ask(id, ..)] => *id,
+            _ => panic!("one question"),
+        };
+        assert_ne!(id(&of_popup), id(&events));
+        // Once it has a page of its own, the empty one is gone for good.
+        shows(&popup, "https://login.example.org/");
+        assert_eq!(popup.page(), "https://login.example.org/");
+        assert!(!popup.top("about:blank", Redirect::No, false));
+        // Back to where the pane has been: a sign-in's way home.
+        guard.ask("http://localhost:5173/", Zone::Web);
+        assert!(popup.top("http://localhost:5173/callback", Redirect::Yes, false));
+    }
+
+    /// A file comes from where the page may ask, or where the user goes; the fourth at once is
+    /// refused, and with the pane every one ends.
+    #[test]
+    fn a_download_is_judged_as_a_request_and_ends_with_its_pane() {
+        let (loads, heard) = Loads::new();
+        let guard = Guard::new(Known::default(), &loads, async_channel::unbounded().0);
+        guard.ask("http://localhost:5173/a.zip", Zone::Web);
+        assert!(guard.top("http://localhost:5173/a.zip", Redirect::No, false));
+        assert!(guard.download("http://localhost:5173/a.zip"), "typed");
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        assert!(guard.download("https://cdn.example.org/a.zip"));
+        assert!(guard.download("blob:https://example.com/1-2"));
+        assert!(!guard.download("http://localhost:5173/a.zip"), "a public page's");
+
+        let ended: Rc<RefCell<Vec<u32>>> = Rc::default();
+        let begin = |n: u32| {
+            let ended = ended.clone();
+            guard.load_begins(PathBuf::from("a"), move || ended.borrow_mut().push(n)).unwrap()
+        };
+        let ids = [begin(1), begin(2), begin(3)];
+        assert!(!guard.download("https://example.com/a.zip"));
+        guard.load_now(ids[0], State::Done);
+        assert!(guard.download("https://example.com/a.zip"));
+        loads.end(ids[1]);
+        loads.end(ids[1]);
+        // What the engine still says of an ended one is not heard.
+        guard.load_now(ids[1], State::Failed("Cancelled"));
+        let news: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        assert!(matches!(
+            &news[..],
+            [
+                (_, LoadNews::Began { only: false, .. }),
+                (_, LoadNews::Began { .. }),
+                (_, LoadNews::Began { .. }),
+                (0, LoadNews::TooMany),
+                (_, LoadNews::Now(State::Done)),
+            ]
+        ));
+        assert_eq!(*ended.borrow(), [2]);
+        // Another pane takes the last one over, and it goes on.
+        let (other, _heard) = Loads::new();
+        loads.hand_to(&other);
+        guard.loads_go_to(&other);
+        drop(loads);
+        assert_eq!(*ended.borrow(), [2]);
+        drop(other);
+        assert_eq!(*ended.borrow(), [2, 3]);
+        assert!(!guard.download("https://example.com/a.zip"), "no pane");
     }
 
     /// A load the pane's next one ended is not told; one the user stopped is.
@@ -477,15 +799,18 @@ mod tests {
         assert!(
             matches!(events.try_recv(), Ok(PageEvent::Leave(to)) if to == "https://example.com/")
         );
-        assert!(!guard.new_window("https://example.com/", true));
-        assert!(matches!(events.try_recv(), Ok(PageEvent::Leave(_))));
-        assert!(!guard.new_window("https://example.com/", false) && events.try_recv().is_err());
+        // One it wants for a window of its own is a tab, sized or not.
+        for has_size in [false, true] {
+            let wish = Wish { has_size, ..click() };
+            assert!(!guard.new_window("https://example.com/", &wish));
+            assert!(matches!(events.try_recv(), Ok(PageEvent::NewTab { .. })));
+        }
+        assert!(!guard.new_window("https://example.com/", &Wish::default()));
+        assert!(matches!(events.try_recv(), Ok(PageEvent::PopupBlocked(_))));
 
         let (guard, _events) = self::guard();
         guard.ask("https://example.com/", Zone::Web);
         shows(&guard, "https://example.com/");
-        assert!(guard.new_window("https://example.org/", true));
-        assert!(!guard.new_window("mailto:a@b.c", true));
         assert!(!guard.frame("http://localhost:3000/") && guard.frame("https://example.org/"));
         assert!(!guard.request(None, "http://nas/x"));
         assert!(guard.request(None, "https://example.org/x.png"));

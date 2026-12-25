@@ -7,9 +7,10 @@
 //!   engine's: the app shows its own ([`menu`], [`keys`]); its dev tools are the user's, in a
 //!   window of their own;
 //! - a permission, a log-in and a script's dialog are the user's to answer, each a no from the
-//!   start ([`ask`]); every other permission but autoplay refused, downloads cancelled, new
-//!   windows refused (one a click asks for loads in the pane), no external program for a link
+//!   start ([`ask`]); every other permission but autoplay refused, no external program for a link
 //!   without the user's word, no screen capture (a runtime without these hooks makes no page);
+//! - a new window only after a click: a tab of the app's, or a second page set up as this one
+//!   ([`popup`]); a download goes into the user's folder under a plain name ([`downloads`]);
 //! - the top frame, every frame inside it and every request go where [`Guard`] lets them, through
 //!   every redirect: nothing nearer to this computer than the page itself. A navigation whose
 //!   address cannot be read is refused;
@@ -40,10 +41,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
-    HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
+    DocumentTitleChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
+    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
     SourceChangedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
@@ -53,18 +53,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::guard::{Chords, Guard, Known, PageEvent, PageState, Redirect};
+use super::guard::{Chords, Guard, Known, Loads, PageEvent, PageState, Redirect};
 
 mod ask;
+mod downloads;
 mod find;
 mod host;
 mod keys;
 mod menu;
+mod popup;
 
 pub use ask::is_unchecked;
 
 use find::Finder;
 use host::Host;
+use popup::Opening;
 
 struct Live {
     controller: ICoreWebView2Controller,
@@ -88,7 +91,21 @@ pub struct Page {
     /// Something of the app lies over all of it, or over these parts.
     under: Cell<bool>,
     over: RefCell<Vec<RECT>>,
+    /// A pop-up says with this that it is there ([`Guard::popup`]).
+    _open: Option<Rc<()>>,
 }
+
+/// What the pages of a pane are made with, a pop-up like its opener.
+#[derive(Clone)]
+struct Kit {
+    store: Store,
+    chords: Chords,
+    /// The app's window.
+    app: HWND,
+}
+
+/// The size a page has until it is placed: one that loads unseen lays itself out in it.
+const UNSEEN: RECT = RECT { left: 0, top: 0, right: 1280, bottom: 800 };
 
 /// When the page was last asked for a text while the app's window had the keys. The engine gives
 /// them to the page each time a search ends, and a longer text ends the one before it: what the
@@ -153,27 +170,13 @@ impl Page {
         folder: &Path,
         store: Store,
         known: Known,
+        loads: &Rc<Loads>,
         chords: Chords,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
-        let live = Rc::new(RefCell::new(None));
-        let focused = Rc::new(Cell::new(false));
-        let searched = Searched::default();
-        let guard = Guard::new(known, events);
-        let host = Host::new(parent).map_err(|e| e.message())?;
-        let inside = host.0;
-        let load = Rc::new(Load::default());
-        let making = Making {
-            store: store.clone(),
-            guard: guard.clone(),
-            load: load.clone(),
-            chords,
-            live: Rc::downgrade(&live),
-            focused: focused.clone(),
-            searched: searched.clone(),
-            app: parent,
-        };
-        let judge = guard.clone();
+        let judge = Guard::new(known, loads, events);
+        let kit = Kit { store: store.clone(), chords, app: parent };
+        let (page, making) = Page::begin(&kit, judge.clone(), None).map_err(|e| e.message())?;
         let mut making = Some(making);
         let handler =
             CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
@@ -181,7 +184,7 @@ impl Page {
                     let env = env.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
                     let making =
                         making.take().ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-                    making.controller(env, inside)
+                    making.controller(env)
                 });
                 if let Err(e) = made {
                     judge.send(PageEvent::Failed(e.message()));
@@ -201,19 +204,52 @@ impl Page {
             CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
         };
         made.map_err(|e| e.message())?;
-        Ok(Page {
-            parent,
+        Ok(page)
+    }
+
+    /// A page with its window and nothing in it, and what makes the rest. `open`: it is a pop-up.
+    fn begin(
+        kit: &Kit,
+        guard: Rc<Guard>,
+        open: Option<Rc<()>>,
+    ) -> windows::core::Result<(Page, Making)> {
+        let host = Host::new(kit.app)?;
+        let making = Making {
+            kit: kit.clone(),
+            inside: host.0,
+            guard: guard.clone(),
+            load: Rc::default(),
+            live: Weak::new(),
+            focused: Rc::default(),
+            searched: Searched::default(),
+            opening: None,
+        };
+        let page = Page {
+            parent: kit.app,
             host,
-            live,
-            focused,
-            searched,
+            live: Rc::default(),
+            focused: making.focused.clone(),
+            searched: making.searched.clone(),
             guard,
-            load,
-            store,
+            load: making.load.clone(),
+            store: kit.store.clone(),
             placed: Cell::new(None),
             under: Cell::new(false),
             over: RefCell::default(),
-        })
+            _open: open,
+        };
+        let making = Making { live: Rc::downgrade(&page.live), ..making };
+        Ok((page, making))
+    }
+
+    /// Its downloads are another pane's from here on.
+    pub fn loads_go_to(&self, loads: &Rc<Loads>) {
+        self.guard.loads_go_to(loads);
+    }
+
+    /// The address of the page shown, by what came: a script never changes its host.
+    pub fn committed(&self) -> String {
+        self.guard.page()
     }
 
     /// The store it was made in: a page of another one needs another `Page`.
@@ -435,37 +471,42 @@ impl Drop for Page {
 
 /// What the page being made is, until the runtime has made it.
 struct Making {
-    store: Store,
+    kit: Kit,
+    /// The page's own window.
+    inside: HWND,
     guard: Rc<Guard>,
     load: Rc<Load>,
-    chords: Chords,
     live: Weak<RefCell<Option<Live>>>,
     focused: Rc<Cell<bool>>,
     searched: Searched,
-    /// The app's window.
-    app: HWND,
+    /// It is a pop-up, and its opener waits.
+    opening: Option<Opening>,
 }
 
 impl Making {
-    /// The environment is there: makes the page in window `parent`, in its store's profile.
-    fn controller(self, env: ICoreWebView2Environment, parent: HWND) -> windows::core::Result<()> {
+    /// The environment is there: makes the page in its window, in its store's profile.
+    fn controller(mut self, env: ICoreWebView2Environment) -> windows::core::Result<()> {
         let maker: ICoreWebView2Environment10 = env.cast()?;
         let options = unsafe { maker.CreateCoreWebView2ControllerOptions()? };
         unsafe {
-            options.SetProfileName(&HSTRING::from(self.store.windows_profile()))?;
-            options.SetIsInPrivateModeEnabled(!self.store.is_kept())?;
+            options.SetProfileName(&HSTRING::from(self.kit.store.windows_profile()))?;
+            options.SetIsInPrivateModeEnabled(!self.kit.store.is_kept())?;
         }
+        let inside = self.inside;
         let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |result, controller| {
                 let controller = result
                     .and_then(|()| controller.ok_or_else(|| windows::core::Error::from(E_POINTER)));
-                if let Err(e) = controller.and_then(|controller| self.made(controller, &env)) {
-                    self.guard.send(PageEvent::Failed(e.message()));
+                let made = controller.and_then(|controller| self.made(controller, &env));
+                match (self.opening.take(), made) {
+                    (Some(opening), made) => opening.end(made),
+                    (None, Err(e)) => self.guard.send(PageEvent::Failed(e.message())),
+                    (None, Ok(())) => {}
                 }
                 Ok(())
             },
         ));
-        unsafe { maker.CreateCoreWebView2ControllerWithOptions(parent, &options, &done) }
+        unsafe { maker.CreateCoreWebView2ControllerWithOptions(inside, &options, &done) }
     }
 
     fn made(
@@ -479,8 +520,12 @@ impl Making {
             return Ok(());
         };
         let set_up = self.lock_down(&controller, env).and_then(|webview| {
+            if self.opening.is_some() {
+                // The profile is its opener's, as it is.
+                return Ok(webview);
+            }
             // A kept profile keeps what it holds: that is its point.
-            if self.store.is_kept() {
+            if self.kit.store.is_kept() {
                 ask::forget_saved(&webview)?;
                 self.guard.send(PageEvent::Ready);
             } else {
@@ -574,7 +619,7 @@ struct Load {
     id: Cell<u64>,
     /// Its page is there.
     shows: Cell<bool>,
-    /// It turned into a download, which goes nowhere.
+    /// It turned into a download, and the page before stays.
     download: Cell<bool>,
     /// The user has stopped it, which the runtime calls a lost connection.
     stopped: Cell<bool>,
@@ -694,11 +739,12 @@ impl Making {
         controller: &ICoreWebView2Controller,
         env: &ICoreWebView2Environment,
     ) -> windows::core::Result<ICoreWebView2> {
-        let Making { store, guard, load, chords, focused, .. } = self;
+        let Making { kit: Kit { store, chords, .. }, guard, load, focused, .. } = self;
         let kept = store.is_kept();
         let mut token = 0i64;
         unsafe {
             controller.SetIsVisible(false)?;
+            controller.SetBounds(UNSEEN)?;
             // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
             controller.cast::<ICoreWebView2Controller4>()?.SetAllowExternalDrop(false)?;
             let webview = controller.CoreWebView2()?;
@@ -766,7 +812,7 @@ impl Making {
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
                 )?;
             }
-            let (judge, env) = (guard.clone(), env.clone());
+            let (judge, answers) = (guard.clone(), env.clone());
             let requests = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 // One that cannot be read is refused.
@@ -775,7 +821,7 @@ impl Making {
                 }
                 let nothing = None::<&IStream>;
                 let refused =
-                    env.CreateWebResourceResponse(nothing, 403, w!("Forbidden"), w!(""))?;
+                    answers.CreateWebResourceResponse(nothing, 403, w!("Forbidden"), w!(""))?;
                 args.SetResponse(&refused)
             }));
             webview.add_WebResourceRequested(&requests, &mut token)?;
@@ -796,32 +842,8 @@ impl Making {
                 Ok(())
             }));
             webview.cast::<ICoreWebView2_27>()?.add_ScreenCaptureStarting(&capture, &mut token)?;
-            // Handled without a window of its own: nothing opens. The one a click asks for loads in
-            // the pane itself, judged by the guard like any navigation (#513).
-            // shortcut: a sign-in that answers its opener has none here, a real popup window if one does
-            let judge = guard.clone();
-            let popup = NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
-                let Some(args) = args else { return Ok(()) };
-                args.SetHandled(true)?;
-                let to = text_of(|v| args.Uri(v))?;
-                if judge.new_window(&to, says(|v| args.IsUserInitiated(v)))
-                    && let Some(view) = view
-                {
-                    view.Navigate(&HSTRING::from(to))?;
-                }
-                Ok(())
-            }));
-            webview.add_NewWindowRequested(&popup, &mut token)?;
-            let begun = load.clone();
-            let download = DownloadStartingEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    begun.download.set(true);
-                    args.SetCancel(true)?;
-                    args.SetHandled(true)?;
-                }
-                Ok(())
-            }));
-            webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&download, &mut token)?;
+            popup::listen(&webview, env, self)?;
+            downloads::listen(&webview, guard, load)?;
             // What the pane shows of it.
             let tell = guard.clone();
             let source = SourceChangedEventHandler::create(Box::new(move |_, _| {
@@ -901,7 +923,7 @@ impl Making {
             webview.add_ProcessFailed(&crashed, &mut token)?;
             for got in [true, false] {
                 let (tell, focused) = (guard.clone(), focused.clone());
-                let (searched, app) = (self.searched.clone(), self.app);
+                let (searched, app) = (self.searched.clone(), self.kit.app);
                 let changed = FocusChangedEventHandler::create(Box::new(move |_, _| {
                     focused.set(got);
                     let search = searched.get().is_some_and(|at| at.elapsed() < SEARCH_ENDS);

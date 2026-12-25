@@ -1,5 +1,5 @@
 //! A browser pane's bar: one quiet row. Back, Forward, Reload, the address with its tag, the
-//! preview's size and More. What the row has no room for goes into More, in [`bar_fit`]'s order.
+//! preview's size and More. Over a pop-up whose page it is, and its close. What the row has no room for goes into More, in [`bar_fit`]'s order.
 
 use gpui::{Animation, AnimationExt, KeyBinding, actions};
 use trunkr_core::browser_pane::{BarFit, Tag, ZOOM_KEY, bar_fit, with_zoom, zoom_of, zoom_step};
@@ -178,7 +178,7 @@ impl BrowserPane {
         let row = container_query(move |room, window, cx| {
             this.update(cx, |this, cx| this.bar_row(room.width.into(), &theme, window, cx))
         });
-        let loading = self.ready() && self.shown.loading;
+        let loading = self.ready() && self.front_shown().loading;
         div()
             .relative()
             .flex_none()
@@ -210,6 +210,9 @@ impl BrowserPane {
         cx: &mut Context<Self>,
     ) -> Div {
         let inner = (width - 2.0 * PAD).max(0.0);
+        if self.popup.is_some() {
+            return self.popup_row(inner, t, cx);
+        }
         let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST);
         let acts = [
             fit.back.then(|| self.back_act()),
@@ -245,6 +248,40 @@ impl BrowserPane {
             .child(self.more_button(fit, t, cx))
     }
 
+    /// The bar over a pop-up: its address, which nobody types into, and its close. The user is to
+    /// see whose page takes the password.
+    fn popup_row(&self, inner: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let room = inner - BUTTON - GAP;
+        let tag = self.tag(self.front_url()).filter(|tag| room >= ADDRESS_ROOMY || tag.warns());
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .px(px(PAD))
+            .child(
+                div()
+                    .debug_selector(|| "bp-popup-address".into())
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .px(px(tokens::SPACE_SM))
+                    .font_family(ui_font())
+                    .text_size(px(tokens::CTL_FONT_SM))
+                    .text_color(hsla(t.text))
+                    .children(tag.map(|tag| tag_text(tag, t)))
+                    .child(self.address_text(self.front_url(), t)),
+            )
+            .child(
+                bar_button("bp-popup-close", icons::CLOSE, "Close".into(), true, t.text_dim, t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_popup(window, cx);
+                    })),
+            )
+    }
+
     /// The address: a box with its text and what is worth knowing about it, or the field while it
     /// has the keys. `None` for no room: out of sight, but there for the keys it may hold.
     fn render_address(
@@ -269,9 +306,10 @@ impl BrowserPane {
         let line = if in_use { t.field_focus() } else { t.field_line() };
         let roomy = room.is_some_and(|w| w >= ADDRESS_ROOMY);
         let shown = !in_use && !self.bar_url().is_empty();
-        let tag = shown.then(|| self.tag(cx)).flatten().filter(|tag| roomy || tag.warns());
+        let tag =
+            shown.then(|| self.tag(self.bar_url())).flatten().filter(|tag| roomy || tag.warns());
         let text = match shown {
-            true => self.address_text(t).into_any_element(),
+            true => self.address_text(self.bar_url(), t).into_any_element(),
             false => div().flex_1().min_w(px(0.0)).child(self.field.clone()).into_any_element(),
         };
         let inside = div()
@@ -316,8 +354,8 @@ impl BrowserPane {
 
     /// The address without the keys: the host stands out, so nobody takes one site for another. A
     /// click gives the field the keys with the whole address selected.
-    fn address_text(&self, t: &ChromeTheme) -> Tip {
-        let (before, host, rest) = shown_address(self.bar_url());
+    fn address_text(&self, url: &str, t: &ChromeTheme) -> Tip {
+        let (before, host, rest) = shown_address(url);
         let text = SharedString::from(format!("{before}{host}{rest}"));
         let end = before.len() + host.len();
         let faint = HighlightStyle { color: Some(hsla(t.text_faint)), ..Default::default() };
@@ -332,16 +370,15 @@ impl BrowserPane {
             .text_ellipsis()
     }
 
-    /// What stands before the address.
-    fn tag(&self, _: &App) -> Option<Tag> {
-        let url = self.bar_url();
+    /// What stands before the address `url` of the page in front.
+    fn tag(&self, url: &str) -> Option<Tag> {
         #[cfg(page)]
         let unchecked =
             self.page.as_ref().is_some_and(|page| super::page::is_unchecked(page.store(), url));
         #[cfg(not(page))]
         let unchecked = false;
         // Past an error, the page of the address is not there to judge.
-        Tag::of(url, unchecked && self.shown.error.is_none())
+        Tag::of(url, unchecked && self.front_shown().error.is_none())
     }
 
     /// At the address's end: that the page is silent, and its zoom while it is not whole.
@@ -571,11 +608,16 @@ impl BrowserPane {
 
     /// The page's zoom, which its site keeps on this device.
     pub(super) fn zoom(&self, cx: &App) -> f64 {
-        zoom_of(crate::config::setting_value(cx, ZOOM_KEY), self.page_url())
+        zoom_of(crate::config::setting_value(cx, ZOOM_KEY), self.zoomed_url())
+    }
+
+    /// The page in front, whose zoom is the site's.
+    fn zoomed_url(&self) -> &str {
+        if self.popup.is_some() { self.front_url() } else { self.page_url() }
     }
 
     pub(super) fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
-        let kept = with_zoom(crate::config::setting_value(cx, ZOOM_KEY), self.page_url(), zoom);
+        let kept = with_zoom(crate::config::setting_value(cx, ZOOM_KEY), self.zoomed_url(), zoom);
         crate::config::set_setting(cx, ZOOM_KEY, kept);
         // Every pane on this site, in every window.
         cx.refresh_windows();
@@ -603,7 +645,7 @@ impl BrowserPane {
 
     /// The keys to the address, all of it selected; a page that has them gives them back.
     pub(super) fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.made.without_page() {
+        if !self.made.without_page() && self.popup.is_none() {
             self.release_keys();
             window.focus(&self.field.focus_handle(cx), cx);
         }
@@ -633,12 +675,12 @@ impl BrowserPane {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
-                if this.can_go_back() {
+                if this.can_go_back() && this.popup.is_none() {
                     this.go_back(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                if this.shown.can_forward {
+                if this.shown.can_forward && this.popup.is_none() {
                     this.go_forward(cx);
                 }
             }))

@@ -131,9 +131,23 @@ impl Downloads {
         self.0.retain(|d| d.id != id);
     }
 
-    /// The ones with a strip, and how many more there are.
-    pub fn strips(&self) -> (&[Download], usize) {
-        (&self.0[..self.0.len().min(STRIPS)], self.0.len().saturating_sub(STRIPS))
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn running(&self) -> usize {
+        self.0.iter().filter(|d| d.is_running()).count()
+    }
+
+    /// The ones with a strip, where `fit` have room.
+    pub fn strips(&self, fit: usize) -> &[Download] {
+        &self.0[..self.0.len().min(STRIPS).min(fit)]
+    }
+
+    /// Those of another pane, which go on in this one.
+    pub fn take(&mut self, mut other: Downloads) {
+        other.0.append(&mut self.0);
+        self.0 = other.0;
     }
 }
 
@@ -177,7 +191,10 @@ mod tests {
         assert!(long.ends_with("é.pdf"));
         // What is no ending is cut like the rest.
         assert_eq!(download_name(&"a.b".repeat(100), free).chars().count(), MAX_NAME);
-        assert_eq!(download_name(&format!("a.{}", "b".repeat(300)), free).chars().count(), MAX_NAME);
+        assert_eq!(
+            download_name(&format!("a.{}", "b".repeat(300)), free).chars().count(),
+            MAX_NAME
+        );
 
         let taken = |n: &str| ["a.pdf", "a (2).pdf", "b"].contains(&n);
         assert_eq!(download_name("a.pdf", taken), "a (3).pdf");
@@ -211,8 +228,9 @@ mod tests {
         for id in 1..=5 {
             list.add(id, PathBuf::from(format!("/downloads/{id}.pdf")));
         }
-        let ids = |list: &Downloads| list.strips().0.iter().map(|d| d.id).collect::<Vec<_>>();
-        assert_eq!((ids(&list), list.strips().1), (vec![5, 4, 3], 2));
+        let ids = |list: &Downloads| list.strips(9).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!((ids(&list), list.count()), (vec![5, 4, 3], 5));
+        assert_eq!(list.strips(1).len(), 1);
         assert_eq!(list.get(5).unwrap().name, "5.pdf");
 
         assert!(list.set(5, State::Running { got: 1, of: None }).is_none());
@@ -221,7 +239,12 @@ mod tests {
         assert!(list.set(5, State::Failed("")).is_none());
         list.remove(5);
         list.remove(4);
-        assert_eq!((ids(&list), list.strips().1), (vec![3, 2, 1], 0));
+        assert_eq!((ids(&list), list.running()), (vec![3, 2, 1], 3));
+        let mut others = Downloads::default();
+        others.add(7, PathBuf::from("7.pdf"));
+        list.take(others);
+        assert_eq!(ids(&list), [7, 3, 2]);
+        list.remove(7);
 
         // Failed ones pile up only so far, and a running one is never dropped for them.
         for id in 10..60 {

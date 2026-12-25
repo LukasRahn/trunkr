@@ -95,6 +95,11 @@ pub fn home_dir() -> Option<PathBuf> {
     replaced_home().map(Path::to_path_buf).or_else(dirs::home_dir)
 }
 
+/// Where the user's downloads go.
+pub fn download_dir() -> Option<PathBuf> {
+    replaced_home().map(|home| home.join("Downloads")).or_else(dirs::download_dir)
+}
+
 /// The OS's folder for settings: `%APPDATA%`, `~/Library/Application Support`, `~/.config`.
 pub fn config_dir() -> Option<PathBuf> {
     replaced_home().map(config_below).or_else(dirs::config_dir)

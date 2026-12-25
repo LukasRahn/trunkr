@@ -1505,7 +1505,12 @@ mod tests {
             (link, "", true, Popup),
             ("about:blank", "", false, Popup),
             ("", "_blank", false, Popup),
-            ("https://login.example.com/x?client_id=1&redirect_uri=https%3A%2F%2Fa", "", false, Popup),
+            (
+                "https://login.example.com/x?client_id=1&redirect_uri=https%3A%2F%2Fa",
+                "",
+                false,
+                Popup,
+            ),
             // One of the two alone is any page.
             ("https://example.com/x?client_id=1", "", false, Tab { background: false }),
             ("https://example.com/login/OAuth/authorize", "", false, Popup),

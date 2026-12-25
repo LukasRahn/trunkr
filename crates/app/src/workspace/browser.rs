@@ -21,7 +21,7 @@ use trunkr_core::pane_names::is_first_name;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
-use super::{Boot, Workspace};
+use super::{Boot, Message, Workspace};
 use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
@@ -43,6 +43,8 @@ struct Browser {
     view: Entity<BrowserPane>,
     /// Its page's profile slot, 1 to 4; `None` for a fifth.
     slot: Option<usize>,
+    /// The browser pane whose page opened it in a tab of its own.
+    opener: Option<PaneId>,
     _events: Subscription,
 }
 
@@ -197,11 +199,17 @@ impl Workspace {
                     cx.notify();
                 }
                 BrowserEvent::Activate => this.activate(id, window, cx),
-                BrowserEvent::OpenTab(url) => {
-                    let tab = this.tab_index_of_pane(id);
-                    let place = tab.and_then(|tab| this.place_of_tab(tab));
-                    this.browser_tab(url, place, window, cx);
+                BrowserEvent::OpenTab { url, background } => {
+                    this.open_browser_tab(url, *background, id, window, cx);
                 }
+                BrowserEvent::Downloaded { name, done } => {
+                    let message = match done {
+                        true => Message::news("Downloaded", name),
+                        false => Message::failed("Download failed", name),
+                    };
+                    this.say(message.pane(id), cx);
+                }
+                BrowserEvent::OnlyDownload => this.only_downloads(id, window, cx),
             });
         // A new pane opens with its address bar taking the keys.
         if id == self.active
@@ -209,7 +217,47 @@ impl Workspace {
         {
             window.focus(&target, cx);
         }
-        self.browsers.panes.insert(id, Browser { view, slot, _events: events });
+        self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
+    }
+
+    /// The page of browser pane `beside` opens `url` in a tab of its own, of the same place.
+    /// With `background` the tab that shows stays, and the page loads behind it.
+    pub(super) fn open_browser_tab(
+        &mut self,
+        url: &str,
+        background: bool,
+        beside: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.tab_index_of_pane(beside);
+        let place = tab.and_then(|tab| self.place_of_tab(tab));
+        let was = self.tabs.active_index();
+        let Some(id) = self.browser_tab(url, place, window, cx) else { return };
+        if background {
+            self.tabs.select(was);
+            cx.notify();
+        } else {
+            self.activate(id, window, cx);
+        }
+        self.make_browser(id, window, cx);
+        if let Some(browser) = self.browsers.panes.get_mut(&id) {
+            browser.opener = Some(beside);
+        }
+    }
+
+    /// Browser pane `id` has a download and no page. One that a link opened for that goes, and
+    /// its download goes on where the link was.
+    fn only_downloads(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(browser) = self.browsers.panes.get(&id) else { return };
+        let (from, opener) = (browser.view.clone(), browser.opener);
+        let Some(to) = opener.and_then(|opener| self.browser_view_of(opener)) else { return };
+        to.update(cx, |to, cx| to.take_downloads(&from, window, cx));
+        let was_front = self.active == id;
+        self.close_pane(id, window, cx);
+        if let Some(opener) = opener.filter(|_| was_front) {
+            self.activate(opener, window, cx);
+        }
     }
 
     /// A page that has the keyboard gives it back (a click on the app never reaches it, so it
@@ -266,19 +314,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browser_tab("", place, window, cx);
+        if let Some(id) = self.browser_tab("", place, window, cx) {
+            self.activate(id, window, cx);
+        }
     }
 
-    /// The same with a page at `url` in it.
+    /// The same with a page at `url` in it, once it is shown. Its tab is the one that shows.
     fn browser_tab(
         &mut self,
         url: &str,
         place: Option<Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<PaneId> {
         if !self.browser_fits(window, cx) {
-            return;
+            return None;
         }
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
@@ -288,7 +338,7 @@ impl Workspace {
         }
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
-        self.activate(id, window, cx);
+        Some(id)
     }
 
     /// Browser pane `pane`'s view.
@@ -305,7 +355,6 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Message;
     use super::*;
     use crate::config::AppConfig;
     use gpui::{TestAppContext, VisualTestContext};
