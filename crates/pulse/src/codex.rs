@@ -5,7 +5,9 @@
 //!
 //! Which conversation the Codex in a pane is in ([`thread_in`]): Codex tells the pane no id, but
 //! writes each conversation into a file of its own, `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`,
-//! a row as it happens. So the pane's is the one a turn began in when the pane's turn did.
+//! a row as it happens. So the pane's is the one a turn began in when the pane's turn did. How a
+//! turn ended stands there too ([`turn_end`]), and with a usage limit, when that resets. What an
+//! account has used before that, Codex is asked ([`plan`]).
 //!
 //! All of these are files others write: read up to a size, parsed, never run.
 
@@ -23,9 +25,12 @@ use trunkr_config::paths::create_private_dir;
 use trunkr_core::home;
 
 use crate::accounts::{account_dir, agent_of};
-use crate::is_session_id;
+use crate::limits::{self, Hit};
 use crate::plugins_copy::same_path;
 use crate::usage::date_parse;
+use crate::{Agent, is_session_id};
+
+pub mod plan;
 
 /// The variable that names Codex's folder.
 pub const HOME_VAR: &str = "CODEX_HOME";
@@ -341,6 +346,16 @@ const APART: Duration = Duration::from_secs(3);
 /// Which conversation of the Codex folder `home` the pane's `turn` is in. Touches the disk, all of
 /// the conversations' folders the first time: never on the UI's thread.
 pub fn thread_in(home: &Path, turn: &Turn) -> Which {
+    let mut found = begun_in(home, turn);
+    match found.len() {
+        0 => Which::Nothing,
+        1 => Which::One(found.remove(0)),
+        _ => Which::Several,
+    }
+}
+
+/// The conversations the pane's `turn` may have begun in.
+fn begun_in(home: &Path, turn: &Turn) -> Vec<String> {
     let dir = home.join(SESSIONS);
     let mut found: Vec<String> = Vec::new();
     let mut look = |only: Option<&str>| {
@@ -361,14 +376,112 @@ pub fn thread_in(home: &Path, turn: &Turn) -> Which {
     if let Some(known) = &turn.known
         && look(Some(known)).is_break()
     {
-        return Which::One(known.clone());
+        return vec![known.clone()];
     }
     let _ = look(None);
-    match found.len() {
-        0 => Which::Nothing,
-        1 => Which::One(found.remove(0)),
-        _ => Which::Several,
+    found
+}
+
+/// How a turn ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// The files say nothing of an end yet.
+    Open,
+    Fine,
+    /// The user stopped it, or an error did.
+    Broken,
+    /// The account's plan is used up.
+    Limit(Hit),
+    /// The same in one of several conversations that this may be: nothing tells whose.
+    LimitNearby(Hit),
+}
+
+/// The rows a turn begins and ends with, under both of their names.
+const BEGINS: [&str; 2] = ["task_started", "turn_started"];
+const ENDS: [&str; 3] = ["task_complete", "turn_complete", "turn_aborted"];
+/// The error of a turn that met the plan's limit.
+const LIMIT: &str = "usage_limit_exceeded";
+
+/// How the pane's `turn` ended, by the rows Codex wrote about it in its folder `home`. As
+/// [`thread_in`] never on the UI's thread.
+pub fn turn_end(home: &Path, turn: &Turn) -> TurnEnd {
+    let end = |id: &str| ended(home, id, turn).unwrap_or(TurnEnd::Open);
+    // The pane's own, which may have begun before the pane was looked at.
+    let own = turn.known.as_deref().map_or(TurnEnd::Open, end);
+    if own != TurnEnd::Open {
+        return own;
     }
+    let mut ends: Vec<TurnEnd> = begun_in(home, turn).iter().map(|id| end(id)).collect();
+    if ends.len() < 2 {
+        return ends.pop().unwrap_or(TurnEnd::Open);
+    }
+    let hit = ends.iter().find_map(|end| match end {
+        TurnEnd::Limit(hit) => Some(hit.clone()),
+        _ => None,
+    });
+    if let Some(hit) = hit {
+        return TurnEnd::LimitNearby(hit);
+    }
+    let some = |one: TurnEnd| ends.contains(&one).then_some(one);
+    some(TurnEnd::Open).or_else(|| some(TurnEnd::Broken)).unwrap_or(TurnEnd::Fine)
+}
+
+/// How the last turn of conversation `id` ended; `None` while it runs, or if that was before `turn`
+/// began.
+fn ended(home: &Path, id: &str, turn: &Turn) -> Option<TurnEnd> {
+    let mut newest = None;
+    let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
+        if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
+            return ControlFlow::Continue(());
+        }
+        newest = Some(file.to_path_buf());
+        ControlFlow::Break(())
+    });
+    let text = limits::end_of(&newest?)?;
+    let mut events = limits::rows(&text, "\"event_msg\"").filter(|row| row["type"] == "event_msg");
+    let kind_of = |row: &Value| row["payload"]["type"].as_str().unwrap_or_default().to_owned();
+    let last = events.find(|row| {
+        let kind = kind_of(row);
+        BEGINS.contains(&kind.as_str()) || ENDS.contains(&kind.as_str())
+    })?;
+    let at = limits::time_of(&last)?;
+    let began = turn.began.checked_sub(APART)?.duration_since(UNIX_EPOCH).ok()?;
+    if BEGINS.contains(&kind_of(&last).as_str()) || at < began.as_millis() as f64 {
+        return None;
+    }
+    let error = &last["payload"]["error"];
+    let why = &error["codex_error_info"];
+    if why != LIMIT && why.get(LIMIT).is_none() {
+        let fine = error.is_null() && kind_of(&last) != "turn_aborted";
+        return Some(if fine { TurnEnd::Fine } else { TurnEnd::Broken });
+    }
+    let spent = events
+        .filter(|row| kind_of(row) == "token_count")
+        .map(|row| row["payload"]["rate_limits"].clone())
+        .find(|limits| limits.is_object());
+    let (meter, until) = spent.and_then(|limits| spent_window(&limits, at)).unzip();
+    Some(TurnEnd::Limit(Hit {
+        agent: Agent::Codex,
+        sid: id.to_owned(),
+        event: format!("codex:{id}:{at}"),
+        meter,
+        provider: None,
+        until: until.flatten(),
+    }))
+}
+
+/// Of the two windows in `limits` the one that is used up, or nearly; of two such the one that
+/// lasts longer. Its meter, and when it resets if that lies after `at`.
+fn spent_window(limits: &Value, at: f64) -> Option<(String, Option<u64>)> {
+    let window = |key: &str| {
+        let window = &limits[key];
+        let used = window["used_percent"].as_f64().filter(|used| *used >= 90.0)?.min(100.0);
+        let resets = window["resets_at"].as_f64().map_or(0.0, |secs| secs * 1000.0);
+        Some((used, resets, plan::window_key(window["window_minutes"].as_f64()?)))
+    };
+    let windows = [window("primary"), window("secondary")].into_iter().flatten();
+    let (_, resets, key) = windows.max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
+    Some((key, (resets > at).then_some(resets as u64)))
 }
 
 /// Whether `turn` began in `file`, a part of conversation `id`; `None` where that cannot be read.
@@ -700,15 +813,54 @@ trust_level = \"trusted\"
             self.row(file, secs, json!({"type": "turn_context", "payload": {"cwd": folder}}));
         }
 
-        fn seen(&self, known: Option<&str>, taken: &[&str]) -> Which {
-            let turn = Turn {
+        /// The row a turn begins or ends with, as Codex 0.166 writes it.
+        fn event(&self, file: &mut File, secs: i64, payload: Value) {
+            self.row(file, secs, json!({"type": "event_msg", "payload": payload}));
+        }
+
+        fn pane(&self, known: Option<&str>, taken: &[&str]) -> Turn {
+            Turn {
                 began: self.now,
                 folders: vec![self.web.clone()],
                 known: known.map(str::to_owned),
                 taken: taken.iter().map(|id| (*id).to_owned()).collect(),
-            };
-            thread_in(&self.home, &turn)
+            }
         }
+
+        fn seen(&self, known: Option<&str>, taken: &[&str]) -> Which {
+            thread_in(&self.home, &self.pane(known, taken))
+        }
+
+        fn ends(&self, known: Option<&str>) -> TurnEnd {
+            turn_end(&self.home, &self.pane(known, &[]))
+        }
+
+        fn at(&self, secs: i64) -> u64 {
+            let now = self.now.duration_since(UNIX_EPOCH).unwrap().as_secs();
+            now.checked_add_signed(secs).unwrap() * 1000
+        }
+
+        /// How much of the two windows is used up: percent, and seconds from now to the reset.
+        fn used(&self, first: (f64, i64), second: (f64, i64)) -> Value {
+            let window = |(used, secs): (f64, i64), minutes: u64| {
+                json!({"used_percent": used, "window_minutes": minutes,
+                    "resets_at": self.at(secs) / 1000})
+            };
+            let limits =
+                json!({"primary": window(first, 300), "secondary": window(second, 10_080)});
+            json!({"type": "token_count", "info": null, "rate_limits": limits})
+        }
+    }
+
+    fn started() -> Value {
+        json!({"type": "task_started", "turn_id": "t"})
+    }
+
+    /// The end of a turn, with what Codex names its error.
+    fn complete(error: Value) -> Value {
+        let error =
+            json!({"message": "You\u{2019}ve hit your usage limit.", "codex_error_info": error});
+        json!({"type": "task_complete", "turn_id": "t", "error": error})
     }
 
     fn one(id: &str) -> Which {
@@ -732,6 +884,75 @@ trust_level = \"trusted\"
         assert_eq!(c.seen(None, &[]), Which::Several);
         assert_eq!(c.seen(Some(A), &[]), one(A));
         assert_eq!(c.seen(None, &[A]), one(B));
+    }
+
+    #[test]
+    fn a_turn_that_met_the_limit_says_so_and_when_it_resets() {
+        let c = Conversations::new();
+        assert_eq!(c.ends(None), TurnEnd::Open);
+        let mut a = c.begin(A, json!("cli"));
+        // The turn before met it too.
+        c.event(&mut a, -60, complete(json!(LIMIT)));
+        c.event(&mut a, 0, started());
+        c.turn(&mut a, 0, &c.web);
+        assert_eq!(c.ends(None), TurnEnd::Open);
+        assert_eq!(c.ends(Some(A)), TurnEnd::Open);
+        c.event(&mut a, 2, c.used((100.0, 7200), (62.0, 90_000)));
+        c.event(&mut a, 2, json!({"type": "token_count", "info": {}, "rate_limits": null}));
+        c.event(&mut a, 3, complete(json!(LIMIT)));
+        let TurnEnd::Limit(hit) = c.ends(None) else { panic!("{:?}", c.ends(None)) };
+        assert_eq!((hit.agent, hit.sid.as_str()), (Agent::Codex, A));
+        assert_eq!((hit.meter.as_deref(), hit.until), (Some("five_hour"), Some(c.at(7200))));
+        assert!(hit.event.starts_with(&format!("codex:{A}:")), "{}", hit.event);
+        assert_eq!(c.ends(Some(A)), TurnEnd::Limit(hit), "the same hit");
+
+        // The other shape of the error, the week's window; and one that says nothing of a reset.
+        let mut ends = |first, second| {
+            c.event(&mut a, 4, c.used(first, second));
+            c.event(&mut a, 4, complete(json!({"usage_limit_exceeded": {"plan": "plus"}})));
+            let TurnEnd::Limit(hit) = c.ends(Some(A)) else { panic!("{:?}", c.ends(Some(A))) };
+            (hit.meter.unwrap_or_default(), hit.until)
+        };
+        assert_eq!(ends((40.0, 60), (97.0, 9000)), ("seven_day".into(), Some(c.at(9000))));
+        assert_eq!(ends((100.0, 60), (100.0, 9000)), ("seven_day".into(), Some(c.at(9000))));
+        assert_eq!(ends((100.0, -60), (12.0, 9000)), ("five_hour".into(), None), "it has passed");
+        assert_eq!(ends((40.0, 60), (12.0, 9000)), (String::new(), None));
+    }
+
+    #[test]
+    fn a_turn_that_ended_otherwise_is_no_hit() {
+        let c = Conversations::new();
+        let mut a = c.begin(A, json!("cli"));
+        c.turn(&mut a, 0, &c.web);
+        let mut ends = |payload: Value| {
+            c.event(&mut a, 1, started());
+            c.event(&mut a, 2, payload);
+            c.ends(Some(A))
+        };
+        assert_eq!(
+            ends(json!({"type": "task_complete", "last_agent_message": LIMIT})),
+            TurnEnd::Fine
+        );
+        let refused = json!({"response_too_many_failed_attempts": {"http_status_code": 429}});
+        assert_eq!(ends(complete(refused)), TurnEnd::Broken, "a refusal that passes");
+        assert_eq!(ends(json!({"type": "turn_aborted"})), TurnEnd::Broken);
+        // The next one runs already.
+        c.event(&mut a, 3, started());
+        assert_eq!(c.ends(Some(A)), TurnEnd::Open);
+    }
+
+    #[test]
+    fn a_limit_in_one_of_several_conversations_is_nobodys() {
+        let c = Conversations::new();
+        let (mut a, mut b) = (c.begin(A, json!("cli")), c.begin(B, json!("cli")));
+        c.turn(&mut a, 0, &c.web);
+        c.turn(&mut b, 0, &c.web);
+        c.event(&mut a, 1, json!({"type": "task_complete"}));
+        assert_eq!(c.ends(None), TurnEnd::Open, "one still runs");
+        c.event(&mut b, 1, complete(json!(LIMIT)));
+        let TurnEnd::LimitNearby(hit) = c.ends(None) else { panic!("{:?}", c.ends(None)) };
+        assert_eq!((hit.sid.as_str(), hit.until), (B, None));
+        assert_eq!(c.ends(Some(A)), TurnEnd::Fine, "the pane knows its own");
     }
 
     #[test]

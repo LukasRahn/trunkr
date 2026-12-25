@@ -7,14 +7,15 @@
 //! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]) and a
 //! conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
 //! ([`queue`]), and Claude Code's own memory notes across those accounts ([`memory`], on
-//! [`notes`]). For the user:
+//! [`notes`]). When an account's plan is used up: the proof of it ([`limits`]), and the mark the
+//! account keeps until its limit resets ([`failover`]). For the user:
 //! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
 //! notices a status gives ([`display`]), the bell and the messages they go to ([`bell`]), and the
 //! agent start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts:
 //! the tokens used in the last 30 days ([`usage`]), and how full a session's context window is
 //! ([`context`]). Other agents than Claude Code (#283): OpenCode reports through a bundled plugin
-//! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), and any
-//! program that speaks OSC 7501 itself ([`program`], #759).
+//! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), as a few
+//! others show theirs there, and any program that speaks OSC 7501 itself ([`program`], #759).
 
 pub mod account_card;
 pub mod accounts;
@@ -24,8 +25,10 @@ pub mod carry;
 pub mod codex;
 pub mod context;
 pub mod display;
+pub mod failover;
 pub mod handoff;
 pub mod hooks;
+pub mod limits;
 pub mod memory;
 pub mod notes;
 pub mod opencode;
@@ -189,6 +192,14 @@ pub struct PulseInfo {
     pub sid: Option<String>,
     /// The folder the agent works in (#398), shape-checked ([`is_folder_text`]).
     pub cwd: Option<String>,
+    /// The turn broke off with an error.
+    pub failed: bool,
+    /// It may be at a limit of its plan. A hint, no more: any program in the pane can print the
+    /// line ([`limits`] has the proof).
+    pub limit: bool,
+    /// OpenCode's, at a limit: when it tries again (ms), and the provider that refused.
+    pub until: Option<u64>,
+    pub provider: Option<String>,
 }
 
 // The caps sit above anything the hook emits, so no real line is ever cut: `detail` is a
@@ -198,6 +209,8 @@ const MAX_LABEL: usize = 64;
 const MAX_DETAIL: usize = 256;
 const MAX_MODE: usize = 32;
 const MAX_MODEL: usize = 64;
+/// The last moment a date can be, in ms.
+const MAX_TIME: f64 = 8_640_000_000_000_000.0;
 /// Far above a real path (Windows' long paths end at 32767 UTF-16 units, Linux's at 4096 bytes).
 const MAX_CWD: usize = 4096;
 
@@ -237,6 +250,13 @@ pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
     info.cwd = p["cwd"].as_str().filter(|s| is_folder_text(s)).map(str::to_string);
     info.wk = clamp_pct(&p["wk"]);
     info.s5 = clamp_pct(&p["s5"]);
+    info.failed = p["failed"] == true;
+    info.limit = p["limit"] == true;
+    if info.limit {
+        let time = p["until"].as_f64().filter(|at| (1.0..=MAX_TIME).contains(at));
+        info.until = time.map(|at| at as u64);
+        info.provider = p["provider"].as_str().filter(|s| is_provider(s)).map(str::to_string);
+    }
     Some(info)
 }
 
@@ -254,6 +274,13 @@ pub fn is_session_id(s: &str) -> bool {
     (1..=64).contains(&b.len())
         && b[0].is_ascii_alphanumeric()
         && b.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// Whether `s` has the shape of a provider's id in OpenCode (`opencode-go`, `github-copilot`): it is
+/// compared with the accounts' own, so one that does not fit is dropped.
+fn is_provider(s: &str) -> bool {
+    let fits = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.');
+    (1..=64).contains(&s.len()) && s.bytes().all(fits)
 }
 
 /// Whether `s` could be a folder's path: at most [`MAX_CWD`] bytes, nothing that changes how a
@@ -613,6 +640,24 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_comes_with_when_and_whose_as_far_as_they_fit() {
+        let line = json!({"k": "thinking", "agent": "opencode", "limit": true,
+            "until": 1_790_000_000_000_u64, "provider": "opencode-go"});
+        let info = parsed(line.clone());
+        assert!(info.limit && !info.failed);
+        assert_eq!(info.until, Some(1_790_000_000_000));
+        assert_eq!(info.provider.as_deref(), Some("opencode-go"));
+        for (until, provider) in [(json!("soon"), json!("a b")), (json!(-5), json!(7))] {
+            let mut line = line.clone();
+            (line["until"], line["provider"]) = (until, provider);
+            let info = parsed(line);
+            assert_eq!((info.limit, info.until, info.provider), (true, None, None));
+        }
+        let info = parsed(json!({"k": "done", "failed": true, "limit": "yes", "until": 5}));
+        assert_eq!((info.failed, info.limit, info.until), (true, false, None));
+    }
+
+    #[test]
     fn accepts_only_the_durations_the_hook_writes() {
         let dur = |v: String| parsed(json!({"k": "done", "dur": v})).dur;
         for ok in ["4s", "59s", "1m4s", "1440m0s", "9999999m59s"] {
@@ -787,6 +832,10 @@ mod tests {
             model: Some("claude-opus-5-5".into()),
             sid: Some("abc".into()),
             cwd: Some("/code/app".into()),
+            failed: true,
+            limit: true,
+            until: Some(1),
+            provider: Some("opencode".into()),
         }
     }
 

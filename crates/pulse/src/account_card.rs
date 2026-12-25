@@ -34,7 +34,7 @@ pub fn limit_label(key: &str) -> String {
 }
 
 /// `monthly_cap` → "Monthly cap".
-fn as_words(key: &str) -> String {
+pub(crate) fn as_words(key: &str) -> String {
     let words = key.replace('_', " ");
     let words = words.trim();
     let mut chars = words.chars();

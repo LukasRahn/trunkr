@@ -488,7 +488,7 @@ fn read_auth(path: &Path) -> Value {
 
 /// The last reading of the account in `profile`: the hook keeps it in its folder there, and so does
 /// the former app's hook, in its own; the newer of the two.
-fn last_usage(profile: &Path) -> Option<Usage> {
+pub(crate) fn last_usage(profile: &Path) -> Option<Usage> {
     [names::PULSE_DIR, names::OLD_PULSE_DIR]
         .into_iter()
         .filter_map(|dir| read_json(&profile.join(dir).join("usage-cache.json")))
