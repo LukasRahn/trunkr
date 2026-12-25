@@ -420,7 +420,8 @@ pub fn try_theme(
 }
 
 /// A debug build's sample for a screenshot of the gallery: every built-in theme as the
-/// gallery shows one (`--actions settings::OpenGalleryThemes,settings::GallerySample`). Its
+/// gallery shows one (with Settings open, `--actions
+/// settings::OpenGalleryThemes,settings::GallerySample`). Its
 /// entries pin nothing that exists, so none of them installs.
 #[cfg(debug_assertions)]
 mod sample {

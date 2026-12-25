@@ -68,6 +68,9 @@ impl Render for GalleryThemes {
     }
 }
 
+/// Where Appearance's list of them begins, as Settings scrolls to it.
+pub(super) const SPOT: &str = "set-gallery-themes";
+
 /// What a test finds a row or a control of entry `id` by: `lib-entry-theme-nord-night`.
 fn name(what: &str, id: &str) -> String {
     format!("lib-{what}-theme-{id}")
@@ -587,7 +590,7 @@ fn part(
         .children(trial)
         .child(eyebrow(&format!("Gallery themes \u{b7} {}", installed.len()), false, t))
         .child(card(mine, t))
-        .child(eyebrow("From the gallery", false, t))
+        .child(super::spot(SPOT, eyebrow("From the gallery", false, t)))
         .child(search.clone())
         .child(list)
         .children(rows)

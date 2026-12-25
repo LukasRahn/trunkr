@@ -512,11 +512,21 @@ impl Render for LibraryPage {
         // scroll bar.
         let side = ((self.width - inner) / 2.0).max(0.0);
         let column = |el: Div| div().flex().pl(px(side)).child(el.w(px(inner)).flex_none());
+        // Under the list, not over it: a row would move away from the mouse that just switched it.
+        let restart = self.render_restart(&t, cx);
+        let restart = |most: f32| {
+            restart.map(|bar| {
+                let bar = div().max_w(px(most)).py(px(tokens::SPACE_MD)).child(bar);
+                column(bar).flex_none()
+            })
+        };
         if let Some(detail) = detail {
             // What a row says and its button stay together.
             let detail = column(detail.max_w(px(DETAIL))).pt(px(tokens::SPACE_XL));
             let area = ScrollArea::new("library-detail", &self.detail_scroll);
-            return page.child(area.padding(0.0, tokens::SPACE_XL).child(detail));
+            let area = area.padding(0.0, tokens::SPACE_XL).child(detail);
+            let page = page.child(div().flex_1().min_h(px(0.0)).child(area));
+            return page.children(restart(DETAIL));
         }
         let head = column(self.render_head(narrow, &t, cx)).flex_none();
         let body = match self.part {
@@ -525,7 +535,8 @@ impl Render for LibraryPage {
         };
         let body = column(body);
         let area = ScrollArea::new("library", &self.scroll).padding(0.0, tokens::SPACE_XL);
-        page.child(head).child(div().flex_1().min_h(px(0.0)).child(area.child(body)))
+        let body = div().flex_1().min_h(px(0.0)).child(area.child(body));
+        page.child(head).child(body).children(restart(inner))
     }
 }
 
@@ -575,7 +586,6 @@ impl LibraryPage {
             .gap(px(tokens::SPACE_LG))
             .child(top)
             .child(self.render_parts(t, cx))
-            .children(self.render_restart(t, cx))
     }
 
     /// The parts, each with how many of its entries the search found; without one Installed says

@@ -1762,6 +1762,7 @@ impl SettingsPanel {
             }))
             .on_action(cx.listener(|this, _: &OpenGalleryThemes, _, cx| {
                 this.show_cat(Cat::Appearance, cx);
+                this.reveal = Some(gallery_themes::SPOT);
             }))
             .on_action(cx.listener(|this, _: &NextPage, _, cx| {
                 let cats = Self::cats(cx);
@@ -2168,6 +2169,8 @@ fn hits(query: &str, cx: &App) -> Vec<Hit> {
             continue;
         }
         let place = match r.section {
+            // The page's own name again would say nothing.
+            _ if cat.is_none() => "Servers, skills, plugins".to_owned(),
             "" => r.page.to_owned(),
             section => format!("{} \u{b7} {section}", r.page),
         };
@@ -4517,6 +4520,29 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!open(cx), "the second Esc did not close Settings");
+    }
+
+    /// The Library is a page of the window: the search finds it, and leads there out of Settings.
+    #[gpui::test]
+    fn the_search_leads_to_the_library(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+        });
+        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+        let found = cx.update(|_, cx| hits("library", cx));
+        assert_eq!(
+            (found[0].label, found[0].place.as_str()),
+            ("Library", "Servers, skills, plugins")
+        );
+        let search = cx.update(|_, cx| panel.read(cx).search.clone());
+        search.update(cx, |f, cx| f.set_text("library", cx));
+        search.update(cx, |_, cx| cx.emit(TextFieldEvent::Submit));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.open.settings.is_none() && ws.library.is_some());
+        });
     }
 
     /// #1177: the Theme select picked (it has the keys, as a click gives them), then another
