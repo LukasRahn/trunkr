@@ -33,7 +33,7 @@ use trunkr_core::agent_tools::{
 };
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
-use trunkr_core::mcp_library::{self, SPAWN, Server};
+use trunkr_core::mcp_library::{self, FAILED, SPAWN, Server};
 use zeroize::Zeroizing;
 
 /// Opens a secret the config holds sealed: a library server's key (#629).
@@ -43,10 +43,24 @@ pub type Open = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
 /// settings have them now, and the project each pane is in, by all its entries' ids (none: a pane
 /// outside every project). What a pane may start is read off both when it asks, so a server that
 /// was taken from a project starts no more in its open panes.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Library {
     servers: Arc<Mutex<Vec<Server>>>,
     projects: Arc<Mutex<HashMap<PaneId, Vec<String>>>>,
+    /// How the servers' starts in the panes go, for their rows in the Library.
+    starts: (Sender<ServerStart>, Receiver<ServerStart>),
+}
+
+/// A pane's agent starts a server of the library: its id, and why it did not start, once the
+/// helper says so.
+pub type ServerStart = (String, Option<String>);
+
+impl Default for Library {
+    fn default() -> Library {
+        // With nobody listening the oldest are kept: the rows' news, not their record.
+        let starts = async_channel::bounded(256);
+        Library { servers: Arc::default(), projects: Arc::default(), starts }
+    }
 }
 
 impl Library {
@@ -532,6 +546,11 @@ impl AgentTools {
         self.rx.take()
     }
 
+    /// How the library's servers start in the panes from now on.
+    pub fn server_starts(&self) -> Receiver<ServerStart> {
+        self.library.starts.1.clone()
+    }
+
     /// Pane `id`'s variables with a fresh token; `None`: this pane gets no tools (no helper beside
     /// the app, a plugin folder that cannot be written, no listener). A new session: what the old
     /// one's card answers is not its to hear (#639).
@@ -760,9 +779,22 @@ fn handler(
             // Only what this pane's project gets: another server is not its to start.
             let servers = library.lock().clone();
             let project = library.projects().get(&pane).cloned().unwrap_or_default();
-            return mcp_library::spawn_reply(&servers, &project, args, |sealed| {
+            let told = mcp_library::spawn_reply(&servers, &project, args, |sealed| {
                 open(sealed).map(|key| key.as_str().to_owned())
             });
+            if let Some(id) = args.get("id").and_then(|id| id.as_str()).filter(|_| !told.is_error) {
+                let _ = library.starts.0.try_send((id.to_owned(), None));
+            }
+            return told;
+        }
+        // The same helper, whose server did not start.
+        if tool == FAILED && Flags::this_build().mcp_library {
+            let servers = library.lock().clone();
+            let project = library.projects().get(&pane).cloned().unwrap_or_default();
+            if let Some((id, why)) = mcp_library::failed_start(&servers, &project, args) {
+                let _ = library.starts.0.try_send((id, Some(why)));
+            }
+            return Outcome::ok("");
         }
         let on = on.load(Ordering::Relaxed);
         // Trunkr's own server asking at its start whether to offer the tools at all (#629).
@@ -1060,6 +1092,7 @@ mod tests {
             },
             on,
             catalog: None,
+            at: None,
             scope: Default::default(),
         }
     }
@@ -1098,8 +1131,17 @@ mod tests {
             assert_eq!((spawn.command.as_str(), spawn.args.len()), ("npx", 2));
             assert_eq!(spawn.env, [("API_KEY".to_owned(), "sk-1".to_owned())]);
         }
+        // Its row in the Library hears of a start, and of one that failed.
+        handler(1, FAILED, &mcp_library::failed_args("obsidian", "no npx"));
+        handler(1, FAILED, &mcp_library::failed_args("off", "no npx"));
+        let starts: Vec<ServerStart> =
+            std::iter::from_fn(|| library.starts.1.try_recv().ok()).collect();
+        let started = ("obsidian".to_owned(), None);
+        let failed = ("obsidian".to_owned(), Some("Did not start: no npx".to_owned()));
+        assert_eq!(starts, [started.clone(), started, failed]);
         assert!(handler(1, SPAWN, &mcp_library::spawn_args("off")).is_error);
         assert!(handler(1, SPAWN, &mcp_library::spawn_args("gone")).is_error);
+        assert!(library.starts.1.is_empty(), "nothing started");
         // A pane of another project is not told how to start this one (#630), at the next start
         // after a change of its projects as well.
         library.projects().insert(2, vec!["shop".to_owned(), "agents".to_owned()]);

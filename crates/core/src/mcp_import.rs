@@ -273,6 +273,7 @@ mod tests {
             },
             on,
             catalog: None,
+            at: None,
             scope: Default::default(),
         }
     }
@@ -285,6 +286,7 @@ mod tests {
             run,
             on: true,
             catalog: None,
+            at: None,
             scope: Default::default(),
         }
     }

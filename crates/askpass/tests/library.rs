@@ -11,7 +11,9 @@ use trunkr_core::names;
 
 use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, TOOL_VARS, UNREACHABLE};
-use trunkr_core::mcp_library::{RUN_ARG, Run, SEAL_TAG, SPAWN, Server, spawn_reply};
+use trunkr_core::mcp_library::{
+    FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, failed_start, spawn_reply,
+};
 
 /// A server whose program is the system shell running `script`, with one stored key.
 fn shell(id: &str, script: &str, on: bool) -> Server {
@@ -27,13 +29,27 @@ fn shell(id: &str, script: &str, on: bool) -> Server {
         },
         on,
         catalog: None,
+        at: None,
         scope: Default::default(),
     }
 }
 
 /// The app's end: the tools' listener, answering a helper as the app does and refusing the rest.
 fn app(dir: &std::path::Path, servers: Vec<Server>) -> ToolServer {
+    app_hearing(dir, servers, |_| {})
+}
+
+/// [`app`], with what a helper says of a server that did not start.
+fn app_hearing(
+    dir: &std::path::Path,
+    servers: Vec<Server>,
+    failed: impl Fn((String, String)) + Send + Sync + 'static,
+) -> ToolServer {
     let handler: Handler = Box::new(move |_, tool, args| {
+        if tool == FAILED {
+            failed_start(&servers, &[], args).map(&failed);
+            return Outcome::ok("");
+        }
         if tool != SPAWN {
             return Outcome::error("not a server");
         }
@@ -173,11 +189,20 @@ fn outside_a_pane_or_without_its_runner_the_helper_says_so() {
     if let Run::Program { command, .. } = &mut npx.run {
         *command = "npx".into();
     }
-    let server = app(dir.path(), vec![npx]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let server = app_hearing(dir.path(), vec![npx], move |failed| {
+        let _ = tx.lock().unwrap().send(failed);
+    });
     let mut env = pane(&server, 1);
     env.push(("PATH", dir.path().to_string_lossy().into_owned()));
     let out = launch("npx", &env, "");
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
     assert!(text(&out.stderr).contains("needs Node.js"), "{}", text(&out.stderr));
+    // The app hears it too, for the server's row; not of a server it did not say to run.
+    let why = "Did not start: npx was not found: this server needs Node.js.";
+    assert_eq!(rx.try_recv(), Ok(("npx".into(), why.into())));
+    launch("gone", &env, "");
+    assert!(rx.try_recv().is_err());
 }

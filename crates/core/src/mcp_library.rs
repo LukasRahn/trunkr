@@ -45,6 +45,10 @@ pub const RUN_ARG: &str = "--mcp-run";
 /// so (a `/` is in none), and the app answers it whether the agent tools are switched on or not.
 pub const SPAWN: &str = "library/spawn";
 
+/// The helper's word that a server it was told to run did not start ([`failed_args`]): its row in
+/// the Library says so.
+pub const FAILED: &str = "library/failed";
+
 /// What a library key is sealed as: this tag, then the key. A value sealed for anything else
 /// (an SSH password, an account's key) that an agent copies into a server's entry in the config
 /// opens to no key here, so the helper's question is no way to read it (#510).
@@ -107,6 +111,8 @@ pub struct Server {
     pub on: bool,
     /// The catalog entry it was installed from.
     pub catalog: Option<String>,
+    /// When it was added, or last updated from its list, in ms since the epoch.
+    pub at: Option<u64>,
     /// Which agents and projects get it.
     pub scope: Scope,
 }
@@ -340,7 +346,8 @@ impl Server {
         };
         let on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
         let catalog = text(v, "catalog").filter(|c| valid_id(c)).map(str::to_owned);
-        Some(Server { id, name, run, on, catalog, scope: Scope::from_json(v) })
+        let at = v.get("at").and_then(Value::as_u64);
+        Some(Server { id, name, run, on, catalog, at, scope: Scope::from_json(v) })
     }
 
     /// The server for the config.
@@ -370,6 +377,9 @@ impl Server {
         if let Some(catalog) = &self.catalog {
             out.insert("catalog".into(), json!(catalog));
         }
+        if let Some(at) = self.at {
+            out.insert("at".into(), json!(at));
+        }
         self.scope.put(&mut out);
         Value::Object(out)
     }
@@ -382,6 +392,16 @@ impl Server {
         }
     }
 
+    /// All it runs, for a dialog: each variable as `KEY=value` in front of the command, a key as
+    /// `KEY=\u{2022}\u{2022}\u{2022}`, as [`preview`] shows an install; or the address.
+    pub fn shown(&self) -> String {
+        let Run::Program { env, secrets, .. } = &self.run else { return self.line() };
+        let env = env.iter().map(|(k, v)| format!("{k}={v}"));
+        let keys = secrets.iter().map(|(k, _)| format!("{k}={HIDDEN_KEY}"));
+        let words = env.chain(keys).map(|var| command_line(&var, &[]));
+        words.chain([self.line()]).collect::<Vec<_>>().join(" ")
+    }
+
     /// The program it needs on this computer, by its name for the user.
     pub fn needs(&self) -> Option<&'static str> {
         match &self.run {
@@ -390,6 +410,9 @@ impl Server {
         }
     }
 }
+
+/// What a dialog shows for a key.
+const HIDDEN_KEY: &str = "\u{2022}\u{2022}\u{2022}";
 
 fn stored(settings: Option<&Value>) -> &[Value] {
     settings.and_then(|s| s.get(KEY)).and_then(Value::as_array).map_or(&[], Vec::as_slice)
@@ -725,7 +748,8 @@ impl Planned {
                 Run::Program { command, args, env, secrets }
             }
         };
-        Ok(Server { id, name, run, on: true, catalog, scope: Scope::default() })
+        let scope = Scope::default();
+        Ok(Server { id, name, run, on: true, catalog, at: None, scope })
     }
 }
 
@@ -790,8 +814,7 @@ pub fn preview(entry: &Entry, values: &[(String, String)]) -> String {
     let mut words: Vec<String> = Vec::new();
     for input in entry.inputs.iter().filter(|i| !i.arg) {
         let value = typed(&input.key).filter(|v| !v.is_empty()).unwrap_or(&input.default);
-        let shown =
-            if input.secret && !value.is_empty() { "\u{2022}\u{2022}\u{2022}" } else { value };
+        let shown = if input.secret && !value.is_empty() { HIDDEN_KEY } else { value };
         if !value.is_empty() || input.required {
             words.push(command_line(&format!("{}={shown}", input.key), &[]));
         }
@@ -824,31 +847,92 @@ fn fill(template: &str, fills: &[(String, &str)]) -> String {
     out
 }
 
-/// What the user entered for `entry` when `server` was installed from it, apart from keys: what
-/// the dialog that edits it shows. A variable is read from the server; an argument from the place
-/// the entry gives it, where the server's arguments still line up with the entry's.
-pub fn typed_values(entry: &Entry, server: &Server) -> Vec<(String, String)> {
+/// The value of the one placeholder in `shape` that makes it `arg`: its key and the value; `None`
+/// where `arg` is not made of it, or `shape` has several (their values run into each other).
+fn read_arg<'a>(shape: &'a str, arg: &str) -> Option<(&'a str, String)> {
+    let [key] = placeholders(shape)[..] else { return None };
+    let (before, after) = shape.split_once(&format!("{{{key}}}"))?;
+    let value = arg.strip_prefix(before)?.strip_suffix(after)?;
+    (!value.is_empty()).then(|| (key, value.to_owned()))
+}
+
+/// Reads `args` as what `template` made of the values this returns; `None` where it cannot have.
+/// An argument whose placeholder may be left empty (`optional`) may be missing. `loose`: the
+/// template is a newer one, so an argument without a placeholder may be another one (the package's
+/// version) and any other may be missing.
+fn read_args(
+    template: &[String],
+    args: &[String],
+    optional: &dyn Fn(&str) -> bool,
+    loose: bool,
+) -> Option<Vec<(String, String)>> {
+    let Some((shape, rest)) = template.split_first() else {
+        return args.is_empty().then(Vec::new);
+    };
+    let keys = placeholders(shape);
+    if let Some((arg, after)) = args.split_first() {
+        let read = match keys.is_empty() {
+            true => (loose || arg == shape).then(Vec::new),
+            false => read_arg(shape, arg).map(|(key, value)| vec![(key.to_owned(), value)]),
+        };
+        let rest = read.and_then(|mut read| {
+            read.extend(read_args(rest, after, optional, loose)?);
+            Some(read)
+        });
+        if rest.is_some() {
+            return rest;
+        }
+    }
+    let left_out = keys.iter().any(|key| loose || optional(key));
+    left_out.then(|| read_args(rest, args, optional, loose)).flatten()
+}
+
+fn values_read(entry: &Entry, server: &Server, loose: bool) -> Vec<(String, String)> {
     let (Run::Program { args, env, .. }, EntryRun::Program { args: template, .. }) =
         (&server.run, &entry.run)
     else {
         return Vec::new();
     };
-    let lined_up = args.len() == template.len();
-    let from_args = |key: &str| {
-        let place = format!("{{{key}}}");
-        let (at, shape) = template.iter().enumerate().find(|(_, t)| t.contains(&place))?;
-        let (before, after) = shape.split_once(&place)?;
-        let stored = args.get(at).filter(|_| lined_up && placeholders(shape).len() == 1)?;
-        Some(stored.strip_prefix(before)?.strip_suffix(after)?.to_owned())
+    let optional = |key: &str| entry.inputs.iter().any(|i| i.key == key && !i.required);
+    let of = |key: &str, arg: bool| entry.inputs.iter().any(|i| i.key == key && i.arg == arg);
+    let args = read_args(template, args, &optional, loose).unwrap_or_default();
+    let args = args.into_iter().filter(|(key, _)| of(key, true));
+    let plain = |key: &str| entry.inputs.iter().any(|i| i.key == key && !i.secret && !i.arg);
+    args.chain(env.iter().filter(|(key, _)| plain(key)).cloned()).collect()
+}
+
+/// What the user entered for `entry` when `server` was installed from it, apart from keys: what
+/// the dialog that edits it shows. A variable is read from the server; an argument from the place
+/// the entry gives it, where the server's arguments still are the entry's.
+pub fn typed_values(entry: &Entry, server: &Server) -> Vec<(String, String)> {
+    values_read(entry, server, false)
+}
+
+/// What the user entered for `server`, as far as it can be read, for an update to `entry`, its
+/// list's newer entry ([`update_of`]).
+pub fn update_values(entry: &Entry, server: &Server) -> Vec<(String, String)> {
+    values_read(entry, server, true)
+}
+
+/// The catalog's entry that `server` was installed from, where that names something else by now:
+/// another command, other arguments or another address than what is stored can be made of. The
+/// update is [`edited`] with [`update_values`], on the user's click.
+pub fn update_of<'a>(catalog: &'a Catalog, server: &Server) -> Option<&'a Entry> {
+    let id = server.catalog.as_deref()?;
+    let entry = catalog.entries.iter().find(|e| e.id == id)?;
+    let same = match (&entry.run, &server.run) {
+        (EntryRun::Url(new), Run::Url(url)) => new == url,
+        (EntryRun::Program { command: new, .. }, Run::Program { command, args, .. }) => {
+            // Keys and variables are no part of it: one that is missing is no reason.
+            let mut plain = entry.clone();
+            plain.inputs.retain(|i| i.arg);
+            let planned = plan(&plain, &typed_values(entry, server));
+            new == command
+                && matches!(planned, Ok(Planned::Program { args: made, .. }) if made == *args)
+        }
+        _ => false,
     };
-    let from_env = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let plain = entry.inputs.iter().filter(|i| !i.secret);
-    plain
-        .filter_map(|i| {
-            let value = if i.arg { from_args(&i.key) } else { from_env(&i.key) };
-            Some((i.key.clone(), value?))
-        })
-        .collect()
+    (!same).then_some(entry)
 }
 
 /// The catalog's entry that `server` was installed from, for its Edit, only while that entry
@@ -888,7 +972,7 @@ pub fn edited(
     let planned = plan_keeping(entry, values, &kept)?;
     let mut next =
         planned.server(server.id.clone(), server.name.clone(), server.catalog.clone(), seal)?;
-    (next.on, next.scope) = (server.on, server.scope.clone());
+    (next.on, next.at, next.scope) = (server.on, server.at, server.scope.clone());
     if let Run::Program { secrets, .. } = &mut next.run {
         // A key of the entry that was not typed again: the stored one, in its place.
         let asked = |key: &str| entry.inputs.iter().any(|i| i.secret && i.key == key);
@@ -938,7 +1022,7 @@ pub fn custom_edited(
 ) -> Result<Server, String> {
     let (name, planned) = custom(name, target, env)?;
     let mut next = planned.server(server.id.clone(), name, None, seal)?;
-    (next.on, next.scope) = (server.on, server.scope.clone());
+    (next.on, next.at, next.scope) = (server.on, server.at, server.scope.clone());
     if let (true, Run::Program { env, secrets, .. }, Run::Program { env: had, secrets: kept, .. }) =
         (env.trim().is_empty(), &mut next.run, &server.run)
     {
@@ -1139,6 +1223,26 @@ pub fn spawn_args(id: &str) -> Value {
     json!({"id": id})
 }
 
+/// What the helper says of server `id`, which did not start ([`FAILED`]).
+pub fn failed_args(id: &str, why: &str) -> Value {
+    json!({"id": id, "why": why})
+}
+
+/// Which server a helper says did not start, and the line its row shows for that ([`FAILED`]):
+/// only one the project of the pane that says it gets, as only that is told what it runs. The
+/// reason may hold a program's words: it is text on one line, nothing else.
+pub fn failed_start(
+    servers: &[Server],
+    project: &[String],
+    args: &Value,
+) -> Option<(String, String)> {
+    let id = text(args, "id")?;
+    let gets = |s: &&Server| s.id == id && s.on && s.scope.in_project(project);
+    servers.iter().find(gets)?;
+    let why = text(args, "why").unwrap_or_default();
+    Some((id.to_owned(), crate::mcp_probe::start_failure(why)))
+}
+
 /// What a helper asking for a server is told ([`SPAWN`]): the command, its arguments and its
 /// variables with the keys opened by `open`, as JSON; or, as an error, why it does not start (not
 /// installed any more, switched off, not for this project, a key that cannot be read). `args`:
@@ -1222,6 +1326,7 @@ mod tests {
             },
             on: true,
             catalog: Some(id.into()),
+            at: None,
             scope: Scope::default(),
         }
     }
@@ -1233,6 +1338,7 @@ mod tests {
             run: Run::Url(url.into()),
             on: true,
             catalog: None,
+            at: None,
             scope: Scope::default(),
         }
     }
@@ -2005,6 +2111,112 @@ mod tests {
         assert_eq!(edit_entry(&gone, &server), None, "not in the list any more");
     }
 
+    /// 1.9: what a helper says of a server that did not start is one line of text, and only of a
+    /// server its pane may start.
+    #[test]
+    fn a_failed_start_is_told_only_of_a_server_the_pane_may_start() {
+        let shop = ["shop".to_owned()];
+        let mut docs = program("docs");
+        docs.scope.projects = ForProjects::Only(["docs".to_owned()].into());
+        let mut off = program("off");
+        off.on = false;
+        let servers = [program("github"), docs, off];
+        let said =
+            |id: &str| failed_start(&servers, &shop, &failed_args(id, "npx\r\n\u{202e} gone"));
+        let line = ("github".to_owned(), "Did not start: npx gone".to_owned());
+        assert_eq!(said("github"), Some(line));
+        for id in ["docs", "off", "other", ""] {
+            assert_eq!(said(id), None, "{id}");
+        }
+        assert_eq!(failed_start(&servers, &shop, &json!({"why": "x"})), None);
+    }
+
+    /// 1.10: nothing the list installs has an update at once, whatever was typed.
+    #[test]
+    fn what_the_list_installs_has_no_update_until_the_list_changes() {
+        let catalog = bundled();
+        for entry in &catalog.entries {
+            for all in [true, false] {
+                let asked = entry.inputs.iter().filter(|i| all || i.required);
+                let values: Vec<(String, String)> =
+                    asked.map(|i| (i.key.clone(), format!("/a {}", i.key))).collect();
+                let id = Some(entry.id.clone());
+                let made = plan(entry, &values).unwrap();
+                let seal = |key: &str| Ok(format!("sealed:{key}"));
+                let server = made.server(entry.id.clone(), "X".into(), id, seal).unwrap();
+                assert_eq!(update_of(&catalog, &server), None, "{} {all}", entry.id);
+            }
+        }
+    }
+
+    /// 1.10: another version, argument or address in the list is an update. It keeps the keys, the
+    /// switch, who gets it and what was typed, also beside an optional argument that was left out.
+    #[test]
+    fn an_update_keeps_what_was_entered_and_who_gets_it() {
+        let raw = |package: &str| {
+            json!({"id": "notes", "name": "Notes", "description": "Notes.", "category": "Work",
+                "command": "npx", "args": ["-y", package, "--limit={limit}", "{folder}"],
+                "inputs": [
+                    {"key": "limit", "label": "Limit", "arg": true},
+                    {"key": "folder", "label": "Folder", "arg": true, "required": true},
+                    {"key": "NOTES_HOST", "label": "Host"},
+                    {"key": "NOTES_KEY", "label": "Key", "secret": true, "required": true}]})
+        };
+        let list = |entry: Value| Catalog {
+            updated: String::new(),
+            entries: vec![super::entry(&entry).unwrap()],
+        };
+        let old = list(raw("notes@1.0.0"));
+        let typed = [("folder", "/srv/a b"), ("NOTES_HOST", "nas"), ("NOTES_KEY", "k")];
+        let typed = typed.map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let planned = plan(&old.entries[0], &typed).unwrap();
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let mut server =
+            planned.server("n".into(), "N".into(), Some("notes".into()), seal).unwrap();
+        (server.on, server.at) = (false, Some(7));
+        server.scope.set_agent("codex", false);
+        assert_eq!(update_of(&old, &server), None);
+        assert_eq!(
+            server.shown(),
+            "NOTES_HOST=nas NOTES_KEY=\u{2022}\u{2022}\u{2022} npx -y notes@1.0.0 \"/srv/a b\""
+        );
+
+        let new = list(raw("notes@1.1.0"));
+        let entry = update_of(&new, &server).unwrap();
+        let values = update_values(entry, &server);
+        let next = edited(entry, &values, &server, |_| panic!("no key is typed")).unwrap();
+        assert_eq!(
+            next.shown(),
+            "NOTES_HOST=nas NOTES_KEY=\u{2022}\u{2022}\u{2022} npx -y notes@1.1.0 \"/srv/a b\""
+        );
+        assert_eq!((next.on, &next.scope, next.at), (false, &server.scope, Some(7)));
+        assert_eq!(update_of(&new, &next), None, "done");
+        // An argument the new one needs and nobody has entered: the dialog asks for it.
+        let mut more = raw("notes@2.0.0");
+        more["args"].as_array_mut().unwrap().push(json!("--team={team}"));
+        let team = json!({"key": "team", "label": "Team", "arg": true, "required": true});
+        more["inputs"].as_array_mut().unwrap().push(team);
+        let more = list(more);
+        let entry = update_of(&more, &server).unwrap();
+        let mut values = update_values(entry, &server);
+        assert_eq!(edited(entry, &values, &server, seal).unwrap_err(), "Team is needed.");
+        values.push(("team".into(), "a".into()));
+        assert!(edited(entry, &values, &server, seal).unwrap().line().ends_with("--team=a"));
+
+        // An address moved; a server of the user's own, or one the list dropped, has no update.
+        let web = |url: &str| {
+            list(json!({"id": "notes", "name": "Notes", "description": "Notes.",
+                "category": "Work", "url": url}))
+        };
+        let mut online = at("notes", "https://notes.example/mcp");
+        assert_eq!(update_of(&web("https://notes.example/v2"), &online), None);
+        online.catalog = Some("notes".into());
+        assert_eq!(update_of(&web("https://notes.example/mcp"), &online), None);
+        assert!(update_of(&web("https://notes.example/v2"), &online).is_some());
+        online.catalog = Some("other".into());
+        assert_eq!(update_of(&web("https://notes.example/v2"), &online), None);
+    }
+
     #[test]
     fn an_edit_shows_what_is_no_key_and_keeps_a_key_left_empty() {
         let entry = entry(&ok_entry()).unwrap();
@@ -2082,6 +2294,7 @@ mod tests {
                 },
                 on: false,
                 catalog: None,
+                at: Some(5),
                 scope: Scope { agents_off: ["codex".into()].into(), ..Scope::default() },
             };
             let line = edit_target(&server);

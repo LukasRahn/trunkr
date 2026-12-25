@@ -55,7 +55,7 @@ use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
 use zeroize::Zeroizing;
 
-use crate::agent_tools::{AgentTools, ToolRequest};
+use crate::agent_tools::{AgentTools, ServerStart, ToolRequest};
 use crate::holders::{Holders, KeptTools};
 
 /// A shell ready to start, and the lines to type into it once it runs.
@@ -630,16 +630,16 @@ impl Launcher {
 
     /// The plugin folders of the library's skills and plugins a pane of `project` starting now
     /// names (#637): only the ones there (a folder an install has not put in place yet would be
-    /// named for nothing).
-    /// shortcut: the skills are one folder, so a project that gets one of them gets them all;
-    /// a folder per set of skills once a skill's projects can be picked.
+    /// named for nothing). A project that does not get all the skills has a folder of its own for
+    /// the ones it gets.
     fn library_dirs(&self, project: &[String]) -> Vec<PathBuf> {
         let Some(data) = &self.library else { return Vec::new() };
         let gets = |i: &&Installed| i.scope.in_project(project) && i.scope.for_agent("claude");
         let [skills, plugins] = [&self.skills, &self.plugins]
             .map(|list| list.iter().filter(gets).cloned().collect::<Vec<Installed>>());
-        let dirs = library_items::plugin_folders(data, &skills, &plugins);
-        dirs.into_iter().filter(|dir| dir.is_dir()).collect()
+        let skills = crate::library_items::skills_folder(data, self.skills.len(), &skills);
+        let plugins = plugins.iter().map(|p| p.folder(data)).filter(|dir| dir.is_dir());
+        skills.into_iter().chain(plugins).collect()
     }
 
     /// The OpenCode plugin's folder for a pane starting now: with Pulse on, or on an account
@@ -844,6 +844,11 @@ impl Launcher {
     /// What the panes' agents ask for (flag `AGENT_TOOLS`), for the main window; once.
     pub fn take_tool_requests(&mut self) -> Option<async_channel::Receiver<ToolRequest>> {
         self.tools.as_mut()?.take_requests()
+    }
+
+    /// How the library's servers start in the panes, for their rows in the Library.
+    pub fn server_starts(&self) -> Option<async_channel::Receiver<ServerStart>> {
+        self.tools.as_ref().map(AgentTools::server_starts)
     }
 
     /// The shell a pane with `pane`'s picks, in a workspace with `workspace`'s, runs.
@@ -1507,6 +1512,7 @@ mod tests {
             },
             on: true,
             catalog: None,
+            at: None,
             scope: Default::default(),
         };
         let linear = Server {
@@ -1515,6 +1521,7 @@ mod tests {
             run: Run::Url("https://mcp.linear.app/mcp".into()),
             on: true,
             catalog: None,
+            at: None,
             scope: Default::default(),
         };
         let plugin = std::path::absolute(Path::new("data").join(PLUGIN_DIR)).unwrap();
