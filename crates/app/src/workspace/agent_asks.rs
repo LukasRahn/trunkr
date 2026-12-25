@@ -1643,7 +1643,7 @@ impl Workspace {
         true
     }
 
-    /// Whether something of the app lies over the questions (#951): a dialog, a menu, the tour or
+    /// Whether something of the app lies over the questions (#951): a dialog, a menu or
     /// the boot screen takes the click meant for them, and the picker and the prompt list may
     /// cover the stack.
     fn asks_covered(&self, cx: &App) -> bool {
@@ -1652,7 +1652,6 @@ impl Workspace {
             || overlay.menu_open()
             || self.open.picker.is_some()
             || self.open.prompts.is_some()
-            || self.onboarding.focus().is_some()
             || self.boot != super::Boot::Gone
     }
 
@@ -9400,7 +9399,7 @@ steps"
         send(&view, ToolRequest::RunInPane { pane: beside, command, cwd, reply: noreply() }, cx);
         click_of(beside, "Run", cx);
         let stale = asked(&view, close(1, Some("tab 2")), cx);
-        let two = "This tab has 2 running sessions that will be terminated.".to_owned();
+        let two = "2 terminals will end.".to_owned();
         let asks = format!("Close tab {}?", shown(cx));
         assert_eq!(card_up(&view, cx), (asks, plain(vec![two]), "Close"));
         // Gone before the click: nothing else closes.
@@ -9554,7 +9553,7 @@ steps"
         assert_eq!(after, before, "the Files pane lost its terminal's folder");
     }
 
-    /// #627: a tab's card says how many running sessions end with it, and whether it is a saved
+    /// #627: a tab's card says how many terminals end with it, and whether it is a saved
     /// one; a pane's, what the agent started there.
     #[test]
     fn a_close_card_says_what_ends() {
@@ -9564,7 +9563,7 @@ steps"
         assert_eq!((title.as_str(), lines.len(), act), ("Close tab Api?", 0, "Close"));
         let (title, lines, _) = card_text(&tab(true, 2));
         assert_eq!(title, "Close saved tab Api?");
-        assert_eq!(lines, ["This tab has 2 running sessions that will be terminated."]);
+        assert_eq!(lines, ["2 terminals will end."]);
         let pane =
             |command| Card::ClosePane { target: 2, name: "Build".into(), command, place: None };
         assert_eq!(card_text(&pane(None)), ("Close pane Build?".into(), vec![], "Close"));

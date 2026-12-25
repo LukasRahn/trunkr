@@ -105,7 +105,7 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
     keys
 }
 
-/// #765: "Keep terminals running" (Ask, Always, Never: the device-local `settings.keepTerminals`)
+/// #765: "Keep terminals running" (Keep, End, Ask: the device-local `settings.keepTerminals`)
 /// and "End all terminals", which asks first.
 fn keep_terminal_rows(
     t: &ChromeTheme,
@@ -114,9 +114,9 @@ fn keep_terminal_rows(
 ) -> [AnyElement; 2] {
     use trunkr_core::keep_terminals::{self, KeepTerminals};
     const CHOICES: [KeepTerminals; 3] =
-        [KeepTerminals::Ask, KeepTerminals::Always, KeepTerminals::Never];
+        [KeepTerminals::Always, KeepTerminals::Never, KeepTerminals::Ask];
     let now = KeepTerminals::of(crate::config::settings(cx));
-    let labels = ["Ask", "Always", "Never"];
+    let labels = ["Keep", "End", "Ask"];
     let picks: Vec<(&str, bool)> =
         labels.iter().zip(CHOICES).map(|(l, k)| (*l, k == now)).collect();
     let keep = seg("set-keep-terminals", &picks, t, |i, cx| {
@@ -310,7 +310,7 @@ pub(super) enum Cat {
     /// Settings Sync, where the sync service runs.
     Sync,
     Discord,
-    /// Version, updates, what's new, the tour, a bug report.
+    /// Version, updates, what's new, a bug report.
     Help,
     /// Listed only for an admin.
     Admin,
@@ -398,8 +398,6 @@ impl Cat {
 
 pub(super) enum SettingsEvent {
     Closed,
-    /// Updates & help's "Replay": the panel closes and the tour runs on the live window.
-    ReplayTour,
     /// Updates & help's "Show": the panel closes and every release's notes come up.
     WhatsNew,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.
@@ -412,8 +410,6 @@ pub(super) enum SettingsEvent {
 
 pub(super) struct SettingsPanel {
     focus: FocusHandle,
-    /// Where the categories were drawn last frame, for the tour.
-    nav_spot: Rc<Cell<Bounds<Pixels>>>,
     /// Where the focus was before the panel took it.
     restore: Option<WeakFocusHandle>,
     /// The page shown.
@@ -467,9 +463,7 @@ pub(super) fn config_of(cx: &App) -> Option<&Config> {
 }
 
 impl SettingsPanel {
-    /// `nav_spot` learns where the categories are drawn, for the tour's Settings step.
     pub(super) fn new(
-        nav_spot: Rc<Cell<Bounds<Pixels>>>,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -560,7 +554,6 @@ impl SettingsPanel {
         ];
         SettingsPanel {
             focus,
-            nav_spot,
             restore,
             cat: Cat::Terminal,
             scroll: ScrollHandle::new(),
@@ -1460,16 +1453,12 @@ impl SettingsPanel {
         div().children(super::settings_sync::sync_section(t, &missing, cx))
     }
 
-    /// Updates & help: the version and the updater, the release notes, the tour, a bug report.
+    /// Updates & help: the version and the updater, the release notes, a bug report.
     fn render_help(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let report = Button::new("set-bug-report", "Open Discord")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
             .on_press(|_, _, cx| cx.open_url(COMMUNITY_DISCORD_URL));
-        let replay = Button::new("set-tour-replay", "Replay")
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::ReplayTour, cx)));
         let show = Button::new("set-whats-new", "Show")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
@@ -1479,7 +1468,6 @@ impl SettingsPanel {
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             help.push(irow("set-whats-new", show, t));
         }
-        help.push(irow("set-tour-replay", replay, t));
         help.push(irow("set-bug-report", report, t));
         // #776: in the system's own viewer; no file beside the app, no button that shows nothing.
         if let Some(file) = notices_file() {
@@ -1562,8 +1550,6 @@ impl SettingsPanel {
         let mut nav = div()
             .id("settings-nav")
             .overflow_y_scroll()
-            .relative()
-            .child(super::onboarding::probe(&self.nav_spot))
             .flex()
             .flex_col()
             .flex_none()
@@ -2641,12 +2627,11 @@ impl Workspace {
             .settings_page
             .filter(|page| SettingsPanel::cats(cx).contains(page))
             .unwrap_or(Cat::Terminal);
-        let spot = self.onboarding.spots.settings_nav.clone();
         let workspace = cx.entity().downgrade();
         let forwards = self.open.forwards.clone();
         // Through `show_cat`, so the page's own setup runs (Admin loads, Discord polls).
         let panel = cx.new(|cx| {
-            let mut panel = SettingsPanel::new(spot, workspace, window, cx);
+            let mut panel = SettingsPanel::new(workspace, window, cx);
             panel.forwards = forwards;
             panel.show_cat(page, cx);
             panel
@@ -2754,9 +2739,6 @@ impl Workspace {
                 self.show_library(None, window, cx);
             }
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
-            SettingsEvent::ReplayTour => {
-                self.start_tour_action(&super::onboarding::StartTour, window, cx);
-            }
             SettingsEvent::WhatsNew => {
                 self.show_whats_new_action(&super::onboarding::ShowWhatsNew, window, cx);
             }
@@ -2784,20 +2766,6 @@ impl Workspace {
         let index = self.tabs.active_index();
         self.tabs.rename_tab(index, &format!("{} \u{b7} {}", to.def.name, to.name));
         self.activate(pane, window, cx);
-    }
-
-    /// The tour's Settings step shows the real panel; every other step and the tour's end close it.
-    pub(super) fn set_settings_open(
-        &mut self,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match &self.open.settings {
-            None if open => self.open_settings(&OpenSettings, window, cx),
-            Some((panel, _)) if !open => panel.update(cx, |panel, cx| panel.close(cx)),
-            _ => {}
-        }
     }
 
     /// The content, and the panel over it while it is open. Beside the overlay layer, not above

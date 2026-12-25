@@ -1,6 +1,7 @@
-//! "Keep terminals running?" (#765, flag `KEEP_TERMINALS`): a quit
-//! with terminals in their holders asks Keep or End, unless `settings.keepTerminals` says; with
-//! Remember, the answer becomes the setting.
+//! Quitting (#765, flag `KEEP_TERMINALS`): the terminals in their holders run on without a word,
+//! or end with the app, as `settings.keepTerminals` says; where it says to ask, "Keep terminals
+//! running?" does, and its Remember makes the answer the setting. At a start, a terminal that runs
+//! without a tab gets one.
 
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use serde_json::json;
@@ -9,14 +10,7 @@ use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::{Checkbox, Choice, ChoiceKind, DialogOptions, open_dialog};
 
 use super::Workspace;
-
-/// What the start's question about terminals without a tab answers.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lost {
-    Later,
-    End,
-    Reopen,
-}
+use super::messages::Message;
 
 /// What the question's buttons answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +40,7 @@ impl Render for Remember {
 }
 
 impl Workspace {
-    /// Asks whether the `kept` terminals run on after the quit; `others` (sessions outside a
+    /// Asks whether the `kept` terminals run on after the quit; `others` (panes outside a
     /// holder) and `unsaved` go anyway, as "Quit Trunkr?" says. Cancel (Esc, the backdrop)
     /// keeps the window; Enter keeps the terminals.
     pub(super) fn ask_keep(
@@ -119,49 +113,23 @@ impl Workspace {
         window.remove_window();
     }
 
-    /// At the start: holders run that no tab shows (#765: a tab closed while the app was down, or
-    /// one that could not be attached to). Asked once per start: Later, End or Reopen, each in a
-    /// tab of its own.
-    pub(super) fn ask_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// At the start: each holder that runs and that no tab shows (#765: one that could not be
+    /// attached to, or whose tab closed while the app was down) comes back in a tab of its own,
+    /// under the pane id its shell goes by (`names::PANE_ID_VAR`, its prompt queue's folder)
+    /// unless an open pane has that one (#807). What the user is at stays in front; where that is
+    /// Home for want of any tab, the terminal is.
+    pub(super) fn reopen_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(holders) = self.launcher.holders().cloned() else { return };
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let lost = holders.lost(&leaves);
-        // Their shells still go by their pane ids: no new pane gets one, whatever the answer.
+        // Their shells still go by their pane ids: no new pane gets one, also where one of them
+        // does not come back.
         self.tabs.reserve_ids(lost.iter().map(String::as_str));
-        if lost.is_empty() {
-            return;
-        }
-        let ended = holders.ended(&lost);
-        let body = lost_body(lost.len() - ended.min(lost.len()), ended);
-        let mut opts = DialogOptions::new(
-            "Terminals without a tab",
-            vec![
-                Choice::new("Later", ChoiceKind::Normal, Lost::Later),
-                Choice::new("End", ChoiceKind::Danger, Lost::End),
-                Choice::new("Reopen", ChoiceKind::Primary, Lost::Reopen),
-            ],
-        );
-        opts.body = Some(body.into());
-        opts.focus = 2;
-        let this = cx.entity().downgrade();
-        open_dialog(window, cx, opts, move |answer, window, cx| match answer {
-            Lost::Later => {}
-            Lost::End => holders.end(&lost),
-            Lost::Reopen => {
-                let _ = this.update(cx, |ws, cx| ws.reopen_lost(&lost, window, cx));
-            }
-        });
-    }
-
-    /// Each of the lost holders `keys` in a tab of its own, the last one active: under the pane
-    /// id its shell goes by (`names::PANE_ID_VAR`, its prompt queue's folder) unless an open pane
-    /// has that one (#807).
-    fn reopen_lost(&mut self, keys: &[String], window: &mut Window, cx: &mut Context<Self>) {
-        let Some(holders) = self.launcher.holders().cloned() else { return };
         let theme = crate::theme::palette(cx).terminal;
-        let mut last = None;
-        for key in keys {
+        let nowhere = self.tabs.count() == 0 && self.projects.chosen.is_none();
+        let mut back = Vec::new();
+        for key in &lost {
             let id = self.tabs.id_for_kept(key);
             let Some(mut kept) = holders.adopt(key, &trunkr_core::layout::leaf_id(id)) else {
                 continue;
@@ -175,12 +143,14 @@ impl Workspace {
                 self.launcher.restore_tools(id, &PaneLaunch::default(), tools);
             }
             self.new_pane(id, shell, launch.clone(), window, cx);
-            self.tabs.open_tab(id, &launch);
-            last = Some(id);
+            self.tabs.add_tab(id, &launch);
+            back.push(id);
         }
-        if let Some(id) = last {
-            self.activate(id, window, cx);
+        let Some(&last) = back.last() else { return };
+        if nowhere {
+            self.activate(last, window, cx);
         }
+        self.say(terminals_back(back.len()).pane(last), cx);
         cx.notify();
     }
 
@@ -200,27 +170,12 @@ impl Workspace {
     }
 }
 
-/// The start's question about terminals no tab shows (#765): `runs` of them still run, `ended`
-/// wait only to show how their program ended (#894), and are called so.
-fn lost_body(runs: usize, ended: usize) -> String {
-    let terminals =
-        |n: usize| if n == 1 { "1 terminal".to_owned() } else { format!("{n} terminals") };
-    match (runs, ended) {
-        (runs, 0) => {
-            format!("{} {} that no tab shows.", terminals(runs), verb(runs, "runs", "run"))
-        }
-        (0, ended) => {
-            format!("{} that no tab shows {} ended.", terminals(ended), verb(ended, "has", "have"))
-        }
-        (runs, ended) => {
-            format!("{} that no tab shows: {runs} running, {ended} ended.", terminals(runs + ended))
-        }
+/// What the start says of `n` terminals that had no tab.
+fn terminals_back(n: usize) -> Message {
+    match n {
+        1 => Message::news("1 terminal is back", "It had no tab"),
+        n => Message::news(format!("{n} terminals are back"), "They had no tab"),
     }
-}
-
-/// `one` for a count of 1, else `many`.
-fn verb(n: usize, one: &'static str, many: &'static str) -> &'static str {
-    if n == 1 { one } else { many }
 }
 
 #[cfg(test)]
@@ -232,7 +187,7 @@ pub(super) mod tests {
     use trunkr_core::shell::PaneLaunch;
     use trunkr_core::window_layout::Block;
 
-    use super::{Answer, lost_body};
+    use super::Answer;
     use crate::config::AppConfig;
     use crate::pane::Shell;
     use crate::sftp::SftpWindow;
@@ -277,14 +232,28 @@ pub(super) mod tests {
         (view, cx)
     }
 
-    /// A shell that runs for two minutes at most, ended with its pane.
+    /// A shell that runs a program for two minutes at most, ended with its pane.
     fn sleeping() -> Shell {
-        let (program, args) = if cfg!(windows) {
-            let cmd = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-            (cmd.into(), vec!["/c".to_owned(), "ping -n 120 127.0.0.1 >nul".to_owned()])
+        shell(if cfg!(windows) {
+            &["/c", "ping -n 120 127.0.0.1 >nul"]
         } else {
-            ("/bin/sh".into(), vec!["-c".to_owned(), "sleep 120".to_owned()])
+            // The second command keeps the shell from becoming the first.
+            &["-c", "sleep 120; true"]
+        })
+    }
+
+    /// A shell at its prompt.
+    fn idle() -> Shell {
+        shell(&[])
+    }
+
+    fn shell(args: &[&str]) -> Shell {
+        let program = if cfg!(windows) {
+            std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()).into()
+        } else {
+            "/bin/sh".into()
         };
+        let args = args.iter().map(|&arg| arg.to_owned()).collect();
         let launch = crate::launch::Launch {
             spec: trunkr_term::SpawnSpec {
                 program,
@@ -312,12 +281,10 @@ pub(super) mod tests {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.should_close(window, cx)))
     }
 
-    /// #765: a quit with terminals in their holders asks Keep or
-    /// End; with Always it keeps them without a word, with Never it asks as before, the
-    /// terminals among what ends. Without kept terminals nothing changes.
+    /// The setting says "ask": a quit with terminals in their holders asks Keep or End.
     #[gpui::test]
-    fn a_quit_with_kept_terminals_asks_unless_the_user_chose(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, None, &[1, 2]);
+    fn a_quit_asks_where_the_user_wants_to_be_asked(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, Some("ask"), &[1, 2]);
         assert!(!quit(&view, cx), "asked");
         cx.update(|_, cx| {
             let ws = view.read(cx);
@@ -331,13 +298,13 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_answers_quit_and_remember_as_the_user_said(cx: &mut TestAppContext) {
         let answers = [
-            (Answer::Cancel, true, false, None),
-            (Answer::Keep, false, true, None),
+            (Answer::Cancel, true, false, Some("ask")),
+            (Answer::Keep, false, true, Some("ask")),
             (Answer::Keep, true, true, Some("always")),
             (Answer::End, true, true, Some("never")),
         ];
         for (answer, remembered, quits, saved) in answers {
-            let (view, cx) = setup(cx, None, &[1, 2]);
+            let (view, cx) = setup(cx, Some("ask"), &[1, 2]);
             assert!(!quit(&view, cx));
             cx.update(|window, cx| {
                 view.update(cx, |ws, cx| ws.answer_keep(answer, remembered, window, cx))
@@ -353,28 +320,48 @@ pub(super) mod tests {
         }
     }
 
+    /// Nothing chosen, or "always": the terminals run on without a question.
     #[gpui::test]
-    fn a_quit_set_to_always_keeps_the_terminals_without_a_word(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, Some("always"), &[1, 2]);
-        assert!(quit(&view, cx), "nothing else ends: the window goes");
-        cx.update(|_, cx| assert!(view.read(cx).quit.under_way));
+    fn a_quit_keeps_the_terminals_without_a_word(cx: &mut TestAppContext) {
+        for setting in [None, Some("always")] {
+            let (view, cx) = setup(cx, setting, &[1, 2]);
+            assert!(quit(&view, cx), "nothing else ends: the window goes");
+            cx.read(|cx| assert!(view.read(cx).quit.under_way));
+        }
+    }
+
+    /// Ending a shell that sits at its prompt ends nothing: only what runs something is asked
+    /// about.
+    #[gpui::test]
+    fn a_quit_that_ends_only_idle_shells_asks_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, Some("never"), &[1, 2]);
+        let quits = cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let idle = |id: PaneId| (id, PaneLaunch::default(), idle());
+                for (id, launch, shell) in [1, 2].map(idle) {
+                    ws.new_pane(id, shell, launch, window, cx);
+                }
+                ws.should_close(window, cx)
+            })
+        });
+        assert!(quits);
     }
 
     #[gpui::test]
-    fn a_quit_set_to_never_asks_as_before(cx: &mut TestAppContext) {
+    fn a_quit_set_to_never_asks_about_what_runs(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, Some("never"), &[1, 2]);
         assert!(!quit(&view, cx));
         cx.update(|_, cx| assert!(view.read(cx).quit.asking && !view.read(cx).quit.keep_asked));
     }
 
     #[gpui::test]
-    fn a_quit_without_kept_terminals_asks_as_before(cx: &mut TestAppContext) {
+    fn a_quit_without_holders_asks_about_what_runs(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, None, &[]);
         assert!(!quit(&view, cx));
         cx.update(|_, cx| assert!(view.read(cx).quit.asking && !view.read(cx).quit.keep_asked));
     }
 
-    /// #809: Never ends the terminals no tab shows too (the start's "Later"), with none in a tab;
+    /// #809: Never ends the terminals no tab shows too, with none in a tab;
     /// "Quit Trunkr?" counts it among what ends first (#837).
     #[gpui::test]
     fn a_quit_set_to_never_ends_terminals_without_a_tab(cx: &mut TestAppContext) {
@@ -394,7 +381,7 @@ pub(super) mod tests {
             })
         });
         assert_eq!(cx.update(|_, cx| view.read(cx).quit_counts(&[], cx)), (1, 1));
-        assert!(!quit(&view, cx), "\"1 running session will be terminated.\" first");
+        assert!(!quit(&view, cx), "\"1 terminal will end.\" first");
         cx.update(|_, cx| {
             assert!(view.read(cx).quit.asking && !view.read(cx).quit.keep_asked);
             // Its Quit.
@@ -468,7 +455,7 @@ pub(super) mod tests {
         assert_eq!(counts(&view, cx), (2, 3), "pane 1's and the one without a tab");
         reap(stand_ins);
 
-        let (view, cx) = setup(cx, None, &[]);
+        let (view, cx) = setup(cx, Some("ask"), &[]);
         let dir = tempfile::tempdir().unwrap();
         let (_holders, stand_ins) = with_holders(&view, cx, dir.path(), &["pane-9@1"]);
         assert_eq!(counts(&view, cx), (1, 3));
@@ -680,15 +667,5 @@ pub(super) mod tests {
             assert_eq!(ws.quit.named, ["a.md", "notes.txt"]);
             assert!(sftp.read(cx).is_ok());
         });
-    }
-
-    /// #894: terminals whose program ended are called ended, not running.
-    #[test]
-    fn the_starts_question_calls_ended_terminals_ended() {
-        assert_eq!(lost_body(1, 0), "1 terminal runs that no tab shows.");
-        assert_eq!(lost_body(3, 0), "3 terminals run that no tab shows.");
-        assert_eq!(lost_body(0, 1), "1 terminal that no tab shows has ended.");
-        assert_eq!(lost_body(0, 2), "2 terminals that no tab shows have ended.");
-        assert_eq!(lost_body(1, 1), "2 terminals that no tab shows: 1 running, 1 ended.");
     }
 }

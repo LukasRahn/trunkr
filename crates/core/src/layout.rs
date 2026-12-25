@@ -337,6 +337,19 @@ pub fn and_more(first: &str, panes: usize) -> Cow<'_, str> {
 }
 
 impl Tabs {
+    /// No tab: a start with nothing to come back to, whose window shows Home.
+    pub fn empty() -> Tabs {
+        Tabs {
+            tabs: Vec::new(),
+            keys: Vec::new(),
+            next_key: 1,
+            active: 0,
+            ids: Ids::default(),
+            closed: Vec::new(),
+            torn_off: Vec::new(),
+        }
+    }
+
     /// One tab holding `panes` (ids the app already handed out, each with its picks) in an even
     /// grid; the counter goes on after them. `panes` must not be empty.
     pub fn new(panes: &[(PaneId, PaneLaunch)]) -> Tabs {
@@ -569,15 +582,7 @@ impl Tabs {
         if tabs.is_empty() {
             return None;
         }
-        let mut out = Tabs {
-            tabs: Vec::new(),
-            keys: Vec::new(),
-            next_key: 1,
-            active: 0,
-            ids: Ids::default(),
-            closed: Vec::new(),
-            torn_off: Vec::new(),
-        };
+        let mut out = Tabs::empty();
         for tab in &tabs {
             out.ids.seed(tree::all_node_ids(&tab.tree));
         }

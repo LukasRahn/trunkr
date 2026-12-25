@@ -561,14 +561,6 @@ pub const ROWS: &[Row] = &[
     row(
         "Updates & help",
         "Help",
-        "set-tour-replay",
-        "Welcome tour",
-        Some("Replay the walkthrough."),
-        None,
-    ),
-    row(
-        "Updates & help",
-        "Help",
         "set-bug-report",
         "Report a bug",
         Some("In the Trunkr community on Discord."),

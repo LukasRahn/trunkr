@@ -1,158 +1,34 @@
-//! Onboarding, on `trunkr_core::onboarding`'s decisions: the welcome card once per device, the tour
-//! for a new user, "What's new" after an update. The flags live in the config's `ui`
-//! (`welcomeSeen`, `tourDone`, `lastSeenVersion`), which the session autosave keeps as it finds
-//! them.
+//! What a start tells the user on its own: news of an update, and that the account has Premium, each
+//! a message once. A first start tells nothing: Home is what comes up, with one clear next step. The
+//! one flag is the config's `ui.lastSeenVersion`, which the session autosave keeps as it finds it.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Bounds, Canvas, Context, Div, FocusHandle, FontWeight,
-    KeyBinding, Pixels, ScrollHandle, Window, WindowControlArea, actions, canvas, div, prelude::*,
-    px, relative,
+    AnyElement, App, Bounds, Canvas, Context, FontWeight, Pixels, ScrollHandle, Window, actions,
+    canvas, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
-use trunkr_account::copy::Mode;
 use trunkr_config::store::Fallback;
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::keybindings::ResolvedBindings;
-use trunkr_core::layout::Dir;
-use trunkr_core::onboarding::{
-    CHANGELOG, NoteKind, Release, TourDemo, TourKeys, TourStep, TourTarget, UiFlags, WelcomeResult,
-    shows_welcome_card, starts_tour, tour_steps_for, whats_new_on_launch,
-};
-use trunkr_ui::mono_ms;
-use trunkr_ui::motion::{self, Curve, Side};
-use trunkr_ui::{
-    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, ScrollArea,
-    chrome, hsla, open_dialog, shadow, ui_font,
-};
+use trunkr_core::chrome::tokens;
+use trunkr_core::onboarding::{CHANGELOG, NoteKind, Release, UiFlags, whats_new_on_launch};
+use trunkr_pulse::bell::Target;
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, ScrollArea, chrome, hsla, open_dialog};
 
-use super::{NewTab, Workspace};
-use crate::account_card::link;
+use super::Workspace;
+use super::messages::Message;
 use crate::config::{self, AppConfig};
 use crate::icons;
 
-// The Settings replays.
-actions!(workspace, [StartTour, ShowWhatsNew]);
-actions!(tour, [TourNext, TourBack, TourEnd]);
-// The boot's cards in a scripted run, which skips them otherwise (it does not own the session):
-// `--data-dir <empty> --actions workspace::Onboard --keys enter`. Debug builds only.
-#[cfg(debug_assertions)]
-actions!(workspace, [Onboard]);
+actions!(workspace, [ShowWhatsNew]);
 
 /// The running build, which "What's new" compares with `ui.lastSeenVersion`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const TOUR: &str = "Tour";
-/// The tour card's width.
-const CARD_W: f32 = 360.0;
-/// Its height until it was drawn once.
-const CARD_H: f32 = 220.0;
-/// Room around a framed target (`pad` in `reposition`).
-const PAD: f32 = 6.0;
-/// The card's distance to the target and to the window's edge.
-const MARGIN: f32 = 14.0;
-/// The spotlight's move to its next place.
-const SPOT_MS: u64 = 220;
 
-/// The tour's keys: Enter and → go on, ← back, Esc ends it. A focused button presses itself
-/// instead, through its own binding.
-pub fn bindings() -> Vec<KeyBinding> {
-    let c = Some(TOUR);
-    vec![
-        KeyBinding::new("enter", TourNext, c),
-        KeyBinding::new("right", TourNext, c),
-        KeyBinding::new("left", TourBack, c),
-        KeyBinding::new("escape", TourEnd, c),
-    ]
-}
-
-/// What onboarding has up, and where the tour's targets were drawn.
-pub(super) struct Onboarding {
-    /// The welcome card, by the focus of its button.
-    welcome: Option<FocusHandle>,
-    tour: Option<Tour>,
-    pub(super) spots: Spots,
-}
-
-/// Where each tour target was drawn last frame ([`probe`]).
-#[derive(Default)]
-pub(super) struct Spots {
-    pub(super) sidebar: Rc<Cell<Bounds<Pixels>>>,
-    /// The strip of the tabs over the panes.
-    pub(super) strip: Rc<Cell<Bounds<Pixels>>>,
-    pub(super) account: Rc<Cell<Bounds<Pixels>>>,
-    /// The title bar's button for the right sidebar.
-    pub(super) panel: Rc<Cell<Bounds<Pixels>>>,
-    /// The active pane's card.
-    pub(super) pane: Rc<Cell<Bounds<Pixels>>>,
-    /// Settings' categories, while the panel is open.
-    pub(super) settings_nav: Rc<Cell<Bounds<Pixels>>>,
-    card: Rc<Cell<Bounds<Pixels>>>,
-    /// The spotlight's way from its last place to this one.
-    hole: Cell<SpotMove>,
-}
-
-/// The hole moves and resizes to its next place; `step` counts the moves, so each new place starts
-/// its own.
-#[derive(Clone, Copy, Default)]
-struct SpotMove {
-    from: Option<Area>,
-    to: Option<Area>,
-    step: usize,
-    /// When it set out (`trunkr_ui::mono_ms`).
-    at: u64,
-}
-
-impl SpotMove {
-    /// How far along its way it is at `now`, eased, for a way of `ms`.
-    fn done(&self, now: u64, ms: u64) -> f32 {
-        if ms == 0 {
-            return 1.0;
-        }
-        Curve::EASE.at(now.saturating_sub(self.at) as f32 / ms as f32)
-    }
-}
-
-struct Tour {
-    steps: Vec<TourStep>,
-    index: usize,
-    /// Steps whose demo ran: Back and forward again must not split a second time.
-    demos: HashSet<&'static str>,
-    focus: FocusHandle,
-}
-
-impl Onboarding {
-    pub(super) fn new() -> Self {
-        Onboarding { welcome: None, tour: None, spots: Spots::default() }
-    }
-
-    /// The tour is up.
-    pub(super) fn touring(&self) -> bool {
-        self.tour.is_some()
-    }
-
-    /// The welcome card or the tour covers the window: no chord acts, the HUD stands down.
-    pub(super) fn covers(&self) -> bool {
-        self.welcome.is_some() || self.tour.is_some()
-    }
-
-    /// The welcome card is up: nothing is saved yet, so a start that ends here stays a fresh
-    /// install, tour and all.
-    pub(super) fn welcoming(&self) -> bool {
-        self.welcome.is_some()
-    }
-
-    /// Where the keys belong while the welcome card or the tour is up.
-    pub(super) fn focus(&self) -> Option<&FocusHandle> {
-        self.welcome.as_ref().or(self.tour.as_ref().map(|t| &t.focus))
-    }
-}
-
-/// Records where its parent is drawn, for the tour's spotlight. The parent must be `relative`.
-/// Pinned to the parent's corner: an absolute child without insets sits at its static position,
-/// inside the parent's padding or below an in-flow sibling, and would report bounds shifted by it.
+/// Records where its parent is drawn. The parent must be `relative`. Pinned to the parent's corner:
+/// an absolute child without insets sits at its static position, inside the parent's padding or
+/// below an in-flow sibling, and would report bounds shifted by it.
 pub(crate) fn probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> Canvas<()> {
     let cell = cell.clone();
     canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
@@ -168,101 +44,51 @@ fn fresh_install(cx: &App) -> bool {
     cx.try_global::<AppConfig>().is_some_and(|c| c.0.fallback == Fallback::Missing)
 }
 
-/// `ui.<key>` set and saved at once: when the card goes up, not when it closes, so a crash inside
-/// it does not bring it back every start.
-fn set_ui(cx: &mut App, key: &str, value: Value) {
+/// `ui.lastSeenVersion` set and saved at once.
+fn record_version(cx: &mut App, version: &str) {
     config::update(cx, |c| {
         let mut next = c.clone();
         let ui = next.entry("ui").or_insert_with(|| json!({}));
         if let Some(ui) = ui.as_object_mut() {
-            ui.insert(key.to_owned(), value);
+            ui.insert("lastSeenVersion".to_owned(), version.into());
         }
         next
     });
 }
 
-/// The chords in force, for the tour's chips: the keys' own, Cmd as the pane modifier on macOS.
-fn chords(cx: &App) -> ResolvedBindings {
-    crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config))
-}
-
 impl Workspace {
-    /// The boot's cards: the welcome card on a device that never saw it, then the tour for a new
-    /// user, then "What's new". The stored session is read off the UI thread, so it usually comes
-    /// back after this: then it takes the card away (`signed_in_under_welcome`).
-    pub(super) fn onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let signed_in = crate::account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
-        if shows_welcome_card(signed_in, &ui_flags(cx)) {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            self.onboarding.welcome = Some(focus);
-            cx.notify();
-        } else {
-            self.maybe_show_whats_new(window, cx);
-        }
+    /// On every start: records the running version, and says what landed since this device last
+    /// ran.
+    pub(super) fn tell_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.tell_news_of(VERSION, CHANGELOG, cx);
     }
 
-    #[cfg(debug_assertions)]
-    pub(super) fn onboard_action(
+    fn tell_news_of(
         &mut self,
-        _: &Onboard,
-        window: &mut Window,
+        version: &'static str,
+        changelog: &'static [Release],
         cx: &mut Context<Self>,
     ) {
-        self.onboard(window, cx);
-    }
-
-    /// Past the welcome card, as `how` says: the card is seen, and a new user gets the tour.
-    fn leave_welcome(&mut self, how: WelcomeResult, window: &mut Window, cx: &mut Context<Self>) {
-        if self.onboarding.welcome.take().is_none() {
+        let from = ui_flags(cx);
+        let launch = whats_new_on_launch(changelog, version, &from, fresh_install(cx));
+        // A build without notes of its own (0.0.0, a build that is no release) records nothing: the
+        // first real release would then read it as the last version seen and show the whole history.
+        if launch.record && changelog.iter().any(|r| r.version == version) {
+            record_version(cx, version);
+        }
+        if launch.show.is_empty() {
             return;
         }
-        set_ui(cx, "welcomeSeen", Value::Bool(true));
-        self.focus_after_overlay(window, cx);
-        if starts_tour(how, fresh_install(cx), &ui_flags(cx)) {
-            self.start_tour(false, window, cx);
-        }
-        self.maybe_show_whats_new(window, cx);
-        self.welcome_premium(window, cx);
-        cx.notify();
+        let news = Message::news(format!("Trunkr {version}"), "Updated");
+        self.say(
+            news.action("What's new", move |_, window, cx| {
+                show_whats_new(launch.show.clone(), from.last_seen_version.clone(), window, cx)
+            }),
+            cx,
+        );
     }
 
-    /// On every boot path: records the running version, and puts up what landed since this device
-    /// last ran, unless the tour holds the screen.
-    fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let flags = ui_flags(cx);
-        let tour_up = self.onboarding.touring();
-        let launch = whats_new_on_launch(CHANGELOG, VERSION, &flags, fresh_install(cx), tour_up);
-        // A build without notes of its own (0.0.0 until the switch-over, #36) records nothing: the
-        // first real release would then read it as the last version seen and show the whole history.
-        if launch.record && CHANGELOG.iter().any(|r| r.version == VERSION) {
-            set_ui(cx, "lastSeenVersion", VERSION.into());
-        }
-        show_whats_new(launch.show, flags.last_seen_version, window, cx);
-    }
-
-    /// The welcome card's "Sign in" and "Create account": the sign-in card over it, which takes
-    /// the welcome along once it is through.
-    fn welcome_sign_in(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        crate::account_card::open_then(mode, window, cx, move |how, window, cx| {
-            let how = match how {
-                Mode::Login => WelcomeResult::SignedIn,
-                Mode::Register => WelcomeResult::Registered,
-            };
-            let _ = this.update(cx, |ws, cx| ws.leave_welcome(how, window, cx));
-        });
-    }
-
-    /// Signed in with the welcome card up and no sign-in card of its own (the stored session came
-    /// back): there is nothing to welcome to.
-    pub(super) fn signed_in_under_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::account_card::is_open(cx) {
-            self.leave_welcome(WelcomeResult::SignedIn, window, cx);
-        }
-    }
-
-    /// Settings' "What's new": every bundled release, no "Updated from".
+    /// Help's and Settings' "What's new": every bundled release, no "Updated from".
     pub(super) fn show_whats_new_action(
         &mut self,
         _: &ShowWhatsNew,
@@ -272,453 +98,16 @@ impl Workspace {
         show_whats_new(CHANGELOG.iter().collect(), None, window, cx);
     }
 
-    /// Settings' "Replay tour".
-    pub(super) fn start_tour_action(
-        &mut self,
-        _: &StartTour,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_tour(true, window, cx);
-    }
-
-    /// The tour, once per device unless `force` (the replay). `tourDone` is set as it starts: a
-    /// crash inside it stays quiet afterwards.
-    fn start_tour(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let done = ui_flags(cx).tour_done;
-        if (done && !force) || self.onboarding.tour.is_some() {
+    /// Premium, once per account on this device (#695). Not in a scripted run, which does not own
+    /// the session.
+    pub(super) fn tell_premium(&mut self, cx: &mut Context<Self>) {
+        if self.autosave.saver.is_none() {
             return;
         }
-        if !done {
-            set_ui(cx, "tourDone", Value::Bool(true));
-        }
-        let steps = tour_steps_for(&chords(cx));
-        let focus = cx.focus_handle();
-        self.onboarding.tour = Some(Tour { steps, index: 0, demos: HashSet::new(), focus });
-        self.show_step(0, window, cx);
-    }
-
-    /// Step `index`: its demo the first time (a scratch tab, a split), the sidebar shown for the
-    /// steps that frame it, the keys kept by the tour.
-    fn show_step(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tour) = self.onboarding.tour.as_mut() else { return };
-        tour.index = index;
-        let step = &tour.steps[index];
-        let (id, demo, target) = (step.id, step.demo, step.target);
-        let demo = demo.filter(|_| tour.demos.insert(id));
-        let focus = tour.focus.clone();
-        match demo {
-            Some(TourDemo::OpenTab) => self.new_tab(&NewTab, window, cx),
-            Some(TourDemo::Split) => self.split(Dir::Row, window, cx),
-            None => {}
-        }
-        // On every entry, so Back and Next leave the panel as the step wants it.
-        self.set_settings_open(target == TourTarget::SettingsNav, window, cx);
-        if matches!(target, TourTarget::Tabbar | TourTarget::Sidebar | TourTarget::AccountButton) {
-            self.sidebar.visible = true;
-        }
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn tour_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tour) = &self.onboarding.tour else { return };
-        let (index, len) = (tour.index, tour.steps.len());
-        if index + 1 >= len {
-            self.end_tour(window, cx);
-        } else {
-            self.show_step(index + 1, window, cx);
+        if let Some(line) = crate::account_dialogs::premium_news(cx) {
+            self.say(Message::news("Premium", line).at(Target::Page("Trunkr account")), cx);
         }
     }
-
-    fn tour_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.onboarding.tour.as_ref().map(|t| t.index) else { return };
-        if index > 0 {
-            self.show_step(index - 1, window, cx);
-        }
-    }
-
-    /// Finish, Skip, ✕ and Esc alike.
-    fn end_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.onboarding.tour.take().is_some() {
-            self.set_settings_open(false, window, cx);
-            self.focus_after_overlay(window, cx);
-            self.welcome_premium(window, cx);
-            cx.notify();
-        }
-    }
-
-    /// The keys back to the active pane, or the window's root while a page covers the panes.
-    fn focus_after_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.is_none() && self.panes.contains_key(&self.active) {
-            self.activate(self.active, window, cx);
-        } else {
-            window.focus(&self.focus, cx);
-        }
-    }
-
-    /// The probe of `target`, while it is on screen.
-    fn spot_of(&self, target: TourTarget) -> Option<Rc<Cell<Bounds<Pixels>>>> {
-        let spots = &self.onboarding.spots;
-        if target == TourTarget::SettingsNav {
-            return self.open.settings.is_some().then(|| spots.settings_nav.clone());
-        }
-        // A page (Home, the wizard) covers all but the sidebar.
-        let beside = matches!(target, TourTarget::Sidebar | TourTarget::AccountButton);
-        if self.page.is_some() && !beside {
-            return None;
-        }
-        let cell = match target {
-            TourTarget::Center | TourTarget::SettingsNav => return None,
-            TourTarget::Tabbar => &spots.strip,
-            TourTarget::Sidebar => &spots.sidebar,
-            TourTarget::AccountButton => &spots.account,
-            TourTarget::PanelButton => &spots.panel,
-            TourTarget::Pane => &spots.pane,
-        };
-        Some(cell.clone())
-    }
-
-    /// The welcome card or the tour, over everything but the window's own buttons.
-    pub(super) fn render_onboarding(
-        &self,
-        t: &ChromeTheme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if let Some(focus) = &self.onboarding.welcome {
-            return Some(self.render_welcome(focus, t, cx));
-        }
-        let tour = self.onboarding.tour.as_ref()?;
-        Some(self.render_tour(tour, t, window, cx))
-    }
-
-    /// The welcome card on its own page: "Trunkr", "Welcome", the way on without an account, and
-    /// the links to the sign-in card.
-    fn render_welcome(
-        &self,
-        focus: &FocusHandle,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let card = div()
-            .w(px(340.0))
-            .p(px(28.0))
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
-            .text_center()
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_LG))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Trunkr"),
-            )
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_LG * 1.75))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Welcome"),
-            )
-            .child(
-                Button::new("welcome-guest", "Continue without an account")
-                    .variant(ButtonVariant::Primary)
-                    .focus_handle(focus)
-                    .on_press(cx.listener(|this, _, window, cx| {
-                        this.leave_welcome(WelcomeResult::Guest, window, cx)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text_faint))
-                    .child(link("welcome-sign-in", "Sign in", t).on_click(cx.listener(
-                        |this, _, window, cx| this.welcome_sign_in(Mode::Login, window, cx),
-                    )))
-                    .child("\u{b7}")
-                    .child(link("welcome-register", "Create account", t).on_click(cx.listener(
-                        |this, _, window, cx| this.welcome_sign_in(Mode::Register, window, cx),
-                    ))),
-            )
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
-                    .child("Account optional, for Settings Sync"),
-            );
-        let gate = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(t.ground))
-            .text_color(hsla(t.text))
-            .font_family(ui_font())
-            .line_height(relative(tokens::LINE_HEIGHT))
-            // The card covers the title bar: a strip of it still moves the window.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(40.0))
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(card);
-        // It fades in.
-        motion::fade_in(gate, "auth-gate", cx).into_any_element()
-    }
-
-    /// The dim with a hole around the step's target, and the card beside it.
-    fn render_tour(
-        &self,
-        tour: &Tour,
-        t: &ChromeTheme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let step = &tour.steps[tour.index];
-        let view = window.viewport_size();
-        let (vw, vh) = (f32::from(view.width), f32::from(view.height));
-        let spot = self.spot_of(step.target);
-        let target = spot.as_ref().and_then(|c| Area::of(c.get()));
-        let card = self.onboarding.spots.card.clone();
-        let size = Area::of(card.get()).map(|c| (c.w, c.h));
-        let (cw, ch) = size.unwrap_or((CARD_W.min(vw - 40.0), CARD_H));
-        let (left, top) = place_card(target, cw, ch, vw, vh);
-        let place = hole(target, vw, vh);
-        let spot_ms = motion::ms(cx, SPOT_MS);
-        let mut way = self.onboarding.spots.hole.get();
-        // A target not drawn yet has no place: the hole keeps its way until it has one.
-        let known = target.is_some() || step.target == TourTarget::Center;
-        if known && way.to != Some(place) {
-            // From where it is drawn now; the first place is simply there.
-            let now = mono_ms();
-            let shown = way.to.map(|to| way.from.unwrap_or(to).toward(to, way.done(now, spot_ms)));
-            way = SpotMove {
-                from: shown.or(Some(place)),
-                to: Some(place),
-                step: way.step + 1,
-                at: now,
-            };
-            self.onboarding.spots.hole.set(way);
-        }
-        let to = way.to.unwrap_or(place);
-        let from = way.from.unwrap_or(to);
-        let shade = hsla(Rgba::hexa(0, 0.55));
-        let rounded = step.target != TourTarget::Center;
-        let dim = div().absolute().top_0().left_0().size_full().with_animation(
-            ("tour-spot", way.step),
-            motion::animation(cx, SPOT_MS, Curve::EASE),
-            move |dim, d| {
-                let h = from.toward(to, d);
-                if rounded {
-                    // The hole has a 10 px radius. One quad around it whose border is the dim: a
-                    // border wider than the window, its outer radius that much more than 10, so the
-                    // inner edge rounds at 10 and the outer one lies beyond every corner.
-                    let wide = vw + vh;
-                    dim.child(
-                        div()
-                            .absolute()
-                            .left(px(h.x - wide))
-                            .top(px(h.y - wide))
-                            .w(px(h.w + 2.0 * wide))
-                            .h(px(h.h + 2.0 * wide))
-                            .border(px(wide))
-                            .border_color(shade)
-                            .rounded(trunkr_ui::rpx(wide + SPOT_RADIUS)),
-                    )
-                } else {
-                    dim.children(dim_around(h, vw, vh).into_iter().map(|a| {
-                        div().absolute().left(px(a.x)).top(px(a.y)).w(px(a.w)).h(px(a.h)).bg(shade)
-                    }))
-                }
-            },
-        );
-        // The card drops in when the tour starts (`settings-in`), from where it is placed.
-        let card_in = motion::animation(cx, tokens::DIALOG_IN_MS, Curve::EASE_OUT);
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .key_context(TOUR)
-            .track_focus(&tour.focus)
-            .on_action(cx.listener(|this, _: &TourNext, window, cx| this.tour_next(window, cx)))
-            .on_action(cx.listener(|this, _: &TourBack, window, cx| this.tour_back(window, cx)))
-            .on_action(cx.listener(|this, _: &TourEnd, window, cx| this.end_tour(window, cx)))
-            .font_family(ui_font())
-            .line_height(relative(tokens::LINE_HEIGHT))
-            .child(dim)
-            // This frame's layout came from the last frame's: a demo, a new step or a card of
-            // another height moves things, and the next frame frames them again (`reposition`).
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        let target_now = spot.and_then(|c| Area::of(c.get()));
-                        let size_now = Area::of(card.get()).map(|c| (c.w, c.h));
-                        if target_now != target || size_now != size {
-                            window.on_next_frame(|window, _| window.refresh());
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .child(
-                self.tour_card(tour, t, cx)
-                    .absolute()
-                    .left(px(left))
-                    .w(px(CARD_W))
-                    .max_w(view.width - px(40.0))
-                    .with_animation("tour-card-in", card_in, move |card, d| {
-                        card.opacity(d).top(px(top + Side::Above.offset(8.0, d)))
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn tour_card(&self, tour: &Tour, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let step = &tour.steps[tour.index];
-        let (first, last) = (tour.index == 0, tour.index + 1 == tour.steps.len());
-        let next = if first {
-            "Start tour"
-        } else if last {
-            "Finish"
-        } else {
-            "Next"
-        };
-        let actions = div()
-            .mt(px(16.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .when(!first, |d| {
-                d.child(
-                    Button::new("tour-back", "Back")
-                        .on_press(cx.listener(|this, _, window, cx| this.tour_back(window, cx))),
-                )
-            })
-            .child(div().flex_1())
-            .when(!last, |d| {
-                d.child(
-                    Button::new("tour-skip", "Skip tour")
-                        .on_press(cx.listener(|this, _, window, cx| this.end_tour(window, cx))),
-                )
-            })
-            .child(
-                Button::new("tour-next", next)
-                    .variant(ButtonVariant::Primary)
-                    .on_press(cx.listener(|this, _, window, cx| this.tour_next(window, cx))),
-            );
-        div()
-            .px(px(20.0))
-            .py(px(18.0))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
-            .shadow(vec![shadow(tokens::SHADOW_MODAL)])
-            .child(probe(&self.onboarding.spots.card))
-            .children(tour_count(tour.index, tour.steps.len()).map(|count| {
-                div()
-                    .mb(px(6.0))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
-                    .child(count)
-            }))
-            .child(
-                div()
-                    .mb(px(8.0))
-                    .pr(px(24.0))
-                    .text_size(px(tokens::UI_FONT_LG))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(t.text))
-                    .child(step.title),
-            )
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_MD))
-                    .line_height(relative(1.5))
-                    .text_color(hsla(t.text_dim))
-                    .child(step.body.clone()),
-            )
-            .when(!step.keys.is_empty(), |d| d.child(key_rows(&step.keys, t)))
-            .child(actions)
-            .child(
-                div().absolute().top(px(10.0)).right(px(10.0)).child(
-                    IconButton::new("tour-close", IconKind::Close, "✕")
-                        .on_press(cx.listener(|this, _, window, cx| this.end_tour(window, cx))),
-                ),
-            )
-    }
-}
-
-/// The step's key rows (`renderChordRows`): chips joined by `+`, combos by `/`, then what they do.
-fn key_rows(rows: &[TourKeys], t: &ChromeTheme) -> Div {
-    let cell = || div().h(px(22.0)).flex().items_center();
-    let keys = rows.iter().map(|row| cell().gap(px(4.0)).children(chips(&row.combos, t)));
-    let descs = rows.iter().map(|row| {
-        cell()
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_dim))
-            .child(row.desc.clone())
-    });
-    div()
-        .mt(px(12.0))
-        .flex()
-        .gap(px(16.0))
-        .child(div().flex().flex_col().gap(px(8.0)).children(keys))
-        .child(div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(8.0)).children(descs))
-}
-
-fn chips(combos: &[Vec<String>], t: &ChromeTheme) -> Vec<Div> {
-    let sep = |s: &'static str| {
-        div().px(px(1.0)).text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(s)
-    };
-    let kbd = |token: &String| {
-        div()
-            .px(px(6.0))
-            .py(px(1.0))
-            .rounded(trunkr_ui::rpx(4.0))
-            .font_family(trunkr_ui::mono_font())
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text))
-            .bg(hsla(t.bg_active))
-            .border_1()
-            .border_color(hsla(t.border))
-            .child(token.clone())
-    };
-    let mut out = Vec::new();
-    for (i, combo) in combos.iter().enumerate() {
-        if i > 0 {
-            out.push(sep("/"));
-        }
-        for (j, token) in combo.iter().enumerate() {
-            if j > 0 {
-                out.push(sep("+"));
-            }
-            out.push(kbd(token));
-        }
-    }
-    out
 }
 
 /// "What's new in Trunkr X" (`showWhatsNew`), from `from` when it is an update. Nothing to show
@@ -740,7 +129,7 @@ fn show_whats_new(
     open_dialog(window, cx, opts, |_, _, _| {});
 }
 
-/// The release notes in the "What's new" card.
+/// The release notes in "What's new".
 struct WhatsNew {
     releases: Vec<&'static Release>,
     from: Option<String>,
@@ -826,133 +215,8 @@ impl Render for WhatsNew {
     }
 }
 
-/// A rectangle in window pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Area {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl Area {
-    /// `t` (0 to 1) of the way from here to `to`.
-    fn toward(self, to: Area, t: f32) -> Area {
-        let at = |a: f32, b: f32| a + (b - a) * t;
-        Area { x: at(self.x, to.x), y: at(self.y, to.y), w: at(self.w, to.w), h: at(self.h, to.h) }
-    }
-
-    /// What a probe recorded; `None` before it was drawn.
-    fn of(b: Bounds<Pixels>) -> Option<Area> {
-        let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
-        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        (w > 0.0 && h > 0.0).then_some(Area { x, y, w, h })
-    }
-}
-
-/// A tour card's count: none on the first, the welcome card; the steps after it count from 1.
-fn tour_count(index: usize, len: usize) -> Option<String> {
-    (index > 0).then(|| format!("{index} / {}", len - 1))
-}
-
-/// The hole's corner radius.
-const SPOT_RADIUS: f32 = 10.0;
-
-/// The hole: the target with [`PAD`] around it, or a 2×2 point mid-window for a step without one
-/// (a uniform dim behind the centred card).
-fn hole(target: Option<Area>, vw: f32, vh: f32) -> Area {
-    match target {
-        Some(r) => Area { x: r.x - PAD, y: r.y - PAD, w: r.w + 2.0 * PAD, h: r.h + 2.0 * PAD },
-        None => Area { x: vw / 2.0 - 1.0, y: vh / 2.0 - 1.0, w: 2.0, h: 2.0 },
-    }
-}
-
-/// The four dim rectangles around `hole`: above, below, left, right.
-fn dim_around(hole: Area, vw: f32, vh: f32) -> [Area; 4] {
-    let (top, bottom) = (hole.y.max(0.0), (hole.y + hole.h).min(vh));
-    let (left, right) = (hole.x.max(0.0), (hole.x + hole.w).min(vw));
-    let band = (bottom - top).max(0.0);
-    [
-        Area { x: 0.0, y: 0.0, w: vw, h: top },
-        Area { x: 0.0, y: bottom, w: vw, h: (vh - bottom).max(0.0) },
-        Area { x: 0.0, y: top, w: left, h: band },
-        Area { x: right, y: top, w: (vw - right).max(0.0), h: band },
-    ]
-}
-
-/// Where the card goes (`reposition`): centred without a target; beside a tall one on the side
-/// with more room, if one has room at all; else below it, or above when below has none. Always
-/// inside the window.
-fn place_card(target: Option<Area>, cw: f32, ch: f32, vw: f32, vh: f32) -> (f32, f32) {
-    let Some(r) = target else {
-        return (((vw - cw) / 2.0).max(MARGIN), ((vh - ch) / 2.0).max(MARGIN));
-    };
-    let (room_right, room_left) = (vw - (r.x + r.w), r.x);
-    let middle = r.x + r.w / 2.0 - cw / 2.0;
-    let beside = r.h > vh * 0.5 && (room_right >= cw + MARGIN || room_left >= cw + MARGIN);
-    let (left, top) = if beside {
-        let left = if room_right >= room_left { r.x + r.w + MARGIN } else { r.x - MARGIN - cw };
-        (left, (r.y + r.h / 2.0 - ch / 2.0).max(MARGIN))
-    } else if r.y + r.h + MARGIN + ch + MARGIN <= vh {
-        (middle, r.y + r.h + MARGIN)
-    } else {
-        (middle, (r.y - MARGIN - ch).max(MARGIN))
-    };
-    (left.max(MARGIN).min(vw - cw - MARGIN), top.max(MARGIN).min(vh - ch - MARGIN))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SIDEBAR: Area = Area { x: 8.0, y: 40.0, w: 220.0, h: 752.0 };
-
-    #[test]
-    fn the_welcome_card_has_no_count_and_the_steps_after_it_count_from_one() {
-        let steps = trunkr_core::onboarding::tour_steps(|_| None, |_| None);
-        let len = steps.len();
-        assert_eq!(steps[0].id, "welcome");
-        assert_eq!(tour_count(0, len), None);
-        assert_eq!(tour_count(1, len), Some(format!("1 / {}", len - 1)));
-        assert_eq!(tour_count(len - 1, len), Some(format!("{0} / {0}", len - 1)));
-    }
-
-    #[test]
-    fn the_card_sits_beside_a_tall_target_on_the_side_with_room() {
-        // The sidebar: room on its right only.
-        assert_eq!(place_card(Some(SIDEBAR), 360.0, 200.0, 1280.0, 800.0), (242.0, 316.0));
-        // A pane on the right half: room on its left.
-        let pane = Area { x: 644.0, y: 40.0, w: 628.0, h: 752.0 };
-        assert_eq!(place_card(Some(pane), 360.0, 200.0, 1280.0, 800.0), (270.0, 316.0));
-        // No target: centred.
-        assert_eq!(place_card(None, 360.0, 200.0, 1280.0, 800.0), (460.0, 300.0));
-    }
-
-    #[test]
-    fn a_target_with_no_room_beside_it_gets_the_card_below_or_above() {
-        // A pane over the whole row: no side fits the card, nothing below either.
-        let wide = Area { x: 236.0, y: 40.0, w: 1036.0, h: 752.0 };
-        assert_eq!(place_card(Some(wide), 360.0, 200.0, 1280.0, 800.0), (574.0, 14.0));
-        // The account button at the sidebar's foot: short, so below or above, kept inside.
-        let account = Area { x: 14.0, y: 740.0, w: 208.0, h: 46.0 };
-        assert_eq!(place_card(Some(account), 360.0, 200.0, 1280.0, 800.0), (14.0, 526.0));
-    }
-
-    #[test]
-    fn the_dim_leaves_exactly_the_padded_target_open() {
-        let h = hole(Some(SIDEBAR), 1280.0, 800.0);
-        assert_eq!(h, Area { x: 2.0, y: 34.0, w: 232.0, h: 764.0 });
-        let [above, below, left, right] = dim_around(h, 1280.0, 800.0);
-        assert_eq!((above.h, below.y, below.h), (34.0, 798.0, 2.0));
-        assert_eq!((left.w, right.x, right.w, left.h), (2.0, 234.0, 1046.0, 764.0));
-        // Without a target, everything but a point mid-window is dim.
-        let [above, ..] = dim_around(hole(None, 1280.0, 800.0), 1280.0, 800.0);
-        assert_eq!(above.h, 399.0);
-    }
-}
-
 /// A window with a workspace of one pane that has no terminal (nothing is spawned), drawn and
-/// active, its root focused: for the window tests of onboarding, Settings and the HUD.
+/// active, its root focused: for the window tests of Settings, the HUD and more.
 #[cfg(test)]
 pub(super) fn bare_window(
     cx: &mut gpui::TestAppContext,
@@ -994,14 +258,10 @@ fn window_on(
 }
 
 #[cfg(test)]
-mod window_tests {
+mod tests {
     use super::*;
-    use crate::workspace::settings::{OpenSettings, SettingsEvent};
     use trunkr_core::names;
-
-    fn settings_open(view: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> bool {
-        cx.update(|_, cx| view.read(cx).open.settings.is_some())
-    }
+    use trunkr_core::onboarding::ReleaseNote;
 
     /// The dialogs and messages up once a start on `native`'s config has settled.
     fn asked_at_start(native: &std::path::Path, cx: &mut gpui::TestAppContext) -> (usize, usize) {
@@ -1014,8 +274,7 @@ mod window_tests {
         })
     }
 
-    /// #1127: WHEN the app starts on a new computer THEN it asks nothing: what
-    /// comes up is the welcome card alone.
+    /// #1127: WHEN the app starts on a new computer THEN it asks nothing and says nothing.
     #[gpui::test]
     fn a_first_start_on_a_new_computer_asks_nothing(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
@@ -1040,140 +299,69 @@ mod window_tests {
         assert_eq!(config::tests::snapshot(&older), before);
     }
 
+    const NOTE: &[ReleaseNote] =
+        &[ReleaseNote { kind: NoteKind::Feature, title: "A new thing", body: None }];
+    const LOG: &[Release] =
+        &[Release { version: "0.9.0", notes: NOTE }, Release { version: "0.8.0", notes: NOTE }];
+
+    /// After an update there is one message, no dialog; its button opens the notes of what landed
+    /// since. The next start says nothing.
     #[gpui::test]
-    fn replay_in_settings_closes_the_panel_and_runs_the_tour_though_it_was_done(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn an_update_is_a_message_that_opens_the_notes(cx: &mut gpui::TestAppContext) {
         let (view, cx) = bare_window(cx);
-        cx.update(|_, cx| set_ui(cx, "tourDone", Value::Bool(true)));
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+        cx.update(|_, cx| {
+            cx.global_mut::<AppConfig>().0.fallback = Fallback::None;
+            record_version(cx, "0.8.0");
         });
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        cx.update(|_, cx| panel.update(cx, |_, cx| cx.emit(SettingsEvent::ReplayTour)));
-        cx.run_until_parked();
-        assert!(!settings_open(&view, cx));
-        assert!(cx.update(|_, cx| view.read(cx).onboarding.touring()));
+        let start = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, cx| ws.tell_news_of("0.9.0", LOG, cx)));
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).messages())
+        };
+        let said = start(cx);
+        assert_eq!(said, [("Trunkr 0.9.0".to_owned(), "Updated".to_owned())]);
+        assert_eq!(cx.update(|_, cx| ui_flags(cx).last_seen_version).as_deref(), Some("0.9.0"));
+        assert_eq!(cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count()), 0);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let (_, run) = ws.messages.stack.visible()[0].action.clone().expect("its button");
+                run(ws, window, cx);
+            })
+        });
+        let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
+        assert!(title.is_some_and(|t| t.starts_with("What's new in Trunkr")));
+        assert_eq!(start(cx).len(), 0, "said once");
     }
 
+    /// Premium is a message, once per account on this device; a scripted run gets none.
     #[gpui::test]
-    fn a_session_that_comes_back_signed_in_takes_the_welcome_card_without_a_tour(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (view, cx) = bare_window(cx);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.onboard(window, cx)));
-        assert!(cx.update(|_, cx| view.read(cx).onboarding.welcoming()));
-        cx.update(|_, cx| crate::account::testing::signed_in_without_server(cx));
-        cx.run_until_parked();
-        assert!(!cx.update(|_, cx| view.read(cx).onboarding.welcoming()));
-        assert!(cx.update(|_, cx| ui_flags(cx).welcome_seen));
-        // A fresh install, but a sign-in is an existing user: no tour.
-        assert!(!cx.update(|_, cx| view.read(cx).onboarding.touring()));
-    }
-
-    /// #695: "You're Premium now" never goes over the tour, the sign-in card or another dialog:
-    /// it waits, and comes when they are gone. A scripted run, which does not own the session,
-    /// gets none.
-    #[gpui::test]
-    fn the_premium_card_waits_until_the_tour_and_other_dialogs_are_gone(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn premium_is_said_once_per_account(cx: &mut gpui::TestAppContext) {
         use crate::account::testing::{ann, premium, set_state};
         use trunkr_account::AuthState;
         let (view, cx) = bare_window(cx);
-        let dialogs = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
-        };
-        let told = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| config::setting_value(cx, "premiumWelcomed").cloned())
-        };
-        // Account `id` signs in with Premium (0: signs out).
+        // Account `id` signs in with Premium (0: signs out); how many messages about it are up.
         let account = |id: i64, cx: &mut gpui::VisualTestContext| {
             let alpha = AuthState { id: Some(id), ..ann(Some(premium(true, Some("alpha"), None))) };
             let state = if id == 0 { AuthState::logged_out() } else { alpha };
             cx.update(|_, cx| set_state(cx, state));
+            cx.run_until_parked();
+            let said = cx.update(|_, cx| view.read(cx).messages());
+            said.into_iter().filter(|(title, _)| title == "Premium").count()
         };
-        account(1, cx);
-        assert_eq!((dialogs(cx), told(cx)), (0, None), "a scripted run: no card");
+        assert_eq!(account(1, cx), 0, "a scripted run");
         account(0, cx);
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.autosave.saver = Some(cx.global::<AppConfig>().0.saver());
-                ws.start_tour(true, window, cx);
             })
         });
-        account(1, cx);
-        assert_eq!((dialogs(cx), told(cx)), (0, None), "the tour holds the window");
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.end_tour(window, cx)));
-        assert_eq!((dialogs(cx), told(cx)), (1, Some(json!([1]))), "the tour is over: the card");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(dialogs(cx), 0, "Got it closes it, and it does not come back");
-        // Another account, while "What's new" is up.
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.show_whats_new_action(&ShowWhatsNew, window, cx))
-        });
-        account(2, cx);
-        assert_eq!((dialogs(cx), told(cx)), (1, Some(json!([1]))), "What's new holds the window");
-        cx.simulate_keystrokes("enter");
-        assert_eq!((dialogs(cx), told(cx)), (1, Some(json!([1, 2]))), "closed: the card");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(dialogs(cx), 0);
-        // A third one signs in on the sign-in card, which is a dialog like any other: the card
-        // comes once that one is gone.
+        assert_eq!(account(1, cx), 1);
+        let said = cx.update(|_, cx| view.read(cx).messages());
+        assert!(said.contains(&("Premium".to_owned(), "Active on this account".to_owned())));
+        assert_eq!(cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count()), 0);
         account(0, cx);
-        cx.update(|window, cx| crate::account_card::open(Mode::Login, window, cx));
-        assert_eq!(dialogs(cx), 1, "the sign-in card");
-        account(3, cx);
-        assert_eq!((dialogs(cx), told(cx)), (1, Some(json!([1, 2, 3]))));
-        assert!(!cx.update(|_, cx| crate::account_card::is_open(cx)), "not over the sign-in card");
-    }
-
-    #[gpui::test]
-    fn nothing_is_saved_while_the_welcome_card_is_up(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = bare_window(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| {
-                ws.autosave.saver = Some(cx.global::<AppConfig>().0.saver());
-                ws.onboard(window, cx);
-            })
-        });
-        assert!(cx.update(|_, cx| view.read(cx).onboarding.welcoming()));
-        assert!(cx.update(|_, cx| view.update(cx, |ws, cx| ws.persist(cx).is_none())));
-        // Continue: from now on the session is saved.
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.leave_welcome(WelcomeResult::Guest, window, cx))
-        });
-        assert!(cx.update(|_, cx| view.update(cx, |ws, cx| ws.persist(cx).is_some())));
-    }
-
-    #[gpui::test]
-    fn the_settings_step_opens_the_real_panel_and_every_other_step_and_the_end_close_it(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (view, cx) = bare_window(cx);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.start_tour(true, window, cx)));
-        let at = cx.update(|_, cx| {
-            let tour = view.read(cx).onboarding.tour.as_ref().unwrap();
-            tour.steps.iter().position(|s| s.target == TourTarget::SettingsNav).unwrap()
-        });
-        assert!(!settings_open(&view, cx));
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_step(at, window, cx)));
-        cx.run_until_parked();
-        assert!(settings_open(&view, cx));
-        // The tour keeps the keys over the panel.
-        let tour_focus =
-            cx.update(|_, cx| view.read(cx).onboarding.tour.as_ref().unwrap().focus.clone());
-        assert!(cx.update(|window, _| tour_focus.is_focused(window)));
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.tour_next(window, cx)));
-        cx.run_until_parked();
-        assert!(!settings_open(&view, cx));
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.tour_back(window, cx)));
-        cx.run_until_parked();
-        assert!(settings_open(&view, cx));
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.end_tour(window, cx)));
-        cx.run_until_parked();
-        assert!(!settings_open(&view, cx));
-        assert!(!cx.update(|_, cx| view.read(cx).onboarding.touring()));
+        assert_eq!(account(1, cx), 1, "told once");
+        account(0, cx);
+        assert_eq!(account(2, cx), 2, "another account");
     }
 }

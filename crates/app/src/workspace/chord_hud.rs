@@ -23,9 +23,8 @@ const KEY_MS: u64 = 250;
 const POP_MS: u64 = 280;
 
 /// The key contexts that have the keys while no chord would fire: a text field, a dialog, a list
-/// box, the picker, the wizard, the tour. Settings is checked by the workspace itself.
-const BLOCKING: [&str; 7] =
-    ["UiTextField", "UiDialog", "UiSelect", "Picker", "Wizard", "WizardCd", "Tour"];
+/// box, the picker, the wizard. Settings is checked by the workspace itself.
+const BLOCKING: [&str; 5] = ["UiTextField", "UiDialog", "UiSelect", "Picker", "Wizard"];
 
 /// gpui's names of the modifier keys, which a key press alone never spells a chord with.
 const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
@@ -129,7 +128,7 @@ impl Workspace {
     }
 
     /// The setting is off, or the keys are where no chord fires: Settings, the picker, a dialog, a
-    /// document in front of the panes, the welcome card or the tour, a field.
+    /// document in front of the panes, a field.
     fn hud_blocked(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         !setting(cx, "chordHints", true)
             || self.open.settings.is_some()
@@ -137,7 +136,6 @@ impl Workspace {
             || self.open.prompts.is_some()
             || self.overlay.read(cx).dialog_count() > 0
             || self.side.front().is_some()
-            || self.onboarding.covers()
             || window.context_stack().iter().any(|c| BLOCKING.iter().any(|b| c.contains(b)))
     }
 
@@ -271,7 +269,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn holding_alt_shows_the_hud_and_the_welcome_card_keeps_it_away(cx: &mut gpui::TestAppContext) {
+    fn holding_alt_shows_the_hud_and_a_dialog_keeps_it_away(cx: &mut gpui::TestAppContext) {
         let (view, cx) = bare_window(cx);
         let shown = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| view.read(cx).hud.hud.line(mono_ms()).map(|l| l.modifier.clone()))
@@ -280,8 +278,7 @@ mod tests {
         after_the_delay();
         assert_eq!(shown(cx).as_deref(), Some("Alt"));
         cx.simulate_modifiers_change(Modifiers::none());
-        // A fresh device: the welcome card, whose button has the keys.
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.onboard(window, cx)));
+        cx.dispatch_action(crate::workspace::onboarding::ShowWhatsNew);
         cx.run_until_parked();
         cx.simulate_modifiers_change(Modifiers::alt());
         after_the_delay();

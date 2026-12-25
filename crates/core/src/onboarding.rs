@@ -1,12 +1,10 @@
-//! Onboarding's UI-free half: which card a launch puts up, the release notes it shows, the tour's
-//! steps and the keystore notice. An empty answer means no card at all, never an empty one.
+//! Onboarding's UI-free half: the release notes a launch has news of, and the keystore notice. A
+//! first start is Home itself, with one clear next step: no card, no tour.
 //!
-//! The flags live in the config's `ui`: `welcomeSeen`, `tourDone`, `lastSeenVersion`. `ui` does not
-//! ride sync, so two devices on different versions never overwrite each other's. Whoever writes
-//! `ui` back must keep all three, or the cards return.
+//! The one flag is the config's `ui.lastSeenVersion`. `ui` does not ride sync, so two devices on
+//! different versions never overwrite each other's.
 
 use crate::js::js_space;
-use crate::keybindings::{Action, PaneRow, ResolvedBindings, chord_tokens, pane_keymap_rows};
 use serde_json::Value;
 use std::cmp::Reverse;
 
@@ -15,61 +13,19 @@ use std::cmp::Reverse;
 /// an expired one.
 pub const COMMUNITY_DISCORD_URL: &str = "https://discord.gg/cM8n5sAYU3";
 
-// ---- Welcome card and tour ----------------------------------------------------------------------
-
-/// The device-local onboarding flags from the config's `ui`.
+/// What the config's `ui` holds of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiFlags {
-    /// The welcome card was shown here, or the device booted signed in and never needed it.
-    pub welcome_seen: bool,
-    /// The tour ran here once. Set the moment it starts: a crash inside it, or a second account
-    /// registered on this device later, stays quiet.
-    pub tour_done: bool,
     /// The version this device last recorded for "What's new"; `None` for a build before it.
     pub last_seen_version: Option<String>,
 }
 
 impl UiFlags {
-    /// Only a real `true` counts. A hand-edited `"yes"` reads as not yet.
     pub fn from_ui(ui: &Value) -> UiFlags {
-        let flag = |key: &str| ui.get(key).and_then(Value::as_bool) == Some(true);
         UiFlags {
-            welcome_seen: flag("welcomeSeen"),
-            tour_done: flag("tourDone"),
             last_seen_version: ui.get("lastSeenVersion").and_then(Value::as_str).map(str::to_owned),
         }
     }
-}
-
-/// Whether this boot puts up the welcome card: signed out, and never seen on this device. The
-/// account is optional, so the card is a welcome, not a gate. Leaving it marks it seen, and so
-/// does a boot signed in (offline counts): a later logout must not bring it back.
-pub fn shows_welcome_card(signed_in: bool, flags: &UiFlags) -> bool {
-    !signed_in && !flags.welcome_seen
-}
-
-/// How the welcome card was left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WelcomeResult {
-    /// "Continue without an account".
-    Guest,
-    SignedIn,
-    Registered,
-}
-
-/// Whether the tour starts after the welcome card. Only a new user gets it: a registration, or
-/// "continue without an account" on a fresh install. A sign-in is an existing user, and so is a
-/// device that updated into this build signed out. A boot without the card never starts it; the
-/// Settings replay ignores all of this.
-///
-/// `fresh_install`: this launch created the config, sampled before the first load.
-pub fn starts_tour(left_with: WelcomeResult, fresh_install: bool, flags: &UiFlags) -> bool {
-    !flags.tour_done
-        && match left_with {
-            WelcomeResult::Registered => true,
-            WelcomeResult::Guest => fresh_install,
-            WelcomeResult::SignedIn => false,
-        }
 }
 
 // ---- What's new ---------------------------------------------------------------------------------
@@ -315,7 +271,7 @@ pub const CHANGELOG: &[Release] = &[
 
 /// The releases to show on this launch, newest first:
 ///
-/// - fresh install: none (a new user gets the welcome card and maybe the tour);
+/// - fresh install: none (nothing is new to a new user);
 /// - `last_seen` absent or unparseable: this release only, never the whole history;
 /// - `last_seen` older: everything in (`last_seen`, `current`];
 /// - `last_seen` equal or newer: none (the same build, or a downgrade).
@@ -349,230 +305,26 @@ pub fn whats_new_to_show<'a>(
 /// What this launch does about "What's new".
 #[derive(Debug, PartialEq, Eq)]
 pub struct WhatsNewLaunch<'a> {
-    /// Write the running version to `ui.lastSeenVersion` now: when the card goes up, not when it
-    /// is closed (a crash inside it would reopen it every launch), and also when nothing shows,
-    /// so a fresh install converges instead of announcing its own build on the second launch.
+    /// Write the running version to `ui.lastSeenVersion` now: when the message comes, not when it
+    /// goes or its dialog is closed, and also when there is none, so a fresh install converges
+    /// instead of announcing its own build on the second launch.
     pub record: bool,
-    /// The card's releases; empty = no card.
+    /// The releases it is about; empty = no message.
     pub show: Vec<&'a Release>,
 }
 
-/// The launch's "What's new", decided on every boot path, the tour's included. `tour_up`: the
-/// tour was put up just before, which owns the screen, so no card goes up beside it. Notes it
-/// holds back stay unrecorded and show on the next launch (a registration on a device that ran an
-/// older build).
+/// The launch's "What's new", decided on every start.
 pub fn whats_new_on_launch<'a>(
     changelog: &'a [Release],
     current: &str,
     flags: &UiFlags,
     fresh_install: bool,
-    tour_up: bool,
 ) -> WhatsNewLaunch<'a> {
     let last_seen = flags.last_seen_version.as_deref();
-    let releases = whats_new_to_show(changelog, current, last_seen, fresh_install);
-    let withholding = tour_up && !releases.is_empty();
     WhatsNewLaunch {
-        record: !withholding && last_seen != Some(current),
-        show: if tour_up { Vec::new() } else { releases },
+        record: last_seen != Some(current),
+        show: whats_new_to_show(changelog, current, last_seen, fresh_install),
     }
-}
-
-// ---- Tour ---------------------------------------------------------------------------------------
-
-/// One key row on a tour card: alternative combos (each a list of key tokens) and what they do.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TourKeys {
-    pub combos: Vec<Vec<String>>,
-    pub desc: String,
-}
-
-/// What a step's spotlight highlights. `SettingsNav` is inside the Settings panel, which the
-/// overlay opens for that step and closes on any other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TourTarget {
-    /// A uniform dim with the card in the middle.
-    Center,
-    Tabbar,
-    Pane,
-    Sidebar,
-    AccountButton,
-    /// The title bar's button for the right sidebar.
-    PanelButton,
-    SettingsNav,
-}
-
-/// A demonstration run once when a step is first entered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TourDemo {
-    OpenTab,
-    Split,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TourStep {
-    pub id: &'static str,
-    pub title: &'static str,
-    pub body: String,
-    pub keys: Vec<TourKeys>,
-    pub target: TourTarget,
-    pub demo: Option<TourDemo>,
-}
-
-const SPLIT_BODY: &str = "This chord just split the tab. Drag a divider to resize.";
-const SPLIT_UNBOUND: &str =
-    "We just split the tab (header right-click → Split). Drag a divider to resize.";
-
-/// The tour's twelve steps. Chord labels come from the resolved bindings, the ones that fire:
-/// `app_chord` gives the key tokens of an app action (`"new-tab"`, `"launcher"`, ...), `None` when
-/// unbound, and its chip drops out. `pane_row` gives the Settings keymap row of a pane action
-/// (`"split"`, `"focus"`, `"maximize"`, `"even"`, `"close"`); an unbound one points the reader at
-/// the pane header's right-click menu instead. Each card says one short line: the spotlight and the
-/// chips under it say the rest (#219).
-pub fn tour_steps(
-    app_chord: impl Fn(&str) -> Option<Vec<String>>,
-    pane_row: impl Fn(&str) -> Option<TourKeys>,
-) -> Vec<TourStep> {
-    let app_key = |id: &str, desc: &str| -> Vec<TourKeys> {
-        app_chord(id)
-            .map(|c| TourKeys { combos: vec![c], desc: desc.to_owned() })
-            .into_iter()
-            .collect()
-    };
-    let fallback = |what: &str| format!(" No shortcut for {what}: right-click the header.");
-
-    let split = pane_row("split");
-    let split_body = if split.is_some() { SPLIT_BODY } else { SPLIT_UNBOUND };
-
-    let mut arrange_body = "Jump between panes and even them out.".to_owned();
-    let mut arrange_keys = Vec::new();
-    for (action, what) in
-        [("focus", "focusing"), ("maximize", "maximizing"), ("even", "evening out")]
-    {
-        match pane_row(action) {
-            Some(row) => arrange_keys.push(row),
-            None => arrange_body.push_str(&fallback(what)),
-        }
-    }
-    // "Press twice" only makes sense when close-pane has a chord to press.
-    match pane_row("close") {
-        Some(row) => {
-            arrange_keys.push(TourKeys { desc: "close a pane (press twice)".into(), ..row })
-        }
-        None => arrange_body.push_str(&fallback("closing")),
-    }
-
-    let step = |id, title, body: &str, keys, target| TourStep {
-        id,
-        title,
-        body: body.to_owned(),
-        keys,
-        target,
-        demo: None,
-    };
-    use TourTarget::*;
-    vec![
-        step(
-            "welcome",
-            "Welcome to Trunkr",
-            "Terminals and agents, side by side. A quick tour in a scratch tab.",
-            vec![],
-            Center,
-        ),
-        TourStep {
-            demo: Some(TourDemo::OpenTab),
-            ..step(
-                "tabs",
-                "Tabs",
-                "We just opened a scratch tab. Up here are the tabs of a project.",
-                [app_key("new-tab", "new tab"), app_key("close-tab", "close tab")].concat(),
-                Tabbar,
-            )
-        },
-        TourStep {
-            demo: Some(TourDemo::Split),
-            ..step("split", "Split into panes", split_body, split.into_iter().collect(), Pane)
-        },
-        step("arrange", "Arrange panes", &arrange_body, arrange_keys, Pane),
-        step(
-            "layout",
-            "Rearrange, or take a pane with you",
-            "Drag a header to swap panes. Shift-drag it out for its own window.",
-            vec![],
-            Pane,
-        ),
-        step(
-            "workspaces",
-            "Projects",
-            "Add a folder as a project: its tabs and worktrees line up here.",
-            [app_key("home", "home screen"), app_key("sidebar", "toggle sidebar")].concat(),
-            Sidebar,
-        ),
-        step(
-            "launcher",
-            "Jump anywhere",
-            "One search for everything. > for actions, @ for SSH.",
-            app_key("launcher", "launcher"),
-            Center,
-        ),
-        step(
-            "git",
-            "Git beside your work",
-            "What the agents changed, staged and committed in the right sidebar.",
-            app_key("side-panel", "right sidebar"),
-            PanelButton,
-        ),
-        step(
-            "agents",
-            "Agents at a glance",
-            "Each pane runs its own agent and account. A mark shows who needs you.",
-            vec![],
-            Pane,
-        ),
-        step(
-            "panels",
-            "Files and memory",
-            "A file editor and Claude's memory notes, in the same sidebar.",
-            app_key("side-panel", "right sidebar"),
-            PanelButton,
-        ),
-        step(
-            "settings",
-            "Make it yours",
-            "Themes, shells, keys, agents and SSH hosts.",
-            app_key("settings", "open settings"),
-            SettingsNav,
-        ),
-        step(
-            "finish",
-            "That’s the tour!",
-            "Replay it anytime in Settings › Updates & help.",
-            vec![],
-            AccountButton,
-        ),
-    ]
-}
-
-/// The tour's steps for the chords in force: an app action's chip is its bound chord, a pane step's
-/// row is the Settings keymap row.
-pub fn tour_steps_for(bindings: &ResolvedBindings) -> Vec<TourStep> {
-    let rows = pane_keymap_rows(bindings);
-    let app_chord = |id: &str| {
-        let chord = bindings.chord(Action::from_id(id)?)?;
-        Some(chord_tokens(chord).into_iter().map(str::to_owned).collect())
-    };
-    let pane_row = |action: &str| {
-        let want = match action {
-            "split" => PaneRow::Split,
-            "focus" => PaneRow::Focus,
-            "maximize" => PaneRow::Maximize,
-            "even" => PaneRow::Even,
-            "close" => PaneRow::Close,
-            _ => return None,
-        };
-        let row = rows.iter().find(|r| r.row == want)?;
-        Some(TourKeys { combos: row.combos.clone(), desc: row.desc.to_owned() })
-    };
-    tour_steps(app_chord, pane_row)
 }
 
 // ---- Secure storage -----------------------------------------------------------------------------
@@ -628,44 +380,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // ---- welcome and tour ----
-
     fn flags(ui: Value) -> UiFlags {
         UiFlags::from_ui(&ui)
     }
 
     #[test]
-    fn ui_flags_read_only_a_real_true() {
+    fn only_a_version_is_read() {
         assert_eq!(flags(json!({})), UiFlags::default());
         let f = flags(json!({"welcomeSeen": true, "tourDone": true, "lastSeenVersion": "0.47.0"}));
-        assert!(f.welcome_seen && f.tour_done);
         assert_eq!(f.last_seen_version.as_deref(), Some("0.47.0"));
-        let f = flags(json!({"welcomeSeen": "yes", "tourDone": 1, "lastSeenVersion": 47}));
-        assert_eq!(f, UiFlags::default());
+        assert_eq!(flags(json!({"lastSeenVersion": 47})), UiFlags::default());
         assert_eq!(flags(json!("broken")), UiFlags::default());
-    }
-
-    #[test]
-    fn the_welcome_card_is_for_a_signed_out_device_that_never_saw_it() {
-        let fresh = UiFlags::default();
-        let seen = flags(json!({"welcomeSeen": true}));
-        assert!(shows_welcome_card(false, &fresh));
-        assert!(!shows_welcome_card(false, &seen));
-        assert!(!shows_welcome_card(true, &fresh));
-    }
-
-    #[test]
-    fn the_tour_is_for_a_new_user_only_and_only_once() {
-        use WelcomeResult::*;
-        let new = UiFlags::default();
-        assert!(starts_tour(Registered, false, &new));
-        assert!(starts_tour(Registered, true, &new));
-        assert!(starts_tour(Guest, true, &new));
-        // An update into this build, signed out: used the app before.
-        assert!(!starts_tour(Guest, false, &new));
-        assert!(!starts_tour(SignedIn, true, &new));
-        // A second account registered on this device later stays quiet.
-        assert!(!starts_tour(Registered, true, &flags(json!({"tourDone": true}))));
     }
 
     // ---- what's new ----
@@ -742,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn a_maintenance_release_shows_no_card() {
+    fn a_maintenance_release_is_no_news() {
         let quiet = Release { version: "0.47.0", notes: &[] };
         assert_eq!(shown(&[quiet, rel("0.46.0")], "0.47.0", Some("0.45.0"), false), ["0.46.0"]);
         let all_quiet = [quiet, Release { version: "0.46.0", notes: &[] }];
@@ -750,22 +475,18 @@ mod tests {
     }
 
     #[test]
-    fn the_launch_records_the_version_unless_the_tour_holds_notes_back() {
+    fn the_launch_records_the_version_it_says() {
         let at = |last: &str| flags(json!({ "lastSeenVersion": last }));
-        // An update: the card goes up and the version is recorded at once.
-        let launch = whats_new_on_launch(LOG, "0.47.0", &at("0.46.1"), false, false);
-        assert!(launch.record);
-        assert_eq!(launch.show, [&LOG[0]]);
+        // An update: the message comes and the version is recorded at once.
+        let launch = whats_new_on_launch(LOG, "0.47.0", &at("0.46.1"), false);
+        assert_eq!(launch, WhatsNewLaunch { record: true, show: vec![&LOG[0]] });
         // A fresh install shows nothing but records, so the second launch stays quiet.
-        let launch = whats_new_on_launch(LOG, "0.47.0", &UiFlags::default(), true, true);
+        let launch = whats_new_on_launch(LOG, "0.47.0", &UiFlags::default(), true);
         assert_eq!(launch, WhatsNewLaunch { record: true, show: vec![] });
-        // The tour is up and notes are pending: nothing shows, nothing is recorded.
-        let launch = whats_new_on_launch(LOG, "0.47.0", &at("0.46.1"), false, true);
-        assert_eq!(launch, WhatsNewLaunch { record: false, show: vec![] });
         // Same version: nothing to write again.
-        assert!(!whats_new_on_launch(LOG, "0.47.0", &at("0.47.0"), false, false).record);
+        assert!(!whats_new_on_launch(LOG, "0.47.0", &at("0.47.0"), false).record);
         // An unparseable running version still converges.
-        assert!(whats_new_on_launch(LOG, "dev", &at("0.47.0"), false, false).record);
+        assert!(whats_new_on_launch(LOG, "dev", &at("0.47.0"), false).record);
     }
 
     #[test]
@@ -774,175 +495,10 @@ mod tests {
         assert!(versions.windows(2).all(|w| w[0] > w[1]), "newest first, no version twice");
         for note in CHANGELOG.iter().flat_map(|r| r.notes) {
             assert!(!note.title.trim().is_empty());
-            // The card shows the title as one line; a paragraph belongs in `body`.
+            // The dialog shows the title as one line; a paragraph belongs in `body`.
             assert!(note.title.encode_utf16().count() <= 70, "{} is too long", note.title);
             assert!(note.body.is_none_or(|b| !b.trim().is_empty()), "{}: empty body", note.title);
         }
-    }
-
-    // ---- tour ----
-
-    fn tokens(s: &str) -> Vec<String> {
-        s.split('+').map(str::to_owned).collect()
-    }
-
-    /// The Windows defaults with the Alt pane modifier.
-    fn app_default(id: &str) -> Option<Vec<String>> {
-        let chord = match id {
-            "new-tab" => "Ctrl+T",
-            "close-tab" => "Ctrl+W",
-            "home" => "Ctrl+Shift+H",
-            "sidebar" => "Ctrl+B",
-            "launcher" => "Ctrl+K",
-            "side-panel" => "Ctrl+J",
-            "settings" => "Ctrl+,",
-            _ => return None,
-        };
-        Some(tokens(chord))
-    }
-
-    fn pane_default(action: &str) -> Option<TourKeys> {
-        let (combos, desc) = match action {
-            "split" => (vec![tokens("Alt+S"), tokens("Alt+E")], "split right / down"),
-            "focus" => (vec![tokens("Alt+←↑↓→")], "focus pane"),
-            "maximize" => (vec![tokens("Alt+Enter")], "maximize"),
-            "even" => (vec![tokens("Alt+G")], "even out"),
-            "close" => (vec![tokens("Alt+W")], "close pane"),
-            _ => return None,
-        };
-        Some(TourKeys { combos, desc: desc.into() })
-    }
-
-    fn by_id(steps: &[TourStep], id: &str) -> TourStep {
-        steps.iter().find(|s| s.id == id).unwrap().clone()
-    }
-
-    #[test]
-    fn twelve_steps_in_order_short_enough_for_the_card() {
-        let steps = tour_steps(app_default, pane_default);
-        let ids: Vec<_> = steps.iter().map(|s| s.id).collect();
-        assert_eq!(
-            ids,
-            [
-                "welcome",
-                "tabs",
-                "split",
-                "arrange",
-                "layout",
-                "workspaces",
-                "launcher",
-                "git",
-                "agents",
-                "panels",
-                "settings",
-                "finish"
-            ]
-        );
-        // The mouse-driven steps and the bookends teach no chord; every other step does one.
-        let no_keys = ["welcome", "layout", "agents", "finish"];
-        for s in &steps {
-            assert!(!s.title.is_empty() && !s.body.is_empty());
-            // One short line, two at most on the 360 px card: ~200 characters read as a wall of
-            // text (#219).
-            assert!(s.body.encode_utf16().count() <= 70, "{} body is too long", s.id);
-            assert_eq!(s.keys.is_empty(), no_keys.contains(&s.id), "{}", s.id);
-        }
-    }
-
-    #[test]
-    fn the_layout_and_git_steps_name_what_they_teach() {
-        let steps = tour_steps(app_default, pane_default);
-        let layout = by_id(&steps, "layout");
-        for term in ["swap", "Shift-drag", "own window"] {
-            assert!(layout.body.contains(term), "{term}");
-        }
-        let git = by_id(&steps, "git");
-        for term in ["changed", "staged", "committed"] {
-            assert!(git.body.contains(term), "{term}");
-        }
-        assert!(!by_id(&steps, "settings").body.contains("Knowledge"));
-    }
-
-    #[test]
-    fn chips_come_from_the_bindings() {
-        let steps = tour_steps(app_default, pane_default);
-        assert_eq!(by_id(&steps, "tabs").keys[0].combos, [tokens("Ctrl+T")]);
-        assert_eq!(by_id(&steps, "tabs").keys[1].desc, "close tab");
-        assert_eq!(by_id(&steps, "workspaces").keys[0].combos, [tokens("Ctrl+Shift+H")]);
-        assert_eq!(by_id(&steps, "panels").keys[0].combos, [tokens("Ctrl+J")]);
-        assert_eq!(by_id(&steps, "split").keys[0].combos, [tokens("Alt+S"), tokens("Alt+E")]);
-        let arrange = by_id(&steps, "arrange");
-        assert!(arrange.keys.iter().any(|k| k.combos[0].contains(&"←↑↓→".to_owned())));
-        assert_eq!(arrange.keys.last().unwrap().desc, "close a pane (press twice)");
-    }
-
-    #[test]
-    fn demos_and_targets() {
-        use TourTarget::*;
-        let steps = tour_steps(app_default, pane_default);
-        let demos: Vec<_> = steps.iter().filter_map(|s| Some((s.id, s.demo?))).collect();
-        assert_eq!(demos, [("tabs", TourDemo::OpenTab), ("split", TourDemo::Split)]);
-        let targets: Vec<_> = steps.iter().map(|s| s.target).collect();
-        assert_eq!(
-            targets,
-            [
-                Center,
-                Tabbar,
-                Pane,
-                Pane,
-                Pane,
-                Sidebar,
-                Center,
-                PanelButton,
-                Pane,
-                PanelButton,
-                SettingsNav,
-                AccountButton
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unbound_chord_drops_its_chip_or_points_at_the_menu() {
-        let unbound = |gone: &'static str| move |a: &str| pane_default(a).filter(|_| a != gone);
-        let steps = tour_steps(app_default, unbound("split"));
-        let split = by_id(&steps, "split");
-        assert!(split.keys.is_empty());
-        // No "this chord" when there is none to point at.
-        assert_eq!(split.body, SPLIT_UNBOUND);
-        assert!(by_id(&tour_steps(app_default, pane_default), "split").body.contains("chord"));
-
-        let arrange = by_id(&tour_steps(app_default, unbound("close")), "arrange");
-        assert_eq!(
-            arrange.body,
-            "Jump between panes and even them out. No shortcut for closing: right-click the header."
-        );
-        assert_eq!(arrange.keys.len(), 3);
-
-        // An unbound app chord just drops out of its row.
-        let no_close = |id: &str| app_default(id).filter(|_| id != "close-tab");
-        let tabs = by_id(&tour_steps(no_close, pane_default), "tabs");
-        assert_eq!(tabs.keys.len(), 1);
-        assert_eq!(tabs.keys[0].desc, "new tab");
-    }
-
-    /// The chips are the chords in force: the defaults, and an override in their place.
-    #[test]
-    fn the_tour_shows_the_chords_that_fire() {
-        use crate::keybindings::{PaneModifier, resolve_bindings};
-        let defaults = tour_steps_for(&resolve_bindings(false, true, PaneModifier::Alt, None));
-        let tabs = by_id(&defaults, "tabs");
-        assert_eq!(tabs.keys[0].combos, [tokens("Ctrl+T")]);
-        assert_eq!(by_id(&defaults, "launcher").keys[0].combos, [tokens("Ctrl+K")]);
-        let split = by_id(&defaults, "split").keys;
-        assert_eq!(split[0].combos, [tokens("Alt+S"), tokens("Alt+E")]);
-        assert_eq!(by_id(&defaults, "arrange").keys.len(), 4);
-
-        let own = json!({"new-tab": "Ctrl+Shift+N", "split-row": null, "split-col": null});
-        let steps = tour_steps_for(&resolve_bindings(false, true, PaneModifier::Alt, Some(&own)));
-        assert_eq!(by_id(&steps, "tabs").keys[0].combos, [tokens("Ctrl+Shift+N")]);
-        assert!(by_id(&steps, "split").keys.is_empty());
-        assert!(by_id(&steps, "split").body.contains("header right-click → Split"));
     }
 
     // ---- secure storage ----

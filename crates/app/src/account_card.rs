@@ -47,27 +47,13 @@ impl gpui::Global for OpenCard {}
 
 /// Opens the card on `mode`'s tab, unless one is up or the account is signed in already.
 pub fn open(mode: Mode, window: &mut Window, cx: &mut App) {
-    open_then(mode, window, cx, |_, _, _| {});
-}
-
-/// What a card does once it signed in, told the tab that did it: `Register` for a new account.
-pub type SignedIn = Box<dyn FnOnce(Mode, &mut Window, &mut App)>;
-
-/// [`open`], and `signed_in` once this card is through (the welcome card's links). Never told
-/// when the card closes without an account, or when it did not open.
-pub fn open_then(
-    mode: Mode,
-    window: &mut Window,
-    cx: &mut App,
-    signed_in: impl FnOnce(Mode, &mut Window, &mut App) + 'static,
-) {
     if account::state(cx).status != trunkr_account::AuthStatus::LoggedOut {
         return;
     }
     if open_card_view(cx).is_some() {
         return;
     }
-    let card = cx.new(|cx| AccountCard::new(mode, Box::new(signed_in), window, cx));
+    let card = cx.new(|cx| AccountCard::new(mode, window, cx));
     let focus = card.read(cx).first_field(cx);
     let busy = card.downgrade();
     let leaving = card.downgrade();
@@ -98,11 +84,6 @@ pub fn open_then(
     cx.set_global(OpenCard(card.downgrade()));
 }
 
-/// Whether a sign-in card is up.
-pub fn is_open(cx: &App) -> bool {
-    open_card_view(cx).is_some()
-}
-
 /// The card that is up, if one is.
 fn open_card_view(cx: &App) -> Option<Entity<AccountCard>> {
     let card = cx.try_global::<OpenCard>()?.0.upgrade()?;
@@ -131,7 +112,6 @@ pub struct AccountCard {
     handle: Option<CardHandle>,
     /// Left already: a late answer or state changes nothing.
     settled: bool,
-    signed_in: Option<SignedIn>,
     /// The providers the server offers a sign-in through (#544); none until it answered.
     providers: Vec<&'static str>,
     /// A browser sign-in in flight: setting it stops the wait.
@@ -155,7 +135,7 @@ fn field(placeholder: &str, masked: bool, cx: &mut App) -> Entity<TextField> {
 }
 
 impl AccountCard {
-    fn new(mode: Mode, signed_in: SignedIn, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let username = field("", false, cx);
         let email = field("", false, cx);
         let password = field("", true, cx);
@@ -182,7 +162,7 @@ impl AccountCard {
                     Some(name) => this.fresh_greeting(&name, cx),
                     None => "Welcome back".into(),
                 };
-                this.leave(Mode::Login, line, window, cx);
+                this.leave(line, window, cx);
             }
         }));
         // The provider buttons come when the server names them; an older server names none.
@@ -215,7 +195,6 @@ impl AccountCard {
             fails: 0,
             handle: None,
             settled: false,
-            signed_in: Some(signed_in),
             providers: Vec::new(),
             waiting: None,
             via: None,
@@ -306,8 +285,8 @@ impl AccountCard {
         line
     }
 
-    /// Through, signed in by `how`: the card goes and says hello.
-    fn leave(&mut self, how: Mode, greeting: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Through, signed in: the card goes and says hello.
+    fn leave(&mut self, greeting: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.settled {
             return;
         }
@@ -316,9 +295,6 @@ impl AccountCard {
             handle.close(window, cx);
         }
         toast(window, cx, greeting);
-        if let Some(signed_in) = self.signed_in.take() {
-            signed_in(how, window, cx);
-        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,7 +365,7 @@ impl AccountCard {
                     Mode::Login => self.fresh_greeting(&name, cx),
                     Mode::Register => format!("Welcome, {name}!"),
                 };
-                self.leave(mode, line, window, cx);
+                self.leave(line, window, cx);
             }
             // A newer submit owns the card.
             Some(Err(e)) if e.code == Code::Superseded => {}
@@ -428,7 +404,7 @@ impl AccountCard {
                         this.stage = Stage::Details;
                         this.busy = None;
                         let line = this.fresh_greeting(&display_name(&email), cx);
-                        this.leave(Mode::Login, line, window, cx);
+                        this.leave(line, window, cx);
                     }
                     Some(Err(e)) if e.code == Code::Superseded => {}
                     // The proof is still held: stay on the code. A wrong code is cleared, one that
@@ -540,7 +516,7 @@ impl AccountCard {
                     this.busy = None;
                     this.stage = Stage::Details;
                     let line = this.fresh_greeting(&display_name(&email), cx);
-                    this.leave(Mode::Login, line, window, cx);
+                    this.leave(line, window, cx);
                 }
                 Some(Err(e)) if e.code == Code::Superseded => {}
                 Some(Err(e)) if e.code == Code::InvalidCode => {
@@ -607,7 +583,7 @@ impl AccountCard {
                 self.stage = Stage::Details;
                 self.busy = None;
                 let line = self.fresh_greeting(&display_name(&email.unwrap_or_default()), cx);
-                self.leave(self.mode, line, window, cx);
+                self.leave(line, window, cx);
             }
             Some((Ok(LoginOk::TotpRequired), _)) => self.enter_totp(window, cx),
             Some((Ok(LoginOk::LinkRequired(email)), _)) => {
@@ -911,7 +887,6 @@ mod tests {
     use crate::account::testing::{resp, session, settle, setup};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
-    use std::cell::Cell;
     use trunkr_account::AuthStatus;
 
     fn card(cx: &mut VisualTestContext) -> Entity<AccountCard> {
@@ -948,27 +923,18 @@ mod tests {
         open_card_view(cx).is_some_and(|c| c.read(cx).busy.is_none())
     }
 
-    /// Opens the card on `mode` and keeps what it tells once it signed in.
-    fn open_told(cx: &mut VisualTestContext, mode: Mode) -> Rc<Cell<Option<Mode>>> {
-        let told = Rc::new(Cell::new(None));
-        let keep = told.clone();
-        cx.update(|window, cx| open_then(mode, window, cx, move |how, _, _| keep.set(Some(how))));
-        told
-    }
-
     #[gpui::test]
     fn a_sign_in_closes_the_card_and_signs_in(cx: &mut TestAppContext) {
         let (fake, _dir, cx) = setup(cx, |path, _| match path {
             "/v1/login" => session(),
             _ => resp(404, json!({})),
         });
-        let told = open_told(cx, Mode::Login);
+        cx.update(|window, cx| open(Mode::Login, window, cx));
         type_into(cx, |c| &c.email, " ann@b.de ");
         type_into(cx, |c| &c.password, "a-long-password");
         submit(cx);
         settle(cx, signed_in);
         assert!(cx.update(|_, cx| open_card_view(cx)).is_none());
-        assert_eq!(told.get(), Some(Mode::Login));
         let calls = fake.calls();
         let login = calls.iter().find(|c| c.path == "/v1/login").expect("a sign-in went out");
         assert_eq!(login.json()["email"], "ann@b.de");
@@ -1205,7 +1171,7 @@ mod tests {
             "/v1/register" => session(),
             _ => resp(404, json!({})),
         });
-        let told = open_told(cx, Mode::Register);
+        cx.update(|window, cx| open(Mode::Register, window, cx));
         type_into(cx, |c| &c.username, "ann_1");
         type_into(cx, |c| &c.email, "ann@b.de");
         type_into(cx, |c| &c.password, "a-long-password");
@@ -1216,8 +1182,6 @@ mod tests {
         let register = calls.iter().find(|c| c.path == "/v1/register").unwrap().json();
         assert_eq!(register["username"], "ann_1");
         assert_eq!(register.get("inviteCode"), None);
-        // A new account: the welcome card that opened it starts the tour.
-        assert_eq!(told.get(), Some(Mode::Register));
     }
 
     fn click_forgot(cx: &mut VisualTestContext) {
@@ -1233,7 +1197,7 @@ mod tests {
             "/v1/password/reset" if body["code"] == "123456" => session(),
             _ => resp(404, json!({})),
         });
-        let told = open_told(cx, Mode::Login);
+        cx.update(|window, cx| open(Mode::Login, window, cx));
         type_into(cx, |c| &c.email, "ann@b.de");
         click_forgot(cx);
         assert_eq!(stage(cx), Stage::Forgot);
@@ -1246,7 +1210,6 @@ mod tests {
         type_into(cx, |c| &c.password, "a-new-password");
         submit(cx);
         settle(cx, signed_in);
-        assert_eq!(told.get(), Some(Mode::Login));
         let calls = fake.calls();
         let forgot = calls.iter().find(|c| c.path == "/v1/password/forgot").unwrap().json();
         assert_eq!(forgot["email"], "ann@b.de");

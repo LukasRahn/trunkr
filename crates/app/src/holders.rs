@@ -373,13 +373,6 @@ impl Holders {
         lost
     }
 
-    /// How many of the holders `keys` name wait only to show how their program ended (#869):
-    /// the start's question calls them ended, not running (#894).
-    pub fn ended(&self, keys: &[String]) -> usize {
-        let Ok(all) = self.read() else { return 0 };
-        keys.iter().filter_map(|key| all.get(key)).filter(|entry| !entry.program_runs()).count()
-    }
-
     /// Lost holder `key` attached to as leaf `leaf`'s from now on: its pane in a new tab. A
     /// holder the leaf names already and that runs is set aside as lost, never written over.
     pub fn adopt(self: &Arc<Self>, key: &str, leaf: &str) -> Option<Kept> {
@@ -396,16 +389,6 @@ impl Holders {
             return None;
         }
         self.attach(leaf)
-    }
-
-    /// Ends the holders `keys` name, their programs with them, and drops their entries.
-    pub fn end(&self, keys: &[String]) {
-        let Ok(all) = self.read() else { return };
-        let gone = all.iter().filter(|(key, _)| keys.contains(key));
-        for (_, entry) in gone.filter(|(_, entry)| entry.runs()) {
-            end_process(entry.holder);
-        }
-        let _ = self.change(|all| all.retain(|key, _| !keys.contains(key)));
     }
 
     /// The agent tools listener's name for this data folder (32 hex digits, `net::listen_named`),
@@ -1751,7 +1734,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(holders.running(), 0);
         // This test's own process has its pid and start: ending it would end the test.
-        holders.end(&["pane-1".into()]);
+        holders.end_all();
         assert!(holders.read().unwrap().is_empty());
     }
 
@@ -2162,31 +2145,11 @@ pub(crate) mod tests {
         let moved = holders.adopt(&lost[1], "pane-1").expect("it runs");
         let aside = format!("pane-1@{}", one.holder);
         assert!(holders.read().unwrap().contains_key(&aside), "the old pane-1 is lost, not gone");
-        holders.end(&[aside.clone(), "pane-55@9".to_owned()]);
+        super::end_process(one.holder);
         assert!(soon(|| !one.runs()), "ended");
         assert!(holders.lost(&["pane-1".to_owned(), "pane-9".to_owned()]).is_empty());
         assert_eq!(holders.running(), 2, "the two adopted run on");
         drop((adopted, moved));
-    }
-
-    /// #894: a lost holder whose program ended counts as ended, one whose program runs not.
-    #[test]
-    fn a_lost_holder_whose_program_ended_counts_as_ended() {
-        let dir = tempfile::tempdir().unwrap();
-        let holders = fake(dir.path());
-        let (pid, start) = me();
-        name_lost(&holders, pid);
-        let key = format!("pane-9@{pid}");
-        let keys = holders.lost(&[]);
-        assert_eq!(keys, std::slice::from_ref(&key));
-        assert_eq!(holders.ended(&keys), 0, "no program named: it runs");
-        name_program(&holders, &key, pid);
-        assert_eq!(holders.ended(&keys), 0, "its program runs");
-        // A pid another process took since is not its program: that one ended.
-        holders.change(|all| all.get_mut(&key).unwrap().process = Some((pid, start + 1))).unwrap();
-        assert_eq!(holders.lost(&[]), keys, "the holder itself still runs");
-        assert_eq!(holders.ended(&keys), 1);
-        assert_eq!(holders.ended(&[]), 0);
     }
 
     /// #1164: a Mac user's name of 32 characters makes the data folder too deep for a socket's

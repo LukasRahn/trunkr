@@ -161,7 +161,6 @@ impl Workspace {
             || self.open.prompts.is_some()
             || self.open.settings.is_some()
             || self.side.front().is_some()
-            || self.onboarding.focus().is_some()
             || self.boot != Boot::Gone
             // A header in flight lands on the cards, not in a page.
             || self.drags.header.is_some()
