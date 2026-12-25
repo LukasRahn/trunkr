@@ -1369,6 +1369,9 @@ impl Workspace {
         self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
+        if !attached {
+            self.forget_told(id);
+        }
         if held.is_some() {
             self.hold_command(cx);
         }
