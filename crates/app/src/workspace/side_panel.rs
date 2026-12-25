@@ -25,6 +25,7 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::doc_tabs::{DocInfo, DocKind, DocRow, DocTabs, Effects};
 use trunkr_core::layout::Dir;
 use trunkr_core::projects::{Place, label};
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{HoverLook, flash_refused, hovering, hsla};
@@ -116,8 +117,21 @@ pub enum GitWhere {
     /// A folder of this device. `project`: the folder of the project it is a checkout of; `None`: a
     /// loose tab's active pane is there. `reported`: only what that pane's shell printed says so.
     Local { path: PathBuf, project: Option<String>, reported: bool },
-    /// The pane's shell is on another machine.
-    Server,
+    /// A folder on a server.
+    Server(ServerPlace),
+    /// The pane's shell is on another machine, and in which folder nobody knows.
+    Elsewhere,
+}
+
+impl GitWhere {
+    /// What tells its folder from every other. `None`: it has none.
+    pub fn key(&self) -> Option<String> {
+        match self {
+            GitWhere::Local { path, .. } => Some(path.to_string_lossy().into_owned()),
+            GitWhere::Server(place) => Some(format!("{}\0{}", place.profile, place.folder)),
+            GitWhere::None | GitWhere::Elsewhere => None,
+        }
+    }
 }
 
 /// What the window tells a tab's view: what to look at. Sent whenever it changes.
@@ -538,6 +552,7 @@ impl Workspace {
     /// the panel shows it. After this frame, as a tab's view is not to be updated while the
     /// window draws.
     pub(super) fn tell_side_tabs(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.tell_servers(cx);
         for tab in SideTab::ALL {
             if self.side.mount(tab).is_none() {
                 continue;
@@ -597,17 +612,19 @@ impl Workspace {
         }
     }
 
-    /// The right panel: its tab bar with `tabs` (those no pane shows, #940) over the body of the
-    /// one picked last, or of the first while a pane shows that one.
-    pub(super) fn render_side_panel(
-        &mut self,
-        tabs: &[SideTab],
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The panel's tabs (those no pane shows, #940), and the one it shows: the one picked last, or
+    /// the first while a pane shows that one.
+    pub(super) fn side_tabs(&self) -> (Vec<SideTab>, SideTab) {
+        let tabs: Vec<SideTab> =
+            SideTab::ALL.into_iter().filter(|tab| !self.in_pane(*tab)).collect();
         let shown = if tabs.contains(&self.side.tab) { self.side.tab } else { tabs[0] };
-        self.side.drawn.insert(shown);
-        let bar = tabs.iter().map(|&tab| {
+        (tabs, shown)
+    }
+
+    /// The right panel: its tab bar over the body of the tab it shows.
+    pub(super) fn render_side_panel(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let (tabs, shown) = self.side_tabs();
+        let bar = tabs.into_iter().map(|tab| {
             let active = tab == shown;
             let colour = if active { t.text } else { t.text_dim };
             let tab_id = SharedString::from(format!("side-tab-{}", tab.id()));

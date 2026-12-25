@@ -52,6 +52,16 @@ pub fn parse_status_v2(raw: &str) -> RepoStatus {
     s
 }
 
+/// The headers of the same alone: the branch, its commit and how far it is from its upstream. No
+/// change is counted.
+pub fn parse_head_v2(raw: &str) -> RepoStatus {
+    let mut s = RepoStatus::default();
+    for header in raw.split('\0').map_while(|f| f.strip_prefix("# ")) {
+        apply_header(&mut s, header);
+    }
+    s
+}
+
 /// `<key> <value…>`: the value is everything past the key, so a branch name with a space survives.
 fn apply_header(s: &mut RepoStatus, header: &str) {
     let (key, val) = header.split_once(' ').unwrap_or((header, ""));

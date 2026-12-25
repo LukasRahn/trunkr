@@ -40,7 +40,7 @@ use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
 use crate::icons;
 use crate::workspace::onboarding::probe;
-use crate::workspace::{git_service, nav_button};
+use crate::workspace::{git_on, nav_button};
 
 actions!(
     git_diff,
@@ -131,14 +131,14 @@ impl Subject {
     fn is(&self, other: &Subject) -> bool {
         let row = |subject: &Subject| {
             let commit = subject.commit.as_ref().map(|commit| commit.id);
-            (subject.at.root.clone(), commit, subject.group, subject.entry.path.clone())
+            (subject.at.key(), commit, subject.group, subject.entry.path.clone())
         };
         row(self) == row(other)
     }
 
     /// Whether it is this row of the changes.
-    fn is_change(&self, root: &str, group: Group, path: &str) -> bool {
-        let row = self.group == group && self.entry.path == path && self.at.root == root;
+    fn is_change(&self, at: &RepoAt, group: Group, path: &str) -> bool {
+        let row = self.group == group && self.entry.path == path && self.at.key() == at.key();
         row && self.commit.is_none()
     }
 
@@ -443,8 +443,8 @@ impl DiffDoc {
     }
 
     /// Whether it shows this row of the list.
-    pub(super) fn shows(&self, root: &str, group: Group, path: &str) -> bool {
-        self.subject.as_ref().is_some_and(|subject| subject.is_change(root, group, path))
+    pub(super) fn shows(&self, at: &RepoAt, group: Group, path: &str) -> bool {
+        self.subject.as_ref().is_some_and(|subject| subject.is_change(at, group, path))
     }
 
     /// What is on screen, for a step on a part of it, and the number it goes back by.
@@ -510,7 +510,8 @@ impl DiffDoc {
         }
         self.reading = true;
         self.watch = Watch::default();
-        let (git, watch, last) = (git_service(cx), self.watch.clone(), self.sheet.clone());
+        let (git, watch, last) =
+            (git_on(&subject.at.disk, cx), self.watch.clone(), self.sheet.clone());
         let epoch = self.epoch;
         let read = cx.background_executor().spawn(async move { subject.read(&git, last, &watch) });
         cx.spawn(async move |this, cx| {
@@ -730,7 +731,8 @@ impl DiffDoc {
                 .disabled(!on)
                 .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
         };
-        let there = place.listed && why_not_open(&subject.entry, subject.group).is_none();
+        let there =
+            place.listed && why_not_open(&subject.entry, subject.group, &subject.at).is_none();
         let open = fits(ROOM_FOR_OPEN)
             .then(|| press("diff-open-file", "Open file", there, || DiffOut::OpenFile));
         let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };

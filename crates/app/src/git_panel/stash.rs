@@ -11,7 +11,7 @@ use trunkr_ui::{MenuItem, mono_ms};
 
 use super::changes::Later;
 use super::{GitPanel, Job, Shows};
-use crate::workspace::{Message, git_service, say};
+use crate::workspace::{Message, git_on, say};
 
 const SHARED: &str = "Shared by all worktrees of this repository";
 const CHANGES: &str = "This changes its files.";
@@ -20,7 +20,7 @@ impl GitPanel {
     /// Puts all changes of the checkout on screen aside.
     pub(super) fn stash_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
-        self.past_agent(&at.root, CHANGES, "Stash anyway", window, cx, |this, window, cx| {
+        self.past_agent(&at, CHANGES, "Stash anyway", window, cx, |this, window, cx| {
             let Some(at) = this.may_change(window, cx) else { return };
             let Some(shown) = this.open().map(|open| open.changes.clone()) else { return };
             let began = mono_ms();
@@ -36,7 +36,7 @@ impl GitPanel {
     fn unstash(&mut self, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
         let yes = "Bring back anyway";
-        self.past_agent(&at.root, CHANGES, yes, window, cx, |this, window, cx| {
+        self.past_agent(&at, CHANGES, yes, window, cx, |this, window, cx| {
             let Some(at) = this.may_change(window, cx) else { return };
             let began = mono_ms();
             let work = move |git: &Git, at: &RepoAt| git.unstash(at, &stash);
@@ -101,7 +101,7 @@ impl GitPanel {
         let at = self.open()?.at.clone();
         let this = cx.weak_entity();
         Some(MenuItem::submenu_lazy("Stashes", move |menu, window, cx| {
-            let (git, on) = (git_service(cx), at.clone());
+            let (git, on) = (git_on(&at.disk, cx), at.clone());
             let stashes = cx.background_executor().spawn(async move { git.stashes(&on) });
             let (this, at) = (this.clone(), at.clone());
             window

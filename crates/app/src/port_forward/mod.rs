@@ -13,11 +13,10 @@ mod run;
 use std::collections::HashMap;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, Global, WindowHandle, actions};
+use gpui::{App, Global, WindowHandle, actions};
 use serde_json::{Map, Value};
 use trunkr_askpass::Prompter;
 use trunkr_core::port_forward::{self as pf, Ended, Next};
@@ -27,7 +26,7 @@ use trunkr_pulse::bell::Target;
 
 use crate::config;
 use crate::launch::SftpLease;
-use crate::ssh_ask::{self, SshQuestion};
+use crate::ssh_ask::{self, Questions};
 use crate::workspace::{Message, Workspace};
 use run::{Run, RunState};
 
@@ -115,12 +114,6 @@ pub struct PortForwards {
     /// The pane whose agent switched each forward on (#667), until anyone switches it off or on
     /// again: its stop_port_forward may switch it off on its Allow.
     by_agent: HashMap<String, trunkr_core::layout::PaneId>,
-    /// ssh's questions for the forwards switched on by hand, one dialog at a time in the main
-    /// window.
-    ask_tx: Sender<SshQuestion>,
-    ask_rx: Receiver<SshQuestion>,
-    /// A question's dialog is up: the next waits.
-    asking: bool,
     /// A switch-on starts no ssh and is in this state at once ([`PortForwards::fake_starts`]).
     #[cfg(test)]
     dry: Option<Status>,
@@ -189,17 +182,13 @@ fn set_on(cx: &mut App, id: &str, fingerprint: Option<&str>) {
 impl PortForwards {
     /// Starts the controller for the app's life, and the restore at start.
     pub fn install(main: WindowHandle<Workspace>, cx: &mut App) {
-        let (ask_tx, ask_rx) = mpsc::channel();
+        Questions::install(main, cx);
         let (slots, failed, by_agent) = (HashMap::new(), HashMap::new(), HashMap::new());
-        let asking = false;
         cx.set_global(PortForwards {
             main,
             slots,
             failed,
             by_agent,
-            ask_tx,
-            ask_rx,
-            asking,
             #[cfg(test)]
             dry: None,
         });
@@ -340,8 +329,7 @@ impl PortForwards {
 /// What answers ssh's questions for forward `id` switched on by hand: the main window's dialogs,
 /// titled with its name.
 pub(crate) fn prompter(id: &str, cx: &App) -> Option<Prompter> {
-    let tx = cx.try_global::<PortForwards>()?.ask_tx.clone();
-    Some(ssh_ask::prompter_for(tx, |q| q, name_of(cx, id)))
+    ssh_ask::main_prompter(name_of(cx, id), cx)
 }
 
 /// It went off for `why`: no slot, the reason for its row, and off on this device.
@@ -488,46 +476,16 @@ fn start(
     .detach();
 }
 
-/// The next of ssh's questions as a dialog in the main window, once the one before is answered.
-/// With the main window gone it is dropped, which ssh hears as a Cancel.
-fn ask_next(cx: &mut App) {
-    let this = cx.global::<PortForwards>();
-    let (main, asking) = (this.main, this.asking);
-    // A dialog is up, unless the window went with it (the app is quitting): then the queue moves
-    // on, and each question in it is dropped.
-    if asking && main.is_active(cx).is_some() {
-        return;
-    }
-    let Ok(q) = cx.global::<PortForwards>().ask_rx.try_recv() else { return };
-    let done = |cx: &mut App| {
-        if cx.has_global::<PortForwards>() {
-            cx.global_mut::<PortForwards>().asking = false;
-        }
-    };
-    // The app in front in another of its windows (a torn-off pane's): the question comes forward
-    // too. Never over another app, where a password being typed would land in its field.
-    let other = cx.active_window().filter(|w| *w != AnyWindowHandle::from(main));
-    let in_front =
-        other.is_some_and(|w| w.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false));
-    let question = q.hint != "none";
-    let asking = main.update(cx, |_, window, cx| {
-        if question && in_front {
-            window.activate_window();
-        } else if question && !window.is_window_active() {
-            // Out of sight: the taskbar flashes, the Dock bounces.
-            window.request_attention();
-        }
-        ssh_ask::ask(q, window, cx, done)
-    });
-    cx.global_mut::<PortForwards>().asking = asking.unwrap_or(false);
-}
-
 /// Looks at every run: up, ended (try again or stop), due to try again, or deleted meanwhile.
 fn tick(cx: &mut App) {
     if !cx.has_global::<PortForwards>() {
         return;
     }
-    ask_next(cx);
+    ssh_ask::ask_next(cx);
+    // Four times a second, with no forward on: the settings are not read for that.
+    if cx.global::<PortForwards>().slots.is_empty() {
+        return;
+    }
     let list = forwards(cx);
     let profiles = config::ssh_profiles(cx);
     let (mut gone, mut stopped, mut due) = (Vec::new(), Vec::new(), Vec::new());

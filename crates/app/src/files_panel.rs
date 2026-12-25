@@ -303,6 +303,8 @@ impl FilesPanel {
             }
             DocOut::Close => this.ask_close(window, cx),
         });
+        // The tree marks the file it shows.
+        cx.observe(&doc, |_, _, cx| cx.notify()).detach();
         // The panel is not on the focus path the action comes down, so it listens app-wide and
         // opens the file once the window is free again.
         #[cfg(debug_assertions)]
@@ -463,7 +465,8 @@ impl FilesPanel {
         .detach();
     }
 
-    /// Looks again every [`POLL`] while the panel shows or a file is open; stops otherwise.
+    /// Looks again every [`POLL`] while the panel shows or a file is open; stops otherwise. While the
+    /// app is behind another it waits: the next look after that sees what came meanwhile.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let wanted = self.root.is_some() && (self.shown || self.doc.read(cx).is_open());
         if !wanted {
@@ -476,7 +479,10 @@ impl FilesPanel {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let Ok(look) = this.update(cx, |this, cx| this.look(cx)) else { break };
+                let look = |this: &mut Self, cx: &mut Context<Self>| {
+                    cx.active_window().and_then(|_| this.look(cx))
+                };
+                let Ok(look) = this.update(cx, look) else { break };
                 let Some(look) = look else { continue };
                 let seen = cx.background_executor().spawn(async move { look.run() }).await;
                 if this.update(cx, |this, cx| this.seen(seen, cx)).is_err() {

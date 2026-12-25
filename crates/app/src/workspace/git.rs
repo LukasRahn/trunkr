@@ -23,7 +23,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_git::operation::first_mark;
 use trunkr_git::preflight;
 use trunkr_git::run::run_git;
-use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
+use trunkr_git::service::{Disk, Git, NOT_ON_A_SERVER, NoRoot, PaneRoot, RepoAt, Trust};
 use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
 use trunkr_pulse::state::AgentState;
@@ -32,6 +32,7 @@ use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
 use super::Workspace;
 use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::git_panel::Wanted;
+use crate::servers::Servers;
 
 // The tab Git with the keyboard in the commit's message (the picker's Commit), or at one of its steps.
 actions!(
@@ -39,8 +40,9 @@ actions!(
     [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, GitPullRequest, SwitchBranch]
 );
 
-/// How often every pane's repository is asked again.
+/// How often every pane's repository is asked again, while the app is in front and while it is not.
 const POLL: Duration = Duration::from_secs(10);
+const BEHIND: Duration = Duration::from_secs(30);
 
 /// What git's answers say about one pane, whose folder decides the repository: the checkout its
 /// agent went to, else the folder its shell reported last, else its start folder.
@@ -131,6 +133,14 @@ pub(crate) fn service(cx: &mut App) -> Arc<Git> {
         cx.set_global(GitService(Arc::new(git)));
     }
     cx.global::<GitService>().0.clone()
+}
+
+/// The git of the disk a checkout is on.
+pub(crate) fn service_on(disk: &Disk, cx: &mut App) -> Arc<Git> {
+    match disk {
+        Disk::Here => service(cx),
+        Disk::Server(profile) => crate::servers::git(profile, cx),
+    }
 }
 
 /// One pane as a poll round sees it.
@@ -250,7 +260,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Ok(round) = this.update(cx, |ws, cx| ws.refresh_panes(None, cx)) {
                 round.await;
-                cx.background_executor().timer(POLL).await;
+                let front = cx.update(|cx| cx.active_window().is_some());
+                cx.background_executor().timer(if front { POLL } else { BEHIND }).await;
             }
         })
         .detach();
@@ -348,7 +359,19 @@ impl Workspace {
         work: impl FnOnce(&Git) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let git = service(cx);
+        self.in_background_on(&Disk::Here, window, cx, work, done);
+    }
+
+    /// [`Workspace::in_background`] with the git of `disk`.
+    fn in_background_on<T: Send + 'static>(
+        &self,
+        disk: &Disk,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Git) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let git = service_on(disk, cx);
         let task = cx.background_executor().spawn(async move { work(&git) });
         cx.spawn_in(window, async move |this, cx| {
             let mut job = Some((task.await, done));
@@ -491,10 +514,27 @@ impl Workspace {
         let pane = self.panes.get(&self.context_pane()).filter(|_| self.tabs.count() > 0);
         let Some(pane) = pane else { return GitWhere::None };
         if pane.launch.ssh.is_some() {
-            return GitWhere::Server;
+            return pane.launch.server_place().map_or(GitWhere::Elsewhere, GitWhere::Server);
         }
         let (path, reported) = pane.git.folder(&pane.cwd);
         GitWhere::Local { path: path.into(), project: None, reported }
+    }
+
+    /// Tells the servers' connections what is open and what the user looks at.
+    pub(super) fn tell_servers(&self, cx: &mut Context<Self>) {
+        let open = self.panes.values().filter_map(|pane| pane.launch.server_place());
+        let open = open.map(|place| place.profile).collect();
+        let in_view = match self.git_where() {
+            GitWhere::Server(place) => Some(place.profile),
+            _ => None,
+        };
+        Servers::in_use(open, in_view, cx);
+    }
+
+    /// The connection to a server came up, dropped or was given up.
+    pub(crate) fn servers_changed(&mut self, cx: &mut Context<Self>) {
+        self.tell_git_panel(cx);
+        cx.notify();
     }
 
     fn project_on(&self, folder: &str) -> Option<&Project> {
@@ -519,45 +559,56 @@ impl Workspace {
     /// The agent in pane `pane` stopped working: in the folder the tab Git shows it may have changed
     /// files.
     pub(super) fn agent_rested(&self, pane: PaneId, cx: &mut Context<Self>) {
-        let Some(folder) = self.pane_folder(pane) else { return };
-        if let Some(panel) = self.git_panel.clone() {
-            panel.update(cx, |panel, cx| panel.agent_rested(&folder, cx));
+        let Some(panel) = self.git_panel.clone() else { return };
+        if panel.read(cx).checkout().is_some_and(|at| self.is_on(pane, at)) {
+            panel.update(cx, |panel, cx| panel.agent_rested(cx));
         }
     }
 
-    /// Whether an agent works in the checkout on `root`.
-    pub(crate) fn agent_works_in(&self, root: &str, cx: &App) -> bool {
+    /// Whether an agent works in the checkout `at`.
+    pub(crate) fn agent_works_in(&self, at: &RepoAt, cx: &App) -> bool {
         self.panes
             .keys()
-            .any(|&id| self.pane_state(id, cx) == Some(AgentState::Working) && self.is_on(id, root))
+            .any(|&id| self.pane_state(id, cx) == Some(AgentState::Working) && self.is_on(id, at))
     }
 
-    /// Whether pane `id` is in the checkout on `root`. Where git has not told its repository (yet),
-    /// its folder decides.
-    fn is_on(&self, id: PaneId, root: &str) -> bool {
+    /// Whether pane `id` is in the checkout `at`. Where git has not told its repository (yet), its
+    /// folder decides; on a server that is the one it was opened in.
+    fn is_on(&self, id: PaneId, at: &RepoAt) -> bool {
         let Some(pane) = self.panes.get(&id) else { return false };
+        if let Disk::Server(profile) = &at.disk {
+            let there = pane.launch.server_place().filter(|there| *there.profile == **profile);
+            return there.is_some_and(|there| inside(&there.folder, &at.root, false));
+        }
         match pane.git.root() {
-            Some(at) => same_path(at, root, cfg!(windows)),
+            Some(root) => same_path(root, &at.root, cfg!(windows)),
             None => {
                 let folder = self.pane_folder(id).filter(|_| pane.launch.ssh.is_none());
-                folder.is_some_and(|at| inside(&at.to_string_lossy(), root, cfg!(windows)))
+                folder.is_some_and(|on| inside(&on.to_string_lossy(), &at.root, cfg!(windows)))
             }
         }
     }
 
-    /// The panes whose agent works on the files of the checkout on `root`, the one on screen, and what
-    /// they are called: those in the tabs of its project, or the loose ones that are in it. None on
-    /// another machine, which has other files.
-    pub(crate) fn agents_at(&self, root: &str, cx: &App) -> Vec<(PaneId, gpui::SharedString)> {
-        let panes = match self.chosen_place() {
-            Some(place) => self.agents_in(&place, cx),
+    /// The panes whose agent works on the files of the checkout `at`, the one on screen, and what they
+    /// are called: those in the tabs of its project, or the loose ones that are in it. None on another
+    /// machine, which has other files.
+    pub(crate) fn agents_at(&self, at: &RepoAt, cx: &App) -> Vec<(PaneId, gpui::SharedString)> {
+        // Asked as the tab draws.
+        let agent = |&pane: &PaneId| self.ran_agent(pane, cx);
+        let panes: Vec<PaneId> = match self.chosen_place() {
+            Some(place) => self.panes_of(&place).filter(agent).collect(),
             None => (0..self.tabs.count())
                 .flat_map(|index| self.panes_in_tab(index))
-                .filter(|&pane| self.runs_agent(pane, cx) && self.is_on(pane, root))
+                .filter(|pane| agent(pane) && self.is_on(*pane, at))
                 .collect(),
         };
-        let local = |id: &PaneId| self.panes.get(id).is_some_and(|pane| pane.launch.ssh.is_none());
-        panes.into_iter().filter(local).map(|id| (id, self.pane_label(id, cx))).collect()
+        let on_that_disk = |id: &PaneId| {
+            self.panes.get(id).is_some_and(|pane| match &at.disk {
+                Disk::Here => pane.launch.ssh.is_none(),
+                Disk::Server(_) => self.is_on(*id, at),
+            })
+        };
+        panes.into_iter().filter(on_that_disk).map(|id| (id, self.pane_label(id, cx))).collect()
     }
 
     /// The checkout in `folder` in front, as a click on its row in the sidebar would do. `false`: no
@@ -600,13 +651,31 @@ impl Workspace {
         let which = format!("{from}{}", visible_name(&root));
         let this = cx.entity().downgrade();
         ask_trust(&label_from_cwd(&root), Some(which), window, cx, move |window, cx| {
-            let _ = this.update(cx, |ws, cx| ws.trust_root(root, reported, window, cx));
+            let _ = this.update(cx, |ws, cx| ws.trust_root(Disk::Here, root, reported, window, cx));
+        });
+    }
+
+    /// [`Workspace::ask_git_trust`] for the repository `root` on the server of SSH profile `profile`.
+    /// Its programs would run there.
+    pub(crate) fn ask_server_trust(
+        &mut self,
+        root: String,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = crate::servers::name(profile, cx) else { return };
+        let which = format!("On {name}: {}", visible_name(&root));
+        let (this, disk) = (cx.weak_entity(), Disk::Server(profile.into()));
+        ask_trust(&label_from_cwd(&root), Some(which), window, cx, move |window, cx| {
+            let _ = this.update(cx, |ws, cx| ws.trust_root(disk, root, false, window, cx));
         });
     }
 
     /// The user vouched for the repository `root`, which has to be one still.
     fn trust_root(
         &mut self,
+        disk: Disk,
         root: String,
         reported: bool,
         window: &mut Window,
@@ -622,7 +691,7 @@ impl Workspace {
                 Trust::Confirm(_) => Err(TRUST_CHANGED),
             }
         };
-        self.in_background(window, cx, work, |ws, done, window, cx| {
+        self.in_background_on(&disk, window, cx, work, |ws, done, window, cx| {
             if let Err(why) = done {
                 flash_refused(window, cx, why);
             }
@@ -630,18 +699,19 @@ impl Workspace {
         });
     }
 
-    /// "Stop trusting this repository", the one `root` is a checkout of: its worktrees lose the trust
+    /// "Stop trusting this repository", the one `at` is a checkout of: its worktrees lose the trust
     /// with it.
     pub(crate) fn stop_trusting(
         &mut self,
-        root: String,
+        at: RepoAt,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.in_background(
+        self.in_background_on(
+            &at.disk.clone(),
             window,
             cx,
-            move |git| git.distrust(&root),
+            move |git| git.distrust(&at.root),
             |ws, done, window, cx| {
                 if let Err(why) = done {
                     flash_refused(window, cx, why);
@@ -661,17 +731,21 @@ impl Workspace {
         self.tell_git_panel(cx);
     }
 
-    /// The file `path` of the repository `root` as Files' document over the panes, while the panel
-    /// stays on Git, with `at_mark` at its first conflict mark. Only a file under the folder Files
-    /// shows: that one's guards read it.
+    /// The file `path` of the checkout `at` as Files' document over the panes, while the panel stays on
+    /// Git, with `at_mark` at its first conflict mark. Only a file under the folder Files shows: that
+    /// one's guards read it.
     pub(crate) fn open_from_git(
         &mut self,
-        root: String,
+        at: RepoAt,
         path: String,
         at_mark: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if at.disk != Disk::Here {
+            return flash_refused(window, cx, NOT_ON_A_SERVER);
+        }
+        let root = at.root;
         let id = self.side_context(SideTab::Files).files;
         let under = id.as_deref().and_then(|id| crate::files_panel::effective_root(id, cx));
         let (Some(id), Some(under)) = (id, under) else {
@@ -725,8 +799,13 @@ mod tests {
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::sync::Mutex;
+    use trunkr_core::server_place::ServerPlace;
     use trunkr_git::run::{Call, Failed, Output};
+    use trunkr_git::trust::ServerTrust;
     use trunkr_pulse::Status;
+
+    use crate::servers::Link;
+    use crate::workspace::side_panel::SideContext;
 
     mod pulls;
 
@@ -914,8 +993,73 @@ mod tests {
         cx.simulate_keystrokes("tab enter");
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
         // And back.
-        change(&view, cx, |ws, window, cx| ws.stop_trusting(shop.clone(), window, cx));
+        let at = |view: &Entity<Workspace>, cx: &App| {
+            view.read(cx).git_panel.as_ref().unwrap().read(cx).checkout().unwrap().clone()
+        };
+        let at = cx.update(|_, cx| at(&view, cx));
+        change(&view, cx, |ws, window, cx| ws.stop_trusting(at, window, cx));
         assert_eq!(says(&view, cx), ["Git is off here"]);
+    }
+
+    /// A folder on a server: why there is nothing to see, the question before git runs there, and then
+    /// what changed. A drop leaves the rows.
+    #[gpui::test]
+    fn the_tab_shows_a_folder_on_a_server(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        pretend(&[(shop, with("? here.rs\0"))], cx);
+        let (view, cx) = tabs_in(&[shop], cx);
+        cx.update(|window, cx| {
+            let main = window.window_handle().downcast::<Workspace>().unwrap();
+            Servers::install(main, cx);
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                let server = json!({"id": "p1", "name": "build-box", "host": "build.example"});
+                c.insert("sshProfiles".into(), json!([server]));
+                c
+            });
+        });
+        let place = ServerPlace::new("p1", "/srv/app").unwrap();
+        change(&view, cx, |ws, window, cx| {
+            let git = GitWhere::Server(place);
+            let context = SideContext { shown: true, git, ..SideContext::default() };
+            let panel = ws.git_panel.clone().unwrap();
+            panel.update(cx, |panel, cx| panel.set_context(&context, window, cx));
+        });
+        let link = |link: Link, git: Option<Git>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Servers::fake("p1", link, git, cx));
+            says(&view, cx)
+        };
+        assert_eq!(says(&view, cx), ["Not connected to build-box"]);
+        assert_eq!(link(Link::Connecting, None, cx), ["Connecting to build-box\u{2026}"]);
+        let refused = "me@build.example: Permission denied (publickey).";
+        let short = "Permission denied (publickey)";
+        assert_eq!(link(Link::Failed(refused.into()), None, cx), [short]);
+
+        let calls = Calls::default();
+        let ran = calls.clone();
+        let run = move |call: &Call| {
+            assert_eq!(call.cwd, "/srv/app");
+            ran.lock().unwrap().push(call.args.join(" "));
+            let stdout = match () {
+                _ if call.args.contains(&"--show-toplevel") => "/srv/app\ntrue\n".into(),
+                _ if call.args.contains(&"--git-dir") => "/srv/app/.git\n".repeat(2),
+                _ if call.args.contains(&"--porcelain=v2") => with(CHANGED),
+                _ => String::new(),
+            };
+            Ok::<_, Failed>(Output { stdout, ..Output::default() })
+        };
+        let trust = ServerTrust::open(None).on("build.example");
+        let git = Git::on_server(Box::new(run), trust, "p1");
+        assert_eq!(link(Link::On, Some(git), cx), ["Git is off here"]);
+        assert!(calls.lock().unwrap().iter().all(|call| call.contains("rev-parse")), "{calls:?}");
+        click("button:git-trust", cx);
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        let at = Link::Retry { at: std::time::Instant::now() };
+        let rows = ["Connecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
+        assert_eq!(link(at, None, cx), rows);
+        assert_eq!(link(Link::Held, None, cx), ["Not connected to build-box"]);
     }
 
     /// A row's + stages it, Ctrl+Enter commits what is staged with the message, and then the

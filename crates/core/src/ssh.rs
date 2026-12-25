@@ -431,7 +431,11 @@ pub fn server_args(
 ) -> Result<Vec<String>, String> {
     let mut defaults = KEEPALIVE_ARGS.to_vec();
     defaults.extend(CONNECT_TIMEOUT);
-    command_args(p, command, UnknownKey::Ask, &defaults, key_exists)
+    // First, so that it holds whatever the profile's own options say: at this level ssh tells when
+    // the login went through ([`crate::port_forward::connected`]).
+    let mut args = vec!["-o".to_owned(), "LogLevel=VERBOSE".to_owned()];
+    args.extend(command_args(p, command, UnknownKey::Ask, &defaults, key_exists)?);
+    Ok(args)
 }
 
 /// The `-p` value, whatever the port is. A port ssh cannot read (a hand-edited `"22x"` or `22.5`)

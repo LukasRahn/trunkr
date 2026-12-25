@@ -34,14 +34,18 @@ fn say(line: impl Into<String>, help: Option<Help>) -> Say {
     Say { line: line.into(), tip: None, help }
 }
 
-/// Why nothing was found out.
-fn say_trouble(trouble: &Trouble) -> Say {
+/// Why nothing was found out. `server`: what the one gh runs on is called.
+fn say_trouble(trouble: &Trouble, server: Option<&str>) -> Say {
     let line = trouble.line();
     match trouble {
-        Trouble::NoGh => say(line, Some(Help::GetGh)),
+        Trouble::NoGh => match server {
+            Some(server) => say(format!("Pull requests need gh on {server}"), Some(Help::TryAgain)),
+            None => say(line, Some(Help::GetGh)),
+        },
         Trouble::SignedOut(host) => {
             let command = format!("gh auth login --hostname {host}");
-            Say { tip: Some(command.clone()), ..say(line, Some(Help::SignIn(command))) }
+            let tip = server.map_or_else(|| command.clone(), |on| format!("On {on}: {command}"));
+            Say { tip: Some(tip), ..say(line, Some(Help::SignIn(command))) }
         }
         Trouble::Limited(until) => say(limited(*until), None),
         Trouble::Offline | Trouble::Failed(_) | Trouble::Cancelled => {
@@ -69,7 +73,7 @@ impl PullRequests {
         let kept = self.now()?;
         match (&kept.found, &kept.trouble) {
             (None, None) => None,
-            (None, Some(trouble)) => Some(say_trouble(trouble)),
+            (None, Some(trouble)) => Some(say_trouble(trouble, here.server.as_deref())),
             (Some(Found::NoGitHub), _) => Some(say("No GitHub remote", None)),
             (Some(Found::Default), _) => Some(say("On the default branch", None)),
             (Some(Found::Unpublished), _) if here.standing.fresh => {

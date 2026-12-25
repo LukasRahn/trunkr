@@ -16,6 +16,7 @@ use trunkr_pulse::codex::{Turn, Which, thread_in};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
 use super::Workspace;
+use crate::pane::{LIST_AGE, lately};
 
 /// How long after a turn began its first rows are looked for: they are on the disk by then.
 const LOOK_AFTER: Duration = Duration::from_secs(4);
@@ -208,8 +209,15 @@ impl Workspace {
                     pid
                 });
                 let Ok(Some(pid)) = pid else { return };
-                let runs = async move { trunkr_askpass::peer::has_children(pid) };
+                let since = lately(LIST_AGE);
+                let runs = async move { trunkr_askpass::peer::has_children(pid, since) };
                 let runs = cx.background_executor().spawn(runs).await;
+                let _ = this.update(cx, |ws, cx| {
+                    let p = ws.panes.get(&pane).filter(|p| p.started == started);
+                    if let Some(p) = p {
+                        p.view.update(cx, |view, cx| view.note_program(runs, cx));
+                    }
+                });
                 ran |= runs;
                 // What a shell runs as it starts is not the agent.
                 seen |= runs && started.elapsed() > SETTLED;

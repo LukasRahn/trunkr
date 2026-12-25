@@ -1132,8 +1132,6 @@ impl Launcher {
     /// [`Launcher::ssh_run_start`]'s, but it notices a dead line, and an unknown host key is one of
     /// the questions `prompter` gets. Its environment and its lease come from the
     /// [`SftpStart`], off the UI thread.
-    // Its caller is the servers' connection (`crate::servers`).
-    #[allow(dead_code)]
     pub fn server_start(
         &self,
         p: &Value,

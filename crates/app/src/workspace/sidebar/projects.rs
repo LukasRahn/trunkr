@@ -14,7 +14,6 @@ use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
 use super::*;
 use crate::workspace::projects::Pending;
-use crate::workspace::projects::shown_folder;
 use crate::workspace::{AddProject, onboarding};
 
 /// The buttons of a project's or a checkout's row: ＋ and "…".
@@ -123,8 +122,10 @@ impl Workspace {
             .child(pending.says());
         let line = pending.failed.as_ref().unwrap_or(&pending.line);
         let cut = rail.cut(BUTTON);
-        let mut tip =
-            vec![Said::cut(title.clone(), &cut), Said::always(shown_folder(&pending.begun.folder))];
+        let mut tip = vec![
+            Said::cut(title.clone(), &cut),
+            Said::always(self.shown_folder(&pending.begun.folder)),
+        ];
         tip.extend(Some(visible_name(line)).filter(|line| !line.is_empty()).map(Said::always));
         let glyph = |glyph| icon(glyph, tokens::ICON).text_color(hsla(t.text_faint));
         let mark = match place {
@@ -649,12 +650,9 @@ impl Workspace {
     /// How far checkout `spot` is ahead of its upstream and behind it, while a pane is open there:
     /// the panes' poll knows it, and nothing is asked for it here.
     fn distance(&self, spot: (usize, usize)) -> Option<SharedString> {
-        let folder = &self.projects.built[spot.0].checkouts[spot.1].folder;
-        let here = |p: &&crate::workspace::Pane| {
-            p.git
-                .root()
-                .is_some_and(|root| trunkr_core::home::same_path(root, folder, cfg!(windows)))
-        };
+        let key = |folder: &str| trunkr_core::home::path_key(folder, cfg!(windows));
+        let folder = key(&self.projects.built[spot.0].checkouts[spot.1].folder);
+        let here = |p: &&crate::workspace::Pane| p.git.root().is_some_and(|r| key(r) == folder);
         let (ahead, behind) = self.panes.values().find(here)?.git.ahead_behind();
         let part = |arrow: char, n: i64| (n > 0).then(|| format!("{arrow}{n}"));
         let parts: Vec<String> =
@@ -669,7 +667,7 @@ impl Workspace {
         trouble: Option<Trouble>,
         spot: (usize, usize),
     ) -> Vec<Said> {
-        let shown = shown_folder(folder);
+        let shown = self.shown_folder(folder);
         let tabs = || (0..self.tabs.count()).any(|index| self.spot_of_tab(index) == Some(spot));
         let trouble_says = trouble.map(|trouble| trouble.tip(&shown, tabs()));
         // One that is missing names the folder itself.
@@ -838,6 +836,7 @@ fn checkout_says(checkout: &Checkout, shown: Option<(&SharedString, Option<&Cut>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::projects::shown_folder;
     use crate::workspace::projects::tests::{change, folders, repository, tab, window};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use serde_json::json;

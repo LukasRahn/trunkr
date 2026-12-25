@@ -17,7 +17,7 @@ use crate::changes::{Entry, EntryKind, Lines, parse_counts};
 use crate::diff::{DIFF_ARGS, empty_tree};
 use crate::graph::Oid;
 use crate::run::{Call, Failed, LOCAL, SCAN, WRITE, Watch};
-use crate::service::{Git, RepoAt, failure, not_run};
+use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 /// The most files of one commit that are kept.
 pub const MAX_FILES: usize = 2_000;
@@ -361,9 +361,13 @@ impl Git {
 
 /// What the refs of a repository look like on the disk. Another number than before: one of them
 /// moved, in whatever worktree. No git process, and no look at each ref: git writes a new version
-/// beside the old one and renames it, so the folder's own time says it.
+/// beside the old one and renames it, so the folder's own time says it. Always the same number for
+/// a server's checkout.
 pub fn refs_stamp(at: &RepoAt) -> u64 {
     let mut found = DefaultHasher::new();
+    if at.disk != Disk::Here {
+        return found.finish();
+    }
     let mut look = |path: &Path| {
         let meta = fs::symlink_metadata(path).ok();
         meta.map(|meta| (meta.modified().ok(), meta.len())).hash(&mut found);

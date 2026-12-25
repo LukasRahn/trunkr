@@ -23,6 +23,7 @@ trunkr_git = { path = "../git" }
 trunkr_holder = { path = "../holder" }
 trunkr_process = { path = "../process" }
 trunkr_pulse = { path = "../pulse" }
+trunkr_remote = { path = "../remote" }
 trunkr_secrets = { path = "../secrets" }
 trunkr_sftp = { path = "../sftp" }
 trunkr_sync = { path = "../sync" }
