@@ -433,6 +433,8 @@ impl Column {
                         this.listing = Some(listing);
                         this.unlisted.clear();
                         if !same {
+                            // It was about the folder left.
+                            this.problem.clear();
                             this.sel = Selection::default();
                             this.scroll.set_offset(Point::default());
                             this.filter.update(cx, |f, cx| f.set_text("", cx));
@@ -1827,20 +1829,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn another_folder_starts_unfiltered(cx: &mut TestAppContext) {
+    fn another_folder_starts_afresh(cx: &mut TestAppContext) {
         let (win, cx, dirs) = two_sides(cx);
         let left = column(&win, 0, cx);
         cx.update(|_, cx| {
-            left.update(cx, |c, cx| c.filter.update(cx, |f, cx| f.set_text("src", cx)))
+            left.update(cx, |c, cx| {
+                c.problem.set("a.txt did not open");
+                c.filter.update(cx, |f, cx| f.set_text("src", cx));
+            })
         });
         cx.run_until_parked();
-        cx.update(|_, cx| assert_eq!(left.read(cx).order(), ["src"]));
+        cx.update(|_, cx| {
+            let c = left.read(cx);
+            assert!(c.order() == ["src"] && c.problem.is_set());
+        });
         let inner = dirs[0].path().join("src").to_string_lossy().into_owned();
         cx.update(|_, cx| left.update(cx, |c, cx| c.navigate(inner, true, cx)));
         cx.run_until_parked();
         cx.update(|_, cx| {
             let c = left.read(cx);
             assert_eq!(c.filter.read(cx).text(), "", "the filter stayed");
+            assert!(!c.problem.is_set(), "what went wrong in the folder left stayed");
             assert_eq!(c.order(), ["b.txt"]);
         });
     }
