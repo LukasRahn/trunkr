@@ -1,5 +1,7 @@
-//! Who gets an entry of the Library, as its dialogs ask and its rows say: which agents and which
-//! projects. The rules are `trunkr_core::library_scope`'s.
+//! Who gets an entry of the Library, as its details and the install dialog ask and its rows say:
+//! which agents and which projects. The rules are `trunkr_core::library_scope`'s.
+
+use std::collections::BTreeSet;
 
 use gpui::{App, Context, Div, Entity, ScrollHandle, SharedString, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -11,7 +13,7 @@ use super::field_label;
 use crate::workspace::Workspace;
 
 /// The agents that get servers from Trunkr, as their catalog has them.
-const AGENTS: [(&str, &str); 3] =
+pub(super) const AGENTS: [(&str, &str); 3] =
     [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode")];
 /// How high a dialog's list of projects gets before it scrolls.
 const PROJECTS_MAX: f32 = 168.0;
@@ -22,6 +24,16 @@ pub(super) struct Place {
     pub(super) name: String,
     pub(super) ids: Vec<String>,
     hidden: bool,
+}
+
+impl Place {
+    /// The ones to choose from: a hidden one where `scope` names it, so that it can be taken off
+    /// again.
+    pub(super) fn to_choose(places: Vec<Place>, scope: &Scope) -> Vec<Place> {
+        let default = matches!(scope.projects, ForProjects::AllBut(_));
+        let named = |p: &Place| scope.in_project(&p.ids) != default;
+        places.into_iter().filter(|p| !p.hidden || named(p)).collect()
+    }
 }
 
 /// The projects of the window, in the sidebar's order.
@@ -36,8 +48,16 @@ pub(super) fn places(workspace: &Workspace) -> Vec<Place> {
 }
 
 /// The agents an entry can be for: the ones installed here, and one it was switched off for.
-/// Where the look for them found none, all of them.
-fn agents(scope: &Scope, cx: &App) -> Vec<(&'static str, &'static str)> {
+/// Where the look for them found none, all of them. A skill and a plugin (`kind`) are Claude
+/// Code's.
+pub(super) fn agents(
+    kind: Option<Kind>,
+    scope: &Scope,
+    cx: &App,
+) -> Vec<(&'static str, &'static str)> {
+    if kind.is_some() {
+        return AGENTS[..1].to_vec();
+    }
     let found = crate::agents::found(cx);
     let here = |id: &str| found.iter().any(|(def, _)| def.id == id);
     let any = AGENTS.iter().any(|(id, _)| here(id));
@@ -45,77 +65,151 @@ fn agents(scope: &Scope, cx: &App) -> Vec<(&'static str, &'static str)> {
 }
 
 /// What of the agents and the projects gets an entry, where that is not everything (`None`).
-pub(super) fn narrower(scope: &Scope, places: &[Place], cx: &App) -> Option<String> {
+pub(super) fn narrower(
+    kind: Option<Kind>,
+    scope: &Scope,
+    places: &[Place],
+    cx: &App,
+) -> Option<String> {
     let project = |id: &str| {
         let place = places.iter().find(|p| p.ids.iter().any(|own| own == id))?;
         Some(place.ids.first()?.clone())
     };
-    scope.line(&agents(scope, cx), project)
+    scope.line(&agents(kind, scope, cx), project)
 }
 
-/// The choice itself, in the install dialog and in the one that changes it: a line that says who
-/// gets the entry, and under it, once opened, the two choices.
+/// Whether no project of `places` gets it.
+pub(super) fn nowhere(scope: &Scope, places: &[Place]) -> bool {
+    matches!(scope.projects, ForProjects::Only(_))
+        && !places.iter().any(|p| scope.in_project(&p.ids))
+}
+
+/// `scope` for some projects only, or for all of them again. Going from all to some, what was
+/// unticked before says which: without any, none is ticked yet.
+fn with_projects(scope: &Scope, some: bool, places: &[Place]) -> Scope {
+    let projects = match (&scope.projects, some) {
+        (ForProjects::AllBut(_), true) => {
+            let (on, off): (Vec<&Place>, Vec<&Place>) =
+                places.iter().partition(|p| scope.in_project(&p.ids));
+            let ticked = if off.is_empty() { Vec::new() } else { on };
+            ForProjects::Only(ticked.iter().flat_map(|p| p.ids.iter().cloned()).collect())
+        }
+        (ForProjects::Only(_), false) => ForProjects::AllBut(BTreeSet::new()),
+        (as_it_is, _) => as_it_is.clone(),
+    };
+    Scope { projects, ..scope.clone() }
+}
+
+/// Which projects: all of them or only some, a tick for each, and what one added later gets.
+/// `scroll`: in a dialog, where a long list of them scrolls. `set` gets the scope a click makes.
+pub(super) fn project_choice(
+    scope: &Scope,
+    places: &[Place],
+    scroll: Option<&ScrollHandle>,
+    t: &ChromeTheme,
+    set: impl Fn(Scope, &mut App) + Clone + 'static,
+) -> Div {
+    let all = matches!(scope.projects, ForProjects::AllBut(_));
+    let some_off = places.iter().any(|p| !scope.in_project(&p.ids));
+    let first = if all && some_off { "All but some" } else { "All projects" };
+    let (was, own, act) = (scope.clone(), places.to_vec(), set.clone());
+    let options = [(first, all), ("Only some", !all)];
+    let which = segmented("lib-scope-projects", &options, t, move |i, _, cx| {
+        let next = with_projects(&was, i == 1, &own);
+        if next != was {
+            act(next, cx);
+        }
+    });
+    let boxes = places.iter().enumerate().map(|(at, place)| {
+        let (was, ids, act) = (scope.clone(), place.ids.clone(), set.clone());
+        let on = scope.in_project(&place.ids);
+        let boxed = Checkbox::new(("lib-scope-project", at), on).title(place.name.clone());
+        let boxed = boxed.dense().on_toggle(move |on, _, cx| {
+            let mut next = was.clone();
+            next.set_project(&ids, *on);
+            act(next, cx);
+        });
+        div().debug_selector(move || format!("lib-scope-project-{at}")).child(boxed)
+    });
+    let list = div().flex().flex_col().gap(px(6.0)).py(px(2.0)).children(boxes);
+    let list = match scroll {
+        Some(scroll) => {
+            let list = ScrollArea::new("lib-scope-list", scroll).fit().child(list);
+            div().max_h(px(PROJECTS_MAX)).flex().flex_col().child(list)
+        }
+        None => list,
+    };
+    let (later, color) = match (all, nowhere(scope, places)) {
+        (_, true) => ("No project gets it", t.warning),
+        (true, _) => ("New projects get it too", t.text_faint),
+        (false, _) => ("New projects do not get it", t.text_faint),
+    };
+    let later = div()
+        .debug_selector(|| "lib-scope-later".into())
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(color))
+        .child(later);
+    let column = div().flex().flex_col().gap(px(tokens::SPACE_SM));
+    column.child(div().flex().child(which)).child(list).child(later)
+}
+
+/// The choice in the install dialog: a line that says who gets the entry, and under it, once
+/// opened, the two choices.
 pub(super) struct ScopePick {
     pub(super) scope: Scope,
-    /// Whether the agents can be chosen: a skill and a plugin are Claude Code's.
-    agents: bool,
-    /// Whether the projects can: the skills are in one folder, which every project gets.
-    projects: bool,
+    /// A skill or a plugin; `None`: a server.
+    kind: Option<Kind>,
     places: Vec<Place>,
     open: bool,
     scroll: ScrollHandle,
 }
 
 impl ScopePick {
-    /// `kind`: a skill or a plugin; `None`: a server. `open`: the choices show from the start.
     pub(super) fn new(
         scope: Scope,
         kind: Option<Kind>,
         places: Vec<Place>,
-        open: bool,
         cx: &mut App,
     ) -> Entity<Self> {
-        let named = |p: &Place| {
-            let default = matches!(scope.projects, ForProjects::AllBut(_));
-            scope.in_project(&p.ids) != default
-        };
-        // A hidden one shows where the entry names it, so that it can be taken off again.
-        let places: Vec<Place> = places.into_iter().filter(|p| !p.hidden || named(p)).collect();
-        let (agents, projects) = (kind.is_none(), kind != Some(Kind::Skill) && !places.is_empty());
-        cx.new(|_| ScopePick { scope, agents, projects, places, open, scroll: ScrollHandle::new() })
+        let places = Place::to_choose(places, &scope);
+        cx.new(|_| ScopePick { scope, kind, places, open: false, scroll: ScrollHandle::new() })
+    }
+
+    fn agents(&self, cx: &App) -> Vec<(&'static str, &'static str)> {
+        agents(self.kind, &self.scope, cx)
     }
 
     /// Why the entry cannot be kept so: nobody would get it.
     pub(super) fn problem(&self, cx: &App) -> Option<&'static str> {
-        if self.agents && !agents(&self.scope, cx).iter().any(|(id, _)| self.scope.for_agent(id)) {
+        let choice = self.kind.is_none();
+        if choice && !self.agents(cx).iter().any(|(id, _)| self.scope.for_agent(id)) {
             return Some("Choose at least one agent.");
         }
-        let nowhere = matches!(&self.scope.projects, ForProjects::Only(only) if only.is_empty());
+        let nowhere = !self.places.is_empty() && nowhere(&self.scope, &self.places);
         nowhere.then_some("Choose at least one project.")
     }
 
     /// "All agents · All projects", or what of them.
     fn line(&self, cx: &App) -> String {
-        let agents = agents(&self.scope, cx);
+        let agents = self.agents(cx);
         let on = agents.iter().filter(|(id, _)| self.scope.for_agent(id));
         let on: Vec<&str> = on.map(|(_, name)| *name).collect();
-        let who = match (self.agents, on.len()) {
-            (false, _) => "Claude Code".to_owned(),
-            (true, 0) => "No agent".to_owned(),
-            (true, n) if n == agents.len() => "All agents".to_owned(),
-            (true, _) => on.join(", "),
+        let who = match on.len() {
+            0 => "No agent".to_owned(),
+            n if n == agents.len() && self.kind.is_none() => "All agents".to_owned(),
+            _ => on.join(", "),
         };
         if self.places.is_empty() {
             return who;
         }
         let projects = Scope { agents_off: Default::default(), ..self.scope.clone() };
-        let projects = narrower(&projects, &self.places, cx);
+        let projects = narrower(self.kind, &projects, &self.places, cx);
         format!("{who} \u{b7} {}", projects.as_deref().unwrap_or("All projects"))
     }
 
     fn agent_boxes(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        let agents = agents(&self.scope, cx);
-        if !self.agents || agents.len() < 2 {
+        let agents = self.agents(cx);
+        if agents.len() < 2 {
             return None;
         }
         let boxes = agents.into_iter().enumerate().map(|(at, (id, name))| {
@@ -133,56 +227,25 @@ impl ScopePick {
     }
 
     fn project_boxes(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.projects {
+        if self.places.is_empty() {
             return None;
         }
-        let all = matches!(self.scope.projects, ForProjects::AllBut(_));
-        let pick = cx.listener(|this, only: &bool, _, cx| {
-            let none = Default::default();
-            let was_all = matches!(this.scope.projects, ForProjects::AllBut(_));
-            if was_all == *only {
-                this.scope.projects = match only {
-                    true => ForProjects::Only(none),
-                    false => ForProjects::AllBut(none),
-                };
-                cx.notify();
-            }
-        });
-        let which = segmented(
-            "lib-scope-projects",
-            &[("All projects", all), ("Only some", !all)],
-            t,
-            move |i, window, cx| pick(&(i == 1), window, cx),
-        );
-        let boxes = self.places.iter().enumerate().map(|(at, place)| {
-            let toggle = cx.listener(move |this, on: &bool, _, cx| {
-                let ids = this.places[at].ids.clone();
-                this.scope.set_project(&ids, *on);
+        let this = cx.weak_entity();
+        let set = move |scope: Scope, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.scope = scope;
                 cx.notify();
             });
-            let on = self.scope.in_project(&place.ids);
-            let boxed = Checkbox::new(("lib-scope-project", at), on).title(place.name.clone());
-            let boxed = boxed.dense().on_toggle(move |on, window, cx| toggle(on, window, cx));
-            div().debug_selector(move || format!("lib-scope-project-{at}")).child(boxed)
-        });
-        let list = div().flex().flex_col().gap(px(6.0)).py(px(2.0)).children(boxes);
-        let list = ScrollArea::new("lib-scope-list", &self.scroll).fit().child(list);
-        let list = div().max_h(px(PROJECTS_MAX)).flex().flex_col().child(list);
-        let later = match all {
-            true => "New projects get it too",
-            false => "New projects do not get it",
         };
-        let faint = div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint));
-        let column = div().flex().flex_col().gap(px(tokens::SPACE_SM));
-        let column = column.child(div().flex().child(which)).child(list).child(faint.child(later));
-        Some(div().child(field_label("Projects", t)).child(column))
+        let choice = project_choice(&self.scope, &self.places, Some(&self.scroll), t, set);
+        Some(div().child(field_label("Projects", t)).child(choice))
     }
 }
 
 impl Render for ScopePick {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let choices = self.projects || self.agents && agents(&self.scope, cx).len() > 1;
+        let choices = !self.places.is_empty() || self.agents(cx).len() > 1;
         let change = (choices && !self.open).then(|| {
             let open = cx.listener(|this, _: &trunkr_ui::Pressed, _, cx| {
                 this.open = true;

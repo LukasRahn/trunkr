@@ -195,7 +195,7 @@ impl Workspace {
         ]);
         let mut of_agents = Vec::new();
         of_agents.extend(self.about_row(&id, cx));
-        of_agents.extend(self.mcp_servers_row(&id, cx));
+        of_agents.extend(self.library_row(&id, cx));
         // "Sync Claude memory" (#280): this device's switch for its memory notes.
         of_agents.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
         if !of_agents.is_empty() {
@@ -345,18 +345,18 @@ impl Workspace {
         items
     }
 
-    /// "MCP servers…" of a project's menu (#631, with the MCP library): which of the installed
-    /// servers its agents get. Its value says how many it chose, or "All".
-    fn mcp_servers_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
+    /// "Library…" of a project's menu: all that is installed, with a tick for what its agents get.
+    /// Its value says how many that are, or "All".
+    fn library_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
         if !Flags::this_build().mcp_library {
             return None;
         }
         let project = self.projects.built.iter().find(|p| p.entries.iter().any(|e| e == id))?;
-        let gets = self.project_servers(&project.entries, cx);
+        let gets = self.project_entries(&project.entries, cx);
         let value = gets.map_or_else(|| "All".to_owned(), |n| n.to_string());
         let id = id.to_owned();
-        let act: Act = Box::new(move |ws, window, cx| ws.ask_project_servers(&id, window, cx));
-        Some(item("MCP servers\u{2026}", act, cx).right(value))
+        let act: Act = Box::new(move |ws, window, cx| ws.show_project_library(&id, window, cx));
+        Some(item("Library\u{2026}", act, cx).right(value))
     }
 }
 
@@ -457,30 +457,37 @@ mod tests {
         });
     }
 
-    /// #631: a project's menu has "MCP servers…", which says how many it chose and opens the dialog
-    /// that chooses them.
+    /// A project's menu has "Library…", which says how many of the installed entries it gets and
+    /// opens the Library with a tick for each.
     #[gpui::test]
-    fn a_projects_menu_chooses_its_mcp_servers(cx: &mut TestAppContext) {
+    fn a_projects_menu_opens_the_library_on_it(cx: &mut TestAppContext) {
         if !Flags::this_build().mcp_library {
             return;
         }
         let entries = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
         let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
         let row = |cx: &mut gpui::VisualTestContext| {
-            change(&view, cx, |ws, _, cx| among(ws.workspace_menu_items("a", cx), &["MCP"]))
+            change(&view, cx, |ws, _, cx| among(ws.workspace_menu_items("a", cx), &["Library"]))
         };
-        assert_eq!(row(cx), ["MCP servers\u{2026} [All]"]);
+        assert_eq!(row(cx), ["Library\u{2026} [All]"]);
         cx.update(|_, cx| {
-            let server = |id: &str| json!({"id": id, "name": id, "url": "https://mcp.example.com"});
-            let servers = ["git", "time", "notes"].map(server);
+            let server = |id: &str, but: &[&str]| {
+                json!({"id": id, "name": id, "on": true,
+                "url": "https://mcp.example.com", "projects": {"but": but}})
+            };
+            let servers = [server("git", &[]), server("time", &["b"]), server("notes", &["a"])];
             crate::config::set_setting(cx, trunkr_core::mcp_library::KEY, json!(servers));
-            let chosen = ["git".to_owned(), "time".to_owned()];
-            crate::mcp_library::choose_for_project(cx, &["a".to_owned()], &chosen);
         });
-        assert_eq!(row(cx), ["MCP servers\u{2026} [2]"]);
+        assert_eq!(row(cx), ["Library\u{2026} [2]"]);
         let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));
-        pick(items, "MCP servers\u{2026}", cx);
-        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 1));
+        pick(items, "Library\u{2026}", cx);
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).on_library()));
+        let ticks = ["git", "time", "notes"].map(|id| format!("lib-tick-server-{id}"));
+        for tick in ticks {
+            let tick: &'static str = tick.leak();
+            assert!(cx.debug_bounds(tick).is_some(), "{tick}");
+        }
     }
 
     /// A new name reaches the entry and its open tab.

@@ -51,6 +51,10 @@ impl Workspace {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let ssh = p.launch.ssh.is_some();
         let next = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
+        if info.status == Status::Exited || info.key == Some(Key::Idle) {
+            // The next one in the pane loads what there is then.
+            p.agent.had = None;
+        }
         if next.is_none() && info.status == Status::Exited {
             // Its shell ended: the last screen stays, and the name it is known by.
             p.agent.remembered = None;
@@ -229,6 +233,7 @@ impl Workspace {
         let quits = self.quit.under_way;
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
         if in_codex(p) && !quits {
+            p.agent.had = None;
             p.limit.over();
             self.set_conversation(pane, None, None, cx);
         }

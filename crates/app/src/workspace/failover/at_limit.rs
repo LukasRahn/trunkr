@@ -373,7 +373,8 @@ impl Workspace {
             Phase::Counting(Count { name: to, .. }) => {
                 Some(format!("Limit reached \u{b7} switching to {to}"))
             }
-            Phase::Moving { to, .. } | Phase::Arriving { to, told: false, .. } => {
+            Phase::Moving { to: None, .. } => Some("Restarting".to_owned()),
+            Phase::Moving { to: Some(to), .. } | Phase::Arriving { to, told: false, .. } => {
                 Some(format!("Switching to {to}"))
             }
             Phase::Arriving { to, told: true, .. } => Some(format!("Did not go on under {to}")),

@@ -8,6 +8,9 @@
 //! fails, it goes on where it was, so there is always an agent in it. A quit in between waits for
 //! nothing: the old files are only read, and the pane is saved under the account whose files are
 //! whole.
+//!
+//! A move to the account the pane has is a restart of its agent: the same way, so it loads what the
+//! Library has by now and goes on with its conversation.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -20,7 +23,7 @@ use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::Prepare;
 pub(super) use trunkr_pulse::agent_session::Say;
-use trunkr_pulse::agent_session::{Thread, move_lines};
+use trunkr_pulse::agent_session::{Thread, move_lines, starts_agent};
 use trunkr_pulse::carry::{Move, Refused, Side};
 
 use super::{Message, Workspace};
@@ -39,8 +42,9 @@ pub(super) enum Phase {
     Checking(Stop),
     /// The card over it counts down to the switch.
     Counting(Count),
-    /// To `to`, from the first look whether it can go until its program starts there.
-    Moving { to: String, say: Say },
+    /// To the account `to` (`None`: its own, it only starts again), from the first look whether it
+    /// can go until its program starts there.
+    Moving { to: Option<String>, say: Say },
     /// Its program started under `to`, and `agent` is to go on there: nothing was heard of it yet.
     /// `told`: the user knows, as that took too long.
     Arriving { to: String, agent: Agent, since: Instant, told: bool },
@@ -91,22 +95,40 @@ pub(super) struct Continue {
     say: Say,
     /// The folder the agent finds it from.
     folder: Option<PathBuf>,
-    /// Nobody picked the switch: to the agents nothing ended here.
+    /// To the agents nothing ended here: nobody picked the switch, or it only started again.
     pub(super) by_itself: bool,
+    /// Nothing was said in it yet, so there is none to go on with: the agent starts as it began.
+    fresh: bool,
 }
 
 impl Continue {
     /// `launch` starts the agent with the conversation, and nothing else: a command the pane holds
     /// back waits no longer, and what it starts beside the agent ran already. Not without the
-    /// account: the shell says so, and nothing is typed.
-    pub(super) fn apply(self, launch: &mut Launch) -> Option<Thread> {
+    /// account: the shell says so, and nothing is typed. The agent, and the conversation it is in.
+    pub(super) fn apply(self, launch: &mut Launch) -> Option<(&'static AgentDef, Option<Thread>)> {
         let def = agents::find(self.thread.agent.name()).filter(|_| launch.account_error.is_none());
-        launch.lines = move_lines(def?, &launch.lines, &self.thread.id, self.say)?;
+        let def = def?;
+        match self.fresh {
+            // The pane's own line, or the agent alone in a pane it was started in by hand.
+            true if starts_agent(def, &launch.lines) => return Some((def, None)),
+            true => launch.lines = vec![def.commands[0].to_owned()],
+            false => {
+                launch.lines = move_lines(def, &launch.lines, &self.thread.id, self.say)?;
+            }
+        }
         launch.held = None;
         if let Some(folder) = self.folder {
             launch.spec.cwd = folder;
         }
-        Some(self.thread)
+        Some((def, (!self.fresh).then_some(self.thread)))
+    }
+}
+
+/// What did not work: the way to account `to`, or the restart under its own (`None`).
+fn could_not(to: Option<&str>, why: &Stays) -> String {
+    match to {
+        Some(to) => format!("Could not switch to {to}: {why}"),
+        None => format!("Could not restart: {why}"),
     }
 }
 
@@ -114,8 +136,9 @@ impl Workspace {
     /// Pane `pane`'s agent starts again under account `to` (`None`: System) and goes on with its
     /// conversation; `say` is what it hears there. The pane keeps its place, name, colour, size and
     /// queued prompts. Where the conversation cannot go along nothing ends, and a message says why.
-    /// Without one the pane just restarts under an account that was picked. Not a pane that runs on
-    /// a server, nor one that is on its way already.
+    /// Without one the pane just restarts under an account that was picked, and the agent as it
+    /// began under the one it has. Not a pane that runs on a server, nor one that is on its way
+    /// already.
     pub(super) fn move_pane(
         &mut self,
         pane: PaneId,
@@ -129,16 +152,23 @@ impl Workspace {
             return;
         }
         let was = p.view.entity_id();
-        let name = self.account_label(to.as_deref());
+        // Under the account it has it starts again, no more.
+        let again = p.launch.account == to;
+        let name = (!again).then(|| self.account_label(to.as_deref()));
         // Whoever picks an account has taken over.
         if say == Say::Nothing {
             self.leave_switch(pane, cx);
         }
         let check = match self.check_move(pane, to.as_deref(), cx) {
             Some(Ok(check)) => check,
-            Some(Err(why)) => return self.stays(pane, &name, &why, say, window, cx),
+            Some(Err(why)) => return self.stays(pane, name.as_deref(), &why, say, window, cx),
+            // Nothing to go on with, and no other account to have.
+            None if again => return,
             None if say == Say::Nothing => return self.switch_account(pane, to, window, cx),
-            None => return self.stays(pane, &name, &Stays::NoConversation, say, window, cx),
+            None => {
+                let why = Stays::NoConversation;
+                return self.stays(pane, name.as_deref(), &why, say, window, cx);
+            }
         };
         self.failover.insert(pane, Phase::Moving { to: name.clone(), say });
         cx.notify();
@@ -158,11 +188,14 @@ impl Workspace {
                         // Nobody said a word there: nothing is lost with it.
                         Err(Stays::NoConversation) if say == Say::Nothing => {
                             ws.failover.remove(&pane);
-                            ws.switch_account(pane, to.clone(), window, cx);
+                            match again {
+                                true => ws.start_over(pane, window, cx),
+                                false => ws.switch_account(pane, to.clone(), window, cx),
+                            }
                             None
                         }
                         Err(why) => {
-                            ws.stays(pane, &name, &why, say, window, cx);
+                            ws.stays(pane, name.as_deref(), &why, say, window, cx);
                             None
                         }
                     }
@@ -179,18 +212,24 @@ impl Workspace {
                     if !ws.moves(pane, was) {
                         return;
                     }
-                    let (thread, folder) = (it.thread().clone(), it.folder.clone());
-                    let by_itself = say == Say::Continue;
+                    let thread = it.thread().clone();
+                    // Where it does not say, the one the pane was in.
+                    let folder = it.folder.clone();
+                    let folder = folder.or_else(|| Some(ws.panes.get(&pane)?.cwd.clone()));
+                    let by_itself = say == Say::Continue || again;
                     match copied {
                         Ok(()) => {
                             ws.edit_leaf(pane, |tabs| tabs.set_account(pane, to.as_deref()));
                             let launch = PaneLaunch { account: to, ..launch };
-                            let on = Continue { thread: thread.clone(), say, folder, by_itself };
+                            let on = thread.clone();
+                            let on = Continue { thread: on, say, folder, by_itself, fresh: false };
                             ws.put_in_place(pane, launch, on, window, cx);
-                            if by_itself {
-                                ws.await_word(pane, name, thread.agent, cx);
-                            } else {
-                                ws.hint(pane, format!("Now on {name}"), false, cx);
+                            match name {
+                                None => ws.hint(pane, "Restarted".to_owned(), false, cx),
+                                Some(name) if by_itself => {
+                                    ws.await_word(pane, name, thread.agent, cx)
+                                }
+                                Some(name) => ws.hint(pane, format!("Now on {name}"), false, cx),
                             }
                             // Until the session has the new account, a start finds the old one, and
                             // announces the switch again.
@@ -198,14 +237,16 @@ impl Workspace {
                         }
                         Err(why) => {
                             settle_switch(&thread, cx);
-                            let on = Continue { thread, say: Say::Nothing, folder, by_itself };
+                            let say_on = Say::Nothing;
+                            let on =
+                                Continue { thread, say: say_on, folder, by_itself, fresh: false };
                             ws.put_in_place(pane, launch, on, window, cx);
                             // It is where it was, at its limit too.
                             if let Some(p) = ws.panes.get_mut(&pane) {
                                 p.limit.wait_at(met);
                             }
                             let why = Stays::Because(why.to_string());
-                            ws.stays(pane, &name, &why, say, window, cx);
+                            ws.stays(pane, name.as_deref(), &why, say, window, cx);
                         }
                     }
                 })
@@ -224,10 +265,11 @@ impl Workspace {
     ) -> Option<Result<Check, Stays>> {
         let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
         let thread = p.agent.remembered.clone()?;
-        // An account of another agent's: this one's conversation has no place there.
+        // An account of another agent's: this one's conversation has no place there. The one the
+        // pane has changes nothing for it.
         let theirs =
             to.is_none_or(|id| self.launcher.account_agent(id) == Some(thread.agent.name()));
-        if !theirs {
+        if !theirs && to != p.launch.account.as_deref() {
             return None;
         }
         // Without its account a pane runs as System.
@@ -303,6 +345,26 @@ impl Workspace {
         Some((self.panes.get(&pane)?.view.entity_id(), launch))
     }
 
+    /// Pane `pane`'s agent starts again as it began, in its place and folder: nothing was said in
+    /// its conversation yet. Who has the keys keeps them.
+    fn start_over(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.has_keys(pane, window, cx);
+        let Some(thread) = self.panes.get(&pane).and_then(|p| p.agent.remembered.clone()) else {
+            return;
+        };
+        // Its subscription goes with it, so the old shell's end closes nothing.
+        let Some(old) = self.panes.remove(&pane) else { return };
+        let (launch, folder) = (old.launch.clone(), Some(old.cwd.clone()));
+        drop(old);
+        self.launcher.ssh_ended(pane);
+        self.ssh_panes.remove(&pane);
+        let on = Continue { thread, say: Say::Nothing, folder, by_itself: true, fresh: true };
+        self.start_pane_on(pane, launch, Some(on), window, cx);
+        self.keep_keys(pane, typing, window, cx);
+        self.hint(pane, "Restarted".to_owned(), false, cx);
+        cx.notify();
+    }
+
     /// The way ends: pane `pane` starts with `launch` and goes on with `on`.
     fn put_in_place(
         &mut self,
@@ -336,7 +398,7 @@ impl Workspace {
     fn stays(
         &mut self,
         pane: PaneId,
-        to: &str,
+        to: Option<&str>,
         why: &Stays,
         say: Say,
         window: &Window,
@@ -346,28 +408,31 @@ impl Workspace {
         match say {
             Say::Nothing => self.say_stays(pane, to, why, cx),
             Say::Continue => {
-                let line = format!("Could not switch to {to}: {why}");
-                self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
+                let title = self.pane_label(pane, cx).to_string();
+                self.tell_limit(pane, title, could_not(to, why), window, cx);
             }
         }
     }
 
-    /// Pane `pane` stays with its account.
+    /// Pane `pane` stays with its account; `to` as [`Phase::Moving`] has it.
     pub(super) fn say_stays(
         &mut self,
         pane: PaneId,
-        to: &str,
+        to: Option<&str>,
         why: &Stays,
         cx: &mut Context<Self>,
     ) {
-        let line = format!("Could not switch to {to}: {why}");
-        self.say(Message::failed(self.pane_label(pane, cx).to_string(), line).pane(pane), cx);
+        let title = self.pane_label(pane, cx).to_string();
+        self.say(Message::failed(title, could_not(to, why)).pane(pane), cx);
     }
 
     /// What lies over pane `pane` while it is on its way.
     pub(super) fn cover_text(&self, pane: PaneId) -> Option<String> {
         let Phase::Moving { to, .. } = self.failover.get(&pane)? else { return None };
-        Some(format!("Switching to {to}\u{2026}"))
+        Some(match to {
+            Some(to) => format!("Switching to {to}\u{2026}"),
+            None => "Restarting\u{2026}".to_owned(),
+        })
     }
 
     /// Whether pane `pane` waits at its plan's limit, or a switch the user did not ask for holds it:

@@ -1772,8 +1772,8 @@ impl Workspace {
         let workspace = self.workspace_launch(id, cx);
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
-        let thread = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
-        let agent = thread.as_ref().and_then(|t| trunkr_core::agents::find(t.agent.name()));
+        let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
+        let (agent, thread) = goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
         let label = self.launcher.ssh_label(&launch, &profiles);
         let pending = Shell::pending(&launched, label.clone(), theme).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);

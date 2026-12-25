@@ -56,6 +56,8 @@ pub(super) struct PaneAgent {
     pub(super) codex_turn: Option<CodexTurn>,
     /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
     pub(super) end_watched: bool,
+    /// What of the Library it loaded when it started, once that changed since.
+    pub(super) had: Option<super::library::Loads>,
 }
 
 impl PaneAgent {

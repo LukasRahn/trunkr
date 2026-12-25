@@ -20,12 +20,14 @@
 //! What is installed is this device's ([`Kind::key`]): never synced. The files
 //! are in the data folder, the skills together in one plugin folder of Trunkr's
 //! ([`SKILLS_DIR`]), each plugin in a folder of its own under [`PLUGINS_DIR`]; a pane's
-//! `CLAUDE_CODE_PLUGIN_DIRS` names them ([`plugin_folders`]). Nothing goes into `~/.claude`.
+//! `CLAUDE_CODE_PLUGIN_DIRS` names them. A project that gets some of the skills names a folder with
+//! copies of those ([`set_dir`]). Nothing goes into `~/.claude`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::library_scope::Scope;
@@ -890,8 +892,29 @@ pub struct Installed {
     /// Where it is from: the repository and the commit that was installed.
     pub repo: String,
     pub sha: String,
+    /// The SHA-256 of the manifest it was installed from, and what the list said it brings
+    /// ([`Item::brings`]); nothing of an install from before these were kept.
+    pub manifest: Option<String>,
+    pub brings: Vec<String>,
+    /// When it was installed, in ms since the epoch.
+    pub at: Option<u64>,
     /// Which projects get it (and which agents: Claude Code or none).
     pub scope: Scope,
+}
+
+/// The texts of the list at `key`, each fit to show on a line.
+fn lines_of(v: &Value, key: &str) -> Vec<String> {
+    let lines = v.get(key).and_then(Value::as_array).into_iter().flatten();
+    lines.filter_map(Value::as_str).filter(|l| plain(l, 8000)).map(str::to_owned).collect()
+}
+
+/// What an update changes in what a skill or plugin brings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// All that the new one brings, each with whether it is new.
+    pub brings: Vec<(String, bool)>,
+    /// What it no longer brings.
+    pub gone: Vec<String>,
 }
 
 impl Installed {
@@ -904,6 +927,9 @@ impl Installed {
             dir: item.dir.clone(),
             repo: item.repo.clone(),
             sha: item.sha.clone(),
+            manifest: Some(item.manifest.clone()),
+            brings: item.brings(),
+            at: None,
             scope: Scope::default(),
         }
     }
@@ -916,6 +942,9 @@ impl Installed {
             dir: text(v, "dir").filter(|d| id_ok(d))?.to_owned(),
             repo: text(v, "repo").filter(|r| repo_ok(r))?.to_owned(),
             sha: text(v, "sha").filter(|s| sha_ok(s))?.to_owned(),
+            manifest: text(v, "manifest").filter(|m| sha256_ok(m)).map(str::to_owned),
+            brings: lines_of(v, "brings"),
+            at: v.get("at").and_then(Value::as_u64),
             scope: Scope::from_json(v),
         })
     }
@@ -931,6 +960,15 @@ impl Installed {
         ] {
             out.insert(key.into(), json!(value));
         }
+        if let Some(manifest) = &self.manifest {
+            out.insert("manifest".into(), json!(manifest));
+        }
+        if !self.brings.is_empty() {
+            out.insert("brings".into(), json!(self.brings));
+        }
+        if let Some(at) = self.at {
+            out.insert("at".into(), json!(at));
+        }
         self.scope.put(&mut out);
         Value::Object(out)
     }
@@ -938,6 +976,36 @@ impl Installed {
     /// Where it is from, as its row says it.
     pub fn source(&self) -> String {
         format!("{} @ {}", self.repo, &self.sha[..7])
+    }
+
+    /// Whether `listed`, its entry in this build's list, is another than what is installed: at
+    /// another commit, or with other files. One whose manifest was not kept goes by the commit.
+    pub fn has_update(&self, listed: &Item) -> bool {
+        listed.kind == self.kind
+            && listed.id == self.id
+            && (listed.sha != self.sha
+                || self.manifest.as_ref().is_some_and(|had| *had != listed.manifest))
+    }
+
+    /// What it brings, as installed: what was kept of the list then, else what `listed`, its entry
+    /// in this build's list, says of the very same commit. Of another nothing is known.
+    pub fn brought(&self, listed: Option<&Item>) -> Vec<String> {
+        if self.manifest.is_some() {
+            return self.brings.clone();
+        }
+        listed.filter(|item| !self.has_update(item)).map(Item::brings).unwrap_or_default()
+    }
+
+    /// What installing `listed` over it changes in what it brings. Of an install that did not
+    /// keep that ([`Installed::manifest`]) nothing is known to be new or gone.
+    pub fn changed(&self, listed: &Item) -> Changed {
+        let (now, kept) = (listed.brings(), self.manifest.is_some());
+        let gone = self.brings.iter().filter(|line| !now.contains(line)).cloned().collect();
+        let new = |line: String| {
+            let new = kept && !self.brings.contains(&line);
+            (line, new)
+        };
+        Changed { brings: now.into_iter().map(new).collect(), gone }
     }
 
     /// Its folder in the data folder `data`.
@@ -979,11 +1047,23 @@ pub fn to_setting(list: &[Installed]) -> Value {
     Value::Array(list.iter().map(Installed::to_json).collect())
 }
 
-/// The plugin folders a pane's Claude Code gets for what is installed, in the data folder
-/// `data`: the one that holds the skills when there is a skill, and each plugin's own.
-pub fn plugin_folders(data: &Path, skills: &[Installed], plugins: &[Installed]) -> Vec<PathBuf> {
-    let skills = (!skills.is_empty()).then(|| skills_dir(data));
-    skills.into_iter().chain(plugins.iter().map(|p| p.folder(data))).collect()
+/// Where the folders for some of the skills are, in the data folder `data` ([`set_dir`]).
+pub fn sets_dir(data: &Path) -> PathBuf {
+    data.join(format!("{SKILLS_DIR}-sets"))
+}
+
+/// The plugin folder that holds `skills` alone, for a project that does not get all that are
+/// installed: each distinct set has one, named by what is in it, so an updated skill makes a new
+/// one. Its last part is [`SKILLS_DIR`] too: a skill keeps its name in every set.
+pub fn set_dir(data: &Path, skills: &[&Installed]) -> PathBuf {
+    let mut parts: Vec<String> = skills
+        .iter()
+        .map(|s| format!("{} {} {}", s.dir, s.sha, s.manifest.as_deref().unwrap_or_default()))
+        .collect();
+    parts.sort();
+    let hash = Sha256::digest(parts.join("\n").as_bytes());
+    let name: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    sets_dir(data).join(name).join(SKILLS_DIR)
 }
 
 /// Whether `folder`, an entry of an inherited `CLAUDE_CODE_PLUGIN_DIRS`, is one a Trunkr made
@@ -1608,16 +1688,6 @@ mod tests {
         let data = Path::new("/data");
         assert_eq!(pdf.folder(data), data.join(SKILLS_DIR).join("skills/pdf"));
         assert_eq!(tools.folder(data), data.join(PLUGINS_DIR).join("acme-tools"));
-        assert_eq!(
-            plugin_folders(data, std::slice::from_ref(&pdf), std::slice::from_ref(&tools)),
-            [data.join(SKILLS_DIR), data.join(PLUGINS_DIR).join("acme-tools")]
-        );
-        assert_eq!(plugin_folders(data, &[], &[]), Vec::<PathBuf>::new());
-        assert_eq!(
-            plugin_folders(data, &[], &[tools]).len(),
-            1,
-            "no skills folder without a skill"
-        );
         // Out of shape, or a folder taken: left out, so nothing is named that is not there.
         let mut odd = pdf.to_json();
         odd["dir"] = json!("../../outside");
@@ -1645,6 +1715,58 @@ mod tests {
         serde_json::from_str::<Value>(&skills_plugin_json()).unwrap();
     }
 
+    /// 1.10: an entry has an update when the list names another commit or other files for it. What
+    /// it brings more, or no longer, is told only where that was kept at its install.
+    #[test]
+    fn an_update_is_another_commit_or_other_files() {
+        let listed = one(Kind::Plugin, plugin()).unwrap();
+        let mut had = Installed::of(&listed);
+        assert!(!had.has_update(&listed));
+        assert_eq!(had.changed(&listed).gone, Vec::<String>::new());
+        assert!(had.changed(&listed).brings.iter().all(|(_, new)| !new));
+        let mut newer = listed.clone();
+        newer.sha = "0".repeat(40);
+        assert!(had.has_update(&newer));
+        let mut other = listed.clone();
+        other.manifest = "cd".repeat(32);
+        (other.has.monitors, other.has.mcp) = (true, false);
+        assert!(had.has_update(&other));
+        let changed = had.changed(&other);
+        let new: Vec<&str> =
+            changed.brings.iter().filter(|(_, new)| *new).map(|(l, _)| l.as_str()).collect();
+        assert_eq!(new, ["Monitors: commands that run in the background"]);
+        assert_eq!(changed.gone, ["MCP servers of its own"]);
+        assert_eq!(had.brought(Some(&other)), listed.brings(), "what is installed, not the newer");
+        assert_eq!(had.brought(None), listed.brings());
+        // From before the manifest and what it brings were kept: by its commit, and nothing told.
+        (had.manifest, had.brings) = (None, Vec::new());
+        let stored = to_setting(std::slice::from_ref(&had));
+        let read = installed(Some(&json!({Kind::Plugin.key(): stored})), Kind::Plugin);
+        assert_eq!(read, std::slice::from_ref(&had));
+        assert!(!had.has_update(&other) && had.has_update(&newer));
+        assert!(had.changed(&other).brings.iter().all(|(_, new)| !new));
+        assert_eq!(had.brought(Some(&listed)), listed.brings());
+        assert!(had.brought(Some(&newer)).is_empty() && had.brought(None).is_empty());
+        assert!(!had.has_update(&one(Kind::Skill, skill()).unwrap()), "another entry");
+    }
+
+    /// 1.4: each distinct set of skills has a folder of its own, an updated skill a new one.
+    #[test]
+    fn a_set_of_skills_is_named_by_what_is_in_it() {
+        let data = Path::new("/data");
+        let pdf = Installed::of(&one(Kind::Skill, skill()).unwrap());
+        let mut docx = pdf.clone();
+        (docx.id, docx.dir) = ("anthropics-docx".into(), "docx".into());
+        let both = set_dir(data, &[&pdf, &docx]);
+        assert_eq!(both, set_dir(data, &[&docx, &pdf]), "in any order");
+        assert_ne!(both, set_dir(data, &[&pdf]));
+        let mut newer = pdf.clone();
+        newer.sha = "0".repeat(40);
+        assert_ne!(set_dir(data, &[&newer]), set_dir(data, &[&pdf]));
+        assert!(both.starts_with(sets_dir(data)));
+        assert!(is_library_folder(&both.to_string_lossy()), "an app in a pane drops it too");
+    }
+
     /// An older install's folders whose move waits are what a pane loads and an install goes
     /// into, so nothing is in two places.
     #[test]
@@ -1655,7 +1777,6 @@ mod tests {
         assert_eq!(skills_dir(data), data.join(SKILLS_DIR));
         std::fs::create_dir(data.join(OLD_SKILLS_DIR)).unwrap();
         assert_eq!(pdf.folder(data), data.join(OLD_SKILLS_DIR).join("skills/pdf"));
-        assert_eq!(plugin_folders(data, &[pdf], &[]), [data.join(OLD_SKILLS_DIR)]);
         assert_eq!(plugins_dir(data), data.join(PLUGINS_DIR));
         std::fs::rename(data.join(OLD_SKILLS_DIR), data.join(SKILLS_DIR)).unwrap();
         assert_eq!(skills_dir(data), data.join(SKILLS_DIR));

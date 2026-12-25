@@ -1117,6 +1117,9 @@ fn drop_brief(card: &Card) {
 impl Workspace {
     /// Answers the agents' requests for as long as the window lives.
     pub(super) fn serve_agent_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(starts) = self.launcher.server_starts() {
+            crate::mcp_library::hear_starts(starts, cx);
+        }
         let Some(requests) = self.launcher.take_tool_requests() else { return };
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(request) = requests.recv().await {

@@ -1,6 +1,7 @@
 //! What is installed here, one row each: what it is, how it does, who gets it where that is not
-//! everybody, its switch, and Test and Remove under the mouse. A click opens its details. An empty
-//! Library says what there is to have, with a few entries to begin with.
+//! everybody, its switch, and Test and Remove under the mouse. A click opens its details. For one
+//! project ("Library…" in its menu) each row has a tick in place of the switch: whether that
+//! project gets it. An empty Library says what there is to have, with a few entries to begin with.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
@@ -8,18 +9,19 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Installed, Item, Kind};
-use trunkr_core::mcp_library::{Entry, Server};
+use trunkr_core::library_scope::Scope;
+use trunkr_core::mcp_library::{Entry, Server, update_of};
 use trunkr_core::mcp_probe::Verdict;
 use trunkr_ui::{
-    Button, ButtonVariant, HoverLook, MenuFamily, MenuItem, Pressed, Size, Switch, cut_text,
-    hovering, hsla, open_menu,
+    Button, ButtonVariant, Checkbox, HoverLook, MenuFamily, MenuItem, Pressed, Size, Switch,
+    cut_text, hovering, hsla, open_menu,
 };
 
 use super::catalog::Offer;
 use super::scope::{Place, narrower};
 use super::{
-    LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, quiet_icon, server_of, tagged,
-    tile, tile_with,
+    LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, quiet_icon, server_of,
+    set_scope, tagged, tile, tile_with,
 };
 use crate::config::setting;
 use crate::icons;
@@ -56,6 +58,8 @@ pub(super) enum Wants {
     Test,
     /// Its files again.
     Install,
+    /// What its list has for it by now.
+    Update,
 }
 
 impl State {
@@ -65,6 +69,14 @@ impl State {
 
     fn bad(line: impl Into<String>, wants: Option<Wants>) -> State {
         State { line: line.into(), bad: true, wants }
+    }
+
+    /// With the offer of its update, where nothing worse asks for something.
+    fn newer(mut self, update: bool) -> State {
+        if update && self.wants.is_none() {
+            self.wants = Some(Wants::Update);
+        }
+        self
     }
 }
 
@@ -112,10 +124,19 @@ struct Row {
     mine: Mine,
     name: String,
     state: State,
-    /// Who gets it, where that is not everybody.
-    scope: Option<String>,
+    scope: Scope,
     /// A server's switch.
     on: Option<bool>,
+}
+
+impl Mine {
+    /// A skill or a plugin; `None`: a server.
+    pub(super) fn kind(&self) -> Option<Kind> {
+        match self {
+            Mine::Server(_) => None,
+            Mine::Item(kind, _) => Some(*kind),
+        }
+    }
 }
 
 impl LibraryPage {
@@ -123,21 +144,25 @@ impl LibraryPage {
         let test = cx.try_global::<McpTests>().and_then(|tests| tests.of(&server.id));
         let missing = cx.try_global::<McpCatalog>().map_or(&[][..], |state| &state.missing);
         let about = listed_server(server, cx).map(|entry| entry.description.as_str());
-        server_state(server, about, test, self.health.locked.contains(&server.id), missing)
+        let locked = self.health.locked.contains(&server.id);
+        server_state(server, about, test, locked, missing).newer(newer(server, cx).is_some())
     }
 
     pub(super) fn state_of_item(&self, item: &Installed, cx: &App) -> State {
         let lists = cx.try_global::<Lists>();
         let gone = self.health.gone.contains(&(item.kind, item.id.clone()));
         let install = lists.and_then(|lists| lists.install_of(item.kind, &item.id));
-        item_state(item, listed(item.kind, &item.id, cx), gone, install)
+        let listed = listed(item.kind, &item.id, cx);
+        // Not while it installs: that is the update.
+        let update = install != Some(&None) && listed.is_some_and(|new| item.has_update(new));
+        item_state(item, listed, gone, install).newer(update)
     }
 
-    fn server_rows(&self, query: &str, places: &[Place], cx: &App) -> Vec<Row> {
+    fn server_rows(&self, query: &str, cx: &App) -> Vec<Row> {
         let servers = app::servers(cx).into_iter().filter(|server| finds(query, server, cx));
         let row = |server: Server| Row {
             state: self.state_of(&server, cx),
-            scope: narrower(&server.scope, places, cx),
+            scope: server.scope,
             on: Some(server.on),
             mine: Mine::Server(server.id),
             name: server.name,
@@ -145,13 +170,12 @@ impl LibraryPage {
         servers.map(row).collect()
     }
 
-    fn item_rows(&self, kind: Kind, query: &str, places: &[Place], cx: &App) -> Vec<Row> {
+    fn item_rows(&self, kind: Kind, query: &str, cx: &App) -> Vec<Row> {
         let items = lib::installed(cx, kind).into_iter();
         let items = items.filter(|item| finds_item(query, item, cx));
         let row = |item: Installed| Row {
             state: self.state_of_item(&item, cx),
-            // An agent it is not for is no news: they are Claude Code's.
-            scope: narrower(&item.scope, places, cx),
+            scope: item.scope,
             on: None,
             mine: Mine::Item(item.kind, item.id),
             name: item.name,
@@ -182,9 +206,10 @@ impl LibraryPage {
             return self.render_empty(width, t, cx);
         }
         let places = self.places(cx);
-        let servers = self.server_rows(&query, &places, cx);
-        let skills = self.item_rows(Kind::Skill, &query, &places, cx);
-        let plugins = self.item_rows(Kind::Plugin, &query, &places, cx);
+        let project = self.project_place(cx);
+        let servers = self.server_rows(&query, cx);
+        let skills = self.item_rows(Kind::Skill, &query, cx);
+        let plugins = self.item_rows(Kind::Plugin, &query, cx);
         let none = servers.is_empty() && skills.is_empty() && plugins.is_empty();
         let mut page = div();
         let mut first = true;
@@ -192,10 +217,16 @@ impl LibraryPage {
             if rows.is_empty() {
                 continue;
             }
-            let rows = rows.into_iter().map(|row| self.row(row, t, cx)).collect();
+            let rows = rows.into_iter();
+            let rows = rows.map(|row| self.row(row, &places, project.as_ref(), t, cx)).collect();
             let title = heading(title, t).when(first, |d| d.pt(px(tokens::SPACE_XS)));
             page = page.child(title).child(group(rows, t));
             first = false;
+        }
+        if let Some(project) = project.as_ref().filter(|_| query.is_empty()) {
+            let text = format!("Agents in {} get what is ticked when they start.", project.name);
+            let text = faint(text, t).pt(px(tokens::SPACE_MD));
+            return page.child(text.debug_selector(|| "library-project-note".into()));
         }
         if query.is_empty() {
             return page
@@ -216,7 +247,15 @@ impl LibraryPage {
         page.children(nothing).children(more)
     }
 
-    fn row(&self, row: Row, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    /// `project`: the one whose entries are ticked, in place of the switches.
+    fn row(
+        &self,
+        row: Row,
+        places: &[Place],
+        project: Option<&Place>,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Row { mine, name, state, scope, on } = row;
         let key = key_of(&mine);
         let tag = format!("lib-mine-{key}");
@@ -228,6 +267,7 @@ impl LibraryPage {
                 Wants::Key => ("key", "Edit\u{2026}"),
                 Wants::Test => ("retest", "Test"),
                 Wants::Install => ("again", "Install again"),
+                Wants::Update => ("update", "Update\u{2026}"),
             };
             let mine = mine.clone();
             let press = cx.listener(move |page, _: &Pressed, window, cx| {
@@ -241,7 +281,7 @@ impl LibraryPage {
         });
         // Under the mouse, in the place of who gets it.
         let test = match &mine {
-            Mine::Server(_) if state.wants.is_none() => {
+            Mine::Server(_) if matches!(state.wants, None | Some(Wants::Update)) => {
                 let id = mine.clone();
                 let press = cx.listener(move |page, _: &Pressed, window, cx| {
                     cx.stop_propagation();
@@ -259,14 +299,27 @@ impl LibraryPage {
             page.ask_remove(&gone, window, cx);
         }));
         let remove = tagged(format!("lib-remove-{key}"), remove);
+        let room = if test.is_some() { 116.0 } else { 70.0 };
         let acts = div().flex().items_center().children(test).child(remove);
-        let room = if on.is_some() && state.wants.is_none() { 116.0 } else { 70.0 };
         let rest = div()
             .flex()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
-            .children(scope);
-        let switch = on.map(|on| {
+            .children(narrower(mine.kind(), &scope, places, cx));
+        let tick = project.map(|project| {
+            let on = scope.in_project(&project.ids);
+            let (mine, scope, ids) = (mine.clone(), scope.clone(), project.ids.clone());
+            let tick = Checkbox::new(SharedString::from(format!("lib-tick-{key}")), on).dense();
+            let tick = tick.on_toggle(move |on, _, cx| {
+                cx.stop_propagation();
+                let mut next = scope.clone();
+                next.set_project(&ids, *on);
+                set_scope(&mine, next, cx);
+            });
+            // Its own width: a checkbox keeps room for a title.
+            tagged(format!("lib-tick-{key}"), tick).w(px(15.0))
+        });
+        let switch = on.filter(|_| project.is_none()).map(|on| {
             let Mine::Server(id) = mine.clone() else { return div() };
             let switch = Switch::new(SharedString::from(format!("lib-on-{key}")), on);
             let switch = switch.on_toggle(move |on, _, cx| {
@@ -300,6 +353,7 @@ impl LibraryPage {
                     open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
+            .children(tick)
             .child(tile(&name, TILE, t).when(on == Some(false), |d| d.opacity(0.5)))
             .child(text)
             .child(swap(room, rest, acts))
@@ -328,6 +382,7 @@ impl LibraryPage {
                     app::test(cx, &server);
                 }
             }
+            (Wants::Update, mine) => self.ask_update(mine, window, cx),
             (Wants::Install, Mine::Item(kind, id)) => {
                 if let Some(item) = listed(*kind, id, cx).cloned() {
                     self.ask_item(item, window, cx);
@@ -347,12 +402,18 @@ impl LibraryPage {
                     let _ = page.update(cx, |page, cx| act(page, &mine, window, cx));
                 })
             };
-        let scope =
-            item("Who gets it\u{2026}", |page, mine, window, cx| page.ask_scope(mine, window, cx));
         let remove =
             item("Remove\u{2026}", |page, mine, window, cx| page.ask_remove(mine, window, cx));
-        let end = [MenuItem::Separator, remove.danger()];
-        match mine {
+        let update = match mine {
+            Mine::Server(id) => server_of(id, cx).is_some_and(|s| newer(&s, cx).is_some()),
+            Mine::Item(kind, id) => super::installed_of(*kind, id, cx)
+                .zip(listed(*kind, id, cx))
+                .is_some_and(|(had, new)| had.has_update(new)),
+        };
+        let update = update.then(|| {
+            item("Update\u{2026}", |page, mine, window, cx| page.ask_update(mine, window, cx))
+        });
+        let act = match mine {
             Mine::Server(id) => {
                 let on = server_of(id, cx).is_some_and(|server| server.on);
                 let test =
@@ -363,12 +424,16 @@ impl LibraryPage {
                 let id = id.clone();
                 let switch = if on { "Switch off" } else { "Switch on" };
                 let switch = MenuItem::item(switch, move |_, cx| app::switch(cx, &id, !on));
-                [test, edit, scope, switch].into_iter().chain(end).collect()
+                vec![test, edit, switch]
             }
-            // The skills are in one folder, which every project gets.
-            Mine::Item(Kind::Plugin, _) => std::iter::once(scope).chain(end).collect(),
-            Mine::Item(..) => end.into_iter().skip(1).collect(),
+            Mine::Item(..) => Vec::new(),
+        };
+        let mut items: Vec<MenuItem> = act.into_iter().chain(update).collect();
+        if !items.is_empty() {
+            items.push(MenuItem::Separator);
         }
+        items.push(remove.danger());
+        items
     }
 
     /// Trunkr's own tools: every agent has them, and Settings has their switch.
@@ -414,16 +479,12 @@ impl LibraryPage {
     /// installed and the file is not up to date.
     fn render_codex(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let here = crate::agents::found(cx).iter().any(|(def, _)| def.id == "codex");
-        if self.codex || !here {
+        if self.stock.codex || !here {
             return None;
         }
-        let update = Button::new("lib-codex-update", "Update Codex").size(Size::Compact).on_press(
-            cx.listener(|page, _, window, cx| {
-                crate::workspace::agent_asks::add_to_codex(window, cx);
-                page.codex = super::codex_current(cx);
-                cx.notify();
-            }),
-        );
+        let update = Button::new("lib-codex-update", "Update Codex")
+            .size(Size::Compact)
+            .on_press(cx.listener(|page, _: &Pressed, window, cx| page.update_codex(window, cx)));
         let text = cut_text("lib-codex-text", "Codex does not have these servers yet");
         let line = div()
             .debug_selector(|| "library-codex".into())
@@ -437,6 +498,13 @@ impl LibraryPage {
             .child(trunkr_ui::info_tip("lib-codex-tip", CODEX_TIP))
             .child(tagged("lib-codex-update", update));
         Some(line)
+    }
+
+    /// The user's click that writes Codex's file.
+    pub(super) fn update_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::workspace::agent_asks::add_to_codex(window, cx);
+        self.follow_stock(cx);
+        cx.notify();
     }
 
     /// Nothing is installed: what a server, a skill and a plugin are, a few to begin with, and
@@ -560,7 +628,7 @@ impl LibraryPage {
     }
 }
 
-const CODEX_TIP: &str = "Codex reads servers only from its own config.toml. Update writes an entry \
+pub(super) const CODEX_TIP: &str = "Codex reads servers only from its own config.toml. Update writes an entry \
                          for every program that is switched on and removes the ones that left; only \
                          entries that are Trunkr's are touched. A server at an address is not \
                          written there.";
@@ -588,6 +656,11 @@ pub(super) fn listed<'a>(kind: Kind, id: &str, cx: &'a App) -> Option<&'a Item> 
 pub(super) fn listed_server<'a>(server: &Server, cx: &'a App) -> Option<&'a Entry> {
     let id = server.catalog.as_ref()?;
     cx.try_global::<McpCatalog>()?.catalog.entries.iter().find(|entry| entry.id == *id)
+}
+
+/// The list's entry of installed `server`, where that names something else by now: its update.
+pub(super) fn newer<'a>(server: &Server, cx: &'a App) -> Option<&'a Entry> {
+    update_of(&cx.try_global::<McpCatalog>()?.catalog, server)
 }
 
 /// Whether a search for `query` finds installed `server`: by its name or what it runs, or as its
