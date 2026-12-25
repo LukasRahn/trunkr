@@ -286,10 +286,16 @@ impl Workspace {
         }
     }
 
-    /// Pane `pane`'s program starts under `to` now, and its agent is to go on there.
-    pub(super) fn await_word(&mut self, pane: PaneId, to: String, cx: &mut Context<Self>) {
+    /// Pane `pane`'s program starts under `to` now, and `agent` is to go on there.
+    pub(super) fn await_word(
+        &mut self,
+        pane: PaneId,
+        to: String,
+        agent: Agent,
+        cx: &mut Context<Self>,
+    ) {
         let since = cx.background_executor().now();
-        self.failover.insert(pane, Phase::Arriving { to, since, told: false });
+        self.failover.insert(pane, Phase::Arriving { to, agent, since, told: false });
         let main = self.main_window;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WORD).await;
@@ -308,16 +314,17 @@ impl Workspace {
     /// Pane `pane`'s agent has not gone on under its new account. The pane needs the user until it
     /// does: it may stand at a question.
     fn no_word(&mut self, pane: PaneId, window: &Window, cx: &mut Context<Self>) {
-        let Some(Phase::Arriving { to, told, .. }) = self.failover.get_mut(&pane) else { return };
+        let Some(Phase::Arriving { to, agent, told, .. }) = self.failover.get_mut(&pane) else {
+            return;
+        };
         if std::mem::replace(told, true) || self.quit.under_way {
             return;
         }
-        let to = to.clone();
+        let (to, agent) = (to.clone(), *agent);
         let Some(p) = self.panes.get(&pane) else { return };
-        let why = match (&p.account_error, &p.agent.remembered) {
-            (Some(e), _) => format!("{to} cannot start: {e}"),
-            (None, Some(thread)) => format!("{} did not go on", agent_name(thread.agent)),
-            (None, None) => "The agent did not go on".to_owned(),
+        let why = match &p.account_error {
+            Some(e) => format!("{to} cannot start: {e}"),
+            None => format!("{} did not go on", agent_name(agent)),
         };
         let line = format!("Could not switch to {to}: {why}");
         self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
@@ -334,13 +341,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Phase::Arriving { to, told, .. }) = self.failover.get(&pane) else { return };
-        let (to, told) = (to.clone(), *told);
-        let its_own = self
-            .panes
-            .get(&pane)
-            .and_then(|p| p.agent.remembered.as_ref())
-            .is_some_and(|thread| thread.agent == info.agent);
+        let Some(Phase::Arriving { to, agent, told, .. }) = self.failover.get(&pane) else {
+            return;
+        };
+        let (to, told, its_own) = (to.clone(), *told, *agent == info.agent);
         // That it is there, at its prompt, is not that it goes on.
         let works = matches!(info.status, Status::Working | Status::Waiting | Status::Done)
             && (its_own || self.codex_speaks(pane, info, cx));

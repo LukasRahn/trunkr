@@ -19,6 +19,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::accounts::Prepare;
 pub(super) use trunkr_pulse::agent_session::Say;
+use trunkr_pulse::Agent;
 use trunkr_pulse::agent_session::{Thread, move_lines};
 use trunkr_pulse::carry::{Move, Refused, Side};
 
@@ -40,9 +41,9 @@ pub(super) enum Phase {
     Counting(Count),
     /// To `to`, from the first look whether it can go until its program starts there.
     Moving { to: String, say: Say },
-    /// Its program started under `to`, and its agent is to go on there: nothing was heard of it
-    /// yet. `told`: the user knows, as that took too long.
-    Arriving { to: String, since: Instant, told: bool },
+    /// Its program started under `to`, and `agent` is to go on there: nothing was heard of it yet.
+    /// `told`: the user knows, as that took too long.
+    Arriving { to: String, agent: Agent, since: Instant, told: bool },
 }
 
 /// Why a pane stays with its account.
@@ -187,7 +188,7 @@ impl Workspace {
                             let on = Continue { thread: thread.clone(), say, folder, by_itself };
                             ws.put_in_place(pane, launch, on, window, cx);
                             if by_itself {
-                                ws.await_word(pane, name, cx);
+                                ws.await_word(pane, name, thread.agent, cx);
                             } else {
                                 ws.hint(pane, format!("Now on {name}"), false, cx);
                             }
