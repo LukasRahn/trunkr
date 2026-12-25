@@ -12,6 +12,7 @@ pub mod discard;
 pub mod operation;
 pub mod preflight;
 pub mod refresh;
+pub mod removal;
 pub mod run;
 pub mod service;
 pub mod status;

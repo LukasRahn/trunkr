@@ -153,7 +153,7 @@ fn server(address: &str) -> &str {
 
 /// Removes the folder this call made. A program that looks at every new file, or git's own that is
 /// just ending, can hold one for a moment on Windows.
-fn remove_made(folder: &Path) {
+pub(crate) fn remove_made(folder: &Path) {
     for wait in [100, 300, 1000, 0] {
         match fs::remove_dir_all(folder) {
             Err(e) if e.kind() != io::ErrorKind::NotFound && wait > 0 => {

@@ -22,7 +22,7 @@ use crate::workspace::Workspace;
 use crate::workspace::git::ask_trust;
 use crate::workspace::saved::names;
 
-const REMOVED: &str = "This project was removed";
+pub(super) const REMOVED: &str = "This project was removed";
 
 impl Workspace {
     /// The project saved entry `id` is in.

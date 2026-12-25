@@ -8,7 +8,6 @@ use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription,
     WeakEntity, Window, div, prelude::*, px,
 };
-use serde_json::{Value, json};
 use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -28,7 +27,7 @@ use trunkr_ui::{
 };
 
 use super::pending::{Begin, Words};
-use super::{WINDOWS, home};
+use super::{WINDOWS, home, with_ui};
 use crate::config::{self, AppConfig};
 use crate::workspace::{CloneRepository, Message, Workspace};
 
@@ -42,9 +41,9 @@ const CLONE: Words = Words {
 /// the next one beside.
 const INTO: &str = "cloneInto";
 
-const WIDTH: f32 = 560.0;
+pub(super) const WIDTH: f32 = 560.0;
 /// The room of the words before the fields.
-const LABEL: f32 = 72.0;
+pub(super) const LABEL: f32 = 72.0;
 
 /// What the fields say.
 #[derive(Clone, Default)]
@@ -68,6 +67,17 @@ fn usual_parent(
     let kept = || kept().filter(|into| !into.is_empty());
     let beside = parent_of_newest(config, projects, home, WINDOWS);
     beside.or_else(kept).unwrap_or_else(|| home.to_owned())
+}
+
+/// A field's row in a dialog, before the field: the word for it.
+pub(super) fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
+    let label = div()
+        .flex_none()
+        .w(px(LABEL))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_dim))
+        .child(label);
+    div().flex().items_center().gap(px(tokens::SPACE_SM)).child(label)
 }
 
 struct CloneDialog {
@@ -316,16 +326,6 @@ impl CloneDialog {
         })
         .detach();
     }
-
-    fn row(label: &'static str, t: &ChromeTheme) -> Div {
-        let label = div()
-            .flex_none()
-            .w(px(LABEL))
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .child(label);
-        div().flex().items_center().gap(px(tokens::SPACE_SM)).child(label)
-    }
 }
 
 impl Render for CloneDialog {
@@ -352,16 +352,16 @@ impl Render for CloneDialog {
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
-            .child(Self::row("Address", &t).child(fill(&self.address)))
-            .child(Self::row("Into", &t).child(fill(&self.into)).child(browse))
-            .child(Self::row("Folder", &t).child(fill(&self.folder)))
+            .child(field_row("Address", &t).child(fill(&self.address)))
+            .child(field_row("Into", &t).child(fill(&self.into)).child(browse))
+            .child(field_row("Folder", &t).child(fill(&self.folder)))
             .child(line.ml(px(LABEL + tokens::SPACE_SM)))
             .child(div().flex().justify_end().gap(px(10.0)).child(cancel).child(start))
     }
 }
 
-/// Where the user is, as a clone begins.
-struct Stand {
+/// Where the user is, as a clone or a new worktree begins.
+pub(super) struct Stand {
     at: u64,
     active: PaneId,
     page: bool,
@@ -415,11 +415,12 @@ impl Workspace {
     /// Clones what `form` says and makes a project of it.
     fn clone_into(&mut self, form: CloneForm, window: &mut Window, cx: &mut Context<Self>) {
         let folder = Path::new(&form.into).join(&form.folder).to_string_lossy().into_owned();
-        config::update(cx, |c| with_into(c, &form.into));
+        config::update(cx, |c| with_ui(c, INTO, &form.into));
         let (again, work) = (form.clone(), form.clone());
         let begin = Begin {
             name: form.folder,
             folder,
+            project: None,
             words: &CLONE,
             percent: clone_percent,
             again: Rc::new(move |ws, key, why, window, cx| {
@@ -461,7 +462,7 @@ impl Workspace {
         self.say(Message::news(name, "Cloned").action("Open", open), cx);
     }
 
-    fn stand(&self) -> Stand {
+    pub(super) fn stand(&self) -> Stand {
         Stand {
             at: epoch_now_ms(),
             active: self.active,
@@ -471,7 +472,7 @@ impl Workspace {
     }
 
     /// Whether the user still is where they were, and typed nothing there since.
-    fn stayed(&self, stand: &Stand) -> bool {
+    pub(super) fn stayed(&self, stand: &Stand) -> bool {
         let chosen = match (&self.projects.chosen, &stand.chosen) {
             (Some(now), Some(then)) => now.same(then, WINDOWS),
             (now, then) => now.is_none() && then.is_none(),
@@ -481,23 +482,15 @@ impl Workspace {
     }
 }
 
-/// `config` with `into` as the folder the last clone went into.
-fn with_into(config: &Config, into: &str) -> Config {
-    let mut next = config.clone();
-    if let Value::Object(ui) = next.entry("ui").or_insert_with(|| json!({})) {
-        ui.insert(INTO.into(), into.into());
-    }
-    next
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs;
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
 
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::{Value, json};
     use trunkr_config::repair::Platform;
     use trunkr_core::projects::GitState;
     use trunkr_git::run::{Call, Failed, Output};
@@ -550,7 +543,7 @@ mod tests {
     }
 
     /// Lets the clock of the rows run until `done`.
-    fn until(
+    pub(in crate::workspace::projects) fn until(
         view: &Entity<Workspace>,
         cx: &mut VisualTestContext,
         done: impl Fn(&Workspace) -> bool,
@@ -566,7 +559,7 @@ mod tests {
         panic!("it never came to it");
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(in crate::workspace::projects) fn draw(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             cx.update(|window, cx| {
                 window.refresh();
@@ -576,7 +569,7 @@ mod tests {
         }
     }
 
-    fn click(selector: &str, cx: &mut VisualTestContext) {
+    pub(in crate::workspace::projects) fn click(selector: &str, cx: &mut VisualTestContext) {
         draw(cx);
         let at = cx.debug_bounds(selector.to_owned().leak());
         let at = at.unwrap_or_else(|| panic!("no {selector}"));
@@ -593,11 +586,17 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn says(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(in crate::workspace::projects) fn says(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
         cx.update(|_, cx| view.read(cx).projects.pending.iter().map(|p| p.says()).collect())
     }
 
-    fn title(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<SharedString> {
+    pub(in crate::workspace::projects) fn title(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<SharedString> {
         cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx))
     }
 

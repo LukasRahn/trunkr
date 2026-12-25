@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use gpui::{App, AsyncWindowContext, Context, Window, WindowHandle};
+use gpui::{App, AsyncWindowContext, ClipboardItem, Context, Window, WindowHandle};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::prompts::agent_text;
 use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
@@ -61,14 +61,14 @@ const BRIEF_TICK: Duration = Duration::from_secs(1);
 const BRIEF_WAIT_MS: u64 = 10 * 60_000;
 
 /// A line waiting for the agent of a new pane to come up. Kept nowhere else: one that is never
-/// handed over is gone.
+/// handed over is gone, but for the copy its message offers of a line the user typed.
 pub(super) struct Brief {
     pane: PaneId,
     /// Whose it is, in the toasts of what goes wrong.
     name: String,
     pub(super) line: String,
-    /// The toast once it went.
-    done: String,
+    /// The toast once it went. `None`: the user typed the line, and sees it go.
+    done: Option<String>,
     since: u64,
     /// The pane sat at its prompt on the previous look: the line goes out on the look after, so
     /// the agent's input has a moment to come up behind its own report.
@@ -206,13 +206,14 @@ impl Workspace {
     }
 
     /// `line` for `pane`'s agent, typed in once it sits at its own prompt. `name` says whose in
-    /// the toasts of what goes wrong; `done` is the toast when it went.
+    /// the toasts of what goes wrong; `done` is the toast when it went, of a line that is not the
+    /// user's own.
     pub(super) fn arm_brief(
         &mut self,
         pane: PaneId,
         name: String,
         line: String,
-        done: String,
+        done: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -257,7 +258,15 @@ impl Workspace {
             }
             if now.saturating_sub(brief.since) >= BRIEF_WAIT_MS {
                 let said = Message::failed(brief.name, "Task not sent: no Claude prompt came up");
-                self.say(said.pane(brief.pane), cx);
+                let said = said.pane(brief.pane);
+                let line = ClipboardItem::new_string(brief.line);
+                let said = match brief.done {
+                    None => said.action("Copy it", move |_, _, cx| {
+                        cx.write_to_clipboard(line.clone());
+                    }),
+                    Some(_) => said,
+                };
+                self.say(said, cx);
                 continue;
             }
             let pulse = self.pulse_of(brief.pane, cx);
@@ -296,7 +305,9 @@ impl Workspace {
                 match ws.panes.get(&brief.pane).filter(|_| at_prompt) {
                     Some(pane) => {
                         pane.view.read(cx).type_text("\r");
-                        toast(window, cx, brief.done.clone());
+                        if let Some(done) = &brief.done {
+                            toast(window, cx, done.clone());
+                        }
                     }
                     // Long after the hand-off, with no click before it (#394).
                     None => {
@@ -619,7 +630,7 @@ mod tests {
                 let ready =
                     PulseInfo { status: Status::Idle, key: Some(Key::Ready), ..Default::default() };
                 ws.panes[&1].view.update(cx, |pane, cx| pane.set_status(ready, cx));
-                let (line, done) = ("fix it".to_owned(), "Sent".to_owned());
+                let (line, done) = ("fix it".to_owned(), Some("Sent".to_owned()));
                 let name = "Fixer".to_owned();
                 let since = mono_ms();
                 ws.briefs.push(Brief { pane: 1, name, line, done, since, seen_ready: false });

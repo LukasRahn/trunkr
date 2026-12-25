@@ -1,7 +1,13 @@
-//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, the rows "Manage
-//! worktrees" shows, and the one decision of what a removal runs. No I/O here; [`crate::service`]
-//! runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
+//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, its rows, what a name typed
+//! for a new one means, and the one decision of what a removal runs. No I/O here; [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
 //! looks exactly like one an agent abandoned.
+
+use std::collections::HashSet;
+
+use trunkr_core::git_names::worktree_slug;
+use trunkr_core::pane_names::pick_name;
+
+use crate::branches::{Branch, Branches};
 
 /// Every worktree, main first (git documents that order, and [`build_rows`] relies on it). `-z`: a
 /// path may hold a newline, which would read as a record of its own.
@@ -34,7 +40,7 @@ pub struct Entry {
     pub prunable: bool,
 }
 
-/// An entry with the three verdicts the dialog goes by.
+/// An entry with what else is known of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub entry: Entry,
@@ -106,7 +112,7 @@ pub fn within(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
-/// The rows the dialog shows. `panes` is (pane id, folder) for every pane in a repository. A
+/// The rows of a listing. `panes` is (pane id, folder) for every pane in a repository. A
 /// row is in use by every pane in its folder or below it (a worktree inside a worktree).
 pub fn build_rows(entries: Vec<Entry>, merged: &[String], panes: &[(&str, &str)]) -> Vec<Row> {
     let rows = entries.into_iter().enumerate().map(|(i, entry)| {
@@ -136,7 +142,9 @@ pub struct Removal {
 /// the list from git first, so a stale view cannot slip a removal past these refusals:
 /// 1. not listed: removed meanwhile, in a terminal;
 /// 2. the main worktree: the repository's own checkout;
-/// 3. in use: a pane runs inside it (on Windows the removal would fail half way).
+/// 3. in use: a pane runs inside it (on Windows the removal would fail half way);
+/// 4. another worktree lies in its folder, as an agent that works in one may make them: git would
+///    delete that one's files too, and show it as one new folder at most.
 ///
 /// `--force` only when `force` is true: without it git refuses a tree with uncommitted changes,
 /// and that refusal is all that stands between an agent's unsaved work and a click. The branch
@@ -152,6 +160,11 @@ pub fn plan_removal(rows: &[Row], path: &str, force: bool) -> Result<Removal, &'
     }
     if !row.in_use.is_empty() {
         return Err("A pane is running in this worktree");
+    }
+    let own = &row.entry.path;
+    let inside = |r: &Row| within(&r.entry.path, own) && !same_path(&r.entry.path, own);
+    if rows.iter().any(|r| !r.gone && inside(r)) {
+        return Err("Another worktree is in this folder. Remove that one first");
     }
     let mut remove_args: Vec<String> =
         SHOW_UNTRACKED.iter().chain(&["worktree", "remove"]).map(|a| a.to_string()).collect();
@@ -174,51 +187,150 @@ pub fn removal_needs_force(stderr: &str) -> bool {
     })
 }
 
-/// A row's caption: the branch, then the state that matters most. `pane` names the pane that
-/// holds an in-use row, where the caller can name it.
-pub fn row_meta(row: &Row, pane: Option<&str>) -> String {
-    let e = &row.entry;
-    let name = match &e.branch {
-        Some(branch) => branch.clone(),
-        None if e.bare => "bare".into(),
-        None if e.head.is_empty() => "detached".into(),
-        None => e.head.chars().take(7).collect(),
-    };
-    let state = if row.main {
-        "main worktree".into()
-    } else if !row.in_use.is_empty() {
-        format!("in use · {}", pane.unwrap_or("a pane"))
-    } else if row.gone {
-        "folder is gone".into()
-    } else if e.locked.is_some() {
-        "locked".into()
-    } else if e.branch.is_none() {
-        "detached".into()
-    } else if row.merged {
-        "merged".into()
-    } else {
-        "unmerged".into()
-    };
-    format!("{name} · {state}")
+/// Whether two names of branches are one file to the system, which is where git keeps a branch.
+const FOLDS: bool = cfg!(any(windows, target_os = "macos"));
+
+/// What the name typed for a new worktree's branch leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named<'a> {
+    New,
+    /// There is one of that name, checked out nowhere.
+    Local(&'a Branch),
+    /// It is checked out in this folder.
+    Open(&'a str),
+    /// Only a remote has it: `origin`, where several do.
+    Remote(&'a Branch),
+    /// Beside this one git makes none: of `fix` and `fix/login` it keeps one or the other.
+    Barred(&'a Branch),
 }
 
-/// The confirm text for removing a row: what goes and what survives.
-pub fn removal_confirm_body(row: &Row) -> String {
-    match (&row.entry.branch, row.merged) {
-        (None, _) => "Removes this worktree folder. It has no branch of its own.".into(),
-        (Some(b), true) => {
-            format!("Removes the folder and deletes the branch “{b}”, which is already merged.")
+pub fn named<'a>(branches: &'a Branches, name: &str) -> Named<'a> {
+    let same = |b: &&Branch| b.remote.is_none() && b.name == name;
+    let folded = |b: &&Branch| b.remote.is_none() && b.name.to_lowercase() == name.to_lowercase();
+    let all = &branches.all;
+    let local = all.iter().find(same).or_else(|| all.iter().find(folded).filter(|_| FOLDS));
+    if let Some(local) = local {
+        return local.worktree.as_deref().map_or(Named::Local(local), Named::Open);
+    }
+    let fold = |name: &str| if FOLDS { name.to_lowercase() } else { name.to_owned() };
+    let wanted = fold(name);
+    let below =
+        |one: &str, other: &str| one.strip_prefix(other).is_some_and(|s| s.starts_with('/'));
+    let barred = |b: &&Branch| {
+        let there = fold(&b.name);
+        b.remote.is_none() && (below(&there, &wanted) || below(&wanted, &there))
+    };
+    if let Some(barred) = all.iter().find(barred) {
+        return Named::Barred(barred);
+    }
+    let remote = |b: &&Branch| b.remote.is_some() && b.name == name;
+    let origin = |b: &&Branch| remote(b) && b.remote.as_deref() == Some("origin");
+    let remote = all.iter().find(origin).or_else(|| all.iter().find(remote));
+    remote.map_or(Named::New, Named::Remote)
+}
+
+/// What a new branch can start from: the default one, the one of the folder asked about, then the
+/// local and the remote ones, each with the newest commit first.
+pub fn bases(branches: &Branches) -> Vec<&Branch> {
+    let mut all: Vec<&Branch> = branches.all.iter().collect();
+    all.sort_by_key(|b| {
+        let first = Some(&b.full) == branches.default.as_ref();
+        let second = Some(&b.full) == branches.here.as_ref();
+        (!first, !second, b.remote.is_some())
+    });
+    all
+}
+
+/// The name a new branch is offered: one the panes have not, and no branch either. `rand` is a number
+/// in `0..1`.
+pub fn free_branch(mut used: HashSet<String>, branches: &Branches, rand: f64) -> String {
+    loop {
+        let name = pick_name(&used, || rand);
+        let branch = worktree_slug(&name);
+        let taken = |b: &Branch| b.name.to_lowercase() == branch.to_lowercase();
+        if !branches.all.iter().any(taken) && named(branches, &branch) == Named::New {
+            return branch;
         }
-        (Some(b), false) => format!("The branch “{b}” has commits that are NOT merged. {KEPT}"),
+        used.insert(name);
     }
 }
-
-const KEPT: &str =
-    "Only the folder is removed — the branch is kept, so those commits are not lost.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn branch(remote: Option<&str>, name: &str, worktree: Option<&str>) -> Branch {
+        let folder = remote.map_or("heads".to_owned(), |remote| format!("remotes/{remote}"));
+        Branch {
+            full: format!("refs/{folder}/{name}"),
+            name: name.into(),
+            remote: remote.map(str::to_owned),
+            id: "1a2b".into(),
+            upstream: None,
+            upstream_remote: None,
+            push: None,
+            push_remote: None,
+            worktree: worktree.map(str::to_owned),
+            when: 0,
+        }
+    }
+
+    #[test]
+    fn a_typed_name_opens_the_branch_there_is_or_makes_one() {
+        let all = vec![
+            branch(Some("fork"), "fix", None),
+            branch(None, "main", Some("/repo")),
+            branch(Some("origin"), "main", None),
+            branch(Some("origin"), "fix", None),
+            branch(Some("fork"), "far", None),
+            branch(None, "Old", None),
+        ];
+        let branches = Branches { all, ..Branches::default() };
+        let all = &branches.all;
+        assert_eq!(named(&branches, "main"), Named::Open("/repo"));
+        assert_eq!(named(&branches, "Old"), Named::Local(&all[5]));
+        assert_eq!(named(&branches, "fix"), Named::Remote(&all[3]), "origin comes first");
+        assert_eq!(named(&branches, "far"), Named::Remote(&all[4]));
+        assert_eq!(named(&branches, "origin/fix"), Named::New);
+        let folded = if FOLDS { Named::Local(&all[5]) } else { Named::New };
+        assert_eq!(named(&branches, "old"), folded);
+        assert_eq!(named(&branches, "main/x"), Named::Barred(&all[1]));
+        assert_eq!(named(&branches, "main-x"), Named::New);
+    }
+
+    #[test]
+    fn a_new_branch_starts_from_the_default_one_unless_another_is_picked() {
+        let all = vec![
+            branch(Some("origin"), "new", None),
+            branch(None, "fix", None),
+            branch(None, "dev", Some("/repo")),
+            branch(Some("origin"), "main", None),
+        ];
+        let here = Some("refs/heads/dev".to_owned());
+        let default = Some("refs/remotes/origin/main".to_owned());
+        let branches = Branches { all, here, default };
+        let names: Vec<_> = bases(&branches).iter().map(|b| b.full.as_str()).collect();
+        let origin = ["refs/remotes/origin/main", "refs/remotes/origin/new"];
+        assert_eq!(names, [origin[0], "refs/heads/dev", "refs/heads/fix", origin[1]]);
+        assert!(bases(&Branches::default()).is_empty());
+    }
+
+    #[test]
+    fn an_offered_name_is_no_branch_yet() {
+        let first = free_branch(HashSet::new(), &Branches::default(), 0.0);
+        let taken = |names: &[&str]| Branches {
+            all: names.iter().map(|name| branch(None, name, None)).collect(),
+            ..Branches::default()
+        };
+        let next = free_branch(HashSet::new(), &taken(&[&first.to_uppercase()]), 0.0);
+        assert_ne!(next, first);
+        // Every name is a pane's: they count on, past the branches there are.
+        let used: HashSet<String> =
+            trunkr_core::pane_names::PANE_NAMES.iter().map(|name| name.to_string()).collect();
+        assert_eq!(free_branch(used.clone(), &Branches::default(), 0.0), format!("{first}-2"));
+        let two = taken(&[&format!("{first}-2")]);
+        assert_eq!(free_branch(used, &two, 0.0), format!("{first}-3"));
+    }
 
     /// Real output of git 2.52 on Windows: forward slashes even there.
     const LIST: &str = "worktree C:/Users/x/Trunkr\n\
@@ -354,6 +466,21 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_with_another_one_in_its_folder_is_refused() {
+        let list = "worktree /repo\nHEAD a\nbranch refs/heads/main\n\n\
+            worktree /wt/one\nHEAD b\nbranch refs/heads/one\n\n\
+            worktree /wt/one/agents/two\nHEAD c\nbranch refs/heads/two\n\n\
+            worktree /wt/one-more\nHEAD d\nbranch refs/heads/more\n";
+        let mut rows = build_rows(parse_list(list), &[], &[]);
+        let nested = Err("Another worktree is in this folder. Remove that one first");
+        assert_eq!(plan_removal(&rows, "/wt/one", true), nested);
+        plan(&rows, "/wt/one/agents/two", false);
+        plan(&rows, "/wt/one-more", false);
+        rows[2].gone = true;
+        plan(&rows, "/wt/one", false);
+    }
+
+    #[test]
     fn force_only_when_asked_and_the_branch_only_when_merged() {
         let r = rows(&["mani/done"], &[]);
         let done = plan(&r, "/repo.worktrees/done", false);
@@ -393,27 +520,5 @@ mod tests {
         let forced_name = "fatal: '/r/mani-force-fix' is a locked working tree, use 'remove -f -f'";
         assert!(!removal_needs_force(forced_name));
         assert!(!removal_needs_force("fatal: not a git repository") && !removal_needs_force(""));
-    }
-
-    #[test]
-    fn the_caption_names_the_state_that_matters_most() {
-        let r = rows(&["mani/done"], &[("p1", "/repo.worktrees/open")]);
-        assert_eq!(row_meta(&r[0], None), "develop · main worktree");
-        assert_eq!(row_meta(&r[1], None), "mani/done · merged");
-        assert_eq!(row_meta(&r[2], Some("Adler · Tab 1")), "mani/open · in use · Adler · Tab 1");
-        assert_eq!(row_meta(&r[2], None), "mani/open · in use · a pane");
-        assert_eq!(row_meta(&r[3], None), "ddd · detached");
-        let busy_merged = Row { in_use: vec!["p9".into()], ..r[1].clone() };
-        assert_eq!(row_meta(&busy_merged, Some("Falke")), "mani/done · in use · Falke");
-    }
-
-    #[test]
-    fn the_confirm_text_names_what_survives() {
-        let r = rows(&["mani/done"], &[]);
-        assert!(removal_confirm_body(&r[1]).contains("deletes the branch “mani/done”"));
-        let kept = removal_confirm_body(&r[2]);
-        assert!(kept.contains("NOT merged") && kept.contains("the branch is kept"));
-        assert!(!kept.contains("deletes the branch"));
-        assert!(removal_confirm_body(&r[3]).contains("no branch"));
     }
 }

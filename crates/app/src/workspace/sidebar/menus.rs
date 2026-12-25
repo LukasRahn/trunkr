@@ -8,7 +8,7 @@ use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{GitState, Place, Saved, Trouble, branch_name};
 use trunkr_core::sftp::visible_name;
 
-use super::projects::RowMenu;
+use super::projects::{RowMenu, locked};
 use super::*;
 use crate::workspace::pane_agent::NewAgent;
 use crate::workspace::{EditWorkspace, OpenPicker};
@@ -147,11 +147,7 @@ impl Workspace {
         let project = self.projects.built.get(at)?;
         let id = project.id.clone();
         self.trusted_root(&id)?;
-        let act: Act = Box::new(move |ws, window, cx| {
-            if let Some(root) = ws.trusted_root(&id) {
-                ws.new_worktree(root, window, cx);
-            }
-        });
+        let act: Act = Box::new(move |ws, window, cx| ws.new_worktree(&id, window, cx));
         Some(item("New worktree\u{2026}", act, cx))
     }
 
@@ -242,14 +238,26 @@ impl Workspace {
             let label = if checkout.branch.is_some() { "Copy branch" } else { "Copy commit" };
             items.push(copy(label, branch));
         }
-        // git keeps its main worktree, and the project stands on its own folder.
-        let listed = project.git == GitState::Repo && spot.1 > 0 && !checkout.main;
-        if let Some(root) = self.trusted_root(id).filter(|_| listed) {
+        if project.git == GitState::Repo && self.trusted_root(id).is_some() {
             let gone = trouble == Some(Trouble::Gone);
             let label = if gone { "Clean up\u{2026}" } else { "Remove worktree\u{2026}" };
+            let (id, at) = (id.to_owned(), folder.to_owned());
             let act: Act =
-                Box::new(move |ws, window, cx| ws.manage_worktrees(root.clone(), window, cx));
-            items.extend([MenuItem::Separator, item(label, act, cx).danger()]);
+                Box::new(move |ws, window, cx| ws.ask_remove_worktree(&id, &at, window, cx));
+            let row = item(label, act, cx).danger();
+            let locked = checkout.locked.as_ref().map(|why| locked(why));
+            let stays = match locked {
+                _ if spot.1 == 0 => Some("This is the project's own folder".to_owned()),
+                // git keeps the others' files in it.
+                _ if checkout.main => Some("The repository itself is in this folder".to_owned()),
+                None if self.is_removing(folder) => Some("It is being removed".to_owned()),
+                locked => locked,
+            };
+            items.push(MenuItem::Separator);
+            items.push(match stays {
+                Some(why) => row.disabled().tip(why),
+                None => row,
+            });
         }
         items
     }
@@ -400,8 +408,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// What can be done to a worktree is only on the rows of those git lists beside the project's
-    /// own folder, and only in a repository the user trusted.
+    /// A worktree can be removed from the rows of a repository the user trusted, but for the
+    /// project's own folder, whose row says why not.
     #[gpui::test]
     fn a_menu_offers_what_its_row_can_do(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
@@ -425,7 +433,8 @@ mod tests {
                     let of = |ws: &Workspace, folder, cx: &mut _| {
                         among(ws.place_menu(&checkout(folder), cx), &remove)
                     };
-                    assert_eq!(of(ws, &all[0], cx), ["Copy branch"]);
+                    let own = ["Copy branch", "Remove worktree\u{2026} (off) (red)"];
+                    assert_eq!(of(ws, &all[0], cx), own);
                     let linked = ["Copy branch", "Remove worktree\u{2026} (red)"];
                     assert_eq!(of(ws, &all[1], cx), linked);
                 }

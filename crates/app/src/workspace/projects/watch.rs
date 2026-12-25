@@ -342,10 +342,12 @@ impl Workspace {
     fn take_listing(
         &mut self,
         key: &str,
-        listing: Listing,
+        mut listing: Listing,
         root: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // git lists a new worktree before it is done with it: until then it has its own row.
+        listing.rows.retain(|row| !self.is_pending(&row.folder));
         if let Some(root) = root.filter(|_| listing.state == GitState::Repo) {
             self.adopt_worktrees(root, &listing, cx);
         }

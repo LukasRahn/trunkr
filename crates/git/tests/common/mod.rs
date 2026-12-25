@@ -10,7 +10,7 @@ use std::process::Command;
 use trunkr_config::repair::Platform;
 use trunkr_git::changes::{Changes, Entry};
 use trunkr_git::run::{Run, Watch, run_git};
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::service::{Git, NewBranch, NewWorktree, RepoAt};
 use trunkr_git::trust::TrustStore;
 
 /// git as a user's shell runs it, without the guard.
@@ -54,6 +54,13 @@ pub fn service(trusted: &[&Path]) -> Git {
         store.trust(root.to_str().unwrap());
     }
     Git::new(Box::new(run_git), store)
+}
+
+/// A new worktree on the new branch `name`, from the branch checked out at `root`.
+pub fn new_worktree(git: &Git, root: &str, name: &str) -> NewWorktree {
+    let branches = git.branches(root).unwrap();
+    let base = branches.all.iter().find(|b| branches.here.as_ref() == Some(&b.full)).unwrap();
+    git.add_worktree(root, &NewBranch::From { name, base }, &Watch::default()).unwrap()
 }
 
 /// A checkout the user trusts, as the Git tab holds one.

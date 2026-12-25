@@ -171,7 +171,7 @@ impl Workspace {
             new.launch.start_command = None;
         }
         self.unmaximize_tab_of(pane);
-        self.arm_brief(id, name, line, format!("Handed off to {who}"), window, cx);
+        self.arm_brief(id, name, line, Some(format!("Handed off to {who}")), window, cx);
         cx.notify();
         Ok(id)
     }

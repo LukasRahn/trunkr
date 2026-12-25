@@ -5710,7 +5710,7 @@ pub(super) mod tests {
                 2,
                 "Helper".into(),
                 "Read the brief".into(),
-                "Handed off".into(),
+                Some("Handed off".into()),
                 window,
                 cx,
             )

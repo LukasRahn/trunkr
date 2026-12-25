@@ -970,6 +970,14 @@ impl Tabs {
         !self.closed.is_empty()
     }
 
+    /// Alt+T brings back none of the closed tabs `gone` takes: the folder they were in is no more.
+    /// Whether there were any.
+    pub fn forget_closed(&mut self, gone: impl Fn(&Tab) -> bool) -> bool {
+        let before = self.closed.len();
+        self.closed.retain(|tab| !gone(tab));
+        self.closed.len() < before
+    }
+
     /// Opens the tab closed last again, active, with its title and layout (names, folders and sizes
     /// with it). Its shells are gone, so the app starts one for each pane returned. A pane id that
     /// is in use again by now gets a fresh one. A workspace lives in one tab: one that is open
@@ -1742,6 +1750,22 @@ mod tests {
         assert_eq!(tabs.title(1), "Tab 1");
         assert_eq!(tabs.active(), &layout);
         assert_eq!(tabs.reopen(), None);
+    }
+
+    #[test]
+    fn a_forgotten_tab_is_not_reopened() {
+        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        for _ in 0..2 {
+            let pane = tabs.next_pane_id();
+            tabs.open_tab(pane, &none());
+        }
+        let titles = [1, 2].map(|index| tabs.title(index).to_string());
+        tabs.close_tab(2);
+        tabs.close_tab(1);
+        assert!(!tabs.forget_closed(|_| false));
+        assert!(tabs.forget_closed(|tab| tab.title == titles[0]));
+        assert!(tabs.reopen().is_some() && tabs.title(1) == titles[1]);
+        assert!(!tabs.has_closed());
     }
 
     #[test]

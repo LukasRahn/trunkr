@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{App, Context, Window};
-use serde_json::Value;
+use serde_json::{Value, json};
 use trunkr_config::repair::Config;
 use trunkr_core::home::{same_path, short_path};
 use trunkr_core::layout::{PaneId, Tabs};
@@ -31,7 +31,9 @@ mod add;
 mod clone;
 mod empty;
 mod manage;
+mod new_worktree;
 mod pending;
+mod remove;
 mod watch;
 
 pub(crate) use add::bindings;
@@ -62,6 +64,8 @@ pub(super) struct Projects {
     /// What git is making, and what it could not, and the key of the last of them.
     pub(super) pending: Vec<Pending>,
     last_pending: u64,
+    /// The worktrees that are being removed, or looked at for that.
+    removing: Vec<remove::Removing>,
 }
 
 /// A tab's [`TabFacts`], kept, and the checkout they led to.
@@ -102,6 +106,15 @@ pub(super) fn shown_folder(folder: &str) -> String {
 
 fn facts<'a>(tab: &'a Tab, folder: Option<&'a str>) -> TabFacts<'a> {
     TabFacts { entry: tab.workspace_id.as_deref(), place: tab.place.as_ref(), folder }
+}
+
+/// `config` with `value` as what this device keeps in `ui.<key>`.
+fn with_ui(config: &Config, key: &str, value: &str) -> Config {
+    let mut next = config.clone();
+    if let Value::Object(ui) = next.entry("ui").or_insert_with(|| json!({})) {
+        ui.insert(key.into(), value.into());
+    }
+    next
 }
 
 /// Whether `tab` shows a saved entry the config still has.
@@ -315,6 +328,7 @@ impl Workspace {
     /// Whether something new can start in `place`; says why where it cannot.
     pub(super) fn can_start_in(&self, place: &Place, window: &Window, cx: &mut App) -> bool {
         let why = match self.spot_of_place(place).and_then(|spot| self.trouble(spot)) {
+            _ if self.is_ending(&place.folder) => "It is being removed",
             Some(Trouble::Gone) => "The folder is gone",
             Some(Trouble::Missing) => "The folder is not on this PC",
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
@@ -430,7 +444,6 @@ impl Workspace {
     }
 
     /// The panes with a running agent in the tabs of `place`, in the tabs' order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "a worktree's removal asks it"))]
     pub(super) fn agents_in(&self, place: &Place, cx: &App) -> Vec<PaneId> {
         let here =
             |&index: &usize| self.place_of_tab(index).is_some_and(|at| at.same(place, WINDOWS));
@@ -456,27 +469,6 @@ impl Workspace {
         self.open_tab_at(launch, place, window, cx);
     }
 
-    /// A terminal in the new worktree `folder` of the repository on `root`. No listing has it yet:
-    /// its tab belongs to that repository's project at once.
-    pub(super) fn open_new_worktree(
-        &mut self,
-        root: &str,
-        folder: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let on_root = |p: &&Project| {
-            p.checkouts.iter().any(|checkout| same_path(&checkout.folder, root, WINDOWS))
-        };
-        let own = self.projects.built.iter().find(on_root).map(|p| p.folder.clone());
-        let place = own.as_ref().map(|own| Place::here(own, folder));
-        let launch = PaneLaunch { cwd: Some(folder.into()), ..self.launcher.fresh() };
-        self.open_tab_at(launch, place, window, cx);
-        if let Some(own) = own {
-            self.look_at_project(&own, true, cx);
-        }
-    }
-
     /// A new tab with one pane, in front. It belongs to `place`, or without one to the checkout its
     /// folder is in. The tab is there before its shell starts, which takes its project's picks.
     pub(super) fn open_tab_at(
@@ -486,12 +478,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let id = self.open_tab_behind(launch, place, window, cx);
+        self.activate_in_main(id, window, cx);
+    }
+
+    /// [`Self::open_tab_at`], with the keyboard left where it is. The tab is the active one.
+    fn open_tab_behind(
+        &mut self,
+        launch: PaneLaunch,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &launch);
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
         self.start_pane(id, launch, window, cx);
-        self.activate_in_main(id, window, cx);
+        id
     }
 }
 
@@ -541,6 +545,39 @@ pub(super) mod tests {
     }
 
     /// `names` as folders in `root`, as paths.
+    /// git in `folder` as a user's shell runs it, without the app's guard.
+    pub(super) fn plain(folder: &str, args: &[&str]) -> String {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+        let mut git = std::process::Command::new("git");
+        let out = git.args(identity).args(args).current_dir(folder).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A repository in `folder` with one commit on `main`, or none. The app runs the real git, and
+    /// trusts it.
+    pub(super) fn real_repository(folder: &str, commit: bool, cx: &mut TestAppContext) {
+        plain(folder, &["-c", "init.defaultBranch=main", "init", "-q"]);
+        plain(folder, &["config", "core.autocrlf", "false"]);
+        if commit {
+            std::fs::write(PathBuf::from(folder).join("a.txt"), "a\n").unwrap();
+            plain(folder, &["add", "."]);
+            plain(folder, &["commit", "-qm", "first"]);
+        }
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(folder);
+        let git = Git::new(Box::new(trunkr_git::run::run_git), store);
+        cx.update(|cx| crate::workspace::git::use_git(git, cx));
+    }
+
+    /// The lines the window shows.
+    pub(super) fn shown(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|window, _| window.record_painted_text(true));
+        super::clone::tests::draw(cx);
+        cx.update(|window, _| {
+            window.painted_text().iter().map(|line| line.text.to_string()).collect()
+        })
+    }
+
     pub(in crate::workspace) fn folders<const N: usize>(
         root: &tempfile::TempDir,
         names: [&str; N],
@@ -722,27 +759,6 @@ pub(super) mod tests {
         let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 1));
-    }
-
-    /// A worktree just made belongs to its repository's project before any listing has it, and its
-    /// terminal takes the project's shell.
-    #[gpui::test]
-    fn a_new_worktree_opens_in_its_project(cx: &mut TestAppContext) {
-        let root = tempfile::tempdir().unwrap();
-        let [shop, new] = &folders(&root, ["shop", "new"]);
-        repository(std::slice::from_ref(shop), true, cx);
-        let mut entries = entries();
-        entries[0]["rootCwd"] = shop.as_str().into();
-        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| {
-                ws.open_new_worktree(shop, new, window, cx);
-                let place = ws.chosen_place().unwrap();
-                assert_eq!((&place.project, &place.folder), (shop, new));
-                let launch = ws.workspace_launch(ws.active, cx);
-                assert!(launch.shell.is_some() && launch.start_command.is_none());
-            })
-        });
     }
 
     /// Order, folds and names are kept once the user changed one of them, and a start on what was

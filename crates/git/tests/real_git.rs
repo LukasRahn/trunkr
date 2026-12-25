@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use trunkr_config::repair::Platform;
 use trunkr_git::run::{Call, Failed, LOCAL, Opts, Output, WRITE, Watch, run_git};
-use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
+use trunkr_git::service::{Git, NewBranch, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::GitStatus;
 use trunkr_git::trust::TrustStore;
 
 mod common;
-use common::{filter, path, plain, real, repo, service, spelled, trap};
+use common::{filter, new_worktree, path, plain, real, repo, service, spelled, trap};
 
 /// One guarded call past the service.
 fn run(args: &[&str], dir: &Path, opts: &Opts) -> Result<Output, Failed> {
@@ -53,7 +53,10 @@ fn an_untrusted_repository_runs_no_clean_filter() {
     let root = git.resolve_root(path(&dir)).unwrap();
     assert_eq!(root, spelled(&dir));
     assert_eq!(git.status(&root, None), GitStatus::Untrusted { root: root.clone() });
-    assert!(git.branches(&root).is_err() && git.add_worktree(&root, "x").is_err());
+    let main = NewBranch::Local { name: "main" };
+    assert!(git.branches(&root).is_err());
+    assert!(git.add_worktree(&root, &main, &Watch::default()).is_err());
+    assert!(git.removal_check(&root, &root).is_err());
     assert!(!marker.exists(), "an untrusted repository ran its clean filter");
 }
 
@@ -116,7 +119,7 @@ fn removing_a_worktree_asks_first_where_git_hides_untracked_files() {
     plain(&dir, &["config", "status.showUntrackedFiles", "no"]);
     let git = service(&[&dir]);
     let root = &git.resolve_root(path(&dir)).unwrap();
-    let new = git.add_worktree(root, "feat/x").unwrap();
+    let new = new_worktree(&git, root, "feat/x");
     let unsaved = Path::new(&new.path).join("unsaved.txt");
     fs::write(&unsaved, "n\n").unwrap();
     let refused = git.remove_worktree(root, &[], &new.path, false).unwrap_err();
@@ -139,7 +142,7 @@ fn the_menu_works_on_a_real_repository() {
     let GitStatus::Repo(dirty) = git.status(root, None) else { panic!("no status") };
     assert_eq!(dirty.untracked, 1);
 
-    let new = git.add_worktree(root, "feat/x").unwrap();
+    let new = new_worktree(&git, root, "feat/x");
     let beside = real(tmp.path()).join("app.worktrees").join("feat-x");
     assert_eq!(new.path, path(&beside));
     assert!(beside.is_dir() && git.is_trusted(&new.path));
@@ -379,8 +382,8 @@ fn a_repository_no_longer_trusted_takes_all_its_worktrees_along() {
     }
     let git = Git::new(Box::new(run_git), store);
     let root = spelled(&dir);
-    let made = git.add_worktree(&root, "made").unwrap().path;
-    let lost = git.add_worktree(&root, "lost").unwrap().path;
+    let made = new_worktree(&git, &root, "made").path;
+    let lost = new_worktree(&git, &root, "lost").path;
     plain(&dir, &["worktree", "add", "-q", "-b", "by-hand", "../by-hand"]);
     let by_hand = spelled(&real(&tmp.path().join("by-hand")));
     git.list_worktrees(&root, &[]).unwrap();
