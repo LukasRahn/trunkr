@@ -200,6 +200,8 @@ pub enum Named<'a> {
     Open(&'a str),
     /// Only a remote has it: `origin`, where several do.
     Remote(&'a Branch),
+    /// Beside this one git makes none: of `fix` and `fix/login` it keeps one or the other.
+    Barred(&'a Branch),
 }
 
 pub fn named<'a>(branches: &'a Branches, name: &str) -> Named<'a> {
@@ -209,6 +211,17 @@ pub fn named<'a>(branches: &'a Branches, name: &str) -> Named<'a> {
     let local = all.iter().find(same).or_else(|| all.iter().find(folded).filter(|_| FOLDS));
     if let Some(local) = local {
         return local.worktree.as_deref().map_or(Named::Local(local), Named::Open);
+    }
+    let fold = |name: &str| if FOLDS { name.to_lowercase() } else { name.to_owned() };
+    let wanted = fold(name);
+    let below =
+        |one: &str, other: &str| one.strip_prefix(other).is_some_and(|s| s.starts_with('/'));
+    let barred = |b: &&Branch| {
+        let there = fold(&b.name);
+        b.remote.is_none() && (below(&there, &wanted) || below(&wanted, &there))
+    };
+    if let Some(barred) = all.iter().find(barred) {
+        return Named::Barred(barred);
     }
     let remote = |b: &&Branch| b.remote.is_some() && b.name == name;
     let origin = |b: &&Branch| remote(b) && b.remote.as_deref() == Some("origin");
@@ -235,7 +248,7 @@ pub fn free_branch(mut used: HashSet<String>, branches: &Branches, rand: f64) ->
         let name = pick_name(&used, || rand);
         let branch = worktree_slug(&name);
         let taken = |b: &Branch| b.name.to_lowercase() == branch.to_lowercase();
-        if !branches.all.iter().any(taken) {
+        if !branches.all.iter().any(taken) && named(branches, &branch) == Named::New {
             return branch;
         }
         used.insert(name);
@@ -281,6 +294,8 @@ mod tests {
         assert_eq!(named(&branches, "origin/fix"), Named::New);
         let folded = if FOLDS { Named::Local(&all[5]) } else { Named::New };
         assert_eq!(named(&branches, "old"), folded);
+        assert_eq!(named(&branches, "main/x"), Named::Barred(&all[1]));
+        assert_eq!(named(&branches, "main-x"), Named::New);
     }
 
     #[test]

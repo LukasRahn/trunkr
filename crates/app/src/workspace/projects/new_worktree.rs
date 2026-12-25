@@ -125,6 +125,11 @@ fn branch_label(branch: &Branch) -> String {
     }
 }
 
+/// Why there can be no branch beside `there`, whose name is a part of it or the other way round.
+fn barred_by(there: &Branch) -> String {
+    format!("Not possible: \u{201c}{}\u{201d} is a branch", branch_label(there))
+}
+
 /// A worktree's folder as a dialog says it: `shop.worktrees/fix`.
 pub(super) fn short(folder: &str) -> String {
     let parts: Vec<&str> = folder.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
@@ -367,6 +372,10 @@ impl NewDialog {
             // Once git answered.
             None => return self.early = true,
             Some(Named::Open(folder)) => return self.show(folder.to_owned(), window, cx),
+            Some(Named::Barred(there)) => {
+                let why = barred_by(there);
+                return self.refuse(why, field, window, cx);
+            }
             Some(Named::Local(there)) => (there.name.clone(), Make::Local),
             Some(Named::Remote(there)) => {
                 (name, Make::Remote(there.remote.clone().unwrap_or_default()))
@@ -416,15 +425,21 @@ impl NewDialog {
         }
     }
 
+    fn has_no_commit(&self) -> bool {
+        self.repo.is_some() && self.bases.is_empty()
+    }
+
     /// The line under the name: what is wrong with it, else what will happen.
     fn line(&self, leads: Option<Named>, t: &ChromeTheme) -> AnyElement {
         let says = match leads {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
             None => String::new(),
+            _ if self.has_no_commit() => NO_COMMIT.into(),
             Some(Named::New) => format!("Folder {}", short(&self.folder)),
             Some(Named::Local(_)) => "Opens the branch you have".into(),
             Some(Named::Remote(there)) => format!("Opens {}", branch_label(there)),
             Some(Named::Open(_)) => "Open in another worktree already".into(),
+            Some(Named::Barred(there)) => barred_by(there),
         };
         let line = Problem::default().line(t).text_color(hsla(t.text_faint));
         line.child(cut_text("worktree-line", says)).into_any_element()
@@ -436,16 +451,15 @@ impl Render for NewDialog {
         let t = *chrome(cx);
         let leads = self.leads_to(cx);
         let line = self.line(leads, &t);
-        let empty = self.repo.is_some() && self.bases.is_empty();
+        let empty = self.has_no_commit();
         let open = matches!(leads, Some(Named::Open(_)));
-        // Its room stays: the card does not jump while a name is typed that some branch has.
-        let has_base = matches!(leads, None | Some(Named::New));
+        let has_base = !empty && matches!(leads, None | Some(Named::New | Named::Barred(_)));
         let fill = |el: AnyElement| div().flex_1().min_w(px(0.0)).child(el);
         let from = match &self.from {
             Some(from) => from.clone().into_any_element(),
             None => div().h(px(tokens::CTL_H)).into_any_element(),
         };
-        let from = field_row("From", &t).child(fill(from)).when(!has_base, |d| d.invisible());
+        let from = has_base.then(|| field_row("From", &t).child(fill(from)));
         let message = self.started(cx).takes_message().then(|| {
             let area = self.message.clone().into_any_element();
             // One line in the end: Enter creates, as in the field above.
@@ -476,7 +490,7 @@ impl Render for NewDialog {
             .gap(px(tokens::SPACE_SM))
             .child(field_row("Branch", &t).child(fill(self.branch.clone().into_any_element())))
             .child(div().ml(px(LABEL + tokens::SPACE_SM)).child(line))
-            .child(from)
+            .children(from)
             .child(field_row("Start", &t).child(fill(self.start.clone().into_any_element())))
             .children(message)
             .child(
@@ -866,10 +880,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let [shop] = &folders(&root, ["shop"]);
         real_repository(shop, true, cx);
-        // git keeps "fix" as a file, where "fix/login" needs a folder.
-        plain(shop, &["branch", "fix"]);
+        // As another git leaves it that writes the branch right now.
+        let heads = Path::new(shop).join(".git").join("refs").join("heads");
+        std::fs::write(heads.join("fix.lock"), "").unwrap();
         let (view, cx) = on(shop, NOTHING, cx);
-        ask(&view, "fix/login", cx);
+        ask(&view, "fix", cx);
         enter(cx);
         until(&view, cx, |ws| ws.projects.pending.iter().all(|p| p.failed.is_some()));
         assert_eq!(says(&view, cx), ["Not created"]);
@@ -877,12 +892,60 @@ mod tests {
 
         click("pending-1", cx);
         assert_eq!(title(&view, cx).as_deref(), Some("New worktree \u{b7} Shop"));
-        assert!(has("fix/login", cx));
+        assert!(shown(cx).iter().filter(|line| *line == "fix").count() > 1, "{:?}", shown(cx));
         cx.simulate_input("login");
         enter(cx);
         assert_eq!(says(&view, cx), ["Creating\u{2026}"], "the old row stayed, or none is there");
         until(&view, cx, all_made);
         assert_eq!(short(&chosen(&view, cx).unwrap()[1]), "shop.worktrees/login");
+    }
+
+    /// git lists the new worktree while it still fills it: it has the row that says so, and no other.
+    #[gpui::test]
+    fn a_worktree_being_made_has_one_row(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, signs] = &folders(&root, ["shop", "signs"]);
+        real_repository(shop, true, cx);
+        let signs = signs.replace('\\', "/");
+        let wait = format!(
+            "#!/bin/sh\ntouch '{signs}/begun'\ni=0\n\
+             while [ ! -e '{signs}/go' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n"
+        );
+        let hook = Path::new(shop).join(".git").join("hooks").join("post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, wait).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (view, cx) = on(shop, NOTHING, cx);
+        ask(&view, "fix", cx);
+        enter(cx);
+        until(&view, cx, |_| Path::new(&signs).join("begun").exists());
+        assert_eq!(plain(shop, &["worktree", "list"]).lines().count(), 2);
+        change(&view, cx, |ws, _, cx| ws.look_at_project(shop, true, cx));
+        assert_eq!(says(&view, cx), ["Creating\u{2026}"]);
+        let checkouts = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).projects.built[0].checkouts.len())
+        };
+        assert_eq!(checkouts(cx), 1);
+        std::fs::write(Path::new(&signs).join("go"), "").unwrap();
+        until(&view, cx, all_made);
+        assert_eq!(checkouts(cx), 2);
+    }
+
+    /// Of "fix" and "fix/login" git keeps one or the other: the dialog says so before git does.
+    #[gpui::test]
+    fn a_name_another_branch_bars_is_refused(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let (view, cx) = on(shop, NOTHING, cx);
+        ask(&view, "main/x", cx);
+        enter(cx);
+        assert!(has("Not possible: \u{201c}main\u{201d} is a branch", cx));
+        assert!(title(&view, cx).is_some() && says(&view, cx).is_empty());
     }
 
     /// There is nothing to start a branch from: the dialog says so, and makes none.
@@ -894,6 +957,7 @@ mod tests {
         let (view, cx) = on(shop, NOTHING, cx);
         ask(&view, "fix", cx);
         enter(cx);
+        assert!(has(NO_COMMIT, cx) && !has("From", cx));
         assert!(title(&view, cx).is_some() && says(&view, cx).is_empty());
     }
 }
