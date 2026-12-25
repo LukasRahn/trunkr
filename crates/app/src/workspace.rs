@@ -61,6 +61,7 @@ pub(crate) use git::{
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
+pub(crate) use settings::page_failed;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
@@ -362,7 +363,7 @@ pub struct Workspace {
     files: Option<Entity<crate::files_panel::FilesPanel>>,
     /// The Memory tab, whose unsaved note a quit names.
     memory: Option<Entity<memory::MemoryPanel>>,
-    /// What floats over the window: toast, tooltips, menus, dialogs.
+    /// What floats over the window: flashes, tooltips, menus, dialogs.
     overlay: Entity<OverlayHost>,
     /// The pane whose menu was opened last in this window, and that menu: its header's buttons
     /// stay while it is open.
@@ -993,9 +994,8 @@ impl Workspace {
         cx.observe_global_in::<AppConfig>(window, Self::settings_changed).detach();
         // #815: the theme file in use follows the themes folder, and says at the start what is
         // wrong with it.
-        cx.observe_global_in::<crate::theme_files::ThemeFiles>(window, Self::follow_theme_files)
-            .detach();
-        cx.defer_in(window, Self::follow_theme_files);
+        cx.observe_global::<crate::theme_files::ThemeFiles>(Self::follow_theme_files).detach();
+        cx.defer_in(window, |ws, _, cx| ws.follow_theme_files(cx));
     }
 
     /// The chord HUD sees every key press of this window before anything acts on it.
@@ -1245,8 +1245,8 @@ impl Workspace {
         let all = self.tabs_for_save();
         let tabs = all.session_tabs();
         let remembered = |leaf: &str| {
-            let pane = self.panes.get(&layout::pane_of(leaf)?)?;
-            pane.agent.remembered.clone()
+            let agent = &self.panes.get(&layout::pane_of(leaf)?)?.agent;
+            agent.remembered.clone().or_else(|| agent.waits.clone())
         };
         let with: Vec<session::Tab> = tabs
             .iter()
@@ -1328,7 +1328,10 @@ impl Workspace {
         });
         let events = Self::pane_events(id, &view, window, cx);
         let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
-        let agent = agent::PaneAgent::resuming(resumed, &cwd);
+        let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
+        if refusal.is_some() || held.is_some() || account_error.is_some() {
+            agent.not_started();
+        }
         let started = std::time::Instant::now();
         let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
         let named = match &ssh_label {
@@ -1771,6 +1774,12 @@ impl Workspace {
         if self.no_shell(id) {
             return;
         }
+        // A conversation that waited in the pane, or the one it is to go on with.
+        let waited = match &on {
+            Some(on) => on.waits(),
+            None => self.panes.get(&id).and_then(|pane| pane.agent.waits.clone()),
+        };
+        let again = on.is_none();
         // Whatever starts here, no other start is waited for any more.
         if on.is_some() {
             self.failover.remove(&id);
@@ -1792,9 +1801,19 @@ impl Workspace {
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
         let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
-        let (agent, thread) = goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
+        let (agent, mut thread) =
+            goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
+        if let Some(waited) = waited.filter(|_| agent.is_none()) {
+            let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+            thread = match config.filter(|_| again) {
+                Some(config) => crate::resume::again(config, id, waited, &launch, &mut launched),
+                None if launched.as_ref().is_ok_and(|l| l.account_error.is_none()) => None,
+                None => Some(waited),
+            };
+        }
         let label = self.launcher.ssh_label(&launch, &profiles);
-        let pending = Shell::pending(&launched, label.clone(), theme).resumed(thread);
+        let pending =
+            Shell::pending(&launched, label.clone(), theme).named(&launch).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
         // Typed by hand the first time, so the pane's picks do not name it.
         if agent.is_some() {
@@ -1906,20 +1925,13 @@ impl Workspace {
     /// is asked for one.
     fn account_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let signed_in = crate::account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
-        // The user's own Log out is answered by a toast; one by the server comes on its own. Any
-        // signed-out state takes the mark: a Log out after the server's would leave it for later.
-        // A deletion's sign-out is said by the deletion's own toast, which this one would replace.
-        use crate::account::ByHand;
-        let by_hand = if signed_in { ByHand::No } else { crate::account::take_logout_by_hand(cx) };
-        if self.signed_in == Some(true) && !signed_in {
-            match by_hand {
-                ByHand::LogOut => trunkr_ui::toast(window, cx, SIGNED_OUT),
-                ByHand::Delete => {}
-                ByHand::No => {
-                    let said = Message::failed("Account", SIGNED_OUT);
-                    self.say(said.at(Target::Page("Account")).stays("signed-out"), cx);
-                }
-            }
+        // The user's own Log out or Delete is seen where it was pressed; a sign-out by the server
+        // comes on its own. Any signed-out state takes the mark: a Log out after the server's would
+        // leave it for later.
+        let by_hand = !signed_in && crate::account::take_logout_by_hand(cx);
+        if self.signed_in == Some(true) && !signed_in && !by_hand {
+            let said = Message::failed("Account", SIGNED_OUT);
+            self.say(said.at(Target::Page("Account")).stays("signed-out"), cx);
         }
         self.signed_in = Some(signed_in);
         if signed_in {
@@ -1933,11 +1945,7 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.tabs.tab_key(index) {
-            for pane in self.detached_in_tab(key) {
-                self.abandon_detached(pane, cx);
-            }
-        }
+        self.take_back_detached(index, cx);
         let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
@@ -2660,7 +2668,7 @@ impl Workspace {
                     // Left as its row borrowed it: the row goes on following its pane (#976).
                     Renamed::Tab(_) if unchanged => {}
                     Renamed::Tab(pane) => {
-                        this.rename_workspace_tab(pane, typed, window, cx);
+                        this.rename_workspace_tab(pane, typed, cx);
                     }
                 }
             }

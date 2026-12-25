@@ -1,4 +1,4 @@
-//! When what the app says shows: a message, a flash or the toast hides its reading time after its
+//! When what the app says shows: a message or a flash hides its reading time after its
 //! last text (#394) but not while the pointer is on it or its time is held; a tooltip comes 300 ms
 //! after the pointer, or at once for keyboard focus. Esc twice in quick succession leaves a
 //! maximized pane (`ESC_EXIT_WINDOW_MS`). Times are milliseconds on any monotonic clock.

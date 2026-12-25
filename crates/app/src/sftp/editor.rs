@@ -14,11 +14,11 @@ use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::workspace_files::BOM;
 use trunkr_sftp::text::{Saved, read_text, write_text};
-use trunkr_ui::{TextFieldEvent, TextInput, Tip, chrome, hsla, toast, toast_refused};
+use trunkr_ui::{Pressed, Problem, TextFieldEvent, TextInput, Tip, chrome, hsla};
 
 use super::Place;
 use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard, unreadable};
-use crate::files_panel::doc::{highlights, save_button};
+use crate::files_panel::doc::{highlights, mixed_eol_line, save_button};
 use crate::theme::ActiveTheme;
 
 actions!(sftp_editor, [SaveFile, CloseFile]);
@@ -30,10 +30,11 @@ pub fn bindings() -> Vec<KeyBinding> {
     vec![KeyBinding::new("secondary-s", SaveFile, c), KeyBinding::new("escape", CloseFile, c)]
 }
 
-/// The editor closed: the folder of its file, to read again.
+/// The editor closed: the folder of its file, to read again, and why the file did not open.
 pub struct Closed {
     pub location: String,
     pub dir: String,
+    pub why: Option<String>,
 }
 
 pub struct Editor {
@@ -42,6 +43,8 @@ pub struct Editor {
     lang: Lang,
     input: Entity<TextInput>,
     eol: Eol,
+    /// The file mixes line endings: a save writes `eol` throughout, which the footer says.
+    mixed_eol: bool,
     /// The file starts with a byte order mark, which the editor leaves out and a save puts back.
     bom: bool,
     /// The version shown, which a save asserts; `None` until it is read.
@@ -49,6 +52,8 @@ pub struct Editor {
     saved: SharedString,
     dirty: bool,
     saving: bool,
+    /// What the last save or reload failed at, under the head until the next one.
+    problem: Problem,
     focus: FocusHandle,
     _task: Option<Task<()>>,
     _input: Subscription,
@@ -78,11 +83,13 @@ impl Editor {
             lang,
             input,
             eol: Eol::Lf,
+            mixed_eol: false,
             bom: false,
             stamp: None,
             saved: SharedString::default(),
             dirty: false,
             saving: false,
+            problem: Problem::default(),
             focus: cx.focus_handle(),
             _task: None,
             _input: sub,
@@ -93,16 +100,14 @@ impl Editor {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.problem.clear();
+        cx.notify();
         let (fs, path) = (self.place.fs.clone(), self.path.clone());
         let read = cx.background_executor().spawn(async move { read_text(fs.as_ref(), &path) });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(file) => {
-                    if file.mixed_eol {
-                        let label = file.eol.label();
-                        toast(window, cx, format!("Mixed line endings. Saving will use {label}"));
-                    }
                     let (text, bom) = file.without_bom();
                     this.input.update(cx, |i, cx| {
                         i.set_text(text, cx);
@@ -110,6 +115,7 @@ impl Editor {
                     });
                     this.saved = this.input.read(cx).text();
                     this.eol = file.eol;
+                    this.mixed_eol = file.mixed_eol;
                     this.bom = bom;
                     this.stamp = Some(file.stamp);
                     this.dirty = false;
@@ -121,8 +127,11 @@ impl Editor {
                     // What the server named in it is shown as the file list shows it (#921).
                     let text = e.message.map(|m| visible_name(&m));
                     let text = text.unwrap_or_else(|| unreadable(e.why).to_string());
-                    toast_refused(window, cx, text);
-                    this.close_now(cx);
+                    // A text already shown is the only copy left: it stays, and says so here.
+                    match this.stamp {
+                        Some(_) => this.failed(text, cx),
+                        None => this.closed(Some(text), cx),
+                    }
                 }
             });
         }));
@@ -139,6 +148,8 @@ impl Editor {
             return;
         }
         self.saving = true;
+        self.problem.clear();
+        cx.notify();
         let text = self.input.read(cx).text();
         let (fs, path, eol) = (self.place.fs.clone(), self.path.clone(), self.eol);
         let expect = expect.unwrap_or(SaveExpect::Stamp(stamp));
@@ -153,12 +164,12 @@ impl Editor {
                 match saved {
                     Saved::Written(stamp) => {
                         this.stamp = Some(stamp);
+                        this.mixed_eol = false;
                         this.saved = text.clone();
                         this.dirty = this.input.read(cx).text() != text;
-                        toast(window, cx, "Saved");
                     }
                     Saved::Conflict => this.ask_conflict(window, cx),
-                    Saved::Refused(message) => toast_refused(window, cx, visible_name(&message)),
+                    Saved::Refused(message) => this.failed(visible_name(&message), cx),
                 }
                 cx.notify();
             });
@@ -189,6 +200,11 @@ impl Editor {
         self.dirty
     }
 
+    #[cfg(test)]
+    pub fn problem_text(&self) -> Option<String> {
+        self.problem.text().map(str::to_owned)
+    }
+
     /// Types `text` at the caret, as a key press would.
     #[cfg(test)]
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -210,8 +226,17 @@ impl Editor {
     }
 
     fn close_now(&mut self, cx: &mut Context<Self>) {
+        self.closed(None, cx);
+    }
+
+    fn closed(&mut self, why: Option<String>, cx: &mut Context<Self>) {
         let dir = self.place.fs.parent(&self.path);
-        cx.emit(Closed { location: self.place.id.clone(), dir });
+        cx.emit(Closed { location: self.place.id.clone(), dir, why });
+    }
+
+    fn failed(&mut self, why: String, cx: &mut Context<Self>) {
+        self.problem.set(why);
+        cx.notify();
     }
 }
 
@@ -266,6 +291,10 @@ impl Render for Editor {
             )
             .child(Tip::new("sftp-save-tip", "Save (Ctrl+S)", save))
             .child(Tip::new("sftp-close-tip", "Close file", close));
+        let clear = cx.listener(|e, _: &Pressed, _, cx| {
+            e.problem.clear();
+            cx.notify();
+        });
         div()
             .track_focus(&self.focus)
             .key_context(CONTEXT)
@@ -277,6 +306,7 @@ impl Render for Editor {
             .flex_col()
             .bg(hsla(t.bg))
             .child(bar)
+            .children(self.problem.row("sftp-editor-problem", &t, clear))
             .child(
                 div()
                     .flex_1()
@@ -289,5 +319,6 @@ impl Render for Editor {
                     .text_color(hsla(t.text))
                     .child(self.input.clone()),
             )
+            .children(self.mixed_eol.then(|| mixed_eol_line(self.eol, &t)))
     }
 }

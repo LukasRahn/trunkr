@@ -169,7 +169,7 @@ impl Workspace {
         if let Some(new) = self.panes.get_mut(&id) {
             new.launch.start_command = None;
         }
-        self.arm_brief(id, name, line, Some(format!("Handed off to {who}")), window, cx);
+        self.arm_brief(id, name, line, Some(format!("Handed off to {who}")), cx);
         cx.notify();
         Ok((id, opened))
     }

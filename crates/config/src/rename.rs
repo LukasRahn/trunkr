@@ -5,8 +5,9 @@
 //! There is no record of how far a start came: every step is a rename that happens only while its
 //! new name is free, so a start that ended anywhere leaves what the next one goes on from. Nothing
 //! is copied, deleted or written over. While something cannot move (a kept terminal runs from the
-//! folder, a program holds a file in it), the app works in the old folder, and the next start tries
-//! again. [`LOG_FILE`] in the data folder says afterwards what happened when; nothing reads it.
+//! folder, a program holds a file in it), the app works in the old folder, whose config keeps its
+//! old name (the older app may be started on it again), and the next start tries again.
+//! [`LOG_FILE`] in the data folder says afterwards what happened when; nothing reads it.
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -163,21 +164,16 @@ pub fn settle(
         if !uses_old(&seen) {
             continue;
         }
-        let stay = |instance| {
-            let old_home = uses_old_home(&places.look());
-            Ok(Settled { data_dir: old_data.clone(), old_home, instance })
-        };
         if instance.is_none() {
-            return stay(None);
+            return Ok(in_old(places, None, said));
         }
-        config_names(old_data, said);
         if seen.data == Data::Other {
             said(format!("{} is something else's: still in the old one", data.display()));
-            return stay(instance);
+            return Ok(in_old(places, instance, said));
         }
         if held(old_data) {
             said("kept terminals run: the folders move once none does".to_owned());
-            return stay(instance);
+            return Ok(in_old(places, instance, said));
         }
         for step in plan(&seen) {
             let now = epoch_now_ms();
@@ -199,7 +195,7 @@ pub fn settle(
                         claim => claimed(claim, old_data, said)?,
                     };
                 }
-                return stay(instance);
+                return Ok(in_old(places, instance, said));
             }
             said(format!("{} is now {}", from.display(), to.display()));
         }
@@ -226,6 +222,17 @@ fn claimed(
             Ok(None)
         }
     }
+}
+
+/// A start that stays in the old data folder. Nothing in there gets its new name yet: the older app
+/// started on it again would find no config, run on defaults and sync those. The accounts may have
+/// moved all the same, before the data folder could not: then their plugins follow them.
+fn in_old(places: &Places, instance: Option<Instance>, said: &mut dyn FnMut(String)) -> Settled {
+    let old_home = uses_old_home(&places.look());
+    if instance.is_some() && !old_home {
+        plugin_paths(&places.old_home.join(PROFILES), &places.home.join(PROFILES), said);
+    }
+    Settled { data_dir: places.old_data.clone(), old_home, instance }
 }
 
 /// The rest, inside the folders that have their names of now.
@@ -264,7 +271,7 @@ pub fn config_names(dir: &Path, said: &mut dyn FnMut(String)) {
 }
 
 /// The config file in data folder `dir`: under the name of now, unless only the old one is there
-/// (its rename failed, or this run moves nothing).
+/// (the folder has not moved, the file's rename failed, or this run moves nothing).
 pub fn config_path(dir: &Path) -> PathBuf {
     let (new, old) = (dir.join(names::CONFIG_FILE), dir.join(names::OLD_CONFIG_FILE));
     if free(&new) && !free(&old) { old } else { new }

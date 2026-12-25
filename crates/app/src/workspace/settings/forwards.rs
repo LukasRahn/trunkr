@@ -21,10 +21,10 @@ use trunkr_core::window_layout::Block;
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
     Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, confirm, cut_text, hsla,
-    open_dropdown, toast_refused,
+    open_dropdown,
 };
 
-use super::{Cat, card, icheck, more, section};
+use super::{Cat, card, icheck, more, page_failed, section};
 use crate::port_forward::picture::{self, Picture, status_colour, status_text};
 use crate::port_forward::{
     OpenPortForwards, PortForwards, PortForwardsMenu, Status, forwards, id_of,
@@ -384,7 +384,7 @@ impl ForwardsEditor {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Changed or deleted elsewhere since it was opened: never saved over, nor added back.
         if !self.follow_changes(cx) {
-            return toast_refused(window, cx, "Changed on another device");
+            return page_failed(TITLE, "Changed on another device", window, cx);
         }
         let Some(d) = &mut self.draft else { return };
         let Ok(mut f) = pf::parse(&d.to_json(cx)) else {
@@ -396,7 +396,7 @@ impl ForwardsEditor {
         let on = cx.try_global::<PortForwards>().is_some_and(|p| p.running_as(&id).is_some());
         // A sync filled the list meanwhile: the draft stays unsaved, with what was typed.
         if !crate::port_forward::save(&f, cx) {
-            return toast_refused(window, cx, pf::full_text());
+            return page_failed(TITLE, pf::full_text(), window, cx);
         }
         let base = forwards(cx).into_iter().find(|e| id_of(e) == Some(id.as_str()));
         if let Some(d) = &mut self.draft {
@@ -1870,8 +1870,10 @@ mod tests {
         assert_eq!(len, Some(pf::MAX_FORWARDS));
         assert_eq!(draft_id, Some(None), "the draft is still a new one");
         assert_eq!(selected, None);
-        let overlay = overlay(cx);
-        assert!(cx.update(|_, cx| overlay.read(cx).toast_showing()), "nothing said why");
+        cx.update(|_, cx| {
+            let (panel, _) = view.read(cx).open.settings.as_ref().expect("Settings are open");
+            assert!(panel.read(cx).problem.is_set(), "nothing said why");
+        });
     }
 
     /// The menu a click on `selector` opens, and where `selector` was when it was clicked (the

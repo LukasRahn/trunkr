@@ -29,9 +29,10 @@ macro_rules! releases {
 pub const RELEASES_URL: &str = releases!("");
 /// The manifest each platform's client reads. Windows and macOS update themselves; the three
 /// stay named here because a release must publish each of them (`ci/installer/release.test.mjs`
-/// reads these lines).
+/// reads these lines). On macOS never `latest-mac.yml`: the app under its former name reads that one
+/// from the same releases and cannot install this app's dmg (`publish-github-release.mjs`).
 pub const WINDOWS_FEED_URL: &str = releases!("latest/download/latest.yml");
-pub const MAC_FEED_URL: &str = releases!("latest/download/latest-mac.yml");
+pub const MAC_FEED_URL: &str = releases!("latest/download/trunkr-mac.yml");
 /// x64 only: on another architecture the file is `latest-linux-<arch>.yml`.
 pub const LINUX_FEED_URL: &str = releases!("latest/download/latest-linux.yml");
 
@@ -54,7 +55,7 @@ pub fn windows_feed_url(releases_url: &str) -> String {
 
 /// The macOS feed under a releases address: [`MAC_FEED_URL`] for [`RELEASES_URL`].
 pub fn mac_feed_url(releases_url: &str) -> String {
-    format!("{releases_url}latest/download/latest-mac.yml")
+    format!("{releases_url}latest/download/trunkr-mac.yml")
 }
 
 /// What a platform's feed offers: the Windows installer or the macOS dmg. A feed's `path:` must
@@ -213,7 +214,7 @@ mod tests {
     fn the_feed_urls_name_one_repository() {
         for (url, file) in [
             (WINDOWS_FEED_URL, "latest.yml"),
-            (MAC_FEED_URL, "latest-mac.yml"),
+            (MAC_FEED_URL, "trunkr-mac.yml"),
             (LINUX_FEED_URL, "latest-linux.yml"),
         ] {
             assert_eq!(url, format!("{RELEASES_URL}latest/download/{file}"));
