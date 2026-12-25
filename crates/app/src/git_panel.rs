@@ -23,7 +23,6 @@ mod stash;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +33,7 @@ use gpui::{
     WeakEntity, Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::home::{inside, same_path};
+use trunkr_core::home::same_path;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Counts};
 use trunkr_git::graph::Oid;
@@ -42,14 +41,15 @@ use trunkr_git::operation::{Kind, Operation};
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
 use trunkr_git::remote::{SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, confirm, cut_text,
     flash_at, flash_by, flash_refused, hsla, mono_ms, motion,
 };
 
+use crate::servers::Servers;
 use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
-use crate::workspace::{Message, Workspace, git_service, say};
+use crate::workspace::{Message, Workspace, git_on, say};
 use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
@@ -60,7 +60,7 @@ use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
 pub(crate) use pull_request::use_gh;
 use pull_request::{PullOut, PullRequests};
-use read::{Found, Help, Off, look};
+use read::{Found, Help, Off, look, off_line};
 
 actions!(git_panel, [Commit]);
 
@@ -268,7 +268,7 @@ pub struct GitPanel {
     shows_log: bool,
     /// The line under it with the checkout's notes.
     strip: Strip,
-    /// The roots whose old discards are cleared away by now.
+    /// The checkouts whose old discards are cleared away by now.
     cleaned: HashSet<String>,
     /// The window is in front.
     front: bool,
@@ -288,12 +288,12 @@ pub struct GitPanel {
     /// "Reading…" is said by now.
     slow: bool,
     /// What the checkouts chosen before showed, by their folder.
-    kept: HashMap<PathBuf, Box<Open>>,
-    /// By the root.
+    kept: HashMap<String, Box<Open>>,
+    /// By the checkout, as is all below that goes by one ([`RepoAt::key`]).
     busy: HashMap<String, Busy>,
     problem: Problem,
     message: Entity<TextArea>,
-    /// By the root. `message` holds the text of the one on screen, `message_of`.
+    /// `message` holds the text of the one on screen, `message_of`.
     drafts: HashMap<String, Draft>,
     message_of: Option<String>,
     /// The keyboard goes into the message as soon as that shows.
@@ -433,11 +433,7 @@ impl GitPanel {
     }
 
     fn go_to(&mut self, at: GitWhere, cx: &mut Context<Self>) {
-        let folder = |at: &GitWhere| match at {
-            GitWhere::Local { path, .. } => Some(path.clone()),
-            GitWhere::None | GitWhere::Server => None,
-        };
-        let (was, now) = (folder(&self.at), folder(&at));
+        let (was, now) = (self.at.key(), at.key());
         self.at = at;
         // The same folder, by another word for it.
         if now.is_some() && was == now {
@@ -447,7 +443,10 @@ impl GitPanel {
         self.watch.cancel();
         // It is of the checkout left behind.
         self.close_diff(cx);
-        self.refresher = Refresher::default();
+        self.refresher = match &self.at {
+            GitWhere::Server(_) => Refresher::on_a_server(),
+            _ => Refresher::default(),
+        };
         (self.writes, self.read_to) = (0, 0);
         self.problem.clear();
         self.wants_keys = false;
@@ -456,7 +455,7 @@ impl GitPanel {
         self.committed = false;
         self.list = UniformListScrollHandle::new();
         let next = match (&self.at, &now) {
-            (GitWhere::Server, _) => State::Off(Off::Server),
+            (GitWhere::Elsewhere, _) => State::Off(Off::Elsewhere),
             (_, None) => State::Off(Off::Nowhere),
             (_, Some(now)) => match self.kept.remove(now) {
                 Some(open) => State::Open(open),
@@ -506,13 +505,23 @@ impl GitPanel {
     }
 
     /// The checkout on screen.
-    fn root(&self) -> Option<&str> {
-        Some(&self.open()?.at.root)
+    pub fn checkout(&self) -> Option<&RepoAt> {
+        Some(&self.open()?.at)
+    }
+
+    /// What goes by checkout is kept under this ([`RepoAt::key`]).
+    fn key(&self) -> Option<String> {
+        self.checkout().map(RepoAt::key)
+    }
+
+    /// Whether the checkout on screen is `at` still.
+    fn is_at(&self, at: &RepoAt) -> bool {
+        self.checkout().is_some_and(|now| now.key() == at.key())
     }
 
     /// The job that runs in the checkout on screen.
     fn job(&self) -> Option<&Job> {
-        Some(&self.busy.get(self.root()?)?.job)
+        Some(&self.busy.get(&self.key()?)?.job)
     }
 
     /// Something outside changed what may be read: the trust of the folder, the project's list.
@@ -522,14 +531,11 @@ impl GitPanel {
         self.poke(cx);
     }
 
-    /// An agent in `folder` stopped working.
-    pub fn agent_rested(&mut self, folder: &Path, cx: &mut Context<Self>) {
-        let here = |at: &str| inside(&folder.to_string_lossy(), at, cfg!(windows));
-        if self.root().is_some_and(here) {
-            self.pulls.update(cx, |pulls, cx| pulls.hint(cx));
-            self.refresher.hint(Why::AgentRested);
-            self.poke(cx);
-        }
+    /// An agent in the checkout on screen stopped working.
+    pub fn agent_rested(&mut self, cx: &mut Context<Self>) {
+        self.pulls.update(cx, |pulls, cx| pulls.hint(cx));
+        self.refresher.hint(Why::AgentRested);
+        self.poke(cx);
     }
 
     /// Refresh in the menu, "Try again": where the repository is gets asked anew too.
@@ -629,8 +635,7 @@ impl GitPanel {
     /// Keeps the clock going while somebody looks, and reads when that is due.
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.refresher.show(self.shown);
-        let here = matches!(self.at, GitWhere::Local { .. });
-        if !(here && self.shown && self.front) {
+        if !(self.at.key().is_some() && self.shown && self.front) {
             self.clock = None;
         } else if self.clock.is_none() {
             // What happened while nobody looked.
@@ -675,21 +680,36 @@ impl GitPanel {
     /// Reads when the refresher wants to.
     fn poke(&mut self, cx: &mut Context<Self>) {
         self.refresher.front(self.front || self.owed);
-        if matches!(self.at, GitWhere::Local { .. }) && self.refresher.due(mono_ms()) {
+        if self.at.key().is_some() && self.refresher.due(mono_ms()) {
             self.read(cx);
         }
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        let GitWhere::Local { path, project, .. } = &self.at else { return };
-        let path = path.to_string_lossy().into_owned();
-        // A worktree is a checkout of its own; a project may stand on a folder in a repository.
-        let whole = project.as_ref().is_some_and(|own| !same_path(own, &path, cfg!(windows)));
+        let (path, whole, disk) = match &self.at {
+            GitWhere::Local { path, project, .. } => {
+                let path = path.to_string_lossy().into_owned();
+                // A worktree is a checkout of its own; a project may stand on a folder in a repository.
+                let whole =
+                    project.as_ref().is_some_and(|own| !same_path(own, &path, cfg!(windows)));
+                (path, whole, Disk::Here)
+            }
+            GitWhere::Server(place) => {
+                if let Some(off) = off_line(&place.profile, cx) {
+                    self.owed = false;
+                    // Its return tells the panel to read again.
+                    self.refresher.done(0, None, mono_ms());
+                    return self.take_off(off, cx);
+                }
+                (place.folder.clone(), false, Disk::Server(place.profile.as_str().into()))
+            }
+            GitWhere::None | GitWhere::Elsewhere => return,
+        };
         let known = self.open().map(|open| (open.at.clone(), open.changes.status.clone()));
         self.owed = false;
         self.watch = Watch::default();
         let (watch, epoch, writes) = (self.watch.clone(), self.epoch, self.writes);
-        let (git, began) = (git_service(cx), mono_ms());
+        let (git, began) = (git_on(&disk, cx), mono_ms());
         let found = cx.background_executor().spawn({
             let (git, watch) = (git.clone(), watch.clone());
             async move { look(&git, &path, whole, known, &watch) }
@@ -742,12 +762,18 @@ impl GitPanel {
         let found = match found {
             Ok(found) => found,
             Err(off) => {
+                let off = match (off, &self.at) {
+                    (Off::NoGit, GitWhere::Server(place)) => {
+                        Off::NoGitOn(crate::servers::name(&place.profile, cx).unwrap_or_default())
+                    }
+                    (off, _) => off,
+                };
                 self.take_off(off, cx);
                 return None;
             }
         };
         let merging = found.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
-        let draft = self.drafts.entry(found.at.root.clone()).or_default();
+        let draft = self.drafts.entry(found.at.key()).or_default();
         if let Some(why) = draft.follow(&found.changes.status.oid, merging, found.merge_message) {
             self.problem.set(why);
         }
@@ -787,8 +813,8 @@ impl GitPanel {
 
     /// Clears away what was discarded here long ago, the first time the checkout shows.
     fn clean_discarded(&mut self, at: &RepoAt, cx: &mut Context<Self>) {
-        if self.cleaned.insert(at.root.clone()) {
-            let (git, at) = (git_service(cx), at.clone());
+        if self.cleaned.insert(at.key()) {
+            let (git, at) = (git_on(&at.disk, cx), at.clone());
             cx.background_executor().spawn(async move { git.clean_discarded(&at) }).detach();
         }
     }
@@ -841,7 +867,8 @@ impl GitPanel {
         let Some(open) = self.open() else { return };
         let doc = self.doc.read(cx);
         // What a commit changed stays as it is.
-        let here = |subject: &&Subject| subject.at.root == open.at.root && subject.commit.is_none();
+        let here =
+            |subject: &&Subject| subject.at.key() == open.at.key() && subject.commit.is_none();
         let Some(subject) = doc.subject().filter(here) else { return };
         let (place, entry) = changes::find(open, subject.group, &subject.entry.path);
         let entry = entry.cloned();
@@ -898,7 +925,7 @@ impl GitPanel {
     fn stage_hunk(&mut self, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((subject, sheet, epoch)) = self.doc.read(cx).on_screen() else { return };
         // It does not wait for what runs: its number is that of a line on screen.
-        if !self.may_start(&subject.at.root, window, cx) {
+        if !self.may_start(&subject.at, window, cx) {
             return;
         }
         let at = subject.at.clone();
@@ -917,7 +944,7 @@ impl GitPanel {
 
     /// The message of the checkout on screen in the field.
     fn show_draft(&mut self, cx: &mut Context<Self>) {
-        let root = self.root().map(str::to_owned);
+        let root = self.key();
         let text = root.as_ref().and_then(|root| self.drafts.get(root)).map(|d| d.text.clone());
         self.message_of = root;
         let text = text.unwrap_or_default();
@@ -945,7 +972,7 @@ impl GitPanel {
     }
 
     fn draft(&self) -> Option<&Draft> {
-        self.drafts.get(self.root()?)
+        self.drafts.get(&self.key()?)
     }
 
     /// Runs `work` on the checkout `at` as `job`. `done` gets its answer, and whether that checkout
@@ -959,19 +986,19 @@ impl GitPanel {
         work: impl FnOnce(&Git, &RepoAt) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        match self.busy.get_mut(&at.root) {
+        match self.busy.get_mut(&at.key()) {
             Some(busy) => busy.job = job,
             None => {
-                self.busy.insert(at.root.clone(), Busy { job, waits: VecDeque::new() });
+                self.busy.insert(at.key(), Busy { job, waits: VecDeque::new() });
             }
         }
         cx.notify();
-        let (git, on) = (git_service(cx), at.clone());
+        let (git, on) = (git_on(&at.disk, cx), at.clone());
         let answer = cx.background_executor().spawn(async move { work(&git, &on) });
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let here = this.root() == Some(&at.root);
+                let here = this.is_at(&at);
                 done(this, answer, here, window, cx);
                 this.ran(at, here, window, cx);
             });
@@ -982,11 +1009,11 @@ impl GitPanel {
     /// A job is over: the next one that waits, else the rows are read again.
     fn ran(&mut self, at: RepoAt, here: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.writes += u64::from(here);
-        let next = self.busy.get_mut(&at.root).and_then(|busy| busy.waits.pop_front());
+        let next = self.busy.get_mut(&at.key()).and_then(|busy| busy.waits.pop_front());
         if let Some(press) = next {
             return self.run_press(at, press, window, cx);
         }
-        self.busy.remove(&at.root);
+        self.busy.remove(&at.key());
         if here {
             self.look_again(cx);
         }
@@ -995,9 +1022,9 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// Whether a job may start on `root`: it is still the checkout on screen, and nothing runs there.
-    fn may_start(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.root() != Some(root) {
+    /// Whether a job may start in `at`: it is still the checkout on screen, and nothing runs there.
+    fn may_start(&mut self, at: &RepoAt, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_at(at) {
             return false;
         }
         if self.job().is_some() {
@@ -1008,26 +1035,26 @@ impl GitPanel {
         true
     }
 
-    /// Runs `go` in the checkout `root`, after a question while an agent works in it. `what`: what it
+    /// Runs `go` in the checkout `at`, after a question while an agent works in it. `what`: what it
     /// does to the files.
     fn past_agent(
         &mut self,
-        root: &str,
+        at: &RepoAt,
         what: &'static str,
         yes: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
         go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if !self.agent_works(root, cx) {
+        if !self.agent_works(at, cx) {
             return go(self, window, cx);
         }
-        let (this, root) = (cx.weak_entity(), root.to_owned());
+        let (this, at) = (cx.weak_entity(), at.clone());
         let title = "An agent is working here";
         confirm(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
-                    if this.root() == Some(&root) {
+                    if this.is_at(&at) {
                         go(this, window, cx);
                     }
                 });
@@ -1035,8 +1062,8 @@ impl GitPanel {
         });
     }
 
-    fn agent_works(&self, root: &str, cx: &App) -> bool {
-        self.workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_works_in(root, cx))
+    fn agent_works(&self, at: &RepoAt, cx: &App) -> bool {
+        self.workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_works_in(at, cx))
     }
 
     /// A word at what was pressed, or at the branch's name for a key.
@@ -1089,7 +1116,8 @@ impl GitPanel {
     fn render_off(&self, off: &Off, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let path = match &self.at {
             GitWhere::Local { path, .. } => path.to_string_lossy().into_owned(),
-            GitWhere::None | GitWhere::Server => String::new(),
+            GitWhere::Server(place) => place.folder.clone(),
+            GitWhere::None | GitWhere::Elsewhere => String::new(),
         };
         let line: SharedString = off.line().into();
         let line = match off.tip(&path) {
@@ -1103,17 +1131,35 @@ impl GitPanel {
             Help::Trust => Button::new("git-trust", "Trust this folder\u{2026}").on_press(
                 cx.listener(|this, _: &trunkr_ui::Pressed, window, cx| this.ask_trust(window, cx)),
             ),
+            Help::Connect => {
+                Button::new("git-connect", "Connect").on_press(cx.listener(
+                    |this, _: &trunkr_ui::Pressed, _, cx| this.server(Servers::connect, cx),
+                ))
+            }
+            Help::Cancel => Button::new("git-cancel", "Cancel").on_press(cx.listener(
+                |this, _: &trunkr_ui::Pressed, _, cx| this.server(Servers::disconnect, cx),
+            )),
         });
         middle().child(line).children(button.map(|button| button.size(Size::Compact)))
     }
 
     fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Off(Off::Untrusted { root }) = &self.state else { return };
-        let GitWhere::Local { project, reported, .. } = &self.at else { return };
-        let (root, project, reported) = (root.clone(), project.clone(), *reported);
-        let _ = self
-            .workspace
-            .update(cx, |ws, cx| ws.ask_git_trust(root, project.as_deref(), reported, window, cx));
+        let (root, at) = (root.clone(), self.at.clone());
+        let _ = self.workspace.update(cx, |ws, cx| match at {
+            GitWhere::Local { project, reported, .. } => {
+                ws.ask_git_trust(root, project.as_deref(), reported, window, cx)
+            }
+            GitWhere::Server(place) => ws.ask_server_trust(root, &place.profile, window, cx),
+            GitWhere::None | GitWhere::Elsewhere => {}
+        });
+    }
+
+    /// Does `what` with the connection to the server the folder is on.
+    fn server(&mut self, what: fn(&str, &mut App), cx: &mut Context<Self>) {
+        if let GitWhere::Server(place) = &self.at {
+            what(&place.profile, cx);
+        }
     }
 
     /// "Not up to date": the rows are from an earlier read.

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use gpui::App;
 use trunkr_core::home::same_path;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::sftp::visible_name;
@@ -19,18 +20,29 @@ use trunkr_git::service::{Disk, Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::RepoStatus;
 use trunkr_git::worktrees::within;
 
+use crate::servers::{self, Link};
+
 /// Why the tab shows one line in place of the changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Off {
     /// Nothing is open.
     Nowhere,
-    /// The pane is on another machine.
-    Server,
+    /// The pane is on another machine, and nobody knows where.
+    Elsewhere,
+    /// There is no connection to the server of this name.
+    Offline(String),
+    Connecting(String),
+    /// Why it did not connect.
+    NoConnection(String),
+    /// This device does not have the server.
+    NoServer,
     /// A folder on a network share: nothing looks at one by itself.
     Share,
     Gone,
     NotRepo,
     NoGit,
+    /// The server of this name has none.
+    NoGitOn(String),
     /// The version found.
     OldGit(Option<String>),
     NoAnswer,
@@ -49,6 +61,9 @@ pub(super) enum Off {
 pub(super) enum Help {
     TryAgain,
     Trust,
+    Connect,
+    /// Connecting no more.
+    Cancel,
 }
 
 impl Off {
@@ -67,17 +82,22 @@ impl Off {
 
     /// Whether the next look may well find something: what the tab shows stays until then.
     pub(super) fn passes(&self) -> bool {
-        matches!(self, Off::NoAnswer | Off::Failed(_))
+        matches!(self, Off::NoAnswer | Off::Failed(_) | Off::Connecting(_))
     }
 
     /// The line.
     pub(super) fn line(&self) -> String {
         match self {
             Off::Nowhere => "No folder open".into(),
-            Off::Server => "This folder is on a server".into(),
+            Off::Elsewhere => "This pane is on a server".into(),
+            Off::Offline(name) => format!("Not connected to {name}"),
+            Off::Connecting(name) => format!("Connecting to {name}\u{2026}"),
+            Off::NoConnection(why) => visible_name(why),
+            Off::NoServer => "Server not on this device".into(),
             Off::Gone => "This folder is gone".into(),
             Off::NotRepo => "Not a git repository".into(),
             Off::NoGit => "git not found".into(),
+            Off::NoGitOn(name) => format!("git not found on {name}"),
             Off::OldGit(_) => "Git 2.31 or newer is needed".into(),
             Off::NoAnswer => "git did not answer".into(),
             Off::Owner => "This folder belongs to another user".into(),
@@ -90,8 +110,13 @@ impl Off {
     pub(super) fn tip(&self, path: &str) -> Option<String> {
         let shown = || visible_name(path);
         match self {
-            Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) => None,
-            Off::Server => Some("Changes show for folders on this PC".into()),
+            Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) | Off::NoGitOn(_) => {
+                None
+            }
+            Off::Elsewhere => Some("Changes show for a project's folder on a server".into()),
+            Off::Offline(_) | Off::Connecting(_) => Some(shown()),
+            Off::NoConnection(why) => Some(visible_name(why)),
+            Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
             Off::Gone | Off::NotRepo => Some(shown()),
             Off::NoGit => Some("Install git, then start Trunkr again".into()),
@@ -107,16 +132,31 @@ impl Off {
 
     pub(super) fn help(&self) -> Option<Help> {
         match self {
-            Off::NoAnswer | Off::Failed(_) => Some(Help::TryAgain),
+            Off::NoAnswer | Off::Failed(_) | Off::NoGitOn(_) => Some(Help::TryAgain),
+            Off::Offline(_) | Off::NoConnection(_) => Some(Help::Connect),
+            Off::Connecting(_) => Some(Help::Cancel),
             Off::Untrusted { .. } => Some(Help::Trust),
             _ => None,
         }
     }
 }
 
-/// A path as this system writes it: git has a `/` in all of them.
+/// Why git cannot be asked on the server of SSH profile `id`. `None`: it is connected.
+pub(super) fn off_line(id: &str, cx: &App) -> Option<Off> {
+    let Some(name) = servers::name(id, cx) else { return Some(Off::NoServer) };
+    match servers::link(id, cx) {
+        Link::On => None,
+        Link::Off | Link::Held => Some(Off::Offline(name)),
+        Link::Connecting | Link::Retry { .. } => Some(Off::Connecting(name)),
+        Link::Failed(why) => Some(Off::NoConnection(why)),
+    }
+}
+
+/// A path as its system writes it: git has a `/` in all of them. One that begins with a single `/` is
+/// a server's, on Windows.
 pub(super) fn native(path: &str) -> String {
-    if cfg!(windows) { path.replace('/', "\\") } else { path.to_owned() }
+    let there = path.starts_with('/') && !path.starts_with("//");
+    if cfg!(windows) && !there { path.replace('/', "\\") } else { path.to_owned() }
 }
 
 /// One look at a checkout.

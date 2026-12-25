@@ -314,7 +314,7 @@ fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
     // An agent there may have pushed, or answered a review.
     let rest = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
         let panel = cx.update(|_, cx| view.read(cx).git_panel.clone().unwrap());
-        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.agent_rested(Path::new(shop), cx)));
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.agent_rested(cx)));
         draw(cx);
     };
     rest(&view, cx);

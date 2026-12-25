@@ -26,8 +26,10 @@ use super::history::scope_name;
 use super::remote::{why_not_force, why_not_pull, why_not_push};
 use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
 use crate::icons::{self, icon};
+use crate::servers::{self, Servers};
 use crate::workspace::onboarding::probe;
-use crate::workspace::{branch_check, git_service, nav_button};
+use crate::workspace::side_panel::GitWhere;
+use crate::workspace::{branch_check, git_on, nav_button};
 
 /// What the choice of History's branches keeps beside the parts: its first letters.
 const SCOPE_LEAST: f32 = 56.0;
@@ -267,9 +269,9 @@ impl GitPanel {
 
     /// The list under the branch's name, once git told the branches.
     pub(super) fn open_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
-        let (git, epoch) = (git_service(cx), self.epoch);
-        let branches = cx.background_executor().spawn(async move { git.branches(&root) });
+        let Some(at) = self.checkout().cloned() else { return };
+        let (git, epoch) = (git_on(&at.disk, cx), self.epoch);
+        let branches = cx.background_executor().spawn(async move { git.branches(&at.root) });
         cx.spawn_in(window, async move |this, cx| {
             let branches = branches.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -344,16 +346,15 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<RepoAt> {
-        let root = self.root()?.to_owned();
-        if !self.may_start(&root, window, cx) {
+        let at = self.checkout()?.clone();
+        if !self.may_start(&at, window, cx) {
             return None;
         }
-        let open = self.open()?;
-        if let Some(why) = open.in_the_way() {
+        if let Some(why) = self.open()?.in_the_way() {
             self.tell(Err(why), window, cx);
             return None;
         }
-        Some(open.at.clone())
+        Some(at)
     }
 
     /// Switches the checkout on screen. Asked first while an agent works in it, and where the commit
@@ -365,7 +366,7 @@ impl GitPanel {
             return self.switch_now(to, window, cx);
         }
         let what = "Switching changes its files.";
-        self.past_agent(&at.root, what, "Switch anyway", window, cx, |this, window, cx| {
+        self.past_agent(&at, what, "Switch anyway", window, cx, |this, window, cx| {
             let detached = this.open().is_some_and(|open| open.changes.status.branch.is_none());
             if detached {
                 this.leave_commit(to, window, cx)
@@ -378,7 +379,7 @@ impl GitPanel {
     /// Asks when the commit checked out is on no branch.
     fn leave_commit(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.open().map(|open| open.at.clone()) else { return };
-        let (git, epoch) = (git_service(cx), self.epoch);
+        let (git, epoch) = (git_on(&at.disk, cx), self.epoch);
         let adrift = cx.background_executor().spawn(async move { git.is_adrift(&at) });
         cx.spawn_in(window, async move |this, cx| {
             let adrift = adrift.await;
@@ -436,7 +437,7 @@ impl GitPanel {
 
     /// Makes a branch at a commit of the history. The one checked out stays.
     pub(super) fn ask_branch_at(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
+        let Some(at) = self.checkout().cloned() else { return };
         let opts = PromptOptions {
             title: format!("New branch at {}", id.short()).into(),
             initial: "".into(),
@@ -449,7 +450,7 @@ impl GitPanel {
         prompt(window, cx, opts, move |name, window, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.may_start(&root, window, cx) {
+                if this.may_start(&at, window, cx) {
                     this.branch_at(name, id, window, cx);
                 }
             });
@@ -497,11 +498,10 @@ impl GitPanel {
     }
 
     fn delete_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
-        if !self.may_start(&root, window, cx) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if !self.may_start(&at, window, cx) {
             return;
         }
-        let Some(at) = self.open().map(|open| open.at.clone()) else { return };
         let (branch, began) = (name.clone(), mono_ms());
         let work = move |git: &Git, at: &RepoAt| git.delete_branch(at, &branch);
         let job = Job::new(Shows::Line, "Deleting\u{2026}");
@@ -575,10 +575,15 @@ impl GitPanel {
         items.extend(self.stashes_menu(cx));
         items.extend(self.discarded_menu(cx));
         let distrust = item("Stop trusting this repository", None, |this, window, cx| {
-            let Some(root) = this.root().map(str::to_owned) else { return };
-            let _ = this.workspace.update(cx, |ws, cx| ws.stop_trusting(root, window, cx));
+            let Some(at) = this.checkout().cloned() else { return };
+            let _ = this.workspace.update(cx, |ws, cx| ws.stop_trusting(at, window, cx));
         });
         items.extend([MenuItem::Separator, distrust]);
+        if let GitWhere::Server(place) = &self.at {
+            let (name, profile) = (servers::name(&place.profile, cx), place.profile.clone());
+            let label = format!("Disconnect from {}", name.unwrap_or_default());
+            items.push(MenuItem::item(label, move |_, cx| Servers::disconnect(&profile, cx)));
+        }
         items
     }
 }

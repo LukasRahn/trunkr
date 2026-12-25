@@ -57,7 +57,7 @@ mod titles;
 
 pub(crate) use git::{
     GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
-    branch_check, service as git_service,
+    branch_check, service_on as git_on,
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
@@ -743,6 +743,16 @@ impl Workspace {
         prompter: trunkr_askpass::Prompter,
     ) -> Result<crate::launch::SftpStart, String> {
         self.launcher.ssh_run_start(p, command, prompter)
+    }
+
+    /// How a server's one lasting connection starts its ssh ([`crate::servers`]).
+    pub(crate) fn server_start(
+        &self,
+        p: &Value,
+        command: &str,
+        prompter: trunkr_askpass::Prompter,
+    ) -> Result<crate::launch::SftpStart, String> {
+        self.launcher.server_start(p, command, prompter)
     }
 }
 

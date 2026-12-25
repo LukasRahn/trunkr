@@ -31,7 +31,7 @@ use trunkr_git::github::{
 use trunkr_git::graph::Oid;
 use trunkr_git::remote::Standing;
 use trunkr_git::run::{Watch, gh_program};
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     AreaLook, Button, ButtonVariant, Checkbox, MenuFamily, MenuItem, Pressed, ReadText, ScrollArea,
     Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, cut_text,
@@ -44,7 +44,7 @@ use crate::icons::{self, icon};
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
 use crate::workspace::side_panel::DocEvent;
-use crate::workspace::{BUTTON, ROW, git_service, nav_button, row_button, swap};
+use crate::workspace::{BUTTON, ROW, git_on, nav_button, row_button, swap};
 
 mod draw;
 pub(super) mod log;
@@ -80,13 +80,21 @@ pub(crate) fn use_gh(run: trunkr_git::run::Run, cx: &mut App) {
 }
 
 /// GitHub, asked through the gh of this computer. It runs in the app's own folder.
-pub(super) fn gh_service(cx: &mut App) -> Arc<Gh> {
+fn gh_service(cx: &mut App) -> Arc<Gh> {
     if !cx.has_global::<GhService>() {
         let folder = crate::config::data_dir(cx).unwrap_or_else(std::env::temp_dir);
         let gh = Gh::new(installed(find_gh), &folder.to_string_lossy());
         cx.set_global(GhService(Arc::new(gh)));
     }
     cx.global::<GhService>().0.clone()
+}
+
+/// The gh of the disk a checkout is on.
+pub(super) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
+    match disk {
+        Disk::Here => gh_service(cx),
+        Disk::Server(profile) => crate::servers::gh(profile, cx),
+    }
 }
 
 /// The gh to ask. A check run in a home of its own never starts the one of this computer, whose
@@ -107,6 +115,8 @@ fn find_gh() -> Option<PathBuf> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Here {
     pub(super) at: RepoAt,
+    /// What the server it is on is called. `None`: it is here.
+    pub(super) server: Option<String>,
     /// `None`: a detached HEAD.
     pub(super) branch: Option<String>,
     /// The commit it is at. `None`: there is none yet.
@@ -114,12 +124,12 @@ pub(super) struct Here {
     pub(super) standing: Standing,
 }
 
-/// A branch of a checkout, by its root and its name.
+/// A branch of a checkout, by [`RepoAt::key`] and its name.
 pub(super) type Key = (String, String);
 
 impl Here {
     fn key(&self) -> Option<Key> {
-        Some((self.at.root.clone(), self.branch.clone()?))
+        Some((self.at.key(), self.branch.clone()?))
     }
 
     /// How many commits of the branch are not at its remote.
@@ -395,7 +405,9 @@ impl PullRequests {
 
     /// ⟳ and "Try again".
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        gh_service(cx).ask_hosts_again();
+        if let Some(here) = &self.here {
+            gh_on(&here.at.disk, cx).ask_hosts_again();
+        }
         self.by_hand = true;
         self.hint(cx);
         cx.notify();
@@ -410,7 +422,7 @@ impl PullRequests {
         }
         self.watch = Watch::default();
         let last = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone());
-        let (gh, git) = (gh_service(cx), git_service(cx));
+        let (gh, git) = (gh_on(&ask.at.disk, cx), git_on(&ask.at.disk, cx));
         let (watch, epoch) = (self.watch.clone(), self.epoch);
         let found = cx
             .background_executor()
@@ -491,7 +503,8 @@ impl PullRequests {
             return;
         };
         // What it would bring is another list of commits now.
-        let (git, remote, epoch) = (git_service(cx), blank.base.remote.clone(), self.epoch);
+        let (remote, epoch) = (blank.base.remote.clone(), self.epoch);
+        let git = git_on(&ask.at.disk, cx);
         let branch = ask.standing.branch.clone().unwrap_or_default();
         let into = base.clone();
         let proposal = cx
@@ -528,10 +541,10 @@ impl PullRequests {
         work: impl FnOnce(&Gh) -> Result<T, Trouble> + Send + 'static,
         done: impl FnOnce(&mut Self, &Key, T, bool, &mut Context<Self>) + 'static,
     ) {
+        let Some(gh) = self.here.as_ref().map(|here| gh_on(&here.at.disk, cx)) else { return };
         self.kept.entry(key.clone()).or_default().does = Some(does);
         cx.emit(PullOut::Begins);
         cx.notify();
-        let gh = gh_service(cx);
         let answer = cx.background_executor().spawn(async move { work(&gh) });
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -781,6 +794,10 @@ impl GitPanel {
             let status = &open.changes.status;
             Here {
                 at: open.at.clone(),
+                server: match &open.at.disk {
+                    Disk::Here => None,
+                    Disk::Server(profile) => crate::servers::name(profile, cx),
+                },
                 branch: status.branch.clone(),
                 head: Oid::parse(&status.oid).map(|id| id.to_string()),
                 standing: open.standing.clone(),
@@ -826,7 +843,7 @@ impl GitPanel {
 
     /// Pushes the branch for a new pull request, which is made once that worked.
     fn push_first(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.may_change(window, cx).filter(|at| at.root == key.0);
+        let at = self.may_change(window, cx).filter(|at| at.key() == key.0);
         let standing = self.open().map(|open| open.standing.clone()).unwrap_or_default();
         let (Some(at), Some(to), Some(branch)) = (at, standing.target, standing.branch) else {
             return self.pulls.update(cx, |pulls, cx| pulls.pushed(key, false, cx));
@@ -844,7 +861,8 @@ impl GitPanel {
 
     /// Opens the log of a check, in the diff's place.
     fn show_log(&mut self, pull: PullRequest, check: Check, cx: &mut Context<Self>) {
-        let named = self.log.update(cx, |log, cx| log.open(pull, check, cx));
+        let Some(disk) = self.checkout().map(|at| at.disk.clone()) else { return };
+        let named = self.log.update(cx, |log, cx| log.open(disk, pull, check, cx));
         let Some((title, tip)) = named else { return };
         if self.doc.read(cx).subject().is_some() {
             self.doc.update(cx, |doc, cx| doc.close(cx));
