@@ -866,6 +866,14 @@ impl Tabs {
         }
     }
 
+    /// Tab `index` holds `tree` from now on: its own, with the panes of it that were out in windows
+    /// of their own back in it.
+    pub fn set_tree(&mut self, index: usize, tree: Node) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.tree = tree;
+        }
+    }
+
     /// The next tab of those `among` takes.
     pub fn next(&mut self, among: impl Fn(usize) -> bool) {
         self.step(1, among);

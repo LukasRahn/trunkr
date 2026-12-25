@@ -1933,11 +1933,7 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.tabs.tab_key(index) {
-            for pane in self.detached_in_tab(key) {
-                self.abandon_detached(pane, cx);
-            }
-        }
+        self.take_back_detached(index, cx);
         let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);

@@ -326,29 +326,7 @@ impl Workspace {
                 *title = name;
             }
             let Some(tab) = self.tabs.tab(i) else { continue };
-            // While one of its panes is out in a window of its own, the saved tree stays as it was
-            // while the tab has the same panes: the pane is still the workspace's, at its place
-            // when the tab opens again (#836). A pane closed or added meanwhile saves the tree with
-            // the ones out put back, as the session saves it. A new title is saved. shortcut: an
-            // edit that keeps the same panes (a rename, a divider, a swap) waits for the pane to
-            // come back, and is lost if the tab is closed first; compare the tree against the saved
-            // one minus the panes out if that matters.
-            let out = self.tabs.tab_key(i).is_some_and(|key| !self.detached_in_tab(key).is_empty());
-            let same_panes = |saved: &Node| {
-                let mut now = self.panes_in_tab(i);
-                let mut was = trunkr_core::layout::panes(saved);
-                now.sort_unstable();
-                was.sort_unstable();
-                now == was
-            };
-            let tree = match self.saved.committed.get(&id) {
-                Some((saved, _)) if out && same_panes(saved) => saved.clone(),
-                _ if out => match self.tabs_for_save().tab(i) {
-                    Some(tab) => tab.tree.clone(),
-                    None => continue,
-                },
-                _ => tab.tree.clone(),
-            };
+            let Some(tree) = self.whole_tree(i) else { continue };
             if trunkr_core::layout::panes(&tree).is_empty() {
                 continue;
             }
@@ -380,6 +358,32 @@ impl Workspace {
             }
             next
         });
+    }
+
+    /// Tab `i`'s tree as its saved entry keeps it. While one of its panes is out in a window of its
+    /// own, the saved tree stays as it was while the tab has the same panes: the pane is still the
+    /// workspace's, at its place when the tab opens again (#836). A pane closed or added meanwhile
+    /// gives the tree with the ones out put back, as the session saves it. shortcut: an edit that
+    /// keeps the same panes (a rename, a divider, a swap) waits for the pane to come back, and is
+    /// lost if the tab is closed first; compare the tree against the saved one minus the panes out
+    /// if that matters.
+    pub(super) fn whole_tree(&self, i: usize) -> Option<Node> {
+        let tab = self.tabs.tab(i)?;
+        if self.detached_in_tab(self.tabs.tab_key(i)?).is_empty() {
+            return Some(tab.tree.clone());
+        }
+        let same_panes = |saved: &Node| {
+            let mut now = self.panes_in_tab(i);
+            let mut was = trunkr_core::layout::panes(saved);
+            now.sort_unstable();
+            was.sort_unstable();
+            now == was
+        };
+        let saved = tab.workspace_id.as_ref().and_then(|id| self.saved.committed.get(id));
+        match saved {
+            Some((saved, _)) if same_panes(saved) => Some(saved.clone()),
+            _ => Some(self.tabs_for_save().tab(i)?.tree.clone()),
+        }
     }
 
     /// The override keys of the synced folders that are missing on this device, probed off the UI
@@ -761,15 +765,7 @@ impl Workspace {
     ) {
         let Some(index) = self.tabs.tab_of_workspace(id) else { return };
         let Some(root) = self.workspace_root(id, cx) else { return };
-        // A torn-off pane is in no tree: back into it first, or the restart would drop it.
-        if let Some(key) = self.tabs.tab_key(index) {
-            for pane in self.detached_in_tab(key) {
-                if let Some(leaf) = self.detached_leaf(pane).cloned() {
-                    self.tabs.attach_pane(key, None, &leaf);
-                }
-                self.abandon_detached(pane, cx);
-            }
-        }
+        self.take_back_detached(index, cx);
         let Some(tab) = self.tabs.tab(index) else { return };
         let tree = match tab.open_root.as_deref() {
             Some(from) => remap_tree_cwds(&tab.tree, from, &root),
