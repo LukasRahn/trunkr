@@ -165,6 +165,17 @@ fn room_line(
     Some(UsageLine { resets: resets.flatten(), ..say(text, tip.join("\n")) })
 }
 
+/// What the question about removing a login says: the conversations of the `open` terminals still on
+/// it are in its folder, where no other account looks.
+fn folder_stays(open: usize) -> String {
+    let stays = "Its folder stays on this device".to_owned();
+    match open {
+        0 => stays + ".",
+        1 => stays + ", with the conversation of 1 open terminal.",
+        n => format!("{stays}, with the conversations of {n} open terminals."),
+    }
+}
+
 /// What Copy plugins says when it is done.
 fn copied(result: &std::io::Result<CopyResult>, name: &str) -> String {
     match result {
@@ -530,11 +541,14 @@ impl AgentsPage {
     fn remove(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = account.id.clone() else { return };
         let title = format!("Remove account \u{201c}{}\u{201d}?", account.name);
-        let body = match account.login {
-            true => "Its folder stays on this device.",
-            false => "Its key is deleted.",
-        };
         let agent = account.def.id;
+        let body = match account.login {
+            true => {
+                let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
+                folder_stays(ws.map_or(0, |ws| ws.read(cx).conversations_on(agent, &id)))
+            }
+            false => "Its key is deleted.".into(),
+        };
         confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
             if remove {
                 crate::config::update(cx, |config| without_account(config, agent, &id));
