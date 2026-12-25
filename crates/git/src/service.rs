@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use trunkr_core::git_names::{validate_branch_name, worktree_path};
+use trunkr_core::git_names::{validate_branch_name, worktree_path, worktrees_folder};
 use trunkr_core::js::js_space;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::free_folder;
@@ -752,6 +752,7 @@ impl Git {
             remove_made(Path::new(&plan.path));
             left = !is_missing(&plan.path);
         }
+        clear_folder_of(Path::new(&main), Path::new(&plan.path));
         // The folder is gone, and its name is predictable: a repository put there later is
         // another one, and asks again.
         let write = self.store().forget(&plan.path);
@@ -784,6 +785,18 @@ fn no_answer(failed: Failed) -> NoRoot {
     match failed {
         Failed::Spawn => NoRoot::NoGit,
         Failed::TimedOut | Failed::Cancelled => NoRoot::Unknown,
+    }
+}
+
+/// Takes away the folder that keeps the worktrees made here of the repository `main` once `gone` was
+/// the last one in it: `remove_dir` takes only an empty one. A link the user put there stays.
+fn clear_folder_of(main: &Path, gone: &Path) {
+    let folder = worktrees_folder(main);
+    if gone.parent() == Some(&folder)
+        && !is_network_path(&folder.to_string_lossy())
+        && fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
+    {
+        let _ = fs::remove_dir(&folder);
     }
 }
 

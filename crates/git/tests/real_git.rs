@@ -157,7 +157,7 @@ fn the_menu_works_on_a_real_repository() {
 
     let removed = git.remove_worktree(root, &[], &new.path, false).unwrap();
     assert_eq!((removed.branch.as_deref(), removed.branch_error), (Some("feat/x"), None));
-    assert!(!beside.exists());
+    assert!(!beside.parent().unwrap().exists(), "nor an empty folder beside the repository");
     assert_eq!(branches(), ["main"].map(String::from).into());
 }
 
