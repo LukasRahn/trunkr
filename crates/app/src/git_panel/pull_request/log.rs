@@ -49,6 +49,8 @@ struct Read {
 }
 
 pub(in crate::git_panel) struct LogDoc {
+    /// Knows the agents of the checkout.
+    panel: WeakEntity<GitPanel>,
     focus: FocusHandle,
     subject: Option<Subject>,
     read: Option<Read>,
@@ -68,8 +70,9 @@ pub(in crate::git_panel) struct LogDoc {
 impl EventEmitter<LogOut> for LogDoc {}
 
 impl LogDoc {
-    pub(in crate::git_panel) fn new(cx: &mut Context<Self>) -> Self {
+    pub(in crate::git_panel) fn new(panel: WeakEntity<GitPanel>, cx: &mut Context<Self>) -> Self {
         LogDoc {
+            panel,
             focus: cx.focus_handle(),
             subject: None,
             read: None,
@@ -188,12 +191,12 @@ impl LogDoc {
         let mut about = vec![check.note.clone().unwrap_or_else(|| "failed".into())];
         about.extend(check.workflow.as_deref().map(visible_name));
         about.extend(check.took.map(duration));
-        let press = |id: &'static str, label: &'static str, on: bool| {
+        let press = |id: &'static str, label: SharedString, on: bool| {
             Button::new(id, label).size(Size::Compact).disabled(!on)
         };
         let there = self.read.is_some();
         let copy = (width == 0.0 || width >= ROOM_FOR_COPY).then(|| {
-            press("log-copy", "Copy", there).on_press(cx.listener(
+            press("log-copy", "Copy".into(), there).on_press(cx.listener(
                 |this, _: &Pressed, window, cx| {
                     let Some(read) = &this.read else { return };
                     cx.write_to_clipboard(ClipboardItem::new_string(read.log.text()));
@@ -202,11 +205,16 @@ impl LogDoc {
             ))
         });
         let (pull, job) = (subject.pull.clone(), subject.job);
-        let again = press("log-again", "Run again", true).on_press(cx.listener(
+        let again = press("log-again", "Run again".into(), true).on_press(cx.listener(
             move |_, _: &Pressed, _, cx| cx.emit(LogOut::Again(Box::new(pull.clone()), job)),
         ));
-        let tell = press("log-tell", "Send to the agent", there)
+        let agents = self.panel.upgrade().map(|panel| panel.read(cx).agents(cx));
+        let agents = agents.unwrap_or_default();
+        let label = notes::with_arrow("Send to the agent", agents.len());
+        let tell = press("log-tell", label, there && !agents.is_empty())
             .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(LogOut::Agent)));
+        let tell = div().relative().child(tell).children(notes::anchor(agents.len()));
+        let tell = Tip::new("log-tell-tip", notes::tip_of(&agents, "The end of the log"), tell);
         let close = nav_button("log-close", icons::CLOSE, t)
             .debug_selector(|| "log-close".into())
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LogOut::Close)));
@@ -234,7 +242,7 @@ impl LogDoc {
             )
             .children(copy)
             .child(Tip::new("log-again-tip", AGAIN, again).flex_none())
-            .child(tell)
+            .child(tell.flex_none())
             .child(Tip::new("log-close-tip", "Close (Esc)", close).flex_none())
     }
 

@@ -269,8 +269,6 @@ fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
     assert_eq!(asked(&hub), ["run view"]);
     let lines = ["Run tests", "assertion failed: 1 == 2"].map(str::to_owned).to_vec();
     assert_eq!((log(&view, cx), diff(&view, cx)), (Some(lines), None));
-    click("button:log-tell", cx);
-    assert_eq!(claude_got(&view, cx), "", "there is no agent");
     claude_waits(&view, cx);
     let told = "1 check failed on pull request #3 (branch login). Find out why";
     click("button:log-tell", cx);

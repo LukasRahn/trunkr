@@ -378,8 +378,8 @@ impl GitPanel {
         let picks = cx.subscribe_in(&history, window, |this, _, out: &HistoryOut, window, cx| {
             this.hear_history(out, window, cx)
         });
-        let pulls = cx.new(|cx| PullRequests::new(this, cx));
-        let log = cx.new(LogDoc::new);
+        let pulls = cx.new(|cx| PullRequests::new(this.clone(), cx));
+        let log = cx.new(|cx| LogDoc::new(this, cx));
         let asks = [
             cx.subscribe_in(&pulls, window, |this, _, out: &PullOut, window, cx| {
                 this.hear_pull(out, window, cx)
