@@ -476,7 +476,12 @@ impl DiffDoc {
                 subject.entry = entry;
                 self.read(cx);
             }
-            None => self.forget(),
+            None => {
+                self.forget();
+                if let Some(card) = &mut self.noted.card {
+                    card.gone = true;
+                }
+            }
         }
         cx.notify();
     }
@@ -1028,8 +1033,7 @@ impl DiffDoc {
                     .size(px(16.0))
                     .rounded(rpx(4.0))
                     .bg(hsla(t.bg_active))
-                    .text_color(hsla(t.text))
-                    .child(icons::icon(icons::PLUS, 12.0));
+                    .child(icons::icon(icons::PLUS, 12.0).text_color(hsla(t.text)));
                 let plus = Tip::new(("diff-plus", at), "Write a note. Drag for more lines", plus);
                 let hidden = div().invisible().group_hover(LINE_ROW, |s| s.visible()).child(plus);
                 Some(hidden.into_any_element())

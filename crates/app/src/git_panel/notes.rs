@@ -721,7 +721,9 @@ impl GitPanel {
             .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_XS))
-            .px(px(tokens::SPACE_SM))
+            // The count stands under the path in the head.
+            .pl(px(2.0))
+            .pr(px(10.0))
             .py(px(tokens::SPACE_XS))
             .border_t(trunkr_ui::line())
             .border_color(hsla(t.border))
@@ -898,14 +900,16 @@ impl GitPanel {
                 let item = MenuItem::item(label, move |window, cx| {
                     let _ = this.update(cx, |this, cx| this.go_to_note(id, stands, window, cx));
                 });
+                let commit = note.commit.as_ref().and_then(|commit| Oid::parse(&commit.id));
                 let item = item
                     .about(short(&note.text))
                     .tip(whole)
                     .removable(move |_, cx| change(cx, |notes| notes.remove(id)));
-                match (stands, note.sent_at) {
-                    (Stands::Gone, _) => item.right("Line is gone"),
-                    (_, Some(_)) => item.right("Sent"),
-                    _ => item,
+                match (stands, note.sent_at, commit) {
+                    (Stands::Gone, ..) => item.right("Line is gone"),
+                    (_, Some(_), _) => item.right("Sent"),
+                    (_, None, Some(commit)) => item.right(commit.short()),
+                    (_, None, None) => item,
                 }
             };
             let items = notes.into_iter().map(item).collect();
