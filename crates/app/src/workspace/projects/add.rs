@@ -928,7 +928,7 @@ mod tests {
         let state = |name: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let built = &view.read(cx).projects.built;
-                built.iter().find(|p| p.name == name).map(|p| p.git.clone())
+                built.iter().find(|p| p.name == name).map(|p| p.git)
             })
         };
         add(&view, &[shop], cx);
