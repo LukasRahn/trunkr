@@ -243,9 +243,13 @@ impl GitPanel {
         });
     }
 
-    /// "Discarded files": what can still be brought back here, the last one first.
+    /// "Discarded files": what can still be brought back here, the last one first. None on a server,
+    /// where nothing can be discarded.
     pub(super) fn discarded_menu(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
         let at = self.open()?.at.clone();
+        if at.disk != Disk::Here {
+            return None;
+        }
         let this = cx.weak_entity();
         Some(MenuItem::submenu_lazy("Discarded files", move |menu, window, cx| {
             let (git, on) = (git_on(&at.disk, cx), at.clone());

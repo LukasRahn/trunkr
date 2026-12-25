@@ -1121,7 +1121,7 @@ impl GitPanel {
         };
         let line: SharedString = off.line().into();
         let line = match off.tip(&path) {
-            Some(tip) => Tip::new("git-off", tip, line),
+            Some(tip) => Tip::new("git-off", tip, line).truncate(),
             None => cut_text("git-off", line),
         };
         let line = line.max_w_full().text_color(hsla(t.text_faint));

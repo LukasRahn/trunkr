@@ -92,7 +92,11 @@ impl Off {
             Off::Elsewhere => "This pane is on a server".into(),
             Off::Offline(name) => format!("Not connected to {name}"),
             Off::Connecting(name) => format!("Connecting to {name}\u{2026}"),
-            Off::NoConnection(why) => visible_name(why),
+            // ssh names the host in front of what went wrong: the tooltip has all of it.
+            Off::NoConnection(why) => {
+                let short = why.rsplit(": ").next().unwrap_or(why);
+                visible_name(short.trim_end_matches('.'))
+            }
             Off::NoServer => "Server not on this device".into(),
             Off::Gone => "This folder is gone".into(),
             Off::NotRepo => "Not a git repository".into(),
@@ -114,7 +118,7 @@ impl Off {
                 None
             }
             Off::Elsewhere => Some("Changes show for a project's folder on a server".into()),
-            Off::Offline(_) | Off::Connecting(_) => Some(shown()),
+            Off::Offline(name) | Off::Connecting(name) => Some(format!("On {name}: {}", shown())),
             Off::NoConnection(why) => Some(visible_name(why)),
             Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
@@ -281,5 +285,21 @@ mod tests {
         let old = Off::OldGit(Some("2.25.1".into()));
         assert_eq!(old.tip(&root).as_deref(), Some("Found 2.25.1"));
         assert_eq!(found(&inside, &root, false, true).0, Err(old));
+    }
+
+    #[test]
+    fn a_failed_connection_says_what_went_wrong_in_a_few_words() {
+        for (why, short) in [
+            (
+                "ssh: connect to host build.example port 22: Connection refused",
+                "Connection refused",
+            ),
+            ("me@build.example: Permission denied (publickey).", "Permission denied (publickey)"),
+            ("Host key verification failed.", "Host key verification failed"),
+            ("Login needed", "Login needed"),
+        ] {
+            let off = Off::NoConnection(why.into());
+            assert_eq!((off.line(), off.tip("/srv/shop")), (short.into(), Some(why.into())));
+        }
     }
 }

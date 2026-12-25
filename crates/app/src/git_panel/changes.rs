@@ -559,10 +559,12 @@ impl GitPanel {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let button = |id: &str, glyph, tip: &'static str| {
+        // `why_not` is the hover of a button that cannot do it, whose press says the same.
+        let button = |id: &str, glyph, tip: &'static str, why_not: Option<&'static str>| {
             let id = format!("{id}-{}", group.label());
             let (selector, tip_id) = (id.clone(), SharedString::from(format!("{id}-tip")));
             let button = nav_button(SharedString::from(id), glyph, t)
+                .when(why_not.is_some(), |d| d.opacity(0.45))
                 .debug_selector(move || selector.clone());
             move |press: PressAll, cx: &mut Context<Self>| {
                 let button =
@@ -570,7 +572,7 @@ impl GitPanel {
                         let rows = this.all(group);
                         press(this, rows, window, cx)
                     }));
-                Tip::new(tip_id, tip, button)
+                Tip::new(tip_id, why_not.unwrap_or(tip), button)
             }
         };
         let (glyph, tip) = match group {
@@ -579,14 +581,16 @@ impl GitPanel {
         };
         let whole = group != Group::Conflicts && !open.changes.cut;
         let discard = (whole && group == Group::Changes).then(|| {
-            button("git-discard-all", icons::DISCARD, "Discard all\u{2026}")(Self::ask_discard, cx)
+            let why_not = (open.at.disk != Disk::Here).then_some(NOT_ON_A_SERVER);
+            let button = button("git-discard-all", icons::DISCARD, "Discard all\u{2026}", why_not);
+            button(Self::ask_discard, cx)
         });
         let all = whole.then(|| {
             let press: PressAll = match group {
                 Group::Changes => |this, rows, window, cx| this.step(true, rows, window, cx),
                 _ => |this, rows, window, cx| this.step(false, rows, window, cx),
             };
-            button("git-all", glyph, tip)(press, cx)
+            button("git-all", glyph, tip, None)(press, cx)
         });
         div()
             .flex()
