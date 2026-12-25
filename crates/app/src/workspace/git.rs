@@ -711,6 +711,8 @@ mod tests {
     use trunkr_git::run::{Call, Failed, Output};
     use trunkr_pulse::Status;
 
+    mod pulls;
+
     type Calls = Arc<Mutex<Vec<String>>>;
 
     /// A fake git: `/repo` and below is a repository, anything else is none.

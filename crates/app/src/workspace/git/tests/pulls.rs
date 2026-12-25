@@ -1,0 +1,336 @@
+//! The pull request of a branch in the tab Git: a real git, whose remote is a repository on this
+//! disk that passes for one at GitHub, and a gh of the test's own.
+
+use super::*;
+use crate::git_panel::use_gh;
+use serde_json::Value;
+
+const APP: &str = "https://github.com/jane/app.git";
+
+/// A GitHub with one repository and at most one pull request, and how it was asked.
+#[derive(Default)]
+struct Hub {
+    pull: Option<Value>,
+    calls: Vec<String>,
+    /// The end of the log of every job.
+    log: String,
+    /// Why nothing is answered.
+    down: Option<&'static str>,
+}
+
+impl Hub {
+    fn answer(&mut self, call: &Call) -> Output {
+        self.calls.push(call.args.join(" "));
+        if let Some(why) = self.down {
+            return Output { code: 1, stderr: why.into(), ..Output::default() };
+        }
+        let value = |flag: &str| call.args.iter().find_map(|arg| arg.strip_prefix(flag));
+        let stdout = match call.args[..2] {
+            ["repo", "view"] => json!({
+                "defaultBranchRef": {"name": "main"}, "isArchived": false,
+                "squashMergeAllowed": true, "mergeCommitAllowed": true,
+                "rebaseMergeAllowed": false, "viewerPermission": "ADMIN",
+            })
+            .to_string(),
+            ["pr", "list"] => {
+                let head = value("--head=").unwrap();
+                let of = |pull: &&Value| pull["headRefName"] == head;
+                json!(self.pull.iter().filter(of).collect::<Vec<_>>()).to_string()
+            }
+            ["pr", "view"] => self.pull.clone().unwrap().to_string(),
+            ["pr", "create"] => {
+                let mut pull = pull(7, value("--head=").unwrap(), "?");
+                pull["title"] = json!(value("--title=").unwrap());
+                pull["baseRefName"] = json!(value("--base=").unwrap());
+                self.pull = Some(pull);
+                "https://github.com/jane/app/pull/7\n".into()
+            }
+            ["pr", "merge"] => {
+                self.pull.as_mut().unwrap()["state"] = json!("MERGED");
+                String::new()
+            }
+            ["run", "view"] => self.log.clone(),
+            _ => String::new(),
+        };
+        Output { stdout, ..Output::default() }
+    }
+}
+
+fn pull(number: u64, branch: &str, head: &str) -> Value {
+    json!({
+        "number": number, "title": "Add b", "state": "OPEN", "isDraft": false, "headRefOid": head,
+        "headRefName": branch, "baseRefName": "main", "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN", "reviewDecision": "", "statusCheckRollup": [],
+        "headRepositoryOwner": {"login": "jane"}, "updatedAt": "2026-12-25T10:00:00Z",
+    })
+}
+
+fn check(name: &str, conclusion: &str, job: u64) -> Value {
+    let status = if conclusion.is_empty() { "IN_PROGRESS" } else { "COMPLETED" };
+    json!({
+        "__typename": "CheckRun", "name": name, "workflowName": "ci", "status": status,
+        "conclusion": conclusion, "startedAt": "2026-12-25T10:00:00Z",
+        "completedAt": "2026-12-25T10:01:05Z",
+        "detailsUrl": format!("https://github.com/jane/app/actions/runs/5/job/{job}"),
+    })
+}
+
+/// `shop` on the new branch `login` with one commit more than `main`, and `far` for GitHub.
+fn at_github(all: &[String; 3], cx: &mut TestAppContext) -> Arc<Mutex<Hub>> {
+    with_remote(all, cx);
+    let [shop, far, _] = all;
+    git(shop, &["push", "-q", "origin", "main"]);
+    git(shop, &["checkout", "-qb", "login"]);
+    commit(shop, "b.txt", "b\n", "Add b\n\nIt was missing.");
+    let far = far.clone();
+    let run = move |call: &Call| {
+        let mut out = run_git(call)?;
+        if call.args.ends_with(&["remote", "-v"]) {
+            out.stdout = out.stdout.replace(&far, APP);
+        }
+        Ok(out)
+    };
+    let mut store = TrustStore::open(None, Platform::current());
+    store.trust(shop);
+    let hub: Arc<Mutex<Hub>> = Arc::default();
+    let asked = hub.clone();
+    cx.update(|cx| {
+        use_git(Git::new(Box::new(run), store), cx);
+        use_gh(Box::new(move |call| Ok(asked.lock().unwrap().answer(call))), cx);
+    });
+    hub
+}
+
+/// The tab Git of `shop`, in a window the user is in.
+fn in_front<'a>(
+    shop: &String,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (view, cx) = tabs_in(&[shop], cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The first words of what gh was asked since the last look.
+fn asked(hub: &Arc<Mutex<Hub>>) -> Vec<String> {
+    let calls = std::mem::take(&mut hub.lock().unwrap().calls);
+    let words = |call: &String| call.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    calls.iter().map(words).collect()
+}
+
+fn seen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    draw(cx);
+    cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).0)
+}
+
+fn log(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<String>> {
+    draw(cx);
+    cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).1)
+}
+
+fn flash(cx: &mut VisualTestContext) -> String {
+    overlay(|host, _| host.last_flash(), cx).unwrap().to_string()
+}
+
+/// From a branch nobody has to one that is taken in: published, proposed with what its commit says,
+/// pushed again before it is made, and merged as it was shown, after a question.
+#[gpui::test]
+fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, far, _] = all;
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    assert_eq!(asked(&hub), Vec::<String>::new(), "nobody looks at it");
+    change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
+    assert_eq!(seen(&view, cx), ["Publish the branch first", "Publish branch"]);
+    click("button:pull-help", cx);
+    assert_eq!(git(far, &["rev-parse", "login"]), head(shop));
+    assert_eq!(seen(&view, cx), ["New", "Add b", "It was missing.", "main"]);
+
+    commit(shop, "b.txt", "c\n", "More");
+    look_again(&view, cx);
+    let listed = "- Add b\n- More";
+    assert_eq!(seen(&view, cx), ["New", "Login", listed, "main"], "until the user writes");
+    asked(&hub);
+    click("button:pull-create", cx);
+    assert_eq!(git(far, &["rev-parse", "login"]), head(shop), "what is new goes first");
+    assert_eq!(asked(&hub)[..2], ["pr create", "pr view"]);
+    assert_eq!(flash(cx), "Created #7");
+    // The commit GitHub shows is not the one that is here: it was not told of a check run yet.
+    hub.lock().unwrap().pull = Some(pull(7, "login", &head(shop)));
+    click("pull-refresh", cx);
+    assert_eq!(seen(&view, cx), ["#7 Open", "No checks", "Now"]);
+
+    // What is not pushed would be left out of the merge.
+    commit(shop, "b.txt", "d\n", "Still more");
+    look_again(&view, cx);
+    assert!(cx.debug_bounds("button:pull-merge").is_none());
+    let tip = head(shop);
+    hub.lock().unwrap().pull = Some(pull(7, "login", &tip));
+    click("button:pull-push", cx);
+    assert_eq!(git(far, &["rev-parse", "login"]), tip);
+    assert!(asked(&hub).contains(&"pr view".to_owned()), "a push is reason to look");
+
+    click("button:pull-merge", cx);
+    click("menu-row-0", cx);
+    assert_eq!(question(cx).as_deref(), Some("Squash and merge #7?"));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(asked(&hub), Vec::<String>::new());
+    click("button:pull-merge", cx);
+    click("menu-row-1", cx);
+    assert_eq!(question(cx).as_deref(), Some("Merge #7?"));
+    click("button:dialog-choice-1", cx);
+    let calls = std::mem::take(&mut hub.lock().unwrap().calls);
+    let merge = format!("pr merge 7 --merge --match-head-commit={tip} --repo=github.com/jane/app");
+    assert_eq!(calls[0], merge, "the commit that was on screen");
+    assert_eq!((seen(&view, cx)[0].clone(), flash(cx)), ("#7 Merged".into(), "Merged #7".into()));
+    assert!(cx.debug_bounds("button:pull-merge").is_none());
+}
+
+/// What the user wrote is not lost: not to what is committed, not to a branch looked at meanwhile,
+/// not to a step that fails.
+#[gpui::test]
+fn what_is_written_for_a_pull_request_stays(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, ..] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    click("git-part-pull", cx);
+    assert_eq!(seen(&view, cx), ["New", "Add b", "It was missing.", "main"]);
+    let title = cx.debug_bounds("pull-title").expect("no title");
+    cx.simulate_click(title.center(), Modifiers::none());
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    cx.simulate_input("My own words");
+    commit(shop, "b.txt", "c\n", "More");
+    look_again(&view, cx);
+    let own = ["New", "My own words", "It was missing.", "main"];
+    assert_eq!(seen(&view, cx), own);
+
+    git(shop, &["checkout", "-q", "main"]);
+    look_again(&view, cx);
+    assert_eq!(seen(&view, cx), ["On the default branch"]);
+    git(shop, &["checkout", "-q", "login"]);
+    look_again(&view, cx);
+    assert_eq!(seen(&view, cx), own);
+
+    hub.lock().unwrap().down = Some("HTTP 422: Validation Failed");
+    let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    click("pull-title", cx);
+    cx.simulate_keystrokes(enter);
+    let said = seen(&view, cx);
+    assert_eq!(said[..4], own);
+    assert_eq!(said[4], "HTTP 422: Validation Failed");
+    assert_eq!(says(&view, cx)[0], "Problem");
+}
+
+/// The checks that failed go to the agent with the ends of their logs; one alone opens over the
+/// panes, and Esc closes it.
+#[gpui::test]
+fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, ..] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let mut open = pull(3, "login", &head(shop));
+    open["statusCheckRollup"] =
+        json!([check("lint", "SUCCESS", 1), check("test", "FAILURE", 2), check("slow", "", 3)]);
+    hub.lock().unwrap().pull = Some(open);
+    hub.lock().unwrap().log =
+        "test\tRun tests\t2026-12-25T10:00:01.0000000Z assertion failed: 1 == 2\n".into();
+    let (view, cx) = in_front(shop, cx);
+    wait_until_ended(&view, cx);
+    draw(cx);
+    click("git-part-pull", cx);
+    let tally = "1 failed \u{b7} 1 running \u{b7} 1 passed";
+    assert_eq!(seen(&view, cx)[..2], ["#3 Open", tally]);
+    // Those that passed need nobody.
+    assert!(cx.debug_bounds("pull-check-1").is_some(), "one runs");
+    assert!(cx.debug_bounds("pull-check-2").is_none());
+    click("pull-passed", cx);
+    assert!(cx.debug_bounds("pull-check-2").is_some());
+
+    // A file's diff is in the same place: the log takes it over.
+    std::fs::write(PathBuf::from(shop).join("a.txt"), "z\n").unwrap();
+    look_again(&view, cx);
+    click("git-part-changes", cx);
+    click("git-row-Changes-a.txt", cx);
+    assert!(diff(&view, cx).is_some());
+    click("git-part-pull", cx);
+    asked(&hub);
+    click("pull-check-0", cx);
+    assert_eq!(asked(&hub), ["run view"]);
+    let lines = ["Run tests", "assertion failed: 1 == 2"].map(str::to_owned).to_vec();
+    assert_eq!((log(&view, cx), diff(&view, cx)), (Some(lines), None));
+    click("button:log-tell", cx);
+    assert_eq!(claude_got(&view, cx), "", "there is no agent");
+    claude_waits(&view, cx);
+    let told = "1 check failed on pull request #3 (branch login). Find out why";
+    click("button:log-tell", cx);
+    let got = claude_got(&view, cx);
+    assert!(got.starts_with(told) && got.contains("> assertion failed: 1 == 2"), "{got}");
+    click("button:log-again", cx);
+    assert!(asked(&hub).contains(&"run rerun".to_owned()));
+    let close = cx.debug_bounds("button:log-copy").expect("no head");
+    cx.simulate_click(close.center(), Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(log(&view, cx), None);
+
+    claude_waits(&view, cx);
+    click("button:pull-tell", cx);
+    let got = claude_got(&view, cx);
+    assert!(got.starts_with(told) && got.contains("> assertion failed: 1 == 2"), "{got}");
+}
+
+/// GitHub is asked while somebody looks, not again for what was just said, and no more than once at
+/// a time. What it said stays while it says nothing new.
+#[gpui::test]
+fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, ..] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    hub.lock().unwrap().pull = Some(pull(3, "login", &head(shop)));
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    click("git-part-pull", cx);
+    assert_eq!(asked(&hub), ["repo view", "pr list", "pr view"]);
+    click("git-part-changes", cx);
+    click("git-part-pull", cx);
+    look_again(&view, cx);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    draw(cx);
+    assert_eq!(asked(&hub), Vec::<String>::new());
+    // An agent there may have pushed, or answered a review.
+    let rest = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let panel = cx.update(|_, cx| view.read(cx).git_panel.clone().unwrap());
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.agent_rested(Path::new(shop), cx)));
+        draw(cx);
+    };
+    rest(&view, cx);
+    assert_eq!(asked(&hub), ["pr view"]);
+    click("git-part-changes", cx);
+    rest(&view, cx);
+    assert_eq!(asked(&hub), Vec::<String>::new());
+
+    click("git-part-pull", cx);
+    asked(&hub);
+    hub.lock().unwrap().down = Some("error connecting to api.github.com");
+    click("pull-refresh", cx);
+    let old = ["#3 Open", "No checks", "Now", "GitHub not reached"];
+    assert_eq!(seen(&view, cx), old);
+    hub.lock().unwrap().down = Some("To get started with GitHub CLI, please run:  gh auth login");
+    click("pull-refresh", cx);
+    assert_eq!(seen(&view, cx), ["Not signed in to GitHub", "Copy command"]);
+    click("button:pull-help", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("gh auth login --hostname github.com"));
+}

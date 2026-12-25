@@ -57,6 +57,8 @@ use history::{Here, History, HistoryOut, Picked};
 use notes::Strip;
 pub(crate) use notes::forget_notes;
 use pull_request::log::{LogDoc, LogOut};
+#[cfg(test)]
+pub(crate) use pull_request::use_gh;
 use pull_request::{PullOut, PullRequests};
 use read::{Found, Help, Off, look};
 

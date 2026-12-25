@@ -191,7 +191,7 @@ impl PullRequests {
                 .gap(px(tokens::SPACE_SM))
                 .px(px(tokens::SPACE_MD))
                 .pt(px(tokens::SPACE_XS))
-                .child(self.title.clone())
+                .child(div().debug_selector(|| "pull-title".into()).child(self.title.clone()))
                 .child(self.text.clone())
                 .child(
                     div()
@@ -299,7 +299,6 @@ impl PullRequests {
         cx: &mut Context<Self>,
     ) -> Div {
         let tally = Tally::of(&pull.checks);
-        let said = if pull.checks.is_empty() { "No checks".into() } else { tally.line() };
         let colour = if tally.failed > 0 { t.text } else { t.text_dim };
         let head = div()
             .flex()
@@ -309,7 +308,7 @@ impl PullRequests {
             .pr(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(colour))
-            .child(cut_text("pull-tally", said).flex_1())
+            .child(cut_text("pull-tally", tally.line()).flex_1())
             .child(self.render_refresh(t, cx));
         let over = |check: &&Check| matches!(check.state, State::Passed | State::Skipped);
         let now = pull.checks.iter().enumerate().filter(|(_, check)| !over(check));

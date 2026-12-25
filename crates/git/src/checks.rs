@@ -64,7 +64,7 @@ impl Tally {
         }
     }
 
-    /// `2 failed · 1 running · 14 passed`.
+    /// `2 failed · 1 running · 14 passed`, or `No checks`.
     pub fn line(&self) -> String {
         let parts = [
             (self.failed, "failed"),
@@ -74,7 +74,8 @@ impl Tally {
             (self.skipped, "skipped"),
         ];
         let said = parts.iter().filter(|(n, _)| *n > 0).map(|(n, word)| format!("{n} {word}"));
-        said.collect::<Vec<_>>().join(" \u{b7} ")
+        let said = said.collect::<Vec<_>>().join(" \u{b7} ");
+        if said.is_empty() { "No checks".into() } else { said }
     }
 }
 

@@ -94,6 +94,9 @@ pub(super) fn gh_service(cx: &mut App) -> Arc<Gh> {
 /// and gives it a token to use in place of that.
 fn find_gh() -> Option<PathBuf> {
     let var = std::env::var_os;
+    if cfg!(test) {
+        return None;
+    }
     if trunkr_config::paths::replaced_home().is_some() {
         return var("TRUNKR_GH").filter(|_| var("GH_TOKEN").is_some()).map(PathBuf::from);
     }
