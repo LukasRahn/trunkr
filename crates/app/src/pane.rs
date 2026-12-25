@@ -38,7 +38,7 @@ use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::title::{rule_status, spinner_title, title_status};
-use trunkr_pulse::{Agent, Key, PulseInfo, parse_pulse_osc, status_after_key};
+use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
 use trunkr_term::{CursorShape, Frame, Style, Terminal, WindowSize};
@@ -1235,6 +1235,23 @@ impl TerminalView {
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
         cx.emit(PaneEvent::Status(info));
+    }
+
+    /// The agent here ended and the shell is back: neither the title nor a status names it any more.
+    /// What it finished stays to be seen, as a program's does.
+    pub fn agent_ended(&mut self, cx: &mut Context<Self>) {
+        self.title_rule = None;
+        self.codex = false;
+        match self.pulse.as_mut() {
+            Some(info) if info.status == Status::Done => {
+                info.agent = Agent::Program;
+                cx.notify();
+            }
+            // A program's error report, or the shell's own end: neither names an agent.
+            Some(info) if info.status == Status::Exited => cx.notify(),
+            Some(_) => self.set_status(program::cleared(), cx),
+            None => cx.notify(),
+        }
     }
 
     /// Whether this pane could take its agent's start report: none of its agents has said anything,

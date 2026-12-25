@@ -299,7 +299,9 @@ impl Workspace {
         if info.agent == trunkr_pulse::Agent::Codex {
             self.offer_codex_tools(id, cx);
         }
+        self.watch_end(id, false, cx);
         let info = Some(info);
+        let looked_at = self.looked_at(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let drawn = |p: &PanePulse| (p.wait, p.since, p.seen);
         let before = drawn(&pane.pulse);
@@ -326,8 +328,9 @@ impl Workspace {
             pane.pulse.wait = pane.pulse.wait.map(wait::mark_escalated);
         }
         // Any other status ends a Done that was seen: the next one shows again. Done once more (a
-        // repeated report) leaves it seen.
-        pane.pulse.seen &= repeated && state == Some(AgentState::Done);
+        // repeated report) leaves it seen, and one the user watches come is seen at once.
+        let done = state == Some(AgentState::Done);
+        pane.pulse.seen = done && (looked_at || repeated && pane.pulse.seen);
         let notice = display::next_notice(info, &mut pane.pulse.last_notice);
         let news = !again || before != drawn(&pane.pulse) || notice.is_some();
         if rested {
@@ -591,8 +594,8 @@ impl Workspace {
     }
 
     /// Pane `id` was looked at: a click or a key into it, or it became the active pane while the
-    /// window is active. Done, its mark goes until its next state. One that needs the user keeps
-    /// its mark until answered.
+    /// window is active. Done, its mark goes until its next state, as one goes that comes while the
+    /// user is in the pane. One that needs the user keeps its mark until answered.
     pub(super) fn pulse_seen(&mut self, id: PaneId, cx: &mut Context<Self>) {
         self.messages_seen(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
@@ -1404,7 +1407,7 @@ pub(super) mod tests {
     fn a_done_mark_goes_once_the_pane_is_typed_or_clicked_into(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 1);
         let done = Some(AgentState::Done);
-        // The active pane when its agent finishes: it says so, the pane looked at too.
+        // The active pane when its agent finishes, behind another program's window: it says so.
         set_status(&view, 1, Status::Done, cx);
         assert_eq!(state(&view, 1, cx), done);
         // Made active once more (and given the keys): still not seen.
@@ -1468,11 +1471,21 @@ pub(super) mod tests {
         activate_window(cx);
         activate(&view, 2, cx);
         assert_eq!(state(&view, 2, cx), None);
-        // The active pane's agent finishing again: made active once more, it still says so.
+        // Its agent finishes again before the user's eyes: nothing to come back for. The other
+        // pane's says so.
+        for id in [1, 2] {
+            set_status(&view, id, Status::Working, cx);
+            set_status(&view, id, Status::Done, cx);
+        }
+        assert_eq!((state(&view, 1, cx), state(&view, 2, cx)), (done, None));
+        // Nobody sees the panes under a page: it goes as they come back.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        cx.run_until_parked();
         set_status(&view, 2, Status::Working, cx);
         set_status(&view, 2, Status::Done, cx);
-        activate(&view, 2, cx);
         assert_eq!(state(&view, 2, cx), done);
+        activate(&view, 2, cx);
+        assert_eq!(state(&view, 2, cx), None);
     }
 
     #[gpui::test]

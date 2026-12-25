@@ -43,8 +43,8 @@ pub(super) struct PaneAgent {
     pub(super) remembered: Option<Thread>,
     /// The turn its Codex is in.
     pub(super) codex_turn: Option<CodexTurn>,
-    /// Somebody looks whether its Codex still runs.
-    pub(super) codex_watched: bool,
+    /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
+    pub(super) end_watched: bool,
 }
 
 impl PaneAgent {
