@@ -568,19 +568,15 @@ impl Tabs {
     }
 
     /// Tab `index`'s name where the app shows it (#976): a plain tab that still has the title a new
-    /// tab gets ([`is_new_title`]) and holds one pane is named as that pane is, once someone (the
-    /// user, its agent, its session's title) gave it a name of its own; otherwise its title. The
-    /// stored title stays as it is.
+    /// tab gets ([`is_new_title`]) and holds one pane is named as that pane is, so one thing has
+    /// one name wherever it shows; otherwise its title. The stored title stays as it is.
     pub fn shown_title(&self, index: usize) -> &str {
         let Some(tab) = self.tabs.get(index) else { return "" };
         if tab.workspace_id.is_some() || !is_new_title(&tab.title) {
             return &tab.title;
         }
         let [pane] = panes(&tab.tree)[..] else { return &tab.title };
-        match self.name_of(pane) {
-            Some(name) if self.named_by(pane).is_some() || !is_first_name(name) => name,
-            _ => &tab.title,
-        }
+        self.name_of(pane).unwrap_or(&tab.title)
     }
 
     pub fn count(&self) -> usize {
@@ -1119,15 +1115,14 @@ mod tests {
         (a - b).abs() < 1e-3
     }
 
-    /// #976: a plain tab of one pane is shown by its pane's name once someone named that pane,
-    /// and by its title while it has the name a new pane gets, holds more panes, was titled by
-    /// the user or shows a saved workspace. The stored title stays.
+    /// #976: a plain tab of one pane is shown by its pane's name, and by its title while it holds
+    /// more panes, was titled by the user or shows a saved workspace. The stored title stays.
     #[test]
     fn a_tab_of_one_named_pane_shows_the_pane_s_name() {
         let mut tabs = Tabs::new(&plain(&[1]), 7);
-        // A first name, as a new pane gets: the tab's title.
+        // A first name, as a new pane gets.
         assert!(is_first_name(tabs.name_of(1).unwrap()));
-        assert_eq!(tabs.shown_title(0), "Tab 1");
+        assert_eq!(tabs.shown_title(0), tabs.name_of(1).unwrap());
         // Named by its agent, its session's title, the user: that name, and the next one.
         assert!(tabs.rename_by(1, "Fix login", "agent", Some("s1")));
         assert_eq!(tabs.shown_title(0), "Fix login");

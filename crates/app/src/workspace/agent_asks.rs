@@ -8842,7 +8842,11 @@ pub(super) mod tests {
         };
         let beside = new_tab(cx);
         assert_eq!(titles(cx), ["W1", "Tab 2"]);
-        let none = "No open tab is named \"web\". Open tabs: \"W1\", \"Tab 2\".";
+        // A tab of one pane goes by that pane's name.
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).tabs.shown_title(1).to_owned())
+        };
+        let none = format!("No open tab is named \"web\". Open tabs: \"W1\", \"{}\".", shown(cx));
         assert_eq!(done(&view, close(1, Some("web")), cx), Outcome::error(none));
         assert_eq!(cards(&view, cx), 0, "nothing asked");
         // Any case; the card says what ends with it, and nothing closes before a click. Pane 1
@@ -8871,10 +8875,10 @@ pub(super) mod tests {
         assert_eq!(card_up(&view, cx).0, "Close workspace W1?");
         click("No", cx);
         assert_eq!(titles(cx), ["W1"]);
-        // A plain tab, by its title.
+        // A plain tab, by its own title.
         new_tab(cx);
         let heard = asked(&view, close(1, Some("Tab 2")), cx);
-        assert_eq!(card_up(&view, cx).0, "Close tab Tab 2?");
+        assert_eq!(card_up(&view, cx).0, format!("Close tab {}?", shown(cx)));
         click("Close", cx);
         assert_eq!(heard.try_recv().unwrap(), Outcome::ok("The user agreed: the tab is closed."));
         assert_eq!(titles(cx), ["W1"]);

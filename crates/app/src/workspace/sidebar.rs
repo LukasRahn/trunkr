@@ -380,11 +380,14 @@ impl Workspace {
         rows
     }
 
-    /// The name of tab `index`: that of the block it is, unless somebody gave it one.
+    /// The name of tab `index`: that of the block or the page it is, unless somebody gave it one.
     pub(super) fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
         let title = self.tabs.shown_title(index);
+        let own = self.tabs.tab(index).is_some_and(|tab| {
+            tab.workspace_id.is_none() && (is_new_title(title) || *title != tab.title)
+        });
         match panes {
-            &[only] if self.block_of(only).is_some() && is_new_title(title) => {
+            &[only] if own && self.no_shell(only) && !self.tabs.user_named(only) => {
                 self.row_label(only, cx)
             }
             _ => title.to_owned().into(),
@@ -483,7 +486,8 @@ impl Workspace {
         let rest =
             div().flex().items_center().gap(px(tokens::SPACE_XS)).children(age).children(mark);
         let tail = if detached { rest.flex_none() } else { swap(BUTTON, rest, close) };
-        let colour = match (active, ended) {
+        // One that needs the user stands out among its neighbours, as the active one does.
+        let colour = match (active || waits, ended) {
             (true, false) => t.text,
             (false, false) => t.text_dim,
             (_, true) => t.text_faint,
