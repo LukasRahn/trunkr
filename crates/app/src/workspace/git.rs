@@ -1076,8 +1076,7 @@ mod tests {
         assert_eq!(diff(&view, cx), shown(&["@Line 1", "-a", "-2", "+3"]));
         // Esc closes the diff, then the commit, then gives the keyboard back.
         cx.simulate_keystrokes("escape");
-        assert_eq!(diff(&view, cx), None);
-        click(of_commit("git-commit", shop, "main"), cx);
+        assert_eq!((diff(&view, cx), first(cx).as_deref()), (None, Some("Third")));
         cx.simulate_keystrokes("escape");
         assert_eq!(first(cx), None);
         cx.simulate_keystrokes("escape");

@@ -50,7 +50,6 @@ const APART: i32 = 45;
 pub(super) struct Look {
     lanes: [Hsla; COLOURS as usize],
     text: Hsla,
-    dim: Hsla,
     /// How many columns are shown.
     columns: u16,
     /// The room these take, with the edges.
@@ -74,7 +73,7 @@ impl Look {
         let columns = columns(widest, room);
         let beside = if widest > columns { BEYOND } else { 0.0 };
         let width = EDGE * 2.0 + LANE * f32::from(columns - 1) + beside;
-        Look { lanes, text: hsla(t.text), dim: hsla(t.text_faint), columns, width }
+        Look { lanes, text: hsla(t.text), columns, width }
     }
 
     pub(super) fn width(&self) -> f32 {
@@ -195,7 +194,7 @@ fn paint_dot(
     };
     let colour = look.colour(row.colour);
     if row.column >= look.columns {
-        return circle(BEYOND, look.dim, 0.0, look.dim);
+        return circle(BEYOND, colour, 0.0, colour);
     }
     match dot {
         Dot::Changes => {

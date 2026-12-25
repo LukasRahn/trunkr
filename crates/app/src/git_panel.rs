@@ -308,8 +308,8 @@ impl SideTabView for GitPanel {
         self.doc.read(cx).focus()
     }
 
-    fn close_doc(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_diff(cx);
+    fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_diff(window, cx);
     }
 
     /// What to look at now.
@@ -805,9 +805,21 @@ impl GitPanel {
         }
     }
 
+    /// Closes the diff for the user. From one of a commit the keyboard goes back to the history, to go
+    /// on from there.
+    fn leave_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.doc.read(cx);
+        let of_commit = doc.subject().is_some_and(|subject| subject.commit.is_some());
+        let had_keys = doc.focus().contains_focused(window, cx);
+        if of_commit && had_keys && self.in_panel && self.part == Part::History {
+            window.focus(&self.history.read(cx).focus(), cx);
+        }
+        self.close_diff(cx);
+    }
+
     fn hear_diff(&mut self, out: &DiffOut, window: &mut Window, cx: &mut Context<Self>) {
         match *out {
-            DiffOut::Close => return self.close_diff(cx),
+            DiffOut::Close => return self.leave_diff(window, cx),
             DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
             DiffOut::StageHunk(hunk) => return self.stage_hunk(hunk, window, cx),
             DiffOut::OpenFile | DiffOut::StageFile => {}
