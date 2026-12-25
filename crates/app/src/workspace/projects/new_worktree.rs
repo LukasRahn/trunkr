@@ -834,6 +834,32 @@ mod tests {
         });
     }
 
+    /// The branch a new one starts from is found by typing, with the app's own keys.
+    #[gpui::test]
+    fn the_base_is_found_by_typing(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        plain(shop, &["branch", "release"]);
+        plain(shop, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        let (view, cx) = on(shop, NOTHING, cx);
+        ask(&view, "fix", cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_input("rel");
+        assert!(has("rel", cx) && says(&view, cx).is_empty());
+        cx.simulate_keystrokes("escape");
+        assert!(title(&view, cx).is_some(), "it closed the dialog with the list");
+        enter(cx);
+        cx.simulate_input("rel");
+        enter(cx);
+        assert!(says(&view, cx).is_empty(), "Enter was the dialog's");
+        cx.simulate_keystrokes("shift-tab");
+        enter(cx);
+        until(&view, cx, all_made);
+        let [_, folder] = chosen(&view, cx).unwrap();
+        assert_eq!(plain(&folder, &["log", "--format=%s"]), "first");
+    }
+
     /// Where git makes none the row says so, and a click on it is the dialog as it was filled in.
     #[gpui::test]
     fn a_failed_worktree_can_be_tried_again(cx: &mut TestAppContext) {

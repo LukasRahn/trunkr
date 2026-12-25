@@ -135,7 +135,7 @@ impl Select {
             ..TextFieldOptions::default()
         };
         let field = cx.new(|cx| TextField::new(opts, cx));
-        // Its Enter comes on to the list by itself.
+        // Its Enter is `on_field_enter`'s.
         let events = cx.subscribe(&field, |this, _, event, cx| {
             if *event == TextFieldEvent::Changed {
                 let first = this.shown(cx).first().copied();
@@ -263,6 +263,17 @@ impl Select {
             self.close_list(window, cx);
             self.change(pick, cx);
         }
+    }
+
+    /// The search passes its Enter on: it is the list's, not the default button's of a dialog around
+    /// it.
+    fn on_field_enter(
+        &mut self,
+        _: &crate::text_input::Enter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_choose(&Choose, window, cx);
     }
 
     /// Esc closes an open list and goes no further; with the list closed it passes on (to a
@@ -451,6 +462,7 @@ impl Render for Select {
             .on_action(cx.listener(Self::on_page_up))
             .on_action(cx.listener(Self::on_page_down))
             .on_action(cx.listener(Self::on_choose))
+            .on_action(cx.listener(Self::on_field_enter))
             .on_action(cx.listener(Self::on_cancel))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::box_mouse_down))
