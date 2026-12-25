@@ -1088,6 +1088,11 @@ impl GitPanel {
         flash_by(window, cx, self.name_at.get(), said.map(own).map_err(own));
     }
 
+    /// The app is about to end: what stands in a note's card stays as a note.
+    pub fn keep_note(&mut self, cx: &mut Context<Self>) {
+        self.doc.update(cx, |doc, cx| doc.keep_card(cx));
+    }
+
     /// Says that a job begun at `began` worked: at the press while that was just now, later under
     /// the branch, and as a message where nobody sees the tab.
     fn worked(

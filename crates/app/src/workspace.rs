@@ -1236,6 +1236,10 @@ impl Workspace {
         self.redock_all_for_save(cx);
         // A close can arrive in the same update as the final edit, before its observer runs.
         self.commit_layouts(cx);
+        // The notes are written when the app quits, which comes behind this.
+        if let Some(git) = &self.git_panel {
+            git.update(cx, |git, cx| git.keep_note(cx));
+        }
         if self.font_save.is_some() {
             self.save_font_size(cx);
         }

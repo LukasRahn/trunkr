@@ -348,9 +348,9 @@ impl DiffDoc {
         cx.notify();
     }
 
-    /// The card's text as its note. An empty one changes nothing.
+    /// The card's text as its note, all of it. An empty one changes nothing.
     fn write(&self, card: &Card, cx: &mut App) -> Result<(), &'static str> {
-        let text: String = card.text(cx).chars().take(MAX_TEXT).collect();
+        let text = card.text(cx);
         let Some(subject) = self.subject.as_ref().filter(|_| !text.is_empty()) else {
             return Ok(());
         };
@@ -757,6 +757,9 @@ impl GitPanel {
         // The agent may have moved the lines since a file was last on screen.
         self.locate(window, cx, move |this, _, window, cx| {
             let notes = this.to_send(cx);
+            if notes.iter().any(Note::is_too_long) {
+                return flash_refused(window, cx, "Shorten the note that is too long first");
+            }
             match this.put(pane, &message(&notes), window, cx) {
                 Ok(said) => {
                     let ids: Vec<u64> = notes.iter().map(|note| note.id).collect();

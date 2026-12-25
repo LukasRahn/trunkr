@@ -1938,6 +1938,33 @@ mod tests {
         assert!(cx.debug_bounds("button:notes-list").is_none());
     }
 
+    /// What was typed on a diff's lines stays when the app quits, however long it is.
+    #[gpui::test]
+    fn a_note_that_is_being_written_stays_when_the_app_quits(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "one\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "2\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        wait_until_ended(&view, cx);
+        draw(cx);
+        click("git-row-Changes-a.txt", cx);
+        click("diff-gutter-1", cx);
+        let text = "Why? ".repeat(500) + "End";
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+        assert_eq!(notes(&view, cx), Vec::<String>::new());
+        change(&view, cx, |ws, _, cx| ws.flush(cx));
+        let [note] = &notes(&view, cx)[..] else { panic!("not one note") };
+        assert!(note.ends_with(&text), "{note}");
+        // It is too long to be sent, and says so.
+        claude_waits(&view, cx);
+        click("button:notes-send", cx);
+        assert_eq!(claude_got(&view, cx), "");
+        let flash = overlay(|host, _| host.last_flash(), cx).unwrap();
+        assert_eq!(flash, "Shorten the note that is too long first");
+    }
+
     /// The agent is asked to resolve what is in conflict, by name.
     #[gpui::test]
     fn an_agent_is_asked_about_conflicts(cx: &mut TestAppContext) {
