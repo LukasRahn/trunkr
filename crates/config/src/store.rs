@@ -2,7 +2,7 @@
 
 use crate::atomic::{sweep_orphan_tmps, write_atomic};
 use crate::format::{parse, to_pretty};
-use crate::repair::{Config, Platform, default_config, repair};
+use crate::repair::{Config, Platform, default_config, drops_a_part, repair};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::fs;
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Why [`ConfigFile::open`] answered what it answered. Everything but `None` is the defaults,
-/// not the user's settings.
+/// Why [`ConfigFile::open`] answered what it answered. Everything but `None` is not, or not all of,
+/// the user's settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fallback {
     /// The file was read (and repaired).
@@ -22,6 +22,9 @@ pub enum Fallback {
     /// It did not parse. It was moved aside to `backup`; `None` if even that failed, and then it
     /// is the only copy of the user's settings, left alone like an unreadable one.
     Corrupt { backup: Option<PathBuf> },
+    /// It parsed, but a part of it had another shape and is the default now. A copy of the file is
+    /// at `backup`; `None` if that could not be written, and then the file is left alone.
+    Repaired { backup: Option<PathBuf> },
     /// It is there but could not be read (a virus scanner holding it at startup). That says
     /// nothing about its content, so it is left alone and not written over this session.
     Unreadable,
@@ -30,7 +33,8 @@ pub enum Fallback {
 impl Fallback {
     /// The file is not written over this session: whatever is in it is still the user's.
     pub fn keeps_file(&self) -> bool {
-        matches!(self, Fallback::Unreadable | Fallback::Corrupt { backup: None })
+        use Fallback::{Corrupt, Repaired, Unreadable};
+        matches!(self, Unreadable | Corrupt { backup: None } | Repaired { backup: None })
     }
 }
 
@@ -50,6 +54,9 @@ impl ConfigFile {
     pub fn open(path: &Path, p: Platform) -> ConfigFile {
         sweep_orphan_tmps(path);
         let (config, fallback) = match read(path) {
+            Read::Parsed(v) if drops_a_part(&v) => {
+                (repair(&v, p), Fallback::Repaired { backup: copy_aside(path) })
+            }
             Read::Parsed(v) => (repair(&v, p), Fallback::None),
             Read::Missing => (default_config(p), Fallback::Missing),
             Read::Unreadable => (default_config(p), Fallback::Unreadable),
@@ -175,6 +182,18 @@ fn read(path: &Path) -> Read {
 fn back_up(path: &Path) -> Option<PathBuf> {
     let bak = backup_path(path, "");
     fs::rename(path, &bak).ok().map(|()| bak)
+}
+
+/// A copy of the file as it is, which the next save writes over. Starts that save nothing make
+/// one copy only.
+fn copy_aside(path: &Path) -> Option<PathBuf> {
+    let text = fs::read(path).ok()?;
+    let first = sibling(path, ".bak");
+    if fs::read(&first).is_ok_and(|kept| kept == text) {
+        return Some(first);
+    }
+    let bak = backup_path(path, "");
+    write_atomic(&bak, &text).ok().map(|()| bak)
 }
 
 /// `<file><tag>.bak`, or `<file><tag>.<millis>.bak` when that exists already: a second backup
@@ -331,6 +350,29 @@ mod tests {
         assert_eq!(file.config, default_config(WIN));
         assert_eq!(fs::read_to_string(&bak).unwrap(), "{nope");
         assert!(!path.exists());
+    }
+
+    /// A list of another shape is emptied by the repair: the file as it was stays beside it, and
+    /// the config does not count as the user's (sync takes the loss for a reset, not a deletion).
+    #[test]
+    fn a_file_the_repair_drops_a_part_of_is_copied_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        let text = r#"{"workspaces": {"id": "a"}, "recents": ["C:/x"]}"#;
+        fs::write(&path, text).unwrap();
+        let bak = dir.path().join(format!("{CONFIG_FILE}.bak"));
+        // A start that saves nothing makes no second copy.
+        for _ in 0..2 {
+            let file = ConfigFile::open(&path, WIN);
+            assert_eq!(file.fallback, Fallback::Repaired { backup: Some(bak.clone()) });
+            assert_eq!(file.config["recents"], json!(["C:/x"]), "the rest is still read");
+            assert_eq!(listing(dir.path()).len(), 2);
+        }
+        let file = ConfigFile::open(&path, WIN);
+        assert!(file.save(&file.config).unwrap());
+        assert_eq!(fs::read_to_string(&bak).unwrap(), text);
+        assert_eq!(ConfigFile::open(&path, WIN).fallback, Fallback::None);
+        assert!(Fallback::Repaired { backup: None }.keeps_file(), "the only copy stays");
     }
 
     #[test]
