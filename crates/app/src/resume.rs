@@ -1,66 +1,96 @@
-//! Resume agent sessions at the start: a pane the start restores types `claude --resume <id>` for
-//! the Claude Code session it was running, when Claude Code will find that session. Every other
-//! pane, and every pane whose session is gone, starts exactly as without the feature, with no
-//! message. The rules are `trunkr_pulse::agent_session`.
+//! Resume agent sessions at the start: a pane the start restores types `claude --resume <id>`,
+//! `codex resume <id>` or `opencode --session <id>` for the conversation its agent was in, when the
+//! agent will find that one. Every other pane, and every pane whose conversation is gone, starts
+//! exactly as without the feature, with no message. The rules are `trunkr_pulse::agent_session`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::Value;
 use trunkr_config::repair::Config;
+use trunkr_core::agents;
 use trunkr_core::layout::PaneId;
+use trunkr_core::session::Conversation;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::agent_session::{
-    TranscriptCheck, resume_sessions_on, resume_start_lines, session_transcript_exists,
+    Thread, TranscriptCheck, resume_lines, resume_sessions_on, session_transcript_exists,
 };
+use trunkr_pulse::{Agent, codex};
 
 use crate::launch::Launch;
 
-/// What the start's restore resumes: the sessions the saved panes were running, and where their
-/// transcripts would be.
+/// What the start's restore resumes: the conversations the saved panes' agents were in, and where
+/// those would be.
 pub struct Resumes {
-    sessions: HashMap<PaneId, String>,
+    sessions: HashMap<PaneId, Thread>,
     accounts: Vec<Value>,
     trunkr_home: PathBuf,
     system_dir: PathBuf,
+    /// Codex's own folder.
+    codex_dir: PathBuf,
     home: PathBuf,
 }
 
 impl Resumes {
     /// For the restored `sessions`, under the user's setting; nothing resumes without it, or
     /// where the app cannot tell where Claude Code keeps its sessions.
-    pub fn plan(config: &Config, sessions: HashMap<PaneId, String>) -> Option<Resumes> {
+    pub fn plan(config: &Config, sessions: HashMap<PaneId, Conversation>) -> Option<Resumes> {
         if !resume_sessions_on(config.get("settings")) {
             return None;
         }
         let accounts = config.get("claudeAccounts").and_then(Value::as_array);
+        let thread = |(pane, (agent, id)): (PaneId, Conversation)| {
+            Some((pane, Thread::recorded(&agent, &id)?))
+        };
         Some(Resumes {
-            sessions,
+            sessions: sessions.into_iter().filter_map(thread).collect(),
             accounts: accounts.cloned().unwrap_or_default(),
             trunkr_home: trunkr_config::paths::trunkr_home()?,
             system_dir: crate::pulse::claude_dir()?,
+            codex_dir: crate::agents::system_homes().codex,
             home: trunkr_config::paths::home_dir().unwrap_or_default(),
         })
     }
 
-    /// The session pane `id` ran when the app last saved: a pane whose program ran on in its
-    /// holder still runs it (#765), and remembers it for a later start.
-    pub fn session(&self, id: PaneId) -> Option<String> {
+    /// The conversation pane `id` was in when the app last saved: a pane whose program ran on in
+    /// its holder still is (#765), and remembers it for a later start.
+    pub fn session(&self, id: PaneId) -> Option<Thread> {
         self.sessions.get(&id).cloned()
     }
 
-    /// Pane `id` resumes its session: `launch`'s lines become the resume, and the session is
-    /// handed back. `None` leaves the pane as it was: no session, an SSH pane, a pane without a
-    /// folder of its own, one that runs without its account (no `claude` may run there at all) or
-    /// without its start command (not confirmed here, #500), a start command the resume cannot
-    /// join, or a session Claude Code would not find.
-    pub fn apply(&self, id: PaneId, pane: &PaneLaunch, launch: &mut Launch) -> Option<String> {
-        let sid = self.sessions.get(&id)?;
+    /// Pane `id` resumes its conversation: `launch`'s lines become the resume, and the
+    /// conversation is handed back. `None` leaves the pane as it was: no conversation, an SSH pane,
+    /// one that runs without its account (no agent may run there at all) or without its start
+    /// command (not confirmed here, #500), a start command the resume cannot join, or a
+    /// conversation the agent would not find.
+    pub fn apply(&self, id: PaneId, pane: &PaneLaunch, launch: &mut Launch) -> Option<Thread> {
+        let thread = self.sessions.get(&id)?;
         if pane.ssh.is_some() || launch.account_error.is_some() || launch.held.is_some() {
             return None;
         }
-        let cwd = pane.cwd.as_deref()?.to_str()?;
+        let there = match thread.agent {
+            Agent::Claude => self.claude_finds(&thread.id, pane),
+            Agent::Codex => codex::has_thread(self.codex_home(launch), &thread.id),
+            // One database for all accounts; only OpenCode reads it.
+            Agent::OpenCode => true,
+            Agent::Program => false,
+        };
+        let def = agents::find(thread.agent.name()).filter(|_| there)?;
+        launch.lines = resume_lines(def, &launch.lines, &thread.id)?;
+        Some(thread.clone())
+    }
+
+    /// The folder the Codex of `launch`'s shell will keep its conversations in: the one an account
+    /// names, else Codex's own.
+    fn codex_home<'a>(&'a self, launch: &'a Launch) -> &'a Path {
+        let named = launch.spec.env.iter().rev().find(|(key, _)| key == codex::HOME_VAR);
+        named.and_then(|(_, dir)| dir.as_deref()).map_or(&self.codex_dir, Path::new)
+    }
+
+    /// Whether Claude Code would find session `sid`; it looks for it by the pane's folder.
+    fn claude_finds(&self, sid: &str, pane: &PaneLaunch) -> bool {
+        let Some(cwd) = pane.cwd.as_deref().and_then(Path::to_str) else { return false };
         let check = TranscriptCheck {
             accounts: &self.accounts,
             trunkr_home: &self.trunkr_home,
@@ -68,11 +98,7 @@ impl Resumes {
             home: &self.home,
             now: SystemTime::now(),
         };
-        if !session_transcript_exists(sid, pane.account.as_deref(), cwd, &check) {
-            return None;
-        }
-        launch.lines = resume_start_lines(&launch.lines, sid)?;
-        Some(sid.clone())
+        session_transcript_exists(sid, pane.account.as_deref(), cwd, &check)
     }
 }
 
@@ -81,7 +107,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
-    use std::path::Path;
     use trunkr_pulse::memory::mangle_project_dir;
     use trunkr_term::SpawnSpec;
 
@@ -103,13 +128,22 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(format!("{SID}.jsonl")), "{}\n").unwrap();
         let resumes = Resumes {
-            sessions: HashMap::from([(1, SID.to_owned())]),
+            sessions: HashMap::from([
+                (1, thread(Agent::Claude)),
+                (3, thread(Agent::Codex)),
+                (4, thread(Agent::OpenCode)),
+            ]),
             accounts: vec![json!({"id": "acc-1", "kind": "login"})],
             trunkr_home: tmp.path().join("trunkr-home"),
             system_dir: system,
+            codex_dir: tmp.path().join("dot-codex"),
             home: tmp.path().join("home"),
         };
         Machine { tmp, resumes, project }
+    }
+
+    fn thread(agent: Agent) -> Thread {
+        Thread::new(agent, SID).unwrap()
     }
 
     fn pane(cwd: &Path) -> PaneLaunch {
@@ -138,11 +172,44 @@ mod tests {
     fn a_pane_whose_session_claude_code_will_find_types_the_resume() {
         let m = machine();
         let mut started = launch(&[]);
-        assert_eq!(m.resumes.apply(1, &pane(&m.project), &mut started).as_deref(), Some(SID));
+        let resumed = m.resumes.apply(1, &pane(&m.project), &mut started);
+        assert_eq!(resumed, Some(thread(Agent::Claude)));
         assert_eq!(started.lines, [format!("claude --resume {SID}")]);
         let mut own = launch(&["claude --model opus"]);
         assert!(m.resumes.apply(1, &pane(&m.project), &mut own).is_some());
         assert_eq!(own.lines, [format!("claude --model opus --resume {SID}")]);
+    }
+
+    /// Codex by the conversation's file in the folder the pane's account names, OpenCode always: its
+    /// accounts share one database, which only OpenCode reads.
+    #[test]
+    fn codex_and_opencode_panes_resume_theirs() {
+        let m = machine();
+        let resumed = |id, started: &mut Launch| m.resumes.apply(id, &pane(&m.project), started);
+        let mut opencode = launch(&["opencode --auto"]);
+        assert_eq!(resumed(4, &mut opencode), Some(thread(Agent::OpenCode)));
+        assert_eq!(opencode.lines, [format!("opencode --auto --session {SID}")]);
+
+        let has_it = |home: &Path| {
+            let day = home.join("sessions").join("2026").join("12").join("25");
+            fs::create_dir_all(&day).unwrap();
+            fs::write(day.join(format!("rollout-2026-12-25T07-16-00-{SID}.jsonl")), "").unwrap();
+        };
+        let account = m.tmp.path().join("account");
+        let on_account = || {
+            let mut started = launch(&["codex"]);
+            let dir = account.to_string_lossy().into_owned();
+            started.spec.env = vec![("CODEX_HOME".into(), Some(dir))];
+            started
+        };
+        has_it(&m.tmp.path().join("dot-codex"));
+        let mut codex = launch(&["codex"]);
+        assert_eq!(resumed(3, &mut codex), Some(thread(Agent::Codex)));
+        assert_eq!(codex.lines, [format!("codex resume {SID}")]);
+        let mut other = on_account();
+        assert_eq!((resumed(3, &mut other), other.lines), (None, vec!["codex".to_owned()]));
+        has_it(&account);
+        assert!(resumed(3, &mut on_account()).is_some());
     }
 
     /// What only a launch of the app reaches, so read in its code: the start puts each restored

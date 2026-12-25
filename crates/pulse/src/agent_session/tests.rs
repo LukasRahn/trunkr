@@ -5,6 +5,7 @@ use super::*;
 use serde_json::json;
 use std::fs::File;
 use std::path::PathBuf;
+use trunkr_core::agents::find;
 
 const SID: &str = "7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";
 const OTHER: &str = "0f6c1e3a-1111-4222-8333-944455556666";
@@ -17,15 +18,33 @@ fn working(sid: Option<&str>) -> PulseInfo {
     status(Status::Working, Some(Key::Thinking), sid)
 }
 
-// --- nextAgentSession: which session a pane remembers ---
+fn thread(agent: Agent, id: &str) -> Thread {
+    Thread { agent, id: id.to_owned() }
+}
 
-/// Codex or OpenCode in the pane now (#283): the Claude session it remembered left.
+fn claude(id: &str) -> Thread {
+    thread(Agent::Claude, id)
+}
+
+/// What a pane that remembers Claude's SID does after `info`.
+fn after(info: &PulseInfo) -> Option<Thread> {
+    next_agent_session(Some(&claude(SID)), Some(info), false)
+}
+
+// --- Which conversation a pane remembers ---
+
+/// Another agent in the pane now (#283): the conversation it remembered left.
 #[test]
-fn another_agent_in_the_pane_forgets_the_claude_session() {
-    for agent in [Agent::Codex, Agent::OpenCode] {
+fn another_agent_in_the_pane_forgets_the_conversation() {
+    for agent in [Agent::Codex, Agent::OpenCode, Agent::Program] {
         let other = PulseInfo { agent, ..working(None) };
-        assert_eq!(next_agent_session(Some(SID), Some(&other), false), None, "{agent:?}");
+        assert_eq!(after(&other), None, "{agent:?}");
+        let theirs = thread(agent, OTHER);
+        let kept = next_agent_session(Some(&theirs), Some(&other), false);
+        assert_eq!(kept, Some(theirs), "its own stays");
     }
+    let opencode = PulseInfo { agent: Agent::OpenCode, ..working(Some("ses_4f2aB")) };
+    assert_eq!(after(&opencode), Some(thread(Agent::OpenCode, "ses_4f2aB")));
 }
 
 #[test]
@@ -37,142 +56,153 @@ fn a_line_with_a_valid_sid_is_a_live_session_whatever_its_key() {
         status(Status::Waiting, Some(Key::Input), Some(SID)),
     ];
     for line in lines {
-        assert_eq!(next_agent_session(None, Some(&line), false).as_deref(), Some(SID), "{line:?}");
+        assert_eq!(next_agent_session(None, Some(&line), false), Some(claude(SID)), "{line:?}");
     }
-}
-
-#[test]
-fn a_new_session_in_the_same_pane_replaces_the_old_one() {
-    assert_eq!(
-        next_agent_session(Some(SID), Some(&working(Some(OTHER))), false).as_deref(),
-        Some(OTHER)
-    );
+    assert_eq!(after(&working(Some(OTHER))), Some(claude(OTHER)), "a new one takes its place");
 }
 
 #[test]
 fn a_line_without_a_sid_keeps_what_was_there() {
-    assert_eq!(next_agent_session(Some(SID), Some(&working(None)), false).as_deref(), Some(SID));
+    assert_eq!(after(&working(None)), Some(claude(SID)));
     assert_eq!(next_agent_session(None, Some(&working(None)), false), None);
 }
 
 #[test]
-fn session_end_forgets_it_with_or_without_a_sid() {
-    let end = status(Status::Idle, Some(Key::Idle), None);
-    assert_eq!(next_agent_session(Some(SID), Some(&end), false), None);
-    let end_with = status(Status::Idle, Some(Key::Idle), Some(SID));
-    assert_eq!(next_agent_session(Some(SID), Some(&end_with), false), None);
-}
-
-#[test]
-fn the_shell_exit_and_a_restart_forget_it() {
-    assert_eq!(
-        next_agent_session(Some(SID), Some(&status(Status::Exited, None, None)), false),
-        None
-    );
-    // Even an exit that somehow carries a sid: the shell is gone, so is the agent.
-    assert_eq!(
-        next_agent_session(Some(SID), Some(&status(Status::Exited, None, Some(SID))), false),
-        None
-    );
-    assert_eq!(next_agent_session(Some(SID), None, false), None);
+fn session_end_the_shells_exit_and_a_restart_forget_it() {
+    for sid in [None, Some(SID)] {
+        assert_eq!(after(&status(Status::Idle, Some(Key::Idle), sid)), None);
+        // Even an exit that somehow carries a sid: the shell is gone, so is the agent.
+        assert_eq!(after(&status(Status::Exited, None, sid)), None);
+    }
+    assert_eq!(next_agent_session(Some(&claude(SID)), None, false), None);
 }
 
 #[test]
 fn an_ssh_pane_never_remembers_one() {
     assert_eq!(next_agent_session(None, Some(&working(Some(SID))), true), None);
-    assert_eq!(next_agent_session(Some(SID), Some(&working(Some(SID))), true), None);
+    assert_eq!(next_agent_session(Some(&claude(SID)), Some(&working(Some(SID))), true), None);
 }
 
 #[test]
 fn the_sid_shape_is_checked_again_here() {
-    assert_eq!(
-        next_agent_session(Some(SID), Some(&working(Some("a;rm -rf ~"))), false).as_deref(),
-        Some(SID)
-    );
+    assert_eq!(after(&working(Some("a;rm -rf ~"))), Some(claude(SID)));
     assert_eq!(next_agent_session(None, Some(&working(Some("-r"))), false), None);
+    assert_eq!(Thread::recorded("codex", SID), Some(thread(Agent::Codex, SID)));
+    assert_eq!(Thread::recorded("codex", "a b"), None);
+    assert_eq!(Thread::recorded("gemini", SID), None, "no agent whose status we read");
 }
 
-// --- resumeStartLines: what a restored pane types ---
+// --- What a restored pane types ---
 
-fn lines(l: &[&str]) -> Vec<String> {
-    l.iter().map(|s| (*s).to_owned()).collect()
+/// `lines` with agent `id`'s conversation `sid`.
+fn resume(id: &str, lines: &[&str], sid: &str) -> Option<Vec<String>> {
+    let lines: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
+    resume_lines(find(id).unwrap(), &lines, sid)
 }
 
 #[test]
-fn no_start_lines_type_exactly_claude_resume() {
-    assert_eq!(resume_start_lines(&[], SID), Some(vec![format!("claude --resume {SID}")]));
+fn no_start_lines_type_exactly_the_agents_resume() {
+    for (id, line) in [
+        ("claude", format!("claude --resume {SID}")),
+        ("codex", format!("codex resume {SID}")),
+        ("opencode", format!("opencode --session {SID}")),
+    ] {
+        assert_eq!(resume(id, &[], SID), Some(vec![line]));
+    }
+    assert_eq!(resume("gemini", &[], SID), None, "its conversations are never known");
 }
 
 #[test]
-fn a_last_line_that_starts_claude_gets_the_resume_appended_and_only_that_line() {
+fn a_last_line_that_starts_the_agent_gets_the_resume_appended_and_only_that_line() {
     let cases = [
-        (vec!["claude"], vec![format!("claude --resume {SID}")]),
-        (vec!["claude --model opus"], vec![format!("claude --model opus --resume {SID}")]),
-        (
-            vec!["cd apps/web", "claude --permission-mode plan"],
-            vec!["cd apps/web".to_owned(), format!("claude --permission-mode plan --resume {SID}")],
-        ),
-        (
-            vec!["claude --model=claude-opus-4-8"],
-            vec![format!("claude --model=claude-opus-4-8 --resume {SID}")],
-        ),
+        ("claude", "claude --model opus", "--resume"),
+        ("claude", "claude --permission-mode plan", "--resume"),
+        ("claude", "claude --model=claude-opus-4-8", "--resume"),
+        ("codex", "codex", "resume"),
+        ("codex", "codex --approve-for-me", "resume"),
+        ("codex", "codex -m gpt-5 -c model_reasoning_effort=high --search", "resume"),
+        ("codex", "codex --model=gpt-5 --cd ../web", "resume"),
+        ("opencode", "opencode --auto", "--session"),
+        ("opencode", "opencode -m anthropic/claude-opus-4-8 --agent build", "--session"),
     ];
-    for (given, want) in cases {
-        assert_eq!(resume_start_lines(&lines(&given), SID), Some(want), "{given:?}");
+    for (id, line, word) in cases {
+        let want = vec!["cd apps/web".to_owned(), format!("{line} {word} {SID}")];
+        assert_eq!(resume(id, &["cd apps/web", line], SID), Some(want), "{line}");
     }
 }
 
 #[test]
-fn a_line_that_already_picks_a_session_is_left_alone() {
+fn a_line_that_already_picks_a_conversation_is_left_alone() {
     let picked = [
-        "claude --resume".to_owned(),
-        "claude -r".into(),
-        format!("claude --resume {OTHER}"),
-        "claude --continue".into(),
-        "claude -c".into(),
-        "claude -p hi".into(),
-        "claude --print".into(),
-        format!("claude --resume={OTHER}"),
-        format!("claude --session-id {OTHER}"),
-        "claude --fork-session".into(),
-        "claude --model opus -c".into(),
+        "claude --resume",
+        "claude -r",
+        "claude --resume 0f6c1e3a-1111-4222-8333-944455556666",
+        "claude --continue",
+        "claude -c",
+        "claude -p hi",
+        "claude --print",
+        "claude --resume=0f6c1e3a-1111-4222-8333-944455556666",
+        "claude --session-id 0f6c1e3a-1111-4222-8333-944455556666",
+        "claude --fork-session",
+        "claude --model opus -c",
         // After `--` the resume would be prompt text.
-        "claude --".into(),
-        "claude --model opus -- hi".into(),
+        "claude --",
+        "claude --model opus -- hi",
+        "codex resume 0f6c1e3a-1111-4222-8333-944455556666",
+        "codex resume --last",
+        "codex --yolo fork",
+        "codex exec",
+        "codex -- hi",
+        // It would take `resume` for a second picture.
+        "codex -i shot.png",
+        "opencode -s ses_1",
+        "opencode --session=ses_1",
+        "opencode -c",
+        "opencode --continue --fork",
+        "opencode --prompt hi",
+        "opencode run",
     ];
     for line in picked {
-        assert_eq!(resume_start_lines(std::slice::from_ref(&line), SID), None, "{line}");
+        let id = line.split(' ').next().unwrap();
+        assert_eq!(resume(id, &[line], SID), None, "{line}");
     }
 }
 
 #[test]
 fn anything_else_is_left_alone() {
-    let others: [&[&str]; 12] = [
-        &["npm run dev"],
-        &["claude", "npm run dev"],
-        &["claude \"fix the bug\""],
-        &["claude fix"],
-        &["claude.cmd"],
-        &["Claude"],
-        &["codex"],
-        &["claude --model opus && npm test"],
-        &["claude; echo hi"],
-        &["claude --model opus | tee log"],
-        &["claude --model $MODEL"],
-        &["claude --append-system-prompt \"be brief\""],
+    let others: [(&str, &[&str]); 19] = [
+        ("claude", &["npm run dev"]),
+        ("claude", &["claude", "npm run dev"]),
+        ("claude", &["claude \"fix the bug\""]),
+        ("claude", &["claude fix"]),
+        ("claude", &["claude.cmd"]),
+        ("claude", &["Claude"]),
+        ("claude", &["codex"]),
+        ("claude", &["claude --model opus && npm test"]),
+        ("claude", &["claude; echo hi"]),
+        ("claude", &["claude --model opus | tee log"]),
+        ("claude", &["claude --model $MODEL"]),
+        ("claude", &["claude --append-system-prompt \"be brief\""]),
+        ("codex", &["claude"]),
+        ("codex", &["codex --yolo fix"]),
+        ("codex", &["codex -m"]),
+        // A flag this app does not know may take the next word, or not.
+        ("codex", &["codex --new-flag value"]),
+        ("codex", &["codex && npm test"]),
+        ("opencode", &["opencode ./web"]),
+        ("opencode", &["opencode -m $MODEL"]),
     ];
-    for given in others {
-        assert_eq!(resume_start_lines(&lines(given), SID), None, "{given:?}");
+    for (id, given) in others {
+        assert_eq!(resume(id, given, SID), None, "{given:?}");
     }
 }
 
 #[test]
 fn white_space_is_javascripts() {
     // A tab separates words; U+0085 (NEL) does not in JavaScript, so `claude<NEL>--x` is one word.
-    let tab = "claude\t--model\topus".to_owned();
-    assert!(resume_start_lines(&[tab], SID).is_some());
+    assert!(resume("claude", &["claude\t--model\topus"], SID).is_some());
     let nel = format!("claude{}--model", '\u{85}');
-    assert_eq!(resume_start_lines(&[nel], SID), None);
+    assert_eq!(resume("claude", &[&nel], SID), None);
 }
 
 #[test]
@@ -194,13 +224,15 @@ fn a_sid_a_shell_could_act_on_never_reaches_the_line() {
         "../x".into(),
         "a b".into(),
     ];
-    for sid in &hostile {
-        assert_eq!(resume_start_lines(&[], sid), None, "{sid:?}");
-        assert_eq!(resume_start_lines(&lines(&["claude"]), sid), None, "{sid:?}");
+    for (id, sid) in
+        ["claude", "codex", "opencode"].iter().flat_map(|i| hostile.iter().map(move |s| (i, s)))
+    {
+        assert_eq!(resume(id, &[], sid), None, "{sid:?}");
+        assert_eq!(resume(id, &[id], sid), None, "{sid:?}");
     }
 }
 
-// --- withAgentSessions: the session snapshot only ---
+// --- The session snapshot, the only tree that carries them ---
 
 fn leaf(id: &str, extra: Value) -> Value {
     let mut leaf = json!({"type": "leaf", "id": id, "cwd": "/w"});
@@ -231,11 +263,14 @@ fn each_local_leaf_records_its_session_from_the_lookup_by_leaf_id() {
         leaf("pane-3", json!({})),
     ]);
     let out = with_agent_sessions(&tree, &|id| match id {
-        "pane-1" => Some(SID.into()),
-        "pane-3" => Some(OTHER.into()),
+        "pane-1" => Some(claude(SID)),
+        "pane-2" => Some(thread(Agent::Codex, OTHER)),
+        "pane-3" => Some(claude(OTHER)),
         _ => None,
     });
     assert_eq!(sessions_in(&out), [Some(SID.into()), None, Some(OTHER.into())]);
+    // Under a key of its own: an older version would type `claude --resume` with it.
+    assert_eq!(out["children"][1]["agentThread"], json!({"agent": "codex", "id": OTHER}));
     assert_eq!(sessions_in(&tree), [None, None, None], "the input tree is not edited");
     // The session goes last, after every field the leaf had: `{ ...leaf, agentSession }`.
     let first = &out["children"][0];
@@ -248,30 +283,17 @@ fn each_local_leaf_records_its_session_from_the_lookup_by_leaf_id() {
 #[test]
 fn an_ssh_leaf_carries_none_even_when_the_lookup_answers_one() {
     let ssh = leaf("pane-1", json!({"ssh": {"kind": "config-host", "host": "box"}}));
-    assert_eq!(sessions_in(&with_agent_sessions(&ssh, &|_| Some(SID.into()))), [None]);
+    assert_eq!(sessions_in(&with_agent_sessions(&ssh, &|_| Some(claude(SID)))), [None]);
 }
 
 #[test]
 fn an_invalid_answer_is_dropped_and_an_old_value_removed() {
-    let tree =
-        split(vec![leaf("pane-1", json!({"agentSession": OTHER})), leaf("pane-2", json!({}))]);
-    let out = with_agent_sessions(&tree, &|_| Some("a;b".into()));
-    assert_eq!(sessions_in(&out), [None, None]);
-    assert!(out["children"][0].get("agentSession").is_none());
-}
-
-#[test]
-fn the_snapshots_remembered_sessions() {
-    let tree = split(vec![
-        leaf("a", json!({"agentSession": SID})),
-        leaf("b", json!({})),
-        leaf("s", json!({"agentSession": SID, "ssh": {"kind": "profile", "id": "p"}})),
-        leaf("m", json!({"agentSession": "-rf"})),
-        leaf("n", json!({"agentSession": "a b"})),
-    ]);
-    assert_eq!(remembered_sessions(&tree), [("a".to_owned(), SID.to_owned())]);
-    let single = leaf("c", json!({"agentSession": OTHER}));
-    assert_eq!(remembered_sessions(&single), [("c".to_owned(), OTHER.to_owned())]);
+    let both = json!({"agentSession": OTHER, "agentThread": {"agent": "codex", "id": OTHER}});
+    for agent in [Agent::Claude, Agent::OpenCode] {
+        let out =
+            with_agent_sessions(&leaf("pane-1", both.clone()), &|_| Some(thread(agent, "a;b")));
+        assert_eq!(out, leaf("pane-1", json!({})), "{agent:?}");
+    }
 }
 
 #[test]

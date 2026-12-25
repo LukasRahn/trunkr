@@ -32,6 +32,7 @@ use trunkr_core::timers::CursorBlink;
 use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_core::zoom::{ZoomIntent, zoom_intent};
 use trunkr_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
+use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
@@ -119,9 +120,9 @@ pub struct Shell {
     /// Why this pane did not start, or this SSH pane connect: it runs nothing
     /// ([`Shell::start_pane`]).
     pub refusal: Option<String>,
-    /// The Claude Code session its start resumes (`crate::resume`), which the pane remembers from
-    /// the start: no status reaches it before the user's first prompt.
-    pub resumed: Option<String>,
+    /// The conversation its start resumes (`crate::resume`), which the pane remembers from the
+    /// start: no status reaches it before the user's first prompt.
+    pub resumed: Option<Thread>,
     /// The command it started without, not confirmed here ([`Launch::held`]).
     pub held: Option<String>,
     /// Its program's holder, when it runs in one (#765): attached to again if the connection is
@@ -136,7 +137,7 @@ impl Shell {
     }
 
     /// This shell, resuming `session`.
-    pub fn resumed(self, session: Option<String>) -> Shell {
+    pub fn resumed(self, session: Option<Thread>) -> Shell {
         Shell { resumed: session, ..self }
     }
 
@@ -917,6 +918,11 @@ impl TerminalView {
     /// Where this pane's printed paths lead, asked whenever one could be linked.
     pub fn set_path_source(&mut self, source: PathSource) {
         self.paths = Some(source);
+    }
+
+    /// Its program's process id; `None` while it runs nothing.
+    pub fn pid(&self) -> Option<u32> {
+        self.terminal.pid()
     }
 
     /// The program's exit code, once it has ended.

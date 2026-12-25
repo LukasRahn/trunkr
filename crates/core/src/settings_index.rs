@@ -333,8 +333,8 @@ pub const ROWS: &[Row] = &[
         "Resume agent sessions",
         None,
         Some(
-            "At start, each restored pane continues the Claude Code session it was running, \
-             instead of starting fresh. Needs agent status. Local panes only.",
+            "At start, each restored pane goes on with the conversation its Claude Code, Codex or \
+             OpenCode was in, instead of starting fresh. Needs agent status. Local panes only.",
         ),
     ),
     // Agent tools
