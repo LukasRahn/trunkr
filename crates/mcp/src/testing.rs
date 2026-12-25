@@ -181,6 +181,7 @@ pub struct Server {
     at: SocketAddr,
     asked: Arc<Mutex<Vec<Asked>>>,
     over: Arc<AtomicBool>,
+    listens: Option<thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -191,7 +192,7 @@ impl Server {
         let (asked, over) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let answer = Arc::new(answer);
         let (heard, ends) = (asked.clone(), over.clone());
-        thread::spawn(move || {
+        let listens = thread::spawn(move || {
             for stream in listener.incoming() {
                 if ends.load(Ordering::Relaxed) {
                     break;
@@ -202,7 +203,7 @@ impl Server {
                 thread::spawn(move || serve(stream, &heard, &*answer));
             }
         });
-        Server { at, asked, over }
+        Server { at, asked, over, listens: Some(listens) }
     }
 
     /// The address of its MCP server.
@@ -224,8 +225,12 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.over.store(true, Ordering::Relaxed);
-        // Its listener waits for a connection.
-        let _ = TcpStream::connect(self.at);
+        // Its listener waits for a connection. Once it has gone, nobody is taken any more.
+        if TcpStream::connect(self.at).is_ok()
+            && let Some(listens) = self.listens.take()
+        {
+            let _ = listens.join();
+        }
     }
 }
 

@@ -2152,7 +2152,10 @@ mod tests {
         // One that is signed in to here is the helper's too, and the config never says it is.
         let signed = Server { signed_in: true, ..at("signed", address) };
         assert!(signed.signs_in() && !server.signs_in() && !at("p", "https://a.b/sse").signs_in());
-        assert_eq!(servers(Some(&settings(&[signed.clone()]))), [at("signed", address)]);
+        assert_eq!(
+            servers(Some(&settings(std::slice::from_ref(&signed)))),
+            [at("signed", address)]
+        );
         let old = at("old", "https://mcp.example.com/sse");
         let list = [server.clone(), at("open", address), old, signed];
         let configs = [mcp_json(false, &list), opencode_config("/h", false, &list).unwrap()];
