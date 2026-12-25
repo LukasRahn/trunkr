@@ -1329,7 +1329,8 @@ impl Workspace {
         let events = Self::pane_events(id, &view, window, cx);
         let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
         let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
-        if refusal.is_some() || held.is_some() || account_error.is_some() {
+        // One that ran on is in its conversation, with its account or without.
+        if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
             agent.not_started();
         }
         let started = std::time::Instant::now();

@@ -158,7 +158,8 @@ impl Shell {
         // shortcut: a holder answers a program's colour questions in the base theme (its start
         // names a theme by id, #815); send it the palette if a kept pane looks wrong in a file's.
         let hold = launch.keep.as_ref().and_then(|keep| {
-            let account = keep.account.as_deref().filter(|_| launch.account_error.is_none());
+            let without = launch.account_error.as_deref().map(Err);
+            let account = without.or_else(|| keep.account.as_deref().map(Ok));
             let held = keep.holders.spawn(&keep.leaf, account, &launch.spec, size, palette.base);
             held.inspect_err(|e| log::error!("{}: no holder, it runs in the app: {e}", keep.leaf))
                 .ok()
@@ -193,7 +194,7 @@ impl Shell {
     /// the holder paints it. No line is typed and nothing is armed: it ran already.
     pub fn kept(kept: Kept, ssh_label: Option<String>, theme: Theme) -> anyhow::Result<Shell> {
         let (wake, woken) = async_channel::bounded(1);
-        let Kept { hold, program, cwd, started, .. } = kept;
+        let Kept { hold, account_error, program, cwd, started, .. } = kept;
         let (terminal, on_holder) = hold.terminal(theme, wake, None)?;
         Ok(Shell {
             terminal,
@@ -201,7 +202,7 @@ impl Shell {
             woken: Some(woken),
             lines: Vec::new(),
             cwd,
-            account_error: None,
+            account_error,
             ssh_label,
             refusal: None,
             started,

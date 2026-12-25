@@ -88,6 +88,9 @@ struct Entry {
     /// (`Workspace::reopen_lost`) still runs on that one.
     #[serde(default)]
     account: Option<String>,
+    /// Why it started without its account (`Launch::account_error`): it runs on without it.
+    #[serde(default)]
+    account_error: Option<String>,
     /// What the pane shows of it after a restart: the program its pty runs, the folder it
     /// started in, and when (ms since the epoch).
     program: PathBuf,
@@ -259,6 +262,8 @@ pub struct Kept {
     pub hold: Hold,
     /// The account its program started with.
     pub account: Option<String>,
+    /// Why it started without its account.
+    pub account_error: Option<String>,
     pub program: PathBuf,
     pub cwd: PathBuf,
     pub started: u64,
@@ -470,13 +475,13 @@ impl Holders {
         all.values().filter(|entry| entry.runs()).map(|entry| entry.bin.clone()).collect()
     }
 
-    /// Starts `spec`, which runs on `account`, in a new holder for leaf `leaf`
-    /// (`layout::leaf_id`) and attaches to it. One that cannot be attached to or named in the
+    /// Starts `spec`, which runs on `account` (`Err`: why it runs without it), in a new holder for
+    /// leaf `leaf` (`layout::leaf_id`) and attaches to it. One that cannot be attached to or named in the
     /// registry is ended again.
     pub fn spawn(
         self: &Arc<Self>,
         leaf: &str,
-        account: Option<&str>,
+        account: Option<Result<&str, &str>>,
         spec: &SpawnSpec,
         size: WindowSize,
         theme: ThemeId,
@@ -520,7 +525,7 @@ impl Holders {
     fn register(
         self: &Arc<Self>,
         leaf: &str,
-        account: Option<&str>,
+        account: Option<Result<&str, &str>>,
         spec: &SpawnSpec,
         token: &str,
         address: &str,
@@ -541,7 +546,8 @@ impl Holders {
             bin: self.binary().as_deref().and_then(bin_name),
             process,
             boot: this_boot().map(Into::into),
-            account: account.map(Into::into),
+            account: account.and_then(Result::ok).map(Into::into),
+            account_error: account.and_then(Result::err).map(Into::into),
             program: spec.program.clone(),
             cwd: spec.cwd.clone(),
             started: epoch_now_ms(),
@@ -594,8 +600,8 @@ impl Holders {
             }
         };
         let tools = self.tools_of(&entry);
-        let Entry { account, program, cwd, started, .. } = entry;
-        Some(Kept { hold, account, program, cwd, started, tools })
+        let Entry { account, account_error, program, cwd, started, .. } = entry;
+        Some(Kept { hold, account, account_error, program, cwd, started, tools })
     }
 
     /// The token of `entry`, if it was sealed for that very holder.
@@ -1692,9 +1698,15 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    /// The program of the holder of `key` started on `account`.
-    pub(crate) fn name_account(holders: &Holders, key: &str, account: &str) {
-        holders.change(|all| all.get_mut(key).unwrap().account = Some(account.into())).unwrap();
+    /// The program of the holder of `key` started on `account`; `Err`: why without it.
+    pub(crate) fn name_account(holders: &Holders, key: &str, account: Result<&str, &str>) {
+        holders
+            .change(|all| {
+                let entry = all.get_mut(key).unwrap();
+                entry.account = account.ok().map(Into::into);
+                entry.account_error = account.err().map(Into::into);
+            })
+            .unwrap();
     }
 
     /// Process `pid` named as the program of the holder of `key` (#869).
@@ -1876,6 +1888,7 @@ pub(crate) mod tests {
             process: None,
             boot: this_boot().map(Into::into),
             account: None,
+            account_error: None,
             program: PathBuf::new(),
             cwd: PathBuf::new(),
             started: 0,
