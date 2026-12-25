@@ -84,6 +84,20 @@ pub(crate) fn walk_dirs(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>, Unsafe
     Ok(None)
 }
 
+/// The git folder of the checkout on `root` and the one all its repository's worktrees share, read
+/// without git. `None` where they are not plain to see, or on a share.
+pub(crate) fn dirs_at(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    if is_network_path(&root.to_string_lossy()) {
+        return None;
+    }
+    let dot = root.join(".git");
+    match look(&dot).ok()? {
+        Kind::Dir => Some((dot.clone(), dot)),
+        Kind::File => walk_dirs(root).ok()?,
+        Kind::Missing => None,
+    }
+}
+
 /// Where the walk starts, and so where the probe must run: git searches from where it stands, the
 /// cwd with its links resolved, so its parents are not the ones written. The shell went through
 /// those links already. As written when it cannot be resolved.

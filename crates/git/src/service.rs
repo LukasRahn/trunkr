@@ -48,11 +48,12 @@ use crate::branches::Branch;
 use crate::clone::remove_made;
 use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
 use crate::preflight;
+use crate::refresh::Stamp;
 use crate::run::{
     Call, Failed, HOOKS, LOCAL, NET, NET_BATCH, Opts, Output, Run, SCAN, UNTRUSTED_REPO_ARGS,
     WRITE, Watch, one_line,
 };
-use crate::status::{GitStatus, parse_status_v2};
+use crate::status::{GitStatus, RepoStatus, parse_head_v2};
 use crate::trust::{TrustStore, UNTRUSTED_ACTION_MESSAGE};
 use crate::worktrees::{
     Entry, LIST_ARGS, MERGED_ARGS, Row, build_rows, parse_list, parse_names, plan_removal,
@@ -60,8 +61,9 @@ use crate::worktrees::{
 };
 
 /// `--no-optional-locks`: no `index.lock`, which would race an agent's own git in the repository.
-/// `core.quotepath=false`: non-ASCII paths verbatim.
-const STATUS_ARGS: [&str; 7] = [
+/// `core.quotepath=false`: non-ASCII paths verbatim. Only the headers are read, so git need not look
+/// for new files or into submodules.
+const STATUS_ARGS: [&str; 9] = [
     "--no-optional-locks",
     "-c",
     "core.quotepath=false",
@@ -69,7 +71,13 @@ const STATUS_ARGS: [&str; 7] = [
     "--porcelain=v2",
     "--branch",
     "-z",
+    "--untracked-files=no",
+    "--ignore-submodules=all",
 ];
+
+/// How old a status gets though nothing it depends on seems to have changed: a repository can keep
+/// its branches where the look does not see them.
+const STATUS_EVERY: Duration = Duration::from_secs(60);
 
 /// The one call before the trust decision. `--is-inside-work-tree` is load-bearing: a
 /// `.git/config` can set `core.worktree`, and git then names THAT path as the toplevel, from a
@@ -265,8 +273,19 @@ pub struct Git {
     trust: Arc<Mutex<TrustStore>>,
     /// Locked before `trust` where both are needed.
     linked: Mutex<Linked>,
+    /// What each root's last status said.
+    said: Mutex<HashMap<String, Said>>,
     /// The checkouts whose new folders are listed as one row each ([`crate::changes`]).
     pub(crate) whole_folders: Mutex<HashSet<String>>,
+}
+
+/// A status, when it ran, and what the files it depends on looked like before; `None`: nobody knew
+/// yet which those are.
+#[derive(Clone)]
+struct Said {
+    at: Instant,
+    stamp: Option<Stamp>,
+    status: RepoStatus,
 }
 
 /// What this run knows of the trusted repositories' worktrees, by the keys of the trust list. In
@@ -313,7 +332,8 @@ impl Git {
     }
 
     fn make(run: Run, disk: Disk, trust: Arc<Mutex<TrustStore>>) -> Git {
-        Git { run, disk, trust, linked: Mutex::default(), whole_folders: Mutex::default() }
+        let (linked, said) = (Mutex::default(), Mutex::default());
+        Git { run, disk, trust, linked, said, whole_folders: Mutex::default() }
     }
 
     /// Whether the folders it works in are on this disk.
@@ -505,16 +525,40 @@ impl Git {
         Some(out.stdout.trim().strip_prefix("git version ")?.to_owned())
     }
 
-    /// The state of a repository. In an untrusted one nothing runs: `git status` is what
-    /// starts a hostile clean filter. A failed run keeps `last`, but never a trust prompt: by now
-    /// the repository IS trusted.
+    /// The branch a repository is on, its commit, and how far that is from its upstream; its changes
+    /// are not counted ([`Self::changes`] is for those). Git runs only once a file that says so was
+    /// written, and every [`STATUS_EVERY`] anyway; on a server, whose files nobody looks at, each time.
+    /// In an untrusted one nothing runs: `git status` is what starts a hostile clean filter. A failed
+    /// run keeps `last`, but never a trust prompt: by now the repository IS trusted.
     pub fn status(&self, root: &str, last: Option<&GitStatus>) -> GitStatus {
         if !self.is_trusted(root) {
             return GitStatus::Untrusted { root: root.to_owned() };
         }
+        let said = lock(&self.said).get(root).cloned();
+        // Before git runs: what is written meanwhile shows at the next look.
+        let stamp = said.as_ref().filter(|_| self.is_here()).and_then(|said| {
+            let (own, common) = preflight::dirs_at(Path::new(root))?;
+            Some(Stamp::of_refs(&own, &common, &said.status))
+        });
+        if let Some(said) = &said
+            && stamp.is_some()
+            && stamp == said.stamp
+            && said.at.elapsed() < STATUS_EVERY
+        {
+            return GitStatus::Repo(said.status.clone());
+        }
         let last = last.filter(|s| !matches!(s, GitStatus::Untrusted { .. })).cloned();
+        let at = Instant::now();
         match self.run(&Call::new(&STATUS_ARGS, root, &SCAN)) {
-            Ok(out) if out.code == 0 => GitStatus::Repo(parse_status_v2(&out.stdout)),
+            Ok(out) if out.code == 0 => {
+                let status = parse_head_v2(&out.stdout);
+                // On another branch by now, the files looked at were not its own.
+                let on = |s: &RepoStatus| (s.branch.clone(), s.upstream.clone());
+                let stamp = stamp.filter(|_| said.is_some_and(|s| on(&s.status) == on(&status)));
+                let now = Said { at, stamp, status: status.clone() };
+                lock(&self.said).insert(root.to_owned(), now);
+                GitStatus::Repo(status)
+            }
             Ok(_) => last.unwrap_or(GitStatus::NotRepo),
             Err(_) => last.unwrap_or(GitStatus::NoGit),
         }
@@ -1326,9 +1370,9 @@ mod tests {
     #[test]
     fn a_trusted_repository_gets_its_status() {
         let (git, calls) = make(&["/repo"], repo);
-        assert_eq!(git.status("/repo", None), GitStatus::Repo(parse_status_v2(STATUS)));
-        let status =
-            "--no-optional-locks -c core.quotepath=false status --porcelain=v2 --branch -z";
+        assert_eq!(git.status("/repo", None), GitStatus::Repo(parse_head_v2(STATUS)));
+        let status = "--no-optional-locks -c core.quotepath=false status --porcelain=v2 --branch \
+                      -z --untracked-files=no --ignore-submodules=all";
         assert_eq!(lines(&calls), [status]);
         let call = calls.lock().unwrap()[0].clone();
         // A big repository's status passes LOCAL's 4 s, and a killed one says nothing.
@@ -1353,7 +1397,7 @@ mod tests {
         assert_eq!(git.trust(&at("/repo", false), None), Trust::Trusted("/repo".into()));
         assert!(git.is_trusted("/repo"));
         assert!(lines(&calls).is_empty());
-        assert_eq!(git.status("/repo", None), GitStatus::Repo(parse_status_v2(STATUS)));
+        assert_eq!(git.status("/repo", None), GitStatus::Repo(parse_head_v2(STATUS)));
     }
 
     #[test]

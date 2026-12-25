@@ -378,6 +378,8 @@ impl GitPanel {
         let heard = cx.subscribe_in(&doc, window, |this, _, out: &DiffOut, window, cx| {
             this.hear_diff(out, window, cx)
         });
+        // The list marks the file the diff shows.
+        cx.observe(&doc, |_, _, cx| cx.notify()).detach();
         let history = cx.new(History::new);
         let picks = cx.subscribe_in(&history, window, |this, _, out: &HistoryOut, window, cx| {
             this.hear_history(out, window, cx)
