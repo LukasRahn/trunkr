@@ -21,7 +21,7 @@ pub fn error_text(code: &Code) -> &'static str {
         Code::RegistrationFailed => "Registration not possible. Already have an account? Sign in.",
         Code::Locked => "Too many failed attempts. Try again in a minute.",
         Code::RateLimited => "Too many attempts. Try again in a minute.",
-        Code::Unauthorized => "Session expired. Please sign in again.",
+        Code::Unauthorized => "Your sign-in expired. Sign in again.",
         Code::InvalidRequest => "The server rejected the request.",
         // A refused second factor whose proof is gone (tries or time used up): back to the password.
         Code::InvalidCode => "That code did not work. Enter your password again to start over.",
@@ -296,10 +296,10 @@ pub fn button_model(
     ButtonModel { initial, name, sub, hint: None, premium }
 }
 
-/// The Account card's session line.
+/// Whether the server answers for this sign-in, as the account's row says it.
 pub fn status_line(auth: &AuthState) -> &'static str {
     match auth.status {
-        AuthStatus::LoggedIn => "Online: session verified",
+        AuthStatus::LoggedIn => "Online: sign-in verified",
         AuthStatus::Offline => "Offline: server not reached",
         AuthStatus::LoggedOut => "Signed out",
     }
@@ -663,13 +663,13 @@ pub fn relative_time(at: i64, now: i64, date: impl Fn(i64) -> String) -> String 
     }
 }
 
-/// An account row's meta line: since, sessions, last seen, and the admin and DISABLED marks.
+/// An account row's meta line: since, sign-ins, last seen, and the admin and DISABLED marks.
 /// Never seen says so; a server without the field says nothing (`None` is both here: the server
 /// before it sent nothing, and the manager reads both as absent).
 pub fn admin_user_meta(u: &AdminUser, now: i64, date: impl Fn(i64) -> String) -> String {
     let mut bits = vec![
         format!("since {}", date(u.created_at)),
-        format!("{} session{}", u.sessions, if u.sessions == 1 { "" } else { "s" }),
+        format!("{} sign-in{}", u.sessions, if u.sessions == 1 { "" } else { "s" }),
     ];
     if let Some(at) = u.last_seen_at {
         bits.push(format!("last seen {}", relative_time(at, now, &date)));
@@ -834,11 +834,11 @@ mod tests {
         let now = 10_000_000;
         assert_eq!(
             admin_user_meta(&user(1, Some(now - 120_000), true, true), now, date),
-            "since d5 \u{b7} 1 session \u{b7} last seen 2 min ago \u{b7} admin \u{b7} DISABLED"
+            "since d5 \u{b7} 1 sign-in \u{b7} last seen 2 min ago \u{b7} admin \u{b7} DISABLED"
         );
         assert_eq!(
             admin_user_meta(&user(2, None, false, false), now, date),
-            "since d5 \u{b7} 2 sessions"
+            "since d5 \u{b7} 2 sign-ins"
         );
         assert_eq!(relative_time(now - 7_200_000, now, date), "2 h ago");
         assert_eq!(relative_time(now - 90_000_000, now, date), format!("d{}", now - 90_000_000));
@@ -1073,7 +1073,7 @@ mod tests {
     #[test]
     fn status_line_by_state() {
         let mut a = signed_in(None, None);
-        assert_eq!(status_line(&a), "Online: session verified");
+        assert_eq!(status_line(&a), "Online: sign-in verified");
         a.status = AuthStatus::Offline;
         assert_eq!(status_line(&a), "Offline: server not reached");
         assert_eq!(status_line(&AuthState::logged_out()), "Signed out");

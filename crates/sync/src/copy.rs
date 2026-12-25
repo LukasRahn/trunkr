@@ -26,8 +26,8 @@ pub fn setup_error_text(flow: Flow, error: SetupError) -> String {
             Some("Could not reach the sync server. Check your connection and try again".into())
         }
         SetupError::TooLarge => Some(
-            "Your settings are too large for the sync server to accept. Remove a few workspaces \
-             or favorites and try again"
+            "Your settings are too large for the sync server to accept. Remove a few projects or \
+             favorites and try again"
                 .into(),
         ),
         SetupError::Passphrase(PassphraseError::TooShort) => {
@@ -258,7 +258,7 @@ pub fn areas_on_label(off: &[Area]) -> String {
     }
 }
 
-/// The switch in a saved workspace's menu and the memory panel's (#280): ✓ while this device
+/// The switch in a project's menu and the memory panel's (#280): ✓ while this device
 /// syncs that memory folder's notes.
 pub const MEMORY_SWITCH: &str = "Sync Claude memory";
 
@@ -269,7 +269,7 @@ pub const MEMORY_SWITCH_TIP: &str = "Claude Code's memory notes for this folder 
 /// The memory panel's switch for a memory folder that cannot be picked: its project folder is not
 /// known here, or does not lead back to it.
 pub const MEMORY_SWITCH_NO_FOLDER: &str = "Trunkr does not know this memory's folder on this \
-     device, so it cannot sync it. Open a saved workspace in that folder and switch it on there.";
+     device, so it cannot sync it. Open a project in that folder and switch it on there.";
 
 /// Why "Sync Claude memory" cannot be switched here, as its tooltip says it; `None` where it can.
 /// `keystore`: this device has one (the record of what synced is sealed with it). The notes go
@@ -403,14 +403,14 @@ pub fn moved_question(moved: &[Moved], asked: &[(String, String)]) -> Option<Mov
     let slot = |m: &Moved| (m.bucket.key.clone(), m.bucket.profile.clone());
     let new: Vec<&Moved> = moved.iter().filter(|m| !m.asked && !asked.contains(&slot(m))).collect();
     let first = new.first()?;
-    // One workspace moved for two Claude profiles is one workspace.
+    // One project moved for two Claude accounts is one project.
     let mut keys: Vec<&str> = new.iter().map(|m| m.bucket.key.as_str()).collect();
     keys.sort();
     keys.dedup();
     let notes: usize = new.iter().map(|m| m.notes).sum();
     let (title, whose) = match keys.len() {
         1 => (format!("{} moved", first.bucket.label), "its"),
-        n => (format!("{n} workspaces moved"), "their"),
+        n => (format!("{n} projects moved"), "their"),
     };
     let body = format!(
         "Sync {whose} memory there? This joins the new folder's notes with the {notes} already \
@@ -601,7 +601,7 @@ mod tests {
             moved("ws:a", "App", 1, false),
         ];
         let q = moved_question(&three, &[]).expect("a question");
-        assert_eq!(q.title, "3 workspaces moved");
+        assert_eq!(q.title, "3 projects moved");
         assert!(q.body.starts_with("Sync their memory there?"), "{}", q.body);
         assert!(q.body.contains("the 33 already synced"), "{}", q.body);
         assert_eq!(q.buckets.len(), 3);
@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(status_label(&failed, false, when), "Sign in again");
         assert_eq!(
             status_tip(&failed, false).as_deref(),
-            Some("The session expired; sign in again.")
+            Some("Your sign-in expired; sign in again.")
         );
         let unconfirmed = SyncState { note: Some(Note::EmailUnconfirmed), ..state(Status::Error) };
         assert_eq!(status_label(&unconfirmed, false, when), "Confirm your address first");

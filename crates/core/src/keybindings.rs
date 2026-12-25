@@ -93,7 +93,7 @@ const fn def(
     ActionDef { action, id, name, group, hud }
 }
 
-/// Every action, in the order Settings lists them (App, then Panes). The order also decides
+/// Every action, each group in the order Settings lists it. The order also decides
 /// between two overrides on one chord.
 pub static ACTIONS: [ActionDef; N] = [
     def(Action::NewTab, "new-tab", "New tab", Group::App, "new tab"),
@@ -106,8 +106,8 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::SidePanel, "side-panel", "Toggle right sidebar", Group::App, "right sidebar"),
     def(Action::Settings, "settings", "Settings", Group::App, "settings"),
     def(Action::Find, "find", "Find", Group::App, "find"),
-    def(Action::NextSession, "next-session", "Next session", Group::App, "next session"),
-    def(Action::PrevSession, "prev-session", "Previous session", Group::App, "previous session"),
+    def(Action::NextSession, "next-session", "Next tab", Group::App, "next tab"),
+    def(Action::PrevSession, "prev-session", "Previous tab", Group::App, "previous tab"),
     def(Action::NewWorktree, "new-worktree", "New worktree", Group::App, "new worktree"),
     def(Action::NextWorktree, "next-worktree", "Next worktree", Group::App, "next worktree"),
     def(

@@ -75,7 +75,7 @@ impl Area {
     pub fn label(self) -> &'static str {
         match self {
             Area::Settings => "Settings",
-            Area::Workspaces => "Workspaces",
+            Area::Workspaces => "Projects",
             Area::ClaudeAccounts => "Claude accounts",
             Area::ClaudeSessions => "Claude logins",
             Area::SshProfiles => "SSH profiles",
@@ -99,11 +99,11 @@ impl Area {
         }
     }
 
-    /// For "12 workspaces".
+    /// For "12 projects".
     fn noun(self) -> (&'static str, &'static str) {
         match self {
             Area::Settings => ("setting", "settings"),
-            Area::Workspaces => ("workspace", "workspaces"),
+            Area::Workspaces => ("project", "projects"),
             Area::ClaudeAccounts => ("account", "accounts"),
             Area::ClaudeSessions => ("login", "logins"),
             Area::SshProfiles => ("profile", "profiles"),
@@ -457,10 +457,10 @@ pub fn note_label(note: &str) -> &str {
             "the synced data is of a newer version or could not be read; update Trunkr on \
              this device"
         }
-        "unauthorized" => "the session expired; sign in again",
+        "unauthorized" => "your sign-in expired; sign in again",
         "retry-exhausted" => "another device kept writing at the same time; it will retry",
         "payload-too-large" => {
-            "your synced settings are too large for the server to accept; remove a few workspaces, \
+            "your synced settings are too large for the server to accept; remove a few projects, \
              favorites or theme files"
         }
         "internal" => "an unexpected error interrupted the sync",
@@ -715,13 +715,13 @@ pub fn memory_line(m: &MemoryState) -> MemoryLine {
     } else if let [moved] = m.moved.as_slice() {
         format!("{} moved", moved.bucket.label)
     } else if !m.moved.is_empty() {
-        format!("{} moved", plural(m.moved.len(), ("workspace", "workspaces")))
+        format!("{} moved", plural(m.moved.len(), ("project", "projects")))
     } else if m.workspaces + m.folders == 0 && !m.waits.is_empty() {
         "Waits for Claude Code".into()
     } else {
         let mut places = Vec::new();
         if m.workspaces > 0 {
-            places.push(plural(m.workspaces, ("workspace", "workspaces")));
+            places.push(plural(m.workspaces, ("project", "projects")));
         }
         if m.folders > 0 {
             places.push(plural(m.folders, ("folder", "folders")));
@@ -838,7 +838,7 @@ mod tests {
         let shown = rows(Status::Synced, Some(&f), None);
         let row = &shown[Area::SshProfiles as usize];
         assert_eq!((row.level, row.summary.as_str()), (Level::Idle, "Off"));
-        assert_eq!(shown[Area::Workspaces as usize].summary, "1 workspace");
+        assert_eq!(shown[Area::Workspaces as usize].summary, "1 project");
     }
 
     #[test]
@@ -1042,7 +1042,7 @@ mod tests {
         let f = Case::default().facts();
         let rows = rows(Status::Synced, Some(&f), None);
         assert!(rows.iter().all(|r| r.level == Level::Ok && r.details.is_empty()), "{rows:?}");
-        assert_eq!(row(&rows, Area::Workspaces).summary, "1 workspace");
+        assert_eq!(row(&rows, Area::Workspaces).summary, "1 project");
     }
 
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
         let rows = rows(Status::Conflict, Some(&f), None);
         let ws = row(&rows, Area::Workspaces);
         assert_eq!(ws.level, Level::Warn);
-        assert_eq!(ws.summary, "1 workspace · 1 conflict");
+        assert_eq!(ws.summary, "1 project · 1 conflict");
         assert!(ws.details[0].contains("\"Work\""), "{ws:?}");
         assert!(ws.details[0].contains("this device was kept"), "{ws:?}");
         let acct = row(&rows, Area::ClaudeAccounts);
@@ -1124,7 +1124,7 @@ mod tests {
         };
         let text = format(Status::Conflict, Some(&case.facts()), None);
         assert!(text.starts_with("Settings sync status: conflict\n\n"), "{text}");
-        let line = "[warn] Workspaces: 1 workspace · 1 conflict · 1 not on this device";
+        let line = "[warn] Projects: 1 project · 1 conflict · 1 not on this device";
         assert!(text.contains(line), "{text}");
         assert!(text.contains("[warn] Favorites"), "{text}");
         assert!(!text.contains("sk-1") && !text.contains("/home/u/"), "{text}");
@@ -1140,7 +1140,7 @@ mod tests {
     fn the_memory_line_counts_what_synced_and_names_what_came_in() {
         let m = MemoryState { notes: 92, workspaces: 4, ..MemoryState::default() };
         let line = memory_line(&m);
-        assert_eq!((line.level, line.summary.as_str()), (Level::Ok, "92 notes in 4 workspaces"));
+        assert_eq!((line.level, line.summary.as_str()), (Level::Ok, "92 notes in 4 projects"));
         assert!(line.details.is_empty());
         let m = MemoryState {
             notes: 1,
@@ -1167,11 +1167,11 @@ mod tests {
         let line = memory_line(&m);
         assert_eq!(
             (line.level, line.summary.as_str()),
-            (Level::Ok, "1 note in 1 workspace and 1 folder")
+            (Level::Ok, "1 note in 1 project and 1 folder")
         );
         assert_eq!(line.details, ["From other devices: role.md.", "Fix is synced through App."]);
         let none = memory_line(&MemoryState { workspaces: 1, ..MemoryState::default() });
-        assert_eq!(none.summary, "0 notes in 1 workspace");
+        assert_eq!(none.summary, "0 notes in 1 project");
         assert_eq!(memory_line(&MemoryState::default()).summary, "No notes yet");
     }
 
@@ -1227,7 +1227,7 @@ mod tests {
     fn the_memory_line_says_that_a_lost_base_joined_the_notes_anew() {
         let m = MemoryState { notes: 3, workspaces: 1, rejoined: true, ..MemoryState::default() };
         let line = memory_line(&m);
-        assert_eq!((line.level, line.summary.as_str()), (Level::Warn, "3 notes in 1 workspace"));
+        assert_eq!((line.level, line.summary.as_str()), (Level::Warn, "3 notes in 1 project"));
         let [why] = line.details.as_slice() else { panic!("one reason: {line:?}") };
         assert!(why.contains("Nothing was deleted"), "{why}");
         assert!(why.ends_with("may be back."), "{why}");

@@ -171,10 +171,10 @@ pub fn kill_args(
     key_exists: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
     if !is_valid_session_id(id) {
-        return Err("Invalid session id".into());
+        return Err("No terminal Trunkr keeps".into());
     }
     if live.contains(id) {
-        return Err("Session is still in use by a pane".into());
+        return Err("A pane still uses this terminal".into());
     }
     let name = session_name(id, former);
     let remote = format!("sh -c 'tmux kill-session -t {name} 2>/dev/null; exit 0'");
@@ -360,12 +360,12 @@ mod tests {
         let p = profile();
         assert_eq!(
             kill_args(&p, "x'; rm -rf ~", false, &live, &|_| false).unwrap_err(),
-            "Invalid session id"
+            "No terminal Trunkr keeps"
         );
         for (former, prefix) in [(false, TMUX_PREFIX), (true, OLD_TMUX_PREFIX)] {
             assert_eq!(
                 kill_args(&p, "inuse123", former, &live, &|_| false).unwrap_err(),
-                "Session is still in use by a pane"
+                "A pane still uses this terminal"
             );
             let args = kill_args(&p, "gone1234", former, &live, &|_| false).unwrap();
             assert_eq!(args[..EXEC_ARGS.len()], EXEC_ARGS);

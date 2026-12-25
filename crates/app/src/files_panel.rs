@@ -184,7 +184,7 @@ fn check_rel_path(value: &str) -> Result<(), SharedString> {
         return Err("Enter a name".into());
     }
     if value.starts_with(['/', '\\']) {
-        return Err("Use a path relative to the workspace (no leading slash)".into());
+        return Err("Use a path inside this folder (no leading slash)".into());
     }
     if value.split(['/', '\\']).any(|part| part == "..") {
         return Err("Path can’t contain “..”".into());
@@ -363,10 +363,10 @@ impl FilesPanel {
         if self.declined.as_ref() == Some(&workspace) {
             return;
         }
-        // Its workspace was removed meanwhile: there is nowhere to save it any more (#591).
+        // Its project was removed meanwhile: there is nowhere to save it any more (#591).
         let gone = self.workspace.as_deref().is_none_or(|id| self.roots(id, cx).0.is_none());
         if gone {
-            let said = format!("Workspace removed: “{dirty}” not saved");
+            let said = format!("Project removed: “{dirty}” not saved");
             crate::workspace::say(window, cx, Message::failed("Files", said));
             return self.commit(workspace, name, root, home, cx);
         }
@@ -1202,7 +1202,7 @@ impl Render for FilesPanel {
                 .py(px(3.0))
                 .child(Tip::new("files-root-tip", tip, folder).flex_1().min_w(px(0.0)))
                 .when(picked, |d| {
-                    d.child(Tip::new("files-home-tip", "Back to the workspace folder", home))
+                    d.child(Tip::new("files-home-tip", "Back to the project's folder", home))
                 })
         });
         let tree = div()
