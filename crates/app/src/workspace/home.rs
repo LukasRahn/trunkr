@@ -1215,6 +1215,10 @@ mod tests {
     #[gpui::test]
     fn closing_a_tab_under_home_keeps_its_search(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        // Without a folder of its own Home has nothing to search.
+        cx.update(|_, cx| {
+            cx.global_mut::<AppConfig>().0.config.insert("recents".into(), json!(["/lately"]));
+        });
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
         let home = cx.update(|_, cx| view.read(cx).home.clone());
         cx.update(|_, cx| {

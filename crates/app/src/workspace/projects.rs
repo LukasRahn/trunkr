@@ -706,7 +706,7 @@ pub(super) mod tests {
         // A new pane's shell has threads of its own.
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let tabs = Tabs::from_session(tabs, 0).unwrap();
+            let tabs = Tabs::from_session(tabs, 0).unwrap_or_else(Tabs::empty);
             let none = || "none".to_owned();
             let shells = tabs.iter().flat_map(trunkr_core::layout::panes).map(|id| {
                 let theme = Palette::builtin(ThemeId::default());

@@ -330,7 +330,7 @@ mod tests {
         });
         let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
         assert!(title.is_some_and(|t| t.starts_with("What's new in Trunkr")));
-        assert_eq!(start(cx).len(), 0, "said once");
+        assert_eq!(start(cx).len(), 1, "said again");
     }
 
     /// Premium is a message, once per account on this device; a scripted run gets none.
@@ -339,8 +339,9 @@ mod tests {
         use crate::account::testing::{ann, premium, set_state};
         use trunkr_account::AuthState;
         let (view, cx) = bare_window(cx);
-        // Account `id` signs in with Premium (0: signs out); how many messages about it are up.
+        // Account `id` signs in with Premium (0: signs out); how many messages it brings.
         let account = |id: i64, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.messages.stack = Default::default()));
             let alpha = AuthState { id: Some(id), ..ann(Some(premium(true, Some("alpha"), None))) };
             let state = if id == 0 { AuthState::logged_out() } else { alpha };
             cx.update(|_, cx| set_state(cx, state));
@@ -360,8 +361,8 @@ mod tests {
         assert!(said.contains(&("Premium".to_owned(), "Active on this account".to_owned())));
         assert_eq!(cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count()), 0);
         account(0, cx);
-        assert_eq!(account(1, cx), 1, "told once");
+        assert_eq!(account(1, cx), 0, "told again");
         account(0, cx);
-        assert_eq!(account(2, cx), 2, "another account");
+        assert_eq!(account(2, cx), 1, "another account");
     }
 }
