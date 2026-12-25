@@ -196,11 +196,6 @@ impl Workspace {
         shown_state(info, pane.pulse.seen)
     }
 
-    /// Whether such a move holds the pane: none is made yet.
-    pub(super) fn failover_holds(&self, _: PaneId) -> bool {
-        false
-    }
-
     /// The status was switched off: every mark goes, and no wait is left to be reminded of. A pane
     /// has a state again with its agent's next report.
     pub(super) fn drop_states(&mut self, cx: &mut Context<Self>) {

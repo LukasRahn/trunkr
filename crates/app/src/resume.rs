@@ -14,7 +14,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::session::Conversation;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::agent_session::{
-    Thread, TranscriptCheck, resume_lines, resume_sessions_on, session_transcript_exists,
+    Say, Thread, TranscriptCheck, resume_lines, resume_sessions_on, session_transcript_exists,
 };
 use trunkr_pulse::{Agent, codex};
 
@@ -77,7 +77,7 @@ impl Resumes {
             Agent::Program => false,
         };
         let def = agents::find(thread.agent.name()).filter(|_| there)?;
-        launch.lines = resume_lines(def, &launch.lines, &thread.id)?;
+        launch.lines = resume_lines(def, &launch.lines, &thread.id, Say::Nothing)?;
         Some(thread.clone())
     }
 

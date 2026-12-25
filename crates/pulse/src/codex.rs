@@ -63,12 +63,14 @@ pub fn check(system: &Path) -> Result<(), String> {
     account_config(&text, None).map(|_| ())
 }
 
+/// One write of an account's `config.toml` at a time: the panes of a restored session start side
+/// by side, several on one account.
+static ONE: Mutex<()> = Mutex::new(());
+
 /// The account's folder made ready for a start: System's settings with the login kept in this
 /// folder, and System's instructions, prompts, skills and rules. Writes only what differs. `Err`
 /// says why Codex could not run as this account. Touches the disk: never on the UI's thread.
 pub fn prepare_home(system: &Path, account: &Path) -> Result<(), String> {
-    // The panes of a restored session start side by side, several on one account.
-    static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     create_private_dir(account)
         .map_err(|e| format!("Could not create the account's folder: {e}"))?;
@@ -118,6 +120,40 @@ fn account_config(system: &str, account: Option<&str>) -> Result<String, String>
         }
     }
     Ok(doc.to_string())
+}
+
+/// The folders the user trusted under `from` that `asked` names go into `to`'s config, so Codex does
+/// not ask again there. Never into a config that is not there, and nothing over what `to` says of
+/// such a folder itself. Touches the disk.
+pub(crate) fn repeat_trust(from: &Path, to: &Path, asked: impl Fn(&str) -> bool) -> io::Result<()> {
+    let bad = |_| io::Error::other(UNREADABLE);
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let theirs: DocumentMut = config_text(from)?.parse().map_err(bad)?;
+    let file = to.join(CONFIG_FILE);
+    if !file.is_file() {
+        return Ok(());
+    }
+    let mut doc: DocumentMut = config_text(to)?.parse().map_err(bad)?;
+    let trusted = theirs.get("projects").and_then(Item::as_table_like);
+    let mut added = false;
+    for (at, item) in trusted.into_iter().flat_map(|t| t.iter()) {
+        let yes = item.get("trust_level").and_then(Item::as_str) == Some("trusted");
+        if !yes || !asked(at) {
+            continue;
+        }
+        let projects = table(&mut doc, "projects").map_err(io::Error::other)?;
+        if !projects.iter().any(|(there, _)| home::same_path(there, at, cfg!(windows))) {
+            let mut own = Table::new();
+            own.insert("trust_level", value("trusted"));
+            projects.insert(at, Item::Table(own));
+            added = true;
+        }
+    }
+    if !added {
+        return Ok(());
+    }
+    // A link (into a dotfiles repo) stays a link: the file it points at is written.
+    write_atomic(&fs::canonicalize(&file)?, doc.to_string().as_bytes())
 }
 
 /// The provider a start uses: the chosen profile's, else the file's.
@@ -231,8 +267,8 @@ pub fn home_of(account: Option<&Value>, trunkr_home: &Path, system: &Path) -> Op
 
 /// The conversations' folder in Codex's, and how deep their files lie: a folder per year, month and
 /// day.
-const SESSIONS: &str = "sessions";
-const DATE_FOLDERS: u8 = 3;
+pub(crate) const SESSIONS: &str = "sessions";
+pub(crate) const DATE_FOLDERS: u8 = 3;
 
 /// The conversation a file of [`SESSIONS`] is of, by its name: `rollout-2026-12-25T07-16-00-<id>`,
 /// a later part of it `…-<id>_<part>`, with `.jsonl`, or `.jsonl.zst` once Codex has pressed it.
@@ -246,7 +282,7 @@ fn thread_of(name: &str) -> Option<&str> {
 
 /// Shows `visit` each conversation's file below `dir` with its conversation, the newest first,
 /// until it breaks off. A link is not followed.
-fn rollouts(
+pub(crate) fn rollouts(
     dir: &Path,
     folders: u8,
     visit: &mut dyn FnMut(&Path, &str) -> ControlFlow<()>,
@@ -367,11 +403,34 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
 /// A first row holds Codex's own instructions, some 20 KB.
 const FIRST_ROW_MAX: u64 = 4 * 1024 * 1024;
 
-fn first_row(file: &Path) -> Option<Value> {
+pub(crate) fn first_row(file: &Path) -> Option<Value> {
     let mut row = Vec::new();
     let file = File::open(file).ok()?;
     BufReader::new(file).take(FIRST_ROW_MAX).read_until(b'\n', &mut row).ok()?;
     serde_json::from_slice(&row).ok()
+}
+
+/// The folder the conversation in `file` went on in last, or began in: Codex asks which one to use
+/// when it goes on from another. `None` for one that cannot be read, or that Codex has pressed.
+pub(crate) fn folder_of(file: &Path) -> Option<PathBuf> {
+    let last = || {
+        let mut file = File::open(file).ok()?;
+        let size = file.metadata().ok()?.len();
+        let mut text = Vec::new();
+        file.seek(SeekFrom::Start(size.saturating_sub(TAIL_MOST))).ok()?;
+        file.take(TAIL_MOST).read_to_end(&mut text).ok()?;
+        let has = |row: &&[u8]| {
+            let word = b"\"turn_context\"";
+            row.windows(word.len()).any(|part| part == word)
+        };
+        let rows = text.rsplit(|&b| b == b'\n').filter(has);
+        let mut rows = rows.filter_map(|row| serde_json::from_slice::<Value>(row).ok());
+        let row = rows.find(|row| row["type"] == "turn_context")?;
+        Some(row["payload"]["cwd"].as_str()?.to_owned())
+    };
+    let folder =
+        last().or_else(|| Some(first_row(file)?["payload"]["cwd"].as_str()?.to_owned()))?;
+    Some(folder.strip_prefix(r"\\?\").unwrap_or(&folder).into())
 }
 
 /// A turn as its first rows tell it.

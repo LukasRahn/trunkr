@@ -6,6 +6,9 @@
 //! the agent Codex on that shape alone, which other programs could share. The title is
 //! undocumented and may change with any Codex update.
 //!
+//! Since 0.166 Codex also reports its status itself, as any program can ([`crate::program`]). That
+//! says more and wins, but names nobody: the title still tells that it is Codex.
+//!
 //! A status another agent reported itself wins: Claude Code animates its title too, and its own
 //! lines say more. Only a pane where no agent reports, the last one's session ended, or Codex was
 //! already read keeps reading the title.

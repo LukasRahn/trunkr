@@ -36,8 +36,8 @@ use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
-use trunkr_pulse::title::title_status;
-use trunkr_pulse::{PulseInfo, parse_pulse_osc, status_after_key};
+use trunkr_pulse::title::{spinner_title, title_status};
+use trunkr_pulse::{Agent, Key, PulseInfo, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
 use trunkr_term::{CursorShape, Frame, Style, Terminal, WindowSize};
@@ -277,6 +277,13 @@ impl Shell {
             held: launch.and_then(|l| l.held.clone()),
             on_holder: None,
         }
+    }
+
+    /// The shell of a pane between two programs, the last one in `cwd`: it runs nothing until
+    /// another start takes its place, and remembers the conversation `thread` meanwhile.
+    pub fn waiting(cwd: PathBuf, thread: Thread, palette: Palette) -> Shell {
+        let pending = Shell::pending(&Err(String::new()), None, palette);
+        Shell { cwd, refusal: None, resumed: Some(thread), ..pending }
     }
 
     /// The run-on-open lines it types once its pane exists.
@@ -555,6 +562,8 @@ pub struct TerminalView {
     pulse: Option<PulseInfo>,
     /// The title the program set, as last read for Codex's status.
     title: Option<String>,
+    /// The program in here is Codex: its title spun as Codex's does ([`Self::is_codex`]).
+    codex: bool,
     /// A look is under way whether a program's working or blocked status still has its program.
     program_watch: bool,
     /// The look at the foreground process's folder (#1036): one at a time, again after output.
@@ -751,6 +760,7 @@ impl TerminalView {
             scroll_rest: 0.0,
             pulse: None,
             title: None,
+            codex: false,
             program_watch: false,
             cwd_look: CwdLook::default(),
             draft: Cell::new(false),
@@ -1070,6 +1080,18 @@ impl TerminalView {
         self.terminal.feed_output(bytes);
     }
 
+    /// The program reports its own status (an OSC 7501's payload; none that reads: not a word) and sets the window's title.
+    #[cfg(test)]
+    pub(crate) fn hear(&mut self, report: &str, title: &str, cx: &mut Context<Self>) {
+        if let Some(program::Report::Status(info)) = program::parse(report)
+            && let Some(info) = program_status(*info, self.pulse.as_ref())
+        {
+            self.set_status(info, cx);
+        }
+        self.feed_output(format!("\x1b]0;{title}\x07").as_bytes());
+        self.take_title(cx);
+    }
+
     /// The status of the agent in this pane, if one reported.
     pub fn pulse(&self) -> Option<&PulseInfo> {
         self.pulse.as_ref()
@@ -1166,14 +1188,31 @@ impl TerminalView {
             return;
         }
         let info = title_status(title.as_deref(), self.pulse.as_ref());
+        // A status that names no program: the title does.
+        let unnamed = self.pulse.as_ref().filter(|info| info.agent == Agent::Program).cloned();
+        let spins = title.as_deref().is_some_and(spinner_title);
+        let named = spins && !self.codex && (info.is_some() || unnamed.is_some());
+        self.codex |= named;
         self.title = title;
         if let Some(info) = info {
             self.set_status(info, cx);
+        } else if let Some(info) = unnamed.filter(|_| named) {
+            // The same status, now known to be Codex's.
+            cx.emit(PaneEvent::Status(info));
         }
+    }
+
+    /// Whether the program in this pane is Codex by its title, whoever reports the status: since
+    /// 0.166 Codex reports its own (OSC 7501), and that names no program.
+    pub fn is_codex(&self) -> bool {
+        self.codex
     }
 
     /// Takes `info` as the agent's status and tells the workspace.
     pub fn set_status(&mut self, info: PulseInfo, cx: &mut Context<Self>) {
+        // Another agent speaks, or what spoke is gone.
+        let other = !matches!(info.agent, Agent::Program | Agent::Codex);
+        self.codex &= !other && info.key != Some(Key::Idle);
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
         cx.emit(PaneEvent::Status(info));

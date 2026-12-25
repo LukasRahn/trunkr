@@ -690,7 +690,7 @@ impl Workspace {
         section([self.git_item(pane, cx), folder].into_iter().flatten().collect());
         // What restarts the terminal.
         let mut restarts = Vec::new();
-        if let Some(value) = self.account_value(pane) {
+        if let Some(value) = self.account_value(pane, cx) {
             let list = self.account_list(pane, cx);
             restarts.push(MenuItem::submenu("Account", list).right(tag_text(&value)));
         }
@@ -1239,7 +1239,7 @@ mod tests {
         let (view, cx) = two_panes_with(cx, work);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
-                assert_eq!(ws.account_value(1).as_deref(), Some("System"));
+                assert_eq!(ws.account_value(1, cx).as_deref(), Some("System"));
                 let list = ws.account_list(1, cx);
                 assert_eq!(labels(&list), ["System", "Work", "Agent settings"]);
                 assert_eq!(checked(&list), ["System"]);
@@ -1249,7 +1249,7 @@ mod tests {
                 let pane = ws.panes.get_mut(&1).unwrap();
                 pane.launch.ssh = Some(serde_json::json!({"host": "h"}));
                 pane.ssh_label = Some("h".into());
-                assert_eq!(ws.account_value(1), None, "an SSH pane runs no account");
+                assert_eq!(ws.account_value(1, cx), None, "an SSH pane runs no account");
                 assert!(ws.account_list(1, cx).is_empty());
                 assert_eq!(ws.connection_value(1).as_deref(), Some("h"));
             })

@@ -8,12 +8,12 @@
 //! files are, so there is no id to remember.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use trunkr_config::paths::is_safe_id;
-use trunkr_core::agents::{AgentDef, Resume};
+use trunkr_core::agents::{AgentDef, Prompt, Resume};
 use trunkr_core::js::{js_space, js_truthy};
 use trunkr_core::shell::resolve_spawn_cwd;
 
@@ -47,17 +47,21 @@ impl Thread {
 /// - key `idle` is its end: the agent left, forget it;
 /// - the shell's exit and no status at all (a restart) forget it too;
 /// - an SSH pane never remembers one, whatever its PTY claims;
-/// - another agent's status (#283): the one it remembers left the pane, forget it;
+/// - another agent's status (#283): the one it remembers left the pane, forget it; not Codex's for
+///   a program's own report (OSC 7501), which names nobody and may be Codex's: whether that ended
+///   is seen elsewhere, and the report's error is a failed turn's;
 /// - anything else (a line without a sid) keeps what was there.
 pub fn next_agent_session(
     prev: Option<&Thread>,
     info: Option<&PulseInfo>,
     ssh: bool,
 ) -> Option<Thread> {
-    let live = |i: &&PulseInfo| i.status != Status::Exited && i.key != Some(Key::Idle);
+    let unnamed = info.is_some_and(|i| i.agent == Agent::Program);
+    let live = |i: &&PulseInfo| (i.status != Status::Exited || unnamed) && i.key != Some(Key::Idle);
     let info = info.filter(|i| !ssh && live(i))?;
     let named = info.sid.as_deref().and_then(|sid| Thread::new(info.agent, sid));
-    named.or_else(|| prev.filter(|thread| thread.agent == info.agent).cloned())
+    let stays = |t: &&Thread| t.agent == info.agent || (unnamed && t.agent == Agent::Codex);
+    named.or_else(|| prev.filter(stays).cloned())
 }
 
 /// What may stand in an agent's start line for a resume to be appended to it.
@@ -178,6 +182,35 @@ fn resume_words(def: &AgentDef, id: &str) -> Option<String> {
     }
 }
 
+/// What an agent hears when it goes on with a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Say {
+    /// Nothing: it shows the conversation and waits for the user.
+    Nothing,
+    /// [`GO_ON`]: its turn was cut off, and it would wait.
+    Continue,
+}
+
+/// Letters, spaces and a full stop: every shell reads it the same in double quotes.
+const GO_ON: &str = "Continue where you left off.";
+
+/// The words that hand `def` its first message `say`, a space before them.
+fn said(def: &AgentDef, say: Say) -> String {
+    match (say, def.prompt) {
+        (Say::Nothing, _) | (_, Prompt::Typed) => String::new(),
+        (Say::Continue, Prompt::Arg) => format!(" \"{GO_ON}\""),
+        (Say::Continue, Prompt::AfterDashes) => format!(" -- \"{GO_ON}\""),
+        (Say::Continue, Prompt::Flag(flag)) => format!(" {flag} \"{GO_ON}\""),
+    }
+}
+
+/// The lines a pane types to go on with `def`'s conversation `sid` where another start of the same
+/// pane was in it: [`resume_lines`], and the agent alone for a pane whose own line it cannot join.
+/// The agent did run there, and what else the pane starts (`npm run dev`) must not run twice.
+pub fn move_lines(def: &AgentDef, lines: &[String], sid: &str, say: Say) -> Option<Vec<String>> {
+    resume_lines(def, lines, sid, say).or_else(|| resume_lines(def, &[], sid, say))
+}
+
 /// The lines a restored pane types to go on with `def`'s conversation `sid`, the ONE place the
 /// resume line is built, or `None` to type the pane's own lines unchanged:
 /// - no lines: `claude --resume <sid>`, `codex resume <sid>`, `opencode --session <sid>`;
@@ -186,11 +219,14 @@ fn resume_words(def: &AgentDef, id: &str) -> Option<String> {
 /// - anything else: `None`. A pane whose start command is `npm run dev` must not get `claude`
 ///   typed after it: the program in front would read it as its input.
 ///
+/// `say` goes behind them.
+///
 /// `sid` is checked HERE again, right before it becomes part of a command line: it came off a PTY
 /// or out of a file, and through the config file. The charset is `[A-Za-z0-9_-]` with no leading
 /// `-`, so no shell can split, expand or redirect it and the agent cannot read it as an option.
-pub fn resume_lines(def: &AgentDef, lines: &[String], sid: &str) -> Option<Vec<String>> {
+pub fn resume_lines(def: &AgentDef, lines: &[String], sid: &str, say: Say) -> Option<Vec<String>> {
     let words = resume_words(def, sid).filter(|_| is_session_id(sid) && line_of(def).is_some())?;
+    let words = words + &said(def, say);
     let Some((last, before)) = lines.split_last() else {
         return Some(vec![format!("{} {words}", def.commands[0])]);
     };
@@ -267,17 +303,26 @@ impl TranscriptCheck<'_> {
     /// own folder, else (an API-key account, or none) the System profile. An account id that is
     /// malformed or not in the config is `None`: that pane's session was never recorded anywhere
     /// this could answer for.
-    fn profile_root(&self, account: Option<&str>) -> Option<std::path::PathBuf> {
-        let Some(id) = account else { return Some(self.system_dir.to_path_buf()) };
-        if !is_safe_id(id) {
-            return None;
-        }
-        let entry =
-            self.accounts.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id))?;
-        match entry.get("kind").and_then(Value::as_str) {
-            Some("login") => profile_dir(self.trunkr_home, id),
-            _ => Some(self.system_dir.to_path_buf()),
-        }
+    fn profile_root(&self, account: Option<&str>) -> Option<PathBuf> {
+        let entry = match account {
+            Some(id) if !is_safe_id(id) => return None,
+            Some(id) => Some(self.accounts.iter().find(|a| a["id"].as_str() == Some(id))?),
+            None => None,
+        };
+        profile_root(entry, self.trunkr_home, self.system_dir)
+    }
+}
+
+/// The folder Claude Code runs with under `account` (its entry in the config): a login account's
+/// own, else (an API-key account, or none) System's, `system_dir`.
+pub(crate) fn profile_root(
+    account: Option<&Value>,
+    trunkr_home: &Path,
+    system_dir: &Path,
+) -> Option<PathBuf> {
+    match account.filter(|account| account["kind"] == "login") {
+        Some(account) => profile_dir(trunkr_home, account["id"].as_str()?),
+        None => Some(system_dir.to_path_buf()),
     }
 }
 

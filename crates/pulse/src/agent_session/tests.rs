@@ -47,6 +47,19 @@ fn another_agent_in_the_pane_forgets_the_conversation() {
     assert_eq!(after(&opencode), Some(thread(Agent::OpenCode, "ses_4f2aB")));
 }
 
+/// A program's report names nobody: it may be Codex's own.
+#[test]
+fn a_nameless_report_keeps_codexs_conversation_until_it_clears() {
+    let codex = thread(Agent::Codex, OTHER);
+    let next = |state, key| {
+        let info = PulseInfo { agent: Agent::Program, ..status(state, key, None) };
+        next_agent_session(Some(&codex), Some(&info), false)
+    };
+    assert_eq!(next(Status::Working, Some(Key::Tool)), Some(codex.clone()));
+    assert_eq!(next(Status::Exited, None), Some(codex.clone()), "a failed turn's error");
+    assert_eq!(next(Status::Idle, Some(Key::Idle)), None);
+}
+
 #[test]
 fn a_line_with_a_valid_sid_is_a_live_session_whatever_its_key() {
     let lines = [
@@ -97,7 +110,26 @@ fn the_sid_shape_is_checked_again_here() {
 /// `lines` with agent `id`'s conversation `sid`.
 fn resume(id: &str, lines: &[&str], sid: &str) -> Option<Vec<String>> {
     let lines: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
-    resume_lines(find(id).unwrap(), &lines, sid)
+    resume_lines(find(id).unwrap(), &lines, sid, Say::Nothing)
+}
+
+#[test]
+fn a_moved_pane_goes_on_whatever_its_own_line_is() {
+    let moved = |id: &str, line: &str, say| {
+        let lines = move_lines(find(id).unwrap(), &[line.to_owned()], SID, say).unwrap();
+        lines.join("\n")
+    };
+    let go = |id: &str, line: &str| moved(id, line, Say::Continue);
+    let said = "\"Continue where you left off.\"";
+    let opus = "claude --model opus";
+    assert_eq!(moved("claude", opus, Say::Nothing), format!("{opus} --resume {SID}"));
+    assert_eq!(go("claude", "claude"), format!("claude --resume {SID} {said}"));
+    assert_eq!(go("codex", "codex -m gpt-5"), format!("codex -m gpt-5 resume {SID} {said}"));
+    assert_eq!(go("opencode", "opencode"), format!("opencode --session {SID} --prompt {said}"));
+    // What the pane starts beside the agent does not run again.
+    assert_eq!(go("claude", "npm run dev"), format!("claude --resume {SID} {said}"));
+    assert_eq!(moved("codex", "codex \"fix it\"", Say::Nothing), format!("codex resume {SID}"));
+    assert_eq!(move_lines(find("claude").unwrap(), &[], "-r", Say::Continue), None);
 }
 
 #[test]

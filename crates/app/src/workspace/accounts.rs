@@ -1,13 +1,15 @@
 //! A pane's account in its menu: which account of its agent it runs under, and the switch, which
-//! restarts the pane's shell in place. Adding and removing them is Settings' (#23).
+//! restarts the pane in place and takes its conversation along ([`super::failover`]). Adding and
+//! removing them is Settings' (#23).
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use trunkr_core::agents::find;
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::{MenuItem, confirm};
 
 use super::Workspace;
+use super::failover::{Say, Stays};
 use super::settings::Cat;
 
 /// Said of a login account's pane in the home folder (#298).
@@ -38,30 +40,36 @@ impl Workspace {
         self.open_header_menu(self.active, at, window, cx);
     }
 
-    /// The account pane `p` runs: its id, unless that names no account, which runs as System. The
-    /// menu's row, its list's ✓ and the restart question all go by it.
-    pub(super) fn running_account<'a>(&self, p: &'a super::Pane) -> Option<&'a str> {
-        p.launch.account.as_deref().filter(|id| self.launcher.account_name(id).is_some())
+    /// The account of `agent`'s pane `p` runs it under: its id, unless that names no account, or
+    /// another agent's: then it runs as System. The menu's row, its list's ✓ and the restart
+    /// question all go by it.
+    pub(super) fn running_account<'a>(&self, p: &'a super::Pane, agent: &str) -> Option<&'a str> {
+        p.launch.account.as_deref().filter(|id| self.launcher.account_agent(id) == Some(agent))
     }
 
-    /// The agent whose accounts pane `p` picks from: its account's, else the one its start command
-    /// starts where that has accounts, else Claude Code.
-    fn accounts_agent(&self, p: &super::Pane) -> &'static str {
-        let own = p.launch.account.as_deref().and_then(|id| self.launcher.account_agent(id));
-        let by_line = p.by_line.filter(|def| def.home.is_some());
-        own.and_then(find).or(by_line).map_or("claude", |def| def.id)
-    }
-
-    /// The Account row's value: the pane's account by name, or System
-    /// (also for an id that names no account: it runs as System). `None` on an SSH pane, which runs
-    /// no account, and where there are no accounts to pick from.
-    pub(super) fn account_value(&self, pane: PaneId) -> Option<String> {
-        let p = self.panes.get(&pane)?;
-        if p.launch.ssh.is_some() || self.launcher.accounts(self.accounts_agent(p)).is_empty() {
+    /// The agent whose accounts pane `pane` picks from: the one in it, else its account's, else
+    /// Claude Code. `None` on an SSH pane, which runs no account, for an agent that has none, and
+    /// while the pane is on its way to another one.
+    fn accounts_agent(&self, pane: PaneId, cx: &App) -> Option<&'static str> {
+        let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
+        if self.failover.contains_key(&pane) {
             return None;
         }
-        let name = self.running_account(p).and_then(|id| self.launcher.account_name(id));
-        Some(name.unwrap_or("System").to_owned())
+        if let Some(def) = self.agent_of(pane, cx) {
+            return def.home.map(|_| def.id);
+        }
+        let own = p.launch.account.as_deref().and_then(|id| self.launcher.account_agent(id));
+        Some(own.and_then(find).map_or("claude", |def| def.id))
+    }
+
+    /// The Account row's value: the pane's account by name, or System. `None` where there are no
+    /// accounts to pick from.
+    pub(super) fn account_value(&self, pane: PaneId, cx: &App) -> Option<String> {
+        let agent = self.accounts_agent(pane, cx)?;
+        if self.launcher.accounts(agent).is_empty() {
+            return None;
+        }
+        Some(self.account_label(self.running_account(self.panes.get(&pane)?, agent)))
     }
 
     /// What is wrong with pane `pane`'s account, if something is: it could not be applied, or the
@@ -73,7 +81,7 @@ impl Workspace {
             return Some(format!("{e}. This terminal runs without its account"));
         }
         let folder = p.git.reported().unwrap_or(&p.cwd);
-        let id = self.running_account(p)?;
+        let id = self.running_account(p, "claude")?;
         self.launcher.home_settings_win(id, folder).then(|| HOME_SETTINGS.to_owned())
     }
 
@@ -81,13 +89,13 @@ impl Workspace {
     /// pane's own with ✓, and the way to the accounts in Settings. A pick
     /// restarts the pane, after a question.
     pub(super) fn account_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        if self.account_value(pane).is_none() {
+        let Some(agent) = self.accounts_agent(pane, cx) else { return Vec::new() };
+        let accounts = self.launcher.accounts(agent);
+        let Some(p) = self.panes.get(&pane).filter(|_| !accounts.is_empty()) else {
             return Vec::new();
-        }
-        let Some(p) = self.panes.get(&pane) else { return Vec::new() };
-        let current = self.running_account(p).map(str::to_owned);
+        };
+        let current = self.running_account(p, agent).map(str::to_owned);
         let this = cx.entity().downgrade();
-        let accounts = self.launcher.accounts(self.accounts_agent(p));
         let choices = std::iter::once((None, "System".to_owned()))
             .chain(accounts.into_iter().map(|(id, name)| (Some(id), name)));
         let mut items = Vec::new();
@@ -96,8 +104,10 @@ impl Workspace {
             let label = name.clone();
             let this = this.clone();
             let pick = move |window: &mut Window, cx: &mut gpui::App| {
-                let (id, name) = (id.clone(), name.clone());
-                let _ = this.update(cx, |ws, cx| ws.ask_account(pane, id, name, window, cx));
+                if !is {
+                    let id = id.clone();
+                    let _ = this.update(cx, |ws, cx| ws.ask_account(pane, id, window, cx));
+                }
             };
             // A name too long for the menu ends in "\u{2026}": the tip carries it whole.
             items.push(MenuItem::item(label.clone(), pick).current(is).tip(label));
@@ -122,32 +132,75 @@ impl Workspace {
         items
     }
 
-    /// A pick there (`switchPaneAccount`): nothing for the account the pane has; else, once
-    /// confirmed, the pane restarts under the other one.
+    /// Another account picked there: the pane goes on under it once confirmed. The question says
+    /// what becomes of the pane's conversation, so its files are looked for first; one that cannot
+    /// go along says why instead.
     fn ask_account(
         &mut self,
         pane: PaneId,
         account: Option<String>,
-        name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panes.get(&pane).is_none_or(|p| self.running_account(p) == account.as_deref()) {
-            return;
-        }
+        let check = match self.check_move(pane, account.as_deref(), cx) {
+            Some(Ok(check)) => check,
+            Some(Err(why)) => {
+                let name = self.account_label(account.as_deref());
+                return self.say_stays(pane, &name, &why, cx);
+            }
+            None => {
+                // Codex names its conversation nowhere but in its files, where several can fit.
+                let info = self.pulse_of(pane, cx);
+                let codex = info.is_some_and(|info| self.codex_speaks(pane, &info, cx));
+                let goes = if codex { " without this conversation" } else { "" };
+                return self.confirm_account(pane, account, goes, window, cx);
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = cx.background_executor().spawn(async move { check.run() }).await;
+            // In the window that asked: `update_in` gives the one that drew the workspace last.
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |ws, cx| match checked {
+                    Ok(_) => {
+                        let goes = " and goes on with this conversation";
+                        ws.confirm_account(pane, account, goes, window, cx)
+                    }
+                    Err(Stays::NoConversation) => ws.confirm_account(pane, account, "", window, cx),
+                    Err(why) => {
+                        let name = ws.account_label(account.as_deref());
+                        ws.say_stays(pane, &name, &why, cx)
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    /// "Switch to “Work”?"; `goes`: how the pane restarts.
+    fn confirm_account(
+        &mut self,
+        pane: PaneId,
+        account: Option<String>,
+        goes: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!("Switch to “{}”?", self.account_label(account.as_deref()));
+        let body = format!("The pane restarts{goes}. Commands running in it end.");
         let this = cx.entity().downgrade();
-        let body =
-            format!("This terminal restarts with “{name}”. Running processes in it will end.");
-        let title = "Switch account";
-        confirm(window, cx, title, body, "Restart terminal", "Cancel", move |ok, window, cx| {
+        confirm(window, cx, title, body, "Switch", "Cancel", move |ok, window, cx| {
             if ok {
-                let _ = this.update(cx, |ws, cx| ws.switch_account(pane, account, window, cx));
+                let _ = this.update(cx, |ws, cx| {
+                    ws.activate_unless_detached(pane, window, cx);
+                    ws.move_pane(pane, account, Say::Nothing, window, cx);
+                });
             }
         });
     }
 
     /// The leaf takes `account` and the pane a fresh shell under it, in the same place, folder,
-    /// name and colour. A shell that does not start says why in its place.
+    /// name and colour, without the conversation it was in ([`Self::move_pane`] takes that along).
+    /// A shell that does not start says why in its place.
     pub(super) fn switch_account(
         &mut self,
         pane: PaneId,

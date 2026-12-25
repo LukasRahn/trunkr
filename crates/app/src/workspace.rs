@@ -17,6 +17,7 @@ mod cat;
 mod chord_hud;
 mod context;
 mod conversation;
+mod failover;
 mod git;
 mod handoff;
 mod helpers;
@@ -430,6 +431,8 @@ pub struct Workspace {
     esc: EscPair,
     /// SSH panes' reconnect ladders and exit overlays.
     ssh_panes: HashMap<PaneId, ssh_exit::SshPaneState>,
+    /// The panes on their way to another account.
+    failover: HashMap<PaneId, failover::Phase>,
     /// The browser panes and the holes their pages leave in the ground ([`browser`]).
     browsers: browser::Browsers,
     /// Which pane draws each block a pane shows ([`block_pane`]).
@@ -800,6 +803,7 @@ impl Workspace {
             handoffs: HashSet::new(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
+            failover: HashMap::new(),
             browsers: browser::Browsers::default(),
             block_panes: block_pane::BlockPanes::default(),
             parts: parts::Parts::default(),
@@ -1670,13 +1674,27 @@ impl Workspace {
     fn start_pane(
         &mut self,
         id: PaneId,
+        launch: PaneLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_pane_on(id, launch, None, window, cx);
+    }
+
+    /// [`Self::start_pane`]; with `on` its agent goes on with a conversation.
+    fn start_pane_on(
+        &mut self,
+        id: PaneId,
         mut launch: PaneLaunch,
+        on: Option<failover::Continue>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.no_shell(id) {
             return;
         }
+        // Whatever starts here, no other start is waited for any more.
+        self.failover.remove(&id);
         self.forget_started(id);
         if let Some(session) = crate::launch::give_ssh_session(&mut launch) {
             self.edit_leaf(id, |tabs| tabs.set_ssh_session(id, &session));
@@ -1684,9 +1702,10 @@ impl Workspace {
         let theme = crate::theme::palette(cx);
         let workspace = self.workspace_launch(id, cx);
         let profiles = crate::config::ssh_profiles(cx);
-        let launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
+        let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
+        let thread = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
         let label = self.launcher.ssh_label(&launch, &profiles);
-        let pending = Shell::pending(&launched, label.clone(), theme);
+        let pending = Shell::pending(&launched, label.clone(), theme).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
         // This pane only: a launch of 8 must not start 8 rounds over every pane.
         self.refresh_panes(Some(id), cx).detach();
@@ -1781,6 +1800,7 @@ impl Workspace {
         self.forget_ask(id);
         self.launcher.ssh_ended(id);
         self.ssh_panes.remove(&id);
+        self.failover.remove(&id);
         self.end_rename_of(id);
         self.activated.forget(id);
         self.maximized.remove(&id);
