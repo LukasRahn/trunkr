@@ -35,6 +35,8 @@ pub struct Found {
     pub name: String,
     /// What it runs, its variables all as keys: any of them may be one.
     pub planned: Planned,
+    /// The user has it switched off there.
+    pub off: bool,
 }
 
 /// A server an import cannot take, and why.
@@ -229,7 +231,9 @@ impl App {
             }
             _ => return Err(unread()),
         };
-        Ok(Some(Found { name, planned }))
+        let said = |key: &str, is: bool| server.get(key).and_then(Value::as_bool) == Some(is);
+        let off = said("enabled", false) || said("disabled", true);
+        Ok(Some(Found { name, planned, off }))
     }
 
     /// Whether the app puts something else in the place of (a part of) `text` before it runs it.
@@ -257,7 +261,7 @@ fn is_set(entry: &Map<String, Value>, key: &str) -> bool {
 }
 
 /// A JSON config, which may have comments and a comma too many: some of these apps allow both.
-fn json_of(config: &str) -> Option<Value> {
+pub(crate) fn json_of(config: &str) -> Option<Value> {
     let config = config.trim_start_matches('\u{feff}');
     serde_json::from_str(config).ok().or_else(|| serde_json::from_str(&bare_json(config)).ok())
 }
@@ -329,6 +333,7 @@ pub fn merged(imports: &[(App, Import)]) -> Vec<Group> {
             if !apps.contains(app) {
                 apps.push(*app);
             }
+            there.off &= found.off;
             if let (Planned::Program { secrets, .. }, Planned::Program { secrets: more, .. }) =
                 (&mut there.planned, &found.planned)
             {
@@ -521,7 +526,8 @@ args = ["--mcp-run", "time"]
         let opencode = json!({"mcp": {
             "docs": {"type": "local", "command": ["npx", "-y", "docs-mcp"], "enabled": true,
                 "environment": {"KEY": "k"}},
-            "linear": {"type": "remote", "url": "https://mcp.linear.app/mcp", "oauth": false},
+            "linear": {"type": "remote", "url": "https://mcp.linear.app/mcp", "oauth": false,
+                "enabled": false},
             "filled": {"type": "remote", "url": "https://mcp.example.com/{env:TEAM}"},
             "named": {"type": "local", "command": "npx -y x"},
             PLUGIN: {"type": "local", "command": ["/h", "--mcp", "stdio"]},
@@ -531,6 +537,8 @@ args = ["--mcp-run", "time"]
         assert_eq!(names(&import), ["docs", "linear"]);
         assert_eq!(left(&import), [("filled", "has a value OpenCode fills in"), ("named", UNREAD)]);
         assert_eq!(import.found[0].planned.line(), "npx -y docs-mcp");
+        let off: Vec<bool> = import.found.iter().map(|f| f.off).collect();
+        assert_eq!(off, [false, true]);
     }
 
     /// One server several apps have is offered once, off for the agents it came from; two that
@@ -550,7 +558,7 @@ args = ["--mcp-run", "time"]
             read(App::ClaudeCode, json!({"docs": program(""), "linear": {"url": linear}})),
             read(App::Cursor, json!({"documents": program("k-1"), "own": {"command": "own"}})),
             read(App::GeminiCli, json!({"docs": program("k-2"), "lin": {"httpUrl": linear}})),
-            read(App::OpenCode, json!({"line": {"type": "remote", "url": linear}})),
+            read(App::OpenCode, json!({"line": {"url": linear, "enabled": false}})),
         ];
         let groups = merged(&imports);
         let shown: Vec<(String, Vec<&str>)> = groups
@@ -567,6 +575,7 @@ args = ["--mcp-run", "time"]
             ]
         );
         assert_eq!(groups[1].agents().collect::<Vec<_>>(), ["claude", "gemini", "opencode"]);
+        assert!(!groups[1].found[0].off, "two of the three have it on");
         let Planned::Program { secrets, .. } = &groups[0].found[0].planned else { panic!() };
         assert_eq!(secrets, &[("KEY".to_owned(), "k-1".to_owned())], "the key one of them has");
         // Which of the installed ones an agent has already.

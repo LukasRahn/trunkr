@@ -308,7 +308,7 @@ impl LibraryPage {
         let bad = said.is_some();
         let note = said.unwrap_or_else(|| match copied {
             Some(Copied::Changed) => "You changed the copy in ~/.agents/skills".into(),
-            _ => "In ~/.agents/skills, for every project".into(),
+            _ => "A copy in ~/.agents/skills, for every project".into(),
         });
         let (skill, name) = (id.to_owned(), shown.name.clone());
         let switch = Switch::new("lib-agent-copy", on).on_toggle(cx.listener(
@@ -556,7 +556,7 @@ fn agent_says(
         Holds::Unread(why) => wrong(why.clone()),
         Holds::Old { .. } => wrong("Not up to date".into()),
         Holds::All { .. } if gets && file.has_another(server) => {
-            plain(Some(format!("{} has its own server named {server}", file.name)))
+            plain(Some(format!("Has its own server named {server}")))
         }
         Holds::All { .. } if gets => {
             plain(twice.or_else(|| Some(format!("Written to {}", file.shown))))
@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(says(&good, true, false), row(written, false, false, Some(true)));
         assert_eq!(says(&good, false, false), row("", false, false, Some(true)));
         assert_eq!(says(&good, true, true), row("Has its own entry too", false, false, Some(true)));
-        let named = "Codex has its own server named git";
+        let named = "Has its own server named git";
         assert_eq!(
             says(&file(true, all(&["git"])), true, false),
             row(named, false, false, Some(true))

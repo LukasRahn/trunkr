@@ -533,11 +533,13 @@ pub(super) struct ImportForm {
 }
 
 impl ImportForm {
-    /// Everything is ticked but a server that is installed here, by its name or by what it runs.
+    /// Everything is ticked but a server that is switched off where it is from, or installed here,
+    /// by its name or by what it runs.
     fn new(apps: Vec<(OtherApp, Import)>, cx: &mut Context<Self>) -> Self {
         let installed = app::servers(cx);
         let new = |found: &Found| {
-            !installed.iter().any(|s| s.id == library::slug(&found.name) || found.is(s))
+            let here = |s: &Server| s.id == library::slug(&found.name) || found.is(s);
+            !found.off && !installed.iter().any(here)
         };
         let groups = merged(&apps);
         let ticked = groups.iter().map(|g| g.found.iter().map(new).collect()).collect();

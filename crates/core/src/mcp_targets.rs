@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::agent_tools::{SOCK_VAR, TOKEN_VAR, put_codex_entry_right};
+use crate::mcp_import::json_of;
 use crate::mcp_library::{RUN_ARG, Run, Server, valid_id};
 
 /// The setting with the agents whose own file Trunkr may write, by their ids: the user said yes to
@@ -159,13 +160,13 @@ impl AgentFile {
         format!("{} could not be read: left as it is", self.called())
     }
 
-    /// The whole file as JSON has it, an empty one without a key in it. `None`: it does not parse,
-    /// or its servers are no table.
+    /// The whole file as JSON has it, comments left out, an empty one without a key in it. `None`:
+    /// it does not parse, or its servers are no table.
     fn read(&self, text: &str) -> Option<Map<String, Value>> {
         let doc = match self.format {
             Format::Toml => of_toml(text.parse::<DocumentMut>().ok()?.as_item()),
             Format::Json if text.trim().is_empty() => json!({}),
-            Format::Json => serde_json::from_str(text).ok()?,
+            Format::Json => json_of(text)?,
         };
         let Value::Object(doc) = doc else { return None };
         doc.get(self.block).is_none_or(Value::is_object).then_some(doc)
@@ -213,7 +214,8 @@ struct Steps {
 /// ([`named`]) with `helper` as its program, and none besides. `text` is what the file holds now
 /// (empty when there is none). Nothing else changes: the user's own servers, their comments and
 /// their order stay, and one of theirs with a wanted name is left alone ([`FileChange::taken`]).
-/// `Err`: the file cannot be read as what it should be, and is not to be touched.
+/// `Err`: the file cannot be read as what it should be, or a change would cost it its comments,
+/// and it is not to be touched.
 pub fn written(
     f: &AgentFile,
     text: &str,
@@ -241,6 +243,10 @@ pub fn written(
     let next = next.map_err(|()| f.refused())?;
     // What is the user's reads the same after it, or it is not written.
     if let Some(next) = &next {
+        let plain = text.trim().is_empty() || serde_json::from_str::<Value>(text).is_ok();
+        if f.format == Format::Json && !plain {
+            return Err(format!("{} has comments or a stray comma: left as it is", f.called()));
+        }
         let same = f.read(next).is_some_and(|now| f.others(now) == f.others(doc));
         if !same {
             return Err(format!("{} could not be changed safely: left as it is", f.called()));
@@ -502,10 +508,19 @@ mod tests {
             assert_eq!(why, "Codex's config.toml could not be read: left as it is");
             assert!(!codex().has_ours(text));
         }
-        let commented = "{\n  // mine\n  \"theme\": \"Dark\"\n}";
-        for text in [commented, "[]", r#"{"mcpServers": []}"#] {
+        for text in ["{ theme", "[]", r#"{"mcpServers": []}"#] {
             let why = written(gemini(), text, HELPER, &ids(&["git"])).unwrap_err();
             assert_eq!(why, "Gemini CLI's settings.json could not be read: left as it is");
+        }
+        // Comments are the user's: such a file is read, and is not written.
+        let good = written(gemini(), "", HELPER, &ids(&["git"])).unwrap().text.unwrap();
+        let commented = format!("// mine\n{good}");
+        assert!(gemini().has_ours(&commented));
+        assert_eq!(written(gemini(), &commented, HELPER, &ids(&["git"])).unwrap().text, None);
+        for more in [&[][..], &["git", "time"]] {
+            let why = written(gemini(), &commented, HELPER, &ids(more)).unwrap_err();
+            let left = "Gemini CLI's settings.json has comments or a stray comma: left as it is";
+            assert_eq!(why, left);
         }
         // Servers in one line of a TOML file take no entry of their own.
         assert!(written(codex(), "mcp_servers = {}\n", HELPER, &ids(&["git"])).is_err());
