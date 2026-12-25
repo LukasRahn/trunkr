@@ -69,7 +69,7 @@ pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
-pub use messages::{Message, say};
+pub use messages::{Message, say, say_in_main};
 pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::state_mark;
