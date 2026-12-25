@@ -757,6 +757,8 @@ impl DiffDoc {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis_start()
+            .text_size(px(tokens::UI_FONT_MD))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
             .child(path.clone());
         let path = match subject.from() {

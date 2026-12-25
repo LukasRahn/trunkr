@@ -554,7 +554,11 @@ impl Column {
             }
             None => String::new(),
         };
-        self.path_field.update(cx, |f, cx| f.set_text(&shown, cx));
+        self.path_field.update(cx, |f, cx| {
+            f.set_text(&shown, cx);
+            // Its end says where one is.
+            f.select_into_view(shown.len()..shown.len(), cx);
+        });
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1182,7 +1186,8 @@ impl Column {
             trunkr_ui::input_box(input, input.read(cx).is_focused(window), t)
         };
         let path = field(&self.path_field).flex_1().min_w(px(80.0));
-        let filter = field(&self.filter).flex_initial().w(px(150.0)).min_w(px(64.0));
+        let narrow = f32::from(self.width.get()) < 380.0;
+        let filter = field(&self.filter).flex_none().w(px(if narrow { 88.0 } else { 150.0 }));
         let back = self
             .tool("sftp-back", icons::BACK)
             .on_press(cx.listener(|this, _: &Pressed, _, cx| this.go_back(cx)));

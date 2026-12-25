@@ -681,22 +681,20 @@ impl SftpWindow {
             _ => 0.0,
         };
         let files = match s.files_total {
-            Some(total) => format!("{} of {total} files", s.files_done),
-            None => format!("Preparing\u{2026} {} found", s.files_found),
+            // Its size says how far it is.
+            Some(1) if s.bytes_total.is_some() => None,
+            Some(total) => Some(format!("{} of {total} files", s.files_done)),
+            None => Some(format!("Preparing\u{2026} {} found", s.files_found)),
         };
         let status = match s.state {
             State::Queued => "Waiting".to_string(),
             State::Running => {
                 let bytes = s.bytes_total.map(|b| {
-                    format!(
-                        " \u{b7} {} of {}",
-                        format_size(s.bytes_done as f64),
-                        format_size(b as f64)
-                    )
+                    format!("{} of {}", format_size(s.bytes_done as f64), format_size(b as f64))
                 });
-                let rate = (s.bytes_per_sec > 0.0)
-                    .then(|| format!(" \u{b7} {}", format_rate(s.bytes_per_sec)));
-                format!("{files}{}{}", bytes.unwrap_or_default(), rate.unwrap_or_default())
+                let rate = (s.bytes_per_sec > 0.0).then(|| format_rate(s.bytes_per_sec));
+                let parts: Vec<String> = [files, bytes, rate].into_iter().flatten().collect();
+                parts.join(" \u{b7} ")
             }
             State::Done if s.skipped + s.failed == 0 => "Done".into(),
             State::Done => format!("Done \u{b7} {} skipped \u{b7} {} failed", s.skipped, s.failed),
@@ -730,12 +728,10 @@ impl SftpWindow {
                 }));
             Tip::new(("sftp-cancel-tip", id as usize), "Cancel", button).flex_none()
         });
-        let what = format!(
-            "{}  {} \u{2192} {}",
-            trunkr_core::sftp::visible_name(&s.label),
-            s.from_label,
-            s.to_label
-        );
+        // Its room stays, or the bars of the rows would not stand below each other.
+        let cancel = div().flex().flex_none().w(px(tokens::SPACE_XL)).children(cancel);
+        let what = trunkr_core::sftp::visible_name(&s.label);
+        let way = format!("{} \u{2192} {}", s.from_label, s.to_label);
         let status_colour = if s.state == State::Failed { t.danger } else { t.text_dim };
         let line = div()
             .id(("sftp-transfer", id as usize))
@@ -747,9 +743,23 @@ impl SftpWindow {
             .pr(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_SM))
             .child(
-                trunkr_ui::cut_text(("sftp-transfer-what", id as usize), what)
+                div()
+                    .flex()
                     .flex_1()
-                    .text_color(hsla(t.text)),
+                    .min_w(px(0.0))
+                    .items_baseline()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(
+                        trunkr_ui::cut_text(("sftp-transfer-what", id as usize), what)
+                            .flex_initial()
+                            .text_color(hsla(t.text)),
+                    )
+                    .child(
+                        trunkr_ui::cut_text(("sftp-transfer-way", id as usize), way)
+                            .flex_initial()
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .text_color(hsla(t.text_faint)),
+                    ),
             )
             .child(bar)
             .child(
@@ -758,7 +768,7 @@ impl SftpWindow {
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(status_colour)),
             )
-            .children(cancel);
+            .child(cancel);
         match s.notes.is_empty() {
             true => line.into_any_element(),
             false => {

@@ -1209,7 +1209,7 @@ impl Render for FilesPanel {
                 .gap(px(tokens::SPACE_XS))
                 .min_h(px(tokens::SPACE_XL))
                 .pl(px(tokens::SPACE_MD))
-                .pr(px(tokens::SPACE_XS))
+                .pr(px(if picked { tokens::SPACE_XS } else { tokens::SPACE_MD }))
                 .child(Tip::new("files-root-tip", tip, folder).flex_1().min_w(px(0.0)))
                 .when(picked, |d| {
                     d.child(Tip::new("files-home-tip", "Back to the project's folder", home))
