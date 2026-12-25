@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use trunkr_core::home::same_path;
+use trunkr_core::projects::Project;
 use trunkr_git::run::Watch;
 use trunkr_git::service::Git;
 
@@ -40,6 +41,8 @@ pub(in crate::workspace) struct Begin {
     pub name: String,
     /// The folder that will be there: one piece of work each.
     pub folder: String,
+    /// The folder of the project it belongs to, and whose rows its row is among.
+    pub project: Option<String>,
     pub words: &'static Words,
     /// How far it is, from the last line git wrote.
     pub percent: fn(&str) -> Option<u8>,
@@ -70,6 +73,12 @@ impl Pending {
             (None, Some(percent)) => format!("{} {percent}%", self.begun.words.doing),
             (None, None) => format!("{}\u{2026}", self.begun.words.doing),
         }
+    }
+
+    /// Whether its row belongs among those of `project`.
+    pub fn is_of(&self, project: &Project) -> bool {
+        let own = self.begun.project.as_deref();
+        own.is_some_and(|folder| same_path(folder, &project.folder, WINDOWS))
     }
 
     fn runs(&self) -> bool {

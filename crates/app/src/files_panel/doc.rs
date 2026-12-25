@@ -150,6 +150,14 @@ impl FileDoc {
         self.open.as_ref().map(|o| o.path.as_str())
     }
 
+    /// Whether the open file lies in `folder`, or below it.
+    pub fn is_in(&self, folder: &str) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            let file = open.root.join(&open.path);
+            trunkr_core::home::inside(&file.to_string_lossy(), folder, cfg!(windows))
+        })
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

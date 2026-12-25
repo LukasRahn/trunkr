@@ -1549,17 +1549,6 @@ pub(super) mod tests {
         assert!(answered.take().is_some(), "the answer went with the window");
     }
 
-    /// The Worktrees dialog names a torn-off pane as any other: its name and its tab (#262).
-    #[gpui::test]
-    fn a_torn_off_pane_keeps_its_label_in_the_worktrees_dialog(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx);
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(2, "Agent")));
-        tear_off(&view, 2, cx);
-        cx.update(|_, cx| {
-            assert_eq!(view.read(cx).worktree_label(2), "Agent \u{b7} Web");
-        });
-    }
-
     #[gpui::test]
     fn a_pane_out_in_its_own_window_restarts_with_its_workspaces_command(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);

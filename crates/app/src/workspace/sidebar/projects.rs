@@ -70,7 +70,12 @@ impl Workspace {
         for (at, _) in self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden) {
             self.push_project(at, &open, &mut rows, t, cx);
         }
-        let pending = self.projects.pending.iter();
+        // Those of a project are among its rows, as long as it has some.
+        let listed = |pending: &&Pending| {
+            let mut shown = self.projects.built.iter().filter(|p| !p.hidden);
+            shown.any(|p| pending.is_of(p))
+        };
+        let pending = self.projects.pending.iter().filter(|pending| !listed(pending));
         rows.extend(pending.map(|pending| self.pending_row(pending, 0, t, cx)));
         rows
     }
@@ -87,6 +92,7 @@ impl Workspace {
         let id = |part: &str| SharedString::from(format!("{part}-{key}"));
         let title = SharedString::from(visible_name(&pending.begun.name));
         let failed = pending.failed.is_some();
+        let glyph = if pending.begun.project.is_some() { icons::BRANCH } else { icons::FOLDER };
         let menu = move |this: &Self, cx: &Context<Self>| this.pending_menu(key, cx);
         let more = nav_button(id("pending-menu"), icons::MORE, t)
             .debug_selector(move || format!("pending-menu-{key}"))
@@ -119,7 +125,7 @@ impl Workspace {
                     trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
-            .child(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint)))
+            .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
             .child(name(title).text_color(hsla(t.text_dim)))
             .child(swap(BUTTON, says, Tip::new(id("pending-menu-tip"), "More", more)));
         Tip::new(id("pending-tip"), tip.join("\n"), row).into_any_element()
@@ -199,9 +205,12 @@ impl Workspace {
         let chosen = self.chosen_spot().filter(|spot| spot.0 == at).map(|spot| spot.1);
         let folded = self.projects.kept.is_folded(project);
         let panes_in = |c: usize| open.get(&(at, c)).map(Vec::as_slice).unwrap_or_default();
+        let pending = self.projects.pending.iter().filter(|p| !project.hidden && p.is_of(project));
+        let pending: Vec<_> = pending.map(|pending| self.pending_row(pending, 1, t, cx)).collect();
         if project.checkouts.len() == 1 {
             let mut below = Vec::new();
             self.push_checkout(project, 0, panes_in(0), 1, &mut below, t, cx);
+            below.extend(pending);
             // The row of the active pane is the one to bring into view, while it is listed.
             let probed = chosen.is_some() && (folded || !self.lists_active(panes_in(0)));
             let line = Line {
@@ -246,6 +255,7 @@ impl Workspace {
                 rows.append(&mut below);
             }
         }
+        rows.extend(pending);
         if more > 0 {
             let id = project.id.clone();
             let more = row(SharedString::from(format!("more-{id}")), 1, None, false, t)
@@ -392,7 +402,10 @@ impl Workspace {
         tip.extend(checkout_tip(checkout).into_iter().filter(|says| *says != title.as_ref()));
         let tip = self.with_trouble(tip, trouble, &checkout.folder, spot);
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
-        let end = End { trouble, text: self.distance(spot) };
+        let end = match self.removal_says(&checkout.folder) {
+            Some(says) => End { trouble: None, text: Some(says.into()) },
+            None => End { trouble, text: self.distance(spot) },
+        };
         let gone = trouble == Some(Trouble::Gone);
         let row = self
             .place_row(format!("checkout-{key}"), spot, 1, &line, menu.clone(), t, cx)
@@ -669,6 +682,14 @@ pub(super) enum RowMenu {
     Checkout(String, String),
 }
 
+/// Why git keeps a worktree someone locked.
+pub(super) fn locked(why: &str) -> String {
+    match visible_name(why.trim()) {
+        why if why.is_empty() => "Locked".to_owned(),
+        why => format!("Locked: {why}"),
+    }
+}
+
 /// The branch of a checkout for its tooltip, and why it is locked.
 fn checkout_tip(checkout: &Checkout) -> Vec<String> {
     let head = branch_name(checkout).map(|branch| visible_name(&branch));
@@ -676,10 +697,7 @@ fn checkout_tip(checkout: &Checkout) -> Vec<String> {
         Some(_) => head,
         None => head.map(|commit| format!("Detached at {commit}")),
     };
-    let locked = checkout.locked.as_ref().map(|why| match visible_name(why.trim()) {
-        why if why.is_empty() => "Locked".to_owned(),
-        why => format!("Locked: {why}"),
-    });
+    let locked = checkout.locked.as_ref().map(|why| locked(why));
     head.into_iter().chain(locked).collect()
 }
 

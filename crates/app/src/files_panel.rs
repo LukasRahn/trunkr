@@ -634,6 +634,18 @@ impl FilesPanel {
         doc.path().filter(|_| doc.is_dirty()).map(str::to_owned)
     }
 
+    /// [`Self::unsaved`], where the file lies in `folder`.
+    pub fn unsaved_in(&self, folder: &str, cx: &App) -> Option<String> {
+        self.unsaved(cx).filter(|_| self.doc.read(cx).is_in(folder))
+    }
+
+    /// `folder` goes, as the user agreed: the open file closes with it, unsaved changes and all.
+    pub fn forget_in(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if self.doc.read(cx).is_in(folder) {
+            self.close_now(cx);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn doc_for_test(&self) -> Entity<FileDoc> {
         self.doc.clone()

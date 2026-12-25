@@ -14,10 +14,9 @@ use std::time::Duration;
 use gpui::{App, Context, Task, Window, actions};
 use trunkr_config::paths::TRUST_FILE;
 use trunkr_config::repair::Platform;
-use trunkr_core::git_names::{validate_branch_name, worktree_slug};
+use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::pane_names::pick_name;
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::projects::{GitState, Project, Trouble};
 use trunkr_core::sftp::visible_name;
@@ -27,13 +26,10 @@ use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
 use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
 use trunkr_pulse::state::AgentState;
-use trunkr_ui::{
-    CheckText, MenuItem, PromptOptions, agree, flash_refused, prompt, toast, toast_refused,
-};
+use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
 
 use super::Workspace;
 use super::side_panel::{GitWhere, SideTab, SideTabView};
-use crate::name_seed;
 
 // The tab Git with the keyboard in the commit's message (the picker's Commit).
 actions!(workspace, [WriteCommit]);
@@ -598,45 +594,6 @@ impl Workspace {
             files.update(cx, |files, cx| {
                 files.set_context(&context, window, cx);
                 files.open_at(&id, rel, None, None, window, cx);
-            });
-        });
-    }
-
-    /// A new branch in a new worktree beside the repository, opened as a tab. The name is asked
-    /// first, a free pane name suggested.
-    pub(super) fn new_worktree(
-        &mut self,
-        root: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let seed = name_seed() % 1_000_003;
-        let name = pick_name(&self.tabs.used_names(), || seed as f64 / 1_000_003.0);
-        let this = cx.entity().downgrade();
-        let opts = PromptOptions {
-            title: "New worktree".into(),
-            initial: worktree_slug(&name).into(),
-            placeholder: "Branch name".into(),
-            ok_label: "Create".into(),
-            cancel_label: "Cancel".into(),
-            validate: Some(branch_check()),
-        };
-        prompt(window, cx, opts, move |branch, window, cx| {
-            let Some(branch) = branch else { return };
-            let _ = this.update(cx, |ws, cx| {
-                let from = root.clone();
-                ws.in_background(
-                    window,
-                    cx,
-                    move |git| git.add_worktree(&root, &branch),
-                    move |ws, added, window, cx| match added {
-                        Ok(new) => {
-                            ws.open_new_worktree(&from, &new.path, window, cx);
-                            toast(window, cx, format!("Worktree ready · {}", new.path));
-                        }
-                        Err(e) => toast_refused(window, cx, format!("Worktree: {e}")),
-                    },
-                );
             });
         });
     }

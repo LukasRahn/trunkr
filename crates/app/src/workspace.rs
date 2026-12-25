@@ -46,7 +46,6 @@ mod start;
 mod tab_strip;
 mod tearoff;
 mod titlebar;
-mod worktrees;
 
 pub(crate) use git::{WriteCommit, branch_check, service as git_service};
 pub(crate) use memory::bindings as memory_bindings;
@@ -628,15 +627,7 @@ fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
 #[cfg(debug_assertions)]
 actions!(
     workspace,
-    [
-        OpenTestMenu,
-        OpenTestDialog,
-        OpenInbox,
-        OpenWorktrees,
-        TearOffActive,
-        AddForwardCardTest,
-        AddSshCardTest
-    ]
+    [OpenTestMenu, OpenTestDialog, OpenInbox, TearOffActive, AddForwardCardTest, AddSshCardTest]
 );
 
 /// A status for the active pane as if its agent's hook had sent it (`{"k":"editing"}`, the hook's
@@ -2702,7 +2693,6 @@ impl Workspace {
                     .on_action(cx.listener(Self::open_header_menu_here))
                     .on_action(cx.listener(Self::simulate_pulse))
                     .on_action(cx.listener(Self::open_inbox_here))
-                    .on_action(cx.listener(Self::open_worktrees_here))
                     .on_action(cx.listener(Self::tear_off_active))
                     .on_action(cx.listener(Self::open_sftp_test))
                     .on_action(cx.listener(Self::open_port_forwards_test))
