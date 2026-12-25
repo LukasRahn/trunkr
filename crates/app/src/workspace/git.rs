@@ -496,34 +496,35 @@ impl Workspace {
         }
     }
 
-    /// Whether an agent works in the checkout on `root`. Where git has not told a pane's repository
-    /// (yet), its folder decides.
+    /// Whether an agent works in the checkout on `root`.
     pub(crate) fn agent_works_in(&self, root: &str, cx: &App) -> bool {
-        let here = |id: PaneId, pane: &super::Pane| match pane.git.root() {
+        self.panes
+            .keys()
+            .any(|&id| self.pane_state(id, cx) == Some(AgentState::Working) && self.is_on(id, root))
+    }
+
+    /// Whether pane `id` is in the checkout on `root`. Where git has not told its repository (yet),
+    /// its folder decides.
+    fn is_on(&self, id: PaneId, root: &str) -> bool {
+        let Some(pane) = self.panes.get(&id) else { return false };
+        match pane.git.root() {
             Some(at) => same_path(at, root, cfg!(windows)),
             None => {
                 let folder = self.pane_folder(id).filter(|_| pane.launch.ssh.is_none());
                 folder.is_some_and(|at| inside(&at.to_string_lossy(), root, cfg!(windows)))
             }
-        };
-        self.panes.iter().any(|(&id, pane)| {
-            self.pane_state(id, cx) == Some(AgentState::Working) && here(id, pane)
-        })
+        }
     }
 
     /// The panes whose agent works on the files of the checkout on `root`, the one on screen, and what
-    /// they are called: those in its project's tabs, or in loose ones with a folder in it. None on
+    /// they are called: those in the tabs of its project, or the loose ones that are in it. None on
     /// another machine, which has other files.
     pub(crate) fn agents_at(&self, root: &str, cx: &App) -> Vec<(PaneId, gpui::SharedString)> {
-        let here = |id: PaneId| {
-            let folder = self.pane_folder(id);
-            folder.is_some_and(|at| inside(&at.to_string_lossy(), root, cfg!(windows)))
-        };
         let panes = match self.chosen_place() {
             Some(place) => self.agents_in(&place, cx),
             None => (0..self.tabs.count())
                 .flat_map(|index| self.panes_in_tab(index))
-                .filter(|&pane| self.runs_agent(pane, cx) && here(pane))
+                .filter(|&pane| self.runs_agent(pane, cx) && self.is_on(pane, root))
                 .collect(),
         };
         let local = |id: &PaneId| self.panes.get(id).is_some_and(|pane| pane.launch.ssh.is_none());
