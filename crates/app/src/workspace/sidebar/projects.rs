@@ -192,6 +192,30 @@ impl Workspace {
         rows
     }
 
+    /// The checkouts project `at` lists while it is unfolded, and how many more it says it has.
+    fn shown_in(&self, at: usize, open: &Open) -> (Vec<usize>, usize) {
+        let project = &self.projects.built[at];
+        let chosen = self.chosen_spot().filter(|spot| spot.0 == at).map(|spot| spot.1);
+        let in_use =
+            |c: usize| open.contains_key(&(at, c)) || !project.checkouts[c].saved.is_empty();
+        shown_checkouts(project, chosen, in_use, self.projects.all_shown.contains(&project.id))
+    }
+
+    /// The checkouts whose rows the sidebar lists, from top to bottom: a folded project's row is
+    /// that of its own folder.
+    pub(in crate::workspace) fn checkout_rows_listed(&self) -> Vec<(usize, usize)> {
+        let open = self.open_panes_by_checkout(&self.panes_by_tab());
+        let projects = || self.projects.built.iter().enumerate();
+        let shown = projects().filter(|(_, p)| !p.hidden);
+        let hidden = projects().filter(|(_, p)| p.hidden && self.sidebar.hidden_open);
+        let rows = |(at, project): (usize, &Project)| {
+            let folded = self.projects.kept.is_folded(project);
+            let shown = if folded { vec![0] } else { self.shown_in(at, &open).0 };
+            shown.into_iter().map(move |c| (at, c))
+        };
+        shown.chain(hidden).flat_map(rows).collect()
+    }
+
     /// Project `at`'s row and, unfolded, what is in it.
     fn push_project(
         &self,
@@ -236,9 +260,7 @@ impl Workspace {
         if folded {
             return;
         }
-        let in_use = |c: usize| !panes_in(c).is_empty() || !project.checkouts[c].saved.is_empty();
-        let every = self.projects.all_shown.contains(&project.id);
-        let (shown, more) = shown_checkouts(project, chosen, in_use, every);
+        let (shown, more) = self.shown_in(at, open);
         for c in shown {
             let checkout = &project.checkouts[c];
             let folded = self.projects.kept.is_checkout_folded(&checkout.folder, cfg!(windows));

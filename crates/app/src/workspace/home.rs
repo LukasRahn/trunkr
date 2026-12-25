@@ -552,7 +552,7 @@ impl Workspace {
 
     /// Project `id`: the pane of it that was active last, in whichever of its worktrees; with none
     /// open, as a click on its row in the sidebar.
-    fn go_to_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.projects.built.iter().position(|p| p.id == id) else { return };
         let in_it = |index| self.spot_of_tab(index).is_some_and(|spot| spot.0 == at);
         if let Some(pane) = self.last_pane_of(in_it) {

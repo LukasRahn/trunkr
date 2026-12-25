@@ -41,7 +41,7 @@ impl Block {
     /// As a title or a tip names it.
     pub fn name(self) -> &'static str {
         match self {
-            Block::Workspaces => "Workspaces",
+            Block::Workspaces => "Projects",
             Block::Memory => "Memory",
             Block::Files => "Files",
             Block::Sftp => "SFTP",

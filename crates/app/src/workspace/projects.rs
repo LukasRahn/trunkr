@@ -29,6 +29,7 @@ use crate::config::AppConfig;
 
 mod add;
 mod clone;
+mod commands;
 mod empty;
 mod manage;
 mod new_worktree;
@@ -37,6 +38,7 @@ mod remove;
 mod watch;
 
 pub(crate) use add::bindings;
+pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
 
 const WINDOWS: bool = cfg!(windows);

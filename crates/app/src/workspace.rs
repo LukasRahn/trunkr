@@ -61,6 +61,7 @@ pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
 pub use messages::{Message, say};
+pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::state_mark;
 pub(crate) use saved::pick_relink;
@@ -162,6 +163,9 @@ pub struct SetFrameSize {
 // into another's module.
 actions!(workspace, [OpenHome, AddProject, CloneRepository]);
 
+// What Ctrl+K and the keys do where the user is: in the chosen project, and from its row to the next.
+actions!(workspace, [NewWorktree, NextWorktree, PrevWorktree, NewSavedTab, HideProject]);
+
 /// Opens the Ctrl+K picker (#16), its field filled with `query` (Home's SSH action passes `@`).
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
@@ -170,7 +174,7 @@ pub struct OpenPicker {
     pub query: String,
 }
 
-/// Opens the saved workspace `id` in a tab of its own, or selects its tab while it is open (#15).
+/// Opens the saved tab `id`, or selects it while it is open (#15).
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct OpenWorkspace {
@@ -2222,14 +2226,20 @@ impl Workspace {
         // The pane actions need a tab in front; behind Home or the wizard there is none.
         let has_tab = self.panes_in_front() && self.tabs.count() > 0;
         let leaf = layout::leaf_id(self.active);
+        let project = self.chosen_project();
+        let shown = |id: &String| self.project_of_entry(id).is_some_and(|p| !p.hidden);
         let state = ActionState {
             flags: picker_flags(),
             has_tab,
             can_flip: has_tab && tree::can_flip_split(self.tabs.active(), &leaf),
             has_closed_tab: self.tabs.has_closed(),
+            // A page shows no project as the chosen one.
+            has_project: self.page.is_none() && project.as_ref().is_some_and(shown),
+            has_repo: project.as_ref().is_some_and(|id| self.trusted_root(id).is_some()),
         };
         let panes = self.open_panes(cx);
-        let picker = cx.new(|cx| Picker::new(query, &state, &panes, switch, window, cx));
+        let projects = &self.projects.built;
+        let picker = cx.new(|cx| Picker::new(query, &state, projects, &panes, switch, window, cx));
         let marks = panes
             .iter()
             .map(|p| {
@@ -2676,6 +2686,13 @@ impl Workspace {
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::clone_repository))
+            .on_action(cx.listener(Self::show_project))
+            .on_action(cx.listener(Self::show_worktree))
+            .on_action(cx.listener(Self::next_worktree))
+            .on_action(cx.listener(Self::prev_worktree))
+            .on_action(cx.listener(Self::new_worktree_here))
+            .on_action(cx.listener(Self::new_saved_tab_here))
+            .on_action(cx.listener(Self::hide_chosen_project))
             .on_action(cx.listener(Self::edit_workspace))
             .on_action(cx.listener(Self::split_right))
             .on_action(cx.listener(Self::split_down))

@@ -28,6 +28,9 @@ pub enum Action {
     Find,
     NextSession,
     PrevSession,
+    NewWorktree,
+    NextWorktree,
+    PrevWorktree,
     NextWaiting,
     Copy,
     Paste,
@@ -78,7 +81,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 30;
+const N: usize = 33;
 
 const fn def(
     action: Action,
@@ -105,6 +108,15 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::Find, "find", "Find", Group::App, "find"),
     def(Action::NextSession, "next-session", "Next session", Group::App, "next session"),
     def(Action::PrevSession, "prev-session", "Previous session", Group::App, "previous session"),
+    def(Action::NewWorktree, "new-worktree", "New worktree", Group::App, "new worktree"),
+    def(Action::NextWorktree, "next-worktree", "Next worktree", Group::App, "next worktree"),
+    def(
+        Action::PrevWorktree,
+        "prev-worktree",
+        "Previous worktree",
+        Group::App,
+        "previous worktree",
+    ),
     // The agent that has waited on the user longest, then the next (#753).
     def(Action::NextWaiting, "next-waiting", "Next waiting agent", Group::App, "next waiting"),
     def(Action::Copy, "copy", "Copy", Group::App, "copy"),
@@ -242,7 +254,7 @@ fn is_f_key(key: &str) -> bool {
 pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Option<String>; N] {
     let m = if mac { "Cmd" } else { "Ctrl" };
     let pane = if pane == PaneModifier::Cmd && !mac { PaneModifier::Alt } else { pane };
-    let mut d: [Option<String>; N] = Default::default();
+    let mut d = [const { None::<String> }; N];
     let mut put = |action: Action, chord: String| d[action as usize] = Some(chord);
     put(Action::NewTab, format!("{m}+T"));
     put(Action::CloseTab, format!("{m}+W"));
@@ -268,7 +280,8 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     if global_keys {
         put(Action::BringToFront, "Ctrl+Alt+1".into());
     }
-    // Flip split has no default: every free candidate collides somewhere (KEYBINDINGS.md).
+    // Flip split and the worktrees have no default: every free candidate collides somewhere, most
+    // of them with a program in the terminal.
     let arrows = [
         ("Left", Action::FocusLeft, Action::SwapLeft),
         ("Right", Action::FocusRight, Action::SwapRight),
@@ -942,6 +955,9 @@ mod tests {
                 ("find", Some("Ctrl+F")),
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
+                ("new-worktree", None),
+                ("next-worktree", None),
+                ("prev-worktree", None),
                 ("next-waiting", Some("Ctrl+Shift+A")),
                 ("copy", Some("Ctrl+Shift+C")),
                 ("paste", Some("Ctrl+Shift+V")),
@@ -993,6 +1009,9 @@ mod tests {
                 ("find", Some("Cmd+F")),
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
+                ("new-worktree", None),
+                ("next-worktree", None),
+                ("prev-worktree", None),
                 ("next-waiting", Some("Shift+Cmd+A")),
                 ("copy", None),
                 ("paste", None),

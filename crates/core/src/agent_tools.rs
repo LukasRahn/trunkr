@@ -71,7 +71,7 @@ pub const TOOLS_ON: &str = "tools/on";
 pub const SERVER_ARGS: [&str; 2] = ["--mcp", "stdio"];
 
 /// The helper's arguments that make it the About server (#1091, flag `WORKSPACE_ABOUT`): the
-/// workspace's About as its instructions, and `update_workspace_about` its one tool. A server of
+/// project's About as its instructions, and `update_workspace_about` its one tool. A server of
 /// its own: Claude Code cuts each server's instructions at about 4 KB (measured on 2.1), and
 /// Trunkr's own take most of that.
 pub const ABOUT_ARGS: [&str; 2] = ["--mcp", "about"];
@@ -522,18 +522,19 @@ pub fn tools() -> Value {
         }
     }, {
         "name": CREATE_WORKSPACE,
-        "description": "Offer the user to create a new Trunkr workspace (it stays in their \
-            Workspaces list) on a folder, with a number of panes. A pane can connect to one of \
+        "description": "Offer the user to create a new Trunkr project on a folder (it stays in \
+            their sidebar), with a tab of a number of panes. On a folder that is a project \
+            already, the tab is added to it as a saved tab. A pane can connect to one of \
             the user's SSH profiles, given by its name, can run a command at the start, and can \
             have a name of its own. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it. An unknown \
-            SSH profile name is refused: list_ssh_profiles has their names. A name a saved \
-            workspace has is refused too: open_workspace opens that one.",
+            SSH profile name is refused: list_ssh_profiles has their names. A name a project \
+            or saved tab has is refused too: open_workspace opens that one.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "The workspace's name, one no other workspace has"
+                    "description": "The project's or saved tab's name, one no other has"
                 },
                 "folder": {
                     "type": "string",
@@ -585,15 +586,15 @@ pub fn tools() -> Value {
         }
     }, {
         "name": OPEN_FILE,
-        "description": "Offer the user to show a file of this tab's workspace folder in \
-            Trunkr's Files panel, at a line, so they read it there instead of you pasting it. \
+        "description": "Offer the user to show a file of this tab's project (of its worktree, \
+            in one) in Trunkr's Files panel, at a line, so they read it there instead of you pasting it. \
             Trunkr checks the file and asks the user; this waits for their answer (up to about a minute) and says what came of it.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of an existing file in the workspace folder"
+                    "description": "Absolute path of an existing file in the project's or worktree's folder"
                 },
                 "line": {
                     "type": "integer",
@@ -741,10 +742,11 @@ fn place_tools() -> [Value; 5] {
     [
         json!({
             "name": SWITCH_FOLDER,
-            "description": "Offer the user to move this tab's saved workspace to another folder \
-                on this computer: new panes start there, the open ones stay where they run. Use \
-                it when the user asks for it, or the work has moved to another folder for good. \
-                Refused in a tab that is no saved workspace: get_context says which it is. \
+            "description": "Offer the user to move this tab's project, with its saved tabs, to \
+                another folder on this computer: new tabs start there, the open panes stay where \
+                they run. Use it when the user asks for it, or the project itself has moved for \
+                good, never for a worktree of it. Refused in a tab of no project, and for a \
+                folder that is a project or a worktree already: open_folder opens a tab there. \
                 Trunkr asks the user first; this waits for their answer (up to about a minute) \
                 and says what came of it.",
             "inputSchema": {
@@ -761,20 +763,23 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": GET_CONTEXT,
-            "description": format!("Where you are in Trunkr, as JSON: this tab's title, its saved \
-                workspace (name and folder, null in a plain tab){}, the folder open_file shows \
+            "description": format!("Where you are in Trunkr, as JSON: this tab's title, its \
+                project (name and folder, the branch checked out in this tab's folder, and \
+                worktree_folder when the tab is in a worktree of the project; null in a tab of \
+                no project), the saved entry its settings come from (workspace: name and \
+                folder){}, the folder open_file shows \
                 files from, this pane's name and folder, this tab's panes (each with its name, \
                 its kind: terminal, ssh, browser or block, whether its session has ended, \
                 and which one is active; a terminal running an agent \
                 is a terminal, block a part of Trunkr's window such as Files), the panes you started with run_in_pane, each with its name, the \
-                user's saved workspaces (name, folder on this computer, whether one is open in a \
-                tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
+                user's projects and saved tabs (workspaces: name, folder on this computer, whether \
+                one is open in a tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
                 themes folder (its themes, the one in use), and which tools the user \
                  allowed to run without a card here (tools: without_card, ask, note). \
                  A long list ends with {{\"not_listed\": n}}. No pane of another tab, and no \
                  pane's output. Done at once, nothing is asked.", if about_on() {
-                     ", its About (text, and the version update_workspace_about takes; null in a \
-                     plain tab)"
+                     ", the project's About (text, and the version update_workspace_about takes; \
+                     null in a tab of no project)"
                  } else {
                      ""
                  }),
@@ -782,8 +787,8 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": OPEN_WORKSPACE,
-            "description": "Offer the user to open one of their saved Trunkr workspaces, given \
-                by its name, in a tab of its own, its panes as saved. An unknown name is refused \
+            "description": "Offer the user to open one of their Trunkr projects or saved tabs, \
+                given by its name, in a tab of its own, its panes as saved. An unknown name is refused \
                 with the saved names; one open already is not opened again. Trunkr asks the \
                 user first; this waits for their answer (up to about a minute) and says what \
                 came of it.",
@@ -792,7 +797,7 @@ fn place_tools() -> [Value; 5] {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "The saved workspace's name"
+                        "description": "The project's or saved tab's name"
                     }
                 },
                 "required": ["name"],
@@ -831,11 +836,11 @@ fn place_tools() -> [Value; 5] {
         json!({
             "name": CLOSE_TAB,
             "description": "Offer the user to close a Trunkr tab with all its panes: this one \
-                when no name is given, else the open tab of that title (an open saved \
-                workspace's tab has the workspace's name). Every session in it ends, your own \
+                when no name is given, else the open tab of that title (an open saved tab has \
+                its saved name). Every session in it ends, your own \
                 too when it is your tab; only on an SSH profile that keeps its sessions alive \
-                may a command go on running on the server, and the answer says so. A saved \
-                workspace stays saved, and open_workspace opens it again. Use it when the user \
+                may a command go on running on the server, and the answer says so. A saved tab \
+                stays saved, and open_workspace opens it again. Use it when the user \
                 asks for it. An unknown name is refused with the open tabs' titles. Trunkr \
                 asks the user first; this waits for their answer (up to about a minute) and says \
                 what came of it.",
@@ -844,8 +849,8 @@ fn place_tools() -> [Value; 5] {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "The tab's title, for a saved workspace its name; this \
-                            tab when left out"
+                        "description": "The tab's title, for a saved tab its name; this tab \
+                            when left out"
                     }
                 },
                 "additionalProperties": false
@@ -965,9 +970,8 @@ fn hand_off_tool() -> Value {
         "description": "Offer the user to start another Claude Code session in a new Trunkr \
             pane beside this one that continues work from a brief you write. Use it when the \
             user wants another agent to take over or to work on part of the task beside you. \
-            The new session reads the brief once it is ready and, in a git repository, works in \
-            a worktree of its own, which starts from the last commit: say in the brief what is \
-            not committed yet. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
+            The new session reads the brief once it is ready and works in the same folder as you, \
+            on the same branch: say in the brief which part and which files are its own. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1185,14 +1189,14 @@ pub const ALLOWABLE: [&str; 9] = [
 ];
 
 /// The tools of [`ALLOWABLE`] whose call that logs in over SSH (`run_in_pane` with `ssh`, a saved
-/// workspace with SSH panes) goes through on their own Allow only, sealed as [`ALLOW_ALONE`]'s
+/// tab with SSH panes) goes through on their own Allow only, sealed as [`ALLOW_ALONE`]'s
 /// (#663); a plain Allow, theirs or the one for all, lets through the rest.
 pub const SSH_ON_SEAL: [&str; 2] = [RUN_IN_PANE, OPEN_WORKSPACE];
 
 /// The tools only an Allow of their own lets through, which the user gives behind a warning
 /// (#641); the choice for all tools never reaches them. They log in over SSH with what Trunkr
-/// keeps (a port forward, a new workspace's SSH panes), last with nothing on screen to show it (a
-/// new workspace syncs, a workspace's move to another folder), end sessions that are not the
+/// keeps (a port forward, a new saved tab's SSH panes), last with nothing on screen to show it (a
+/// new saved tab syncs, a project's move to another folder), end sessions that are not the
 /// agent's (a tab), or hand the agent what is not its own to read (`window_picture`, #1025: all
 /// the window shows, other panes and Settings too). Their Allow is no plain `true`, which an
 /// agent could write into the config itself (#510), but [`allow_seal`] sealed with the
@@ -1245,9 +1249,9 @@ pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr. When you 
     To start a command that keeps running (a dev server, a test watcher, a log tail), call \
     run_in_pane instead of starting it in the background yourself: Trunkr asks the user \
     whether to run it in a new pane beside yours, where they see its output and can stop it, and \
-    read_output then shows you its last lines. When the user asks for a new workspace (a folder \
-    with a layout of panes, some of them on their SSH servers), call create_workspace; to open \
-    one they saved, call open_workspace with its name. Once you \
+    read_output then shows you its last lines. When the user asks for a new project or saved tab \
+    (a folder with a layout of panes, some of them on their SSH servers), call create_workspace; \
+    to open one they have, call open_workspace with its name. Once you \
     know your task, call name_pane with a few words for it. To show the user a file of the \
     project, call open_file with its path and line instead of pasting it. To run a command on one \
     of the user's SSH servers, call list_ssh_profiles for their names, then ssh_run: Trunkr \
@@ -1255,14 +1259,14 @@ pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr. When you 
     whether that login works, and add_ssh_profile offers the user to add a server they have no \
     profile for. What runs longer there \
     than ssh_run allows (a build, a log tail) goes to run_in_pane with `ssh`. To learn where you \
-    are (this tab's workspace and its folder, its panes' names, the panes you started), call \
-    get_context. When the user wants this workspace in another folder, call \
+    are (this tab's project, its branch and folder, its panes' names, the panes you started), call \
+    get_context. When the user wants this project in another folder, call \
     switch_workspace_folder. When the user asks you to close a pane, or you are done with a pane \
     you started whose command has ended (an install, a build, a run that failed), call close_pane \
     with the pane's name. A pane that still runs something the user may use (a dev server, a \
     page in a browser pane) you never close on your own: once the user seems done with it and \
-    has not closed it, ask them in the chat and close it on their yes. To close a whole tab (a \
-    workspace's too) for them, call close_tab. To give an agent in a pane you started (hand_off, \
+    has not closed it, ask them in the chat and close it on their yes. To close a whole tab \
+    for them, call close_tab. To give an agent in a pane you started (hand_off, \
     run_in_pane) more work, call send_to_pane; wait_for_pane waits until it is done, needs the user or has \
     ended, and read_output then shows what it wrote.";
 
@@ -1368,8 +1372,8 @@ fn error(id: &Value, code: i64, message: &str) -> String {
 
 /// The About server's answer to the JSON-RPC message `line` (#1091), as [`handle_in`] answers for
 /// Trunkr's own: `told` is what the app said at its start ([`crate::workspace_about::START`]),
-/// its instructions when there is any (empty in a plain tab, which still gets the tool: the app's
-/// refusal says to save the tab as a workspace); `None` (the tools off, no app) offers nothing.
+/// its instructions when there is any (empty in a tab of no project, which still gets the tool: the
+/// app's refusal says what has an About); `None` (the tools off, no app) offers nothing.
 /// `call` carries `update_workspace_about` to the app.
 pub fn handle_about(
     line: &str,
@@ -1425,7 +1429,7 @@ pub fn handle_about(
 fn about_tool() -> Value {
     json!({
         "name": UPDATE_ABOUT,
-        "description": "Rewrite this saved workspace's About: the short note every agent \
+        "description": "Rewrite this project's About: the short note every agent \
             started here is told, whichever Claude account or device runs it. Send the whole \
             new text, which replaces the old one (nothing keeps it), with the version you read. \
             Use it at the end of a task, and only when something lasting changed. A stale \
@@ -1770,7 +1774,7 @@ pub fn create_workspace_args(
     let folder = local_folder(args, "folder", is_dir)?;
     let panes = args.get("panes").and_then(Value::as_array).ok_or("`panes` is missing.")?;
     if panes.is_empty() || panes.len() > MAX_WORKSPACE_PANES {
-        return Err(format!("A workspace has 1 to {MAX_WORKSPACE_PANES} panes."));
+        return Err(format!("A saved tab has 1 to {MAX_WORKSPACE_PANES} panes."));
     }
     let pane = |(i, p): (usize, &Value)| {
         let at = |why: String| format!("Pane {}: {why}", i + 1);
@@ -1835,7 +1839,7 @@ pub fn hand_off_brief(args: &Value) -> Result<String, String> {
     Ok(brief.to_owned())
 }
 
-/// The name argument `key` of `whose` ("a workspace's"): one line with something in it, to look
+/// The name argument `key` of `whose` ("a project's"): one line with something in it, to look
 /// up among the names there are.
 fn name_arg(args: &Value, key: &str, whose: &str) -> Result<String, String> {
     let name = args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default();
@@ -1848,9 +1852,9 @@ fn name_arg(args: &Value, key: &str, whose: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-/// `open_workspace`'s name (#616): one line, looked up among the saved ones' names.
+/// `open_workspace`'s name (#616): one line, looked up among those of the projects and saved tabs.
 pub fn workspace_name_arg(args: &Value) -> Result<String, String> {
-    name_arg(args, "name", "a workspace's")
+    name_arg(args, "name", "a project's")
 }
 
 /// `start_port_forward`'s name: one line, as a name in Settings' Port forwards is.

@@ -102,7 +102,7 @@ impl Workspace {
         .detach();
     }
 
-    /// The project's folder is `path` on this device from now on. Its tabs stay in it.
+    /// The project's folder is `path` on this device from now on; its open tabs may restart there.
     pub(super) fn move_project_folder(
         &mut self,
         id: &str,
@@ -113,8 +113,20 @@ impl Workspace {
         let Some(project) = self.project_of_entry(id).cloned() else {
             return flash_refused(window, cx, REMOVED);
         };
+        self.put_project_on(&project, path, cx);
+        self.offer_restart(&project.entries, window, cx);
+    }
+
+    /// `project` is on `path` on this device from now on, every saved tab of its folder with it. Its
+    /// open tabs stay in it, and their panes where they run.
+    pub(in crate::workspace) fn put_project_on(
+        &mut self,
+        project: &Project,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
         let from = project.folder.as_str();
-        config::update(cx, |c| projects::relink(c, &project, &self.saved.missing, path, WINDOWS));
+        config::update(cx, |c| projects::relink(c, project, &self.saved.missing, path, WINDOWS));
         if !from.is_empty() {
             let moved = |place: &Place| {
                 let there = same_path(&place.project, from, WINDOWS);
@@ -140,7 +152,6 @@ impl Workspace {
         self.refresh_projects(cx);
         self.refresh_missing(cx);
         self.look_at_project(path, true, cx);
-        self.offer_restart(&project.entries, window, cx);
         cx.notify();
     }
 

@@ -1,16 +1,19 @@
 //! The Ctrl+K picker (#16): one list for everything a user opens by name — folders and favorites,
-//! workspaces, SSH profiles and `~/.ssh/config` aliases, actions, and the panes open now (#276).
-//! Pure: which entries exist, which rows a query shows in which order, and how the keyboard moves
-//! over them.
+//! projects with their saved tabs and worktrees, SSH profiles and `~/.ssh/config` aliases, actions,
+//! and the panes open now (#276). Pure: which entries exist, which rows a query shows in which
+//! order, and how the keyboard moves over them.
 //!
 //! An SSH entry carries a reference (a profile id or a config alias) and a display line, never
 //! connection data. The one exception is the ad-hoc entry, `@user@host:port`: it carries that
 //! destination and nothing else, checked as main checks it before a spawn.
 
+use crate::home::{path_key, same_path};
 use crate::js::js_space;
 use crate::layout::PaneId;
+use crate::projects::{Project, branch_name, checkout_name, place_at};
+use crate::sftp::visible_name;
 use crate::ssh::{Destination, SshRef, adhoc_allowed, parse_destination};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// What Enter on an entry opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,8 +22,18 @@ pub enum Target {
         path: String,
         fav: bool,
     },
-    Workspace {
+    /// A project, by the id of its lead.
+    Project {
         id: String,
+    },
+    /// A saved tab that is not its project's lead, by its entry's id.
+    SavedTab {
+        id: String,
+    },
+    /// A worktree of a project, as a [`Place`](crate::projects::Place) names it.
+    Checkout {
+        project: String,
+        folder: String,
     },
     /// `dest`: what Backspace puts into the field ([`ssh_backspace_fill`]): `user@host:port` for a
     /// profile, the alias for a config host.
@@ -32,14 +45,20 @@ pub enum Target {
         id: &'static str,
         keywords: &'static str,
     },
+    /// An installed agent to start where the user is, by its id. Listed with the actions.
+    NewAgent {
+        id: String,
+    },
     /// A block to open as a pane beside the active one (#940), by its id. Listed with the actions.
     BlockPane {
         block: String,
     },
-    /// An open pane; `needs_you`: it is blocked on the user.
+    /// An open pane; `needs_you`: it is blocked on the user. `tab`: the title of its tab, which
+    /// finds it too.
     Pane {
         id: PaneId,
         needs_you: bool,
+        tab: String,
     },
 }
 
@@ -66,9 +85,12 @@ impl Entry {
     fn kind(&self) -> Kind {
         match self.target {
             Target::Folder { .. } => Kind::Folder,
-            Target::Workspace { .. } => Kind::Workspace,
+            Target::Project { .. } | Target::SavedTab { .. } => Kind::Project,
+            Target::Checkout { .. } => Kind::Checkout,
             Target::Ssh { .. } => Kind::Ssh,
-            Target::Action { .. } | Target::BlockPane { .. } => Kind::Action,
+            Target::Action { .. } | Target::NewAgent { .. } | Target::BlockPane { .. } => {
+                Kind::Action
+            }
             Target::Pane { .. } => Kind::Pane,
         }
     }
@@ -78,9 +100,13 @@ impl Entry {
     }
 
     fn search_key(&self) -> String {
-        let keywords = match self.target {
+        let keywords = match &self.target {
             Target::Action { keywords, .. } => keywords,
+            Target::NewAgent { .. } => AGENT_KEYWORDS,
             Target::BlockPane { .. } => BLOCK_PANE_KEYWORDS,
+            Target::Pane { tab, .. } => tab,
+            // Once more after its project's name: "shop header" finds it as "header shop" does.
+            Target::SavedTab { .. } | Target::Checkout { .. } => &self.label,
             _ => "",
         };
         let parts = [self.label.as_str(), self.detail.as_str(), keywords];
@@ -91,7 +117,8 @@ impl Entry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Folder,
-    Workspace,
+    Project,
+    Checkout,
     Ssh,
     Action,
     Pane,
@@ -101,7 +128,8 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Folder => "Folders",
-            Kind::Workspace => "Workspaces",
+            Kind::Project => "Projects",
+            Kind::Checkout => "Worktrees",
             Kind::Ssh => "SSH",
             Kind::Action => "Actions",
             Kind::Pane => "Panes",
@@ -112,15 +140,6 @@ impl Kind {
 pub struct Favorite {
     pub label: String,
     pub path: String,
-}
-
-pub struct Workspace {
-    pub id: String,
-    pub name: String,
-    /// The synced folder; a re-link on this device (`pathLinks`) wins over it.
-    pub root_cwd: String,
-    pub last_opened_at: f64,
-    pub hidden: bool,
 }
 
 pub struct SshProfile {
@@ -139,7 +158,8 @@ pub struct OpenPane {
     pub id: PaneId,
     pub name: String,
     pub tab: String,
-    pub folder: String,
+    /// Its project and checkout, or its folder in a tab of no project.
+    pub place: String,
     /// Its agent's state in a word; empty for none.
     pub state: &'static str,
     /// Blocked on the user.
@@ -151,14 +171,17 @@ pub struct Sources<'a> {
     pub favorites: &'a [Favorite],
     /// Folder recents, most recent first.
     pub recents: &'a [String],
-    pub workspaces: &'a [Workspace],
-    /// This device's re-links (`pathLinks.links`): a workspace row names the folder it opens
-    /// here (#1219).
-    pub path_links: &'a HashMap<String, String>,
+    /// As the sidebar has them, with the folder each has on this device (#1219).
+    pub projects: &'a [Project],
+    /// The user's home folder. A project on it stands for no folder: each entry there is its own.
+    pub home: &'a str,
+    pub windows: bool,
     pub ssh_profiles: &'a [SshProfile],
     pub ssh_groups: &'a [SshGroup],
     /// Host aliases from `~/.ssh/config`.
     pub config_hosts: &'a [String],
+    /// The installed agents, `(id, name)`: `New agent: <name>`, before the actions.
+    pub agents: &'a [(&'a str, &'a str)],
     /// The actions the current state allows ([`available_actions`]).
     pub actions: &'a [&'static ActionDef],
     pub panes: &'a [OpenPane],
@@ -194,14 +217,53 @@ fn entry(key: String, label: String, detail: String, target: Target) -> Entry {
     Entry { key, label, detail, target }
 }
 
+/// The projects, those the sidebar shows first, then their saved tabs, then their worktrees. What
+/// was a workspace of its own is found by its name: as the project it leads, or as a saved tab.
+fn project_entries(projects: &[Project], windows: bool, out: &mut Vec<Entry>) {
+    let (shown, hidden): (Vec<_>, Vec<_>) = projects.iter().partition(|p| !p.hidden);
+    for p in shown.into_iter().chain(hidden) {
+        let folder = visible_name(&p.folder);
+        // A hidden one (#1228) is listed too: opening by name is how it stays within reach.
+        let detail = if p.hidden { format!("Hidden \u{b7} {folder}") } else { folder };
+        let target = Target::Project { id: p.id.clone() };
+        out.push(entry(format!("ws:{}", p.id), visible_name(&p.name), detail, target));
+    }
+    for p in projects {
+        let saved = p.checkouts.iter().flat_map(|c| &c.saved).filter(|s| s.id != p.id);
+        for s in saved {
+            let detail = format!("Saved tab \u{b7} {}", visible_name(&p.name));
+            let target = Target::SavedTab { id: s.id.clone() };
+            out.push(entry(format!("ws:{}", s.id), visible_name(&s.name), detail, target));
+        }
+    }
+    for (at, p) in projects.iter().enumerate() {
+        for (c, checkout) in p.checkouts.iter().enumerate().skip(1).filter(|(_, c)| !c.gone) {
+            let Some(place) = place_at(projects, (at, c), windows) else { continue };
+            let name = checkout_name(checkout, false).unwrap_or_default();
+            // Under a name of its own, its branch still finds it.
+            let branch = branch_name(checkout).filter(|branch| *branch != name);
+            let detail = [Some(p.name.clone()), branch].into_iter().flatten();
+            let detail: Vec<String> = detail.map(|part| visible_name(&part)).collect();
+            let key = format!("wt:{}", checkout.folder);
+            let target = Target::Checkout { project: place.project, folder: place.folder };
+            out.push(entry(key, visible_name(&name), detail.join(" \u{b7} "), target));
+        }
+    }
+}
+
 /// Every entry the picker can show, by kind in a fixed order: favorites, the recents that are no
-/// favorite, workspaces (most recently opened first), SSH profiles (with the groups they are in),
-/// config aliases, actions, panes. Ordering for display is [`rows`]' job.
+/// favorite, projects with their saved tabs and worktrees, SSH profiles (with the groups they are
+/// in), config aliases, actions, panes. A folder that is a project or a worktree is listed as that
+/// alone. Ordering for display is [`rows`]' job.
 pub fn build_entries(src: &Sources) -> Vec<Entry> {
     let mut out = Vec::new();
-    let mut folders = HashSet::new();
+    let of_projects = src.projects.iter().flat_map(|p| &p.checkouts).map(|c| c.folder.as_str());
+    let mut folders: HashSet<String> = of_projects
+        .filter(|folder| !same_path(folder, src.home, src.windows))
+        .map(|folder| path_key(folder, src.windows))
+        .collect();
     for f in src.favorites {
-        if !folders.insert(f.path.as_str()) {
+        if !folders.insert(path_key(&f.path, src.windows)) {
             continue;
         }
         // Favorites saved by an old Windows-only split stored the whole path as the label.
@@ -210,27 +272,13 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
         out.push(entry(format!("folder:{}", f.path), label, f.path.clone(), target));
     }
     for p in src.recents {
-        if !folders.insert(p.as_str()) {
+        if !folders.insert(path_key(p, src.windows)) {
             continue;
         }
         let target = Target::Folder { path: p.clone(), fav: false };
         out.push(entry(format!("folder:{p}"), label_from_cwd(p), p.clone(), target));
     }
-    let mut workspaces: Vec<&Workspace> = src.workspaces.iter().collect();
-    workspaces.sort_by(|a, b| b.last_opened_at.total_cmp(&a.last_opened_at));
-    let mut ids = HashSet::new();
-    for w in workspaces {
-        // No id, or one listed already (a hand edit, a sync): no row of its own.
-        if w.id.is_empty() || !ids.insert(w.id.as_str()) {
-            continue;
-        }
-        let link = src.path_links.get(&format!("workspace:{}", w.id));
-        let path = link.unwrap_or(&w.root_cwd);
-        // A hidden one (#1228) is listed too: opening by name is how it stays within reach.
-        let detail = if w.hidden { format!("hidden · {path}") } else { path.clone() };
-        let target = Target::Workspace { id: w.id.clone() };
-        out.push(entry(format!("ws:{}", w.id), w.name.clone(), detail, target));
-    }
+    project_entries(src.projects, src.windows, &mut out);
     let mut profiles = HashSet::new();
     for p in src.ssh_profiles {
         if !profiles.insert(p.id.as_str()) {
@@ -261,18 +309,26 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
         let target = Target::Ssh { reference, dest: host.clone() };
         out.push(entry(key, host.clone(), "~/.ssh/config".into(), target));
     }
+    for (id, name) in src.agents {
+        let target = Target::NewAgent { id: (*id).to_owned() };
+        let label = format!("New agent: {name}");
+        out.push(entry(format!("new-agent:{id}"), label, String::new(), target));
+    }
     for a in src.actions {
         let target = Target::Action { id: a.id, keywords: a.keywords };
         out.push(entry(format!("action:{}", a.id), a.name.into(), String::new(), target));
     }
     for p in src.panes {
-        let parts = [p.state, p.tab.as_str(), p.folder.as_str()];
+        let parts = [p.state, p.place.as_str()];
         let detail = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let target = Target::Pane { id: p.id, needs_you: p.needs_you };
+        let target = Target::Pane { id: p.id, needs_you: p.needs_you, tab: p.tab.clone() };
         out.push(entry(format!("pane:{}", p.id), p.name.clone(), detail, target));
     }
     out
 }
+
+/// What else finds an agent's "New agent: …".
+const AGENT_KEYWORDS: &str = "start run chat";
 
 /// What else finds a block's "Open … as a pane".
 const BLOCK_PANE_KEYWORDS: &str = "block pane beside split";
@@ -344,8 +400,8 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 
 /// The rows to show for a query.
 /// - Empty: the panes blocked on the user, recently used (up to [`RECENT_MAX`]), then favorites,
-///   workspaces, SSH, folders and the other panes. No actions: twenty commands would bury what a
-///   user opens; they are one `>` away.
+///   projects, SSH, folders and the other panes. No actions: twenty commands would bury what a
+///   user opens; they are one `>` away. No worktrees but those used recently: agents leave dozens.
 /// - A prefix alone (`>` or `@`): that one section, recently used first.
 /// - Text: a fuzzy match over every kind in scope, hits under their kind's heading, the section
 ///   with the best hit first and best first inside each, a blocked pane before any other.
@@ -392,7 +448,7 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         let mut out = section(NEEDS_YOU, blocked);
         out.extend(section("Recent", recent));
         out.extend(section("Favorites", favs));
-        out.extend(section(Kind::Workspace.title(), of(Kind::Workspace)));
+        out.extend(section(Kind::Project.title(), of(Kind::Project)));
         out.extend(section(Kind::Ssh.title(), of(Kind::Ssh)));
         out.extend(section(Kind::Folder.title(), of(Kind::Folder)));
         out.extend(section(Kind::Pane.title(), of(Kind::Pane)));
@@ -554,6 +610,10 @@ enum Needs {
     Flip,
     /// A closed tab to reopen.
     ClosedTab,
+    /// A chosen project the sidebar shows.
+    Project,
+    /// A chosen project that is a repository git may be asked in.
+    Repo,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -580,8 +640,18 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 25] = [
-    act("new-tab", "New tab", "", Needs::Nothing, None),
+pub static ACTIONS: [ActionDef; 30] = [
+    act("new-tab", "New tab", "terminal", Needs::Nothing, None),
+    act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
+    act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
+    act(
+        "clone-repository",
+        "Clone a repository\u{2026}",
+        "git github download project",
+        Needs::Nothing,
+        None,
+    ),
+    act("new-saved-tab", "New saved tab\u{2026}", "workspace layout grid", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
     act("split-row", "Split right", "side by side vertical", Needs::Tab, None),
@@ -609,7 +679,8 @@ pub static ACTIONS: [ActionDef; 25] = [
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
-    act("home", "Home", "start screen workspaces", Needs::Nothing, None),
+    act("home", "Home", "start screen projects", Needs::Nothing, None),
+    act("hide-project", "Hide project", "sidebar", Needs::Project, None),
     act(
         "sftp",
         "SFTP browser",
@@ -636,6 +707,10 @@ pub struct ActionState {
     pub can_flip: bool,
     /// A closed tab to reopen.
     pub has_closed_tab: bool,
+    /// The user is in a project the sidebar shows.
+    pub has_project: bool,
+    /// The user is in a project that is a repository git may be asked in.
+    pub has_repo: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -646,6 +721,8 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Tab => s.has_tab,
         Needs::Flip => s.has_tab && s.can_flip,
         Needs::ClosedTab => s.has_closed_tab,
+        Needs::Project => s.has_project,
+        Needs::Repo => s.has_repo,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -654,10 +731,32 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::{Checkout, GitState, Saved};
 
-    fn ws(id: &str, name: &str, root: &str, at: f64) -> Workspace {
-        let (id, name, root_cwd) = (id.into(), name.into(), root.into());
-        Workspace { id, name, root_cwd, last_opened_at: at, hidden: false }
+    fn saved(id: &str, name: &str) -> Saved {
+        Saved { id: id.into(), name: name.into(), panes: 1, bare: false }
+    }
+
+    fn project(id: &str, name: &str, folder: &str) -> Project {
+        let own = Checkout {
+            folder: folder.into(),
+            branch: Some("main".into()),
+            saved: vec![saved(id, name)],
+            ..Checkout::default()
+        };
+        Project {
+            id: id.into(),
+            name: name.into(),
+            folder: folder.into(),
+            hidden: false,
+            git: GitState::Repo,
+            checkouts: vec![own],
+            entries: vec![id.into()],
+        }
+    }
+
+    fn worktree(folder: &str, branch: &str) -> Checkout {
+        Checkout { folder: folder.into(), branch: Some(branch.into()), ..Checkout::default() }
     }
 
     fn profile(
@@ -674,8 +773,8 @@ mod tests {
     struct Fixture {
         favorites: Vec<Favorite>,
         recents: Vec<String>,
-        workspaces: Vec<Workspace>,
-        links: HashMap<String, String>,
+        projects: Vec<Project>,
+        agents: Vec<(&'static str, &'static str)>,
         profiles: Vec<SshProfile>,
         groups: Vec<SshGroup>,
         hosts: Vec<String>,
@@ -686,12 +785,12 @@ mod tests {
         let favorite = Favorite { label: "trunkr".into(), path: "/code/trunkr".into() };
         Fixture {
             favorites: vec![favorite],
-            recents: ["/code/api", "/code/trunkr", "/tmp/scratch"].map(String::from).to_vec(),
-            workspaces: vec![
-                ws("w1", "Backend", "/code/api", 100.0),
-                ws("w2", "Website", "/code/site", 300.0),
+            recents: ["/code/lib", "/code/trunkr", "/tmp/scratch"].map(String::from).to_vec(),
+            projects: vec![
+                project("w2", "Website", "/code/site"),
+                project("w1", "Backend", "/code/api"),
             ],
-            links: HashMap::new(),
+            agents: Vec::new(),
             profiles: vec![
                 profile("p1", "core-sw01", "core-sw01.lan", Some("root"), Some(2222)),
                 profile("p2", "edge-fw", "edge.lan", None, None),
@@ -703,8 +802,8 @@ mod tests {
     }
 
     fn pane(id: PaneId, name: &str, state: &'static str) -> OpenPane {
-        let (name, tab, folder) = (name.into(), "Backend".into(), "api".into());
-        OpenPane { id, name, tab, folder, state, needs_you: state == NEEDS_YOU }
+        let (name, tab, place) = (name.into(), "Tests".into(), "Backend · fix/api".into());
+        OpenPane { id, name, tab, place, state, needs_you: state == NEEDS_YOU }
     }
 
     impl Fixture {
@@ -713,11 +812,13 @@ mod tests {
             build_entries(&Sources {
                 favorites: &self.favorites,
                 recents: &self.recents,
-                workspaces: &self.workspaces,
-                path_links: &self.links,
+                projects: &self.projects,
+                home: "/home/u",
+                windows: false,
                 ssh_profiles: &self.profiles,
                 ssh_groups: &self.groups,
                 config_hosts: &self.hosts,
+                agents: &self.agents,
                 actions: &actions,
                 panes: &self.panes,
             })
@@ -727,9 +828,11 @@ mod tests {
     fn kind(e: &Entry) -> &'static str {
         match e.target {
             Target::Folder { .. } => "folder",
-            Target::Workspace { .. } => "workspace",
+            Target::Project { .. } => "project",
+            Target::SavedTab { .. } => "saved",
+            Target::Checkout { .. } => "worktree",
             Target::Ssh { .. } => "ssh",
-            Target::Action { .. } | Target::BlockPane { .. } => "action",
+            Target::Action { .. } | Target::NewAgent { .. } | Target::BlockPane { .. } => "action",
             Target::Pane { .. } => "pane",
         }
     }
@@ -769,7 +872,7 @@ mod tests {
     fn builds_every_kind_with_unique_keys() {
         let all = fixture().entries();
         let kinds: HashSet<&str> = all.iter().map(kind).collect();
-        assert_eq!(kinds, HashSet::from(["action", "folder", "ssh", "workspace"]));
+        assert_eq!(kinds, HashSet::from(["action", "folder", "project", "ssh"]));
         let ssh: Vec<&str> = all.iter().filter(|e| kind(e) == "ssh").map(|e| &*e.label).collect();
         assert_eq!(ssh, ["core-sw01", "edge-fw", "bastion"]);
         let keys: HashSet<&str> = all.iter().map(|e| e.key.as_str()).collect();
@@ -786,20 +889,88 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let want = [("/code/trunkr", true), ("/code/api", false), ("/tmp/scratch", false)];
+        let want = [("/code/trunkr", true), ("/code/lib", false), ("/tmp/scratch", false)];
         assert_eq!(folders, want.map(|(p, f)| (p.to_string(), f)));
     }
 
+    /// A folder that is a project or a worktree is that, not a folder too; the home folder stays
+    /// one, whatever entries sit there.
     #[test]
-    fn a_workspace_without_an_id_or_with_one_listed_already_has_no_row() {
+    fn the_folder_of_a_project_is_not_listed_twice() {
         let mut f = fixture();
-        f.workspaces.push(ws("w1", "Backend copy", "/code/api", 50.0));
-        f.workspaces.push(ws("", "No id", "/code/none", 400.0));
+        f.projects[0].checkouts.push(worktree("/code/site.worktrees/fix", "fix"));
+        f.projects.push(project("s1", "Server", "/home/u"));
+        f.favorites.push(Favorite { label: "site".into(), path: "/code/site/".into() });
+        f.recents = ["/code/api", "/code/site.worktrees/fix", "/home/u"].map(String::from).to_vec();
+        let folder = |e: &Entry| (kind(e) == "folder").then(|| e.detail.clone());
+        let folders: Vec<String> = f.entries().iter().filter_map(folder).collect();
+        assert_eq!(folders, ["/code/trunkr", "/home/u"]);
+    }
+
+    /// Every workspace of before is found by its name: a project's lead as the project, any other
+    /// as its saved tab, in the project's folder or in a worktree of it.
+    #[test]
+    fn a_projects_other_entries_are_its_saved_tabs() {
+        let mut f = fixture();
+        f.projects[1].checkouts[0].saved.push(saved("w3", "Dev server"));
+        let fix = Checkout { saved: vec![saved("w4", "Review")], ..worktree("/w/fix", "fix") };
+        f.projects[1].checkouts.push(fix);
         let entries = f.entries();
-        let keys: Vec<&str> =
-            entries.iter().filter(|e| kind(e) == "workspace").map(|e| &*e.key).collect();
-        assert_eq!(keys, ["ws:w2", "ws:w1"]);
-        assert_eq!(labelled(&entries, "Backend").key, "ws:w1");
+        let of = |e: &&Entry| ["project", "saved"].contains(&kind(e));
+        let rows_of: Vec<(&str, &str, &str)> =
+            entries.iter().filter(of).map(|e| (&*e.key, &*e.label, &*e.detail)).collect();
+        let want = [
+            ("ws:w2", "Website", "/code/site"),
+            ("ws:w1", "Backend", "/code/api"),
+            ("ws:w3", "Dev server", "Saved tab · Backend"),
+            ("ws:w4", "Review", "Saved tab · Backend"),
+        ];
+        assert_eq!(rows_of, want);
+        assert_eq!(labelled(&entries, "Backend").target, Target::Project { id: "w1".into() });
+        assert_eq!(labelled(&entries, "Review").target, Target::SavedTab { id: "w4".into() });
+        assert_eq!(shape(&rows(&entries, "dev server", &[])), ["# Projects", "saved:Dev server"]);
+    }
+
+    /// Worktrees come up once something is typed, by branch, by the name the user gave one or by
+    /// project; before that only one used lately does.
+    #[test]
+    fn worktrees_are_listed_only_for_what_is_typed() {
+        let mut f = fixture();
+        let named = Checkout { name: Some("Header".into()), ..worktree("/w/header", "fix/7-hd") };
+        let gone = Checkout { gone: true, ..worktree("/w/gone", "old") };
+        f.projects[1].checkouts.extend([worktree("/w/cart", "feat/cart"), named, gone]);
+        let entries = f.entries();
+        let line = |label: &str| {
+            let e = labelled(&entries, label);
+            (e.key.clone(), e.detail.clone())
+        };
+        assert_eq!(line("feat/cart"), ("wt:/w/cart".into(), "Backend".into()));
+        assert_eq!(line("Header"), ("wt:/w/header".into(), "Backend · fix/7-hd".into()));
+        assert!(!entries.iter().any(|e| e.key == "wt:/w/gone"));
+        let target = Target::Checkout { project: "/code/api".into(), folder: "/w/cart".into() };
+        assert_eq!(labelled(&entries, "feat/cart").target, target);
+
+        assert!(!shape(&rows(&entries, "", &[])).iter().any(|row| row.starts_with("worktree")));
+        let recent = shape(&rows(&entries, "", &mru(&["wt:/w/cart"])));
+        assert_eq!(recent[..2], ["# Recent", "worktree:feat/cart"]);
+        for query in ["cart", "backend feat"] {
+            let found = shape(&rows(&entries, query, &[]));
+            assert!(found.contains(&"worktree:feat/cart".to_string()), "{query}: {found:?}");
+        }
+        let by_branch = shape(&rows(&entries, "7-hd", &[]));
+        assert_eq!(by_branch, ["# Worktrees", "worktree:Header"]);
+    }
+
+    /// One row per installed agent, before the actions.
+    #[test]
+    fn an_agent_is_started_by_its_name() {
+        let mut f = fixture();
+        f.agents = vec![("claude", "Claude Code"), ("codex", "Codex")];
+        let entries = f.entries();
+        let actions = shape(&rows(&entries, ">", &[]));
+        assert_eq!(actions[1..3], ["action:New agent: Claude Code", "action:New agent: Codex"]);
+        let found = entries_of(&rows(&entries, "codex", &[]));
+        assert_eq!(found[0].target, Target::NewAgent { id: "codex".into() });
     }
 
     #[test]
@@ -812,18 +983,17 @@ mod tests {
 
     /// #1228: hidden is out of the sidebar and Home, not out of the picker.
     #[test]
-    fn a_hidden_workspace_is_listed_and_found() {
+    fn a_hidden_project_is_listed_last_and_found() {
         let mut f = fixture();
-        f.workspaces.push(Workspace { hidden: true, ..ws("w3", "Parked", "/code/old", 200.0) });
+        f.projects.insert(0, Project { hidden: true, ..project("w3", "Parked", "/code/old") });
         let entries = f.entries();
         let names: Vec<&str> =
-            entries.iter().filter(|e| kind(e) == "workspace").map(|e| &*e.label).collect();
-        assert_eq!(names, ["Website", "Parked", "Backend"]);
+            entries.iter().filter(|e| kind(e) == "project").map(|e| &*e.label).collect();
+        assert_eq!(names, ["Website", "Backend", "Parked"]);
         let parked = labelled(&entries, "Parked");
-        assert_eq!(parked.detail, "hidden · /code/old");
-        assert_eq!(parked.key, "ws:w3");
-        assert!(shape(&rows(&entries, "", &[])).contains(&"workspace:Parked".to_string()));
-        assert_eq!(shape(&rows(&entries, "parked", &[])), ["# Workspaces", "workspace:Parked"]);
+        assert_eq!((&*parked.detail, &*parked.key), ("Hidden · /code/old", "ws:w3"));
+        assert!(shape(&rows(&entries, "", &[])).contains(&"project:Parked".to_string()));
+        assert_eq!(shape(&rows(&entries, "parked", &[])), ["# Projects", "project:Parked"]);
     }
 
     #[test]
@@ -837,20 +1007,6 @@ mod tests {
         };
         assert_eq!(dest("core-sw01"), "root@core-sw01.lan:2222");
         assert_eq!(dest("bastion"), "bastion");
-    }
-
-    /// #1219: the folder a workspace opens on this device, not the synced one.
-    #[test]
-    fn a_workspace_row_names_its_folder_here() {
-        let mut f = fixture();
-        f.links.insert("workspace:w1".into(), "D:/local/api".into());
-        let entries = f.entries();
-        let backend = labelled(&entries, "Backend");
-        assert_eq!((backend.detail.as_str(), backend.key.as_str()), ("D:/local/api", "ws:w1"));
-        assert_eq!(labelled(&entries, "Website").detail, "/code/site");
-        let mut f = fixture();
-        f.links.insert("favorite:w1".into(), "D:/nope".into());
-        assert_eq!(labelled(&f.entries(), "Backend").detail, "/code/api");
     }
 
     #[test]
@@ -867,19 +1023,19 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_query_lists_favorites_workspaces_ssh_folders_and_no_actions() {
+    fn an_empty_query_lists_favorites_projects_ssh_folders_and_no_actions() {
         let want = [
             "# Favorites",
             "folder:trunkr",
-            "# Workspaces",
-            "workspace:Website",
-            "workspace:Backend",
+            "# Projects",
+            "project:Website",
+            "project:Backend",
             "# SSH",
             "ssh:core-sw01",
             "ssh:edge-fw",
             "ssh:bastion",
             "# Folders",
-            "folder:api",
+            "folder:lib",
             "folder:scratch",
         ];
         assert_eq!(shape(&rows(&fixture().entries(), "", &[])), want);
@@ -892,16 +1048,16 @@ mod tests {
             "# Recent",
             "action:Settings",
             "ssh:edge-fw",
-            "workspace:Backend",
+            "project:Backend",
             "# Favorites",
             "folder:trunkr",
-            "# Workspaces",
-            "workspace:Website",
+            "# Projects",
+            "project:Website",
             "# SSH",
             "ssh:core-sw01",
             "ssh:bastion",
             "# Folders",
-            "folder:api",
+            "folder:lib",
             "folder:scratch",
         ];
         assert_eq!(shape(&rows(&fixture().entries(), "", &recent)), want);
@@ -980,7 +1136,7 @@ mod tests {
         let mut f = fixture();
         f.panes = vec![pane(1, "Quiet", ""), pane(2, "Agent", NEEDS_YOU)];
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
-        assert_eq!(shown[..4], ["# Needs you", "pane:Agent", "# Recent", "workspace:Backend"]);
+        assert_eq!(shown[..4], ["# Needs you", "pane:Agent", "# Recent", "project:Backend"]);
         assert_eq!(shown[shown.len() - 2..], ["# Panes", "pane:Quiet"]);
         f.panes.remove(1);
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
@@ -989,17 +1145,16 @@ mod tests {
     }
 
     #[test]
-    fn panes_are_found_by_name_tab_folder_and_status_the_blocked_first() {
+    fn panes_are_found_by_name_tab_place_and_status_the_blocked_first() {
         let mut f = fixture();
         f.panes = vec![pane(1, "worker a", "Done"), pane(2, "worker b", NEEDS_YOU)];
         let entries = f.entries();
-        for query in ["worker", "worker Backend", "api", "needs you", "needs api"] {
+        for query in ["worker", "worker tests", "fix/api", "needs you", "needs api"] {
             let hits = entries_of(&rows(&entries, query, &[]));
             let panes: Vec<&Entry> = hits.iter().filter(|e| kind(e) == "pane").collect();
             assert_eq!(panes[0].label, "worker b", "{query}");
         }
-        let hit = entries_of(&rows(&entries, "done", &[]));
-        assert_eq!(hit[0].detail, "Done · Backend · api");
+        assert_eq!(labelled(&entries, "worker a").detail, "Done · Backend · fix/api");
         assert!(entries_of(&rows(&entries, "@", &[])).iter().all(|e| kind(e) == "ssh"));
         assert!(entries_of(&rows(&entries, ">", &[])).iter().all(|e| kind(e) == "action"));
     }
@@ -1010,7 +1165,7 @@ mod tests {
         let mut headings: Vec<String> =
             shape(&rows(&entries, "e", &[])).into_iter().filter(|s| s.starts_with("# ")).collect();
         headings.sort();
-        assert_eq!(headings, ["# Actions", "# Folders", "# SSH", "# Workspaces"]);
+        assert_eq!(headings, ["# Actions", "# Folders", "# Projects", "# SSH"]);
         assert_eq!(entries_of(&rows(&entries, "core", &[]))[0].label, "core-sw01");
         assert_eq!(
             shape(&rows(&entries, "tidy", &[]))[..2],
@@ -1042,7 +1197,7 @@ mod tests {
         let last = *at.last().unwrap();
         assert_eq!(first_selectable(&shown), Some(1));
         assert_eq!(first_selectable(&[]), None);
-        // Row 1 is the favorite, row 2 the Workspaces heading, row 3 the first workspace.
+        // Row 1 is the favorite, row 2 the Projects heading, row 3 the first project.
         assert_eq!(move_selection(&shown, Some(1), 1), Some(3));
         assert_eq!(move_selection(&shown, Some(3), -1), Some(1));
         assert_eq!(move_selection(&shown, Some(1), -1), Some(1));
@@ -1202,7 +1357,14 @@ mod tests {
     }
 
     fn state(flags: &[Flag]) -> ActionState {
-        ActionState { flags: flags.to_vec(), has_tab: true, can_flip: true, has_closed_tab: true }
+        ActionState {
+            flags: flags.to_vec(),
+            has_tab: true,
+            can_flip: true,
+            has_closed_tab: true,
+            has_project: true,
+            has_repo: true,
+        }
     }
 
     fn ids(s: &ActionState) -> Vec<&'static str> {
@@ -1258,6 +1420,11 @@ mod tests {
         }
         for id in [
             "new-tab",
+            "new-worktree",
+            "add-project",
+            "clone-repository",
+            "new-saved-tab",
+            "hide-project",
             "home",
             "settings",
             "sidebar",
@@ -1277,6 +1444,10 @@ mod tests {
         assert!(!no_flip.contains(&"flip-split"));
         let nothing_closed = ids(&ActionState { has_closed_tab: false, ..state(&ALL_FLAGS) });
         assert!(!nothing_closed.contains(&"reopen-tab"));
+        let folder = ids(&ActionState { has_repo: false, ..state(&ALL_FLAGS) });
+        assert!(!folder.contains(&"new-worktree") && folder.contains(&"hide-project"));
+        let hidden = ids(&ActionState { has_project: false, ..state(&ALL_FLAGS) });
+        assert!(!hidden.contains(&"hide-project") && hidden.contains(&"new-worktree"));
     }
 
     /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.
