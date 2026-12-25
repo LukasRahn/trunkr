@@ -156,7 +156,10 @@ impl Git {
         if out.code != 0 {
             return Err(failure(&out.stderr, "git diff failed"));
         }
-        Ok(if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) })
+        let mut diff = if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) };
+        // Of a commit there is nothing to stage.
+        diff.patch = diff.patch.filter(|_| !matches!(side, Side::Commit { .. }));
+        Ok(diff)
     }
 
     /// Stages the hunk number `hunk` of an unstaged diff, or takes that one of a staged diff back.
@@ -208,7 +211,7 @@ fn noted(note: &'static str) -> FileDiff {
 }
 
 /// The tree without a file, which git knows in every repository: in the ids' own length.
-fn empty_tree(id: &str) -> &'static str {
+pub(crate) fn empty_tree(id: &str) -> &'static str {
     match id.len() {
         64 => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
         _ => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",

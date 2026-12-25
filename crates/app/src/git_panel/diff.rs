@@ -30,6 +30,7 @@ use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, chrome, cut_text, hsla, rpx};
 
 use super::changes::{Group, why_not_open};
+use super::history::Picked;
 use super::{PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
 use crate::icons;
@@ -77,17 +78,24 @@ const MAX_LINE: usize = 1000;
 const ROOM_FOR_COUNTS: f32 = 620.0;
 const ROOM_FOR_OPEN: f32 = 440.0;
 
-/// The file a diff is of: a row of the panel's list.
+/// The file a diff is of: a row of the panel's list, or of a commit's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Subject {
     pub(super) at: RepoAt,
+    /// A commit's files read as staged ones do: their letter is the one of the index.
     pub(super) group: Group,
     /// The row as it was last listed.
     pub(super) entry: Entry,
+    /// The commit it is a part of, with all of its files.
+    pub(super) commit: Option<Arc<Picked>>,
 }
 
 impl Subject {
     pub(super) fn side(&self) -> Side {
+        if let Some(commit) = &self.commit {
+            let parent = commit.parent.map(|parent| parent.to_string());
+            return Side::Commit { id: commit.id.to_string(), parent };
+        }
         match self.group {
             Group::Staged => Side::Staged,
             Group::Changes if self.entry.is_new() => Side::New,
@@ -101,17 +109,32 @@ impl Subject {
         self.entry.from.as_deref().filter(|_| letter == 'R')
     }
 
-    /// Which of its two diffs it is.
-    pub(super) fn word(&self) -> &'static str {
-        match self.side() {
-            Side::New => "New",
-            Side::Staged => "Staged",
-            Side::Unstaged | Side::Commit { .. } => "Unstaged",
+    /// Which of its diffs it is: one of the two against the last commit, or a commit's own.
+    pub(super) fn word(&self) -> String {
+        if let Some(commit) = &self.commit {
+            return commit.id.short();
         }
+        let word = match self.group {
+            Group::Staged => "Staged",
+            Group::Changes if self.entry.is_new() => "New",
+            Group::Changes | Group::Conflicts => "Unstaged",
+        };
+        word.into()
     }
 
-    fn is(&self, root: &str, group: Group, path: &str) -> bool {
-        self.group == group && self.entry.path == path && self.at.root == root
+    /// Whether both are the same row.
+    fn is(&self, other: &Subject) -> bool {
+        let row = |subject: &Subject| {
+            let commit = subject.commit.as_ref().map(|commit| commit.id);
+            (subject.at.root.clone(), commit, subject.group, subject.entry.path.clone())
+        };
+        row(self) == row(other)
+    }
+
+    /// Whether it is this row of the changes.
+    fn is_change(&self, root: &str, group: Group, path: &str) -> bool {
+        let row = self.group == group && self.entry.path == path && self.at.root == root;
+        row && self.commit.is_none()
     }
 
     /// Its diff, ready to be drawn. The one on screen, `last`, is kept when nothing changed.
@@ -405,7 +428,7 @@ impl DiffDoc {
 
     /// Whether it shows this row of the list.
     pub(super) fn shows(&self, root: &str, group: Group, path: &str) -> bool {
-        self.subject.as_ref().is_some_and(|subject| subject.is(root, group, path))
+        self.subject.as_ref().is_some_and(|subject| subject.is_change(root, group, path))
     }
 
     /// What is on screen, for a step on a part of it, and the number it goes back by.
@@ -415,7 +438,7 @@ impl DiffDoc {
 
     /// Shows `subject`. The file that is open already stays where it is scrolled to.
     pub(super) fn open(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
-        if !self.shows(&subject.at.root, subject.group, &subject.entry.path) {
+        if !self.subject.as_ref().is_some_and(|open| open.is(&subject)) {
             self.forget();
             self.list = UniformListScrollHandle::new();
             (self.cursor, self.x) = (None, px(0.0));
@@ -681,7 +704,8 @@ impl DiffDoc {
         let open = fits(ROOM_FOR_OPEN)
             .then(|| press("diff-open-file", "Open file", there, || DiffOut::OpenFile));
         let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };
-        let stage = press("diff-stage", label, place.listed, || DiffOut::StageFile);
+        let stage = subject.commit.is_none();
+        let stage = stage.then(|| press("diff-stage", label, place.listed, || DiffOut::StageFile));
         let close = self.step_button(
             "diff-close",
             icons::CLOSE,
@@ -723,13 +747,13 @@ impl DiffDoc {
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
                     .child(path)
-                    .children(fits(ROOM_FOR_OPEN).then(|| quiet(subject.word().into())))
+                    .children(fits(ROOM_FOR_OPEN).then(|| quiet(subject.word())))
                     .children(counts.filter(|_| fits(ROOM_FOR_COUNTS))),
             )
             .children(files)
             .child(hunks)
             .children(open)
-            .child(stage)
+            .children(stage)
             .child(close)
     }
 

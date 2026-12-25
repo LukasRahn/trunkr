@@ -188,6 +188,8 @@ pub struct TextInput {
     tabs: usize,
     /// Long lines go on in the next row, not sideways.
     wrap: bool,
+    /// A text to read: it is selected and copied, never changed ([`crate::ReadText`]).
+    read_only: bool,
     /// Colours over parts of the text: byte ranges, in order, not overlapping.
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     scroll: Point<Pixels>,
@@ -220,6 +222,7 @@ impl TextInput {
             masked: false,
             tabs: 0,
             wrap: false,
+            read_only: false,
             highlights: Vec::new(),
             scroll: Point::default(),
             reveal: true,
@@ -246,6 +249,13 @@ impl TextInput {
 
     pub fn wraps(&self) -> bool {
         self.wrap
+    }
+
+    /// A long text to be read: no key and no other program changes it, there is no caret, and what
+    /// only moves one is left to whoever is around it.
+    pub(crate) fn reading(text: &str, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        TextInput { focus, wrap: true, read_only: true, ..TextInput::new(true, text, cx) }
     }
 
     pub fn text(&self) -> SharedString {
@@ -1057,7 +1067,7 @@ impl Focusable for TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The caret blinks only while the field has the focus.
-        if self.focus.is_focused(window) {
+        if self.focus.is_focused(window) && !self.read_only {
             if self.blink.is_none() {
                 self.caret_on = true;
                 self.start_blink(cx);
@@ -1080,7 +1090,9 @@ impl Render for TextInput {
             };
         div()
             .id("text-input")
-            .role(if self.masked {
+            .role(if self.read_only {
+                gpui::Role::Paragraph
+            } else if self.masked {
                 gpui::Role::PasswordInput
             } else if self.multiline {
                 gpui::Role::MultilineTextInput
@@ -1091,41 +1103,43 @@ impl Render for TextInput {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(Self::ime_key))
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word_left))
-            .on_action(cx.listener(Self::delete_word_right))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
+            .when(!self.read_only, |d| {
+                d.on_action(cx.listener(Self::ime_key))
+                    .on_action(cx.listener(Self::backspace))
+                    .on_action(cx.listener(Self::delete))
+                    .on_action(cx.listener(Self::delete_word_left))
+                    .on_action(cx.listener(Self::delete_word_right))
+                    .on_action(cx.listener(Self::left))
+                    .on_action(cx.listener(Self::right))
+                    .on_action(cx.listener(Self::word_left))
+                    .on_action(cx.listener(Self::word_right))
+                    .on_action(cx.listener(Self::up))
+                    .on_action(cx.listener(Self::down))
+                    .on_action(cx.listener(Self::page_up))
+                    .on_action(cx.listener(Self::page_down))
+                    .on_action(cx.listener(Self::home))
+                    .on_action(cx.listener(Self::end))
+                    .on_action(cx.listener(Self::doc_start))
+                    .on_action(cx.listener(Self::doc_end))
+                    .on_action(cx.listener(Self::cut))
+                    .on_action(cx.listener(Self::paste))
+                    .on_action(cx.listener(Self::undo))
+                    .on_action(cx.listener(Self::redo))
+                    .on_action(cx.listener(Self::enter))
+                    .on_action(cx.listener(Self::newline))
+            })
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::word_left))
-            .on_action(cx.listener(Self::word_right))
             .on_action(cx.listener(Self::select_word_left))
             .on_action(cx.listener(Self::select_word_right))
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
-            .on_action(cx.listener(Self::page_up))
-            .on_action(cx.listener(Self::page_down))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
-            .on_action(cx.listener(Self::doc_start))
-            .on_action(cx.listener(Self::doc_end))
             .on_action(cx.listener(Self::select_doc_start))
             .on_action(cx.listener(Self::select_doc_end))
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(Self::enter))
-            .on_action(cx.listener(Self::newline))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1343,7 +1357,8 @@ impl Element for TextElement {
         }
         let caret_row =
             Bounds::new(point(origin.x + caret_x, origin.y + caret_y), size(px(1.0), line_height));
-        let caret = (sel.is_empty() && input.caret_on).then(|| fill(caret_row, hsla(t.text)));
+        let caret = (sel.is_empty() && input.caret_on && !input.read_only)
+            .then(|| fill(caret_row, hsla(t.text)));
         let thumb = bar.then(|| {
             let (top, length) =
                 thumb_metrics(view.height.as_f32(), content_h.as_f32(), scroll.y.as_f32());
@@ -1401,8 +1416,10 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus = self.input.read(cx).focus.clone();
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
-        crate::note_typing(&focus, bounds, prepaint.caret_row, window, cx);
+        if !self.input.read(cx).read_only {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
+            crate::note_typing(&focus, bounds, prepaint.caret_row, window, cx);
+        }
         let Some(layout) = prepaint.layout.take() else { return };
         let (origin, line_height, first) = (layout.origin, layout.line_height, prepaint.first);
         let lines = std::mem::take(&mut prepaint.lines);
