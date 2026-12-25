@@ -1,8 +1,8 @@
 ; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customInit
 ; into the installer's .onInit (after initMultiUser), customInstall at the end of the install
-; section (after files, registry and shortcuts, right before the app is started), the
-; customUnInstallCheck* hooks into handleUninstallResult, and customUnInstall into the uninstall
-; section, before the files are removed.
+; section (after files, registry and shortcuts, right before the app is started),
+; customPageAfterChangeDir before the page that installs, the customUnInstallCheck* hooks into
+; handleUninstallResult, and customUnInstall into the uninstall section, before the files are removed.
 
 ; #1043 - a banner while an UPDATE installs silently.
 ;
@@ -32,6 +32,7 @@
 !define UPDATE_BANNER_TEXT "Updating Trunkr..."
 
 !macro customInit
+  !insertmacro followOlderAppsMode
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
   ${AndIfNot} ${UAC_IsInnerInstance}
@@ -112,27 +113,100 @@
 ;
 ; Where that uninstaller fails (a file in use, a policy), the older app stays beside this one, and
 ; the next update tries again: no reason to stop. A per-machine install of it is only seen by a
-; per-machine install of this one (SHELL_CONTEXT): removing it takes the rights that one has.
+; per-machine install of this one (SHELL_CONTEXT): removing it takes the rights that one has. So
+; that is what this install is then, unless told otherwise (followOlderAppsMode).
 ;
 ; The key is electron-builder's GUID of the former appId; `takeover.test.mjs` sets its own.
 !ifndef OLDER_APP_KEY
   !define OLDER_APP_KEY "b17bc380-4a7f-59fa-8591-5404dacd14b0"
 !endif
+!define OLDER_APP_UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLDER_APP_KEY}"
+; Its name and its program's.
+!define OLDER_APP_NAME "Manifold"
 
-!macro uninstallOlderApp ROOT
-  ReadRegStr $R1 ${ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLDER_APP_KEY}" "UninstallString"
+; The older app in ROOT: its uninstaller in $R1, "" where there is none, and its folder in $R2.
+!macro findOlderApp ROOT
+  ReadRegStr $R1 ${ROOT} "${OLDER_APP_UNINSTALL}" "UninstallString"
   ${If} $R1 != ""
     ; `"<folder>\Uninstall <name>.exe" /currentuser`
-    !insertmacro GetInQuotes $R1 "$R1"
+    Push $R1
+    Call GetInQuotes
+    Pop $R1
   ${EndIf}
   ${If} $R1 != ""
-  ${AndIf} ${FileExists} "$R1"
+  ${AndIfNot} ${FileExists} "$R1"
+    StrCpy $R1 ""
+  ${EndIf}
+  ${If} $R1 != ""
     ReadRegStr $R2 ${ROOT} "Software\${OLDER_APP_KEY}" "InstallLocation"
     ${If} $R2 == ""
       Push $R1
       Call GetFileParent
       Pop $R2
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; An older app that is installed for all users makes this install one for all users too, where
+; nothing says otherwise (an install of this app, `/currentuser`): beside a per-user install it would
+; stay, find its data moved away and offer this update again and again. A silent install then elevates
+; by itself, as each of the older app's updates did (installer.nsi goes by $hasPerMachineInstallation);
+; any other one has "for all users" chosen on its page.
+!macro followOlderAppsMode
+  ${If} $hasPerUserInstallation == "0"
+  ${AndIf} $hasPerMachineInstallation == "0"
+    ReadRegStr $R1 HKLM "${OLDER_APP_UNINSTALL}" "UninstallString"
+    ReadRegStr $R2 HKCU "${OLDER_APP_UNINSTALL}" "UninstallString"
+    ${If} $R1 != ""
+    ${AndIf} $R2 == ""
+      ${If} ${Silent}
+        StrCpy $hasPerMachineInstallation "1"
+      ${Else}
+        !insertmacro setInstallModePerAllUsers
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; An install by hand while the older app is open waits until the user has closed it. In its update
+; mode that one's uninstaller asks nothing: it ends the app with all that runs in it, or, where it
+; misses it, takes the files away under it. Asked right before the page that installs, so a Cancel
+; leaves everything as it was, and in a page of its own, as the template skips its own check in the
+; elevated instance. That the app runs shows in its program: it cannot be opened for writing then.
+!macro waitForOlderApp ROOT
+  !insertmacro findOlderApp ${ROOT}
+  ${If} $R1 != ""
+    ${DoWhile} ${FileExists} "$R2\${OLDER_APP_NAME}.exe"
+      ClearErrors
+      FileOpen $R0 "$R2\${OLDER_APP_NAME}.exe" a
+      ${IfNot} ${Errors}
+        FileClose $R0
+        ${ExitDo}
+      ${EndIf}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+        "${OLDER_APP_NAME} is still open. Close it, then click Retry." /SD IDCANCEL IDRETRY +2
+      Quit
+    ${Loop}
+    ClearErrors
+  ${EndIf}
+!macroend
+
+!macro customPageAfterChangeDir
+  Page custom waitForOlderAppPage
+
+  Function waitForOlderAppPage
+    !insertmacro waitForOlderApp SHELL_CONTEXT
+    ${If} $installMode == "all"
+      !insertmacro waitForOlderApp HKCU
+    ${EndIf}
+    ; Only the question, no page.
+    Abort
+  FunctionEnd
+!macroend
+
+!macro uninstallOlderApp ROOT
+  !insertmacro findOlderApp ${ROOT}
+  ${If} $R1 != ""
     ${If} "${ROOT}" == "HKCU"
     ${OrIf} $installMode == "CurrentUser"
       StrCpy $R3 "/currentuser"
