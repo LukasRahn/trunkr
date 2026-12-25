@@ -930,6 +930,8 @@ fn gets_free(folder: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::changes::{self, Changes};
+    use crate::graph::Oid;
+    use crate::history::{NoPage, Part};
     use crate::operation::{Choice, Go, Kind, Operation};
     use crate::remote::{Apart, Overwrites, Pulled, Pushed, There};
     use crate::stash::Stash;
@@ -1246,6 +1248,16 @@ mod tests {
         assert_eq!(git.new_branch(&at, "feat").err(), refused);
         assert_eq!(git.delete_branch(&at, "feat").err(), refused);
         assert_eq!(git.is_adrift(&at).err(), refused);
+        let id = Oid::parse(ID).unwrap();
+        let part = Part { skip: 0, count: 1, by_date: false };
+        assert_eq!(git.refs(&at, Some(id), &watch).err(), refused);
+        let page = git.commits(&at, &[id], part, &watch);
+        assert_eq!(page.err(), refused.clone().map(NoPage::Failed));
+        assert_eq!(git.message(&at, id, &watch).err(), refused);
+        assert_eq!(git.details(&at, id, None, &watch).err(), refused);
+        assert_eq!(git.branch_at(&at, "feat", id).err(), refused);
+        assert_eq!(git.github_remotes(&at).err(), refused);
+        assert_eq!(git.commit_page(&at, &[], id).err(), refused);
         let stash = Stash { id: ID.into(), place: 0, when: 0, text: "x".into() };
         assert_eq!(git.stashes(&at).err(), refused);
         assert_eq!(git.stash(&at, &Changes::default()).err(), refused);
@@ -1356,6 +1368,7 @@ mod tests {
         assert!(git.add_worktree("/repo", &bad, &Watch::default()).is_err());
         assert!(git.switch(&at_repo(), &branch("-rf")).is_err());
         assert!(git.new_branch(&at_repo(), "a..b").is_err());
+        assert!(git.branch_at(&at_repo(), "-D", Oid::parse(ID).unwrap()).is_err());
         assert!(lines(&calls).is_empty());
     }
 

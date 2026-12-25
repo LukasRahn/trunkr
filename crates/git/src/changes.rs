@@ -228,7 +228,7 @@ fn entry(record: &str) -> Option<Entry> {
 
 /// Parses `git diff --numstat -z`: `added TAB removed TAB path NUL`, for a rename an empty path with
 /// the old and the new one behind it as fields of their own.
-fn parse_counts(raw: &str) -> HashMap<String, Lines> {
+pub(crate) fn parse_counts(raw: &str) -> HashMap<String, Lines> {
     let raw = &raw[..raw.rfind('\0').map_or(0, |end| end + 1)];
     let mut fields = raw.split_terminator('\0');
     let mut found = HashMap::new();
