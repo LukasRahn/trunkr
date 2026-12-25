@@ -146,13 +146,15 @@ pub enum Fault {
     Refused { status: u16, body: String },
     /// Anything else, in one line. The server may have run the message.
     Broken(String),
+    /// It was not sent, for a reason the app gave.
+    Said(String),
 }
 
 impl Fault {
     /// It, in one line.
     pub fn line(&self) -> String {
         match self {
-            Fault::Unreached(line) | Fault::Broken(line) => line.clone(),
+            Fault::Unreached(line) | Fault::Broken(line) | Fault::Said(line) => line.clone(),
             Fault::Unauthorized { keyed: false } => {
                 "The server wants a sign-in: see Trunkr's Library".into()
             }

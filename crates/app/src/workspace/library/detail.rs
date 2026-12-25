@@ -31,6 +31,10 @@ use crate::workspace::sidebar::nav_button;
 const LABEL: f32 = 92.0;
 const TILE: f32 = 44.0;
 
+/// Why an agent that reads its own file does not get such a server ([`Shown::bare`]).
+const BARE_TIP: &str =
+    "An address that ends in /sse is of an older kind, which only these two speak to themselves.";
+
 /// What a detail's rows are made of, of a server or of a skill or plugin.
 struct Shown {
     name: String,
@@ -260,8 +264,10 @@ impl LibraryPage {
             });
             tagged(format!("lib-agent-{id}"), switch)
         });
-        let tip =
-            file.map(|_| info_tip(SharedString::from(format!("lib-agent-tip-{id}")), FILE_TIP));
+        let tip = file.map(|_| {
+            let tip = if shown.bare { BARE_TIP } else { FILE_TIP };
+            info_tip(SharedString::from(format!("lib-agent-tip-{id}")), tip)
+        });
         let note = says.note.map(|note| agent_note(id, note, says.bad, t));
         let end = div().flex_none().flex().items_center().gap(px(tokens::SPACE_XS));
         agent_line(name, note, tip.into_iter(), t)
@@ -541,7 +547,7 @@ fn agent_says(
     let Some(file) = file else { return plain(twice) };
     if bare {
         // Nothing in the file would say later that it is Trunkr's.
-        let note = Some("Not for an address that ends in /sse".to_owned());
+        let note = Some("Only for Claude Code and OpenCode".to_owned());
         return Says { note, switch: Some(false), ..Says::default() };
     }
     if !on || !file.allowed && !gets {

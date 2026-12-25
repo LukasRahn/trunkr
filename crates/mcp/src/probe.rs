@@ -108,7 +108,9 @@ impl Asks<'_> {
             }
             Fault::Unauthorized { .. } => Verdict::SignIn,
             Fault::Refused { status, .. } => address_verdict(*status),
-            Fault::NoSession | Fault::Broken(_) => Verdict::Failed(one_line(&fault.line())),
+            Fault::NoSession | Fault::Broken(_) | Fault::Said(_) => {
+                Verdict::Failed(one_line(&fault.line()))
+            }
         }
     }
 }

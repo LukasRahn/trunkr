@@ -45,8 +45,9 @@ const RESUMES: u32 = 5;
 /// How long the stream of the server's own messages may say nothing before it is opened anew: a
 /// connection may be gone without either side having heard of it.
 const QUIET: Duration = Duration::from_secs(300);
-/// How long what is under way has once the agent is gone, and the server to hear that.
+/// How long what is under way has once the agent is gone, and then the server to hear that.
 const GRACE: Duration = Duration::from_secs(1);
+const END_LIMIT: Duration = Duration::from_secs(2);
 
 /// The app, as the bridge asks it.
 pub trait App: Send + Sync {
@@ -98,10 +99,6 @@ impl Flight {
             client.cut();
         }
         self.moved.notify_all();
-    }
-
-    fn is_cut(&self) -> bool {
-        matches!(*lock(&self.state), Way::Cut)
     }
 
     /// Waits; false once it is cut.
@@ -367,8 +364,8 @@ impl Bridge {
     fn answer(self: &Arc<Self>, sent: &Sent, flight: &Arc<Flight>) {
         let Some(id) = sent.id() else { return };
         let opens = sent.kind == Kind::Open;
-        let got = self.request(sent, flight, opens.then_some(OPEN_LIMIT), false);
-        let line = match got {
+        let mut failed = None;
+        let line = match self.request(sent, flight, opens.then_some(OPEN_LIMIT), false) {
             Ok(got) => {
                 if opens {
                     self.opened(&got);
@@ -379,10 +376,10 @@ impl Bridge {
                 got.line
             }
             Err(fault) => {
-                let failed = matches!(fault, Fault::Unreached(_))
-                    || (opens && !matches!(fault, Fault::Unauthorized { .. }));
-                if failed && !flight.is_cut() && !self.told.swap(true, Ordering::Relaxed) {
-                    self.app.failed(&fault.line());
+                // A missing sign-in is no failure, and what the app said it knows.
+                let known = matches!(fault, Fault::Unauthorized { .. } | Fault::Said(_));
+                if matches!(fault, Fault::Unreached(_)) || opens && !known {
+                    failed = Some(fault.line());
                 }
                 fault.answer(id)
             }
@@ -393,8 +390,12 @@ impl Bridge {
             state.flights.remove(&id.to_string());
         }
         drop(state);
-        if whole {
-            self.say(&line);
+        if !whole {
+            return;
+        }
+        self.say(&line);
+        if let Some(why) = failed.filter(|_| !self.told.swap(true, Ordering::Relaxed)) {
+            self.app.failed(&why);
         }
     }
 
@@ -600,7 +601,7 @@ impl Bridge {
         if lock(&self.state).changes != changes {
             return Ok(true);
         }
-        let Some(new) = self.app.ask().map_err(Fault::Broken)? else { return Ok(false) };
+        let Some(new) = self.app.ask().map_err(Fault::Said)? else { return Ok(false) };
         let mut state = lock(&self.state);
         let old = std::mem::replace(&mut state.address, new);
         let moved = old.url != state.address.url;
@@ -728,7 +729,7 @@ impl Bridge {
         flights.values().chain(&ear).for_each(|flight| flight.cut());
         if let Some(Session { id: Some(id), version }) = session {
             let head = Head { session: Some(id), version, mirrored: Vec::new() };
-            Client::new(&address.url).end(&address, &head, GRACE);
+            Client::new(&address.url).end(&address, &head, END_LIMIT);
         }
     }
 }
@@ -938,10 +939,7 @@ mod tests {
         assert_eq!(refused["error"]["message"], line);
         assert_eq!(agent.ask(HELLO)["error"]["message"], "Switched off");
         agent.go();
-        assert!(
-            agent.failed.try_iter().all(|why| why == "Switched off"),
-            "a sign-in is no failure"
-        );
+        assert!(agent.failed.try_recv().is_err(), "a missing sign-in is no failure");
     }
 
     /// Headers that end are asked for before the server is.
