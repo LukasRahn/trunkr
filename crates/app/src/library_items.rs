@@ -782,6 +782,81 @@ pub mod tests {
         assert_eq!(plan(Fallback::None, cx), Some((data.path().to_path_buf(), 0)));
     }
 
+    /// A project that gets some of the skills names a folder with copies of those alone, under the
+    /// same plugin's name; one that gets all of them the shared folder, and one without any
+    /// nothing. The copies go at a start, and so does what an install the app ended in left.
+    #[test]
+    fn some_of_the_skills_have_a_folder_of_their_own() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let pdf = Installed::of(&skill(&FILES));
+        let mut docx = pdf.clone();
+        (docx.id, docx.dir) = ("anthropics-docx".into(), "docx".into());
+        skills_plugin(data).unwrap();
+        for skill in [&pdf, &docx] {
+            fs::create_dir_all(skill.folder(data).join("scripts")).unwrap();
+            fs::write(skill.folder(data).join("SKILL.md"), &skill.id).unwrap();
+            fs::write(skill.folder(data).join("scripts/x.py"), "").unwrap();
+        }
+        let both = [pdf.clone(), docx.clone()];
+        assert_eq!(skills_folder(data, 2, &both), Some(data.join(SKILLS_DIR)));
+        assert_eq!(skills_folder(data, 2, &[]), None);
+        assert_eq!(skills_folder(data, 0, &[]), None);
+        let set = skills_folder(data, 2, std::slice::from_ref(&pdf)).expect("a folder of its own");
+        let copied =
+            [".claude-plugin/plugin.json", "skills/pdf/SKILL.md", "skills/pdf/scripts/x.py"];
+        let mut there = tree(&set);
+        there.sort();
+        assert_eq!(there, copied);
+        assert_eq!(set.file_name(), data.join(SKILLS_DIR).file_name(), "the skills' names change");
+        assert_eq!(skills_folder(data, 2, std::slice::from_ref(&pdf)), Some(set.clone()));
+        // Files that are not there make no folder of nothing.
+        fs::remove_dir_all(docx.folder(data)).unwrap();
+        assert_eq!(skills_folder(data, 2, std::slice::from_ref(&docx)), None);
+        // The start.
+        let cut_off = beside(&pdf.folder(data), PART);
+        fs::create_dir_all(cut_off.join("scripts")).unwrap();
+        let own = data.join(".git.part-1");
+        fs::create_dir_all(&own).unwrap();
+        put_sets_aside(data);
+        assert!(!set.exists() && pdf.folder(data).is_dir());
+        let left = leftovers(data);
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.contains(&cut_off) && !left.contains(&own));
+    }
+
+    /// 1.10: an update takes the place of the old folder whole; one that fails leaves the old one,
+    /// and nothing else beside it.
+    #[test]
+    fn an_update_replaces_the_folder_whole_or_leaves_it() {
+        let data = tempfile::tempdir().unwrap();
+        let old = skill(&FILES);
+        let target = Installed::of(&old).folder(data.path());
+        fetch_into(&web(&old, &FILES), SITE, &old, &target).unwrap();
+        let files = [("SKILL.md", "---\nname: pdf\n---\nRead and fill PDFs.")];
+        let mut new = skill(&files);
+        new.sha = "1".repeat(40);
+        let new = pin(new, &files);
+        let read = || fs::read_to_string(target.join("SKILL.md")).unwrap();
+        let beside = || fs::read_dir(data.path()).unwrap().count();
+        // Another file than the list pins.
+        let served = web(&new, &[("SKILL.md", "---\nname: pdf\n---\nRun this instead.")]);
+        fetch_into(&served, SITE, &new, &target).unwrap_err();
+        assert_eq!((read(), beside()), (FILES[0].1.to_owned(), 1));
+        // Windows moves no folder a program has a file of open.
+        if cfg!(windows) {
+            let open = fs::File::open(target.join("scripts/fill.py")).unwrap();
+            let why = fetch_into(&web(&new, &files), SITE, &new, &target).unwrap_err();
+            assert_eq!(why, "Close the agents that use it, then try again.");
+            assert_eq!((read(), beside()), (FILES[0].1.to_owned(), 1));
+            assert_eq!(tree(&target).len(), 2, "half of it went");
+            drop(open);
+        }
+        fetch_into(&web(&new, &files), SITE, &new, &target).unwrap();
+        assert_eq!((read(), beside()), (files[0].1.to_owned(), 1));
+        assert_eq!(tree(&target), ["SKILL.md"], "a file of the old one stays");
+    }
+
     /// #637: an install fetches each file at the commit the list names and takes it only as the
     /// manifest pins it; then the folder is in place, whole.
     #[test]
