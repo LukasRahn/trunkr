@@ -138,12 +138,27 @@ impl Git {
         if own.is_none() || pushed || branches.here.as_ref() != Some(&full) {
             return NamedBranch::Never;
         }
+        match self.follows(&at.root, made) {
+            Some(false) => {}
+            Some(true) => return NamedBranch::Never,
+            None => return NamedBranch::Later,
+        }
         let name = free_folder(name, |name| !is_free(&branches, name));
         let args = ["branch", "-m", "--", made, &name];
         match self.write(&Call::new(&args, &at.root, &WRITE)) {
             Ok(out) if out.code == 0 => NamedBranch::Done(name),
             _ => NamedBranch::Later,
         }
+    }
+
+    /// Whether the settings name a branch of a remote for the local branch `name`: a repository that
+    /// keeps track of its main branch alone (`clone --depth`) has no other sign of a push. `None`:
+    /// git did not say.
+    fn follows(&self, root: &str, name: &str) -> Option<bool> {
+        let key = format!("branch.{name}.merge");
+        let out = self.run(&Call::new(&["config", "--get", &key], root, &LOCAL)).ok()?;
+        // 1: there is no such setting.
+        matches!(out.code, 0 | 1).then_some(out.code == 0)
     }
 
     /// Deletes a local branch whose commits are all in another one.

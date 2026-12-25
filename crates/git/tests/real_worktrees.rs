@@ -165,6 +165,14 @@ fn a_made_branch_gets_its_name_once_and_only_while_nobody_goes_by_the_old_one() 
         assert_eq!(git.name_branch(&path, name, "fix-it"), NamedBranch::Never);
         assert_eq!(on(&path), name);
     }
+    // The same where the repository keeps track of no other branch than main.
+    plain(&dir, &["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"]);
+    let six = make("work-6");
+    plain(there(&six), &["push", "-q", "-u", "origin", "work-6"]);
+    let refs = plain(&dir, &["for-each-ref", "refs/remotes/origin/work-6"]);
+    assert_eq!(refs, "", "git tells of the push elsewhere too");
+    assert_eq!(git.name_branch(&six, "work-6", "fix-it"), NamedBranch::Never);
+    assert_eq!(on(&six), "work-6");
     let five = make("work-5");
     plain(there(&five), &["checkout", "-q", "-b", "own"]);
     assert_eq!(git.name_branch(&five, "work-5", "fix-it"), NamedBranch::Never);
