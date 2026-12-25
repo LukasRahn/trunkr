@@ -25,9 +25,9 @@ struct Start {
     profile: Option<String>,
 }
 
-struct Two {
-    tmp: tempfile::TempDir,
-    work: PathBuf,
+pub(in crate::workspace) struct Two {
+    pub(in crate::workspace) tmp: tempfile::TempDir,
+    pub(in crate::workspace) work: PathBuf,
     starts: Arc<Mutex<Vec<Start>>>,
 }
 
@@ -41,12 +41,12 @@ impl Two {
     }
 }
 
-type Cx = VisualTestContext;
+pub(in crate::workspace) type Cx = VisualTestContext;
 
 /// A window with panes 1 and 2 in a folder of a home of its own, accounts "Work" and "Play" of
 /// Claude Code and "Shop" of Codex. Claude Code reported its conversation in pane 1, which is under
 /// System. What starts from here on runs nothing and is noted.
-fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
+pub(in crate::workspace) fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("shop");
     std::fs::create_dir(&work).unwrap();

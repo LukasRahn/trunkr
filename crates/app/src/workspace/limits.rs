@@ -1,0 +1,271 @@
+//! A pane's agent met its plan's limit. What the agent reports, or that its turn ended, is only a
+//! hint: any program in the pane can print the same. The proof is in the agent's own record
+//! (`trunkr_pulse::limits`, `codex::turn_end`), which is looked at a few times, as its last rows
+//! may come after the hint. OpenCode has none to look at; its report counts.
+//!
+//! A proven hit marks the account as full (`crate::agents`), is told once, and the pane needs the
+//! user until its agent works again. While a look runs the end of the turn is not told: what the
+//! look finds says whether it was one.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{Context, Window};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::accounts::account_key;
+use trunkr_pulse::codex::{TurnEnd, turn_end};
+use trunkr_pulse::display::Notice;
+use trunkr_pulse::failover::reset_line;
+use trunkr_pulse::limits::{Hit, claude_hit, opencode_hit};
+use trunkr_pulse::state::AgentState;
+use trunkr_pulse::{Agent, Key, PulseInfo, Status};
+use trunkr_ui::mono_ms;
+
+use super::Workspace;
+use crate::agents;
+
+/// When the agent's record is looked at, after the hint.
+const LOOKS: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_millis(300),
+    Duration::from_millis(1000),
+    Duration::from_millis(3000),
+];
+/// How long before the hint the row that proves it may have been written.
+const BEFORE_MS: u64 = 60_000;
+
+/// What the workspace keeps of a pane and its plan's limit.
+#[derive(Default)]
+pub(super) struct PaneLimit {
+    /// The looks started so far: only the latest one's answer is taken.
+    looks: u64,
+    /// It is still under way.
+    looking: bool,
+    /// What is told of the turn's end if no limit ended it.
+    kept: Option<Notice>,
+    met: Option<Met>,
+}
+
+/// The agent stopped at the limit and has not worked since.
+struct Met {
+    /// When it resets, if anybody knows.
+    until: Option<u64>,
+}
+
+impl PaneLimit {
+    /// The agent works again, or is gone: whether there was a limit until now.
+    pub(super) fn over(&mut self) -> bool {
+        self.looks += 1;
+        (self.looking, self.kept) = (false, None);
+        self.met.take().is_some()
+    }
+
+    /// While a look runs, `notice` of the turn's end waits for what it finds.
+    pub(super) fn hold(&mut self, notice: Notice) -> Option<Notice> {
+        if !self.looking {
+            return Some(notice);
+        }
+        self.kept = Some(notice);
+        None
+    }
+
+    pub(super) fn is_met(&self) -> bool {
+        self.met.is_some()
+    }
+}
+
+impl Workspace {
+    /// Pane `pane`'s agent has the new status `info`: whether it speaks of a limit, and whether the
+    /// agent is past one. Codex's turns end in [`Self::codex_turn_over`]. Before the pane's marks
+    /// follow: until then they say when the turn began.
+    pub(super) fn limit_status(
+        &mut self,
+        pane: PaneId,
+        info: &PulseInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quit.under_way || !crate::pulse::enabled(cx) {
+            return;
+        }
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.launch.ssh.is_none()) else { return };
+        let gone = info.key == Some(Key::Idle)
+            || info.status == Status::Exited && info.agent != Agent::Program;
+        let works = info.status == Status::Working && !info.limit;
+        if (gone || works) && p.limit.over() {
+            cx.notify();
+        }
+        let worked = p.pulse.since.filter(|(state, _)| *state == AgentState::Working);
+        match info.agent {
+            Agent::Claude if info.limit => self.look_at_claude(pane, info, cx),
+            Agent::OpenCode if info.limit => {
+                if let Some(hit) = opencode_hit(info, epoch_now_ms()) {
+                    self.limit_met(pane, &hit, window, cx);
+                }
+            }
+            Agent::Claude | Agent::OpenCode if info.status == Status::Done && !info.failed => {
+                let Some((_, since)) = worked else { return };
+                let took = (mono_ms() as i64).saturating_sub(since).max(0) as u64;
+                self.turn_was_fine(pane, info.agent, epoch_now_ms().saturating_sub(took), cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Claude Code says that a turn ended on too many requests: its plan's limit, or a rush that
+    /// passes. A kept terminal says so again at an attach, long after.
+    fn look_at_claude(&mut self, pane: PaneId, info: &PulseInfo, cx: &mut Context<Self>) {
+        // One look finds the newest word, however often the hint comes.
+        let Some(p) = self.panes.get(&pane).filter(|p| !p.limit.looking) else { return };
+        let account = self.running_account(p, Agent::Claude.name());
+        let account = account.filter(|_| p.account_error.is_none());
+        let side = self.launcher.side(Agent::Claude, account);
+        let Some((root, sid)) = side.map(|side| side.folder).zip(info.sid.clone()) else { return };
+        let held = p.view.read(cx).held(AgentState::Done);
+        let since = epoch_now_ms().saturating_sub(held + BEFORE_MS) as f64;
+        let look = move || claude_hit(&root, &sid, since).map_or(TurnEnd::Open, TurnEnd::Limit);
+        self.look_for_end(pane, SystemTime::now(), look, cx);
+    }
+
+    /// The turn that began at `began` in pane `pane`'s Codex is over, says its status.
+    pub(super) fn codex_turn_over(
+        &mut self,
+        pane: PaneId,
+        began: SystemTime,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(started) = self.panes.get(&pane).map(|p| p.started) else { return };
+        if let Some((home, turn)) = self.codex_look(pane, started, began) {
+            self.look_for_end(pane, began, move || turn_end(&home, &turn), cx);
+        }
+    }
+
+    /// Looks off the UI thread how the turn of `began` ended, until `look` can tell or the last of
+    /// [`LOOKS`] is over.
+    fn look_for_end(
+        &mut self,
+        pane: PaneId,
+        began: SystemTime,
+        look: impl Fn() -> TurnEnd + Send + Sync + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        p.limit.looks += 1;
+        p.limit.looking = true;
+        let (started, number) = (p.started, p.limit.looks);
+        let (look, main) = (Arc::new(look), self.main_window);
+        cx.spawn(async move |this, cx| {
+            let mut end = TurnEnd::Open;
+            let mut waited = Duration::ZERO;
+            for at in LOOKS {
+                if at > waited {
+                    cx.background_executor().timer(at - waited).await;
+                    waited = at;
+                    // The agent may have gone on meanwhile.
+                    let still = this.read_with(cx, |ws, _| {
+                        let p = ws.panes.get(&pane).filter(|p| p.started == started);
+                        p.is_some_and(|p| p.limit.looks == number)
+                    });
+                    if !still.unwrap_or(false) {
+                        return;
+                    }
+                }
+                let look = look.clone();
+                end = cx.background_executor().spawn(async move { look() }).await;
+                if end != TurnEnd::Open {
+                    break;
+                }
+            }
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| {
+                    let p = ws.panes.get_mut(&pane).filter(|p| p.started == started);
+                    let Some(p) = p.filter(|p| p.limit.looks == number) else { return };
+                    p.limit.looking = false;
+                    let kept = p.limit.kept.take();
+                    if !ws.quit.under_way {
+                        ws.turn_ended(pane, began, end, kept, window, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    /// The look at the turn of `began` found `end`; `kept` was not told until now.
+    fn turn_ended(
+        &mut self,
+        pane: PaneId,
+        began: SystemTime,
+        end: TurnEnd,
+        kept: Option<Notice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match end {
+            TurnEnd::Limit(hit) => return self.limit_met(pane, &hit, window, cx),
+            // Whose it is nobody can tell, only that the account they share is full.
+            TurnEnd::LimitNearby(hit) if !agents::knows_hit(&hit, cx) => {
+                self.account_full(pane, &hit, cx);
+                let line = reset_line(hit.until, epoch_now_ms());
+                self.tell_limit(pane, "Codex limit reached".into(), line, window, cx);
+            }
+            TurnEnd::Fine => {
+                let began = began.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+                self.turn_was_fine(pane, Agent::Codex, began as u64, cx);
+            }
+            TurnEnd::LimitNearby(_) | TurnEnd::Broken | TurnEnd::Open => {}
+        }
+        if let Some(notice) = kept {
+            self.tell_notice(pane, notice, window, cx);
+        }
+    }
+
+    /// Pane `pane`'s agent met `hit`: it waits there from now on. One that is known, as a kept
+    /// terminal says it again, is not told again; OpenCode tries on and names another time.
+    fn limit_met(&mut self, pane: PaneId, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        let waits = p.limit.met.replace(Met { until: hit.until }).is_some();
+        cx.notify();
+        if !agents::knows_hit(hit, cx) {
+            self.account_full(pane, hit, cx);
+            if !waits {
+                let line = format!("Limit reached. {}", reset_line(hit.until, epoch_now_ms()));
+                self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+            }
+        }
+        self.keep_blinking(window, cx);
+    }
+
+    fn account_full(&self, pane: PaneId, hit: &Hit, cx: &mut Context<Self>) {
+        if let Some(key) = self.plan_of(pane, hit.agent) {
+            agents::met_limit(&key, hit, cx);
+        }
+    }
+
+    fn turn_was_fine(&self, pane: PaneId, agent: Agent, began: u64, cx: &mut Context<Self>) {
+        if let Some(key) = self.plan_of(pane, agent) {
+            agents::finished_turn(&key, began, cx);
+        }
+    }
+
+    /// The account whose plan `agent` uses in pane `pane`.
+    fn plan_of(&self, pane: PaneId, agent: Agent) -> Option<String> {
+        let p = self.panes.get(&pane)?;
+        // Without its account a pane runs as System.
+        let account = self.running_account(p, agent.name()).filter(|_| p.account_error.is_none());
+        Some(account_key(agent.name(), account))
+    }
+
+    /// Why pane `pane` needs the user while its agent waits at its limit.
+    pub(super) fn limit_line(&self, pane: PaneId) -> Option<String> {
+        let met = self.panes.get(&pane)?.limit.met.as_ref()?;
+        let now = epoch_now_ms();
+        let until = met.until.filter(|&until| until > now);
+        let resets = until.map(|_| reset_line(until, now).replacen('R', " \u{b7} r", 1));
+        Some(format!("Limit reached{}", resets.unwrap_or_default()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

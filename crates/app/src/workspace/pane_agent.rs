@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::{Action, App, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use trunkr_core::agents::{AgentDef, find, of_line};
+use trunkr_core::agents::{AgentDef, StateFrom, find, of_line};
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
@@ -65,6 +65,23 @@ impl Workspace {
         }
         let line = self.launcher.start_command(launch, &self.workspace_launch(pane, cx))?;
         of_line(&line)
+    }
+
+    /// The start command of pane `pane` started `def`: its title says of that one what the catalog
+    /// tells.
+    pub(super) fn started_with(
+        &mut self,
+        pane: PaneId,
+        def: Option<&'static AgentDef>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        p.by_line = def;
+        let rule = def.and_then(|def| match &def.state {
+            StateFrom::Title(rule) => Some(rule),
+            _ => None,
+        });
+        p.view.update(cx, |view, _| view.read_title_by(rule));
     }
 
     /// Which agent pane `pane` is for: the one that reported, else Codex by the pane's title, else

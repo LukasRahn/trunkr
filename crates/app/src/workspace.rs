@@ -24,6 +24,7 @@ mod helpers;
 mod hints;
 mod home;
 mod host_paste;
+mod limits;
 mod memory;
 mod messages;
 pub(crate) mod onboarding;
@@ -266,6 +267,8 @@ struct Pane {
     account_error: Option<String>,
     /// Its agent's model and queued prompts, for its header's tooltip and its menu.
     agent: agent::PaneAgent,
+    /// Whether its agent met the limit of its plan.
+    limit: limits::PaneLimit,
     /// An SSH pane's target, which its header's tooltip names in place of the folder.
     ssh_label: Option<String>,
     /// Where its saved SSH profile connected as it started (`ssh::connection_of`): an image is
@@ -837,7 +840,7 @@ impl Workspace {
         // Only now is it known which project's start command each pane got.
         let of_pane = |(id, p): (&PaneId, &Pane)| (*id, this.agent_by_line(*id, &p.launch, cx));
         for (id, def) in this.panes.iter().map(of_pane).collect::<Vec<_>>() {
-            this.panes.get_mut(&id).into_iter().for_each(|p| p.by_line = def);
+            this.started_with(id, def, cx);
         }
         this.launcher.set_agents(crate::agents::found(cx));
         Self::follow_tabs(cx);
@@ -1265,12 +1268,13 @@ impl Workspace {
         let pane = Pane {
             view,
             launch,
-            by_line,
+            by_line: None,
             cwd,
             git,
             pulse,
             account_error,
             agent: agent::PaneAgent::resuming(resumed),
+            limit: limits::PaneLimit::default(),
             ssh_label,
             ssh_connection,
             refusal,
@@ -1280,6 +1284,7 @@ impl Workspace {
             _events: events,
         };
         self.panes.insert(id, pane);
+        self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
         self.watch_codex(id, false, cx);

@@ -20,12 +20,12 @@ use trunkr_pulse::display;
 use trunkr_pulse::queue;
 use trunkr_pulse::state::{self, AgentState, shown_state, state_line};
 use trunkr_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
-use trunkr_pulse::{PulseInfo, notify_channel};
+use trunkr_pulse::{Channel, PulseInfo, notify_channel};
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{MarkShape, Tip, mono_ms};
 
-use super::Workspace;
 use super::parts::Part;
+use super::{Message, Workspace};
 use crate::pulse::PulseSettings;
 
 /// How often the waits are checked for the ten-minute reminder.
@@ -185,8 +185,8 @@ impl Workspace {
     }
 
     /// What the user reads of pane `id`'s agent, the one reading for every mark, frame, list and
-    /// count: it needs them while a move to another account or agent waits there, else what its
-    /// status says.
+    /// count: it needs them while it waits at its plan's limit or on its way to another account,
+    /// else what its status says.
     pub(super) fn pane_state(&self, id: PaneId, cx: &App) -> Option<AgentState> {
         if self.failover_holds(id) {
             return Some(AgentState::NeedsYou);
@@ -199,9 +199,9 @@ impl Workspace {
     /// The status was switched off: every mark goes, and no wait is left to be reminded of. A pane
     /// has a state again with its agent's next report.
     pub(super) fn drop_states(&mut self, cx: &mut Context<Self>) {
-        for PanePulse { last, since, wait, seen, last_notice, .. } in
-            self.panes.values_mut().map(|pane| &mut pane.pulse)
-        {
+        for pane in self.panes.values_mut() {
+            pane.limit.over();
+            let PanePulse { last, since, wait, seen, last_notice, .. } = &mut pane.pulse;
             (*last, *since, *wait) = (None, None, None);
             (*seen, *last_notice) = (false, None);
         }
@@ -210,8 +210,16 @@ impl Workspace {
 
     /// What pane `id`'s `state` says on hover ("Needs you: wants your approval, 4 min").
     pub(super) fn state_tip(&self, id: PaneId, state: AgentState, cx: &App) -> String {
-        let doing = self.pulse_of(id, cx).and_then(|info| state::doing(&info));
+        let doing = self.pane_doing(id, cx);
         state_line(state, doing.as_deref(), self.held_ms(id, mono_ms()).unwrap_or(0))
+    }
+
+    /// What stands behind pane `id`'s state ([`state::doing`]), or that its plan is used up.
+    pub(super) fn pane_doing(&self, id: PaneId, cx: &App) -> Option<String> {
+        match self.limit_line(id) {
+            Some(line) => Some(line[..1].to_lowercase() + &line[1..]),
+            None => self.pulse_of(id, cx).and_then(|info| state::doing(&info)),
+        }
     }
 
     /// Asks again every [`SWEEP`] whether a pane has been blocked on the user for too long.
@@ -285,13 +293,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.limit_status(id, info, window, cx);
         self.agent_status(id, info, cx);
         self.follow_agent(id, info, window, cx);
         if info.agent == trunkr_pulse::Agent::Codex {
             self.offer_codex_tools(id, cx);
         }
         let info = Some(info);
-        let watched = self.is_watched(id);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let drawn = |p: &PanePulse| (p.wait, p.since, p.seen);
         let before = drawn(&pane.pulse);
@@ -326,23 +334,15 @@ impl Workspace {
             self.agent_rested(id, cx);
         }
         if let Some(notice) = notice {
-            let asks = notice.kind == Kind::NeedsYou;
-            let (pulse, kind) = (settings(cx), notice.kind);
-            let active = window.is_window_active();
-            // With the status off a line that says one is forged: it tells nobody anything. What a
-            // helper finished goes to the agent that started it, not to the user.
-            let quiet = !pulse.enabled() || kind == Kind::Done && self.reports_to_agent(id, cx);
-            if !quiet && let Some(pane) = self.panes.get_mut(&id) {
-                let channel = notify_channel(&pulse.0, active, watched);
-                let last = &mut pane.pulse.last_shown;
-                let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
-                self.raise(id, notice, channel, watched && active, cx);
-                // A pane that came to need the user rings the bell (#687).
-                self.bell_rings += usize::from(asks);
-                // A finished pane sounds only where the user does not look (#758).
-                if asks || !(watched && active) {
-                    self.sound(kind, cx);
-                }
+            let kind = notice.kind;
+            let ends = kind != Kind::NeedsYou;
+            let held = self.panes.get_mut(&id).filter(|_| ends).map(|pane| &mut pane.limit);
+            let notice = match held {
+                Some(limit) => limit.hold(notice),
+                None => Some(notice),
+            };
+            if let Some(notice) = notice {
+                self.tell_notice(id, notice, window, cx);
             }
             // Agents make worktrees in their turns.
             if kind == Kind::Done {
@@ -357,6 +357,56 @@ impl Workspace {
         } else {
             self.notify_part(Part::Card(id), cx);
         }
+    }
+
+    /// Tells the user `notice` about pane `id`, where they will see it, with its sound.
+    pub(super) fn tell_notice(
+        &mut self,
+        id: PaneId,
+        notice: display::Notice,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (pulse, kind) = (settings(cx), notice.kind);
+        let (active, watched) = (window.is_window_active(), self.is_watched(id));
+        let asks = kind == Kind::NeedsYou;
+        // With the status off a line that says one is forged: it tells nobody anything. What a
+        // helper finished goes to the agent that started it, not to the user.
+        if !pulse.enabled() || kind == Kind::Done && self.reports_to_agent(id, cx) {
+            return;
+        }
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        let channel = notify_channel(&pulse.0, active, watched);
+        let last = &mut pane.pulse.last_shown;
+        let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
+        self.raise(id, notice, channel, watched && active, cx);
+        // A pane that came to need the user rings the bell (#687).
+        self.bell_rings += usize::from(asks);
+        // A finished pane sounds only where the user does not look (#758).
+        if asks || !(watched && active) {
+            self.sound(kind, cx);
+        }
+    }
+
+    /// Tells the user that the limit of pane `id`'s plan is reached, with all that goes with a pane
+    /// that came to need them. It asks nothing that looking there would show, so it is a message in
+    /// any case.
+    pub(super) fn tell_limit(
+        &mut self,
+        id: PaneId,
+        title: String,
+        line: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = window.is_window_active();
+        if notify_channel(&settings(cx).0, active, self.is_watched(id)) == Some(Channel::Os) {
+            self.notify_system(id, title.clone(), line.clone(), cx);
+        }
+        let waits = self.failover_holds(id);
+        self.say(Message::failed(title, line).pane(id).counted(waits), cx);
+        self.bell_rings += 1;
+        self.sound(Kind::NeedsYou, cx);
     }
 
     /// Whether what pane `id` finishes goes to an agent: one started it, is still there, and the
