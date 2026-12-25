@@ -655,6 +655,32 @@ mod tests {
         assert!(plain(&shop, &["branch", "--list", "fix"]).ends_with("fix"));
     }
 
+    /// Text typed into a file of the worktree and not saved is lost with it: the question says so,
+    /// also where that began while it was up.
+    #[gpui::test]
+    fn an_unsaved_file_is_asked_about(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let ([_, fix], view, cx) = with_worktree(&root, cx);
+        change(&view, cx, |ws, window, cx| {
+            let id = ws.files_id(2).unwrap();
+            ws.open_path(2, &id, "a.txt".into(), None, None, window, cx);
+        });
+        let files = cx.update(|_, cx| view.read(cx).files.clone().unwrap());
+        let doc = cx.update(|_, cx| files.read(cx).doc_for_test());
+        cx.update(|_, cx| assert_eq!(doc.read(cx).path(), Some("a.txt")));
+        ask(&view, &fix, cx);
+        assert!(!says_line(&asked(cx), "These are lost:"));
+        cx.update(|_, cx| doc.update(cx, |doc, cx| doc.type_text("x", cx)));
+        yes(cx);
+        assert!(Path::new(&fix).exists(), "the typed text went without a word");
+        let lines = asked(cx);
+        assert!(says_line(&lines, "a.txt is not saved."), "{lines:?}");
+        yes(cx);
+        until(&view, cx, |ws| ws.projects.removing.is_empty());
+        assert!(!Path::new(&fix).exists());
+        cx.update(|_, cx| assert_eq!(doc.read(cx).path(), None));
+    }
+
     /// A pane of another project's tab works in the folder: it is named, and nothing is asked.
     #[gpui::test]
     fn a_pane_from_elsewhere_keeps_the_worktree(cx: &mut TestAppContext) {
