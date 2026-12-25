@@ -458,7 +458,8 @@ impl FilesPanel {
         .detach();
     }
 
-    /// Looks again every [`POLL`] while the panel shows or a file is open; stops otherwise.
+    /// Looks again every [`POLL`] while the panel shows or a file is open; stops otherwise. While the
+    /// app is behind another it waits: the next look after that sees what came meanwhile.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let wanted = self.root.is_some() && (self.shown || self.doc.read(cx).is_open());
         if !wanted {
@@ -482,6 +483,7 @@ impl FilesPanel {
     }
 
     fn look(&self, cx: &App) -> Option<Look> {
+        cx.active_window()?;
         let root = self.root.clone()?;
         let file = self.doc.read(cx).clean_file();
         Some(Look { generation: self.generation, root, dirs: self.open_dirs(), file })

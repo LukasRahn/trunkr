@@ -474,7 +474,8 @@ impl MemoryPanel {
         }
     }
 
-    /// Watches the folder on screen: while the panel shows it, or a note of it is open.
+    /// Watches the folder on screen: while the panel shows it, or a note of it is open. While the app
+    /// is behind another it waits: the next look after that sees what came meanwhile.
     fn rewatch(&mut self, cx: &mut Context<Self>) {
         let wanted = self
             .bucket
@@ -489,6 +490,10 @@ impl MemoryPanel {
             cx.spawn(async move |this, cx| {
                 let mut last = None;
                 loop {
+                    if last.is_some() && cx.update(|cx| cx.active_window().is_none()) {
+                        cx.background_executor().timer(WATCH_EVERY).await;
+                        continue;
+                    }
                     let at = dir.clone();
                     let now = cx.background_executor().spawn(async move { signature(&at) }).await;
                     if last.as_ref().is_some_and(|l| *l != now)
