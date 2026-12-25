@@ -1,0 +1,674 @@
+//! What the pane asks WebView2's dev tools protocol for: a script's value from a world of the
+//! app's own, a picture of the page and its console. Each is asked for once, by the app; nothing
+//! of it stays switched on, and a page has no way to call back. What comes is the page's word.
+//!
+//! The runtime's callbacks may run inside gpui's own work, so `done` never touches gpui.
+
+use std::cell::RefCell;
+use std::io::Cursor;
+use std::rc::Rc;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
+    take_pwstr,
+};
+use windows::core::{HSTRING, PWSTR};
+
+use super::guard::Done;
+
+/// The longest side of a picture, in its own pixels.
+const PICTURE_MAX: f64 = 1600.0;
+/// What a picture has around an element, in CSS pixels.
+const AROUND: f64 = 16.0;
+/// How many lines of the console are kept, the last ones, and how much of each, in characters.
+const LINES: usize = 100;
+const LINE: usize = 1000;
+
+/// Asks for `method`; `done` gets its answer, `None` where there is none.
+fn call(
+    view: &ICoreWebView2,
+    method: &str,
+    params: Value,
+    done: impl FnOnce(Option<Value>) + 'static,
+) {
+    let answer = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |ok, answer| {
+        done(ok.ok().and_then(|()| serde_json::from_str(&answer).ok()));
+        Ok(())
+    }));
+    let (method, params) = (HSTRING::from(method), HSTRING::from(params.to_string()));
+    // A call that is refused at once drops its handler, and whoever waits hears of that.
+    let _ = unsafe { view.CallDevToolsProtocolMethod(&method, &params, &answer) };
+}
+
+/// The value of `js`, a text or the promise of one, in the app's own world of the page: it shares
+/// the page's elements, not its variables. `None` where it has none, and once the page went.
+pub fn run(view: &ICoreWebView2, js: String, done: Done<Option<String>>) {
+    let page = view.clone();
+    call(view, "Page.getFrameTree", json!({}), move |tree| {
+        let frame = tree.and_then(|t| Some(t.pointer("/frameTree/frame/id")?.as_str()?.to_owned()));
+        let Some(frame) = frame else { return done(None) };
+        let world = json!({ "frameId": frame, "worldName": "trunkr" });
+        let next = page.clone();
+        call(&page, "Page.createIsolatedWorld", world, move |world| {
+            let id = world.and_then(|w| w.get("executionContextId")?.as_i64());
+            let Some(id) = id else { return done(None) };
+            let ask = json!({
+                "expression": js, "contextId": id, "awaitPromise": true, "returnByValue": true,
+            });
+            call(&next, "Runtime.evaluate", ask, move |value| {
+                let failed = |v: &Value| v.get("exceptionDetails").is_some();
+                let value = value.filter(|v| !failed(v));
+                done(value.and_then(|v| Some(v.pointer("/result/value")?.as_str()?.to_owned())));
+            });
+        });
+    });
+}
+
+/// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the viewport,
+/// CSS pixels) with a little around it, or all. `None` where the page shows nothing of it.
+pub fn picture(view: &ICoreWebView2, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+    let page = view.clone();
+    call(view, "Page.getLayoutMetrics", json!({}), move |metrics| {
+        let clip = metrics.and_then(|m| clip_of(&m, at));
+        let Some(clip) = clip else { return done(None) };
+        let again = page.clone();
+        capture(&page, clip, 1.0, move |png| {
+            let longest = png.as_deref().and_then(longest_side);
+            match longest.filter(|side| *side > PICTURE_MAX) {
+                // Its size is known only now: it has the screen's own pixels.
+                Some(side) => capture(&again, clip, PICTURE_MAX / side, done),
+                None => done(png),
+            }
+        });
+    });
+}
+
+/// The part of the page to take, from its document's corner in the screen's own measure, by what
+/// the engine says of the viewport.
+fn clip_of(metrics: &Value, at: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let number = |path: &str| metrics.pointer(path)?.as_f64();
+    let layout = |name: &str| number(&format!("/cssLayoutViewport/{name}"));
+    let (width, height) = (layout("clientWidth")?, layout("clientHeight")?);
+    let zoom = number("/cssVisualViewport/zoom").unwrap_or(1.0);
+    let [x, y, w, h] = at.unwrap_or([0.0, 0.0, width, height]);
+    let around = if at.is_some() { AROUND } else { 0.0 };
+    let (left, top) = ((x - around).max(0.0), (y - around).max(0.0));
+    let (right, bottom) = ((x + w + around).min(width), (y + h + around).min(height));
+    let shows = right - left >= 1.0 && bottom - top >= 1.0;
+    let place = [left + layout("pageX")?, top + layout("pageY")?, right - left, bottom - top];
+    shows.then(|| place.map(|n| n * zoom))
+}
+
+fn capture(
+    view: &ICoreWebView2,
+    [x, y, width, height]: [f64; 4],
+    scale: f64,
+    done: impl FnOnce(Option<Vec<u8>>) + 'static,
+) {
+    let clip = json!({ "x": x, "y": y, "width": width, "height": height, "scale": scale });
+    call(view, "Page.captureScreenshot", json!({ "format": "png", "clip": clip }), |shot| {
+        let png = shot.and_then(|shot| {
+            base64::engine::general_purpose::STANDARD.decode(shot.get("data")?.as_str()?).ok()
+        });
+        done(png);
+    });
+}
+
+fn longest_side(png: &[u8]) -> Option<f64> {
+    let reader = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
+    reader.into_dimensions().ok().map(|(w, h)| f64::from(w.max(h)))
+}
+
+/// A page's console while the app listens to it. The engine keeps what it got since the page loaded
+/// and hands it over as it is switched on. It is switched off again at once, as some sites take a
+/// page with it on for a robot; only a script of [`run`] that still waits holds that up, which it
+/// would end.
+#[derive(Default)]
+pub struct Console {
+    heard: Rc<RefCell<Vec<(f64, String)>>>,
+    ears: RefCell<Vec<(ICoreWebView2DevToolsProtocolEventReceiver, i64)>>,
+}
+
+impl Console {
+    /// The last errors and warnings since the page loaded, the oldest first. `stays`: whether to
+    /// leave it on for now.
+    pub fn read(
+        self: &Rc<Self>,
+        view: &ICoreWebView2,
+        stays: impl Fn() -> bool + 'static,
+        done: Done<Vec<String>>,
+    ) {
+        if self.ears.borrow().is_empty() {
+            self.listen(view);
+        }
+        let (page, console) = (view.clone(), self.clone());
+        call(view, "Runtime.enable", json!({}), move |_| {
+            let next = page.clone();
+            // What the engine kept comes before its answer.
+            call(&page, "Log.enable", json!({}), move |_| {
+                let mut lines = console.heard.borrow().clone();
+                if !stays() {
+                    console.off(&next);
+                }
+                lines.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+                let last = lines.len().saturating_sub(LINES);
+                done(lines.into_iter().skip(last).map(|(_, line)| line).collect());
+            });
+        });
+    }
+
+    fn listen(&self, view: &ICoreWebView2) {
+        const EVENTS: [&str; 3] =
+            ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded"];
+        for event in EVENTS {
+            let ear = unsafe { view.GetDevToolsProtocolEventReceiver(&HSTRING::from(event)) };
+            let Ok(ear) = ear else { continue };
+            let lines = self.heard.clone();
+            let hears =
+                DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut said = PWSTR::null();
+                    unsafe { args.ParameterObjectAsJson(&mut said)? };
+                    let said = serde_json::from_str(&take_pwstr(said)).ok();
+                    let mut lines = lines.borrow_mut();
+                    lines.extend(said.and_then(|said| line_of(event, &said)));
+                    // The page may go on for long.
+                    if lines.len() > 10 * LINES {
+                        lines.drain(..LINES);
+                    }
+                    Ok(())
+                }));
+            let mut token = 0;
+            if unsafe { ear.add_DevToolsProtocolEventReceived(&hears, &mut token) }.is_ok() {
+                self.ears.borrow_mut().push((ear, token));
+            }
+        }
+    }
+
+    /// Switches it off, where it is on.
+    pub fn off(&self, view: &ICoreWebView2) {
+        let ears = self.ears.take();
+        if ears.is_empty() {
+            return;
+        }
+        for (ear, token) in ears {
+            let _ = unsafe { ear.remove_DevToolsProtocolEventReceived(token) };
+        }
+        self.heard.take();
+        call(view, "Log.disable", json!({}), |_| {});
+        call(view, "Runtime.disable", json!({}), |_| {});
+    }
+}
+
+/// When and what: an error or a warning the console got, with its place. Anything else is `None`.
+fn line_of(event: &str, said: &Value) -> Option<(f64, String)> {
+    let text = |v: &Value, path: &str| v.pointer(path).and_then(Value::as_str).map(str::to_owned);
+    let place = |v: &Value| {
+        let url = text(v, "/url").filter(|url| !url.is_empty())?;
+        // The engine counts from 0.
+        let from_one = |name: &str| v.get(name)?.as_u64().map(|n| n + 1);
+        let line = from_one("lineNumber").map(|n| format!(":{n}")).unwrap_or_default();
+        let column = from_one("columnNumber").map(|n| format!(":{n}")).unwrap_or_default();
+        Some(format!(" ({url}{line}{column})"))
+    };
+    let (at, level, what, place) = match event {
+        "Runtime.consoleAPICalled" => {
+            let level = match said.get("type")?.as_str()? {
+                "error" | "assert" => "error",
+                "warning" => "warning",
+                _ => return None,
+            };
+            let args = said.get("args").and_then(Value::as_array).into_iter().flatten();
+            let word = |arg: &Value| match arg.get("value") {
+                Some(Value::String(text)) => text.clone(),
+                Some(value) => value.to_string(),
+                None => text(arg, "/description").or(text(arg, "/type")).unwrap_or_default(),
+            };
+            let words: Vec<String> = args.map(word).collect();
+            let place = said.pointer("/stackTrace/callFrames/0").and_then(place);
+            (said.get("timestamp"), level, words.join(" "), place)
+        }
+        "Runtime.exceptionThrown" => {
+            let details = said.get("exceptionDetails")?;
+            let thrown = text(details, "/exception/description")
+                .or(details.pointer("/exception/value").map(Value::to_string));
+            let first = thrown.as_deref().and_then(|t| t.lines().next()).unwrap_or_default();
+            let what = format!("{} {first}", text(details, "/text").unwrap_or_default());
+            (said.get("timestamp"), "error", what, place(details))
+        }
+        _ => {
+            let entry = said.get("entry")?;
+            let level = match entry.get("level")?.as_str()? {
+                "error" => "error",
+                "warning" => "warning",
+                _ => return None,
+            };
+            (entry.get("timestamp"), level, text(entry, "/text")?, place(entry))
+        }
+    };
+    let what: String = what.trim().chars().take(LINE).collect();
+    Some((at?.as_f64()?, format!("{level}: {what}{}", place.unwrap_or_default())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{HANDLE, HWND, RECT};
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        TranslateMessage, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows::core::w;
+
+    use super::*;
+    use crate::browser_pane::guard::{Loads, PageEvent};
+    use crate::browser_pane::page::Page;
+    use crate::browser_pane::pick;
+    use trunkr_core::browser_pane::{Store, Zone};
+    use trunkr_core::page_pick::{Pick, label, parse};
+
+    /// The desktop this thread's windows show on.
+    fn desktop() -> String {
+        let mut name = [0u16; 100];
+        unsafe {
+            let desktop = GetThreadDesktop(GetCurrentThreadId()).expect("a desktop");
+            let room = Some(name.as_mut_ptr().cast());
+            GetUserObjectInformationW(HANDLE(desktop.0), UOI_NAME, room, 200, None).expect("name");
+        }
+        String::from_utf16_lossy(&name).trim_end_matches('\0').to_owned()
+    }
+
+    /// A page of the real engine in a window of its own, on `html` from a server of this computer.
+    struct Real {
+        window: HWND,
+        page: Page,
+        events: async_channel::Receiver<PageEvent>,
+        url: String,
+        _folder: tempfile::TempDir,
+    }
+
+    impl Real {
+        fn on(html: &'static str) -> Real {
+            assert_ne!(desktop(), "Default", "it opens a window: give it a desktop of its own");
+            let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            let url = format!("http://{}/", server.local_addr().expect("its address"));
+            std::thread::spawn(move || {
+                for client in server.incoming() {
+                    let Ok(mut client) = client else { break };
+                    let mut asked = [0; 2048];
+                    let got = client.read(&mut asked).unwrap_or_default();
+                    let missing = !asked[..got].starts_with(b"GET / ");
+                    let head = if missing { "404 Not Found" } else { "200 OK" };
+                    let body = if missing { "" } else { html };
+                    let answer = format!(
+                        "HTTP/1.1 {head}\r\ncontent-type: text/html; charset=utf-8\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = client.write_all(answer.as_bytes());
+                }
+            });
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            let (class, ex) = (w!("STATIC"), WINDOW_EX_STYLE::default());
+            let (title, none) = (w!("page"), None);
+            let window = unsafe {
+                CreateWindowExW(ex, class, title, style, 0, 0, 900, 700, none, None, None, None)
+            };
+            let window = window.expect("a window");
+            let folder = tempfile::tempdir().expect("a folder");
+            let (tx, events) = async_channel::unbounded();
+            let (loads, _) = Loads::new();
+            let known = Default::default();
+            let chords = Default::default();
+            let page = Page::open(window, folder.path(), Store::Shared, known, &loads, chords, tx)
+                .unwrap();
+            let real = Real { window, page, events, url, _folder: folder };
+            real.until(|e| matches!(e, PageEvent::Ready));
+            real.place(1.0);
+            real.load();
+            real
+        }
+
+        fn place(&self, zoom: f64) {
+            let at = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+            self.page.place(Some((at, zoom)), false, &[]);
+            Real::rest(300);
+        }
+
+        /// So long, with what comes meanwhile.
+        fn rest(ms: u64) {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(ms) {
+                Real::pump();
+            }
+        }
+
+        fn load(&self) {
+            self.page.navigate(&self.url, Zone::Web);
+            self.until(|e| matches!(e, PageEvent::Loaded(Ok(()))));
+        }
+
+        fn pump() {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        fn wait(done: impl Fn() -> bool) {
+            let since = Instant::now();
+            while !done() {
+                assert!(since.elapsed() < Duration::from_secs(30), "nothing came");
+                Real::pump();
+            }
+        }
+
+        fn until(&self, is: impl Fn(&PageEvent) -> bool) {
+            Real::wait(|| {
+                let event = self.events.try_recv();
+                if let Ok(PageEvent::Failed(e)) = &event {
+                    panic!("no page: {e}");
+                }
+                event.is_ok_and(|e| is(&e))
+            });
+        }
+
+        /// What `ask` hands to its `done`.
+        fn answer<T: 'static>(ask: impl FnOnce(Done<T>)) -> T {
+            let got: Rc<Cell<Option<T>>> = Rc::default();
+            let put = got.clone();
+            ask(Box::new(move |answer| put.set(Some(answer))));
+            let there = Cell::new(None);
+            Real::wait(|| {
+                there.set(got.take());
+                let answer = there.take();
+                let is = answer.is_some();
+                there.set(answer);
+                is
+            });
+            there.take().unwrap()
+        }
+
+        fn run(&self, js: &str) -> Option<String> {
+            Real::answer(|done| self.page.run(js, done))
+        }
+
+        /// A method of the protocol, as a user's hand would do it.
+        fn call(&self, method: &str, params: Value) -> Option<Value> {
+            Real::answer(|done| self.page.with_view(|view| call(view, method, params, done)))
+        }
+
+        fn mouse(&self, kind: &str, x: f64, y: f64) {
+            let at = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
+            self.call("Input.dispatchMouseEvent", at);
+        }
+    }
+
+    impl Real {
+        /// The pick's script begins, and its answer to come.
+        fn pick(&self) -> Rc<Cell<Option<Option<String>>>> {
+            let picked: Rc<Cell<Option<Option<String>>>> = Rc::default();
+            let put = picked.clone();
+            self.page.run(&pick::script("pick"), Box::new(move |v| put.set(Some(v))));
+            Real::rest(150);
+            picked
+        }
+
+        /// What a click at a place picks.
+        fn click(&self, x: f64, y: f64) -> Pick {
+            let picked = self.pick();
+            for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+                self.mouse(kind, x, y);
+            }
+            parse(&got(&picked), &self.url).expect("an element")
+        }
+
+        /// Where the picked element is now.
+        fn box_of(&self) -> Rc<Cell<Option<Option<String>>>> {
+            let there: Rc<Cell<Option<Option<String>>>> = Rc::default();
+            let put = there.clone();
+            self.page.run(&pick::script("box"), Box::new(move |v| put.set(Some(v))));
+            there
+        }
+
+        fn key(&self, key: &str, code: u32) {
+            for kind in ["keyDown", "keyUp"] {
+                let key = json!({"type": kind, "key": key, "windowsVirtualKeyCode": code});
+                self.call("Input.dispatchKeyEvent", key);
+            }
+        }
+    }
+
+    /// The text that came, once it is there.
+    fn got(answer: &Cell<Option<Option<String>>>) -> String {
+        let there = RefCell::default();
+        Real::wait(|| {
+            let came = answer.take();
+            let is = came.is_some();
+            there.replace(came.flatten().unwrap_or_default());
+            is
+        });
+        there.take()
+    }
+
+    impl Drop for Real {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.window) };
+        }
+    }
+
+    #[test]
+    fn a_line_of_the_console_says_what_and_where() {
+        let line = |event: &str, said: Value| line_of(event, &said).map(|(_, line)| line);
+        let api = "Runtime.consoleAPICalled";
+        let frame = json!({"url": "http://localhost:1/a.js", "lineNumber": 4, "columnNumber": 0});
+        let args = json!([{"type": "string", "value": "no"}, {"type": "number", "value": 3},
+            {"type": "object", "description": "Object"}, {"type": "undefined"}]);
+        let stack = json!({"callFrames": [frame]});
+        let said =
+            |kind: &str| json!({"type": kind, "args": args, "timestamp": 2.5, "stackTrace": stack});
+        let whole = "error: no 3 Object undefined (http://localhost:1/a.js:5:1)";
+        assert_eq!(line(api, said("error")).as_deref(), Some(whole));
+        assert!(line(api, said("warning")).unwrap().starts_with("warning: no"));
+        assert_eq!(line(api, said("log")), None);
+        let thrown = json!({"timestamp": 1.0, "exceptionDetails": {"text": "Uncaught",
+            "exception": {"description": "Error: four\n    at x"}}});
+        let uncaught = Some("error: Uncaught Error: four".to_owned());
+        assert_eq!(line("Runtime.exceptionThrown", thrown), uncaught);
+        let missing = json!({"entry": {"level": "error", "text": "404", "timestamp": 1.0,
+            "url": "http://localhost:1/nope"}});
+        let missing = line("Log.entryAdded", missing);
+        assert_eq!(missing.as_deref(), Some("error: 404 (http://localhost:1/nope)"));
+        for odd in [json!({}), json!([]), json!({"type": "error"}), json!({"entry": {"level": 1}})]
+        {
+            for event in [api, "Runtime.exceptionThrown", "Log.entryAdded"] {
+                assert_eq!(line(event, odd.clone()), None, "{odd}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_is_cut_to_what_the_page_shows() {
+        let metrics = |zoom: f64| {
+            json!({"cssLayoutViewport": {"clientWidth": 800, "clientHeight": 600, "pageX": 0,
+                "pageY": 40}, "cssVisualViewport": {"zoom": zoom}})
+        };
+        let clip = |zoom, at| clip_of(&metrics(zoom), at);
+        assert_eq!(clip(1.0, None), Some([0.0, 40.0, 800.0, 600.0]));
+        let inside = Some([100.0, 60.0, 200.0, 100.0]);
+        assert_eq!(clip(1.0, inside), Some([84.0, 84.0, 232.0, 132.0]));
+        assert_eq!(clip(0.5, inside), Some([42.0, 42.0, 116.0, 66.0]));
+        assert_eq!(clip(1.0, Some([-50.0, 590.0, 9000.0, 50.0])), Some([0.0, 614.0, 800.0, 26.0]));
+        assert_eq!(clip(1.0, Some([0.0, 700.0, 10.0, 10.0])), None);
+        assert_eq!(clip_of(&json!({}), None), None);
+    }
+
+    const PAGE: &str = "<!doctype html><title>T</title><body style='margin:0;height:3000px'>\
+        <div style='position:absolute;left:100px;top:100px;width:200px;height:100px;\
+        background:#f00'></div><script>console.error('one', {a: 1}); console.warn('two'); \
+        console.log('three'); fetch('/nope?token=s3cret'); \
+        setTimeout(() => { throw new Error('four') }, 10); globalThis.page = 1; \
+        scrollTo(0, 40)</script>";
+
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn the_engine_answers_what_the_app_asks() {
+        let real = Real::on(PAGE);
+        // A world of its own, the same one every time.
+        let own = "String(globalThis.page) + (globalThis.mine = (globalThis.mine ?? 0) + 1)";
+        assert_eq!(real.run(own).as_deref(), Some("undefined1"));
+        assert_eq!(real.run(own).as_deref(), Some("undefined2"));
+        assert_eq!(real.run("throw 1"), None);
+        assert_eq!(real.run("7"), None, "a text only");
+        // Its last errors, over a script that waits.
+        let waits: Rc<Cell<Option<Option<String>>>> = Rc::default();
+        let put = waits.clone();
+        let later = "new Promise((r) => setTimeout(() => r('later'), 1500))";
+        real.page.run(later, Box::new(move |v| put.set(Some(v))));
+        Real::rest(600);
+        let lines = Real::answer(|done| real.page.console(done));
+        let heads: Vec<_> = lines.iter().map(|l| l.split(" (").next().unwrap()).collect();
+        assert_eq!(
+            heads[..3],
+            ["error: one Object", "warning: two", "error: Uncaught Error: four"]
+        );
+        assert!(lines.iter().any(|l| l.contains(" 404 ") && l.contains("/nope")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("three")));
+        assert_eq!(Real::answer(|done| real.page.console(done)), lines, "it keeps them");
+        Real::wait(|| {
+            let answer = waits.take();
+            assert!(answer.is_none() || answer == Some(Some("later".into())), "{answer:?}");
+            answer.is_some()
+        });
+        // The same element at every zoom, with what is around it.
+        for zoom in [1.0, 0.5, 1.5] {
+            real.place(zoom);
+            let png =
+                Real::answer(|done| real.page.picture(Some([100.0, 60.0, 200.0, 100.0]), done));
+            let picture = image::load_from_memory(&png.expect("a picture")).unwrap().to_rgb8();
+            assert_eq!(f64::from(picture.width()), 232.0 * zoom, "{zoom}");
+            let inside = (24.0 * zoom) as u32;
+            assert_eq!(picture.get_pixel(inside, inside).0, [255, 0, 0]);
+            assert_eq!(picture.get_pixel(2, 2).0, [255, 255, 255]);
+        }
+        let whole = Real::answer(|done| real.page.picture(None, done)).expect("a picture");
+        assert_eq!(longest_side(&whole), Some(785.0), "without the scrollbar");
+        // A page that goes ends what waits in it.
+        let gone: Rc<Cell<Option<Option<String>>>> = Rc::default();
+        let put = gone.clone();
+        real.page.run("new Promise(() => {})", Box::new(move |v| put.set(Some(v))));
+        Real::rest(200);
+        real.load();
+        Real::wait(|| gone.take() == Some(None));
+    }
+
+    const PICKS: &str = "<!doctype html><title>Shop</title>\
+        <style>* { box-sizing: border-box } body { margin: 0; height: 3000px }\
+        #settings, #other, iframe, dialog { position: absolute; left: 100px; margin: 0 }\
+        #list { position: absolute; left: 400px; top: 100px; width: 100px; height: 100px;\
+        overflow: auto }</style>\
+        <main id=settings style='top:100px'><form onsubmit='go()' class='css-1q2w3e form'>\
+        <input type=hidden name=csrf value=s3cret><input type=password value=s3cret>\
+        <input id=mail value='me@example.com' style='display:block'>\
+        <a href='/next?token=s3cret#x' data-csrf-token=s3cret onclick='go()'>Next</a>\
+        <textarea>s3cret</textarea><script>const a = 's3cret'</script>\
+        <button class='save css-9f8e7d' type=button style='display:block;width:120px;height:40px;\
+        color:rgb(1, 2, 3)'>Save  <b>all</b></button><button type=button>Other</button></form>\
+        </main><div id=other style='top:300px'></div>\
+        <iframe srcdoc=\"<body style='margin:0'><p id=in style='margin:0;height:50px'>Inside</p>\"\
+        style='top:400px;width:200px;height:100px;border:5px solid #000'></iframe>\
+        <div id=list><p style='height:500px'>Long</p></div>\
+        <dialog style='top:500px'><button id=yes style='width:90px;height:30px'>Yes</button>\
+        </dialog><script>const root = other.attachShadow({mode: 'open'});\
+        root.innerHTML = '<i class=deep style=\"display:block;height:30px;width:90px\">Deep</i>';\
+        for (const kind of ['click', 'mousedown', 'pointerdown', 'mouseup'])\
+        for (const el of document.querySelectorAll('button, main, p'))\
+        el.addEventListener(kind, () => document.body.dataset.got = kind)</script>";
+
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_click_picks_an_element_and_the_page_gets_none_of_it() {
+        let real = Real::on(PICKS);
+        let button = "document.querySelector('.save').getBoundingClientRect()";
+        let at = real.run(&format!("String({button}.top + 10)")).unwrap().parse().unwrap();
+        let save = real.click(110.0, at);
+        assert_eq!(label(&save), "button \"Save all\"");
+        assert_eq!(save.selector, "button.save", "the shortest that is only it");
+        assert_eq!(save.path, ["main#settings", "form.form"]);
+        assert_eq!((save.title.as_str(), save.view), ("Shop", [800.0, 600.0]));
+        assert_eq!((save.rect[0], save.rect[2], save.rect[3]), (100.0, 120.0, 40.0));
+        assert!(save.styles.contains(&("color", "rgb(1, 2, 3)".into())), "{:?}", save.styles);
+        assert!(save.html.starts_with("<button class=\"save css-9f8e7d\" type=\"button\""));
+        assert!(save.html.ends_with(">Save <b>all</b></button>") && !save.html_cut);
+        let none =
+            "document.body.dataset.got ?? String(document.querySelectorAll('[popover]').length)";
+        assert_eq!(real.run(none).as_deref(), Some("0"), "nothing got through, nothing stays");
+        assert_eq!(
+            got(&real.box_of()),
+            format!("{:?}", save.rect).replace(".0", "").replace(' ', "")
+        );
+        // Up to its parent, whose HTML has no secret and nothing that runs.
+        let picked = real.pick();
+        real.mouse("mouseMoved", 110.0, at);
+        for (key, code) in [("ArrowUp", 38), ("ArrowUp", 38), ("ArrowDown", 40), ("Enter", 13)] {
+            real.key(key, code);
+        }
+        let form = parse(&got(&picked), &real.url).expect("the form");
+        assert_eq!((label(&form).as_str(), form.selector.as_str()), ("form.form", "form.form"));
+        for no in ["s3cret", "go()", "<script", "me@example.com", "?token"] {
+            assert!(!form.html.contains(no), "{no} in {}", form.html);
+        }
+        assert!(form.html.contains("<a href=\"/next\" data-csrf-token>Next</a>"), "{}", form.html);
+        assert!(form.html.contains("<input type=\"password\">"), "{}", form.html);
+        // Into a frame of its own and a shadow root.
+        let inside = real.click(120.0, 420.0);
+        assert_eq!((inside.selector.as_str(), inside.frame.as_deref()), ("#in", Some("iframe")));
+        assert_eq!(inside.rect, [105.0, 405.0, 190.0, 50.0]);
+        assert_eq!(real.click(110.0, 310.0).selector, "#other >>> i.deep");
+        // Esc, and the app, end it with nothing.
+        let picked = real.pick();
+        real.key("Escape", 27);
+        assert_eq!(got(&picked), "null");
+        let picked = real.pick();
+        real.run(&pick::script("end"));
+        assert_eq!(got(&picked), "null");
+        // The wheel scrolls what is under it, and the page after that.
+        let picked = real.pick();
+        for _ in 0..3 {
+            let wheel =
+                json!({"type": "mouseWheel", "x": 450, "y": 150, "deltaX": 0, "deltaY": 400});
+            real.call("Input.dispatchMouseEvent", wheel);
+        }
+        let scrolled = "String(document.querySelector('#list').scrollTop > 0 && scrollY > 0)";
+        assert_eq!(real.run(scrolled).as_deref(), Some("true"));
+        real.run("scrollTo(0, 0); ''");
+        // A page that keeps taking the layer away gets no pick; once is put back.
+        let remove = "document.querySelector('[popover]')?.remove(); ''";
+        real.run(remove);
+        Real::rest(50);
+        assert!(picked.take().is_none());
+        for _ in 0..3 {
+            real.run(remove);
+            Real::rest(50);
+        }
+        assert_eq!(got(&picked), "false");
+        // Over a dialog that keeps the rest of the page from being clicked.
+        real.run("document.querySelector('dialog').showModal(); ''");
+        assert_eq!(real.click(130.0, 520.0).selector, "#yes");
+        assert_eq!(real.run("document.body.dataset.got ?? ''").as_deref(), Some(""));
+    }
+}

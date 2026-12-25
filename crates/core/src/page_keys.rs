@@ -20,12 +20,13 @@ pub enum PageKey {
     ZoomOut,
     ActualSize,
     DevTools,
+    Pick,
     Back,
     Forward,
 }
 
 impl PageKey {
-    pub const ALL: [PageKey; 10] = [
+    pub const ALL: [PageKey; 11] = [
         PageKey::Address,
         PageKey::Find,
         PageKey::Reload,
@@ -34,6 +35,7 @@ impl PageKey {
         PageKey::ZoomOut,
         PageKey::ActualSize,
         PageKey::DevTools,
+        PageKey::Pick,
         PageKey::Back,
         PageKey::Forward,
     ];
@@ -51,6 +53,7 @@ impl PageKey {
                 PageKey::ZoomOut => &["Cmd+-"],
                 PageKey::ActualSize => &["Cmd+0"],
                 PageKey::DevTools => &["F12"],
+                PageKey::Pick => &["Shift+Cmd+X"],
                 PageKey::Back => &["Cmd+["],
                 PageKey::Forward => &["Cmd+]"],
             };
@@ -64,6 +67,7 @@ impl PageKey {
             PageKey::ZoomOut => &["Ctrl+-"],
             PageKey::ActualSize => &["Ctrl+0"],
             PageKey::DevTools => &["F12"],
+            PageKey::Pick => &["Ctrl+Shift+X"],
             PageKey::Back if pane != PaneModifier::Alt => &["Alt+Left"],
             PageKey::Forward if pane != PaneModifier::Alt => &["Alt+Right"],
             PageKey::Back | PageKey::Forward => &[],

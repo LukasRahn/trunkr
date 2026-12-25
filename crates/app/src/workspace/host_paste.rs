@@ -2,13 +2,14 @@
 //! pane's profile's SFTP, logged in as Settings' login test logs in (the stored password through
 //! askpass, no other question answered: nobody may be watching), and the pane gets the path there.
 //! A pane on no saved profile is refused as before. ssh's keep-alive ends a host that stops
-//! answering, so a copy never waits forever.
+//! answering, so a copy never waits forever. The picture of an element picked on a web page goes
+//! the same way (`page_pick`).
 
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui::{Context, Image, Window};
+use gpui::{App, Context, Image, Window};
 use serde_json::Value;
 use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
 use trunkr_core::layout::PaneId;
@@ -65,26 +66,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.panes.get(&id) else { return };
-        let ssh = pane.launch.ssh.as_ref().and_then(SshRef::from_json);
-        let reference = match host_of(ssh.as_ref()) {
-            Ok(reference) => reference,
-            Err(why) => return self.hint(id, why.text(), true, cx),
+        self.image_to_host(id, image, window, cx, move |ws, path, window, cx| match path {
+            Ok(path) => {
+                let Some(view) = ws.panes.get(&id).map(|pane| pane.view.clone()) else { return };
+                view.update(cx, |view, cx| view.paste_text(path, window, cx));
+                ws.hint(id, "Image pasted", false, cx);
+            }
+            Err(why) => ws.hint(id, why, true, cx),
+        });
+    }
+
+    /// `image` copied to the host of pane `id`'s profile. `done` gets the path it has there, as the
+    /// pane takes one, or why there is none; it is never called once the pane is gone.
+    pub(super) fn image_to_host(
+        &mut self,
+        id: PaneId,
+        image: Arc<Image>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<String, Cow<'static, str>>, &mut Window, &mut Context<Self>)
+        + 'static,
+    ) {
+        let (reference, profiles) = match self.image_host(id, cx) {
+            Ok(host) => host,
+            Err(why) => return done(self, Err(why.into()), window, cx),
         };
-        let view = pane.view.downgrade();
-        // As this device connects (its own key file, #569), and still as the pane connected.
-        let profiles = crate::config::ssh_profiles(cx);
-        let now = profile_connection(pane.launch.ssh.as_ref(), &profiles);
-        if now.is_none() || now != pane.ssh_connection {
-            return self.hint(id, PROFILE_CHANGED, true, cx);
-        }
         let asked = Arc::new(AtomicBool::new(false));
         let start = match self.sftp_start(&reference, &profiles, ask_nothing(&asked)) {
             Ok(start) => start,
-            Err(why) => return self.hint(id, why, true, cx),
+            Err(why) => return done(self, Err(why.into()), window, cx),
         };
         let Ok(name) = new_pasted_image_name() else {
-            return self.hint(id, ImagePasteRefusal::Failed.text(), true, cx);
+            return done(self, Err(ImagePasteRefusal::Failed.text().into()), window, cx);
         };
         // A login that takes too long gives up, as one that asks for more than the password.
         let (timer, stop) = (cx.background_executor().timer(LOGIN_WAIT), asked.clone());
@@ -96,30 +109,34 @@ impl Workspace {
         self.hint_while(id, "Copying image\u{2026}", cx);
         cx.spawn_in(window, async move |this, cx| {
             let job = async move { copy(start, &image, &name, asked) };
-            let copied = cx.background_executor().spawn(job);
-            let copied = copied.await;
-            let said = view.update_in(cx, |view, window, cx| match copied {
-                // The connection may have ended meanwhile: nothing to paste into then.
-                Ok(_) if view.paste_target() != Ok(PasteTarget::Remote) => {
-                    Err(PathPasteRefusal::NoPane.text().into())
-                }
-                Ok(text) => {
-                    view.paste_text(text, window, cx);
-                    Ok(())
-                }
-                Err(why) => Err(why),
-            });
-            let _ = this.update(cx, |ws, cx| {
+            let copied = cx.background_executor().spawn(job).await;
+            let _ = this.update_in(cx, |ws, window, cx| {
                 ws.drop_hint(id, cx);
-                match said {
-                    Ok(Ok(())) => ws.hint(id, "Image pasted", false, cx),
-                    Ok(Err(why)) => ws.hint(id, why, true, cx),
-                    // Its pane is gone.
-                    Err(_) => {}
-                }
+                let Some(pane) = ws.panes.get(&id) else { return };
+                // The connection may have ended meanwhile: nothing to paste into then.
+                let there = pane.view.read(cx).paste_target() == Ok(PasteTarget::Remote);
+                let copied = copied.and_then(|path| {
+                    if there { Ok(path) } else { Err(PathPasteRefusal::NoPane.text().into()) }
+                });
+                done(ws, copied, window, cx);
             });
         })
         .detach();
+    }
+
+    /// The saved profile whose host gets pane `id`'s pictures, and the profiles as this device
+    /// connects with them (its own key file, #569): only while the profile is still as the pane
+    /// connected.
+    fn image_host(&self, id: PaneId, cx: &App) -> Result<(SshRef, Vec<Value>), &'static str> {
+        let Some(pane) = self.panes.get(&id) else { return Err(PathPasteRefusal::NoPane.text()) };
+        let ssh = pane.launch.ssh.as_ref().and_then(SshRef::from_json);
+        let reference = host_of(ssh.as_ref()).map_err(PathPasteRefusal::text)?;
+        let profiles = crate::config::ssh_profiles(cx);
+        let now = profile_connection(pane.launch.ssh.as_ref(), &profiles);
+        if now.is_none() || now != pane.ssh_connection {
+            return Err(PROFILE_CHANGED);
+        }
+        Ok((reference, profiles))
     }
 }
 

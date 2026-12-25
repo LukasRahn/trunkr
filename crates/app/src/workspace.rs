@@ -29,6 +29,7 @@ mod limits;
 mod memory;
 mod messages;
 pub(crate) mod onboarding;
+mod page_pick;
 mod pane_agent;
 mod parts;
 pub(crate) mod projects;

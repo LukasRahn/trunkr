@@ -88,6 +88,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
 ] }
 webview2-com = "0.39"
+# A page's picture comes as base64 (`browser_pane/cdp.rs`). Already built (trunkr_pulse).
+base64 = "0.22"
 # Also Bring to front's system-wide shortcut (`global_key`, #618): `RegisterHotKey` and its thread's
 # message loop. And the agents' sounds (`sound`, #758): `PlaySoundW`. A scripted run's picture of
 # its window (`script`, #1005): `PrintWindow` and GDI.
@@ -117,6 +119,10 @@ raw-window-handle = "0.6"
 # The Windows exe's icon and version info (build.rs); gpui builds it already for its manifest.
 [build-dependencies]
 embed-resource = "3"
+
+# The tests with a real page look which desktop they are on (`browser_pane/cdp.rs`).
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_StationsAndDesktops"] }
 
 [dev-dependencies]
 trunkr_account = { path = "../account", features = ["test-support"] }

@@ -107,7 +107,11 @@ impl Workspace {
         for (id, b) in &self.browsers.panes {
             let shown = drawn.contains(id);
             let working = self.agent_working_beside(*id, cx);
+            let agents = b.view.read(cx).wants_agents().then(|| self.pick_targets(*id, cx));
             b.view.update(cx, |pane, cx| {
+                if let Some((agents, first)) = agents {
+                    pane.set_agents(agents, first);
+                }
                 pane.set_covered(covered, cards.clone(), window, cx);
                 pane.set_hidden(!shown);
                 if follow {
@@ -194,7 +198,7 @@ impl Workspace {
         let holes = self.browsers.holes.clone();
         let view = cx.new(|cx| BrowserPane::new(&raw, slot, holes, window, cx));
         let events =
-            cx.subscribe_in(&view, window, move |this, _, event, window, cx| match event {
+            cx.subscribe_in(&view, window, move |this, view, event, window, cx| match event {
                 BrowserEvent::Save(state) => {
                     this.tabs.set_browser(id, state.clone());
                     cx.notify();
@@ -212,6 +216,12 @@ impl Workspace {
                     this.say(message.pane(id), cx);
                 }
                 BrowserEvent::OnlyDownload => this.only_downloads(id, window, cx),
+                BrowserEvent::Pick { to, text, picture } => {
+                    match this.add_pick(*to, text, picture.clone(), window, cx) {
+                        Ok(()) => view.update(cx, |pane, cx| pane.pick_is_added(cx)),
+                        Err(why) => trunkr_ui::flash_refused(window, cx, why),
+                    }
+                }
             });
         // A new pane opens with its address bar taking the keys.
         if id == self.active

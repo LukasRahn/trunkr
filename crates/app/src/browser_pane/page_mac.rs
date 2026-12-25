@@ -51,7 +51,7 @@ use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_r
 use trunkr_core::page_asks::{Answer, AskId};
 
 use super::guard::{
-    Chords, Guard, Known, Loads, NO_RULES, PageEvent, PageState, Redirect, Wish, is_blank,
+    Chords, Done, Guard, Known, Loads, NO_RULES, PageEvent, PageState, Redirect, Wish, is_blank,
 };
 
 /// The properties whose change the pane reads again.
@@ -95,6 +95,8 @@ pub const ERROR_IS_A_PAGE: bool = false;
 pub const LIES_UNDER: bool = false;
 /// A certificate WebKit refuses has no way past it here.
 pub const MAY_TRUST: bool = false;
+/// Picking an element needs a world of the app's own in the page.
+pub const PICKS: bool = false;
 
 /// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
 pub fn is_unchecked(_store: &Store, _url: &str) -> bool {
@@ -262,6 +264,21 @@ impl Page {
     /// Runs `js` in the page, whose answer nobody reads: the page gets no way back to the app.
     pub fn script(&self, js: &str) {
         unsafe { self.view.evaluateJavaScript_completionHandler(&NSString::from_str(js), None) };
+    }
+
+    /// Nothing runs in a page of WebKit's yet: no value.
+    pub fn run(&self, _js: &str, done: Done<Option<String>>) {
+        done(None);
+    }
+
+    /// No picture of a page yet.
+    pub fn picture(&self, _at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+        done(None);
+    }
+
+    /// Nothing is heard of a page's console yet.
+    pub fn console(&self, done: Done<Vec<String>>) {
+        done(Vec::new());
     }
 
     /// Not here ([`DEV_TOOLS`], [`SIGN_OUT`]).

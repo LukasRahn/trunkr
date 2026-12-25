@@ -231,6 +231,11 @@ pub const RELOAD: &[u8] =
 /// A browser pane without its sound.
 pub const SOUND_OFF: &[u8] =
     line_icon!(r#"<path d="M4 9h4l5-4v14l-5-4H4Z"/>"#, r#"<path d="m17 9 5 6m0-6-5 6"/>"#);
+/// A circle in cross hairs: an element of the browser pane's page to pick.
+pub const PICK: &[u8] = line_icon!(
+    r#"<circle cx="12" cy="12" r="6.5"/>"#,
+    r#"<path d="M12 2.5v6m0 7v6M2.5 12h6m7 0h6"/>"#
+);
 /// A screen with a phone before it: the browser pane's preview size.
 pub const DEVICES: &[u8] = line_icon!(
     r#"<path d="M19 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h7"/>"#,

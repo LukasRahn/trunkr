@@ -53,7 +53,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::guard::{Chords, Guard, Known, Loads, PageEvent, PageState, Redirect};
+use super::cdp;
+use super::guard::{Chords, Done, Guard, Known, Loads, PageEvent, PageState, Redirect};
 
 mod ask;
 mod downloads;
@@ -93,6 +94,9 @@ pub struct Page {
     over: RefCell<Vec<RECT>>,
     /// A pop-up says with this that it is there ([`Guard::popup`]).
     open: Cell<Option<Rc<()>>>,
+    /// How many scripts of [`Page::run`] have not answered yet.
+    waits: Rc<Cell<usize>>,
+    console: Rc<cdp::Console>,
 }
 
 /// What the pages of a pane are made with, a pop-up like its opener.
@@ -122,6 +126,8 @@ pub const ERROR_IS_A_PAGE: bool = true;
 pub const LIES_UNDER: bool = true;
 /// The user may go past a certificate's error where [`trunkr_core::browser_pane::may_trust`].
 pub const MAY_TRUST: bool = true;
+/// An element of a page can be picked.
+pub const PICKS: bool = true;
 
 /// Deletes the profile claude.ai had for itself in older versions: its pages are in the shared one
 /// now. A folder that is in use or gone stays as it is.
@@ -237,6 +243,8 @@ impl Page {
             under: Cell::new(false),
             over: RefCell::default(),
             open: Cell::new(open),
+            waits: Rc::default(),
+            console: Rc::default(),
         };
         let making = Making { live: Rc::downgrade(&page.live), ..making };
         Ok((page, making))
@@ -355,6 +363,44 @@ impl Page {
         let js = HSTRING::from(js);
         let done = None::<&ICoreWebView2ExecuteScriptCompletedHandler>;
         self.with(|l| unsafe { l.webview.ExecuteScript(&js, done) });
+    }
+
+    /// The engine's page, while there is one, for what the dev tools' protocol does ([`cdp`]).
+    pub fn with_view(&self, f: impl FnOnce(&ICoreWebView2)) {
+        let view = self.live.borrow().as_ref().map(|live| live.webview.clone());
+        if let Some(view) = view {
+            f(&view);
+        }
+    }
+
+    /// The value of `js`, a text or the promise of one, in the app's own world of the page.
+    /// `None` where it has none, and once the page went.
+    pub fn run(&self, js: &str, done: Done<Option<String>>) {
+        let (waits, console) = (self.waits.clone(), self.console.clone());
+        self.with_view(|view| {
+            waits.set(waits.get() + 1);
+            let page = view.clone();
+            let done = move |answer| {
+                waits.set(waits.get() - 1);
+                if waits.get() == 0 {
+                    console.off(&page);
+                }
+                done(answer);
+            };
+            cdp::run(view, js.to_owned(), Box::new(done));
+        });
+    }
+
+    /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the
+    /// viewport, CSS pixels) with a little around it, or all.
+    pub fn picture(&self, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+        self.with_view(|view| cdp::picture(view, at, done));
+    }
+
+    /// The errors and warnings in the page's console since it loaded, the oldest first.
+    pub fn console(&self, done: Done<Vec<String>>) {
+        let waits = self.waits.clone();
+        self.with_view(|view| self.console.read(view, move || waits.get() > 0, done));
     }
 
     /// The engine's dev tools, in a window of their own.
