@@ -923,8 +923,8 @@ fn tools_folder(sock_dir: &Path, dir: &Path, short: Option<&Path>, name: &str) -
     path.parent().filter(|folder| *folder != sock_dir).map(Path::to_path_buf)
 }
 
-/// "Delete my data" (#806), once the app was found not running: every holder data folder `dir`'s
-/// registry names ends, its program with it. Nothing of the data folder is deleted here: its own
+/// "Delete my data" (#806) and every other uninstall (`--end-kept-terminals`), once the app was
+/// found not running: every holder data folder `dir`'s registry names ends, its program with it. Nothing of the data folder is deleted here: its own
 /// delete follows no link and tries again while the holders' copies are let go (`uninstall`).
 /// The sockets' folder outside it goes here (#1164), which that delete does not reach.
 pub fn end_for_uninstall(dir: &Path) {

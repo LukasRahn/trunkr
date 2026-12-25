@@ -142,6 +142,9 @@ struct Options {
     /// `--delete-user-data`: deletes this user's Trunkr data and ends, no window
     /// (`delete_user_data`): what Windows' uninstaller runs once the user said yes (#363).
     delete_user_data: bool,
+    /// `--end-kept-terminals`: ends this user's kept terminals and nothing else, no window
+    /// (`end_kept_terminals`): what an uninstall that keeps the data runs.
+    end_kept_terminals: bool,
     /// `--relaunched`: started by a quitting instance (an update's restart), so it waits for that
     /// one to end instead of handing over to it.
     relaunched: bool,
@@ -224,6 +227,7 @@ fn parse_options(all: Vec<String>) -> Result<Options, &'static str> {
             "--gallery" => options.gallery = true,
             "--relaunched" => options.relaunched = true,
             "--delete-user-data" => options.delete_user_data = true,
+            "--end-kept-terminals" => options.end_kept_terminals = true,
             #[cfg(debug_assertions)]
             "--real-home" => options.real_home = true,
             #[cfg(debug_assertions)]
@@ -520,6 +524,22 @@ fn delete_user_data() -> i32 {
     }
 }
 
+/// `--end-kept-terminals`: the terminals that run on without the app end, as at
+/// [`delete_user_data`], and nothing is deleted. After an uninstall nothing would show them, nor
+/// the agents that work in them. Exit code 0, or 2 where the app runs: they are its own then.
+fn end_kept_terminals() -> i32 {
+    let mut code = 0;
+    for dir in rename::user_folders().0 {
+        if trunkr_config::instance::is_held(&dir) {
+            eprintln!("Trunkr is running: quit it first. Its terminals run on.");
+            code = 2;
+        } else {
+            holders::end_for_uninstall(&dir);
+        }
+    }
+    code
+}
+
 /// The 30-day token total for "Show tokens", on the reader's own thread: Claude Code's folder and
 /// every account folder, the folders as they are at each read; a transcript as `files` holds it
 /// while it is unchanged.
@@ -541,6 +561,9 @@ fn main() {
     choose_home(&options);
     if options.delete_user_data {
         std::process::exit(delete_user_data());
+    }
+    if options.end_kept_terminals {
+        std::process::exit(end_kept_terminals());
     }
     // A script that does not read ends the start before anything opens.
     let script = options.script.as_deref().map(|file| {

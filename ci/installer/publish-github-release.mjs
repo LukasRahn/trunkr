@@ -10,9 +10,16 @@
 //   1. the release exists — created if missing, as a PRE-RELEASE; refused if it is live and
 //      already has one of this run's files;
 //   2. the artifacts are uploaded, THEN the manifest (a client that resolves the new manifest must
-//      find the file it names);
+//      find the file it names), and with every run the older app's macOS feed (below);
 //   3. the release is promoted — pre-release flag off and marked "Latest", in one call — but only
-//      once it carries ALL of FEED_MANIFESTS and is not older than the current Latest.
+//      once it carries ALL of FEED_MANIFESTS and that feed, and is not older than the current Latest.
+//
+// THE OLDER APP'S macOS FEED: the app under its former name reads `latest-mac.yml` from the Latest
+// release of this same repository, and on a Mac it cannot install Trunkr: it looks for a bundle of
+// its own name in the dmg, so it would fetch Trunkr's at every check and never update again. So
+// Trunkr's macOS feed has a name of its own, and every release carries the last `latest-mac.yml` the
+// older app got, unchanged (older-app/latest-mac.yml): such a Mac hears that it is up to date, and
+// not a 404. On Windows the older app installs Trunkr from the shared `latest.yml`.
 //
 // Why (3): "Latest" is the one flag every client follows, and a release
 // that is Latest while a platform's manifest is missing is a 404 for that platform's clients. This
@@ -49,7 +56,8 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { stored } from '../names.mjs'
 import { loadChangelog } from './changelog.mjs'
 import { readFeedManifest } from './sign-release.mjs'
 
@@ -57,11 +65,14 @@ import { readFeedManifest } from './sign-release.mjs'
 /** @typedef {(args: string[]) => GhResult} Gh */
 /** @typedef {import('./changelog.mjs').ReleaseNote} ReleaseNote */
 /** @typedef {import('./changelog.mjs').ChangelogRelease} ChangelogRelease */
-/** @typedef {{ tag: string, version: string, repo: string, manifestPath: string, assetPaths: string[], notesFile: string, gh: Gh, log: (line: string) => void }} PublishArgs */
+/** @typedef {{ tag: string, version: string, repo: string, manifestPath: string, assetPaths: string[], olderMacFeed: string, notesFile: string, gh: Gh, log: (line: string) => void }} PublishArgs */
 
 // The manifests a release must carry before it may become Latest — one per platform. The same
 // three files the clients read (crates/update/src/feed.rs); the test suite pins that they agree.
-export const FEED_MANIFESTS = ['latest.yml', 'latest-linux.yml', 'latest-mac.yml']
+export const FEED_MANIFESTS = ['latest.yml', 'latest-linux.yml', 'trunkr-mac.yml']
+
+// The older app's macOS feed, as its last release has it (see the header).
+export const OLDER_MAC_FEED = fileURLToPath(new URL('older-app/latest-mac.yml', import.meta.url))
 
 // Plain vX.Y.Z only. Narrower than check-release-tag.mjs's shape on purpose: that one parses a
 // prerelease in order to refuse it with its own reason; here the tag becomes a public release.
@@ -121,6 +132,10 @@ export function inputProblem({ tag, repo, token, manifestPath, assetPaths }) {
   if (!manifestPath || assetPaths.length === 0) {
     return 'usage: publish-github-release.mjs <tag> <signed-manifest> <artifact>...'
   }
+  if (basename(manifestPath) === basename(OLDER_MAC_FEED)) {
+    return `${basename(manifestPath)} is the feed of the app under its former name, which cannot install Trunkr on a Mac: ` +
+      "Trunkr's own is trunkr-mac.yml"
+  }
   if (!FEED_MANIFESTS.includes(basename(manifestPath))) {
     return `${basename(manifestPath)} is not a feed manifest (expected one of ${FEED_MANIFESTS.join(', ')}) — ` +
       'it is uploaded under its file name, and that name is what decides whether a release is complete'
@@ -174,6 +189,31 @@ export function manifestProblem({ manifestText, version, assetPaths }) {
     return `the manifest names ${feed.path}, which is not among the files to upload (${assetPaths.map((p) => basename(p)).join(', ') || 'none'})`
   }
   return artifactMismatch(artifact, feed)
+}
+
+/**
+ * null = `path` is the older app's own macOS feed. A string = why this release must not go out.
+ * @param {string} path
+ * @returns {string | null}
+ */
+export function olderMacFeedProblem(path) {
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (err) {
+    return `the older app's macOS feed is missing (${messageOf(err)}): every Mac that runs it would get a 404`
+  }
+  if (!SIGNATURE_LINE.test(text)) return `${path} carries no releaseSignature line: it is not the feed the older app's release had`
+  let feed
+  try {
+    feed = readFeedManifest(text)
+  } catch (err) {
+    return messageOf(err)
+  }
+  const older = `${stored('OLD_APP')}-${feed.version}-`
+  return feed.path.startsWith(older) && feed.path.endsWith('.dmg')
+    ? null
+    : `${path} names ${feed.path}, not a dmg of the older app (${older}….dmg): a Mac that runs it cannot install anything else`
 }
 
 // One section per kind, in this order. A kind with no notes gets no heading.
@@ -276,13 +316,13 @@ function ghOrThrow(gh, args, what) {
 // this one simply adds its platform. Not a draft: two concurrent --draft creates would produce two
 // drafts for one tag. A PRE-RELEASE (see the header for why `--latest=false` is not enough): it is
 // what keeps an incomplete release from being Latest.
-/** @param {PublishArgs} a */
+/** @param {PublishArgs} a  @returns {{ names: string[], live: boolean }} the release as it was found */
 function ensureRelease(a) {
   const existing = readRelease(a.gh, a.repo, a.tag)
   if (existing !== null) {
     refuseLive(a, existing)
     a.log(`release ${a.tag} exists in ${a.repo} — adding this platform to it`)
-    return
+    return existing
   }
   const created = a.gh([
     'release', 'create', a.tag, '--repo', a.repo, '--title', `Trunkr ${a.version}`,
@@ -290,15 +330,28 @@ function ensureRelease(a) {
   ])
   if (created.status === 0) {
     a.log(`created release ${a.tag} in ${a.repo} (a pre-release, not Latest, until every platform is uploaded)`)
-    return
+    return { names: [], live: false }
   }
   const raced = readRelease(a.gh, a.repo, a.tag)
   if (raced !== null) {
     refuseLive(a, raced)
     a.log(`release ${a.tag} was created by another run in the meantime — adding this platform to it`)
-    return
+    return raced
   }
   throw new Error(`could not create release ${a.tag} in ${a.repo}: ${errorOf(created)}`)
+}
+
+// With every run, not only the macOS one: a release promoted by hand without its macOS build has it
+// too. Both platforms' runs bring the same file, and of two uploads at once GitHub refuses one: then
+// the other's is there. On a live release the file stays as it is (#512).
+/** @param {PublishArgs} a  @param {{ names: string[], live: boolean }} release */
+function uploadOlderMacFeed(a, release) {
+  const name = basename(a.olderMacFeed)
+  if (release.live && release.names.includes(name)) return
+  const r = a.gh(['release', 'upload', a.tag, a.olderMacFeed, '--repo', a.repo, '--clobber'])
+  if (r.status !== 0 && !readRelease(a.gh, a.repo, a.tag)?.names.includes(name)) {
+    throw new Error(`uploading the older app's ${name} failed: ${errorOf(r)}`)
+  }
 }
 
 /**
@@ -310,7 +363,7 @@ function promoteWhenComplete(a) {
   // a bare `--latest` on a pre-release.
   const byHand = `gh release edit ${a.tag} --repo ${a.repo} --prerelease=false --latest`
   const names = readRelease(a.gh, a.repo, a.tag)?.names ?? []
-  const missing = FEED_MANIFESTS.filter((m) => !names.includes(m))
+  const missing = [...FEED_MANIFESTS, basename(a.olderMacFeed)].filter((m) => !names.includes(m))
   if (missing.length > 0) {
     // Worded as what THIS RUN did, not as the release's state: the script does not read whether
     // somebody promoted the release by hand in the meantime.
@@ -350,7 +403,7 @@ function promoteWhenComplete(a) {
  * @returns {{ latest: boolean, missing: string[] }}
  */
 export function publishRelease(a) {
-  ensureRelease(a)
+  uploadOlderMacFeed(a, ensureRelease(a))
   // Artifacts FIRST, manifest LAST: a client that resolves the new manifest must find the file it
   // names. --clobber makes `gh run rerun --failed` idempotent — same bytes, from the same cache.
   ghOrThrow(a.gh, ['release', 'upload', a.tag, ...a.assetPaths, '--repo', a.repo, '--clobber'],
@@ -385,13 +438,15 @@ async function main() {
   const version = versionFromReleaseTag(tag) ?? ''
   const manifestIssue = manifestProblem({ manifestText: readFileSync(manifestPath, 'utf8'), version, assetPaths })
   if (manifestIssue) refuse(manifestIssue)
+  const olderIssue = olderMacFeedProblem(OLDER_MAC_FEED)
+  if (olderIssue) refuse(olderIssue)
   const notes = renderReleaseNotes(version, loadChangelog())
   if (notes === null) {
     refuse(`the CHANGELOG (crates/core/src/onboarding.rs) has no entry for ${version}. The release bump adds it; a tag on a commit without one must not get an empty public release page.`)
   }
   const notesFile = join(mkdtempSync(join(tmpdir(), 'trunkr-release-notes-')), 'notes.md')
   writeFileSync(notesFile, notes, 'utf8')
-  const result = publishRelease({ tag, version, repo, manifestPath, assetPaths, notesFile, gh: runGh, log: console.log })
+  const result = publishRelease({ tag, version, repo, manifestPath, assetPaths, olderMacFeed: OLDER_MAC_FEED, notesFile, gh: runGh, log: console.log })
   console.log(`published ${basename(manifestPath)} for ${tag} to https://github.com/${repo}/releases/tag/${tag}` +
     (result.latest ? ' — live (Latest)' : ' — not promoted by this run'))
 }

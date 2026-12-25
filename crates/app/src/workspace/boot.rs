@@ -1,7 +1,7 @@
 //! The boot screen: the mark, the name, a line and a bar that slides without pretending to measure
-//! anything. It covers the window until the first shell prints, then fades out. The window can be
-//! moved by it meanwhile. While nothing may move (`trunkr_ui::motion`) the bar is full and still
-//! and the screen goes at once.
+//! anything. It covers the window until the first shell prints (the window can be moved by it
+//! meanwhile), then fades out, and the clicks go to what shows through. While nothing may move
+//! (`trunkr_ui::motion`) the bar is full and still and the screen goes at once.
 
 use gpui::{AnimationExt, AnyElement, App, FontWeight, WindowControlArea, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -35,8 +35,7 @@ pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
         slider.left(px(0.0)).w_full().into_any_element()
     };
     let screen = div()
-        .occlude()
-        .window_control_area(WindowControlArea::Drag)
+        .when(!fading, |screen| screen.occlude().window_control_area(WindowControlArea::Drag))
         .absolute()
         .top(px(0.0))
         .left(px(0.0))
