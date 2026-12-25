@@ -96,7 +96,7 @@ impl Workspace {
         }
     }
 
-    /// What pane `pane` with leaf `leaf` is called, without a number where another one in its tab is
+    /// What pane `pane` with leaf `leaf` is called, without a number where another one beside it is
     /// the same.
     fn plain_label(&self, pane: PaneId, leaf: Option<&Node>, cx: &App) -> SharedString {
         // A block is what it shows, whatever its leaf says.
@@ -104,8 +104,9 @@ impl Workspace {
         given.map_or_else(|| self.by_itself(pane, leaf, cx), |name| name.to_owned().into())
     }
 
-    /// What pane `pane` is called wherever the user reads it. Two of a tab that nobody named and that
-    /// would read the same have their number, which is the one in their handle.
+    /// What pane `pane` is called wherever the user reads it. Two under one checkout in the sidebar
+    /// that nobody named and that would read the same have their number, which is the one in their
+    /// handle.
     ///
     /// Every row, tab and header asks in every frame, so the window's panes are gone through once.
     pub(super) fn pane_label(&self, pane: PaneId, cx: &App) -> SharedString {
@@ -114,10 +115,15 @@ impl Workspace {
         if leaf.and_then(given_name).is_some() || block_of(leaf).is_some() {
             return label;
         }
-        let twin = |tab| {
-            self.leaves_in_tab(tab).any(|(other, leaf)| {
-                other != pane && same(&self.plain_label(other, Some(leaf), cx), &label)
-            })
+        let twin = |own: usize| {
+            let reads_the_same = |tab: usize| {
+                self.leaves_in_tab(tab).any(|(other, leaf)| {
+                    other != pane && same(&self.plain_label(other, Some(leaf), cx), &label)
+                })
+            };
+            // Where a tab belongs costs more to ask than what its panes are called.
+            let beside = |tab: usize| tab == own || self.spot_of_tab(tab) == self.spot_of_tab(own);
+            (0..self.tabs.count()).any(|tab| reads_the_same(tab) && beside(tab))
         };
         match leaf.and_then(number_of).filter(|_| self.tab_index_of_pane(pane).is_some_and(twin)) {
             Some(number) => format!("{label} {number}").into(),
@@ -125,20 +131,21 @@ impl Workspace {
         }
     }
 
-    /// What tab `index` is called: as somebody titled it, else after its first pane, "Web +1" with
-    /// one more in it.
+    /// What tab `index` is called: as somebody titled it, else as its only pane, or after its first
+    /// one, "Web +1" with one more in it.
     pub(super) fn tab_label(&self, index: usize, cx: &App) -> SharedString {
         if let Some(title) = self.tabs.given_title(index) {
             return title.to_owned().into();
         }
         // Those out in windows of their own are not in it, unless all of them are.
         let there = self.tabs.tab(index).map_or(0, |tab| layout::panes(&tab.tree).len());
-        match self.panes_in_tab(index).first() {
-            Some(&first) => {
+        match self.panes_in_tab(index)[..] {
+            [only] => self.pane_label(only, cx),
+            [first, ..] => {
                 let first = self.plain_label(first, self.leaf(first), cx);
                 and_more(&first, there.max(1)).into_owned().into()
             }
-            None => self.tabs.title(index).to_owned().into(),
+            [] => self.tabs.title(index).to_owned().into(),
         }
     }
 
@@ -448,6 +455,27 @@ mod tests {
                 ws.name_taken(1, "claude code 2", cx) && !ws.name_taken(2, "claude code 2", cx)
             );
         });
+    }
+
+    /// Two tabs of one checkout stand under each other in the sidebar and beside each other in the
+    /// strip: what reads the same there has its number too.
+    #[gpui::test]
+    fn two_tabs_of_one_checkout_never_read_the_same(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        let tab = |index, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| ws.tab_label(index, cx).to_string())
+        };
+        change(&view, cx, |ws, window, cx| {
+            ws.tabs.open_tab(4, &PaneLaunch::default());
+            start(ws, 4, None, window, cx);
+        });
+        assert_eq!(tab(1, cx), format!("{} 4", SHELL.1));
+        for pane in 1..=3 {
+            runs(&view, pane, Some("npm run dev"), cx);
+        }
+        assert_eq!(tab(1, cx), SHELL.1);
+        runs(&view, 4, Some("npm run dev"), cx);
+        assert_eq!(tab(1, cx), "npm run dev 4");
     }
 
     /// A pane in a window of its own is still one of its tab's: its number stays, while the tab
