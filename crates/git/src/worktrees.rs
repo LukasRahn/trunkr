@@ -1,6 +1,13 @@
-//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, its rows, and the one
-//! decision of what a removal runs. No I/O here; [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
+//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, its rows, what a name typed
+//! for a new one means, and the one decision of what a removal runs. No I/O here; [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
 //! looks exactly like one an agent abandoned.
+
+use std::collections::HashSet;
+
+use trunkr_core::git_names::worktree_slug;
+use trunkr_core::pane_names::pick_name;
+
+use crate::branches::{Branch, Branches};
 
 /// Every worktree, main first (git documents that order, and [`build_rows`] relies on it). `-z`: a
 /// path may hold a newline, which would read as a record of its own.
@@ -180,9 +187,135 @@ pub fn removal_needs_force(stderr: &str) -> bool {
     })
 }
 
+/// Whether two names of branches are one file to the system, which is where git keeps a branch.
+const FOLDS: bool = cfg!(any(windows, target_os = "macos"));
+
+/// What the name typed for a new worktree's branch leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named<'a> {
+    New,
+    /// There is one of that name, checked out nowhere.
+    Local(&'a Branch),
+    /// It is checked out in this folder.
+    Open(&'a str),
+    /// Only a remote has it: `origin`, where several do.
+    Remote(&'a Branch),
+}
+
+pub fn named<'a>(branches: &'a Branches, name: &str) -> Named<'a> {
+    let same = |b: &&Branch| b.remote.is_none() && b.name == name;
+    let folded = |b: &&Branch| b.remote.is_none() && b.name.to_lowercase() == name.to_lowercase();
+    let all = &branches.all;
+    let local = all.iter().find(same).or_else(|| all.iter().find(folded).filter(|_| FOLDS));
+    if let Some(local) = local {
+        return local.worktree.as_deref().map_or(Named::Local(local), Named::Open);
+    }
+    let remote = |b: &&Branch| b.remote.is_some() && b.name == name;
+    let origin = |b: &&Branch| remote(b) && b.remote.as_deref() == Some("origin");
+    let remote = all.iter().find(origin).or_else(|| all.iter().find(remote));
+    remote.map_or(Named::New, Named::Remote)
+}
+
+/// What a new branch can start from: the default one, the one of the folder asked about, then the
+/// local and the remote ones, each with the newest commit first.
+pub fn bases(branches: &Branches) -> Vec<&Branch> {
+    let mut all: Vec<&Branch> = branches.all.iter().collect();
+    all.sort_by_key(|b| {
+        let first = Some(&b.full) == branches.default.as_ref();
+        let second = Some(&b.full) == branches.here.as_ref();
+        (!first, !second, b.remote.is_some())
+    });
+    all
+}
+
+/// The name a new branch is offered: one the panes have not, and no branch either. `rand` is a number
+/// in `0..1`.
+pub fn free_branch(mut used: HashSet<String>, branches: &Branches, rand: f64) -> String {
+    loop {
+        let name = pick_name(&used, || rand);
+        let branch = worktree_slug(&name);
+        let taken = |b: &Branch| b.name.to_lowercase() == branch.to_lowercase();
+        if !branches.all.iter().any(taken) {
+            return branch;
+        }
+        used.insert(name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn branch(remote: Option<&str>, name: &str, worktree: Option<&str>) -> Branch {
+        let folder = remote.map_or("heads".to_owned(), |remote| format!("remotes/{remote}"));
+        Branch {
+            full: format!("refs/{folder}/{name}"),
+            name: name.into(),
+            remote: remote.map(str::to_owned),
+            id: "1a2b".into(),
+            upstream: None,
+            upstream_remote: None,
+            push: None,
+            push_remote: None,
+            worktree: worktree.map(str::to_owned),
+            when: 0,
+        }
+    }
+
+    #[test]
+    fn a_typed_name_opens_the_branch_there_is_or_makes_one() {
+        let all = vec![
+            branch(Some("fork"), "fix", None),
+            branch(None, "main", Some("/repo")),
+            branch(Some("origin"), "main", None),
+            branch(Some("origin"), "fix", None),
+            branch(Some("fork"), "far", None),
+            branch(None, "Old", None),
+        ];
+        let branches = Branches { all, ..Branches::default() };
+        let all = &branches.all;
+        assert_eq!(named(&branches, "main"), Named::Open("/repo"));
+        assert_eq!(named(&branches, "Old"), Named::Local(&all[5]));
+        assert_eq!(named(&branches, "fix"), Named::Remote(&all[3]), "origin comes first");
+        assert_eq!(named(&branches, "far"), Named::Remote(&all[4]));
+        assert_eq!(named(&branches, "origin/fix"), Named::New);
+        let folded = if FOLDS { Named::Local(&all[5]) } else { Named::New };
+        assert_eq!(named(&branches, "old"), folded);
+    }
+
+    #[test]
+    fn a_new_branch_starts_from_the_default_one_unless_another_is_picked() {
+        let all = vec![
+            branch(Some("origin"), "new", None),
+            branch(None, "fix", None),
+            branch(None, "dev", Some("/repo")),
+            branch(Some("origin"), "main", None),
+        ];
+        let here = Some("refs/heads/dev".to_owned());
+        let default = Some("refs/remotes/origin/main".to_owned());
+        let branches = Branches { all, here, default };
+        let names: Vec<_> = bases(&branches).iter().map(|b| b.full.as_str()).collect();
+        let origin = ["refs/remotes/origin/main", "refs/remotes/origin/new"];
+        assert_eq!(names, [origin[0], "refs/heads/dev", "refs/heads/fix", origin[1]]);
+        assert!(bases(&Branches::default()).is_empty());
+    }
+
+    #[test]
+    fn an_offered_name_is_no_branch_yet() {
+        let first = free_branch(HashSet::new(), &Branches::default(), 0.0);
+        let taken = |names: &[&str]| Branches {
+            all: names.iter().map(|name| branch(None, name, None)).collect(),
+            ..Branches::default()
+        };
+        let next = free_branch(HashSet::new(), &taken(&[&first.to_uppercase()]), 0.0);
+        assert_ne!(next, first);
+        // Every name is a pane's: they count on, past the branches there are.
+        let used: HashSet<String> =
+            trunkr_core::pane_names::PANE_NAMES.iter().map(|name| name.to_string()).collect();
+        assert_eq!(free_branch(used.clone(), &Branches::default(), 0.0), format!("{first}-2"));
+        let two = taken(&[&format!("{first}-2")]);
+        assert_eq!(free_branch(used, &two, 0.0), format!("{first}-3"));
+    }
 
     /// Real output of git 2.52 on Windows: forward slashes even there.
     const LIST: &str = "worktree C:/Users/x/Trunkr\n\

@@ -926,7 +926,7 @@ fn last_line(stderr: &str) -> Option<String> {
 
 /// Where [`Git::add_worktree`] puts the worktree for `branch`, as the string git is handed: beside the
 /// main checkout, also when `root` is a worktree itself, and with a number where there is something.
-fn free_worktree_dir(root: &str, branch: &str, entries: &[Entry]) -> String {
+pub fn free_worktree_dir(root: &str, branch: &str, entries: &[Entry]) -> String {
     let linked = entries.iter().skip(1).any(|e| same_path(&e.path, root));
     let main = if linked { entries[0].path.as_str() } else { root };
     let first = worktree_path(Path::new(main), branch);
