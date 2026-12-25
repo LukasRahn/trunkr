@@ -1233,8 +1233,19 @@ mod tests {
         git(shop, &["push", "-q", "-u", "origin", "main", "login"]);
         let before = head(shop);
         git(shop, &["commit", "-q", "--amend", "-m", "Sign in"]);
-        let (_, cx) = tabs_in(&[shop], cx);
+        let (view, cx) = tabs_in(&[shop], cx);
         draw(cx);
+        // Merge, Rebase, a line, Force push. The first two change files, so an agent at work asks.
+        works_here(&view, shop, cx);
+        let mine = head(shop);
+        for row in ["menu-row-0", "menu-row-1"] {
+            click("button:git-next", cx);
+            click(row, cx);
+            assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert_eq!((question(cx), head(shop)), (None, mine.clone()));
+        }
         let there = || git(far, &["rev-parse", "login"]);
         click("button:git-next", cx);
         click("menu-row-3", cx);
@@ -1352,8 +1363,17 @@ mod tests {
         assert_ne!(head(shop), adrift);
     }
 
+    /// The agent of the first pane works in `folder`, as git told.
+    fn works_here(view: &Entity<Workspace>, folder: &str, cx: &mut VisualTestContext) {
+        // The end of the pane's own program would end the state too.
+        wait_until_ended(view, cx);
+        set_status(view, 1, Status::Working, cx);
+        change(view, cx, |ws, _, cx| ws.pane_reported_cwd(1, Path::new(folder), cx));
+        draw(cx);
+    }
+
     /// Everything is put aside with one item and comes back with another, and a dropped one with the
-    /// message's Undo.
+    /// message's Undo. Under an agent at work both only after a question.
     #[gpui::test]
     fn changes_are_stashed_and_come_back(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1387,7 +1407,28 @@ mod tests {
         click("submenu-remove-1", cx);
         assert_eq!(git(shop, &["stash", "list"]), "");
         click("button:message-action-1", cx);
-        assert_eq!(git(shop, &["stash", "list"]), "stash@{0}: On main: a.txt and 1 more");
+        let listed = "stash@{0}: On main: a.txt and 1 more";
+        assert_eq!(git(shop, &["stash", "list"]), listed);
+        works_here(&view, shop, cx);
+        let asked = |yes: &'static str, cx: &mut VisualTestContext| {
+            assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
+            match yes {
+                "" => cx.simulate_keystrokes("escape"),
+                yes => click(yes, cx),
+            }
+        };
+        stashes(cx);
+        click("submenu-row-1", cx);
+        asked("", cx);
+        assert_eq!((says(&view, cx), git(shop, &["stash", "list"])), (Vec::new(), listed.into()));
+        stashes(cx);
+        click("submenu-row-1", cx);
+        asked("button:dialog-choice-1", cx);
+        assert_eq!(says(&view, cx), changed);
+        click("git-more", cx);
+        click("menu-row-2", cx);
+        asked("", cx);
+        assert_eq!(says(&view, cx), changed);
     }
 
     fn ask(pane: PaneId, cwd: &str) -> Ask {
