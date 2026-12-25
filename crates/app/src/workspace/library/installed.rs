@@ -659,7 +659,7 @@ impl LibraryPage {
 
 /// Of an agent that reads its servers from a file of its own.
 pub(super) const FILE_TIP: &str = "It reads servers only from this file of its own. Trunkr writes an \
-                                   entry for each program that is on for it and takes out the \
+                                   entry for each server that is on for it and takes out the \
                                    ones that left. Your own entries stay as they are.";
 
 /// The entries an empty Library offers, where the lists have them.

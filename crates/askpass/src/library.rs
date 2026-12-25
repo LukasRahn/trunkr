@@ -6,10 +6,15 @@
 //! config holds a command or a key, and the app decides at every start; a caller outside the pane
 //! gets nothing (#503).
 //!
+//! A server at an address has no program: there the helper speaks to it for the agent
+//! ([`trunkr_mcp::bridge`]), with the headers the app opened, which no agent sees either. The app is
+//! asked for them again whenever the server wants others.
+//!
 //! An agent that reads its servers from a file of its own (Codex, Gemini CLI) starts the helper
 //! wherever it runs. For a server that is not for the pane's project, switched off or removed, and
 //! outside a pane, the helper is a server without tools ([`Spawn::Nothing`]): no error at each
-//! start of the agent, and no tool of that server.
+//! start of the agent, and no tool of that server. For one that wants a sign-in it says so to every
+//! request ([`Spawn::SignIn`]).
 //!
 //! Rules:
 //! - stdout is the server's alone: MCP is spoken there. What the helper has to say (a key cannot
@@ -25,11 +30,14 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use trunkr_core::agent_tools::{
-    TOOL_VARS, UNREACHABLE, handle_nothing, parse_reply, request_line, way_to_app,
+    TOOL_VARS, UNREACHABLE, handle_nothing, handle_refused, parse_reply, request_line, way_to_app,
 };
 use trunkr_core::mcp_library::{
     FAILED, SPAWN, Spawn, failed_args, needs, parse_spawn, program_path, spawn_args,
 };
+
+use trunkr_mcp::bridge::{self, App};
+use trunkr_mcp::http::Address;
 
 use crate::net::ask;
 
@@ -38,18 +46,42 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long it may take to hear that one did not start.
 const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the app says server `id` runs, or the line that says why it does not start.
-fn asked(id: &str) -> Result<Spawn, String> {
+/// What the app says server `id` runs, or the line that says why it does not start; `None`: the app
+/// cannot be asked.
+fn asked(id: &str) -> Result<Option<Spawn>, String> {
     // Outside a pane.
     let Some((sock, token)) = way_to_app(|var| std::env::var(var).ok()) else {
-        return Ok(Spawn::Nothing);
+        return Ok(Some(Spawn::Nothing));
     };
     let reply = ask(&sock, &request_line(&token, SPAWN, &spawn_args(id)), ASK_TIMEOUT);
-    let told = reply.and_then(|r| parse_reply(&r)).ok_or(UNREACHABLE)?;
-    if told.is_error {
-        return Err(told.text);
+    match reply.and_then(|reply| parse_reply(&reply)) {
+        Some(told) if told.is_error => Err(told.text),
+        told => Ok(told.and_then(|told| parse_spawn(&told.text))),
     }
-    parse_spawn(&told.text).ok_or_else(|| UNREACHABLE.into())
+}
+
+/// The app, for a server at an address that this helper speaks to.
+struct Library {
+    id: String,
+}
+
+impl App for Library {
+    fn ask(&self) -> Result<Option<Address>, String> {
+        match asked(&self.id)? {
+            Some(Spawn::Http { url, headers, until }) => Ok(Some(Address { url, headers, until })),
+            Some(Spawn::SignIn(line)) => Err(line),
+            Some(Spawn::Nothing) => Err("This server is switched off in Trunkr's Library.".into()),
+            Some(Spawn::Program { .. }) => {
+                Err("This server is another one now: start your agent again.".into())
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn failed(&self, why: &str) {
+        eprintln!("Trunkr: {why}");
+        tell_failed(&self.id, why);
+    }
 }
 
 fn is_program(path: &Path) -> bool {
@@ -93,9 +125,19 @@ fn tell_failed(id: &str, why: &str) {
 
 /// The launcher: server `id` on this process's stdio, until it ends; its exit code.
 pub fn run(id: &str) -> ExitCode {
-    let (program, args, env) = match asked(id) {
+    let told = asked(id).and_then(|told| told.ok_or_else(|| UNREACHABLE.into()));
+    let (program, args, env) = match told {
         Ok(Spawn::Program { command, args, env }) => (command, args, env),
-        Ok(Spawn::Nothing) => return serve_nothing(),
+        Ok(Spawn::Http { url, headers, until }) => {
+            let address = Address { url, headers, until };
+            bridge::run(address, io::stdin().lock(), io::stdout(), Library { id: id.into() });
+            return ExitCode::SUCCESS;
+        }
+        Ok(Spawn::Nothing) => return serve(handle_nothing),
+        Ok(Spawn::SignIn(line)) => {
+            eprintln!("Trunkr: {line}");
+            return serve(|message| handle_refused(message, &line));
+        }
         Err(why) => {
             eprintln!("Trunkr: {why}");
             return ExitCode::FAILURE;
@@ -111,15 +153,16 @@ pub fn run(id: &str) -> ExitCode {
     }
 }
 
-/// A server without tools on this process's stdio, until its agent closes it.
-fn serve_nothing() -> ExitCode {
+/// A server of the helper's own on this process's stdio, until its agent closes it: `handle` is what
+/// it answers to a message.
+fn serve(handle: impl Fn(&str) -> Option<String>) -> ExitCode {
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = handle_nothing(&line)
+        if let Some(reply) = handle(&line)
             && writeln!(out, "{reply}").and_then(|()| out.flush()).is_err()
         {
             break;

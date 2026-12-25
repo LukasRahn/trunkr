@@ -519,7 +519,10 @@ fn a_custom_server_is_added_by_command_or_address(cx: &mut gpui::TestAppContext)
     assert_eq!(ids, ["my-tools", "team", "team-2"]);
     let Run::Program { command, args, .. } = &servers[0].run else { panic!("a program") };
     assert_eq!((command.as_str(), args.len()), ("npx", 3));
-    assert_eq!(servers[1].run, Run::Url("https://mcp.example.com/mcp".into()));
+    assert_eq!(
+        servers[1].run,
+        Run::Url { url: "https://mcp.example.com/mcp".into(), secrets: Vec::new() }
+    );
     for id in ids {
         assert!(drawn(cx, &format!("lib-mine-server-{id}")), "{id} is not listed");
     }
@@ -554,7 +557,7 @@ fn a_test_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
             works(1)
         });
         let mut other = server_of("mine", cx).expect("it");
-        other.run = Run::Url("https://mcp.example.com/mcp".into());
+        other.run = Run::Url { url: "https://mcp.example.com/mcp".into(), secrets: Vec::new() };
         app::replace(cx, other);
     });
     let _ = tx.send(());
@@ -658,7 +661,7 @@ fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
                 "notes": {"command": "uvx", "args": ["notes-mcp"]},
                 "linear": linear,
                 "same": {"command": "uvx", "args": ["same"]},
-                "private": {"url": "https://api.example.com/mcp", "headers": {"X-Key": "k"}}
+                "private": {"url": "https://api.example.com/mcp", "headersHelper": "key.sh"}
             }),
         ),
         other_app(OtherApp::Cursor, json!({"keyed": keyed, "linear": linear})),
@@ -672,7 +675,7 @@ fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
         assert_eq!(labels, ["In Claude Code", "In Claude Code and Cursor", "In Cursor"]);
         let here = [vec![false, true, false], vec![true], vec![true]];
         assert_eq!(form.ticked, here, "docs and what Mine runs are installed here");
-        assert_eq!(form.left_out, ["private (Claude Code) needs a header or a token"]);
+        assert_eq!(form.left_out, ["private (Claude Code) has a value Claude Code fills in"]);
     });
     assert!(drawn(cx, "mcp-import-left"));
     // Unticked by a click on its row; nothing ticked at all is refused.
