@@ -1,36 +1,48 @@
 //! A select: the closed box and its open list, drawn in the floating menu's look. Typing jumps to
-//! the matching entry (`trunkr_core::typeahead`), open or closed.
+//! the matching entry (`trunkr_core::typeahead`), open or closed; one with a search
+//! ([`Select::with_search`]) has a field over its list instead, which leaves the entries that hold
+//! what is typed.
 
 use gpui::{
-    AnimationExt, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    AnimationExt, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollHandle,
-    SharedString, Window, actions, canvas, deferred, div, point, prelude::*, px,
+    SharedString, Subscription, Window, actions, canvas, deferred, div, point, prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::typeahead::TypeAhead;
 
 use crate::overlay::mono_ms;
 use crate::popup::{Place, Popup};
-use crate::{ScrollArea, Size, chrome, focus_ring, focus_visible, hsla, shadow, ui_font};
+use crate::{
+    ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions, chrome, focus_ring,
+    focus_visible, hsla, shadow, ui_font,
+};
 
 actions!(select, [Open, Up, Down, First, Last, PageUp, PageDown, Choose, Cancel]);
 
 /// The key context of a focused select.
 pub const CONTEXT: &str = "UiSelect";
 
+/// Beside it while the search has the keyboard: a space, Home and End are the field's then.
+const SEARCHING_CONTEXT: &str = "UiSelect UiSelectSearch";
+
 /// How far PageUp and PageDown move in the open list.
 const PAGE: isize = 10;
 
+/// The most entries a list with a search draws: what lies further down is found by typing.
+const FOUND: usize = 100;
+
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
+    let list = Some("UiSelect && !UiSelectSearch");
     vec![
         KeyBinding::new("enter", Choose, c),
-        KeyBinding::new("space", Choose, c),
+        KeyBinding::new("space", Choose, list),
         KeyBinding::new("alt-down", Open, c),
         KeyBinding::new("up", Up, c),
         KeyBinding::new("down", Down, c),
-        KeyBinding::new("home", First, c),
-        KeyBinding::new("end", Last, c),
+        KeyBinding::new("home", First, list),
+        KeyBinding::new("end", Last, list),
         KeyBinding::new("pageup", PageUp, c),
         KeyBinding::new("pagedown", PageDown, c),
         KeyBinding::new("escape", Cancel, c),
@@ -62,8 +74,15 @@ pub enum SelectEvent {
     Changed(usize),
 }
 
+/// The field over an open list.
+struct Search {
+    field: Entity<TextField>,
+    _events: Subscription,
+}
+
 pub struct Select {
     options: Vec<SharedString>,
+    search: Option<Search>,
     selected: usize,
     /// While open: the entry under the keyboard or pointer.
     highlighted: usize,
@@ -93,6 +112,7 @@ impl Select {
         let selected = selected.min(options.len().saturating_sub(1));
         Select {
             options,
+            search: None,
             selected,
             highlighted: selected,
             open: false,
@@ -105,6 +125,39 @@ impl Select {
             window_active: false,
             opened: 0,
         }
+    }
+
+    /// With a field over the open list that narrows it: for a list too long to look through.
+    pub fn with_search(mut self, placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+        let opts = TextFieldOptions {
+            size: Size::Compact,
+            placeholder: placeholder.into(),
+            ..TextFieldOptions::default()
+        };
+        let field = cx.new(|cx| TextField::new(opts, cx));
+        // Its Enter comes on to the list by itself.
+        let events = cx.subscribe(&field, |this, _, event, cx| {
+            if *event == TextFieldEvent::Changed {
+                let first = this.shown(cx).first().copied();
+                this.highlight(first.unwrap_or(this.selected), cx);
+            }
+        });
+        self.search = Some(Search { field, _events: events });
+        self
+    }
+
+    /// The entries the open list has, by their place among all of them.
+    fn shown(&self, cx: &App) -> Vec<usize> {
+        let typed = self.search.as_ref().map(|s| s.field.read(cx).text(cx).trim().to_lowercase());
+        let typed = typed.unwrap_or_default();
+        let holds = |i: &usize| self.options[*i].to_lowercase().contains(&typed);
+        let all = 0..self.options.len();
+        if typed.is_empty() { all.collect() } else { all.filter(holds).collect() }
+    }
+
+    fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        let field = self.search.as_ref().map(|s| s.field.focus_handle(cx));
+        field.is_some_and(|field| field.is_focused(window))
     }
 
     pub fn selected(&self) -> usize {
@@ -123,41 +176,56 @@ impl Select {
         cx.notify();
     }
 
-    fn open_list(&mut self, cx: &mut Context<Self>) {
+    fn open_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.options.is_empty() {
             return;
         }
         self.open = true;
         self.opened += 1;
-        self.highlighted = self.selected;
-        self.scroll.scroll_to_item(self.highlighted);
-        cx.notify();
+        if let Some(search) = &self.search {
+            let field = search.field.clone();
+            field.update(cx, |field, cx| field.set_text("", cx));
+            window.focus(&field.focus_handle(cx), cx);
+        }
+        self.highlight(self.selected, cx);
     }
 
-    fn close_list(&mut self, cx: &mut Context<Self>) {
+    fn close_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        // The field goes with the list.
+        if self.search_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
     fn highlight(&mut self, index: usize, cx: &mut Context<Self>) {
         self.highlighted = index;
-        self.scroll.scroll_to_item(index);
+        if let Some(at) = self.shown(cx).iter().position(|i| *i == index) {
+            self.scroll.scroll_to_item(at);
+        }
         cx.notify();
     }
 
     fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.options.len();
         if self.open {
-            self.highlight(step(self.highlighted, delta, len), cx);
+            let mut shown = self.shown(cx);
+            if self.search.is_some() {
+                shown.truncate(FOUND);
+            }
+            let at = shown.iter().position(|i| *i == self.highlighted).unwrap_or(0);
+            if let Some(next) = shown.get(step(at, delta, shown.len())) {
+                self.highlight(*next, cx);
+            }
         } else {
             // Closed, the arrows change the value at once, as in Chromium on Windows.
-            self.change(step(self.selected, delta, len), cx);
+            self.change(step(self.selected, delta, self.options.len()), cx);
         }
     }
 
-    fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
-            self.open_list(cx);
+            self.open_list(window, cx);
         }
     }
 
@@ -185,28 +253,39 @@ impl Select {
         self.move_by(PAGE, cx);
     }
 
-    fn on_choose(&mut self, _: &Choose, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
-            let pick = self.highlighted;
-            self.close_list(cx);
+    fn on_choose(&mut self, _: &Choose, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return self.open_list(window, cx);
+        }
+        let pick = self.highlighted;
+        // Nothing holds what is typed: Enter picks nothing.
+        if self.shown(cx).contains(&pick) {
+            self.close_list(window, cx);
             self.change(pick, cx);
-        } else {
-            self.open_list(cx);
         }
     }
 
     /// Esc closes an open list and goes no further; with the list closed it passes on (to a
     /// dialog, for example).
-    fn on_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
-            self.close_list(cx);
+            self.close_list(window, cx);
         } else {
             cx.propagate();
         }
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_focused(window, cx) {
+            return;
+        }
         let Some(c) = typeahead_char(&e.keystroke) else { return };
+        if let Some(field) = self.search.as_ref().map(|search| search.field.clone()) {
+            // Closed: the search begins with it.
+            self.open_list(window, cx);
+            field.update(cx, |field, cx| field.set_text(&c.to_string(), cx));
+            return cx.stop_propagation();
+        }
         let labels: Vec<&str> = self.options.iter().map(|s| s.as_ref()).collect();
         let current = if self.open { self.highlighted } else { self.selected };
         if let Some(i) = self.typeahead.key(c, mono_ms(), &labels, Some(current)) {
@@ -222,41 +301,66 @@ impl Select {
     fn box_mouse_down(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if self.open {
-            self.close_list(cx);
+            self.close_list(window, cx);
         } else {
-            self.open_list(cx);
+            self.open_list(window, cx);
         }
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = *chrome(cx);
-        let rows = self.options.iter().enumerate().map(|(i, label)| {
-            let current = i == self.selected;
+        let mut shown = self.shown(cx);
+        let note = self.search.as_ref().and_then(|_| {
+            let more = shown.len().saturating_sub(FOUND);
+            shown.truncate(FOUND);
+            match (shown.len(), more) {
+                (0, _) => Some("Nothing found".to_owned()),
+                (_, 0) => None,
+                _ => Some(format!("{more} more: type to find them")),
+            }
+        });
+        let rows: Vec<_> = shown
+            .into_iter()
+            .map(|i| {
+                let label = &self.options[i];
+                let current = i == self.selected;
+                div()
+                    .id(("option", i))
+                    .py(px(tokens::MENU_ITEM_PAD_Y))
+                    .px(px(tokens::MENU_ITEM_PAD_X))
+                    .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
+                    .flex()
+                    .min_w(px(0.0))
+                    .debug_selector(move || format!("select-option-{i}"))
+                    .text_color(hsla(t.text))
+                    .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .when(i == self.highlighted, |d| d.bg(hsla(t.bg_active)))
+                    .cursor_pointer()
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.highlighted != i {
+                            this.highlighted = i;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_list(window, cx);
+                        this.change(i, cx);
+                    }))
+                    // A long one (an SSH host, a theme file) ends in "…" and shows whole on hover.
+                    .child(crate::cut_text(("select-option-label", i), label.clone()).flex_1())
+            })
+            .collect();
+        let note = note.map(|note| {
             div()
-                .id(("option", i))
                 .py(px(tokens::MENU_ITEM_PAD_Y))
                 .px(px(tokens::MENU_ITEM_PAD_X))
-                .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
-                .flex()
-                .min_w(px(0.0))
-                .debug_selector(move || format!("select-option-{i}"))
-                .text_color(hsla(t.text))
-                .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(i == self.highlighted, |d| d.bg(hsla(t.bg_active)))
-                .cursor_pointer()
-                .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.highlighted != i {
-                        this.highlighted = i;
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_list(cx);
-                    this.change(i, cx);
-                }))
-                // A long one (an SSH host, a theme file) ends in "…" and shows whole on hover.
-                .child(crate::cut_text(("select-option-label", i), label.clone()).flex_1())
+                .text_color(hsla(t.text_faint))
+                .child(note)
         });
+        let field = self
+            .search
+            .as_ref()
+            .map(|search| div().flex_none().pb(px(tokens::MENU_PAD)).child(search.field.clone()));
         let box_bounds = self.box_bounds;
         let id = SharedString::from(format!("select-list-{}", self.opened));
         Popup::new(Place::Beside(box_bounds, 4.0)).child(
@@ -277,13 +381,15 @@ impl Select {
                 .text_size(px(tokens::UI_FONT_SM))
                 .line_height(gpui::relative(tokens::LINE_HEIGHT))
                 .occlude()
-                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     // A click on the box itself toggles the list there.
                     if !box_bounds.contains(&e.position) {
-                        this.close_list(cx);
+                        this.close_list(window, cx);
                     }
                 }))
+                .children(field)
                 .child(ScrollArea::new("select-scroll", &self.scroll).fit().children(rows))
+                .children(note)
                 .with_animation(
                     id,
                     crate::motion::animation(cx, tokens::FADE_MS, crate::motion::Curve::EASE_OUT),
@@ -310,7 +416,8 @@ impl Render for Select {
                 (tokens::CTL_H_SM, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM, tokens::SPACE_SM)
             }
         };
-        let focused = self.focus.is_focused(window);
+        let searching = self.search_focused(window, cx);
+        let focused = searching || self.focus.is_focused(window);
         // Lose the focus, send the window to the back or resize it: lose the list. A window
         // that is not in front can still open one (a scripted run behind another window).
         let viewport = window.viewport_size();
@@ -324,13 +431,17 @@ impl Render for Select {
         }
         if !self.open {
             self.open_viewport = None;
+            // Its field goes with the list, and the keyboard would go with that.
+            if searching {
+                window.focus(&self.focus, cx);
+            }
         }
         let label = self.options.get(self.selected).cloned().unwrap_or_default();
         let chevron = t.text_dim;
         let entity = cx.entity();
         div()
             .id("select")
-            .key_context(CONTEXT)
+            .key_context(if searching { SEARCHING_CONTEXT } else { CONTEXT })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_up))
@@ -467,7 +578,7 @@ mod tests {
         cx.update(|window, cx| {
             let focus = select.read(cx).focus.clone();
             window.focus(&focus, cx);
-            select.update(cx, |s, cx| s.open_list(cx));
+            select.update(cx, |s, cx| s.open_list(window, cx));
         });
         frame(cx);
         frame(cx);
@@ -479,6 +590,46 @@ mod tests {
         let short = cx.debug_bounds("select-option-0").expect("the short option is drawn");
         let at = point(short.left() + px(20.0), short.center().y);
         assert_eq!(hovered(at, &overlay, cx), None, "a whole option shows a tooltip");
+    }
+
+    /// Typing leaves the options that hold it, and Enter takes the marked one of those; with none
+    /// left it takes nothing. Esc closes the list and nothing else.
+    #[gpui::test]
+    fn a_select_with_a_search_finds_its_options(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let overlay = OverlayHost::install(window, cx);
+            let options = ["main", "origin/main", "fix/login", "fix/header"].map(Into::into);
+            let select = cx.new(|cx| {
+                Select::new(Size::Regular, options.into(), 0, cx).with_search("Search", cx)
+            });
+            Host { select, overlay }
+        });
+        cx.update(|window, _| window.activate_window());
+        let select = host.read_with(cx, |h, _| h.select.clone());
+        let focus = select.read_with(cx, |s, _| s.focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        frame(cx);
+        let state = |cx: &mut VisualTestContext| {
+            frame(cx);
+            select.read_with(cx, |s, cx| (s.open, s.selected, s.shown(cx)))
+        };
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), (true, 0, vec![0, 1, 2, 3]));
+        cx.simulate_input("FIX");
+        assert_eq!(state(cx), (true, 0, vec![2, 3]));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(state(cx).1, 3);
+        cx.update(|window, _| assert!(focus.is_focused(window), "the keyboard went with the list"));
+
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("nothing like it");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), (true, 3, Vec::new()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx).0, false);
+        cx.simulate_keystrokes("o");
+        assert_eq!(state(cx), (true, 3, vec![1, 2]), "a letter begins the search");
     }
 
     #[test]

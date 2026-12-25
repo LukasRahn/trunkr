@@ -303,6 +303,11 @@ impl TextArea {
         self
     }
 
+    /// The IME holds marked (not yet committed) text.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.input.read(cx).is_composing()
+    }
+
     pub fn is_wrapping(&self, cx: &App) -> bool {
         self.input.read(cx).wraps()
     }
