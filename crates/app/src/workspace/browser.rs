@@ -187,15 +187,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let views = self.browsers.panes.values().map(|b| b.view.clone());
-        let views: Vec<_> = views.filter(|view| view.read(cx).is_in(store)).collect();
-        let Some((last, others)) = views.split_last() else {
+        let there = self.browser_view_of(from).filter(|view| view.read(cx).is_in(store));
+        let Some(asked) = there else {
             return trunkr_ui::flash_refused(window, cx, "Not cleared: the page is gone");
         };
-        for view in others {
-            view.update(cx, |pane, cx| pane.sleep(window, cx));
+        for b in self.browsers.panes.values().filter(|b| b.view != asked) {
+            if b.view.read(cx).is_in(store) {
+                b.view.update(cx, |pane, cx| pane.sleep(window, cx));
+            }
         }
-        let cleared = last.update(cx, |pane, cx| pane.clear_store(window, cx));
+        let cleared = asked.update(cx, |pane, cx| pane.clear_store(window, cx));
         browser_pane::forget(store, cx);
         self.browsers.clearing.push(store.clone());
         let store = store.clone();
@@ -761,8 +762,25 @@ mod tests {
         view.update(cx, |ws, cx| {
             assert_eq!(ws.browser_view(1).read(cx).url(), "https://example.com/in");
         });
+        // So has a tab that comes to it from another project, or from none.
+        view.update(cx, |ws, cx| {
+            let shop = ws.place_of_tab(0);
+            ws.tabs.set_place(2, shop);
+            ws.refresh_projects(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        show_tab(&view, 2, cx);
+        let own = |pane, cx: &mut VisualTestContext| {
+            let store = Store::of("https://example.com/", 1, Some("/shop"));
+            is_in(&view, pane, &store, cx)
+        };
+        assert!(own(1, cx) && own(3, cx) && !own(2, cx));
+        show_tab(&view, 0, cx);
         switch(false, cx);
         assert!(is_in(&view, 1, &Store::Shared, cx));
+        show_tab(&view, 2, cx);
+        assert!(is_in(&view, 3, &Store::Shared, cx));
         assert_eq!(loaded(&view, cx), [1, 2, 3]);
     }
 
