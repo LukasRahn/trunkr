@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use crate::js::js_truthy;
 use crate::layout::{PaneId, pane_of};
-use crate::path_links::{effective_path, reroot_tree, ws_link_key};
+use crate::path_links::{effective_path, is_under, reroot_tree, ws_link_key};
 use crate::projects::Place;
-use crate::tree::{Node, all_leaf_ids, all_leaves, normalize_tree};
+use crate::tree::{Node, all_leaf_ids, all_leaves, map_leaves, normalize_tree};
 use crate::workspaces::{find, strip_agent_sessions};
 use serde_json::{Map, Value, json};
 
@@ -87,6 +87,26 @@ pub struct Restored {
     /// a conversation never lands on another pane than its own. Not checked here: the id's shape,
     /// and whether the agent still has it (`trunkr_pulse::agent_session`).
     pub sessions: HashMap<PaneId, Conversation>,
+}
+
+impl Restored {
+    /// A tab that its agent took along into a worktree which is gone by now (`there`: a folder is on
+    /// the disk) is back where it came from. Its shell would start in the home folder instead, where
+    /// no agent finds the conversation again.
+    pub fn leave_gone(&mut self, there: impl Fn(&str) -> bool) {
+        for tab in &mut self.tabs {
+            let Some(Place { project, folder, from: Some(from) }) = &tab.place else { continue };
+            if !there(folder) && there(from) {
+                tab.tree = map_leaves(&tab.tree, &|leaf| {
+                    let cwd = leaf.get("cwd").and_then(Value::as_str);
+                    if cwd.is_some_and(|cwd| is_under(cwd, folder)) {
+                        leaf.insert("cwd".into(), from.as_str().into());
+                    }
+                });
+                tab.place = Some(Place::here(project, from));
+            }
+        }
+    }
 }
 
 /// A conversation as a leaf records it: its agent's id in the catalog and its own.
@@ -206,6 +226,27 @@ mod tests {
             {"title": "empty root", "tree": leaf("pane-6", "/v"), "workspaceId": "w3"}
         ], "activeTab": 1});
         assert_eq!(snapshot(&tabs, 1).to_string(), want.to_string());
+    }
+
+    #[test]
+    fn a_tab_whose_worktree_went_meanwhile_is_back_where_it_came_from() {
+        let (shop, fix) = ("/code/shop", "/code/shop/.claude/worktrees/fix");
+        let taken = Place { from: Some(shop.into()), ..Place::here(shop, fix) };
+        let mut placed = tab("fix", leaf("pane-1", fix), None, None);
+        placed.place = Some(taken);
+        // One the user opened there has no other place.
+        let mut own = tab("own", leaf("pane-2", fix), None, None);
+        own.place = Some(Place::here(shop, fix));
+        let config = config(json!({"lastLayout": snapshot(&[placed, own], 0)}));
+        let mut restored = restore(&config).unwrap();
+        let as_saved = restored.clone();
+        restored.leave_gone(|_| true);
+        assert_eq!(restored, as_saved);
+        restored.leave_gone(|folder| folder == shop);
+        assert_eq!(restored.tabs[0].tree["cwd"], shop);
+        let place = restored.tabs[0].place.as_ref().map(Place::to_json);
+        assert_eq!(place, Some(Place::here(shop, shop).to_json()));
+        assert_eq!(restored.tabs[1], as_saved.tabs[1]);
     }
 
     /// A session from before places has none, and is written as it was.

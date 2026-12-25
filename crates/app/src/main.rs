@@ -57,7 +57,7 @@ pub(crate) fn linux_app_id() -> Option<String> {
 /// which it shows notifications and groups windows; the installer's shortcuts carry the same one.
 pub(crate) const APP_ID: &str = "dev.trunkr.app";
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -628,7 +628,10 @@ fn main() {
     };
     // The gallery shows no terminal, so it starts no shell.
     let start = (!options.gallery).then(|| {
-        let saved = own_session.then(|| session::restore(&config.config)).flatten();
+        let mut saved = own_session.then(|| session::restore(&config.config)).flatten();
+        if let Some(saved) = &mut saved {
+            saved.leave_gone(|folder| Path::new(folder).is_dir());
+        }
         // As this device connects with them: its own SSH key files (#569).
         let settings = config.config.get("settings");
         let profiles = config.config.get("sshProfiles").and_then(|p| p.as_array());
