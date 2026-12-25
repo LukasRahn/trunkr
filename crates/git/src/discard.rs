@@ -75,6 +75,8 @@ pub struct Kept {
     pub at_ms: u64,
     pub branch: Option<String>,
     pub files: usize,
+    /// The path of one of them, to tell this discard from the others.
+    pub first: String,
 }
 
 /// What [`Git::undo_discard`] did.
@@ -274,13 +276,17 @@ impl Git {
         }
         let store = at.common_dir.join(STORE);
         let shelves = ids(&store).into_iter().filter_map(|id| Shelf::read(&store, id, &at.root));
-        let kept = shelves.map(|shelf| Kept {
-            files: shelf.items.iter().filter(|item| !item.back).count(),
-            at_ms: shelf.id.parse().unwrap_or(0),
-            branch: shelf.branch,
-            id: shelf.id,
+        let kept = shelves.filter_map(|shelf| {
+            let mut there = shelf.items.iter().filter(|item| !item.back);
+            Some(Kept {
+                first: there.next()?.path.clone(),
+                files: there.count() + 1,
+                at_ms: shelf.id.parse().unwrap_or(0),
+                branch: shelf.branch,
+                id: shelf.id,
+            })
         });
-        kept.filter(|kept| kept.files > 0).collect()
+        kept.collect()
     }
 
     /// Brings the files of a discard back, each where nothing changed since: the version git wrote is

@@ -26,6 +26,14 @@ pub const CHEVRON: &[u8] = line_icon!(r#"<path d="m6 9 6 6 6-6"/>"#);
 pub const CLOSE: &[u8] = line_icon!(r#"<path d="M18 6 6 18"/>"#, r#"<path d="m6 6 12 12"/>"#);
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
 pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
+/// An arrow turning back: discard a change.
+pub const DISCARD: &[u8] =
+    line_icon!(r#"<path d="M9 14 4 9l5-5"/>"#, r#"<path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/>"#);
+/// The diff's steps: to the file before and after, to the change above and below.
+pub const LEFT: &[u8] = line_icon!(r#"<path d="m15 6-6 6 6 6"/>"#);
+pub const RIGHT: &[u8] = line_icon!(r#"<path d="m9 6 6 6-6 6"/>"#);
+pub const UP: &[u8] = line_icon!(r#"<path d="M12 19V5"/>"#, r#"<path d="m6 11 6-6 6 6"/>"#);
+pub const DOWN: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="m6 13 6 6 6-6"/>"#);
 /// A prompt: what a plain shell pane runs.
 pub const SHELL: &[u8] = line_icon!(r#"<path d="m5 7 5 5-5 5"/>"#, r#"<path d="M12 17h7"/>"#);
 /// A four-pointed spark with hollow sides: a pane an agent works in.

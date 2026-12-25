@@ -1,5 +1,5 @@
-//! The right panel's tab Git: what changed in the checkout the user is in, staged and committed
-//! right beside the terminals.
+//! The right panel's tab Git: what changed in the checkout the user is in, looked at, staged and
+//! committed right beside the terminals.
 //!
 //! It reads the checkout when it comes up, after each step of its own, and while the window is in
 //! front whenever git's files say that somebody else ran git ([`Refresher`]). What was read stays on
@@ -9,42 +9,49 @@
 
 mod branch;
 mod changes;
+mod diff;
+mod discard;
 mod read;
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyBinding, Pixels,
-    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, div,
-    prelude::*, px,
+    AnyElement, AnyView, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyBinding, Pixels, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::home::{inside, same_path};
+use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Counts};
 use trunkr_git::operation::{Kind, Operation};
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{
-    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, cut_text, hsla,
-    mono_ms, motion,
+    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, cut_text,
+    flash_refused, hsla, mono_ms, motion,
 };
 
-use crate::workspace::side_panel::{GitWhere, SideContext};
+use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
 use crate::workspace::{Message, Workspace, git_service, say};
-use changes::{Row, Step};
+use changes::{Group, Later, Row};
+use diff::{DiffDoc, DiffOut, Place, Subject};
 use read::{Found, Help, Off, look};
 
 actions!(git_panel, [Commit]);
 
-/// Ctrl+Enter in the message commits. Bound with the app's own keys (`bind_all_keys`).
+/// Ctrl+Enter in the message commits; the diff has keys of its own. Bound with the app's own keys
+/// (`bind_all_keys`).
 pub fn bindings() -> Vec<KeyBinding> {
-    vec![KeyBinding::new("secondary-enter", Commit, Some(MESSAGE))]
+    let mut all = vec![KeyBinding::new("secondary-enter", Commit, Some(MESSAGE))];
+    all.extend(diff::bindings());
+    all
 }
 
 /// The key context around the message.
@@ -142,12 +149,15 @@ enum Job {
     Pull,
     /// To another branch.
     Switch,
+    Discard,
+    /// Bringing back what was discarded.
+    Undo,
 }
 
 /// A checkout with a job, and what was pressed meanwhile.
 struct Busy {
     job: Job,
-    waits: VecDeque<Step>,
+    waits: VecDeque<Later>,
 }
 
 pub struct GitPanel {
@@ -155,8 +165,14 @@ pub struct GitPanel {
     workspace: WeakEntity<Workspace>,
     at: GitWhere,
     state: State,
-    /// The panel shows this tab.
+    /// The panel shows this tab, or its diff is in front.
     shown: bool,
+    /// The panel shows it: what is said above the rows is seen.
+    in_panel: bool,
+    /// What changed in one file, over the panes.
+    doc: Entity<DiffDoc>,
+    /// The roots whose old discards are cleared away by now.
+    cleaned: HashSet<String>,
     /// The window is in front.
     front: bool,
     /// Counts the folders looked at: an answer about an earlier one is dropped.
@@ -192,6 +208,34 @@ pub struct GitPanel {
     list: UniformListScrollHandle,
     _typed: Subscription,
     _front: Subscription,
+    _doc: Subscription,
+}
+
+impl EventEmitter<DocEvent> for GitPanel {}
+
+impl SideTabView for GitPanel {
+    fn doc_view(&self) -> AnyView {
+        self.doc.clone().into()
+    }
+
+    fn doc_focus(&self, cx: &App) -> FocusHandle {
+        self.doc.read(cx).focus()
+    }
+
+    fn close_doc(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_diff(cx);
+    }
+
+    /// What to look at now.
+    fn set_context(&mut self, context: &SideContext, _: &mut Window, cx: &mut Context<Self>) {
+        self.in_panel = context.shown;
+        self.shown = context.shown || context.diff;
+        if self.at != context.git {
+            self.go_to(context.git.clone(), cx);
+        }
+        self.follow(cx);
+        cx.notify();
+    }
 }
 
 impl GitPanel {
@@ -214,11 +258,18 @@ impl GitPanel {
             this.front = window.is_window_active();
             this.follow(cx);
         });
+        let doc = cx.new(DiffDoc::new);
+        let heard = cx.subscribe_in(&doc, window, |this, _, out: &DiffOut, window, cx| {
+            this.hear_diff(out, window, cx)
+        });
         GitPanel {
             workspace,
             at: GitWhere::None,
             state: State::Off(Off::Nowhere),
             shown: false,
+            in_panel: false,
+            doc,
+            cleaned: HashSet::new(),
             front: window.is_window_active(),
             epoch: 0,
             watch: Watch::default(),
@@ -240,17 +291,8 @@ impl GitPanel {
             list: UniformListScrollHandle::new(),
             _typed: typed,
             _front: front,
+            _doc: heard,
         }
-    }
-
-    /// What to look at now.
-    pub fn set_context(&mut self, context: &SideContext, _: &mut Window, cx: &mut Context<Self>) {
-        self.shown = context.shown;
-        if self.at != context.git {
-            self.go_to(context.git.clone(), cx);
-        }
-        self.follow(cx);
-        cx.notify();
     }
 
     fn go_to(&mut self, at: GitWhere, cx: &mut Context<Self>) {
@@ -266,6 +308,8 @@ impl GitPanel {
         }
         self.epoch += 1;
         self.watch.cancel();
+        // It is of the checkout left behind.
+        self.close_diff(cx);
         self.refresher = Refresher::default();
         (self.writes, self.read_to) = (0, 0);
         self.problem.clear();
@@ -491,8 +535,18 @@ impl GitPanel {
         }));
         self.show_draft(cx);
         self.wants_keys &= self.has_field();
+        self.follow_diff(cx);
+        self.clean_discarded(&ask.0, cx);
         cx.notify();
         Some(ask)
+    }
+
+    /// Clears away what was discarded here long ago, the first time the checkout shows.
+    fn clean_discarded(&mut self, at: &RepoAt, cx: &mut Context<Self>) {
+        if self.cleaned.insert(at.root.clone()) {
+            let (git, at) = (git_service(cx), at.clone());
+            cx.background_executor().spawn(async move { git.clean_discarded(&at) }).detach();
+        }
     }
 
     fn take_off(&mut self, off: Off, cx: &mut Context<Self>) {
@@ -520,7 +574,75 @@ impl GitPanel {
         }
         self.problem.clear();
         self.state = State::Off(off);
+        self.close_diff(cx);
         self.show_draft(cx);
+    }
+
+    /// Opens the document on `subject`, in front of the panes.
+    fn show_diff(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
+        let (title, tip) = named(&subject);
+        self.doc.update(cx, |doc, cx| doc.open(subject, place, cx));
+        cx.emit(DocEvent::Open { title, tip, front: true });
+        cx.notify();
+    }
+
+    /// The rows were read again: so is the diff.
+    fn follow_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open() else { return };
+        let doc = self.doc.read(cx);
+        let Some(subject) = doc.subject().filter(|subject| subject.at.root == open.at.root) else {
+            return;
+        };
+        let (place, entry) = changes::find(open, subject.group, &subject.entry.path);
+        let entry = entry.cloned();
+        self.doc.update(cx, |doc, cx| doc.follow(entry, place, cx));
+        // A new file became a changed one, for example.
+        if let Some((title, tip)) = self.doc.read(cx).subject().map(named) {
+            cx.emit(DocEvent::Open { title, tip, front: false });
+        }
+    }
+
+    fn close_diff(&mut self, cx: &mut Context<Self>) {
+        if self.doc.read(cx).subject().is_some() {
+            self.doc.update(cx, |doc, cx| doc.close(cx));
+            cx.emit(DocEvent::Closed);
+            cx.notify();
+        }
+    }
+
+    fn hear_diff(&mut self, out: &DiffOut, window: &mut Window, cx: &mut Context<Self>) {
+        match *out {
+            DiffOut::Close => return self.close_diff(cx),
+            DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
+            DiffOut::StageHunk(hunk) => return self.stage_hunk(hunk, window, cx),
+            DiffOut::OpenFile | DiffOut::StageFile => {}
+        }
+        let Some(subject) = self.doc.read(cx).subject().cloned() else { return };
+        match out {
+            DiffOut::OpenFile => self.open_file(&subject.entry, window, cx),
+            _ => self.step(subject.group == Group::Changes, vec![subject.entry], window, cx),
+        }
+    }
+
+    /// Stages one change of the diff on screen, or takes it back. The answer is the diff without it.
+    fn stage_hunk(&mut self, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((subject, sheet, epoch)) = self.doc.read(cx).on_screen() else { return };
+        // It does not wait for what runs: its number is that of a line on screen.
+        if !self.may_start(&subject.at.root, window, cx) {
+            return;
+        }
+        let at = subject.at.clone();
+        let work = move |git: &Git, at: &RepoAt| {
+            let path = &subject.entry.path;
+            git.stage_hunk(at, &subject.side(), path, &sheet.diff, hunk)?;
+            // Should this fail, the read after it says so.
+            Ok::<_, String>(subject.read(git, None, &Watch::default()).ok())
+        };
+        self.run(at, Job::Stage, window, cx, work, move |this, done, _, window, cx| match done {
+            Ok(Some(sheet)) => this.doc.update(cx, |doc, cx| doc.replace(epoch, sheet, cx)),
+            Ok(None) => {}
+            Err(why) => flash_refused(window, cx, why),
+        });
     }
 
     /// The message of the checkout on screen in the field.
@@ -587,8 +709,8 @@ impl GitPanel {
     fn ran(&mut self, at: RepoAt, here: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.writes += u64::from(here);
         let next = self.busy.get_mut(&at.root).and_then(|busy| busy.waits.pop_front());
-        if let Some(step) = next {
-            return self.run_step(at, step, window, cx);
+        if let Some(press) = next {
+            return self.run_press(at, press, window, cx);
         }
         self.busy.remove(&at.root);
         if here {
@@ -599,7 +721,7 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// Why a job failed: above the rows it was about, or as a message once another checkout shows.
+    /// Why a job failed: above the rows it was about, or as a message while these do not show.
     fn failed(
         &mut self,
         what: &str,
@@ -608,7 +730,7 @@ impl GitPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if here {
+        if here && self.in_panel {
             self.problem.set(why);
         } else {
             say(window, cx, Message::failed(what, why));
@@ -671,6 +793,19 @@ impl GitPanel {
         let above = open.stale.clone().into_iter().chain(problem);
         above.chain(open.rows.iter().map(row)).collect()
     }
+
+    /// What the diff shows, row by row; `None` while none is open.
+    pub(crate) fn diff_says(&self, cx: &App) -> Option<Vec<String>> {
+        let doc = self.doc.read(cx);
+        doc.subject().map(|_| doc.says())
+    }
+}
+
+/// What the diff's tab says: the file, and on hover all of its path and which diff it is.
+fn named(subject: &Subject) -> (String, String) {
+    let path = &subject.entry.path;
+    let tip = format!("{} \u{b7} {}", visible_name(path), subject.word());
+    (visible_name(changes::split(path).0), tip)
 }
 
 /// A press on a button in here leaves the keyboard where it is: in a terminal, or in the message.

@@ -1,9 +1,10 @@
 //! The files that differ from the last commit, in their groups, and the commit made of them. What a
-//! press stands for is worked out apart from the drawing: the rows, the letters, the button.
+//! press stands for is worked out apart from the drawing: the rows, the letters, the button. A row's
+//! file shows as a diff ([`super::diff`]) or, with Ctrl, in Files.
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Window, div, prelude::*, px,
+    Pixels, Point, ScrollStrategy, SharedString, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
@@ -16,6 +17,8 @@ use trunkr_ui::{
     flash_by, flash_refused, hsla, open_menu, rpx,
 };
 
+use super::diff::{Place, Subject};
+use super::discard::why_not_discard;
 use super::read::native;
 use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, keeps_keys, middle};
 use crate::icons;
@@ -67,10 +70,7 @@ pub(super) fn rows(changes: &Changes) -> Vec<Row> {
         if files.is_empty() {
             continue;
         }
-        files.sort_by_cached_key(|&at| {
-            let path = &changes.entries[at].path;
-            (path.to_lowercase(), path.clone())
-        });
+        files.sort_by_cached_key(|&at| key(&changes.entries[at].path));
         rows.push(Row::Head(group, files.len()));
         rows.extend(files.into_iter().map(|at| Row::File(group, at)));
     }
@@ -164,7 +164,7 @@ fn conflict_text(conflict: Conflict) -> &'static str {
 }
 
 /// A path as its name and the folder it is in. A folder keeps the `/` at its end.
-fn split(path: &str) -> (&str, &str) {
+pub(super) fn split(path: &str) -> (&str, &str) {
     let end = path.trim_end_matches('/').len();
     let at = path[..end].rfind('/').map_or(0, |at| at + 1);
     (&path[at..], path[..at].trim_end_matches('/'))
@@ -209,29 +209,96 @@ pub(super) struct Step {
     rows: Vec<Entry>,
 }
 
-const NO_NAME: &str = "This name is not valid text";
+/// What was pressed while something else ran there.
+pub(super) enum Later {
+    Step(Step),
+    Discard(Vec<Entry>),
+    /// Brings back what the discard `id` took, whose first file was `first`.
+    Undo {
+        id: String,
+        first: String,
+    },
+}
+
+/// The files of `group` a diff can be shown of, in the order of the list.
+fn with_diff(open: &Open, group: Group) -> impl Iterator<Item = &Entry> {
+    let file = move |row: &Row| match *row {
+        Row::File(of, at) if of == group => open.changes.entries.get(at),
+        _ => None,
+    };
+    open.rows.iter().filter_map(file).filter(|entry| why_no_diff(entry).is_none())
+}
+
+/// Where the file at `path` stands among them, and its row while it is listed.
+pub(super) fn find<'a>(open: &'a Open, group: Group, path: &str) -> (Place, Option<&'a Entry>) {
+    let mut place = Place::default();
+    let (own, mut found) = (key(path), None);
+    for entry in with_diff(open, group) {
+        if entry.path == path {
+            found = Some(entry);
+        } else if key(&entry.path) < own {
+            place.index += 1;
+        }
+        place.count += 1;
+    }
+    place.listed = found.is_some();
+    (place, found)
+}
+
+/// What a group is sorted by.
+fn key(path: &str) -> (String, String) {
+    (path.to_lowercase(), path.to_owned())
+}
+
+pub(super) const NO_NAME: &str = "This name is not valid text";
 const WHO_ARE_YOU: &str = "Set your git name and email first";
 
 impl GitPanel {
-    /// A press on + or −. One that comes while something runs there waits for it.
-    fn step(&mut self, stage: bool, rows: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
+    /// A press on + or −.
+    pub(super) fn step(
+        &mut self,
+        stage: bool,
+        rows: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = self.open() else { return };
-        let (at, step) = (open.at.clone(), Step { stage, rows });
-        self.problem.clear();
+        self.start(open.at.clone(), Later::Step(Step { stage, rows }), window, cx);
+    }
+
+    /// Does what was pressed in the checkout `at`. While something runs there it waits for that.
+    pub(super) fn start(
+        &mut self,
+        at: RepoAt,
+        press: Later,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.root() == Some(&at.root) {
+            self.problem.clear();
+        }
         match self.busy.get_mut(&at.root) {
-            Some(busy) => busy.waits.push_back(step),
-            None => self.run_step(at, step, window, cx),
+            Some(busy) => busy.waits.push_back(press),
+            None => self.run_press(at, press, window, cx),
         }
         cx.notify();
     }
 
-    pub(super) fn run_step(
+    pub(super) fn run_press(
         &mut self,
         at: RepoAt,
-        step: Step,
+        press: Later,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match press {
+            Later::Step(step) => self.run_step(at, step, window, cx),
+            Later::Discard(rows) => self.run_discard(at, rows, window, cx),
+            Later::Undo { id, first } => self.run_undo(at, id, first, window, cx),
+        }
+    }
+
+    fn run_step(&mut self, at: RepoAt, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let Step { stage, rows } = step;
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match stage {
             true => git.stage(at, &rows),
@@ -248,12 +315,10 @@ impl GitPanel {
         });
     }
 
-    /// The rows of `group`, for its "all" button.
-    fn step_all(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open() else { return };
-        let rows: Vec<Entry> =
-            open.changes.entries.iter().filter(|entry| group.holds(entry)).cloned().collect();
-        self.step(group == Group::Changes, rows, window, cx);
+    /// The rows of `group`, for its "all" buttons.
+    fn all(&self, group: Group) -> Vec<Entry> {
+        let entries = self.open().map(|open| open.changes.entries.iter());
+        entries.into_iter().flatten().filter(|entry| group.holds(entry)).cloned().collect()
     }
 
     fn next(&self, open: &Open) -> Next {
@@ -554,19 +619,34 @@ impl GitPanel {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let button = |id: &str, glyph, tip: &'static str| {
+            let id = format!("{id}-{}", group.label());
+            let (selector, tip_id) = (id.clone(), SharedString::from(format!("{id}-tip")));
+            let button = nav_button(SharedString::from(id), glyph, t)
+                .debug_selector(move || selector.clone());
+            move |press: PressAll, cx: &mut Context<Self>| {
+                let button =
+                    button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let rows = this.all(group);
+                        press(this, rows, window, cx)
+                    }));
+                Tip::new(tip_id, tip, button)
+            }
+        };
         let (glyph, tip) = match group {
             Group::Staged => (icons::MINUS, "Unstage all"),
             Group::Conflicts | Group::Changes => (icons::PLUS, "Stage all"),
         };
-        let all = (group != Group::Conflicts && !open.changes.cut).then(|| {
-            let id = format!("git-all-{}", group.label());
-            let selector = id.clone();
-            let button = nav_button(SharedString::from(id.clone()), glyph, t)
-                .debug_selector(move || selector.clone())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.step_all(group, window, cx)
-                }));
-            Tip::new(SharedString::from(format!("{id}-tip")), tip, button)
+        let whole = group != Group::Conflicts && !open.changes.cut;
+        let discard = (whole && group == Group::Changes).then(|| {
+            button("git-discard-all", icons::DISCARD, "Discard all\u{2026}")(Self::ask_discard, cx)
+        });
+        let all = whole.then(|| {
+            let press: PressAll = match group {
+                Group::Changes => |this, rows, window, cx| this.step(true, rows, window, cx),
+                _ => |this, rows, window, cx| this.step(false, rows, window, cx),
+            };
+            button("git-all", glyph, tip)(press, cx)
         });
         div()
             .flex()
@@ -581,7 +661,7 @@ impl GitPanel {
             .child(group.label())
             .child(div().font_weight(FontWeight::NORMAL).child(grouped(count)))
             .child(div().flex_1())
-            .children(all)
+            .child(div().flex().children(discard).children(all))
             .into_any_element()
     }
 
@@ -595,14 +675,8 @@ impl GitPanel {
     ) -> AnyElement {
         let id =
             |what: &str| SharedString::from(format!("git-{what}-{}-{}", group.label(), entry.path));
-        let (letter, word) = letter(entry, group);
-        let mark = div()
-            .w(px(12.0))
-            .text_center()
-            .text_size(px(tokens::UI_FONT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(letter_colour(letter, t)))
-            .child(letter.to_string());
+        let mark = letter_mark(entry, group, t);
+        let word = letter(entry, group).1;
         let end = match entry.conflict {
             Some(conflict) => div().text_color(hsla(t.text_dim)).child(conflict_text(conflict)),
             None => {
@@ -617,11 +691,15 @@ impl GitPanel {
         let end = end.whitespace_nowrap().text_size(px(tokens::UI_FONT_XS));
         let end = match group {
             Group::Conflicts => div().flex_none().child(end),
-            Group::Staged | Group::Changes => {
-                swap(BUTTON, end, self.step_button(id("step"), group, entry, t, cx))
+            Group::Staged => swap(BUTTON, end, self.step_button(id("step"), group, entry, t, cx)),
+            Group::Changes => {
+                let discard = self.discard_button(id("discard"), entry, t, cx);
+                let stage = self.step_button(id("step"), group, entry, t, cx);
+                swap(BUTTON * 2.0, end, div().flex().child(discard).child(stage))
             }
         };
         let (menu, click) = (entry.clone(), entry.clone());
+        let shown = self.doc.read(cx).shows(&open.at.root, group, &entry.path);
         div()
             .id(id("row"))
             .debug_selector({
@@ -637,12 +715,20 @@ impl GitPanel {
             .pr(px(tokens::SPACE_XS))
             .rounded(rpx(tokens::RADIUS_XS))
             .cursor_pointer()
-            .hover(|s| s.bg(hsla(t.hover)))
+            .map(|d| match shown {
+                true => d.bg(hsla(t.bg_active)),
+                false => d.hover(|s| s.bg(hsla(t.hover))),
+            })
             .child(Tip::new(id("letter"), word, mark).flex_none())
             .child(name(id("name"), entry, t))
             .child(end)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_file(&click, window, cx)
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                // The first press of two has opened the diff.
+                if e.modifiers().secondary() || e.click_count() > 1 {
+                    this.open_file(&click, window, cx)
+                } else {
+                    this.open_diff(group, &click, window, cx)
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -681,6 +767,26 @@ impl GitPanel {
         Tip::new(SharedString::from(format!("{id}-tip")), if named { tip } else { NO_NAME }, button)
     }
 
+    /// ↶ before the + of a row.
+    fn discard_button(
+        &self,
+        id: SharedString,
+        entry: &Entry,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Tip {
+        let (selector, row, why) = (id.clone(), entry.clone(), why_not_discard(entry));
+        let button = nav_button(id.clone(), icons::DISCARD, t)
+            .debug_selector(move || selector.to_string())
+            .when(why.is_some(), |d| d.opacity(0.45))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.ask_discard(vec![row.clone()], window, cx);
+            }));
+        let tip = why.unwrap_or("Discard\u{2026}");
+        Tip::new(SharedString::from(format!("{id}-tip")), tip, button)
+    }
+
     fn file_menu(
         &mut self,
         group: Group,
@@ -691,36 +797,92 @@ impl GitPanel {
     ) {
         let Some(root) = self.root().map(str::to_owned) else { return };
         let this = cx.weak_entity();
-        let named = entry.has_valid_name();
-        let limit = |item: MenuItem| if named { item } else { item.disabled().tip(NO_NAME) };
-        let open = {
+        let bad_name = (!entry.has_valid_name()).then_some(NO_NAME);
+        let item = |label: &'static str, why_not: Option<&'static str>, press: PressRow| {
             let (this, entry) = (this.clone(), entry.clone());
-            let item = MenuItem::item("Open file", move |window, cx| {
-                let _ = this.update(cx, |this, cx| this.open_file(&entry, window, cx));
+            let item = MenuItem::item(label, move |window, cx| {
+                let _ = this.update(cx, |this, cx| press(this, group, &entry, window, cx));
             });
-            limit(item)
+            match why_not {
+                Some(why) => item.disabled().tip(why),
+                None => item,
+            }
         };
-        let open = if why_not_open(&entry, group).is_some() { open.disabled() } else { open };
-        let mut items = vec![open];
+        let mut items = Vec::new();
         if group != Group::Conflicts {
-            let (stage, entry) = (group == Group::Changes, entry.clone());
-            let label = if stage { "Stage" } else { "Unstage" };
-            items.push(limit(MenuItem::item(label, move |window, cx| {
-                let _ =
-                    this.update(cx, |this, cx| this.step(stage, vec![entry.clone()], window, cx));
-            })));
+            items.push(item("Open diff", why_no_diff(&entry), Self::open_diff));
+        }
+        items.push(item("Open file", why_not_open(&entry, group), |this, _, entry, window, cx| {
+            this.open_file(entry, window, cx)
+        }));
+        match group {
+            Group::Conflicts => {}
+            Group::Staged => items.push(item("Unstage", bad_name, |this, _, entry, window, cx| {
+                this.step(false, vec![entry.clone()], window, cx)
+            })),
+            Group::Changes => {
+                items.push(item("Stage", bad_name, |this, _, entry, window, cx| {
+                    this.step(true, vec![entry.clone()], window, cx)
+                }));
+                let why_not = why_not_discard(&entry);
+                items.push(item("Discard\u{2026}", why_not, |this, _, entry, window, cx| {
+                    this.ask_discard(vec![entry.clone()], window, cx)
+                }));
+            }
         }
         let path = native(&format!("{}/{}", root.trim_end_matches('/'), entry.path));
-        items.push(MenuItem::Separator);
-        items.push(limit(MenuItem::item("Copy path", move |window, cx| {
+        let copy = MenuItem::item("Copy path", move |window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
             flash(window, cx, "Copied");
-        })));
+        });
+        items.push(MenuItem::Separator);
+        items.push(match bad_name {
+            Some(why) => copy.disabled().tip(why),
+            None => copy,
+        });
         open_menu(window, cx, MenuFamily::Floating, at, items);
     }
 
+    /// What changed in the file, over the panes; the list stays beside it.
+    pub(super) fn open_diff(
+        &mut self,
+        group: Group,
+        entry: &Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A conflict has no two versions to compare: its marks are in the file.
+        if group == Group::Conflicts {
+            return self.open_file(entry, window, cx);
+        }
+        if let Some(why) = why_no_diff(entry) {
+            return flash_refused(window, cx, why);
+        }
+        let Some(open) = self.open() else { return };
+        let (place, _) = find(open, group, &entry.path);
+        let subject = Subject { at: open.at.clone(), group, entry: entry.clone() };
+        self.show_diff(subject, place, cx);
+    }
+
+    /// The diff of the file before or after the one that is open, in the same list.
+    pub(super) fn step_diff(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open() else { return };
+        let doc = self.doc.read(cx);
+        let (Some(subject), Some(to)) = (doc.subject(), doc.place().step(forward)) else { return };
+        let group = subject.group;
+        let Some(entry) = with_diff(open, group).nth(to).cloned() else { return };
+        let row = open.rows.iter().position(|row| match *row {
+            Row::File(of, at) => of == group && open.changes.entries.get(at) == Some(&entry),
+            Row::Head(..) => false,
+        });
+        if let Some(row) = row {
+            self.list.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        self.open_diff(group, &entry, window, cx);
+    }
+
     /// The file in Files' document over the panes; the list stays beside it.
-    fn open_file(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_file(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let group = if entry.is_unstaged() { Group::Changes } else { Group::Staged };
         if let Some(why) = why_not_open(entry, group) {
             return flash_refused(window, cx, why);
@@ -734,8 +896,22 @@ impl GitPanel {
 /// The room a row's button takes.
 const BUTTON: f32 = 22.0;
 
+/// What an "all" button does with the rows of its group.
+type PressAll = fn(&mut GitPanel, Vec<Entry>, &mut Window, &mut Context<GitPanel>);
+/// What a row's menu does with it.
+type PressRow = fn(&mut GitPanel, Group, &Entry, &mut Window, &mut Context<GitPanel>);
+
+/// Why there is no diff of a row.
+fn why_no_diff(entry: &Entry) -> Option<&'static str> {
+    match entry.kind {
+        _ if !entry.has_valid_name() => Some(NO_NAME),
+        EntryKind::Folder => Some("This is a folder"),
+        EntryKind::Submodule | EntryKind::File => None,
+    }
+}
+
 /// Why the file of a row cannot be opened, as far as the row says.
-fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> {
+pub(super) fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> {
     let gone = match group {
         Group::Staged => entry.index == 'D' && !entry.is_unstaged(),
         Group::Changes => entry.tree == 'D',
@@ -747,6 +923,19 @@ fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> {
         EntryKind::Submodule => Some("This is a repository of its own"),
         EntryKind::File => gone.then_some("This file is deleted"),
     }
+}
+
+/// The letter of a row, in the colour of what it stands for.
+pub(super) fn letter_mark(entry: &Entry, group: Group, t: &ChromeTheme) -> Div {
+    let (letter, _) = letter(entry, group);
+    div()
+        .flex_none()
+        .w(px(12.0))
+        .text_center()
+        .text_size(px(tokens::UI_FONT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(letter_colour(letter, t)))
+        .child(letter.to_string())
 }
 
 /// `+12 −3`; "binary"; nothing while they are not counted.

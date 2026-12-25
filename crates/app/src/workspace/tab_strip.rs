@@ -242,6 +242,7 @@ impl Workspace {
         let (key, glyph) = match kind {
             DocKind::File => (0usize, icons::FILE),
             DocKind::Note => (1, icons::NOTE),
+            DocKind::Diff => (2, icons::BRANCH),
         };
         let close = nav_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
             move |this, _: &ClickEvent, window, cx| {

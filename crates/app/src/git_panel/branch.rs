@@ -69,6 +69,8 @@ impl GitPanel {
         let running = match self.job() {
             Some(Job::Pull) => Some("Pulling\u{2026}"),
             Some(Job::Switch) => Some("Switching\u{2026}"),
+            Some(Job::Discard) => Some("Discarding\u{2026}"),
+            Some(Job::Undo) => Some("Bringing back\u{2026}"),
             Some(Job::Stage | Job::Commit(_)) | None => None,
         };
         let name = div()
@@ -291,7 +293,12 @@ impl GitPanel {
     }
 
     /// Whether a job may start on `root`: it is still the checkout on screen, and nothing runs there.
-    fn may_start(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn may_start(
+        &mut self,
+        root: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.root() != Some(root) {
             return false;
         }
@@ -331,17 +338,20 @@ impl GitPanel {
             None if amending => amend.inert(),
             None => amend,
         };
-        vec![
+        let mut items = vec![
             pull,
             item("Refresh", |this, _, cx| this.refresh(cx)),
             MenuItem::Separator,
             amend,
             MenuItem::Separator,
-            item("Stop trusting this repository", |this, window, cx| {
-                let Some(root) = this.root().map(str::to_owned) else { return };
-                let _ = this.workspace.update(cx, |ws, cx| ws.stop_trusting(root, window, cx));
-            }),
-        ]
+        ];
+        let distrust = item("Stop trusting this repository", |this, window, cx| {
+            let Some(root) = this.root().map(str::to_owned) else { return };
+            let _ = this.workspace.update(cx, |ws, cx| ws.stop_trusting(root, window, cx));
+        });
+        items.extend(self.discarded_menu(cx));
+        items.extend([MenuItem::Separator, distrust]);
+        items
     }
 }
 

@@ -19,6 +19,7 @@ use trunkr_core::syntax::{Kind, Lang, highlight};
 use trunkr_core::terminal_paths::text_position;
 use trunkr_core::text_edit::utf16_to_byte;
 use trunkr_core::text_eol::Eol;
+use trunkr_core::theme_file::Palette;
 use trunkr_core::workspace_files::{BOM, FileError, FileText, read_file, write_file};
 use trunkr_ui::{
     FieldLook, IconButton, IconKind, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions,
@@ -36,7 +37,7 @@ const FIND_CONTEXT: &str = "FileFind";
 
 /// Above this many bytes the text is drawn without colours (`HL_MAX_CHARS`): colouring a large
 /// file on every keystroke is not worth it.
-const HIGHLIGHT_MAX: usize = 100_000;
+pub(crate) const HIGHLIGHT_MAX: usize = 100_000;
 
 /// Ctrl+S saves, Esc closes the file (asking first), Tab types a tab. In the find bar Enter goes
 /// to the next match, Shift+Enter to the one before, and Esc closes the bar, not the file. The
@@ -627,18 +628,17 @@ pub(crate) fn highlights(text: &str, lang: Lang, cx: &App) -> Vec<(Range<usize>,
         return Vec::new();
     }
     let palette = crate::theme::palette(cx);
-    highlight(text, lang)
-        .into_iter()
-        .map(|t| {
-            let style = HighlightStyle {
-                color: Some(hsla(palette.syntax_colour(t.kind))),
-                font_style: (t.kind == Kind::Comment).then_some(FontStyle::Italic),
-                font_weight: (t.kind == Kind::Heading).then_some(FontWeight::SEMIBOLD),
-                ..HighlightStyle::default()
-            };
-            (t.range, style)
-        })
-        .collect()
+    highlight(text, lang).into_iter().map(|t| (t.range, token_style(&palette, t.kind))).collect()
+}
+
+/// How a piece of code of this kind is drawn.
+pub(crate) fn token_style(palette: &Palette, kind: Kind) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(hsla(palette.syntax_colour(kind))),
+        font_style: (kind == Kind::Comment).then_some(FontStyle::Italic),
+        font_weight: (kind == Kind::Heading).then_some(FontWeight::SEMIBOLD),
+        ..HighlightStyle::default()
+    }
 }
 
 /// The editor head's Save: the primary button while there is something to save, else faded.

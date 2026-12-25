@@ -1,7 +1,7 @@
-//! Document tabs: a file opened in the Files tab and a note opened in the Memory tab show in the
-//! middle of the window, each as a tab that exists only while its document is open. A document
-//! COVERS the panes; the tab underneath stays active and running, as under Home. At most one
-//! document of each kind.
+//! Document tabs: a file opened in the Files tab, a note opened in the Memory tab and a diff opened
+//! in the Git tab show in the middle of the window, each as a tab that exists only while its document
+//! is open. A document COVERS the panes; the tab underneath stays active and running, as under Home.
+//! At most one document of each kind.
 //!
 //! This is which documents are open and which is in front. The document itself (its text, its
 //! unsaved state, when it closes) stays with the panel that opened it.
@@ -11,6 +11,8 @@
 pub enum DocKind {
     File,
     Note,
+    /// What changed in one file.
+    Diff,
 }
 
 /// What a document's row says: its name, and the tooltip that carries it whole.

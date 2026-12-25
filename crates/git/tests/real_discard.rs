@@ -97,7 +97,7 @@ fn each_kind_of_change_goes_and_comes_back_as_it_was() {
     assert!(!open.has("named.txt") && !open.has("new folder/new.txt"));
     let kept = open.git.discarded(&open.at);
     assert_eq!(kept.len(), 1);
-    assert_eq!((&kept[0].id, kept[0].files), (&done.id, 6));
+    assert_eq!((&kept[0].id, kept[0].files, &*kept[0].first), (&done.id, 6, "a.txt"));
     assert_eq!(kept[0].branch.as_deref(), Some("main"));
     assert!(kept[0].at_ms > 1_700_000_000_000);
 
@@ -223,7 +223,8 @@ fn an_undo_never_takes_the_place_of_what_was_written_since() {
     let mine = |name: &str| (name.to_owned(), "mine\n".to_owned());
     assert_eq!(stored(&open, &done.id, "files"), [mine("a.txt"), mine("new.txt")]);
     assert_eq!(stored(&open, &done.id, "replaced"), [("b.txt".to_owned(), "b\n".to_owned())]);
-    assert_eq!(open.git.discarded(&open.at)[0].files, 3);
+    let kept = &open.git.discarded(&open.at)[0];
+    assert_eq!((kept.files, &*kept.first), (3, "a.txt"));
     // Out of the way, they come back.
     fs::remove_file(open.dir.join("new.txt")).unwrap();
     fs::remove_file(open.dir.join("a.txt")).unwrap();
