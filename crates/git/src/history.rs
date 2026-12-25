@@ -584,7 +584,10 @@ mod tests {
         let raw = ":100644 100644 a b M\0src/a.rs\0:000000 100644 0 b A\0b\nc\0\
                    :100644 100644 a b R090\0old.rs\0:new.rs\0:100644 100644 a b M\0x.png\0\
                    :160000 160000 a b M\0lib\0\
-                   3\t1\tsrc/a.rs\0009\t0\tb\nc\0001\t1\t\0old.rs\0:new.rs\0-\t-\tx.png\0001\t1\tlib\0";
+                   3\t1\tsrc/a.rs\0\
+                   9\t0\tb\nc\0\
+                   1\t1\t\0old.rs\0:new.rs\0-\t-\tx.png\0\
+                   1\t1\tlib\0";
         let (files, more) = parse_files(raw, true);
         let said: Vec<_> = files
             .iter()

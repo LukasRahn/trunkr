@@ -763,11 +763,11 @@ impl History {
         self.step(self.page(), cx);
     }
 
-    fn to_start(&mut self, _: &ToStart, _: &mut Window, cx: &mut Context<Self>) {
+    fn first_row(&mut self, _: &ToStart, _: &mut Window, cx: &mut Context<Self>) {
         self.step(isize::MIN, cx);
     }
 
-    fn to_end(&mut self, _: &ToEnd, _: &mut Window, cx: &mut Context<Self>) {
+    fn last_row(&mut self, _: &ToEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.step(isize::MAX, cx);
     }
 
@@ -1217,8 +1217,8 @@ impl Render for History {
             .on_action(cx.listener(Self::row_down))
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
-            .on_action(cx.listener(Self::to_start))
-            .on_action(cx.listener(Self::to_end))
+            .on_action(cx.listener(Self::first_row))
+            .on_action(cx.listener(Self::last_row))
             .on_action(cx.listener(Self::open_first))
             .on_action(cx.listener(Self::leave))
             .relative()
