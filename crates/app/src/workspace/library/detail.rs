@@ -1,5 +1,6 @@
-//! One installed entry in place of the lists: what it is, how it does, what runs, who gets it and
-//! where it is from, each with the button that changes it.
+//! One installed entry in place of the lists: what it is, how it does, what runs, where it is from,
+//! each with the button that changes it, and which agents and which projects get it. Those are
+//! changed here, at once.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, div, prelude::*, px,
@@ -8,18 +9,19 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Installed, Kind, github_page};
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_library::{Run, Server, stored_variables};
+use trunkr_core::mcp_probe::{Tools, Verdict};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, Pressed, Size, Switch, cut_text, hsla, menu_anchor,
-    mono_font, open_dropdown,
+    Align, Button, ButtonVariant, MenuFamily, Pressed, Size, Switch, Tip, cut_text, hsla, info_tip,
+    menu_anchor, mono_font, open_dropdown,
 };
 
-use super::installed::{State, Wants, key_of, listed, listed_server};
-use super::scope::narrower;
+use super::installed::{CODEX_TIP, State, Wants, key_of, listed, listed_server, newer};
+use super::scope::{Place, agents, project_choice};
 use super::{
-    LibraryPage, Mine, dim, faint, page_link, quiet_icon, server_of, shown_page, tagged, tile,
+    LibraryPage, Mine, dim, faint, heading, installed_of, page_link, quiet_icon, server_of,
+    set_scope, shown_page, tagged, tile,
 };
 use crate::icons;
-use crate::library_items as lib;
 use crate::mcp_library::{self as app, McpTests};
 use crate::workspace::sidebar::nav_button;
 
@@ -37,8 +39,14 @@ struct Shown {
     scope: Scope,
     /// A server's switch.
     on: Option<bool>,
+    /// A server at an address, which Codex's own file does not take.
+    online: bool,
     rows: Vec<AnyElement>,
     from: Option<(String, Option<String>)>,
+    /// When it was installed, in ms since the epoch.
+    at: Option<u64>,
+    /// Its list names something else for it by now.
+    newer: bool,
 }
 
 impl LibraryPage {
@@ -51,11 +59,10 @@ impl LibraryPage {
     ) -> Option<Div> {
         let shown = match mine {
             Mine::Server(id) => self.server_shown(server_of(id, cx)?, t, cx),
-            Mine::Item(kind, id) => {
-                let item = lib::installed(cx, *kind).into_iter().find(|i| i.id == *id)?;
-                self.item_shown(item, t, cx)
-            }
+            Mine::Item(kind, id) => self.item_shown(installed_of(*kind, id, cx)?, t, cx),
         };
+        let agents = self.agents_card(mine, &shown, t, cx);
+        let projects = self.projects_card(mine, &shown.scope, t, cx);
         let back = div()
             .id("lib-back")
             .debug_selector(|| "lib-back".into())
@@ -106,27 +113,33 @@ impl LibraryPage {
             .children(switch)
             .child(more);
         let status = self.status_row(mine, &shown.state, t, cx);
-        let who = narrower(&shown.scope, &self.places(cx), cx);
-        let who = who.unwrap_or_else(|| match mine {
-            Mine::Server(_) => "All agents \u{b7} All projects".to_owned(),
-            Mine::Item(..) => "Claude Code \u{b7} All projects".to_owned(),
+        let update = shown.newer.then(|| {
+            let updated = mine.clone();
+            let update = Button::new("lib-detail-update", "Update\u{2026}").size(Size::Compact);
+            let update = update.on_press(cx.listener(move |page, _: &Pressed, window, cx| {
+                page.give(Wants::Update, &updated, window, cx);
+            }));
+            let button = Some(tagged("lib-detail-update", update));
+            setting_row("Update", words("There is a newer one", t).into_any_element(), button, t)
         });
-        let changed = mine.clone();
-        // The skills are in one folder, which every project gets.
-        let change = !matches!(mine, Mine::Item(Kind::Skill, _));
-        let change = change.then(|| {
-            let ask = cx.listener(move |page, _: &Pressed, window, cx| {
-                page.ask_scope(&changed, window, cx);
-            });
-            let change = Button::new("lib-detail-scope", "Change\u{2026}").size(Size::Compact);
-            tagged("lib-detail-scope", change.on_press(ask))
-        });
-        let who = setting_row("For", words(who, t).into_any_element(), change, t);
+        let date = shown.at.and_then(|at| i64::try_from(at).ok()).map(crate::account::date_label);
         let from = shown.from.map(|(text, page)| {
             let link = page_link("lib-detail-from".into(), text, page, t);
-            let link = div().flex().min_w(px(0.0)).text_size(px(tokens::UI_FONT_SM)).child(link);
+            let date = date.as_ref().map(|date| {
+                faint(format!("\u{b7} installed {date}"), t).flex_none().whitespace_nowrap()
+            });
+            let link = div()
+                .flex()
+                .gap(px(6.0))
+                .min_w(px(0.0))
+                .text_size(px(tokens::UI_FONT_SM))
+                .child(link)
+                .children(date);
             setting_row("From", link.into_any_element(), None, t)
         });
+        // One of the user's own is from nowhere.
+        let from = from
+            .or_else(|| Some(setting_row("Added", words(date?, t).into_any_element(), None, t)));
         let gone = mine.clone();
         let remove = Button::new("lib-detail-remove", "Remove\u{2026}")
             .size(Size::Compact)
@@ -142,8 +155,8 @@ impl LibraryPage {
             .flex_col()
             .gap(px(tokens::SPACE_LG))
             .child(status)
+            .children(update)
             .children(shown.rows)
-            .child(who)
             .children(from);
         let view = div()
             .debug_selector({
@@ -157,8 +170,104 @@ impl LibraryPage {
             .child(head)
             .children(shown.about.map(|about| dim(about, t)))
             .child(rows)
+            .child(agents)
+            .children(projects)
             .child(div().flex().child(tagged("lib-detail-remove", remove)));
         Some(view)
+    }
+
+    /// Which agents get it, each with its switch.
+    fn agents_card(
+        &self,
+        mine: &Mine,
+        shown: &Shown,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scope = &shown.scope;
+        let agents = agents(mine.kind(), scope, cx);
+        let none = !agents.iter().any(|(id, _)| scope.for_agent(id));
+        let rows = agents.into_iter().map(|(id, name)| {
+            // Not written into Codex's file, whatever its switch says.
+            let never = id == "codex" && shown.online;
+            let gets = scope.for_agent(id) && shown.on != Some(false);
+            let (mine, was) = (mine.clone(), scope.clone());
+            let switch = Switch::new(SharedString::from(format!("lib-agent-{id}")), {
+                scope.for_agent(id) && !never
+            });
+            let switch = switch.disabled(never || shown.on == Some(false));
+            let switch = switch.on_toggle(move |on, _, cx| {
+                let mut next = was.clone();
+                next.set_agent(id, *on);
+                set_scope(&mine, next, cx);
+            });
+            let codex = id == "codex";
+            let note = match (never, self.stock.codex) {
+                _ if !codex => None,
+                (true, _) => Some("Not for a server at an address"),
+                (false, false) => Some("Its config.toml is not up to date"),
+                (false, true) => gets.then_some("In its config.toml"),
+            };
+            let note = note.map(|note| {
+                let tag = format!("lib-agent-note-{id}");
+                cut_text(SharedString::from(tag.clone()), note)
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .text_color(hsla(t.text_faint))
+            });
+            let old = codex && !never && !self.stock.codex;
+            let update = old.then(|| {
+                let update = Button::new("lib-detail-codex", "Update Codex").size(Size::Compact);
+                let press =
+                    cx.listener(|page, _: &Pressed, window, cx| page.update_codex(window, cx));
+                tagged("lib-detail-codex", update.on_press(press))
+            });
+            let name = div().flex_none().text_size(px(tokens::UI_FONT_SM)).child(name);
+            let tip = codex.then(|| info_tip("lib-agent-tip-codex", CODEX_TIP));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_MD))
+                .min_h(px(tokens::CTL_H_SM))
+                .child(name)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_XS))
+                        .children(note)
+                        .children(tip),
+                )
+                .children(update)
+                .child(tagged(format!("lib-agent-{id}"), switch))
+        });
+        let card = card(t).children(rows);
+        let none = none.then(|| {
+            div()
+                .debug_selector(|| "lib-agents-none".into())
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.warning))
+                .child("No agent gets it")
+        });
+        section("Agents", card.children(none), t)
+    }
+
+    /// Which projects get it, where there is one.
+    fn projects_card(
+        &self,
+        mine: &Mine,
+        scope: &Scope,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let places = Place::to_choose(self.places(cx), scope);
+        if places.is_empty() {
+            return None;
+        }
+        let mine = mine.clone();
+        let set = move |scope: Scope, cx: &mut App| set_scope(&mine, scope, cx);
+        Some(section("Projects", card(t).child(project_choice(scope, &places, None, t, set)), t))
     }
 
     fn server_shown(&self, server: Server, t: &ChromeTheme, cx: &mut Context<Self>) -> Shown {
@@ -195,10 +304,13 @@ impl LibraryPage {
                     .child(div().text_color(hsla(t.text_faint)).child("\u{2022}\u{2022}\u{2022}"))
             });
             let keys = div().debug_selector(|| "lib-detail-keys".into()).children(keys);
-            setting_row("Keys", keys.into_any_element(), None, t)
+            setting_lines("Keys", keys, t)
         });
         Shown {
             state: self.state_of(&server, cx),
+            newer: newer(&server, cx).is_some(),
+            online: !program,
+            at: server.at,
             about,
             kind: if program {
                 "Server \u{b7} runs on this computer"
@@ -216,15 +328,16 @@ impl LibraryPage {
     fn item_shown(&self, item: Installed, t: &ChromeTheme, cx: &App) -> Shown {
         let entry = listed(item.kind, &item.id, cx);
         let mut state = self.state_of_item(&item, cx);
-        if state.wants.is_none() && !state.bad && state.line != "Installing\u{2026}" {
+        if !state.bad && state.line != "Installing\u{2026}" {
             // Its words stand over the rows already.
             state.line = "Installed".into();
         }
-        let brings = entry.map(|entry| entry.brings()).unwrap_or_default();
+        // Of what is installed, not of the newer one an update would bring.
+        let brings = item.brought(entry);
         let brings = (!brings.is_empty()).then(|| {
             let lines = brings.into_iter().map(|line| div().child(line));
             let lines = div().min_w(px(0.0)).text_size(px(tokens::UI_FONT_SM)).children(lines);
-            setting_row("Brings", lines.into_any_element(), None, t)
+            setting_lines("Brings", lines, t)
         });
         let path = entry.map_or("", |entry| entry.path.as_str());
         Shown {
@@ -233,8 +346,11 @@ impl LibraryPage {
                 Kind::Plugin => "Plugin for Claude Code",
                 _ => "Skill for Claude Code",
             },
+            newer: state.wants == Some(Wants::Update),
             state,
             on: None,
+            online: false,
+            at: item.at,
             rows: brings.into_iter().collect(),
             from: Some((item.source(), github_page(&item.repo, &item.sha, path))),
             name: item.name,
@@ -250,8 +366,12 @@ impl LibraryPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut line = state.line.clone();
+        let mut tools = None;
         if let Mine::Server(id) = mine {
             let test = cx.try_global::<McpTests>().and_then(|tests| tests.of(id));
+            if let Some(Some(Verdict::Works(works))) = test {
+                tools = self.tools_line(works, t);
+            }
             let on = server_of(id, cx).is_some_and(|server| server.on);
             match test {
                 // What it runs has a row of its own.
@@ -282,12 +402,72 @@ impl LibraryPage {
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(if state.bad { t.warning } else { t.text }))
             .child(SharedString::from(line));
+        let words = div().min_w(px(0.0)).child(words).children(tools);
         setting_row("Status", words.into_any_element(), button, t)
+    }
+
+    /// The first names of a server's tools and how many there are besides; more of them on hover.
+    fn tools_line(&self, tools: &Tools, t: &ChromeTheme) -> Option<Tip> {
+        // What a character of it takes, and what stands beside the line.
+        let room = ((self.width.min(super::DETAIL) - 270.0) / 6.0).max(16.0) as usize;
+        let line = tools.named(room)?;
+        let line = div()
+            .debug_selector(|| "lib-detail-tools".into())
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child(line);
+        Some(Tip::new("lib-detail-tools-tip", tools.named(TOOLS_TIP)?, line).min_w(px(0.0)))
     }
 }
 
-fn words(text: String, t: &ChromeTheme) -> Div {
-    div().min_w(px(0.0)).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text)).child(text)
+/// How much of the tools' names shows on hover.
+const TOOLS_TIP: usize = 900;
+
+/// A card of an entry's details.
+fn card(t: &ChromeTheme) -> Div {
+    div()
+        .px(px(tokens::SPACE_LG))
+        .py(px(tokens::SPACE_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+        .bg(hsla(t.bg_elev))
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SPACE_SM))
+}
+
+fn section(title: &'static str, card: Div, t: &ChromeTheme) -> Div {
+    div().child(heading(title, t).pt(px(0.0))).child(card)
+}
+
+fn words(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
+    div()
+        .min_w(px(0.0))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text))
+        .child(text.into())
+}
+
+/// A row of the details that has a line or more: its name stands beside the first.
+fn setting_lines(label: &'static str, lines: Div, t: &ChromeTheme) -> AnyElement {
+    div()
+        .flex()
+        .gap(px(tokens::SPACE_MD))
+        .py(px(tokens::SPACE_XS))
+        .child(setting_label(label, t))
+        .child(lines.flex_1().min_w(px(0.0)))
+        .into_any_element()
+}
+
+fn setting_label(label: &'static str, t: &ChromeTheme) -> Div {
+    div()
+        .flex_none()
+        .w(px(LABEL))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_faint))
+        .child(label)
 }
 
 /// A row of the details: its name, what it says, and its button.
@@ -297,18 +477,12 @@ fn setting_row(
     button: Option<Div>,
     t: &ChromeTheme,
 ) -> AnyElement {
-    let label = div()
-        .flex_none()
-        .w(px(LABEL))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_faint))
-        .child(label);
     div()
         .flex()
         .items_center()
         .gap(px(tokens::SPACE_MD))
         .min_h(px(tokens::CTL_H_SM))
-        .child(label)
+        .child(setting_label(label, t))
         .child(div().flex_1().min_w(px(0.0)).child(what))
         .children(button)
         .into_any_element()

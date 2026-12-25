@@ -62,6 +62,12 @@ fn why(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
     }
 }
 
+/// Whether the file at `path` is there and nobody writes it any more.
+fn is_written(path: &Path) -> bool {
+    // Read and deleted by others, but not written.
+    File::options().read(true).share_mode(1 | 4).open(path).is_ok()
+}
+
 /// How long the engine's check of a whole file takes at most, in the common case. After that the
 /// user is asked; a check that ends later still counts.
 const CHECK: Duration = Duration::from_secs(5);
@@ -74,6 +80,8 @@ struct Op {
     op: ICoreWebView2DownloadOperation,
     from: String,
     path: PathBuf,
+    /// How much of it was there when it was last asked.
+    got: Cell<u64>,
     /// Since when all of the file has been there.
     whole: Cell<Option<Instant>>,
     /// The user keeps it, since then: the engine only lets go of the file by deleting it, which it
@@ -100,7 +108,13 @@ impl Op {
             {
                 let of = of.try_into().ok().filter(|of| *of > 0);
                 let got = got.try_into().unwrap_or(0);
-                if of != Some(got) {
+                // Of a file whose length the server did not tell, the engine does not always say
+                // that it is whole. It has let go of it then.
+                let whole = match of {
+                    Some(of) => of == got,
+                    None => self.got.replace(got) == got && is_written(&self.path),
+                };
+                if !whole {
                     self.whole.set(None);
                 } else if self.whole.get().is_none() {
                     self.whole.set(Some(Instant::now()));
@@ -190,8 +204,8 @@ pub(super) fn listen(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>
                 args.SetResultFilePath(&HSTRING::from(path.as_os_str()))?;
             }
             args.SetCancel(false)?;
-            let (whole, kept) = Default::default();
-            judge.load_begins(path.clone(), Op { op, from, path, whole, kept });
+            let (got, whole, kept) = Default::default();
+            judge.load_begins(path.clone(), Op { op, from, path, got, whole, kept });
             Ok(())
         }
     }));
@@ -215,5 +229,16 @@ mod tests {
         assert_eq!(file_for(&hidden, folder), (folder.join("a (2).pdfexe"), true));
         let elsewhere = folder.join("sub").join("report.pdf");
         assert_eq!(file_for(&elsewhere, folder), (folder.join("report.pdf"), true));
+    }
+
+    #[test]
+    fn a_file_is_written_once_its_writer_has_let_go() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("tool.exe");
+        assert!(!is_written(&path));
+        let writer = File::options().append(true).create(true).open(&path).expect("a file");
+        assert!(!is_written(&path));
+        drop(writer);
+        assert!(is_written(&path));
     }
 }

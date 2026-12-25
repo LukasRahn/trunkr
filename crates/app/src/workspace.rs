@@ -31,6 +31,8 @@ mod memory;
 mod messages;
 mod names;
 pub(crate) mod onboarding;
+mod page_pick;
+mod page_tools;
 mod pane_agent;
 mod parts;
 pub(crate) mod projects;
@@ -54,8 +56,8 @@ mod titlebar;
 mod titles;
 
 pub(crate) use git::{
-    GitFetch, GitHistory, GitPull, GitPush, SwitchBranch, WriteCommit, branch_check,
-    service as git_service,
+    GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
+    branch_check, service as git_service,
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
@@ -1773,10 +1775,15 @@ impl Workspace {
         let workspace = self.workspace_launch(id, cx);
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
-        let thread = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
+        let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
+        let (agent, thread) = goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
         let label = self.launcher.ssh_label(&launch, &profiles);
         let pending = Shell::pending(&launched, label.clone(), theme).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
+        // Typed by hand the first time, so the pane's picks do not name it.
+        if agent.is_some() {
+            self.started_with(id, agent, cx);
+        }
         // This pane only: a launch of 8 must not start 8 rounds over every pane.
         self.refresh_panes(Some(id), cx).detach();
         self.start_shell(id, launched, label, theme, window, cx);
@@ -2777,6 +2784,7 @@ impl Workspace {
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_fetch))
             .on_action(cx.listener(Self::git_history))
+            .on_action(cx.listener(Self::git_pull_request))
             .on_action(cx.listener(Self::switch_branch))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))

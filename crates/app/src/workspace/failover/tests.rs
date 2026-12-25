@@ -14,6 +14,7 @@ use trunkr_ui::MenuItem;
 
 use super::*;
 use crate::config::AppConfig;
+use crate::icons::PaneMark;
 
 pub(in crate::workspace) const SID: &str = "7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";
 
@@ -271,11 +272,14 @@ fn a_switch_at_a_limit_holds_the_pane_and_tells_the_agent_to_go_on(cx: &mut Test
             assert!(ws.ssh_ended_look(1).is_some(), "nothing covers it");
             assert_eq!(ws.cover_text(1).as_deref(), Some("Switching to Work\u{2026}"));
             assert_eq!(ws.pane_state(1, cx), Some(AgentState::NeedsYou));
+            assert_eq!(ws.pane_mark(1, cx), PaneMark::Agent("claude"), "covered");
             // Another one meanwhile changes nothing.
             ws.move_pane(1, Some("p".into()), Say::Continue, window, cx);
         })
     });
     until(cx, "the pane under Work", |cx| runs(&view, 1, cx));
+    let mark = cx.update(|_, cx| view.read(cx).pane_mark(1, cx));
+    assert_eq!(mark, PaneMark::Agent("claude"), "started, and not heard of yet");
     let lines = two.starts.lock().unwrap().pop().unwrap().lines;
     assert_eq!(lines, [format!("claude --resume {SID} \"Continue where you left off.\"")]);
     assert_eq!(leaf_account(&view, 1, cx), "w");

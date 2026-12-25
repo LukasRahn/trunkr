@@ -59,6 +59,8 @@ pub(super) struct PaneAgent {
     pub(super) end_watched: bool,
     /// Where it works, for its tab ([`super::agent_place`]).
     pub(super) place: AgentPlace,
+    /// What of the Library it loaded when it started, once that changed since.
+    pub(super) had: Option<super::library::Loads>,
 }
 
 impl PaneAgent {

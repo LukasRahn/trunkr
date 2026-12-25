@@ -29,6 +29,9 @@ use crate::icons::{self, icon};
 use crate::workspace::onboarding::probe;
 use crate::workspace::{branch_check, git_service, nav_button};
 
+/// What the choice of History's branches keeps beside the parts: its first letters.
+const SCOPE_LEAST: f32 = 56.0;
+
 /// The branch, else the commit a detached HEAD is at.
 fn head(status: &RepoStatus) -> String {
     match &status.branch {
@@ -142,18 +145,19 @@ impl GitPanel {
             .child(Tip::new("git-more-tip", "More", more).flex_none())
     }
 
-    /// Changes and History under the branch, and beside the history which commits it lists.
+    /// The parts of the tab under the branch, and beside the history which commits it lists.
     pub(super) fn render_parts(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let history = self.part == Part::History;
         // The changes carry their own counts.
         let count = open.changes.entries.len();
-        let count = (history && count > 0).then(|| grouped(count));
+        let count = (self.part != Part::Changes && count > 0).then(|| grouped(count));
         let part = |id: &'static str, label: &'static str, part: Part| {
             let on = self.part == part;
             div()
                 .id(id)
                 .debug_selector(move || id.into())
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(6.0))
                 .h(px(24.0))
@@ -172,10 +176,11 @@ impl GitPanel {
         let changes = part("git-part-changes", "Changes", Part::Changes).children(count.map(faint));
         let scope = history.then(|| {
             let name = scope_name(self.history.read(cx).scope());
-            div()
+            let scope = div()
                 .id("git-history-scope")
                 .debug_selector(|| "git-history-scope".into())
                 .relative()
+                .min_w(px(0.0))
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_XS))
@@ -185,7 +190,7 @@ impl GitPanel {
                 .cursor_pointer()
                 .text_color(hsla(t.text_dim))
                 .hover(|s| s.bg(hsla(t.hover)))
-                .child(name)
+                .child(cut_text("git-history-scope-name", name))
                 .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
                 .child(menu_anchor(Align::Right))
                 .on_mouse_down(
@@ -194,7 +199,10 @@ impl GitPanel {
                         let at = e.position;
                         this.history.update(cx, |history, cx| history.scope_menu(at, window, cx));
                     }),
-                )
+                );
+            // What the parts leave it; a line of its own only in a very narrow panel.
+            let rest = div().flex().flex_1().flex_basis(px(SCOPE_LEAST)).min_w(px(0.0));
+            rest.justify_end().child(scope)
         });
         div()
             .flex()
@@ -207,7 +215,7 @@ impl GitPanel {
             .text_size(px(tokens::UI_FONT_XS))
             .child(changes)
             .child(part("git-part-history", "History", Part::History))
-            .child(div().flex_1())
+            .child(part("git-part-pull", "Pull request", Part::PullRequest))
             .children(scope)
     }
 

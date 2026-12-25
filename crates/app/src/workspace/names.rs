@@ -178,6 +178,33 @@ impl Workspace {
         }
     }
 
+    /// Whether pane `pane` goes by the title of the page in it.
+    fn goes_by_page(&self, pane: PaneId) -> bool {
+        self.is_browser(pane) && self.given_name(pane).is_none()
+    }
+
+    /// As [`Self::pane_label`], for an agent. A page's title is what the page says, and tells what
+    /// the user looks at: an agent hears of it through `read_page` alone.
+    pub(super) fn label_for_agents(&self, pane: PaneId, cx: &App) -> String {
+        match self.goes_by_page(pane) {
+            true => self.pane_handle(pane, cx),
+            false => self.pane_label(pane, cx).to_string(),
+        }
+    }
+
+    /// As [`Self::tab_label`], for an agent.
+    pub(super) fn tab_label_for_agents(&self, index: usize, cx: &App) -> String {
+        let first = self.panes_in_tab(index).first().copied();
+        let page = first.filter(|_| self.tabs.given_title(index).is_none());
+        match page.filter(|&pane| self.goes_by_page(pane)) {
+            Some(page) => {
+                let there = self.tabs.tab(index).map_or(0, |tab| layout::panes(&tab.tree).len());
+                and_more(&self.pane_handle(page, cx), there.max(1)).into_owned()
+            }
+            None => self.tab_label(index, cx).to_string(),
+        }
+    }
+
     /// What kind of pane `pane` is, in the handle of one nobody named.
     fn kind(&self, pane: PaneId, cx: &App) -> &'static str {
         match self.shows_block(pane) {

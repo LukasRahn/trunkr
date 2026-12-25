@@ -1,10 +1,13 @@
-//! One git process: what a call says and may take, how it is started, watched and ended.
+//! One process of git, or of GitHub's `gh`: what a call says and may take, how it is started,
+//! watched and ended.
 //!
 //! Nothing here decides whether git may run in a folder: that is [`crate::service::Git`]'s, whose
-//! guarded `run` is the only caller of a [`Run`].
+//! guarded `run` is the only caller of a [`Run`] of git. gh never runs in a repository
+//! ([`run_gh`]).
 
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -17,7 +20,7 @@ use trunkr_core::sftp::visible_name;
 /// It carries into submodules too.
 pub const UNTRUSTED_REPO_ARGS: [&str; 2] = ["-c", "core.fsmonitor="];
 
-/// One call of git.
+/// One call of git or of gh.
 #[derive(Clone, Copy)]
 pub struct Call<'a> {
     pub args: &'a [&'a str],
@@ -27,12 +30,14 @@ pub struct Call<'a> {
     pub stdin: Option<&'a [u8]>,
     /// The caller's hold on a call that takes long.
     pub watch: Option<&'a Watch>,
+    /// Of a longer stdout than [`Opts::max_out`] its end is kept, not its start.
+    pub tail: bool,
 }
 
 impl<'a> Call<'a> {
     /// `git <args>` in `cwd`, with nothing on its stdin and nobody watching.
     pub fn new(args: &'a [&'a str], cwd: &'a str, opts: &'a Opts) -> Call<'a> {
-        Call { args, cwd, opts, stdin: None, watch: None }
+        Call { args, cwd, opts, stdin: None, watch: None, tail: false }
     }
 }
 
@@ -120,6 +125,16 @@ pub const CLONE_BATCH: Opts = Opts {
     ..CLONE
 };
 
+/// A question to GitHub.
+pub const GH: Opts = Opts { timeout: Duration::from_secs(30), env: &[], max_out: 16 * MIB };
+
+/// Something done at GitHub. Longer than [`GH`]: one that is given up half way may be done all the
+/// same.
+pub const GH_WRITE: Opts = Opts { timeout: Duration::from_secs(MINUTE), ..GH };
+
+/// The log of a check, which gh fetches whole.
+pub const GH_LOG: Opts = Opts { timeout: Duration::from_secs(2 * MINUTE), max_out: 8 * MIB, ..GH };
+
 /// The caller's hold on a running call: it can end it, and read what git said last. One per job; a
 /// job of several calls hands the same one to each.
 #[derive(Clone, Default)]
@@ -159,14 +174,15 @@ pub struct Output {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
-    /// More came on stdout than [`Opts::max_out`]: it is the start of the answer, not all of it.
+    /// More came on stdout than [`Opts::max_out`]: it is the start of the answer, or its end
+    /// ([`Call::tail`]), not all of it.
     pub cut: bool,
 }
 
-/// git did not run to an exit code.
+/// The program did not run to an exit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failed {
-    /// git could not start (not installed), or ended without an exit code.
+    /// It could not start (not installed), or ended without an exit code.
     Spawn,
     /// Killed at its timeout. That says nothing about git being there: a cold disk or a virus scan
     /// can take one call past it.
@@ -175,22 +191,34 @@ pub enum Failed {
     Cancelled,
 }
 
-/// Runs one call of git ([`run_git`], or a fake in tests).
+/// Runs one call of git ([`run_git`]) or of gh ([`run_gh`]), or a fake in tests.
 pub type Run = Box<dyn Fn(&Call) -> Result<Output, Failed> + Send + Sync>;
 
-/// The real [`Run`]: `git` by its absolute path ([`git_program`]), no shell, no console window.
+/// The real [`Run`] of git: `git` by its absolute path ([`git_program`]). It repeats
+/// [`UNTRUSTED_REPO_ARGS`] at the spawn: the service puts them in front already, but twice costs git
+/// nothing and survives a caller that forgot.
+pub fn run_git(call: &Call) -> Result<Output, Failed> {
+    finish(git_command(call), call)
+}
+
+/// The real [`Run`] of gh, by the path [`gh_program`] found. `call.cwd` is a folder of the app's own,
+/// never a repository, and a git that gh starts finds none either ([`GH_ENV`]).
+pub fn run_gh(program: &Path, call: &Call) -> Result<Output, Failed> {
+    finish(Some(gh_command(program, call)), call)
+}
+
+/// Runs `command`, no shell, no console window. `None`: there is no such program.
 /// `opts.timeout` covers the whole call, the pipes included: a hook or filter that leaves a
 /// process behind holding them must not hold the caller. At the timeout, and when the call's
 /// [`Watch`] is cancelled, git ends with all it started ([`Tree`]), and with them the threads that
-/// drain the pipes. It repeats [`UNTRUSTED_REPO_ARGS`] at the spawn: the service puts them in front
-/// already, but twice costs git nothing and survives a caller that forgot.
-pub fn run_git(call: &Call) -> Result<Output, Failed> {
+/// drain the pipes.
+fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
     let cancelled = || call.watch.is_some_and(Watch::cancelled);
     if cancelled() {
         return Err(Failed::Cancelled);
     }
     let deadline = Instant::now() + call.opts.timeout;
-    let mut child = command(call).ok_or(Failed::Spawn)?.spawn().map_err(|_| Failed::Spawn)?;
+    let mut child = command.ok_or(Failed::Spawn)?.spawn().map_err(|_| Failed::Spawn)?;
     let tree = Tree::of(&child);
     // Every pipe has a thread of its own: git may print before it has read all, and a full pipe
     // must not stall it.
@@ -199,8 +227,9 @@ pub fn run_git(call: &Call) -> Result<Output, Failed> {
         // Closed at the end, which is git's end of input. A git that wants no more fails the write.
         thread::spawn(move || pipe.write_all(&bytes));
     }
-    let stdout = drain(child.stdout.take(), call.opts.max_out, None);
-    let stderr = drain(child.stderr.take(), call.opts.max_out, call.watch.cloned());
+    let max = call.opts.max_out;
+    let stdout = drain(child.stdout.take(), Keep { max, tail: call.tail }, None);
+    let stderr = drain(child.stderr.take(), Keep { max, tail: false }, call.watch.cloned());
     let status = loop {
         let failed = match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -264,16 +293,55 @@ const REPO_ENV: &[&str] = &[
 const ENGLISH: [(&str, &str); 3] =
     [("LANGUAGE", "en"), ("LC_ALL", "en_US.UTF-8"), ("LANG", "en_US.UTF-8")];
 
+/// What gh gets of its environment besides its own (its sign-in, a proxy). A git it starts finds no
+/// repository, so neither one's settings nor its hooks: `GIT_DIR` names a folder that is not there.
+/// It asks nothing, looks for no new version, colours nothing and tells nobody that it was used.
+const GH_ENV: [(&str, &str); 10] = [
+    ("GIT_DIR", "trunkr-none"),
+    ("GH_PROMPT_DISABLED", "1"),
+    ("GH_NO_UPDATE_NOTIFIER", "1"),
+    ("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1"),
+    ("GH_SPINNER_DISABLED", "1"),
+    ("GH_TELEMETRY", "false"),
+    ("GH_PAGER", ""),
+    ("GH_DEBUG", ""),
+    ("GH_FORCE_TTY", ""),
+    ("NO_COLOR", "1"),
+];
+
+/// What gh does not get. A repository or a host named here would be taken for the one a call names. And
+/// a token without a host would go to whatever host a remote names: a sign-in made with gh itself goes
+/// to its own alone.
+const GH_WITHOUT: [&str; 5] =
+    ["GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "CLICOLOR_FORCE"];
+
 /// What [`run_git`] starts. `None`: no git on PATH.
-fn command(call: &Call) -> Option<Command> {
-    let mut cmd = Command::new(git_program()?);
+fn git_command(call: &Call) -> Option<Command> {
+    let mut cmd = command(&git_program()?, call);
     cmd.args(UNTRUSTED_REPO_ARGS);
     // Without it git takes a file past 260 characters for a deleted one, and a commit of
     // everything would delete it from the repository.
     if cfg!(windows) {
         cmd.args(["-c", "core.longpaths=true"]);
     }
-    cmd.args(call.args).current_dir(call.cwd);
+    cmd.args(call.args);
+    Some(cmd)
+}
+
+/// What [`run_gh`] starts.
+fn gh_command(program: &Path, call: &Call) -> Command {
+    let mut cmd = command(program, call);
+    for var in GH_WITHOUT {
+        cmd.env_remove(var);
+    }
+    cmd.envs(GH_ENV).args(call.args);
+    cmd
+}
+
+/// `program` in the call's folder and environment, without its arguments.
+fn command(program: &Path, call: &Call) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(call.cwd);
     for var in REPO_ENV {
         cmd.env_remove(var);
     }
@@ -289,7 +357,7 @@ fn command(call: &Call) -> Option<Command> {
         // CREATE_NO_WINDOW: git is a console program, and the app has no console to lend it.
         cmd.creation_flags(0x0800_0000);
     }
-    Some(cmd)
+    cmd
 }
 
 /// git and everything it started, to end together at a timeout: a killed `git fetch` would leave
@@ -364,19 +432,42 @@ impl Drop for Tree {
 /// `git` before any trust decision: only absolute entries count.
 #[cfg(unix)]
 fn git_program() -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
     let dirs = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
-    let executable = |git: &PathBuf| {
-        git.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    dirs.map(|dir| dir.join("git")).find(executable)
+    dirs.map(|dir| dir.join("git")).find(|git| is_program(git))
 }
 
 /// Windows never looks in the current folder for a program, so the name is enough.
 #[cfg(not(unix))]
 fn git_program() -> Option<PathBuf> {
     Some(PathBuf::from("git"))
+}
+
+/// Where gh is: in an absolute folder of `path`, the PATH, else where its installers put it (an app
+/// started from the desktop may have a shorter PATH than a shell). On Windows only a program counts,
+/// no script of that name. `programs`: Windows' `%ProgramFiles%`.
+pub fn gh_program(path: Option<OsString>, programs: Option<OsString>) -> Option<PathBuf> {
+    let path = path.unwrap_or_default();
+    let dirs = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
+    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+    let mut there: Vec<PathBuf> = dirs.map(|dir| dir.join(name)).collect();
+    if cfg!(windows) {
+        there.extend(programs.map(|dir| PathBuf::from(dir).join("GitHub CLI").join(name)));
+    } else {
+        there.extend(["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].map(PathBuf::from));
+    }
+    there.into_iter().find(|gh| is_program(gh))
+}
+
+#[cfg(unix)]
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(file: &Path) -> bool {
+    file.is_file()
 }
 
 /// What came through one pipe.
@@ -387,11 +478,41 @@ struct Drained {
     cut: bool,
 }
 
-/// Reads a pipe to its end on a thread of its own, hands over its first `max` bytes and tells
-/// `watch` each line as it comes. The rest is read and dropped: git must not stall on a full pipe.
+/// What is kept of a pipe: so many bytes of its start, or of its end.
+#[derive(Clone, Copy)]
+struct Keep {
+    max: usize,
+    tail: bool,
+}
+
+impl Drained {
+    fn take(&mut self, read: &[u8], keep: Keep) {
+        if keep.tail {
+            self.bytes.extend_from_slice(read);
+            // Not at each read: the rest moves up every time.
+            if self.bytes.len() > keep.max.saturating_mul(2) {
+                self.trim(keep.max);
+            }
+            return;
+        }
+        let room = keep.max - self.bytes.len();
+        self.bytes.extend_from_slice(&read[..read.len().min(room)]);
+        self.cut |= read.len() > room;
+    }
+
+    /// Drops all but the last `max` bytes.
+    fn trim(&mut self, max: usize) {
+        let over = self.bytes.len().saturating_sub(max);
+        self.bytes.drain(..over);
+        self.cut |= over > 0;
+    }
+}
+
+/// Reads a pipe to its end on a thread of its own, hands over what `keep` says and tells `watch` each
+/// line as it comes. The rest is read and dropped: git must not stall on a full pipe.
 fn drain(
     pipe: Option<impl Read + Send + 'static>,
-    max: usize,
+    keep: Keep,
     watch: Option<Watch>,
 ) -> mpsc::Receiver<Drained> {
     let (tx, rx) = mpsc::channel();
@@ -407,9 +528,7 @@ fn drain(
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 };
-                let room = max - kept.bytes.len();
-                kept.bytes.extend_from_slice(&read[..read.len().min(room)]);
-                kept.cut |= read.len() > room;
+                kept.take(read, keep);
                 if let Some(watch) = &watch
                     && let Some(line) = last_line(&mut open, read)
                 {
@@ -417,6 +536,7 @@ fn drain(
                 }
             }
         }
+        kept.trim(keep.max);
         if let Some(watch) = watch.filter(|_| !open.trim_ascii().is_empty()) {
             watch.said(&open);
         }
@@ -495,7 +615,7 @@ mod tests {
 
     #[test]
     fn git_gets_none_of_the_repository_variables_of_the_app_s_own_environment() {
-        let cmd = command(&Call::new(&["pull"], ".", &NET)).expect("git on PATH");
+        let cmd = git_command(&Call::new(&["pull"], ".", &NET)).expect("git on PATH");
         let envs: Vec<_> = cmd.get_envs().collect();
         for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT"] {
             assert!(REPO_ENV.contains(&var), "{var}");
@@ -512,14 +632,76 @@ mod tests {
         assert_eq!(args.contains(&OsStr::new("core.longpaths=true")), cfg!(windows));
     }
 
+    /// gh knows no repository but the one a call names: not one of the app's own environment, and a
+    /// git it starts finds none.
+    #[test]
+    fn gh_runs_in_no_repository_and_asks_nothing() {
+        let cmd = gh_command(Path::new("gh"), &Call::new(&["pr", "list"], ".", &GH));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        let has = |var: &str, value: Option<&str>| {
+            let value = value.map(OsStr::new);
+            assert!(envs.contains(&(OsStr::new(var), value)), "{var}: {value:?}");
+        };
+        for var in ["GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GIT_WORK_TREE"] {
+            has(var, None);
+        }
+        has("GIT_DIR", Some("trunkr-none"));
+        has("GH_PROMPT_DISABLED", Some("1"));
+        // Its sign-in is its own: none of ours.
+        let given = |(var, value): &(&OsStr, Option<&OsStr>)| {
+            var.to_string_lossy().contains("TOKEN") && value.is_some()
+        };
+        assert!(!envs.iter().any(given));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["pr", "list"]);
+    }
+
+    #[test]
+    fn gh_is_looked_for_in_whole_folders_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |folder: &str, name: &str| {
+            let file = tmp.path().join(folder).join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        };
+        let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+        let dir = |name: &str| tmp.path().join(name);
+        let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+        let own = put("bin", name);
+        let found = gh_program(path(&[Path::new("bin"), &dir("none"), &dir("bin")]), None);
+        assert_eq!(found, Some(own));
+        if cfg!(windows) {
+            put("scripts", "gh.cmd");
+            assert_eq!(gh_program(path(&[&dir("scripts")]), None), None);
+            let there = put("Programs/GitHub CLI", "gh.exe");
+            let programs = Some(dir("Programs").into_os_string());
+            assert_eq!(gh_program(path(&[&dir("scripts")]), programs), Some(there));
+        }
+    }
+
     #[test]
     fn an_output_past_its_limit_is_cut_and_says_so() {
-        let drained = |bytes: &'static [u8]| {
-            drain(Some(bytes), 3, None).recv_timeout(Duration::from_secs(5)).unwrap()
+        let kept = |bytes: &'static [u8], tail| {
+            let pipe = drain(Some(bytes), Keep { max: 3, tail }, None);
+            pipe.recv_timeout(Duration::from_secs(5)).unwrap()
         };
-        assert_eq!(drained(b"abc"), Drained { bytes: b"abc".into(), cut: false });
-        assert_eq!(drained(b"abcdef"), Drained { bytes: b"abc".into(), cut: true });
-        assert_eq!(drained(b""), Drained::default());
+        for tail in [false, true] {
+            assert_eq!(kept(b"abc", tail), Drained { bytes: b"abc".into(), cut: false });
+            assert_eq!(kept(b"", tail), Drained::default());
+        }
+        assert_eq!(kept(b"abcdef", false), Drained { bytes: b"abc".into(), cut: true });
+        assert_eq!(kept(b"abcdef", true), Drained { bytes: b"def".into(), cut: true });
+        // In pieces, as a pipe brings them.
+        let mut end = Drained::default();
+        let keep = Keep { max: 3, tail: true };
+        [&b"ab"[..], b"cde", b"fgh"].iter().for_each(|read| end.take(read, keep));
+        end.trim(keep.max);
+        assert_eq!(end, Drained { bytes: b"fgh".into(), cut: true });
     }
 
     #[test]
@@ -535,7 +717,8 @@ mod tests {
         let watch = Watch::default();
         assert_eq!(watch.line(), "");
         let said: &[u8] = b"Receiving:  43% (3/7)   \rfatal: https://me:pw@host/x \x1b[2J";
-        drain(Some(said), 5, Some(watch.clone())).recv_timeout(Duration::from_secs(5)).unwrap();
+        let keep = Keep { max: 5, tail: false };
+        drain(Some(said), keep, Some(watch.clone())).recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(watch.line(), "fatal: https://host/x \u{241b}[2J", "past the limit, and no end");
     }
 

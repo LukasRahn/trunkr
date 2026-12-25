@@ -2,18 +2,21 @@
 //! `trunkr_core::library_items`', the lists and the install `crate::library_items`'.
 //!
 //! An install is the click on a dialog that shows where the files come from (the repository and
-//! the commit), how many there are, what a plugin brings, and that it runs code here.
+//! the commit), how many there are, what a plugin brings, and that it runs code here. An update is
+//! the same click on what was installed beside what would be, each at its commit.
 
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*, px};
-use trunkr_core::chrome::tokens;
-use trunkr_core::library_items::{Item, Kind};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
+};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::library_items::{Installed, Item, Kind, github_page};
 use trunkr_core::library_scope::Scope;
 use trunkr_ui::{Choice, ChoiceKind, DialogOptions, chrome, confirm, hsla, mono_font, open_dialog};
 
 use super::scope::{Place, ScopePick};
-use super::{dim, error_line, field_label};
+use super::{dim, error_line, faint, field_label, page_link};
 use crate::library_items as lib;
 
 /// "3 files, 12 KB".
@@ -69,28 +72,7 @@ impl Render for InstallItem {
             .child(div().child(format!("commit {}", item.sha)));
         let checked = format!("{}, each checked before it is put in place.", size_of(item));
         let files = dim(checked, &t).debug_selector(|| "lib-files".into());
-        let brings = item.brings();
-        let brings = (!brings.is_empty()).then(|| {
-            let lines = brings.into_iter().map(|line| {
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(div().flex_none().text_color(hsla(t.text_dim)).child("\u{2022}"))
-                    .child(div().min_w(px(0.0)).child(line))
-            });
-            div()
-                .debug_selector(|| "lib-brings".into())
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text))
-                .child(field_label("Brings", &t))
-                .children(lines)
-        });
-        // A skill too: Claude runs its scripts, and the tools it allows without asking.
-        let runs = div()
-            .debug_selector(|| "lib-runs-code".into())
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.warning))
-            .child("It runs code on this computer, with your rights.");
+        let brings = item.brings().into_iter().map(|line| bullet(None, line, &t)).collect();
         div()
             .flex()
             .flex_col()
@@ -99,11 +81,125 @@ impl Render for InstallItem {
             .child(dim(item.description.clone(), &t))
             .child(div().child(field_label("From GitHub, at this commit", &t)).child(source))
             .child(files)
-            .children(brings)
+            .children(brought("Brings", brings, &t))
             .child(self.scope.clone())
-            .child(runs)
+            .child(runs_code(&t))
             .children(error_line(self.error.clone(), &t))
     }
+}
+
+/// What the files of an entry run here. A skill's too: Claude runs its scripts, and the tools it
+/// allows without asking.
+fn runs_code(t: &ChromeTheme) -> Div {
+    div()
+        .debug_selector(|| "lib-runs-code".into())
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(t.warning))
+        .child("It runs code on this computer, with your rights.")
+}
+
+/// One thing an entry brings; `mark`: what is up with it in an update.
+fn bullet(mark: Option<&'static str>, line: String, t: &ChromeTheme) -> Div {
+    let mark = mark.map(|mark| {
+        div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.warning)).child(mark)
+    });
+    div()
+        .flex()
+        .gap(px(8.0))
+        .child(div().flex_none().text_color(hsla(t.text_dim)).child("\u{2022}"))
+        .children(mark)
+        .child(div().min_w(px(0.0)).child(line))
+}
+
+fn brought(caption: &'static str, lines: Vec<Div>, t: &ChromeTheme) -> Option<Div> {
+    let list = div()
+        .debug_selector(|| "lib-brings".into())
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text))
+        .child(field_label(caption, t));
+    (!lines.is_empty()).then(|| list.children(lines))
+}
+
+/// What an update shows before the user agrees: the commit that is installed and the new one, each
+/// with its page, and what the new one brings besides, or no longer.
+struct UpdateItem {
+    had: Installed,
+    item: Item,
+}
+
+impl Render for UpdateItem {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let (had, item) = (&self.had, &self.item);
+        // The folder may have moved since: the old one's repository, at its commit.
+        let old = page_link(
+            "lib-update-old".into(),
+            had.source(),
+            github_page(&had.repo, &had.sha, ""),
+            &t,
+        );
+        let new = page_link(
+            "lib-update-new".into(),
+            item.source(),
+            github_page(&item.repo, &item.sha, &item.path),
+            &t,
+        );
+        let side = |name: &'static str, link: AnyElement| {
+            let name = div().flex_none().w(px(36.0)).text_color(hsla(t.text_faint)).child(name);
+            div().flex().child(name).child(div().flex().min_w(px(0.0)).child(link))
+        };
+        let sides = div()
+            .debug_selector(|| "lib-source".into())
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .px(px(10.0))
+            .py(px(8.0))
+            .bg(hsla(t.bg))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text))
+            .child(side("Now", old))
+            .child(side("New", new));
+        let files = dim(format!("{}, each checked before it is put in place.", size_of(item)), &t);
+        let changed = had.changed(item);
+        let mut lines: Vec<Div> = Vec::new();
+        for (line, new) in changed.brings {
+            lines.push(bullet(new.then_some("New"), line, &t));
+        }
+        for line in changed.gone {
+            lines.push(bullet(Some("No longer"), line, &t));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .mb(px(12.0))
+            .child(div().child(field_label("From GitHub, at these commits", &t)).child(sides))
+            .child(files.debug_selector(|| "lib-files".into()))
+            .children(brought("Brings", lines, &t))
+            .child(runs_code(&t))
+            .child(faint("Who gets it stays as it is.", &t).text_size(px(tokens::UI_FONT_XS)))
+    }
+}
+
+/// "Update hookify?": nothing is fetched before its Update, and what is installed stays until all
+/// of the new one is here and checked.
+pub(super) fn ask_update(item: Item, had: Installed, window: &mut Window, cx: &mut App) {
+    let title = format!("Update {}?", had.name);
+    let (job, scope) = (item.clone(), had.scope.clone());
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let update = Choice::new("Update", ChoiceKind::Primary, true);
+    let mut opts = DialogOptions::new(title, vec![cancel, update]);
+    opts.content = Some(cx.new(|_| UpdateItem { had, item }).into());
+    opts.close_button = true;
+    opts.focus = 1;
+    opts.width = 480.0;
+    open_dialog(window, cx, opts, move |update, _, cx| {
+        if update {
+            lib::install(cx, &job, scope.clone());
+        }
+    });
 }
 
 /// The dialog that installs `item`, for who `scope` says until the user changes it: nothing is
@@ -117,7 +213,7 @@ pub(super) fn ask_install(
 ) {
     let title = format!("Install {}", item.name);
     let job = item.clone();
-    let scope = ScopePick::new(scope, Some(item.kind), places, false, cx);
+    let scope = ScopePick::new(scope, Some(item.kind), places, cx);
     let form = cx.new(|_| InstallItem { item, scope, error: None });
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
     let mut install = Choice::new("Install", ChoiceKind::Primary, true);

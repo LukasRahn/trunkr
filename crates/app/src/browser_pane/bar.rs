@@ -1,5 +1,6 @@
-//! A browser pane's bar: one quiet row. Back, Forward, Reload, the address with its tag, the
-//! preview's size and More. Over a pop-up whose page it is, and its close. What the row has no room for goes into More, in [`bar_fit`]'s order.
+//! A browser pane's bar: one quiet row. Back, Forward, Reload, the address with its tag, Pick an
+//! element, the preview's size and More. What the row has no room for goes into More, in
+//! [`bar_fit`]'s order. Over a pop-up it says whose page that is, and closes it.
 
 use gpui::{Animation, AnimationExt, KeyBinding, actions};
 use trunkr_core::browser_pane::{BarFit, Tag, ZOOM_KEY, bar_fit, with_zoom, zoom_of, zoom_step};
@@ -21,6 +22,7 @@ actions!(
         ZoomOut,
         ActualSize,
         DevTools,
+        PickElement,
         GoBack,
         GoForward,
     ]
@@ -96,6 +98,7 @@ fn action_of(key: PageKey) -> Box<dyn gpui::Action> {
         PageKey::ZoomOut => Box::new(ZoomOut),
         PageKey::ActualSize => Box::new(ActualSize),
         PageKey::DevTools => Box::new(DevTools),
+        PageKey::Pick => Box::new(PickElement),
         PageKey::Back => Box::new(GoBack),
         PageKey::Forward => Box::new(GoForward),
     }
@@ -108,7 +111,7 @@ fn chord_of(key: PageKey, cx: &App) -> Option<&'static str> {
 }
 
 /// `label` with its key, for a tooltip.
-fn with_key(label: &str, key: PageKey, cx: &App) -> SharedString {
+pub(super) fn with_key(label: &str, key: PageKey, cx: &App) -> SharedString {
     match chord_of(key, cx) {
         Some(chord) => format!("{label} ({chord})").into(),
         None => label.to_owned().into(),
@@ -172,6 +175,17 @@ impl BrowserPane {
         }
     }
 
+    fn pick_act(&self) -> BarAct {
+        BarAct {
+            id: "bp-pick",
+            glyph: icons::PICK,
+            label: "Pick an element",
+            key: Some(PageKey::Pick),
+            enabled: self.can_pick(),
+            run: |this, window, cx| this.toggle_pick(window, cx),
+        }
+    }
+
     /// The bar's box. Its row is made once the box's width is known, as that decides what is in it.
     pub(super) fn render_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let (this, theme) = (cx.entity(), *t);
@@ -190,13 +204,16 @@ impl BrowserPane {
 
     /// What is left and right of the address in a bar `width` wide, for the rows under it.
     pub(super) fn beside_address(width: f32) -> (f32, f32) {
-        let fit = bar_fit(width - 2.0 * PAD, BUTTON, GAP, ADDRESS_LEAST);
+        let fit = bar_fit(width - 2.0 * PAD, BUTTON, GAP, ADDRESS_LEAST, PICKS);
         let beside = |shown: &[bool]| {
             let buttons = shown.iter().filter(|shown| **shown).count();
             PAD + GAP + buttons as f32 * (BUTTON + GAP)
         };
         match width >= ROWS_BESIDE {
-            true => (beside(&[fit.back, fit.forward, fit.reload]), beside(&[fit.preview, true])),
+            true => (
+                beside(&[fit.back, fit.forward, fit.reload]),
+                beside(&[fit.pick, fit.preview, true]),
+            ),
             false => (PAD, PAD),
         }
     }
@@ -213,7 +230,7 @@ impl BrowserPane {
         if self.popup.is_some() {
             return self.popup_row(inner, t, cx);
         }
-        let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST);
+        let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST, PICKS);
         let acts = [
             fit.back.then(|| self.back_act()),
             fit.forward.then(|| self.forward_act()),
@@ -233,7 +250,7 @@ impl BrowserPane {
                 )
             })
             .collect();
-        let beside = nav.len() + usize::from(fit.preview) + 1;
+        let beside = nav.len() + usize::from(fit.pick) + usize::from(fit.preview) + 1;
         let address = inner - beside as f32 * (BUTTON + GAP);
         div()
             .size_full()
@@ -244,6 +261,7 @@ impl BrowserPane {
             .px(px(PAD))
             .children(nav)
             .child(self.render_address(fit.address.then_some(address), t, window, cx))
+            .children(fit.pick.then(|| self.pick_button(t, cx)))
             .children(fit.preview.then(|| self.preview_button(t, cx)))
             .child(self.more_button(fit, t, cx))
     }
@@ -425,6 +443,15 @@ impl BrowserPane {
         muted.into_iter().chain(zoomed).collect()
     }
 
+    /// Lit while the page waits for the click.
+    fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let act = self.pick_act();
+        let colour = if self.pick.waits() { t.accent } else { t.text_dim };
+        let tip = with_key(act.label, PageKey::Pick, cx);
+        bar_button(act.id, act.glyph, tip, act.enabled, colour, t)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_pick(window, cx)))
+    }
+
     fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
         let device = self.state.device.unwrap_or(Device::Fit);
         let (tip, colour) = match device {
@@ -496,7 +523,8 @@ impl BrowserPane {
         let back = (!fit.back).then(|| self.back_act());
         let forward = (!fit.forward).then(|| self.forward_act());
         let reload = (!fit.reload).then(|| self.reload_act());
-        back.into_iter().chain(forward).chain(reload).collect()
+        let pick = (PICKS && !fit.pick).then(|| self.pick_act());
+        back.into_iter().chain(forward).chain(reload).chain(pick).collect()
     }
 
     /// The More menu.
@@ -673,6 +701,9 @@ impl BrowserPane {
                 if DEV_TOOLS && !this.shown.url.is_empty() {
                     this.dev_tools();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &PickElement, window, cx| {
+                this.toggle_pick(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 if this.can_go_back() && this.popup.is_none() {

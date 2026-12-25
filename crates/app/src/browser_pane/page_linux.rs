@@ -58,7 +58,7 @@ use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
 
 use super::guard::{
-    Chords, Guard, Known, Loads, NO_RULES, PageEvent, PageState, Redirect, Wish, is_blank,
+    Chords, Done, Guard, Known, Loads, NO_RULES, PageEvent, PageState, Redirect, Wish, is_blank,
 };
 
 // Exported by libgdk-3, which gtk links already: the X window behind a GDK window.
@@ -287,6 +287,10 @@ pub const ERROR_IS_A_PAGE: bool = false;
 pub const LIES_UNDER: bool = false;
 /// A certificate WebKit refuses has no way past it here.
 pub const MAY_TRUST: bool = false;
+/// Picking an element needs a world of the app's own in the page.
+pub const PICKS: bool = false;
+/// What [`Page::console`] hears.
+pub const CONSOLE: &str = "not read here";
 
 /// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
 pub fn is_unchecked(_store: &Store, _url: &str) -> bool {
@@ -495,6 +499,21 @@ impl Page {
     /// Runs `js` in the page, whose answer nobody reads: the page gets no way back to the app.
     pub fn script(&self, js: &str) {
         self.view.evaluate_javascript(js, None, None, None::<&gtk::gio::Cancellable>, |_| {});
+    }
+
+    /// Nothing runs in a page of WebKit's yet: no value.
+    pub fn run(&self, _js: &str, done: Done<Option<String>>) {
+        done(None);
+    }
+
+    /// No picture of a page yet.
+    pub fn picture(&self, _at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+        done(None);
+    }
+
+    /// Nothing is heard of a page's console yet.
+    pub fn console(&self, done: Done<Vec<String>>) {
+        done(Vec::new());
     }
 
     /// Not here ([`DEV_TOOLS`], [`SIGN_OUT`]).

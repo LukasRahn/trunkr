@@ -113,8 +113,10 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
     set_info(&view, 1, ready, cx);
     assert_eq!((lines(&view, cx), state(&view, cx)), (vec![], Some(AgentState::NeedsYou)));
-    // Its word counts whatever the pane remembers of its conversation by then.
-    view.update(cx, |ws, _| ws.panes.get_mut(&1).unwrap().agent.remembered = None);
+    // It works, which it may say as any program does before its hook speaks.
+    let program = PulseInfo { agent: Agent::Program, ..claude(Status::Working, false) };
+    set_info(&view, 1, program, cx);
+    assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"]);
     set_info(&view, 1, claude(Status::Working, false), cx);
     assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"]);
     assert_eq!(state(&view, cx), Some(AgentState::Working));

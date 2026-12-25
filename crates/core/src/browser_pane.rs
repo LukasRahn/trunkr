@@ -942,40 +942,43 @@ fn cut(r: Rect, hole: Rect) -> Vec<Rect> {
     bands.into_iter().filter(|b| b.w > 0.0 && b.h > 0.0).collect()
 }
 
+/// What [`secret_name`] knows a name by, in lower case and without `-` and `_`: the whole name, a
+/// part of it, its start.
+pub const SECRET_NAMES: [&str; 12] = [
+    "code",
+    "state",
+    "nonce",
+    "key",
+    "sig",
+    "sid",
+    "otp",
+    "ticket",
+    "assertion",
+    "samlresponse",
+    "samlrequest",
+    "relaystate",
+];
+pub const SECRET_PARTS: [&str; 10] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "session",
+    "signature",
+    "credential",
+    "jwt",
+    "auth",
+];
+pub const SECRET_STARTS: [&str; 2] = ["xamz", "xgoog"];
+
 /// Whether a parameter's name says its value is a secret: a sign-in's code, a token, a signature.
 pub fn secret_name(name: &str) -> bool {
-    const WHOLE: [&str; 12] = [
-        "code",
-        "state",
-        "nonce",
-        "key",
-        "sig",
-        "sid",
-        "otp",
-        "ticket",
-        "assertion",
-        "samlresponse",
-        "samlrequest",
-        "relaystate",
-    ];
-    const PART: [&str; 10] = [
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "apikey",
-        "session",
-        "signature",
-        "credential",
-        "jwt",
-        "auth",
-    ];
     let name: String =
         name.chars().filter(|c| !matches!(c, '-' | '_')).flat_map(char::to_lowercase).collect();
-    WHOLE.contains(&name.as_str())
-        || PART.iter().any(|part| name.contains(part))
-        || name.starts_with("xamz")
-        || name.starts_with("xgoog")
+    SECRET_NAMES.contains(&name.as_str())
+        || SECRET_PARTS.iter().any(|part| name.contains(part))
+        || SECRET_STARTS.iter().any(|start| name.starts_with(start))
 }
 
 /// The longest fragment an address keeps, in characters: a longer one is no place on a page.
@@ -1151,21 +1154,24 @@ pub struct BarFit {
     pub preview: bool,
     pub forward: bool,
     pub back: bool,
-    /// The last to go but for More.
     pub reload: bool,
+    /// The last to go but for More.
+    pub pick: bool,
     pub address: bool,
 }
 
 /// What fits into a bar `width` wide, for buttons of `button` with `gap` between, and an address
-/// that needs `address`.
-pub fn bar_fit(width: f32, button: f32, gap: f32, address: f32) -> BarFit {
-    let room = |buttons: f32| width >= address + buttons * (button + gap);
+/// that needs `address`. `picks`: elements can be picked here at all.
+pub fn bar_fit(width: f32, button: f32, gap: f32, address: f32, picks: bool) -> BarFit {
+    let room = |buttons: u8| width >= address + f32::from(buttons) * (button + gap);
+    let pick = u8::from(picks);
     BarFit {
-        preview: room(5.0),
-        forward: room(4.0),
-        back: room(3.0),
-        reload: room(2.0),
-        address: room(1.0),
+        preview: room(5 + pick),
+        forward: room(4 + pick),
+        back: room(3 + pick),
+        reload: room(2 + pick),
+        pick: picks && room(2),
+        address: room(1),
     }
 }
 
@@ -1229,16 +1235,18 @@ mod tests {
 
     #[test]
     fn a_narrow_bar_gives_way_in_its_order() {
-        let shown = |width| {
-            let fit = bar_fit(width, 28.0, 2.0, 80.0);
-            [fit.preview, fit.forward, fit.back, fit.reload, fit.address]
+        let shown = |width, picks| {
+            let fit = bar_fit(width, 28.0, 2.0, 80.0, picks);
+            [fit.preview, fit.forward, fit.back, fit.reload, fit.pick, fit.address]
         };
-        assert_eq!(shown(230.0), [true; 5]);
-        assert_eq!(shown(229.0), [false, true, true, true, true]);
-        assert_eq!(shown(199.0), [false, false, true, true, true]);
-        assert_eq!(shown(169.0), [false, false, false, true, true]);
-        assert_eq!(shown(139.0), [false, false, false, false, true]);
-        assert_eq!(shown(109.0), [false; 5]);
+        let last = |n: usize| std::array::from_fn(|at| at >= 6 - n);
+        for (width, n) in [(260.0, 6), (259.0, 5), (229.0, 4), (199.0, 3), (169.0, 2), (139.0, 1)] {
+            assert_eq!(shown(width, true), last(n), "{width}");
+        }
+        assert_eq!(shown(109.0, true), [false; 6]);
+        // Where nothing can be picked, its room is the others'.
+        assert_eq!(shown(230.0, false), [true, true, true, true, false, true]);
+        assert_eq!(shown(139.0, false), last(1));
     }
 
     #[test]

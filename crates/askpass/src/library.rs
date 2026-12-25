@@ -19,12 +19,16 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use trunkr_core::agent_tools::{TOOL_VARS, UNREACHABLE, parse_reply, request_line, way_to_app};
-use trunkr_core::mcp_library::{SPAWN, Spawn, needs, parse_spawn, program_path, spawn_args};
+use trunkr_core::mcp_library::{
+    FAILED, SPAWN, Spawn, failed_args, needs, parse_spawn, program_path, spawn_args,
+};
 
 use crate::net::ask;
 
 /// How long the app may take to say what the server runs: it only reads its settings.
 const ASK_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long it may take to hear that one did not start.
+const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the app says server `id` runs, or the line that says why it does not start.
 fn asked(id: &str) -> Result<Spawn, String> {
@@ -67,32 +71,46 @@ fn command(spawn: &Spawn) -> Result<Command, String> {
     Ok(cmd)
 }
 
+/// Tells the app that server `id`, which it said to run, did not start: its row in the Library
+/// says why. Best effort: the agent hears it on stderr either way.
+fn tell_failed(id: &str, why: &str) {
+    if let Some((sock, token)) = way_to_app(|var| std::env::var(var).ok()) {
+        let _ = ask(&sock, &request_line(&token, FAILED, &failed_args(id, why)), TELL_TIMEOUT);
+    }
+}
+
 /// The launcher: server `id` on this process's stdio, until it ends; its exit code.
 pub fn run(id: &str) -> ExitCode {
-    let mut cmd = match asked(id).and_then(|spawn| command(&spawn)) {
-        Ok(cmd) => cmd,
+    let spawn = match asked(id) {
+        Ok(spawn) => spawn,
         Err(why) => {
             eprintln!("Trunkr: {why}");
             return ExitCode::FAILURE;
         }
     };
-    become_it(&mut cmd)
+    match command(&spawn).and_then(|mut cmd| become_it(&mut cmd)) {
+        Ok(code) => code,
+        Err(why) => {
+            eprintln!("Trunkr: {why}");
+            tell_failed(id, &why);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The helper becomes the server: nothing of the helper is left to outlive or to be killed.
+/// Returns only why that failed.
 #[cfg(unix)]
-fn become_it(cmd: &mut Command) -> ExitCode {
+fn become_it(cmd: &mut Command) -> Result<ExitCode, String> {
     use std::os::unix::process::CommandExt;
-    // Only returns when it failed.
-    let failed = cmd.exec();
-    eprintln!("Trunkr: the server did not start: {failed}");
-    ExitCode::FAILURE
+    let why = cmd.exec();
+    Err(not_run(cmd, &why))
 }
 
 /// Windows has no `exec`: the server runs as a child on the same stdio, in a job that ends it
 /// with the helper, and the helper ends as it did.
 #[cfg(windows)]
-fn become_it(cmd: &mut Command) -> ExitCode {
+fn become_it(cmd: &mut Command) -> Result<ExitCode, String> {
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -104,12 +122,13 @@ fn become_it(cmd: &mut Command) -> ExitCode {
         unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) };
     }
     match cmd.status() {
-        Ok(status) => ExitCode::from(exit_byte(status.code())),
-        Err(e) => {
-            eprintln!("Trunkr: the server did not start: {e}");
-            ExitCode::FAILURE
-        }
+        Ok(status) => Ok(ExitCode::from(exit_byte(status.code()))),
+        Err(why) => Err(not_run(cmd, &why)),
     }
+}
+
+fn not_run(cmd: &Command, why: &std::io::Error) -> String {
+    format!("{} could not be run: {why}", cmd.get_program().to_string_lossy())
 }
 
 /// The server's exit as the helper's own. A code out of 1..=255 (Windows' NTSTATUS of a crash is

@@ -613,7 +613,7 @@ type Opens = fn(&Window, &mut App, MenuFamily, Point<Pixels>, Vec<MenuItem>);
 
 impl GitPanel {
     /// The panes an agent of this checkout runs in, and their names.
-    fn agents(&self, cx: &App) -> Vec<(PaneId, SharedString)> {
+    pub(super) fn agents(&self, cx: &App) -> Vec<(PaneId, SharedString)> {
         let (Some(root), Some(ws)) = (self.root(), self.workspace.upgrade()) else {
             return Vec::new();
         };
@@ -621,7 +621,7 @@ impl GitPanel {
     }
 
     /// `send` with the agent the user means: the only one here, else the one picked in a menu.
-    fn with_agent(
+    pub(super) fn with_agent(
         &mut self,
         opens: Opens,
         window: &mut Window,
@@ -646,7 +646,7 @@ impl GitPanel {
     }
 
     /// `text` into the prompt of `pane`'s agent, and what became of it.
-    fn put(
+    pub(super) fn put(
         &self,
         pane: PaneId,
         text: &str,
@@ -994,17 +994,17 @@ impl GitPanel {
 }
 
 /// A button's label, with an arrow where a menu opens.
-fn with_arrow(label: &'static str, agents: usize) -> SharedString {
+pub(super) fn with_arrow(label: &'static str, agents: usize) -> SharedString {
     if agents > 1 { format!("{label} \u{25be}").into() } else { label.into() }
 }
 
 /// What the menu hangs off, on a button that opens one.
-fn anchor(agents: usize) -> Option<impl IntoElement> {
+pub(super) fn anchor(agents: usize) -> Option<impl IntoElement> {
     (agents > 1).then(|| menu_anchor(Align::Right))
 }
 
 /// The tooltip of a button that sends: to whom, or why it is off.
-fn tip_of(agents: &[(PaneId, SharedString)], what: &'static str) -> String {
+pub(super) fn tip_of(agents: &[(PaneId, SharedString)], what: &'static str) -> String {
     match agents {
         [] => NO_AGENT.to_owned(),
         [(_, name)] => {

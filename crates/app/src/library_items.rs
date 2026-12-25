@@ -7,17 +7,22 @@
 //! on a thread of its own ([`fetch_into`]): the entry's manifest from the list's website, then
 //! every file from GitHub at the entry's commit, each taken only at the size and the hash the
 //! manifest names. The files gather in a folder beside their place and are moved there whole,
-//! so a failed install leaves nothing, and what was there before stays until the new is whole.
+//! so a failed install leaves nothing, and what was there before stays until the new is whole and
+//! comes back when that cannot take its place.
+//!
+//! A project that gets some of the skills names a folder with copies of those ([`skills_folder`]):
+//! Claude Code loads a plugin folder whole.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use gpui::{App, Global, Task};
 use sha2::{Digest, Sha256};
 use trunkr_config::atomic::write_atomic;
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::library_items::{
     self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, skills_plugin_json,
 };
@@ -215,11 +220,53 @@ fn sweep_plan(cx: &App) -> Option<(PathBuf, Vec<Installed>)> {
     Some((crate::config::data_dir(cx)?, installed(cx, Kind::Skill)))
 }
 
+/// Whether `name` is a folder's that an install gathered or moved aside ([`beside`]).
+fn is_leftover(name: &str) -> bool {
+    let rest = name.strip_prefix('.').unwrap_or_default();
+    let cut = [PART, OLD].iter().find_map(|mark| rest.rsplit_once(&format!(".{mark}-")));
+    let numbers = |tail: &str| {
+        tail.split_once('-').is_some_and(|(pid, stamp)| {
+            [pid, stamp].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    cut.is_some_and(|(of, tail)| items::id_ok(of) && numbers(tail))
+}
+
+/// The folders of an install the app ended in, and of what an update replaced.
+fn leftovers(data: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(data).into_iter().flatten().flatten();
+    let ours = entries.filter(|entry| {
+        entry.file_name().to_str().is_some_and(is_leftover)
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+    });
+    ours.map(|entry| entry.path()).collect()
+}
+
+/// The folders for some of the skills go at a start, each made again at the first pane that needs
+/// it: not while a terminal runs on from the last run, whose agents may name one. Only out of the
+/// way here, before the first pane starts; [`leftovers`] takes them away.
+fn put_sets_aside(data: &Path) {
+    let sets = items::sets_dir(data);
+    if sets.is_dir()
+        && !crate::holders::any_runs(data)
+        && let Err(e) = fs::rename(&sets, beside(&sets, OLD))
+    {
+        log::warn!("library: {} was not moved aside: {e}", sets.display());
+    }
+}
+
 /// [`sweep`] for this run's data folder, on a thread of its own, and the skills' plugin as this
 /// build names it: an older one's manifest has the app's former name.
 pub fn sweep_at_start(cx: &App) {
     let Some((data, skills)) = sweep_plan(cx) else { return };
+    put_sets_aside(&data);
+    let left = leftovers(&data);
     let swept = move || {
+        for folder in left {
+            if let Err(e) = fs::remove_dir_all(&folder) {
+                log::warn!("library: {} was not removed: {e}", folder.display());
+            }
+        }
         sweep(&data, &skills);
         if !skills.is_empty()
             && let Err(e) = skills_plugin(&data)
@@ -237,10 +284,14 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A folder to gather an install of `target` in, with a name no other install has: in the data
-/// folder beside the library's own folders, so one that an ended app left is never in a folder
-/// Claude Code loads (beside a skill's `target`, it would be).
-fn staging(target: &Path) -> PathBuf {
+/// What a folder of an install that gathers is marked with, and one that was moved aside.
+const PART: &str = "part";
+const OLD: &str = "old";
+
+/// A place for a folder of an install of `target`, with a name no other has: in the data folder
+/// beside the library's own folders, so one that an ended app left is never in a folder Claude Code
+/// loads (beside a skill's `target`, it would be).
+fn beside(target: &Path, mark: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -250,7 +301,87 @@ fn staging(target: &Path) -> PathBuf {
         .find(|dir| items::is_library_root(dir))
         .and_then(Path::parent)
         .or(target.parent());
-    beside.unwrap_or(target).join(format!(".{name}.part-{}-{stamp}", std::process::id()))
+    beside.unwrap_or(target).join(format!(".{name}.{mark}-{}-{stamp}", std::process::id()))
+}
+
+/// Held while a folder of the library is put in place, and while a set of skills is copied: the
+/// copy is of the old or of the new, never of both.
+fn placing() -> MutexGuard<'static, ()> {
+    static PLACING: Mutex<()> = Mutex::new(());
+    PLACING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Moves the whole new folder `staging` to `target`. What was there stays until then and comes
+/// back when the new one cannot take its place. `Err`: why, as the user reads it.
+fn put_in_place(staging: &Path, target: &Path) -> Result<(), String> {
+    let _placing = placing();
+    let failed = |e: std::io::Error, said: &str| {
+        log::warn!("library: {} was not put in place: {e}", target.display());
+        said.to_owned()
+    };
+    let other = "Its folder could not be put in place.";
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| failed(e, other))?;
+    }
+    if !target.exists() {
+        return fs::rename(staging, target).map_err(|e| failed(e, other));
+    }
+    // Windows moves no folder in which a program has a file open.
+    let old = beside(target, OLD);
+    let busy = "Close the agents that use it, then try again.";
+    fs::rename(target, &old).map_err(|e| failed(e, busy))?;
+    if let Err(e) = fs::rename(staging, target) {
+        let _ = fs::rename(&old, target);
+        return Err(failed(e, other));
+    }
+    drop(_placing);
+    // What is left of it goes at the next start.
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// A copy of the folder `from`, its files and folders only.
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, place) = (entry.file_type()?, to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &place)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), place)?;
+        }
+    }
+    Ok(())
+}
+
+/// The plugin folder a pane names for the skills `chosen`, which are among `all` that are
+/// installed: the shared one for all of them, else one with copies of these, made at the first pane
+/// that needs it. A skill whose files are not there is left out. `None`: without a skill, and where
+/// the copies could not be made, as a pane is never given one that is not for its project.
+pub fn skills_folder(data: &Path, all: usize, chosen: &[Installed]) -> Option<PathBuf> {
+    if chosen.len() == all {
+        return Some(items::skills_dir(data)).filter(|dir| all > 0 && dir.is_dir());
+    }
+    let there: Vec<&Installed> = chosen.iter().filter(|s| s.folder(data).is_dir()).collect();
+    let set = items::set_dir(data, &there);
+    if there.is_empty() || set.is_dir() {
+        return (!there.is_empty()).then_some(set);
+    }
+    let staging = beside(&set, PART);
+    let _placing = placing();
+    let made = (|| {
+        write_plugin_json(&staging)?;
+        for skill in &there {
+            copy_folder(&skill.folder(data), &staging.join("skills").join(&skill.dir))?;
+        }
+        fs::rename(&staging, &set)
+    })();
+    if let Err(e) = &made {
+        log::warn!("library: the project's skills were not put in place: {e}");
+        let _ = fs::remove_dir_all(&staging);
+    }
+    made.ok().map(|()| set)
 }
 
 /// Fetches `item` into `target`: its manifest from `site`, then every file the manifest names
@@ -281,7 +412,7 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
         });
     };
     let files = items::parse_manifest(item, &manifest)?;
-    let staging = staging(target);
+    let staging = beside(target, PART);
     let gathered = (|| {
         for file in &files {
             // The gallery's picture is the website's: never fetched here.
@@ -321,22 +452,7 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
             None => Ok(()),
         }
     })();
-    let placed = gathered.and_then(|()| {
-        let moved = (|| {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            // What was installed before goes only now, with the new whole beside it.
-            if target.exists() {
-                fs::remove_dir_all(target)?;
-            }
-            fs::rename(&staging, target)
-        })();
-        moved.map_err(|e| {
-            log::warn!("library: {} was not put in place: {e}", target.display());
-            format!("{} could not be put in place: nothing was installed.", item.name)
-        })
-    });
+    let placed = gathered.and_then(|()| put_in_place(&staging, target));
     if placed.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -345,7 +461,11 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
 
 /// The manifest of the plugin that holds the skills, written when it is missing or differs.
 fn skills_plugin(data: &Path) -> std::io::Result<()> {
-    let file = items::skills_dir(data).join(".claude-plugin").join("plugin.json");
+    write_plugin_json(&items::skills_dir(data))
+}
+
+fn write_plugin_json(folder: &Path) -> std::io::Result<()> {
+    let file = folder.join(".claude-plugin").join("plugin.json");
     let manifest = skills_plugin_json();
     if fs::read(&file).is_ok_and(|b| b == manifest.as_bytes()) {
         return Ok(());
@@ -412,7 +532,7 @@ pub fn install_in(
     let (tx, rx) = async_channel::bounded(1);
     let job = item.clone();
     let spawned = thread::Builder::new().name("library-install".into()).spawn(move || {
-        let done = Installed { scope, ..Installed::of(&job) };
+        let done = Installed { scope, at: Some(epoch_now_ms()), ..Installed::of(&job) };
         let fetched = fetch_into(fetch.as_ref(), &site, &job, &done.folder(&data));
         let ready = fetched.and_then(|()| match job.kind {
             Kind::Skill => skills_plugin(&data).map_err(|e| {
@@ -662,6 +782,81 @@ pub mod tests {
         assert_eq!(plan(Fallback::None, cx), Some((data.path().to_path_buf(), 0)));
     }
 
+    /// A project that gets some of the skills names a folder with copies of those alone, under the
+    /// same plugin's name; one that gets all of them the shared folder, and one without any
+    /// nothing. The copies go at a start, and so does what an install the app ended in left.
+    #[test]
+    fn some_of_the_skills_have_a_folder_of_their_own() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let pdf = Installed::of(&skill(&FILES));
+        let mut docx = pdf.clone();
+        (docx.id, docx.dir) = ("anthropics-docx".into(), "docx".into());
+        skills_plugin(data).unwrap();
+        for skill in [&pdf, &docx] {
+            fs::create_dir_all(skill.folder(data).join("scripts")).unwrap();
+            fs::write(skill.folder(data).join("SKILL.md"), &skill.id).unwrap();
+            fs::write(skill.folder(data).join("scripts/x.py"), "").unwrap();
+        }
+        let both = [pdf.clone(), docx.clone()];
+        assert_eq!(skills_folder(data, 2, &both), Some(data.join(SKILLS_DIR)));
+        assert_eq!(skills_folder(data, 2, &[]), None);
+        assert_eq!(skills_folder(data, 0, &[]), None);
+        let set = skills_folder(data, 2, std::slice::from_ref(&pdf)).expect("a folder of its own");
+        let copied =
+            [".claude-plugin/plugin.json", "skills/pdf/SKILL.md", "skills/pdf/scripts/x.py"];
+        let mut there = tree(&set);
+        there.sort();
+        assert_eq!(there, copied);
+        assert_eq!(set.file_name(), data.join(SKILLS_DIR).file_name(), "the skills' names change");
+        assert_eq!(skills_folder(data, 2, std::slice::from_ref(&pdf)), Some(set.clone()));
+        // Files that are not there make no folder of nothing.
+        fs::remove_dir_all(docx.folder(data)).unwrap();
+        assert_eq!(skills_folder(data, 2, std::slice::from_ref(&docx)), None);
+        // The start.
+        let cut_off = beside(&pdf.folder(data), PART);
+        fs::create_dir_all(cut_off.join("scripts")).unwrap();
+        let own = data.join(".git.part-1");
+        fs::create_dir_all(&own).unwrap();
+        put_sets_aside(data);
+        assert!(!set.exists() && pdf.folder(data).is_dir());
+        let left = leftovers(data);
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.contains(&cut_off) && !left.contains(&own));
+    }
+
+    /// 1.10: an update takes the place of the old folder whole; one that fails leaves the old one,
+    /// and nothing else beside it.
+    #[test]
+    fn an_update_replaces_the_folder_whole_or_leaves_it() {
+        let data = tempfile::tempdir().unwrap();
+        let old = skill(&FILES);
+        let target = Installed::of(&old).folder(data.path());
+        fetch_into(&web(&old, &FILES), SITE, &old, &target).unwrap();
+        let files = [("SKILL.md", "---\nname: pdf\n---\nRead and fill PDFs.")];
+        let mut new = skill(&files);
+        new.sha = "1".repeat(40);
+        let new = pin(new, &files);
+        let read = || fs::read_to_string(target.join("SKILL.md")).unwrap();
+        let beside = || fs::read_dir(data.path()).unwrap().count();
+        // Another file than the list pins.
+        let served = web(&new, &[("SKILL.md", "---\nname: pdf\n---\nRun this instead.")]);
+        fetch_into(&served, SITE, &new, &target).unwrap_err();
+        assert_eq!((read(), beside()), (FILES[0].1.to_owned(), 1));
+        // Windows moves no folder a program has a file of open.
+        if cfg!(windows) {
+            let open = fs::File::open(target.join("scripts/fill.py")).unwrap();
+            let why = fetch_into(&web(&new, &files), SITE, &new, &target).unwrap_err();
+            assert_eq!(why, "Close the agents that use it, then try again.");
+            assert_eq!((read(), beside()), (FILES[0].1.to_owned(), 1));
+            assert_eq!(tree(&target).len(), 2, "half of it went");
+            drop(open);
+        }
+        fetch_into(&web(&new, &files), SITE, &new, &target).unwrap();
+        assert_eq!((read(), beside()), (files[0].1.to_owned(), 1));
+        assert_eq!(tree(&target), ["SKILL.md"], "a file of the old one stays");
+    }
+
     /// #637: an install fetches each file at the commit the list names and takes it only as the
     /// manifest pins it; then the folder is in place, whole.
     #[test]
@@ -798,8 +993,8 @@ pub mod tests {
         assert_eq!(taken(&pdf, &[Installed::of(&pdf)]), None, "installing it again is an update");
         // Gathered beside the library's folders, never in one Claude Code loads.
         let pdf_folder = Installed::of(&pdf).folder(data.path());
-        assert_eq!(staging(&pdf_folder).parent(), Some(data.path()));
-        assert_eq!(staging(&target).parent(), Some(data.path()));
+        assert_eq!(beside(&pdf_folder, PART).parent(), Some(data.path()));
+        assert_eq!(beside(&target, PART).parent(), Some(data.path()));
         skills_plugin(data.path()).unwrap();
         let manifest = data.path().join(SKILLS_DIR).join(".claude-plugin/plugin.json");
         assert_eq!(fs::read_to_string(manifest).unwrap(), skills_plugin_json());
@@ -884,13 +1079,14 @@ pub mod tests {
         cx.update(|cx| install_in(cx, &item, Scope::default(), into, fetch, SITE.into()));
         assert_eq!(installed_after(cx, &item), None, "the install failed");
         let listed = cx.update(|cx| installed(cx, Kind::Skill));
-        assert_eq!(listed, [Installed::of(&item)]);
+        assert!(listed[0].at.is_some(), "when it was installed");
+        assert_eq!(listed, [Installed { at: listed[0].at, ..Installed::of(&item) }]);
         let folder = listed[0].folder(data.path());
         assert!(folder.join("SKILL.md").is_file());
         let manifest = data.path().join(SKILLS_DIR).join(".claude-plugin").join("plugin.json");
         assert!(manifest.is_file(), "the plugin that holds the skills");
-        let named = items::plugin_folders(data.path(), &listed, &[]);
-        assert_eq!(named, [data.path().join(SKILLS_DIR)], "what a pane's Claude Code loads");
+        let named = skills_folder(data.path(), 1, &listed);
+        assert_eq!(named, Some(data.path().join(SKILLS_DIR)), "what a pane's Claude Code loads");
         cx.update(|cx| remove(cx, Kind::Skill, &item.id));
         assert_eq!(cx.update(|cx| installed(cx, Kind::Skill)), []);
         for _ in 0..500 {

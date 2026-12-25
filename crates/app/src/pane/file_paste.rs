@@ -33,7 +33,7 @@ fn refuse(text: &'static str, cx: &mut Context<TerminalView>) {
 /// Where a pasted image goes and the text the pane gets for it, decided BEFORE anything is
 /// encoded or written: the quoting refuses an SSH pane and a shell we cannot quote for, and each
 /// of them costs no encode and leaves no file behind.
-fn image_destination(
+pub(crate) fn image_destination(
     target: PasteTarget,
     data_dir: Option<PathBuf>,
 ) -> Result<(PathBuf, String, String), ImagePasteRefusal> {

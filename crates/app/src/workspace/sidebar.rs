@@ -603,7 +603,7 @@ impl Workspace {
     /// Pane `id`'s agent by its mark ([`Workspace::agent_of`]); the spark for a program that
     /// reports its status and is none of the catalog's (#759), while it runs. `None`: no agent.
     fn agent_mark_of(&self, id: PaneId, cx: &App) -> Option<PaneMark> {
-        if let Some(def) = self.agent_of(id, cx) {
+        if let Some(def) = self.agent_of(id, cx).or_else(|| self.moving_agent(id)) {
             return Some(PaneMark::Agent(def.id));
         }
         let info = self.pulse_of(id, cx)?;

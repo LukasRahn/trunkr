@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context};
+use gpui::{App, AppContext as _, Context, Window};
 use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::path_problem;
 use trunkr_core::home::{inside, same_path};
@@ -195,8 +195,21 @@ impl Workspace {
 
     /// The agent in pane `by` started pane `id`: its tools reach it wherever it is, after a restart
     /// too. Saved at once: the app may end before the next autosave.
-    pub(super) fn opened_by(&mut self, id: PaneId, by: PaneId, cx: &mut Context<Self>) {
+    pub(super) fn opened_by(
+        &mut self,
+        id: PaneId,
+        by: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.edit_leaf(id, |tabs| tabs.set_starter(id, Some(by)));
+        // The user looks at the empty view of that very checkout, which is empty no more. Not while
+        // they are in a page or type somewhere, a commit message perhaps.
+        let looks = self.page.is_none() && self.focus.is_focused(window) && self.on_empty_place();
+        let index = self.tab_index_of_pane(id).filter(|_| looks);
+        if index.is_some_and(|index| self.spot_of_tab(index) == self.chosen_spot()) {
+            self.select_tab_of(id, window, cx);
+        }
         self.save_session(|_, _| {}, cx);
     }
 
@@ -560,6 +573,35 @@ mod tests {
             assert_eq!((ws.tabs.count(), ws.spot_of_tab(2)), (3, Some((0, 0))));
             ws.close_pane(1, window, cx);
             assert_eq!(ws.in_reach(helper), [helper]);
+        });
+    }
+
+    /// The user looks at a worktree with nothing open when an agent starts a helper there: its tab
+    /// shows at once. Another checkout's empty view stays, and so does one while they type.
+    #[gpui::test]
+    fn a_helper_shows_where_the_user_looks_at_nothing(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = &folders(&root, ["shop", "fix", "docs"]);
+        let [shop_folder, fix, docs] = all;
+        repository(all, true, cx);
+        let (view, cx) = window(shop(shop_folder), vec![tab(1, "1", shop_folder, None)], cx);
+        let place = |folder: &str| Place::here(shop_folder, folder);
+        change(&view, cx, |ws, window, cx| {
+            let search = cx.focus_handle();
+            ws.show_empty(place(fix), window, cx);
+            window.focus(&search, cx);
+        });
+        runs(&view, fix, cx);
+        change(&view, cx, |ws, window, cx| {
+            assert!(ws.on_empty_place() && ws.active == 1, "taken from under the typing user");
+            ws.show_empty(place(docs), window, cx);
+        });
+        runs(&view, fix, cx);
+        change(&view, cx, |ws, _, _| assert!(ws.on_empty_place() && ws.active == 1));
+        runs(&view, docs, cx);
+        change(&view, cx, |ws, _, _| {
+            assert!(!ws.on_empty_place());
+            assert_eq!((ws.tabs.active_index(), ws.active), (3, ws.panes_in_tab(3)[0]));
         });
     }
 

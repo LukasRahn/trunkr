@@ -7,6 +7,8 @@
 
 use serde_json::{Value, json};
 
+use crate::mcp_library::hidden_char;
+
 /// How long a server may take to answer both questions. A runner's first start fetches its
 /// package, which takes its time.
 pub const PROBE_SECS: u64 = 90;
@@ -38,13 +40,48 @@ pub fn tools_list() -> String {
     json!({"jsonrpc": "2.0", "id": TOOLS_ID, "method": "tools/list"}).to_string()
 }
 
+/// How many of a server's tools are kept by name.
+const MAX_NAMED: usize = 200;
+
+/// The tools a server listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub count: usize,
+    /// It has more pages of them, which are not asked for.
+    pub more: bool,
+    /// Their names in its order, each on one line, [`MAX_NAMED`] at most.
+    pub names: Vec<String>,
+}
+
+impl Tools {
+    /// The first of their names that have room in `room` characters and how many there are
+    /// besides ("create_issue, list_issues \u{2026} 20 more"); `None` without a name.
+    pub fn named(&self, room: usize) -> Option<String> {
+        let mut line = self.names.first()?.clone();
+        let mut shown = 1;
+        for name in &self.names[1..] {
+            if line.chars().count() + name.chars().count() + 2 > room {
+                break;
+            }
+            line = format!("{line}, {name}");
+            shown += 1;
+        }
+        let rest = self.count.saturating_sub(shown);
+        Some(match (rest, self.more) {
+            (0, false) => line,
+            (0, true) => format!("{line} \u{2026} and more"),
+            (rest, more) => format!("{line} \u{2026} {rest}{} more", if more { "+" } else { "" }),
+        })
+    }
+}
+
 /// What one line of the server means to the test.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
     /// It answered `initialize`.
     Ready,
-    /// It listed its tools: how many, and whether it has more pages of them.
-    Tools { count: usize, more: bool },
+    /// It listed its tools.
+    Tools(Tools),
     /// It refused one of the two, in its own words.
     Refused(String),
     /// Anything else: a log line, a notification, a question of its own.
@@ -67,16 +104,29 @@ pub fn hear(line: &str) -> Heard {
     if id == Some(INIT_ID) {
         return Heard::Ready;
     }
-    let tools = result.get("tools").and_then(Value::as_array);
+    let tools = result.get("tools").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let more = result.get("nextCursor").is_some_and(|c| c.as_str().is_some_and(|c| !c.is_empty()));
-    Heard::Tools { count: tools.map_or(0, Vec::len), more }
+    let names = tools.iter().filter_map(|tool| tool.get("name")?.as_str()).map(one_line);
+    let names = names.filter(|name| !name.is_empty()).take(MAX_NAMED).collect();
+    Heard::Tools(Tools { count: tools.len(), more, names })
 }
 
-/// A reason on one line, short enough for a row: a server's own words may be anything.
+/// A reason on one line, short enough for a row: a server's own words may be anything. Nothing in
+/// it that does not show as itself.
 pub fn one_line(text: &str) -> String {
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line: String = line.chars().filter(|c| !c.is_control()).collect();
-    match line.char_indices().nth(120) {
+    line_of(text, 120)
+}
+
+/// Why a server did not start in its agent, as the helper tells it: [`one_line`], longer.
+pub fn start_failure(text: &str) -> String {
+    let said = line_of(text, 200);
+    if said.is_empty() { "Did not start".into() } else { format!("Did not start: {said}") }
+}
+
+fn line_of(text: &str, most: usize) -> String {
+    let line: String = text.chars().filter(|&c| c.is_whitespace() || !hidden_char(c)).collect();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(most) {
         Some((at, _)) => format!("{}\u{2026}", &line[..at]),
         None => line,
     }
@@ -86,7 +136,7 @@ pub fn one_line(text: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// A program that started and listed its tools.
-    Works { tools: usize, more: bool },
+    Works(Tools),
     /// An address that answers.
     Answers,
     /// An address that answers and wants a sign-in, which the agent does.
@@ -103,11 +153,12 @@ impl Verdict {
     /// The row's line.
     pub fn line(&self) -> String {
         match self {
-            Verdict::Works { tools: 1, more: false } => "Works \u{b7} 1 tool".into(),
-            Verdict::Works { tools, more: false } => format!("Works \u{b7} {tools} tools"),
-            Verdict::Works { tools, more: true } => format!("Works \u{b7} {tools}+ tools"),
+            Verdict::Works(Tools { count: 1, more: false, .. }) => "Works \u{b7} 1 tool".into(),
+            Verdict::Works(Tools { count, more, .. }) => {
+                format!("Works \u{b7} {count}{} tools", if *more { "+" } else { "" })
+            }
             Verdict::Answers => "Answers".into(),
-            Verdict::SignIn => "Answers \u{b7} your agent signs in".into(),
+            Verdict::SignIn => "Needs sign-in".into(),
             Verdict::Failed(why) => why.clone(),
         }
     }
@@ -166,12 +217,18 @@ mod tests {
         let ready = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#;
         assert_eq!(hear(ready), Heard::Ready);
         let tools = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a"},{"name":"b"}]}}"#;
-        assert_eq!(hear(tools), Heard::Tools { count: 2, more: false });
+        let heard = |count, more, names: &[&str]| {
+            let names = names.iter().map(|n| (*n).to_owned()).collect();
+            Heard::Tools(Tools { count, more, names })
+        };
+        assert_eq!(hear(tools), heard(2, false, &["a", "b"]));
         let paged =
             r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a"}],"nextCursor":"p2"}}"#;
-        assert_eq!(hear(paged), Heard::Tools { count: 1, more: true });
+        assert_eq!(hear(paged), heard(1, true, &["a"]));
+        let odd = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a\u202e\n b"},{},7]}}"#;
+        assert_eq!(hear(odd), heard(3, false, &["a b"]), "a name is text on one line");
         let none = r#"{"jsonrpc":"2.0","id":2,"result":{}}"#;
-        assert_eq!(hear(none), Heard::Tools { count: 0, more: false });
+        assert_eq!(hear(none), heard(0, false, &[]));
         let refused =
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Invalid\n API key"}}"#;
         assert_eq!(hear(refused), Heard::Refused("Invalid API key".into()));
@@ -191,10 +248,11 @@ mod tests {
 
     #[test]
     fn a_verdict_is_one_short_line() {
-        assert_eq!(Verdict::Works { tools: 12, more: false }.line(), "Works \u{b7} 12 tools");
-        assert_eq!(Verdict::Works { tools: 1, more: false }.line(), "Works \u{b7} 1 tool");
-        assert_eq!(Verdict::Works { tools: 50, more: true }.line(), "Works \u{b7} 50+ tools");
-        assert!(Verdict::Works { tools: 0, more: false }.ok());
+        let works = |count, more| Verdict::Works(Tools { count, more, names: Vec::new() });
+        assert_eq!(works(12, false).line(), "Works \u{b7} 12 tools");
+        assert_eq!(works(1, false).line(), "Works \u{b7} 1 tool");
+        assert_eq!(works(50, true).line(), "Works \u{b7} 50+ tools");
+        assert!(works(0, false).ok());
         let failed = ended("exit code 1: npm error 404  Not Found\n  @x/y", false);
         assert_eq!(failed.line(), "Did not start: exit code 1: npm error 404 Not Found @x/y");
         assert!(!failed.ok());
@@ -204,6 +262,28 @@ mod tests {
         let long = one_line(&"word ".repeat(100));
         assert_eq!(long.chars().count(), 121, "cut for a row");
         assert_eq!(one_line("a\u{1b}[31mb\tc"), "a[31mb c");
+        assert_eq!(start_failure(" npx \r\n is not here "), "Did not start: npx is not here");
+        assert_eq!(start_failure("\u{200b}"), "Did not start");
+        assert_eq!(start_failure(&"x".repeat(500)).chars().count(), 216);
+    }
+
+    #[test]
+    fn the_tools_are_named_as_far_as_there_is_room() {
+        let tools = |count, more, names: &[&str]| {
+            let names = names.iter().map(|n| (*n).to_owned()).collect();
+            Tools { count, more, names }.named(20)
+        };
+        assert_eq!(tools(0, false, &[]), None);
+        assert_eq!(tools(2, false, &["read", "write"]).as_deref(), Some("read, write"));
+        assert_eq!(
+            tools(23, false, &["create_issue", "list", "get_issue"]).as_deref(),
+            Some("create_issue, list \u{2026} 21 more")
+        );
+        assert_eq!(tools(1, true, &["read"]).as_deref(), Some("read \u{2026} and more"));
+        assert_eq!(
+            tools(50, true, &["a_name_longer_than_the_room"]).as_deref(),
+            Some("a_name_longer_than_the_room \u{2026} 49+ more")
+        );
     }
 
     /// #631: an address answers, asks for a sign-in the agent does, or does not answer.

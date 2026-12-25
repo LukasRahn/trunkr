@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use gpui::{App, Global, Task};
 use trunkr_account::transport::{HttpTransport, Method, Request, Transport};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::agent_tools::{HELPER_VAR, Outcome, SOCK_VAR, TOKEN_VAR};
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_import::{self, Found, Import};
 use trunkr_core::mcp_library::{
@@ -27,6 +29,8 @@ use trunkr_core::names;
 use trunkr_process::{Io, Launch, spawn};
 use trunkr_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
 use trunkr_update::updater::{Fetch, HttpFetch};
+
+use crate::agent_tools::ServerStart;
 
 /// Where the list shown came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +208,8 @@ fn save(cx: &mut App, servers: &[Server]) {
 }
 
 /// `server` joins the installed ones; one of its id is replaced.
-pub fn add(cx: &mut App, server: Server) {
+pub fn add(cx: &mut App, mut server: Server) {
+    server.at = Some(epoch_now_ms());
     let mut list = servers(cx);
     list.retain(|s| s.id != server.id);
     list.push(server);
@@ -219,6 +224,14 @@ pub fn replace(cx: &mut App, server: Server) {
         list[at] = server;
         save(cx, &list);
     }
+}
+
+/// The user's Update of a server from its list: `server` is what it is from now on, started once
+/// to check it.
+pub fn update(cx: &mut App, mut server: Server) {
+    server.at = Some(epoch_now_ms());
+    replace(cx, server.clone());
+    check(cx, &server);
 }
 
 /// Server `id` is gone, its stored keys with it.
@@ -263,19 +276,15 @@ pub fn seal(cx: &App, key: &str) -> Result<String, String> {
     storage.encrypt_string(&tagged).map_err(|e| e.to_string())
 }
 
-/// The project of all the entries `project` gets the servers `chosen` and no others.
-pub fn choose_for_project(cx: &mut App, project: &[String], chosen: &[String]) {
-    let mut list = servers(cx);
-    for server in &mut list {
-        server.scope.set_project(project, chosen.contains(&server.id));
-    }
-    save(cx, &list);
-}
-
-/// The tests of installed servers (#631): each one's last result, or that it runs.
+/// The tests of installed servers (#631): each one's last result, or that it runs, and the ones
+/// that did not start in a pane.
 #[derive(Default)]
 pub struct McpTests {
     results: HashMap<String, Option<Verdict>>,
+    /// Why a server's last start in a pane failed: until its next good start or test.
+    failed: HashMap<String, Option<Verdict>>,
+    /// The addresses the page asked in this run, each once.
+    asked: HashSet<String>,
     /// Which test of a server is its last one: an older one's result comes too late.
     last: HashMap<String, u64>,
     count: u64,
@@ -284,9 +293,38 @@ pub struct McpTests {
 impl Global for McpTests {}
 
 impl McpTests {
-    /// Server `id`'s test: `None` never tested, `Some(None)` running, else what it came to.
+    /// Server `id`'s test: `None` never tested, `Some(None)` running, else what it came to, or
+    /// what its last start in a pane did since.
     pub fn of(&self, id: &str) -> Option<&Option<Verdict>> {
-        self.results.get(id)
+        let test = self.results.get(id);
+        if test == Some(&None) {
+            return test;
+        }
+        self.failed.get(id).or(test)
+    }
+}
+
+/// Hears for as long as the app lives how the servers start in the panes: one that did not says
+/// why on its row, until it starts again.
+pub fn hear_starts(starts: async_channel::Receiver<ServerStart>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Ok((id, failed)) = starts.recv().await {
+            cx.update(|cx| started(cx, id, failed));
+        }
+    })
+    .detach();
+}
+
+fn started(cx: &mut App, id: String, failed: Option<String>) {
+    // Most starts are good ones, and change nothing.
+    let was = cx.try_global::<McpTests>().is_some_and(|tests| tests.failed.contains_key(&id));
+    match failed {
+        // It may have gone meanwhile.
+        Some(why) if servers(cx).iter().any(|s| s.id == id) => {
+            cx.default_global::<McpTests>().failed.insert(id, Some(Verdict::Failed(why)));
+        }
+        None if was => drop(cx.global_mut::<McpTests>().failed.remove(&id)),
+        _ => {}
     }
 }
 
@@ -328,6 +366,20 @@ pub fn check(cx: &mut App, server: &Server) {
     }
 }
 
+/// Asks each address that is switched on whether it answers, once per run: the Library calls it
+/// when it shows what is installed. Nothing is started for it, as an address is no program here.
+pub fn ask_addresses(cx: &mut App) {
+    if cfg!(test) {
+        return;
+    }
+    let online = servers(cx).into_iter().filter(|s| s.on && matches!(s.run, Run::Url(_)));
+    for server in online.collect::<Vec<_>>() {
+        if cx.default_global::<McpTests>().asked.insert(server.id.clone()) {
+            test(cx, &server);
+        }
+    }
+}
+
 /// The user's Test on `server`: it is started as an agent's helper would start it and asked for
 /// its tools, on a thread of its own, and the row says what came of it. One test of a server at
 /// a time.
@@ -345,6 +397,8 @@ fn forget_test(cx: &mut App, id: &str) {
     if cx.has_global::<McpTests>() {
         let tests = cx.global_mut::<McpTests>();
         tests.results.remove(id);
+        tests.failed.remove(id);
+        tests.asked.remove(id);
         tests.last.remove(id);
     }
 }
@@ -372,6 +426,7 @@ pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 
         };
         cx.update_global::<McpTests, _>(|tests, _| {
             if tests.last.get(&id) == Some(&test) {
+                tests.failed.remove(&id);
                 tests.results.insert(id, Some(verdict));
             }
         });
@@ -379,12 +434,27 @@ pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 
     .detach();
 }
 
+/// How long an address has to answer, and how many are asked at a time.
+const ADDRESS_WAIT: Duration = Duration::from_secs(10);
+const ADDRESSES_AT_ONCE: usize = 4;
+
 /// Whether an address answers one `initialize`: its tools are behind a sign-in that is the
 /// agent's own.
 fn test_address(url: &str) -> Verdict {
+    type Slots = (async_channel::Sender<()>, async_channel::Receiver<()>);
+    static SLOTS: LazyLock<Slots> = LazyLock::new(|| async_channel::bounded(ADDRESSES_AT_ONCE));
+    let (taken, free) = &*SLOTS;
+    let _ = taken.send_blocking(());
+    let verdict = ask_address(url);
+    let _ = free.try_recv();
+    verdict
+}
+
+fn ask_address(url: &str) -> Verdict {
     let body: serde_json::Value = serde_json::from_str(&probe::initialize()).unwrap_or_default();
     let (url, body) = (url.to_owned(), Some(body));
-    let request = Request { method: Method::Post, url, token: None, body, timeout: None };
+    let timeout = Some(ADDRESS_WAIT);
+    let request = Request { method: Method::Post, url, token: None, body, timeout };
     // A server on this computer answers in plain http, which a release build's own transport
     // refuses (#908); `url_ok` let only such an address be http.
     let transport = match trunkr_core::browser_pane::is_local_url(&request.url) {
@@ -440,7 +510,7 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
                 running.send(probe::INITIALIZED.to_owned());
                 running.send(probe::tools_list());
             }
-            Heard::Tools { count, more } => return Verdict::Works { tools: count, more },
+            Heard::Tools(tools) => return Verdict::Works(tools),
             Heard::Refused(why) => return Verdict::Failed(format!("It refused: {why}")),
             Heard::Ready | Heard::Other => {}
         }
@@ -504,7 +574,10 @@ pub fn import(cx: &mut App, found: &[Found]) -> Result<usize, String> {
     let mut list = servers(cx);
     for one in found {
         let id = library::unique_id(&library::slug(&one.name), &list);
-        list.push(one.planned.clone().server(id, one.name.clone(), None, |key| seal(cx, key))?);
+        let planned = one.planned.clone();
+        let mut server = planned.server(id, one.name.clone(), None, |key| seal(cx, key))?;
+        server.at = Some(epoch_now_ms());
+        list.push(server);
     }
     save(cx, &list);
     Ok(found.len())
@@ -575,6 +648,7 @@ mod tests {
             },
             on,
             catalog: None,
+            at: None,
             scope: Default::default(),
         }
     }
@@ -602,7 +676,8 @@ mod tests {
         let started = Instant::now();
         for on in [true, false] {
             let verdict = test_program(&scripted(&answers, on), &open);
-            assert_eq!(verdict, Verdict::Works { tools: 2, more: false }, "on: {on}");
+            let Verdict::Works(tools) = verdict else { panic!("on: {on}: {verdict:?}") };
+            assert_eq!((tools.count, tools.more, tools.names.len()), (2, false, 2), "on: {on}");
         }
         assert!(started.elapsed() < Duration::from_secs(30), "it waited for the program's end");
     }
