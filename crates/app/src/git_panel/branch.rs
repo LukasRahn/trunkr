@@ -363,36 +363,15 @@ impl GitPanel {
         let Some(at) = self.may_change(window, cx) else { return };
         // A new branch starts right here: no file changes, and the commit is on it.
         if matches!(to, To::New(_)) {
-            return self.switch_now(to, window, cx);
+            return self.switch_now(to, true, window, cx);
         }
         let what = "Switching changes its files.";
         self.past_agent(&at, what, "Switch anyway", window, cx, |this, window, cx| {
-            let detached = this.open().is_some_and(|open| open.changes.status.branch.is_none());
-            if detached {
-                this.leave_commit(to, window, cx)
-            } else {
-                this.switch_now(to, window, cx)
-            }
+            this.switch_now(to, false, window, cx)
         });
     }
 
-    /// Asks when the commit checked out is on no branch.
-    fn leave_commit(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.open().map(|open| open.at.clone()) else { return };
-        let (git, epoch) = (git_on(&at.disk, cx), self.epoch);
-        let adrift = cx.background_executor().spawn(async move { git.is_adrift(&at) });
-        cx.spawn_in(window, async move |this, cx| {
-            let adrift = adrift.await;
-            let _ = this.update_in(cx, |this, window, cx| match adrift {
-                _ if this.epoch != epoch => {}
-                Ok(false) => this.switch_now(to, window, cx),
-                Ok(true) => this.ask_adrift(to, window, cx),
-                Err(why) => this.failed("Switch branch", why, true, window, cx),
-            });
-        })
-        .detach();
-    }
-
+    /// The commit checked out is on no branch.
     fn ask_adrift(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
         #[derive(Clone, Copy, PartialEq)]
         enum Say {
@@ -413,7 +392,7 @@ impl GitPanel {
                 _ if this.epoch != epoch => {}
                 Say::Stay => {}
                 Say::Keep => this.ask_new_branch(window, cx),
-                Say::Leave => this.switch_now(to, window, cx),
+                Say::Leave => this.switch_now(to, true, window, cx),
             });
         });
     }
@@ -474,8 +453,11 @@ impl GitPanel {
         );
     }
 
-    fn switch_now(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
+    /// `sure`: also where that loses the commit checked out from sight. Else it is looked at first, and
+    /// asked.
+    fn switch_now(&mut self, to: To, sure: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
+        let detached = self.open().is_some_and(|open| open.changes.status.branch.is_none());
         let (name, began) = (
             match &to {
                 To::Branch(branch) => visible_name(&branch.name),
@@ -483,13 +465,24 @@ impl GitPanel {
             },
             mono_ms(),
         );
-        let work = move |git: &Git, at: &RepoAt| match &to {
-            To::Branch(branch) => git.switch(at, branch),
-            To::New(name) => git.new_branch(at, name),
+        let work = {
+            let to = to.clone();
+            move |git: &Git, at: &RepoAt| {
+                if detached && !sure && git.is_adrift(at)? {
+                    return Ok(false);
+                }
+                match &to {
+                    To::Branch(branch) => git.switch(at, branch),
+                    To::New(name) => git.new_branch(at, name),
+                }
+                .map(|()| true)
+            }
         };
         let job = Job::new(Shows::Line, "Switching\u{2026}");
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-            Ok(()) => {
+            Ok(false) if here => this.ask_adrift(to, window, cx),
+            Ok(false) => {}
+            Ok(true) => {
                 let said = format!("Switched to {name}");
                 this.worked("Switch branch", &said, began, here, window, cx)
             }
