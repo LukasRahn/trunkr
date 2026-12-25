@@ -2,16 +2,19 @@
 
 use std::io::Read;
 
-use gpui::{AnyElement, App, Context, Div, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, PathPromptOptions, WeakEntity, Window, div, prelude::*, px,
+};
 use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::sound::{self, Sound};
 use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, hsla};
 
-use super::rows::{ROW_INDENT, card, heading, icheck, label_block, row_box, spot};
+use super::rows::{ROW_INDENT, card, check, heading, icheck, label_block, row_box, spot};
 use super::{Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value};
 use crate::icons;
+use crate::workspace::Workspace;
 
 /// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
 const PULSE: [&str; 3] = ["enabled", "notifications", "inAppNotifications"];
@@ -24,15 +27,19 @@ impl SettingsPanel {
         // The rest only works with agent status (`PULSE[0]`): indented under it.
         let live = pulse[PULSE[0]] == true;
         let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
+        let node = needs_node(&self.workspace, cx);
         let mut switches: Vec<AnyElement> = PULSE
             .iter()
             .zip(ids)
             .enumerate()
             .map(|(i, (key, id))| {
                 let key = *key;
-                let row = icheck(id, pulse[key] == true, move |on, window, cx| {
-                    set_pulse(window, cx, key, on)
-                });
+                let r = row_of(id);
+                let desc = if i == 0 { node.or(r.desc) } else { r.desc };
+                let row =
+                    check(id, pulse[key] == true, r.label, desc, r.tip, move |on, window, cx| {
+                        set_pulse(window, cx, key, on)
+                    });
                 if i == 0 { row } else { row.under(live) }.into_any_element()
             })
             .collect();
@@ -54,6 +61,12 @@ impl SettingsPanel {
             .child(heading(index::NEEDS_YOU, false, t))
             .child(card(switches, t))
     }
+}
+
+/// What agent status, and all that goes by it, says where Claude Code's hook cannot run.
+pub(super) fn needs_node(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<&'static str> {
+    let lacks = workspace.upgrade().is_some_and(|ws| ws.read(cx).lacks_node(cx));
+    lacks.then_some("Claude Code needs Node.js for this, not found here")
 }
 
 /// One of `settings.pulse`'s switches. The first one also adds the agent status hook to Claude Code, or

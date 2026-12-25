@@ -20,7 +20,7 @@ use trunkr_pulse::display;
 use trunkr_pulse::queue;
 use trunkr_pulse::state::{self, AgentState, shown_state, state_line};
 use trunkr_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
-use trunkr_pulse::{Channel, PulseInfo, notify_channel};
+use trunkr_pulse::{Agent, Channel, PulseInfo, notify_channel};
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{MarkShape, Tip, mono_ms};
 
@@ -270,6 +270,15 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Claude Code's hook has no Node.js to run with: none was found, and no Claude Code in a pane
+    /// has said anything so far. A version manager's is on the `PATH` of a pane's shell alone.
+    pub(super) fn lacks_node(&self, cx: &App) -> bool {
+        let spoke =
+            |p: &super::Pane| p.pulse.last.as_ref().is_some_and(|i| i.agent == Agent::Claude);
+        cx.try_global::<crate::agents::Agents>().is_some_and(|agents| agents.lacks_node)
+            && !self.panes.values().any(spoke)
     }
 
     fn silent_panes(&self, cx: &App) -> Vec<PaneId> {

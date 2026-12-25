@@ -31,6 +31,7 @@ use trunkr_ui::{
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
+use super::needs_you::needs_node;
 use super::rows::{add_row, hash};
 use super::{
     SettingsEvent, SettingsPanel, card, cards, check, config_of, fold_box, heading, irow, more,
@@ -609,7 +610,9 @@ impl AgentsPage {
         let r = row_of("set-failover");
         let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
         let tip = if status { r.tip } else { Some("Needs agent status") };
-        check(r.id, setting(cx, FAILOVER, true), r.label, r.desc, tip, |on, _, cx| {
+        let ws = self.panel.upgrade().map(|panel| panel.read(cx).workspace.clone());
+        let desc = ws.and_then(|ws| needs_node(&ws, cx)).or(r.desc);
+        check(r.id, setting(cx, FAILOVER, true), r.label, desc, tip, |on, _, cx| {
             set_setting(cx, FAILOVER, json!(on))
         })
         .disabled(!status)
@@ -1209,7 +1212,7 @@ mod tests {
         click("set-agents-missing", cx);
         cx.update(|_, cx| assert!(page.read(cx).missing_open));
 
-        cx.update(|_, cx| cx.set_global(Agents { found: Vec::new(), looked_at: Some(0) }));
+        cx.update(|_, cx| cx.set_global(Agents { looked_at: Some(0), ..Agents::default() }));
         draw_now(cx);
         cx.update(|_, cx| {
             assert!(page.read(cx).default_agent.is_none() && page.read(cx).installed.is_empty());
