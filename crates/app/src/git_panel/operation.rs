@@ -161,6 +161,8 @@ impl GitPanel {
                 .flex_wrap()
                 .gap(px(tokens::SPACE_XS))
                 .pb(px(tokens::SPACE_SM))
+                // On the edge of the message and of the commit button below.
+                .ml(px(-tokens::SPACE_XS))
                 .children(steps.into_iter().flatten())
                 .children(ask)
         });

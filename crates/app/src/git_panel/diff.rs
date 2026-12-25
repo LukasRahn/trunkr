@@ -1034,7 +1034,13 @@ impl DiffDoc {
                     .rounded(rpx(4.0))
                     .bg(hsla(t.bg_active))
                     .child(icons::icon(icons::PLUS, 12.0).text_color(hsla(t.text)));
-                let plus = Tip::new(("diff-plus", at), "Write a note. Drag for more lines", plus);
+                // Over an open card the tooltip would hide what is written there.
+                let plus = if self.noted.card.is_none() {
+                    let says = "Write a note. Drag for more lines";
+                    Tip::new(("diff-plus", at), says, plus).into_any_element()
+                } else {
+                    plus.into_any_element()
+                };
                 let hidden = div().invisible().group_hover(LINE_ROW, |s| s.visible()).child(plus);
                 Some(hidden.into_any_element())
             }
