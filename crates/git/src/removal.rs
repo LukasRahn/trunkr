@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::run::{Call, SCAN, Watch, one_line};
-use crate::service::{Git, failure, not_run};
+use crate::service::{Disk, Git, RepoAt, failure, not_run};
 use crate::trust::UNTRUSTED_ACTION_MESSAGE;
 use crate::worktrees::plan_removal;
 
@@ -132,11 +132,14 @@ impl Git {
         }
 
         let mut look = Look::new(Path::new(&path), Path::new(&rows[0].entry.path));
-        self.look_at_index(&path, &mut look, &mut check)?;
-        check.submodules |= at.git_dir.join("modules").is_dir();
+        self.look_at_index(&at, &mut look, &mut check)?;
+        check.submodules |= self.is_there(&format!("{}/modules", at.git_dir.display()));
         check.force |= check.submodules;
         for name in self.ignored(&path, &mut look)? {
-            look.at(&name);
+            match at.disk {
+                Disk::Here => look.at(&name),
+                Disk::Server(_) => look.by_name(&name),
+            }
         }
         check.ignored = look.found;
         check.unknown = look.unknown;
@@ -153,13 +156,15 @@ impl Git {
     }
 
     /// What only the index knows: the submodules, and the files git was told to take for unchanged,
-    /// whose changes no status shows.
+    /// whose changes no status shows. On a server any of these counts as lost: whether it is there,
+    /// and as git has it, only a look at that disk would say.
     fn look_at_index(
         &self,
-        path: &str,
+        at: &RepoAt,
         look: &mut Look,
         check: &mut RemovalCheck,
     ) -> Result<(), String> {
+        let (path, here) = (at.root.as_str(), at.disk == Disk::Here);
         let out = self.run(&Call::new(&["ls-files", "--stage", "-v", "-z"], path, &SCAN));
         let out = out.map_err(not_run)?;
         if out.code != 0 {
@@ -177,9 +182,13 @@ impl Git {
             if mode == SUBMODULE {
                 check.force = true;
                 let own = Path::new(path).join(name).join(".git");
-                check.submodules |= fs::symlink_metadata(own).is_ok();
+                check.submodules |= !here || fs::symlink_metadata(own).is_ok();
             } else if tag == "S" || tag.starts_with(|c: char| c.is_ascii_lowercase()) {
                 // In a sparse checkout nearly every file is one of these, and not there.
+                if !here {
+                    look.unknown = true;
+                    break;
+                }
                 if look.is_late() {
                     break;
                 }
@@ -237,6 +246,18 @@ impl<'a> Look<'a> {
     fn is_late(&mut self) -> bool {
         self.unknown |= Instant::now() >= self.until;
         self.unknown
+    }
+
+    /// [`Self::at`] by the name alone, a folder as one entry: for a server, whose files are not looked
+    /// at and not compared.
+    fn by_name(&mut self, name: &str) {
+        let name = name.trim_end_matches('/');
+        if self.left == 0 {
+            self.unknown = true;
+        } else if !name.split('/').any(|part| MADE_AGAIN.contains(&part)) {
+            self.left -= 1;
+            self.found.push(name.to_owned());
+        }
     }
 
     /// `name` is a path in the worktree with `/`; a folder's may end in one.

@@ -28,7 +28,7 @@ use crate::changes::{
 };
 use crate::preflight;
 use crate::run::{Call, HOOKS, Watch};
-use crate::service::{Git, RepoAt, failure, lock, not_run};
+use crate::service::{Disk, Git, NOT_ON_A_SERVER, RepoAt, failure, lock, not_run};
 
 /// The store's name in git's folder. Each discard is a folder in it, named by its time.
 const STORE: &str = "trunkr-discarded";
@@ -157,6 +157,7 @@ impl Git {
     /// so does a file that cannot be moved. `Err` when nothing was discarded.
     pub fn discard(&self, at: &RepoAt, shown: &[Entry]) -> Result<Discarded, String> {
         self.gate(&at.root)?;
+        only_here(at)?;
         let _one = lock(&IN_USE);
         let root = Path::new(&at.root);
         let now = self.changes(at, &Watch::default())?;
@@ -271,7 +272,7 @@ impl Git {
 
     /// The discards of the checkout `at` that can be taken back, the last one first.
     pub fn discarded(&self, at: &RepoAt) -> Vec<Kept> {
-        if !self.is_trusted(&at.root) {
+        if !self.is_trusted(&at.root) || only_here(at).is_err() {
             return Vec::new();
         }
         let store = at.common_dir.join(STORE);
@@ -293,6 +294,7 @@ impl Git {
     /// still there as it was, or nothing is. The others stay in the store.
     pub fn undo_discard(&self, at: &RepoAt, id: &str) -> Result<Undone, String> {
         self.gate(&at.root)?;
+        only_here(at)?;
         let _one = lock(&IN_USE);
         let store = at.common_dir.join(STORE);
         let shelf = id.parse().ok().and_then(|id| Shelf::read(&store, id, &at.root));
@@ -320,7 +322,7 @@ impl Git {
     /// Deletes what was discarded more than [`KEEP_MS`] ago, and the oldest of a store that has grown
     /// too large. Every discard does this too; so once a checkout is shown the first time will do.
     pub fn clean_discarded(&self, at: &RepoAt) {
-        if self.is_trusted(&at.root) {
+        if self.is_trusted(&at.root) && only_here(at).is_ok() {
             let _one = lock(&IN_USE);
             clean(&at.common_dir.join(STORE), epoch_now_ms(), KEEP_BYTES);
         }
@@ -340,6 +342,7 @@ impl Git {
         write: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         self.gate(&at.root)?;
+        only_here(at)?;
         let _one = lock(&IN_USE);
         let root = Path::new(&at.root);
         if look(root, path)?.is_none() {
@@ -361,6 +364,12 @@ impl Git {
         clean(&at.common_dir.join(STORE), epoch_now_ms(), KEEP_BYTES);
         done
     }
+}
+
+/// The store moves files on this disk: on a server there is none, so nothing that needs a copy is
+/// done there.
+fn only_here(at: &RepoAt) -> Result<(), String> {
+    if at.disk == Disk::Here { Ok(()) } else { Err(NOT_ON_A_SERVER.into()) }
 }
 
 /// What has to go and come for one row. `Err`: why it stays as it is.

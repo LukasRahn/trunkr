@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::projects::free_folder;
 
-use crate::operation;
 use crate::remote::why;
 use crate::run::{Call, HOOKS, LOCAL, SCAN, WRITE};
 use crate::service::{Git, RepoAt, failure, not_run};
@@ -128,7 +127,7 @@ impl Git {
             return NamedBranch::Never;
         }
         // A rebase detaches HEAD, so this comes before the look at what is checked out.
-        if operation::read(&at.git_dir).is_some() {
+        if self.operation(&at).is_some() {
             return NamedBranch::Later;
         }
         let Ok(branches) = self.branches(&at.root) else { return NamedBranch::Later };

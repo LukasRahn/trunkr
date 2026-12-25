@@ -11,9 +11,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::diff::{BINARY, DIFF_ARGS, new_file};
-use crate::operation::{self, Kind};
+use crate::operation::Kind;
 use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, WRITE, Watch, one_line};
-use crate::service::{Git, RepoAt, failure, lock, not_run};
+use crate::service::{Disk, Git, RepoAt, failure, lock, not_run};
 use crate::status::{RepoStatus, parse_status_v2};
 
 /// The most rows that are kept. git names new files last, so a cut loses those first.
@@ -335,7 +335,10 @@ impl Git {
         if changes.entries.iter().any(Entry::is_staged) {
             counts.staged = side(&["--cached"])?;
         }
-        counts.unstaged.extend(new_lines(&at.root, changes, watch));
+        // git does not count a new file, and a server's is not read for this.
+        if at.disk == Disk::Here {
+            counts.unstaged.extend(new_lines(&at.root, changes, watch));
+        }
         for conflict in changes.entries.iter().filter(|e| e.conflict.is_some()) {
             counts.unstaged.remove(&conflict.path);
             counts.staged.remove(&conflict.path);
@@ -370,15 +373,16 @@ impl Git {
         if !row.has_valid_name() {
             return Some(BAD_NAME);
         }
+        let here = at.disk == Disk::Here;
         let path = Path::new(&at.root).join(&row.path);
         // One name git finds nothing under fails the whole call.
-        if row.is_new() && fs::symlink_metadata(&path).is_err() {
+        if here && row.is_new() && fs::symlink_metadata(&path).is_err() {
             return Some(GONE);
         }
         if row.kind != EntryKind::Folder {
             return None;
         }
-        if fs::symlink_metadata(path.join(".git")).is_ok() {
+        if here && fs::symlink_metadata(path.join(".git")).is_ok() {
             return Some(OWN_REPOSITORY);
         }
         // git lists a repository further down as a folder.
@@ -445,7 +449,7 @@ impl Git {
             return Err(STAGED_MOVED.into());
         }
         // A merge has something to say even when it changes no file.
-        let merging = operation::read(&at.git_dir).is_some();
+        let merging = self.operation(at).is_some();
         if !amend && !merging && !now.entries.iter().any(Entry::is_staged) {
             return Err("Nothing is staged".into());
         }
@@ -503,7 +507,7 @@ impl Git {
         if message.trim().is_empty() {
             return Err("Write a message first".into());
         }
-        if let Some(open) = operation::read(&at.git_dir).filter(|open| open.kind != Kind::Merge) {
+        if let Some(open) = self.operation(at).filter(|open| open.kind != Kind::Merge) {
             return Err(open.kind.finish_first().into());
         }
         let now = self.changes(at, watch)?;
@@ -737,7 +741,8 @@ mod tests {
         let mut store = TrustStore::open(None, Platform::Linux);
         store.trust("/repo");
         let git_dir = Path::new("/repo/.git").to_path_buf();
-        let at = RepoAt { root: "/repo".into(), common_dir: git_dir.clone(), git_dir };
+        let root = "/repo".into();
+        let at = RepoAt { root, common_dir: git_dir.clone(), git_dir, disk: Disk::Here };
         (Git::new(run, store), at, calls)
     }
 

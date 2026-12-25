@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use crate::service::RepoAt;
+use crate::service::{Disk, RepoAt};
 use crate::status::RepoStatus;
 
 /// How often [`Refresher::due`] is asked and a [`Stamp`] is taken, while the list shows.
@@ -133,8 +133,12 @@ const SHARED: [&str; 3] = ["packed-refs", "refs/stash", "reftable/tables.list"];
 
 impl Stamp {
     /// Looks at a dozen files, no git process. `status` names the branch and its upstream, whose
-    /// refs count too: a commit made elsewhere, a push, a fetch.
+    /// refs count too: a commit made elsewhere, a push, a fetch. Of a server's checkout there is
+    /// nothing to look at: every stamp of it is the same.
     pub fn read(at: &RepoAt, status: &RepoStatus) -> Stamp {
+        if at.disk != Disk::Here {
+            return Stamp(Vec::new());
+        }
         let branch = status.branch.as_ref().map(|name| format!("refs/heads/{name}"));
         let upstream = status.upstream.as_ref().map(|name| format!("refs/remotes/{name}"));
         let refs = [branch, upstream];

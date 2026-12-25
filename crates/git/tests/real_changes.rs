@@ -10,7 +10,7 @@ use trunkr_git::diff::{FileDiff, Side};
 use trunkr_git::operation::{self, Kind};
 use trunkr_git::refresh::Stamp;
 use trunkr_git::run::{Watch, run_git};
-use trunkr_git::service::RepoAt;
+use trunkr_git::service::{Disk, RepoAt};
 
 mod common;
 use common::{Checkout, filter, path, plain, repo, service, spelled, trap};
@@ -210,9 +210,9 @@ fn two_branches(parent: &Path) -> Checkout {
 fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
     let tmp = tempfile::tempdir().unwrap();
     let open = two_branches(tmp.path());
-    assert_eq!(operation::read(&open.at.git_dir), None);
+    assert_eq!(open.git.operation(&open.at), None);
     plain(&open.dir, &["merge", "other"]);
-    let merge = operation::read(&open.at.git_dir).unwrap();
+    let merge = open.git.operation(&open.at).unwrap();
     assert_eq!((merge.kind, &merge.id), (Kind::Merge, &plain(&open.dir, &["rev-parse", "other"])));
     let shown = open.changes();
     assert_eq!((shown.status.conflicts, open.states()), (1, vec!["UU a.txt".to_owned()]));
@@ -225,7 +225,7 @@ fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
     let commit = |shown: &Changes| open.git.commit(&open.at, "Merged", shown, false, &watch());
     assert_eq!(commit(&shown), Err("Resolve the conflicts first".into()));
     assert_eq!(open.git.counts(&open.at, &shown, &watch()).unwrap().unstaged.len(), 0);
-    let message = operation::merge_message(&open.at.git_dir);
+    let message = operation::merge_message(&open.at);
     assert_eq!(message.as_deref(), Some("Merge branch 'other'"));
 
     // Resolved as it was here: a merge without a change of its own.
@@ -234,7 +234,7 @@ fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
     assert_eq!(open.states(), Vec::<String>::new());
     commit(&open.changes()).unwrap();
     assert_eq!(plain(&open.dir, &["rev-list", "--count", "--merges", "HEAD"]), "1");
-    assert_eq!(operation::read(&open.at.git_dir), None);
+    assert_eq!(open.git.operation(&open.at), None);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn no_commit_is_made_in_the_middle_of_a_rebase_or_a_pick() {
     };
     plain(&open.dir, &["switch", "-q", "other"]);
     plain(&open.dir, &["rebase", "main"]);
-    let rebase = operation::read(&open.at.git_dir).unwrap();
+    let rebase = open.git.operation(&open.at).unwrap();
     assert_eq!((rebase.kind, rebase.branch.as_deref()), (Kind::Rebase, Some("other")));
     assert_eq!(rebase.step, Some((1, 1)));
     assert_eq!(refused(), "Finish the rebase first");
@@ -260,10 +260,10 @@ fn no_commit_is_made_in_the_middle_of_a_rebase_or_a_pick() {
     ] {
         // `other` does not follow from `main`, so either one stops at a conflict.
         plain(&open.dir, &[step, "--no-edit", "main"]);
-        assert_eq!(operation::read(&open.at.git_dir).unwrap().kind, kind);
+        assert_eq!(open.git.operation(&open.at).unwrap().kind, kind);
         assert_eq!(refused(), line);
         plain(&open.dir, &[step, "--abort"]);
-        assert_eq!(operation::read(&open.at.git_dir), None);
+        assert_eq!(open.git.operation(&open.at), None);
     }
 }
 
@@ -478,7 +478,7 @@ fn nothing_runs_in_a_repository_nobody_trusts() {
     plain(&dir, &["config", "filter.evil.smudge", &filter(&marker)]);
     trap(&dir, &marker);
     let git_dir = dir.join(".git");
-    let at = RepoAt { root: spelled(&dir), common_dir: git_dir.clone(), git_dir };
+    let at = RepoAt { root: spelled(&dir), common_dir: git_dir.clone(), git_dir, disk: Disk::Here };
     // Rows and a discard as a trusted run would have left them.
     let trusted = service(&[&dir]);
     let shown = trusted.changes(&at, &watch()).unwrap();

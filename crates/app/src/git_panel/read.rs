@@ -10,13 +10,14 @@ use trunkr_core::home::same_path;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::Changes;
-use trunkr_git::operation::{self, Kind, Operation};
+use trunkr_git::operation::{Kind, Operation, merge_message};
 use trunkr_git::preflight;
 use trunkr_git::refresh::Stamp;
 use trunkr_git::remote::Standing;
 use trunkr_git::run::Watch;
-use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
+use trunkr_git::service::{Disk, Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::RepoStatus;
+use trunkr_git::worktrees::within;
 
 /// Why the tab shows one line in place of the changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ impl Off {
             NoRepo::No(NoRoot::Unknown) => Off::NoAnswer,
             NoRepo::No(NoRoot::Unsafe) => Off::Outside,
             NoRepo::No(NoRoot::Owner) => Off::Owner,
+            NoRepo::No(NoRoot::NoFolder) => Off::Gone,
             NoRepo::Untrusted { root } => Off::Untrusted { root },
             NoRepo::OldGit => Off::OldGit(git.version(path)),
         }
@@ -142,11 +144,11 @@ pub(super) fn look(
     known: Option<(RepoAt, RepoStatus)>,
     watch: &Watch,
 ) -> Result<Found, Off> {
-    // Windows logs in to a share whose folder it looks at.
-    if is_network_path(path) {
+    // Windows logs in to a share whose folder it looks at. On a server git says what is there.
+    if git.is_here() && is_network_path(path) {
         return Err(Off::Share);
     }
-    if !Path::new(path).is_dir() {
+    if git.is_here() && !Path::new(path).is_dir() {
         return Err(Off::Gone);
     }
     if let Some((at, status)) = known
@@ -155,12 +157,20 @@ pub(super) fn look(
         return Ok(found);
     }
     let at = git.repo_at(path).map_err(|no| Off::of(no, git, path))?;
-    let real = preflight::real(Path::new(path));
-    let own = [path, &real.to_string_lossy()].iter().any(|p| same_path(&at.root, p, cfg!(windows)));
-    if whole && !own {
+    if whole && !is_own(&at, path) {
         return Err(Off::NotRepo);
     }
     look_in(git, at, &RepoStatus::default(), watch).map_err(Off::Failed)
+}
+
+/// Whether `path` is the checkout `at` itself, not a folder in it.
+fn is_own(at: &RepoAt, path: &str) -> bool {
+    if at.disk != Disk::Here {
+        // Another spelling of it, through a link, is not below it.
+        return path == at.root || !within(path, &at.root);
+    }
+    let real = preflight::real(Path::new(path));
+    [path, &real.to_string_lossy()].iter().any(|p| same_path(&at.root, p, cfg!(windows)))
 }
 
 fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Found, String> {
@@ -171,12 +181,13 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let same = status.branch == last.branch && status.upstream == last.upstream;
     let stamp = if same { before } else { Stamp::read(&at, status) };
     let standing = git.standing(&at, status.branch.as_deref()).ok();
-    let operation = operation::read(&at.git_dir);
+    let operation = git.operation(&at);
     let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
-    let merge_message = merging.then(|| operation::merge_message(&at.git_dir)).flatten();
+    let merge_message = merging.then(|| merge_message(&at)).flatten();
     // A fetch in the main checkout brings its worktrees the same commits.
     let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();
-    let fetched = when(&at.git_dir).max(when(&at.common_dir));
+    let fetched =
+        (at.disk == Disk::Here).then(|| when(&at.git_dir).max(when(&at.common_dir))).flatten();
     let changes = Arc::new(changes);
     Ok(Found { changes, at, operation, standing, merge_message, fetched, stamp })
 }

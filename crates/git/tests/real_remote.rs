@@ -73,7 +73,7 @@ fn head(here: &Checkout) -> String {
 }
 
 fn open(here: &Checkout) -> Option<Operation> {
-    operation::read(&here.at.git_dir)
+    here.git.operation(&here.at)
 }
 
 fn row(here: &Checkout, path: &str) -> Entry {
