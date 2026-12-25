@@ -1041,6 +1041,7 @@ pub(super) mod tests {
         let before = trunkr_term::Before {
             cwd: None,
             since: Some(trunkr_core::clock::epoch_now_ms() - 12 * 60_000),
+            ..Default::default()
         };
         let (wake, woken) = async_channel::bounded(1);
         let theme = *trunkr_core::palette::ThemeId::default().terminal();

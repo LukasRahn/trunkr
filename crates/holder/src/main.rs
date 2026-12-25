@@ -350,6 +350,13 @@ fn serve(holder: &Holder, conn: Conn, id: u64) {
                     term.resize(size);
                 }
             }
+            Ok((wire::SCROLLBACK, lines)) => {
+                if let (Ok(lines), Some(term)) =
+                    (<[u8; 4]>::try_from(lines.as_slice()), lock(&holder.term).as_ref())
+                {
+                    term.set_scrollback(u32::from_le_bytes(lines) as usize);
+                }
+            }
             Ok((wire::KILL, _)) => {
                 holder.finish();
                 return;
@@ -411,6 +418,7 @@ fn attach(holder: &Holder, id: u64, queue: Queue) {
             title: term.title(),
             cwd: term.reported_cwd().and_then(|dir| dir.into_os_string().into_string().ok()),
             since: term.state_since().map(|(_, since)| since),
+            scrollback: Some(term.scrollback()),
         };
         queue.push(wire::STATE, &serde_json::to_vec(&state).unwrap_or_default());
         for piece in paint.chunks(MAX_FRAME) {

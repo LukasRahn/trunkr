@@ -3,7 +3,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -96,6 +96,8 @@ struct Shared {
     answer: Mutex<Option<OnceAnswer>>,
     /// Where the output goes besides the parser ([`Terminal::attach`]).
     tap: Mutex<Option<Tap>>,
+    /// How many lines of history the terminal keeps.
+    scrollback: AtomicUsize,
     /// Answers no query: a terminal on a pane's holder, whose own terminal answers them (#765).
     quiet: bool,
     /// How often its text changed (output, a resize, the scrollback's length), counted under the
@@ -129,6 +131,7 @@ impl Shared {
             answer: Mutex::new(None),
             tap: Mutex::new(None),
             quiet,
+            scrollback: AtomicUsize::new(before.scrollback.unwrap_or(SCROLLBACK)),
             changes: AtomicU64::new(0),
         }
     }
@@ -465,6 +468,8 @@ pub struct Remote {
     pub writer: Box<dyn Write + Send>,
     /// The program gets a new size.
     pub resize: Box<dyn Fn(WindowSize) + Send>,
+    /// Whoever keeps the text for the next terminal keeps this many lines of history.
+    pub scrollback: Box<dyn Fn(usize) + Send>,
     /// The program: its pid, its end, and ending it.
     pub child: Box<dyn Child + Send + Sync>,
     /// What was so before this terminal.
@@ -479,6 +484,8 @@ pub struct Before {
     pub cwd: Option<PathBuf>,
     /// When the state a pane shows began, in ms since the epoch.
     pub since: Option<u64>,
+    /// How many lines of history its terminal keeps: the first paint can hold as many.
+    pub scrollback: Option<usize>,
 }
 
 impl Remote {
@@ -491,7 +498,8 @@ impl Remote {
         let resize = Box::new(move |size| {
             let _ = master.resize(pty_size(size));
         });
-        Ok(Remote { reader, writer, resize, child, before: Before::default() })
+        let scrollback = Box::new(|_| {});
+        Ok(Remote { reader, writer, resize, scrollback, child, before: Before::default() })
     }
 }
 
@@ -499,6 +507,7 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     shared: Arc<Shared>,
     sizer: Box<dyn Fn(WindowSize) + Send>,
+    keeper: Box<dyn Fn(usize) + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The program's process id; `None` when it never started.
     pid: Option<u32>,
@@ -584,6 +593,7 @@ impl Terminal {
             term: Arc::new(FairMutex::new(term)),
             shared,
             sizer: Box::new(|_| {}),
+            keeper: Box::new(|_| {}),
             killer: Box::new(NeverRan),
             pid: None,
             last_mouse: Mutex::new(None),
@@ -611,7 +621,8 @@ impl Terminal {
         guards: Option<SshGuards>,
         quiet: bool,
     ) -> Result<Self> {
-        let Remote { mut reader, writer: input, resize: sizer, mut child, before } = pty;
+        let Remote { mut reader, writer: input, resize: sizer, scrollback, mut child, before } =
+            pty;
         let killer = child.clone_killer();
         let pid = child.process_id();
         // The user's bytes and the terminal's replies queue apart, so that only replies are ever
@@ -631,7 +642,7 @@ impl Terminal {
         }
         let guard = Ending(guards.map(|g| Guard::start(g, writer.clone())).transpose()?);
         let shared = Arc::new(Shared::new(writer, replier, size, theme, quiet, before));
-        let config = term_config(SCROLLBACK);
+        let config = term_config(shared.scrollback.load(Ordering::Relaxed));
         let term =
             Arc::new(FairMutex::new(Term::new(config, &term_size(size), Listener(shared.clone()))));
 
@@ -728,6 +739,7 @@ impl Terminal {
             term,
             shared,
             sizer,
+            keeper: scrollback,
             killer,
             pid,
             last_mouse: Mutex::new(None),
@@ -776,6 +788,7 @@ impl Terminal {
             reader: Box::new(PrintedOutput(std::io::Cursor::new(output), read)),
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_| {}),
+            scrollback: Box::new(|_| {}),
             child: Box::new(PrintedProgram(Mutex::new(ended))),
             before,
         };
@@ -840,11 +853,19 @@ impl Terminal {
         }
     }
 
-    /// Keeps `lines` of history from now on (`settings.scrollback`).
+    /// Keeps `lines` of history from now on (`settings.scrollback`), here and in the pane's holder.
     pub fn set_scrollback(&self, lines: usize) {
         let mut term = self.term.lock();
         term.set_options(term_config(lines));
+        self.shared.scrollback.store(lines, Ordering::Relaxed);
         self.shared.changed();
+        drop(term);
+        (self.keeper)(lines);
+    }
+
+    /// How many lines of history it keeps.
+    pub fn scrollback(&self) -> usize {
+        self.shared.scrollback.load(Ordering::Relaxed)
     }
 
     /// The logical line under visible cell (`col`, `row`), read off the grid: its links are looked
@@ -1585,6 +1606,7 @@ mod tests {
                 reader: Box::new(std::io::Cursor::new(b"\x1b[6n".to_vec())),
                 writer: Box::new(Sink(sent)),
                 resize: Box::new(|_: WindowSize| {}),
+                scrollback: Box::new(|_| {}),
                 child: Box::new(NeverRan),
                 before: Before::default(),
             };
@@ -1606,6 +1628,7 @@ mod tests {
             reader: Box::new(std::io::Cursor::new(Vec::new())),
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_: WindowSize| {}),
+            scrollback: Box::new(|_| {}),
             child: Box::new(NeverRan),
             before: Before::default(),
         };
@@ -2043,7 +2066,8 @@ mod tests {
         let attached = |output: String| {
             let (wake, _woken) = async_channel::bounded(1);
             let theme = *ThemeId::Graphite.terminal();
-            let before = Before { cwd: Some("/proj".into()), since: Some(1_000) };
+            let before =
+                Before { cwd: Some("/proj".into()), since: Some(1_000), ..Before::default() };
             Terminal::printed_on(before, output.into_bytes(), theme, wake).unwrap()
         };
         let kept = attached(line(DONE) + &line(DONE));
@@ -2157,6 +2181,7 @@ mod tests {
             reader: Box::new(Sent(sent, std::io::Cursor::new(Vec::new()))),
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_| {}),
+            scrollback: Box::new(|_| {}),
             child: Box::new(NeverRan),
             before: Before::default(),
         };

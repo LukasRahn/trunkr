@@ -379,6 +379,57 @@ fn an_attach_hears_the_folder_and_when_the_state_began() {
     assert!((began..=told).contains(&since), "{since} is not in {began}..={told}");
 }
 
+/// The app's scrollback setting reaches the holder, so an app that attaches later has as
+/// much of what ran as the one before had, and a smaller setting gives the holder's memory back.
+#[test]
+fn a_later_attach_has_all_the_history_the_setting_keeps() {
+    let mut holder = Holder::start(shell(), &[]);
+    let (wake, _woken) = async_channel::bounded(1);
+    let attach = || {
+        let attached = client::attach(&holder.address, holder.child.id(), &holder.token).unwrap();
+        let keeps = attached.state.scrollback;
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
+        let theme = *ThemeId::default().terminal();
+        (Terminal::remote(attached.remote, size, theme, wake.clone(), None).unwrap(), keeps)
+    };
+    // `row` in the text, and how many of the lines are.
+    let lines = |term: &Terminal, row: &str| {
+        let deadline = Instant::now() + WAIT;
+        while !term.tail_text(30).lines().any(|line| line.trim_end() == row) {
+            assert!(Instant::now() < deadline, "no {row:?} in {:?}", term.tail_text(30));
+            thread::sleep(Duration::from_millis(50));
+        }
+        term.tail_text(30_000).lines().filter(|line| line.starts_with("row ")).count()
+    };
+    let (first, _) = attach();
+    first.set_scrollback(25_000);
+    let print = if cfg!(windows) {
+        "for /l %i in (1,1,12000) do @echo row %i\r"
+    } else {
+        "i=0; while [ $i -lt 12000 ]; do i=$((i+1)); echo row $i; done\r"
+    };
+    first.input(print.as_bytes());
+    assert_eq!(lines(&first, "row 12000"), 12_000);
+
+    let (second, keeps) = attach();
+    assert_eq!(keeps, Some(25_000));
+    assert_eq!(lines(&second, "row 12000"), 12_000, "cut at the attach");
+    second.set_scrollback(1_000);
+    // Its frames are taken in order: once this is answered, the new size is too.
+    second.input(ASK.as_bytes());
+    let deadline = Instant::now() + WAIT;
+    while !second.tail_text(30).contains(ANSWER) {
+        assert!(Instant::now() < deadline, "{:?}", second.tail_text(30));
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let (third, keeps) = attach();
+    assert_eq!(keeps, Some(1_000));
+    assert!(lines(&third, "row 12000") <= 1_024, "the holder still keeps it all");
+    drop((first, second, third));
+    assert!(holder.ends());
+}
+
 /// A program that ends: the terminal on its holder ends with the program's own exit code.
 #[test]
 fn a_terminal_on_a_holder_ends_with_the_programs_code() {
@@ -406,12 +457,12 @@ fn a_terminal_on_a_holder_ends_with_the_programs_code() {
 fn an_app_that_read_the_exit_code_says_so_and_the_holder_ends() {
     let mut holder = Holder::start(shell(), BYE_EXIT_3);
     let attached = client::attach(&holder.address, holder.child.id(), &holder.token).unwrap();
-    let Remote { mut reader, writer, resize, mut child, .. } = attached.remote;
+    let Remote { mut reader, writer, resize, scrollback, mut child, .. } = attached.remote;
     let read = within(WAIT, move || reader.read_to_end(&mut Vec::new()).is_ok());
     assert_eq!(read, Some(true), "the output ends");
     assert_eq!(child.try_wait().unwrap().map(|status| status.exit_code()), Some(3));
     // No kill: the rest of the app's end goes as a quit leaves it.
-    drop((writer, resize, child));
+    drop((writer, resize, scrollback, child));
     assert!(holder.ends(), "told, the holder's work is done");
 }
 
