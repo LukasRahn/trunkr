@@ -50,7 +50,7 @@ use trunkr_ui::{
 };
 use trunkr_update::status::Phase;
 
-use super::Workspace;
+use super::{Workspace, keys_back};
 
 mod account_store;
 mod add_account;
@@ -538,13 +538,7 @@ impl SettingsPanel {
             }),
             // A control that had the keys is gone with its page (#1177): they come back to the
             // panel, or Esc and typing would reach nobody.
-            cx.on_focus_lost(window, |this, window, cx| {
-                if let Some(to) = window.focus_lost_restore_target(cx)
-                    && this.focus.contains(&to, window)
-                {
-                    window.focus(&to, cx);
-                }
-            }),
+            cx.on_focus_lost(window, |this, window, cx| keys_back(&this.focus, window, cx)),
             // A recording row never outlives the window's focus: the next chord would bind unasked.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() && this.recording.take().is_some() {

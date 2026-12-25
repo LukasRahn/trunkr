@@ -475,6 +475,26 @@ fn a_server_is_switched_off_and_removed_on_its_row(cx: &mut gpui::TestAppContext
     assert!(drawn(cx, "library-empty"));
 }
 
+/// A button that goes with its own click ("Update Codex") may never be drawn with the keys: Esc
+/// still leads back from the details, and out of the Library.
+#[gpui::test]
+fn esc_works_after_a_button_that_went_with_its_click(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
+    assert_eq!(add_custom("Team", "https://mcp.example.com/mcp", cx), None);
+    click(cx, "lib-mine-server-team");
+    for details in [true, false] {
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| page.read(cx).detail.is_some()), details);
+        cx.update(|window, cx| {
+            let gone = cx.focus_handle();
+            window.focus(&gone, cx);
+        });
+        draw(cx);
+        press(cx, "escape");
+    }
+    assert!(!cx.update(|_, cx| view.read(cx).on_library()), "the page is still there");
+}
+
 /// #629: a custom server, by command line or by address, is installed as one of the list's.
 #[gpui::test]
 fn a_custom_server_is_added_by_command_or_address(cx: &mut gpui::TestAppContext) {

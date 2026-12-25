@@ -275,6 +275,7 @@ impl PullRequests {
             .flex()
             .flex_col()
             .gap(px(2.0))
+            .pt(px(tokens::SPACE_XS))
             .pb(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
