@@ -630,6 +630,18 @@ impl Render for PaneDrag {
 }
 
 /// The chip that follows the pointer while a pane's header is dragged.
+/// Where the keys go once what had them is gone: to what is left around it in `view`, else to
+/// `view` itself, while that is on screen. The second is for a click whose press and release came
+/// between two frames: its button took the keys and went before it was ever drawn with them.
+fn keys_back(view: &FocusHandle, window: &mut Window, cx: &mut gpui::App) {
+    let Some(near) = window.focus_lost_restore_target(cx) else { return };
+    if view.contains(&near, window) {
+        window.focus(&near, cx);
+    } else if near.contains(view, window) {
+        window.focus(view, cx);
+    }
+}
+
 fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
     let t = *chrome(cx);
     div()
