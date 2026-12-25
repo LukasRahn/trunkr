@@ -9,14 +9,17 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::library_items::{Installed, Kind};
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_library::{Run, Server};
+use trunkr_core::mcp_targets::{Way, way};
 use trunkr_pulse::Status;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::{Button, IconButton, IconKind, Size, cut_text, hsla, info_tip};
 
 use super::{LibraryPage, tagged};
+use crate::agent_files::{self, Seen};
 use crate::config::setting;
 use crate::library_items as lib;
 use crate::mcp_library as app;
+use crate::shared_skills::READERS;
 use crate::workspace::Workspace;
 use crate::workspace::failover::Say;
 
@@ -28,8 +31,8 @@ pub(super) struct Stock {
     items: Vec<Installed>,
     /// Trunkr's own tools are on.
     tools: bool,
-    /// Codex's own file has what a click on its Update would write (#631).
-    pub(super) codex: bool,
+    /// The files of the agents that read their servers from one of their own.
+    pub(super) files: Vec<Seen>,
 }
 
 /// What of it one agent loads in one project as it starts.
@@ -38,54 +41,56 @@ pub(in crate::workspace) struct Loads {
     servers: Vec<(String, Run)>,
     items: Vec<(Kind, String, String, Option<String>)>,
     tools: bool,
-    /// Its own file has that. Only Codex reads one.
+    /// Its own file has that, where it reads one.
     written: bool,
-}
-
-/// Whether Codex's config is as a click on its Update would leave it: Trunkr's own tools while
-/// they are on, and the servers.
-fn codex_current(cx: &App) -> bool {
-    let tools = !setting(cx, "agentTools", true) || crate::agent_tools::codex_has_tools();
-    tools && crate::agent_tools::codex_has_library(&app::servers(cx))
 }
 
 impl Stock {
     pub(super) fn now(cx: &App) -> Stock {
         let items = [Kind::Skill, Kind::Plugin].into_iter();
+        let servers = app::servers(cx);
         Stock {
-            servers: app::servers(cx),
+            files: agent_files::look(cx, &servers),
+            servers,
             items: items.flat_map(|kind| lib::installed(cx, kind)).collect(),
             tools: setting(cx, "agentTools", true),
-            codex: codex_current(cx),
         }
     }
 
     /// What `agent` loads in the project of all the entries `project`; `None`: nothing of the
     /// Library reaches it.
     fn loads(&self, agent: &str, project: &[String]) -> Option<Loads> {
-        if !super::scope::AGENTS.iter().any(|(id, _)| *id == agent) {
-            return None;
-        }
-        let codex = agent == "codex";
+        let own = matches!(way(agent)?, Way::File(_));
+        let file = self.files.iter().find(|file| file.agent == agent);
         let gets = |scope: &Scope| scope.for_agent(agent) && scope.in_project(project);
-        // Only a program is written into Codex's file.
-        let reaches = |run: &Run| !codex || matches!(run, Run::Program { .. });
-        let servers = self.servers.iter().filter(|s| s.on && gets(&s.scope) && reaches(&s.run));
-        let items = self.items.iter().filter(|i| agent == "claude" && gets(&i.scope));
+        // Only a program is written into a file, and not under a name the agent has already.
+        let reaches = |s: &Server| {
+            !own || matches!(s.run, Run::Program { .. })
+                && !file.is_some_and(|file| file.has_another(&s.id))
+        };
+        let servers = self.servers.iter().filter(|s| s.on && gets(&s.scope) && reaches(s));
+        let items = self.items.iter().filter_map(|i| match &i.shared {
+            _ if agent == "claude" => {
+                gets(&i.scope).then(|| (i.kind, i.id.clone(), i.sha.clone(), i.manifest.clone()))
+            }
+            // The copy of a skill in the folder these read, in every project.
+            Some(copy) if READERS.contains(&agent) => {
+                Some((i.kind, i.id.clone(), copy.clone(), None))
+            }
+            _ => None,
+        });
         Some(Loads {
             servers: servers.map(|s| (s.id.clone(), s.run.clone())).collect(),
-            items: items
-                .map(|i| (i.kind, i.id.clone(), i.sha.clone(), i.manifest.clone()))
-                .collect(),
+            items: items.collect(),
             tools: self.tools,
-            written: !codex || self.codex,
+            written: !own || file.is_some_and(Seen::current),
         })
     }
 }
 
 impl LibraryPage {
-    /// The Library, or Codex's own file, may have changed: the agents that run now had what there
-    /// was before.
+    /// The Library, or an agent's own file, may have changed: the agents that run now had what
+    /// there was before.
     pub(super) fn follow_stock(&mut self, cx: &mut Context<Self>) {
         let now = Stock::now(cx);
         if now == self.stock {
@@ -187,7 +192,7 @@ impl Workspace {
     }
 
     /// The panes whose agent has something else of the Library than it would load of `stock` now.
-    /// Codex while its file is not up to date is none of them: a restart would change nothing.
+    /// One whose own file is not up to date is none of them: a restart would change nothing.
     fn lacking(&self, stock: &Stock, cx: &App) -> Vec<PaneId> {
         let differs = |(pane, _, now): &(PaneId, &str, Loads)| {
             let had = self.panes.get(pane).and_then(|p| p.agent.had.as_ref());
@@ -226,6 +231,7 @@ mod tests {
     use trunkr_pulse::{Agent, PulseInfo};
 
     use super::*;
+    use crate::agent_files::Holds;
     use crate::workspace::failover::tests::{SID, news, runs, setup, until, write};
 
     fn time() -> Server {
@@ -323,7 +329,8 @@ mod tests {
         assert_eq!(news(&view, cx), []);
     }
 
-    /// Codex reads its own file: a change reaches it only once that is written.
+    /// Codex reads its own file: a change reaches it only once that is written, and so does no
+    /// server whose name it has already.
     #[test]
     fn codex_lacks_a_change_only_once_its_file_has_it() {
         let program = Run::Program {
@@ -332,21 +339,32 @@ mod tests {
             env: Vec::new(),
             secrets: Vec::new(),
         };
-        let stock = |servers: Vec<Server>, codex: bool| Stock {
-            servers,
-            items: Vec::new(),
-            tools: true,
-            codex,
+        let stock = |servers: Vec<Server>, written: bool| {
+            let taken = Vec::new();
+            let file = Seen {
+                agent: "codex",
+                name: "Codex",
+                shown: "~/.codex/config.toml".into(),
+                allowed: true,
+                wanted: true,
+                holds: if written { Holds::All { taken } } else { Holds::Old { taken } },
+            };
+            Stock { servers, items: Vec::new(), tools: true, files: vec![file] }
         };
         let loads = |stock: &Stock, agent: &str| stock.loads(agent, &[]);
         let none = stock(Vec::new(), true);
         let added = vec![Server { run: program, ..time() }];
-        let (old, new) = (stock(added.clone(), false), stock(added, true));
+        let (old, new) = (stock(added.clone(), false), stock(added.clone(), true));
         assert_ne!(loads(&none, "codex"), loads(&new, "codex"));
         assert!(!loads(&old, "codex").unwrap().written && loads(&old, "claude").unwrap().written);
         let online = stock(vec![time()], true);
         assert_eq!(loads(&none, "codex"), loads(&online, "codex"), "not written there");
         assert_ne!(loads(&none, "opencode"), loads(&online, "opencode"));
         assert_eq!(loads(&new, Agent::Program.name()), None);
+        let mut its_own = stock(added, true);
+        its_own.files[0].holds = Holds::All { taken: vec!["time".into()] };
+        assert_eq!(loads(&none, "codex"), loads(&its_own, "codex"));
+        its_own.files[0].allowed = false;
+        assert!(!loads(&its_own, "codex").unwrap().written, "not before the user's yes");
     }
 }

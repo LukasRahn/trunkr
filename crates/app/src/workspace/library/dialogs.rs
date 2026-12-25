@@ -9,17 +9,18 @@ use std::rc::Rc;
 use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px};
 use trunkr_core::chrome::tokens;
 use trunkr_core::library_scope::Scope;
-use trunkr_core::mcp_import::Found;
+use trunkr_core::mcp_import::{App as OtherApp, Found, Group, Import, LeftOut, merged};
 use trunkr_core::mcp_library::{self as library, Entry, EntryRun, Server};
 use trunkr_core::mcp_registry;
 use trunkr_ui::{
     AreaLook, Checkbox, Choice, ChoiceKind, DialogOptions, TextArea, TextField, TextFieldOptions,
-    chrome, confirm, flash_refused, hsla, open_dialog,
+    chrome, confirm, flash_refused, hsla, info_tip, open_dialog,
 };
 
 use super::scope::{Place, ScopePick};
-use super::{dim, error_line, field_label, lacking, shown_command};
-use crate::mcp_library::{self as app, McpCatalog, OtherApp};
+use super::{Mine, dim, error_line, field_label, lacking, set_scope, shown_command};
+use crate::agent_files::{self, Seen};
+use crate::mcp_library::{self as app, McpCatalog};
 
 pub(super) fn ask_remove(id: String, name: String, window: &mut Window, cx: &mut App) {
     let title = format!("Remove {name}?");
@@ -28,6 +29,48 @@ pub(super) fn ask_remove(id: String, name: String, window: &mut Window, cx: &mut
         if remove {
             app::remove(cx, &id);
         }
+    });
+}
+
+/// A question whose yes, `label`, is no loss: `act` on it.
+pub(super) fn ask(
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    act: impl FnOnce(&mut App) + 'static,
+) {
+    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
+    let yes = Choice::new(label, ChoiceKind::Primary, true);
+    let mut opts = DialogOptions::new(title, vec![cancel, yes]);
+    opts.body = Some(body.into());
+    opts.focus = 1;
+    open_dialog(window, cx, opts, move |yes, _, cx| {
+        if yes {
+            act(cx);
+        }
+    });
+}
+
+/// "Let Trunkr add servers to Codex?": asked once for each agent that reads its servers from a
+/// file of its own, before that is written. `then`: a server and whom it is for from the yes on.
+pub(super) fn ask_allow(
+    file: &Seen,
+    then: Option<(Mine, Scope)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (agent, name, shown) = (file.agent, file.name, &file.shown);
+    let title = format!("Let Trunkr add servers to {name}?");
+    let body = format!(
+        "Trunkr writes the servers you choose here into {shown}. Your own entries stay as they are."
+    );
+    ask(title, body, "Allow", window, cx, move |cx| {
+        if let Some((mine, scope)) = then {
+            set_scope(&mine, scope, cx);
+        }
+        agent_files::allow(cx, agent);
     });
 }
 
@@ -478,130 +521,131 @@ pub(super) fn ask_edit(server: Server, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// A list of things to tick in a dialog: each a checkbox with its name and a line under it.
-fn tick_list(
-    name: &'static str,
-    rows: impl Iterator<Item = (String, String, bool)>,
-    toggle: impl Fn(usize, bool, &mut App) + Clone + 'static,
-) -> Div {
-    let rows = rows.enumerate().map(|(at, (title, line, ticked))| {
-        let toggle = toggle.clone();
-        let id = SharedString::from(format!("{name}-{at}"));
-        let selector = format!("{name}-{at}");
-        let boxed = Checkbox::new(id, ticked)
-            .title(title)
-            .subline(line)
-            .dense()
-            .on_toggle(move |on, _, cx| toggle(at, *on, cx));
-        div().debug_selector(move || selector.clone()).child(boxed)
-    });
-    div().flex().flex_col().gap(px(8.0)).children(rows)
-}
-
-/// The import dialog (#631): the servers other apps have on this computer, app by app, each
-/// with what it runs. Only what is ticked is installed.
+/// The import dialog (#631): the servers other apps have on this computer, the ones the same apps
+/// have together, each with what it runs. Only what is ticked is installed.
 pub(super) struct ImportForm {
-    pub(super) apps: Vec<OtherApp>,
-    /// Per app, per server found: whether it is ticked.
+    pub(super) groups: Vec<Group>,
+    /// Per group, per server in it: whether it is ticked.
     pub(super) ticked: Vec<Vec<bool>>,
+    /// The ones an import cannot take, each with its app and why.
+    pub(super) left_out: Vec<String>,
     pub(super) error: Option<SharedString>,
 }
 
 impl ImportForm {
-    /// Everything is ticked but a server whose name one installed here has already.
-    fn new(apps: Vec<OtherApp>, cx: &mut Context<Self>) -> Self {
+    /// Everything is ticked but a server that is switched off where it is from, or installed here,
+    /// by its name or by what it runs.
+    fn new(apps: Vec<(OtherApp, Import)>, cx: &mut Context<Self>) -> Self {
         let installed = app::servers(cx);
-        let new = |found: &Found| !installed.iter().any(|s| s.id == library::slug(&found.name));
-        let ticked = apps.iter().map(|a| a.import.found.iter().map(new).collect()).collect();
-        ImportForm { apps, ticked, error: None }
+        let new = |found: &Found| {
+            let here = |s: &Server| s.id == library::slug(&found.name) || found.is(s);
+            !found.off && !installed.iter().any(here)
+        };
+        let groups = merged(&apps);
+        let ticked = groups.iter().map(|g| g.found.iter().map(new).collect()).collect();
+        let left_out = apps.iter().flat_map(|(app, import)| {
+            let line = |left: &LeftOut| format!("{} ({}) {}", left.name, app.name(), left.why);
+            import.left_out.iter().map(line)
+        });
+        ImportForm { left_out: left_out.collect(), groups, ticked, error: None }
     }
 
     /// Installs what is ticked; the reason when nothing is, or when one cannot be stored.
     fn import(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let chosen: Vec<Found> = self
-            .apps
-            .iter()
-            .zip(&self.ticked)
-            .flat_map(|(app, ticked)| app.import.found.iter().zip(ticked))
-            .filter(|(_, ticked)| **ticked)
-            .map(|(found, _)| found.clone())
-            .collect();
+        let chosen = self.groups.iter().zip(&self.ticked).map(|(group, ticked)| {
+            let found = group.found.iter().zip(ticked).filter(|(_, ticked)| **ticked);
+            let found = found.map(|(found, _)| found.clone()).collect();
+            Group { apps: group.apps.clone(), found }
+        });
+        let chosen: Vec<Group> = chosen.filter(|group| !group.found.is_empty()).collect();
         if chosen.is_empty() {
             return Err("Tick at least one server.".into());
         }
         app::import(cx, &chosen).map(|_| ())
     }
+
+    /// The servers of group `at`, each a checkbox with its name and what it runs.
+    fn rows(&self, at: usize, cx: &mut Context<Self>) -> Div {
+        let rows = self.groups[at].found.iter().zip(&self.ticked[at]).enumerate();
+        let rows = rows.map(|(row, (found, ticked))| {
+            let toggle = cx.listener(move |form, on: &bool, _, cx| {
+                form.ticked[at][row] = *on;
+                form.error = None;
+                cx.notify();
+            });
+            let tag = format!("mcp-import-{at}-{row}");
+            let boxed = Checkbox::new(SharedString::from(tag.clone()), *ticked)
+                .title(found.name.clone())
+                .subline(found.planned.line())
+                .dense()
+                .on_toggle(toggle);
+            div().debug_selector(move || tag.clone()).child(boxed)
+        });
+        div().flex().flex_col().gap(px(8.0)).children(rows)
+    }
+}
+
+/// How many of the servers that are left out a tooltip names.
+const LEFT_OUT: usize = 12;
+
+/// Why each of `left_out` cannot be taken over, one to a line.
+fn why_left_out(left_out: &[String]) -> String {
+    let mut lines: Vec<String> = left_out.iter().take(LEFT_OUT).cloned().collect();
+    if let Some(more) = left_out.len().checked_sub(LEFT_OUT).filter(|more| *more > 0) {
+        lines.push(format!("and {more} more"));
+    }
+    lines.join("\n")
 }
 
 impl Render for ImportForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let this = cx.weak_entity();
-        let apps = self.apps.iter().zip(&self.ticked).enumerate().map(|(at, (app, ticked))| {
-            let this = this.clone();
-            let rows = app.import.found.iter().zip(ticked);
-            let rows =
-                rows.map(|(found, ticked)| (found.name.clone(), found.planned.line(), *ticked));
-            let list =
-                tick_list(IMPORT_ROWS[at.min(IMPORT_ROWS.len() - 1)], rows, move |row, on, cx| {
-                    let _ = this.update(cx, |form, cx| {
-                        form.ticked[at][row] = on;
-                        form.error = None;
-                        cx.notify();
-                    });
-                });
-            let left_out = (app.import.left_out > 0).then(|| {
-                let text = match app.import.left_out {
-                    1 => "1 more cannot be taken over: it needs a header or a token there.".into(),
-                    n => format!(
-                        "{n} more cannot be taken over: they need a header or a token there."
-                    ),
-                };
-                div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(field_label(app.app, &t).mb(px(0.0)))
-                .child(list)
-                .children(left_out)
+        let small = |text: String| {
+            div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
+        };
+        let groups: Vec<Div> = (0..self.groups.len())
+            .map(|at| {
+                let label = field_label(self.groups[at].label(), &t).mb(px(0.0));
+                let group = div().flex().flex_col().gap(px(8.0));
+                group.child(label).child(self.rows(at, cx))
+            })
+            .collect();
+        let left_out = (!self.left_out.is_empty()).then(|| {
+            let text = match self.left_out.len() {
+                1 => "1 cannot be taken over".to_owned(),
+                n => format!("{n} cannot be taken over"),
+            };
+            let line = div().debug_selector(|| "mcp-import-left".into()).flex().items_center();
+            line.gap(px(tokens::SPACE_XS))
+                .child(small(text))
+                .child(info_tip("mcp-import-left-tip", why_left_out(&self.left_out)))
         });
+        let about = "Keys are stored encrypted here. What an agent has already stays off for it.";
         div()
             .debug_selector(|| "mcp-import".into())
             .flex()
             .flex_col()
             .gap(px(14.0))
             .mb(px(12.0))
-            .children(apps)
-            .child(
-                div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(
-                    "Their variables are stored encrypted here. The other apps keep theirs.",
-                ),
-            )
+            .children(groups)
+            .children(left_out)
+            .child(small(about.into()))
             .children(error_line(self.error.clone(), &t))
     }
 }
 
-/// The names the import dialog's lists go by, one per app shown.
-const IMPORT_ROWS: [&str; 4] = ["mcp-import-0", "mcp-import-1", "mcp-import-2", "mcp-import-3"];
-
-/// "Import…": what the other apps on this computer have, or a word that they have nothing.
+/// "Import\u{2026}": what the other apps on this computer have, or a word that they have nothing.
 pub(super) fn ask_import(window: &mut Window, cx: &mut App) {
     let apps = app::found_elsewhere();
     if apps.is_empty() {
-        return flash_refused(
-            window,
-            cx,
-            "No servers found in Claude Code, Claude Desktop, Cursor or Codex",
-        );
+        return flash_refused(window, cx, "No other app here has servers");
     }
     ask_import_of(apps, window, cx);
 }
 
 /// The import dialog for what `apps` have.
 pub(super) fn ask_import_of(
-    apps: Vec<OtherApp>,
+    apps: Vec<(OtherApp, Import)>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ImportForm> {

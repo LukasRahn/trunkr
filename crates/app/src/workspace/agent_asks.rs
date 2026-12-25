@@ -80,29 +80,17 @@ fn noted_on_device(key: &str, cx: &App) -> bool {
     config.and_then(|c| c.get("ui")?.get(key)?.as_bool()) == Some(true)
 }
 
-/// Codex gets Trunkr's tools (#445): the card's Add and Settings' buttons, and what came of
-/// it. With the MCP library (#631) its servers go along: the programs that are switched on are
-/// added, the ones that left are removed.
+/// Codex gets Trunkr's tools (#445): the card's Add and Settings' button, and what came of it. The
+/// Library's servers go there from the Library's own page.
 pub(super) fn add_to_codex(window: &mut Window, cx: &mut App) {
-    let library = trunkr_core::flags::Flags::this_build().mcp_library;
-    let servers = library.then(|| crate::mcp_library::servers(cx));
-    let said = crate::agent_tools::add_tools_to_codex(servers.as_deref());
-    toast_result(window, cx, said.map(|written| codex_said(&written, library)));
-}
-
-/// The toast after a click wrote Codex's config.
-fn codex_said(written: &crate::agent_tools::CodexWritten, library: bool) -> String {
-    let file = written.file.display();
-    let said = match (written.changed, library) {
-        (true, false) => format!("Added to {file}: new Codex sessions get the tools"),
-        (false, false) => format!("{file} has Trunkr's tools already"),
-        (true, true) => format!("Updated {file}: new Codex sessions get these servers"),
-        (false, true) => format!("{file} is up to date"),
-    };
-    match written.taken.as_slice() {
-        [] => said,
-        taken => format!("{said}. Left alone, Codex has its own: {}", taken.join(", ")),
-    }
+    let said = crate::agent_tools::add_tools_to_codex().map(|written| {
+        let file = written.file.display();
+        match written.changed {
+            true => format!("Added to {file}: new Codex sessions get the tools"),
+            false => format!("{file} has Trunkr's tools already"),
+        }
+    });
+    toast_result(window, cx, said);
 }
 
 /// The card's width: the update notice's.

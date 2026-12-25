@@ -1243,9 +1243,20 @@ pub fn failed_start(
     Some((id.to_owned(), crate::mcp_probe::start_failure(why)))
 }
 
-/// What a helper asking for a server is told ([`SPAWN`]): the command, its arguments and its
-/// variables with the keys opened by `open`, as JSON; or, as an error, why it does not start (not
-/// installed any more, switched off, not for this project, a key that cannot be read). `args`:
+/// What a helper is to do for a server it was started for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Spawn {
+    /// Become this program.
+    Program { command: String, args: Vec<String>, env: Vec<(String, String)> },
+    /// Serve no tools: the server is not for this pane's project, switched off, or gone from the
+    /// Library. An agent's own file names it all the same, as that file is every project's, and
+    /// one that fails to start there would be an error at each of the agent's starts.
+    Nothing,
+}
+
+/// What a helper asking for a server is told ([`SPAWN`]), as JSON ([`parse_spawn`]): the command,
+/// its arguments and its variables with the keys opened by `open`, or that there is nothing to
+/// run here; or, as an error, why it does not start (a key that cannot be read). `args`:
 /// [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
 pub fn spawn_reply(
     servers: &[Server],
@@ -1254,16 +1265,10 @@ pub fn spawn_reply(
     open: impl Fn(&str) -> Option<String>,
 ) -> Outcome {
     let id = text(args, "id").unwrap_or_default();
-    let Some(server) = servers.iter().find(|s| s.id == id) else {
-        return Outcome::error("This server is not in Trunkr's Library any more.");
+    let gets = |s: &&Server| s.id == id && s.on && s.scope.in_project(project);
+    let Some(server) = servers.iter().find(gets) else {
+        return Outcome::ok(json!({ NOTHING: true }).to_string());
     };
-    if !server.on {
-        return Outcome::error(format!("{} is switched off in Trunkr's Library.", server.name));
-    }
-    if !server.scope.in_project(project) {
-        let name = &server.name;
-        return Outcome::error(format!("{name} is not for this project in Trunkr's Library."));
-    }
     let Run::Program { command, args, env, secrets } = &server.run else {
         return Outcome::error(format!("{} is not a program.", server.name));
     };
@@ -1284,19 +1289,17 @@ pub fn spawn_reply(
     Outcome::ok(json!({"command": command, "args": args, "env": vars}).to_string())
 }
 
-/// What the helper runs for a server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Spawn {
-    pub command: String,
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
-}
+/// The key of an answer that there is nothing to run ([`Spawn::Nothing`]).
+const NOTHING: &str = "nothing";
 
 /// [`spawn_reply`]'s text as the helper reads it; `None` for anything else.
 pub fn parse_spawn(reply: &str) -> Option<Spawn> {
     let doc: Value = serde_json::from_str(reply).ok()?;
+    if doc.get(NOTHING) == Some(&Value::Bool(true)) {
+        return Some(Spawn::Nothing);
+    }
     let command = text(&doc, "command").filter(|c| !c.is_empty())?.to_owned();
-    Some(Spawn { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")? })
+    Some(Spawn::Program { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")? })
 }
 
 /// What removing Trunkr's own tools costs, for the dialog that asks: each line one thing that
@@ -1962,33 +1965,34 @@ mod tests {
             |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}opened-{k}"));
         let told = spawn_reply(&list, &[], &spawn_args("obsidian"), open);
         assert!(!told.is_error, "{}", told.text);
-        let spawn = parse_spawn(&told.text).unwrap();
-        assert_eq!(spawn.command, "npx");
-        assert_eq!(spawn.args, ["-y", "obsidian-mcp"]);
-        assert_eq!(
-            spawn.env,
-            [
-                ("HOST".to_owned(), "127.0.0.1".to_owned()),
-                ("API_KEY".to_owned(), "opened-k".to_owned())
-            ]
-        );
-        for (id, why) in [("gone", "not in"), ("off", "switched off"), ("linear", "not a program")]
-        {
-            let told = spawn_reply(&list, &[], &spawn_args(id), open);
-            assert!(told.is_error && told.text.contains(why), "{id}: {}", told.text);
-            assert_eq!(parse_spawn(&told.text), None);
-        }
-        // Not outside its project.
-        let shop = |project: &[String]| spawn_reply(&list, project, &spawn_args("shop"), open);
-        assert!(!shop(&["w2".into(), "w1".into()]).is_error);
-        for project in [vec![], vec!["w2".to_owned()]] {
-            let told = shop(&project);
-            assert!(told.is_error && told.text.contains("not for this project"), "{}", told.text);
-        }
+        let env = [("HOST", "127.0.0.1"), ("API_KEY", "opened-k")];
+        let runs = Spawn::Program {
+            command: "npx".into(),
+            args: vec!["-y".into(), "obsidian-mcp".into()],
+            env: env.map(|(key, value)| (key.to_owned(), value.to_owned())).to_vec(),
+        };
+        assert_eq!(parse_spawn(&told.text), Some(runs));
+        let told = spawn_reply(&list, &[], &spawn_args("linear"), open);
+        assert!(told.is_error && told.text.contains("not a program"), "{}", told.text);
+        assert_eq!(parse_spawn(&told.text), None);
+        // An agent's own file is every project's: what is not for this one serves nothing there,
+        // and says nothing of what it would run.
+        let nothing = |id: &str, project: &[String]| {
+            let told = spawn_reply(&list, project, &spawn_args(id), open);
+            assert!(!told.is_error && !told.text.contains("npx"), "{id}: {}", told.text);
+            assert_eq!(parse_spawn(&told.text), Some(Spawn::Nothing), "{id}");
+        };
+        nothing("gone", &[]);
+        nothing("off", &[]);
+        nothing("shop", &[]);
+        nothing("shop", &["w2".into()]);
+        let shop = spawn_reply(&list, &["w2".into(), "w1".into()], &spawn_args("shop"), open);
+        assert!(matches!(parse_spawn(&shop.text), Some(Spawn::Program { .. })));
         // A key that cannot be read starts nothing, and the answer holds no sealed text.
         let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| None);
         assert!(told.is_error && told.text.contains("API_KEY") && !told.text.contains("sealed"));
-        assert!(spawn_reply(&list, &[], &json!({}), open).is_error);
+        let nobody = spawn_reply(&list, &[], &json!({}), open);
+        assert_eq!(parse_spawn(&nobody.text), Some(Spawn::Nothing));
         // A value sealed for anything else, an SSH password an agent copied into the entry, opens
         // to no key: the answer does not hold it (#510).
         let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| Some("hunter2".into()));

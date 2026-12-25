@@ -11,7 +11,7 @@
 //! comes back when that cannot take its place.
 //!
 //! A project that gets some of the skills names a folder with copies of those ([`skills_folder`]):
-//! Claude Code loads a plugin folder whole.
+//! Claude Code loads a plugin folder whole. The copy other agents read is `crate::shared_skills`'.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -22,6 +22,7 @@ use std::thread;
 use gpui::{App, Global, Task};
 use sha2::{Digest, Sha256};
 use trunkr_config::atomic::write_atomic;
+use trunkr_config::paths::home_dir;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::library_items::{
     self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, skills_plugin_json,
@@ -155,7 +156,7 @@ pub fn installed(cx: &App, kind: Kind) -> Vec<Installed> {
     items::installed(crate::config::settings(cx), kind)
 }
 
-fn save(cx: &mut App, kind: Kind, list: &[Installed]) {
+pub(crate) fn save(cx: &mut App, kind: Kind, list: &[Installed]) {
     crate::config::set_setting(cx, kind.key(), items::to_setting(list));
 }
 
@@ -260,7 +261,9 @@ fn put_sets_aside(data: &Path) {
 pub fn sweep_at_start(cx: &App) {
     let Some((data, skills)) = sweep_plan(cx) else { return };
     put_sets_aside(&data);
-    let left = leftovers(&data);
+    let mut left = leftovers(&data);
+    // What a copy for the other agents left beside their folder.
+    left.extend(home_dir().map(|home| leftovers(&home.join(".agents"))).unwrap_or_default());
     let swept = move || {
         for folder in left {
             if let Err(e) = fs::remove_dir_all(&folder) {
@@ -285,28 +288,33 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// What a folder of an install that gathers is marked with, and one that was moved aside.
-const PART: &str = "part";
-const OLD: &str = "old";
+pub(crate) const PART: &str = "part";
+pub(crate) const OLD: &str = "old";
 
 /// A place for a folder of an install of `target`, with a name no other has: in the data folder
 /// beside the library's own folders, so one that an ended app left is never in a folder Claude Code
 /// loads (beside a skill's `target`, it would be).
 fn beside(target: &Path, mark: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let beside = target
         .ancestors()
         .find(|dir| items::is_library_root(dir))
         .and_then(Path::parent)
         .or(target.parent());
-    beside.unwrap_or(target).join(format!(".{name}.{mark}-{}-{stamp}", std::process::id()))
+    stamped(beside.unwrap_or(target), &name, mark)
+}
+
+/// A place in `folder` for a folder of the entry `name`, with a name no other has.
+pub(crate) fn stamped(folder: &Path, name: &str, mark: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    folder.join(format!(".{name}.{mark}-{}-{stamp}", std::process::id()))
 }
 
 /// Held while a folder of the library is put in place, and while a set of skills is copied: the
 /// copy is of the old or of the new, never of both.
-fn placing() -> MutexGuard<'static, ()> {
+pub(crate) fn placing() -> MutexGuard<'static, ()> {
     static PLACING: Mutex<()> = Mutex::new(());
     PLACING.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -341,7 +349,7 @@ fn put_in_place(staging: &Path, target: &Path) -> Result<(), String> {
 }
 
 /// A copy of the folder `from`, its files and folders only.
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -531,9 +539,14 @@ pub fn install_in(
     cx.global_mut::<Lists>().busy.insert(key.clone(), None);
     let (tx, rx) = async_channel::bounded(1);
     let job = item.clone();
+    let had = installed(cx, item.kind).into_iter().find(|i| i.id == item.id);
+    let copied = had.filter(|had| had.shared.is_some()).zip(crate::agent_files::home(cx));
     let spawned = thread::Builder::new().name("library-install".into()).spawn(move || {
-        let done = Installed { scope, at: Some(epoch_now_ms()), ..Installed::of(&job) };
+        let mut done = Installed { scope, at: Some(epoch_now_ms()), ..Installed::of(&job) };
         let fetched = fetch_into(fetch.as_ref(), &site, &job, &done.folder(&data));
+        if let Some((had, home)) = copied.filter(|_| fetched.is_ok()) {
+            done.shared = crate::shared_skills::renew(&home, &data, &had, &done);
+        }
         let ready = fetched.and_then(|()| match job.kind {
             Kind::Skill => skills_plugin(&data).map_err(|e| {
                 log::warn!("library: the skills' plugin was not written: {e}");
@@ -594,7 +607,7 @@ pub fn gone(cx: &App) -> Task<HashSet<(Kind, String)>> {
 }
 
 /// Entry `id` of `kind` is removed: off the list at once, so no pane started from now names it,
-/// then its folder goes.
+/// then its folder goes, and the copy other agents read, unless the user changed that.
 pub fn remove(cx: &mut App, kind: Kind, id: &str) {
     let mut list = installed(cx, kind);
     let Some(at) = list.iter().position(|i| i.id == id) else { return };
@@ -604,7 +617,13 @@ pub fn remove(cx: &mut App, kind: Kind, id: &str) {
         lists.busy.remove(&(kind, id.to_owned()));
     }
     let Some(folder) = crate::config::data_dir(cx).map(|data| gone.folder(&data)) else { return };
-    let removal = move || take_away(&folder, kind);
+    let home = crate::agent_files::home(cx);
+    let removal = move || {
+        take_away(&folder, kind);
+        if let Some(Err(why)) = home.map(|home| crate::shared_skills::take_out(&home, &gone)) {
+            log::warn!("library: the copy of {} was not removed: {why}", gone.name);
+        }
+    };
     if thread::Builder::new().name("library-remove".into()).spawn(removal).is_err() {
         log::warn!("library: the folder of {id} was not removed");
     }

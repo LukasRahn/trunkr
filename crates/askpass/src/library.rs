@@ -3,22 +3,30 @@
 //! library ([`trunkr_core::mcp_library`]). The helper asks the app, on the tools' pipe and with
 //! the pane's token, what that server runs, and becomes it: the server's program on the helper's
 //! own stdin, stdout and stderr, with the keys the app opened in its environment. So no agent's
-//! config holds a command or a key, and the app decides at every start (a server removed or
-//! switched off starts no more; a caller outside the pane gets nothing, #503).
+//! config holds a command or a key, and the app decides at every start; a caller outside the pane
+//! gets nothing (#503).
+//!
+//! An agent that reads its servers from a file of its own (Codex, Gemini CLI) starts the helper
+//! wherever it runs. For a server that is not for the pane's project, switched off or removed, and
+//! outside a pane, the helper is a server without tools ([`Spawn::Nothing`]): no error at each
+//! start of the agent, and no tool of that server.
 //!
 //! Rules:
-//! - stdout is the server's alone: MCP is spoken there. What the helper has to say (the server
-//!   is gone, its runner is not installed) is one line on stderr, where an agent shows it.
+//! - stdout is the server's alone: MCP is spoken there. What the helper has to say (a key cannot
+//!   be read, its runner is not installed) is one line on stderr, where an agent shows it.
 //! - The server never gets the pane's way to the app (the helper, the pipe, the token), by today's
 //!   names or the former ones: it is a program of someone else's.
 //! - The server ends with the helper. Off Windows the helper becomes it (`exec`). On Windows it
 //!   sits in a job that ends the server (and what it started) when the helper goes, however.
 
+use std::io::{self, BufRead as _, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use trunkr_core::agent_tools::{TOOL_VARS, UNREACHABLE, parse_reply, request_line, way_to_app};
+use trunkr_core::agent_tools::{
+    TOOL_VARS, UNREACHABLE, handle_nothing, parse_reply, request_line, way_to_app,
+};
 use trunkr_core::mcp_library::{
     FAILED, SPAWN, Spawn, failed_args, needs, parse_spawn, program_path, spawn_args,
 };
@@ -32,7 +40,10 @@ const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the app says server `id` runs, or the line that says why it does not start.
 fn asked(id: &str) -> Result<Spawn, String> {
-    let (sock, token) = way_to_app(|var| std::env::var(var).ok()).ok_or(UNREACHABLE)?;
+    // Outside a pane.
+    let Some((sock, token)) = way_to_app(|var| std::env::var(var).ok()) else {
+        return Ok(Spawn::Nothing);
+    };
     let reply = ask(&sock, &request_line(&token, SPAWN, &spawn_args(id)), ASK_TIMEOUT);
     let told = reply.and_then(|r| parse_reply(&r)).ok_or(UNREACHABLE)?;
     if told.is_error {
@@ -55,16 +66,17 @@ fn is_program(path: &Path) -> bool {
 
 /// The server's process, not yet started: found on the pane's `PATH`, with its variables, without
 /// the pane's way to the app.
-fn command(spawn: &Spawn) -> Result<Command, String> {
+fn command(program: &str, args: &[String], env: &[(String, String)]) -> Result<Command, String> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let program = program_path(&spawn.command, &path, cfg!(windows), is_program).ok_or_else(
-        || match needs(&spawn.command) {
-            Some(what) => format!("{} was not found: this server needs {what}.", spawn.command),
-            None => format!("{} was not found.", spawn.command),
-        },
-    )?;
-    let mut cmd = Command::new(program);
-    cmd.args(&spawn.args).envs(spawn.env.iter().map(|(k, v)| (k, v)));
+    let found =
+        program_path(program, &path, cfg!(windows), is_program).ok_or_else(|| {
+            match needs(program) {
+                Some(what) => format!("{program} was not found: this server needs {what}."),
+                None => format!("{program} was not found."),
+            }
+        })?;
+    let mut cmd = Command::new(found);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
     for own in TOOL_VARS {
         cmd.env_remove(own);
     }
@@ -81,14 +93,15 @@ fn tell_failed(id: &str, why: &str) {
 
 /// The launcher: server `id` on this process's stdio, until it ends; its exit code.
 pub fn run(id: &str) -> ExitCode {
-    let spawn = match asked(id) {
-        Ok(spawn) => spawn,
+    let (program, args, env) = match asked(id) {
+        Ok(Spawn::Program { command, args, env }) => (command, args, env),
+        Ok(Spawn::Nothing) => return serve_nothing(),
         Err(why) => {
             eprintln!("Trunkr: {why}");
             return ExitCode::FAILURE;
         }
     };
-    match command(&spawn).and_then(|mut cmd| become_it(&mut cmd)) {
+    match command(&program, &args, &env).and_then(|mut cmd| become_it(&mut cmd)) {
         Ok(code) => code,
         Err(why) => {
             eprintln!("Trunkr: {why}");
@@ -96,6 +109,23 @@ pub fn run(id: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A server without tools on this process's stdio, until its agent closes it.
+fn serve_nothing() -> ExitCode {
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = handle_nothing(&line)
+            && writeln!(out, "{reply}").and_then(|()| out.flush()).is_err()
+        {
+            break;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// The helper becomes the server: nothing of the helper is left to outlive or to be killed.

@@ -1,6 +1,7 @@
 use serde_json::json;
 use trunkr_core::library_items::{Installed, bundled};
 use trunkr_core::library_scope::{ForProjects, Scope};
+use trunkr_core::mcp_import::{App as OtherApp, Group, Import};
 use trunkr_core::mcp_library::{self as library, EntryRun, Run, SCHEMA};
 use trunkr_core::mcp_probe::{Tools, Verdict};
 use trunkr_pulse::{PulseInfo, Status};
@@ -8,7 +9,7 @@ use trunkr_pulse::{PulseInfo, Status};
 use super::dialogs::CustomForm;
 use super::installed::{State, Wants, item_state, server_state};
 use super::*;
-use crate::mcp_library::OtherApp;
+use crate::agent_files;
 use crate::workspace::projects::tests::{change, tab, window};
 
 type Cx<'a> = &'a mut gpui::VisualTestContext;
@@ -366,6 +367,8 @@ fn an_install_shows_its_command_and_lists_the_server(cx: &mut gpui::TestAppConte
 /// refused. Its details change that at once, where nobody is a state on the way to somebody.
 #[gpui::test]
 fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    cx.update(|cx| agent_files::use_places(cx, home.path()));
     let (view, page, cx) = library(cx);
     let time = entry(cx, "time");
     cx.update(|window, cx| page.update(cx, |page, cx| page.ask_server(time, window, cx)));
@@ -402,8 +405,9 @@ fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
     assert_eq!((gets(cx), line(cx).is_some_and(|l| l.contains("No project"))), ([false; 3], true));
     click(cx, "lib-scope-project-0");
     assert_eq!(gets(cx), [true, false, false]);
-    // An agent by its switch.
+    // An agent by its switch; Codex's own file is asked about first.
     click(cx, "lib-agent-codex");
+    press(cx, "enter");
     click(cx, "lib-agent-claude");
     let scope = installed(cx).remove(0).scope;
     assert!(scope.for_agent("codex") && !scope.for_agent("claude"));
@@ -475,7 +479,7 @@ fn a_server_is_switched_off_and_removed_on_its_row(cx: &mut gpui::TestAppContext
     assert!(drawn(cx, "library-empty"));
 }
 
-/// A button that goes with its own click ("Update Codex") may never be drawn with the keys: Esc
+/// A button that goes with its own click ("Write again") may never be drawn with the keys: Esc
 /// still leads back from the details, and out of the Library.
 #[gpui::test]
 fn esc_works_after_a_button_that_went_with_its_click(cx: &mut gpui::TestAppContext) {
@@ -632,56 +636,67 @@ fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestApp
     assert_eq!(mine.line(), "uvx mine --fast");
 }
 
-fn other_app(app: &'static str, config: serde_json::Value) -> OtherApp {
-    OtherApp { app, import: trunkr_core::mcp_import::from_json(&config.to_string()) }
+fn other_app(app: OtherApp, servers: serde_json::Value) -> (OtherApp, Import) {
+    (app, app.read(&json!({"mcpServers": servers}).to_string()))
 }
 
-/// #631: the import dialog lists what other apps have with what each runs; only what is ticked is
-/// installed, and a server whose name is installed here starts unticked.
+/// #631: the import dialog lists what other apps have with what each runs, one that several have
+/// once; only what is ticked is installed, one that is installed here starts unticked, and an
+/// agent does not get what it has already.
 #[gpui::test]
 fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
     let (view, _page, cx) = library(cx);
     add_custom("Docs", "npx -y docs-old", cx);
+    add_custom("Mine", "uvx same", cx);
     let keyed = json!({"command": "npx", "args": ["-y", "keyed"], "env": {"API_KEY": "sk-9"}});
+    let linear = json!({"url": "https://mcp.linear.app/mcp"});
     let apps = vec![
         other_app(
-            "Claude Code",
-            json!({"mcpServers": {
+            OtherApp::ClaudeCode,
+            json!({
                 "docs": {"command": "npx", "args": ["-y", "docs-mcp"]},
                 "notes": {"command": "uvx", "args": ["notes-mcp"]},
+                "linear": linear,
+                "same": {"command": "uvx", "args": ["same"]},
                 "private": {"url": "https://api.example.com/mcp", "headers": {"X-Key": "k"}}
-            }}),
+            }),
         ),
-        other_app(
-            "Cursor",
-            json!({"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp"}, "keyed": keyed}}),
-        ),
+        other_app(OtherApp::Cursor, json!({"keyed": keyed, "linear": linear})),
     ];
     let form = cx.update(|window, cx| dialogs::ask_import_of(apps, window, cx));
     assert!(drawn(cx, "mcp-import"));
-    assert!(drawn(cx, "mcp-import-0-1") && drawn(cx, "mcp-import-1-0"));
+    assert!(drawn(cx, "mcp-import-0-1") && drawn(cx, "mcp-import-2-0"));
     cx.update(|_, cx| {
         let form = form.read(cx);
-        assert_eq!(form.ticked, [vec![false, true], vec![true, true]], "docs is installed here");
-        assert_eq!(form.apps[0].import.left_out, 1, "an address with a header is counted");
+        let labels: Vec<String> = form.groups.iter().map(Group::label).collect();
+        assert_eq!(labels, ["In Claude Code", "In Claude Code and Cursor", "In Cursor"]);
+        let here = [vec![false, true, false], vec![true], vec![true]];
+        assert_eq!(form.ticked, here, "docs and what Mine runs are installed here");
+        assert_eq!(form.left_out, ["private (Claude Code) needs a header or a token"]);
     });
+    assert!(drawn(cx, "mcp-import-left"));
     // Unticked by a click on its row; nothing ticked at all is refused.
-    click(cx, "mcp-import-1-1");
-    cx.update(|_, cx| assert_eq!(form.read(cx).ticked[1], [true, false]));
+    click(cx, "mcp-import-2-0");
+    cx.update(|_, cx| assert_eq!(form.read(cx).ticked[2], [false]));
     let tick = |ticked: Vec<Vec<bool>>, cx: Cx| {
         cx.update(|_, cx| form.update(cx, |form, _| form.ticked = ticked))
     };
-    tick(vec![vec![false, false], vec![false, false]], cx);
+    tick(vec![vec![false; 3], vec![false], vec![false]], cx);
     press(cx, "enter");
     assert_eq!(dialogs(&view, cx), 1, "an import of nothing closed the dialog");
-    assert_eq!(installed(cx).len(), 1);
-    tick(vec![vec![false, true], vec![true, false]], cx);
+    assert_eq!(installed(cx).len(), 2);
+    tick(vec![vec![false, true, false], vec![true], vec![false]], cx);
     press(cx, "enter");
     assert_eq!(dialogs(&view, cx), 0);
-    let lines: Vec<String> = installed(cx).iter().map(Server::line).collect();
-    assert_eq!(lines, ["npx -y docs-old", "uvx notes-mcp", "https://mcp.linear.app/mcp"]);
+    let new = installed(cx).split_off(2);
+    let lines: Vec<String> = new.iter().map(Server::line).collect();
+    assert_eq!(lines, ["uvx notes-mcp", "https://mcp.linear.app/mcp"]);
+    for server in new {
+        assert!(!server.scope.for_agent("claude"), "{} would run there twice", server.id);
+        assert!(server.scope.for_agent("codex"));
+    }
     // One with a variable is sealed or refused, never stored in the clear (no keystore here).
-    let keyed = other_app("Cursor", json!({"mcpServers": {"keyed": keyed}}));
+    let keyed = other_app(OtherApp::Cursor, json!({"keyed": keyed}));
     let form = cx.update(|window, cx| dialogs::ask_import_of(vec![keyed], window, cx));
     draw(cx);
     press(cx, "enter");
@@ -689,6 +704,89 @@ fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
     assert!(!stored.contains("sk-9"), "the variable is in the config in the clear");
     let error = cx.update(|_, cx| form.read(cx).error.clone().unwrap_or_default());
     assert!(error.contains("keystore"), "{error}");
+}
+
+/// Codex and Gemini CLI read their servers from a file of their own: it is written once the user
+/// said yes for that agent, from then on in the click that changes what it gets, and never by
+/// itself.
+#[gpui::test]
+fn an_agents_own_file_is_written_after_one_yes_and_with_each_click(cx: &mut gpui::TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    cx.update(|cx| agent_files::use_places(cx, home.path()));
+    let (view, page, cx) = library(cx);
+    let codex = home.path().join(".codex").join("config.toml");
+    let gemini = home.path().join(".gemini").join("settings.json");
+    let text = |file: &std::path::Path| std::fs::read_to_string(file).unwrap_or_default();
+    let may = |agent: &str, cx: Cx| cx.update(|_, cx| agent_files::allowed(cx, agent));
+    assert_eq!(add_custom("Git", "uvx git-mcp", cx), None);
+    click(cx, "lib-mine-server-git");
+    assert!(!drawn(cx, "lib-agent-codex"), "a switch says it has it");
+    click(cx, "lib-agent-file-codex");
+    press(cx, "escape");
+    assert_eq!((dialogs(&view, cx), may("codex", cx)), (0, false));
+    assert!(!codex.exists(), "written without a yes");
+    click(cx, "lib-agent-file-codex");
+    press(cx, "enter");
+    assert!(may("codex", cx) && !may("gemini", cx));
+    assert!(text(&codex).contains("\"--mcp-run\", \"git\""), "{}", text(&codex));
+    assert!(!drawn(cx, "lib-agent-file-codex") && !gemini.exists());
+    // From now on its switch writes the file, and so does every other change.
+    click(cx, "lib-agent-codex");
+    assert!(!text(&codex).contains("git"), "{}", text(&codex));
+    click(cx, "lib-agent-codex");
+    assert_eq!((dialogs(&view, cx), text(&codex).contains("git")), (0, true));
+    assert_eq!(add_custom("Time", "uvx time-mcp", cx), None);
+    assert!(text(&codex).contains("mcp_servers.time"));
+    // One that is off for an agent the user said nothing to is asked about at its switch.
+    cx.update(|_, cx| {
+        let mut scope = Scope::default();
+        scope.set_agent("gemini", false);
+        app::set_scope(cx, "git", scope);
+    });
+    click(cx, "lib-agent-gemini");
+    assert_eq!(dialogs(&view, cx), 1);
+    press(cx, "enter");
+    assert!(installed(cx)[0].scope.for_agent("gemini"));
+    assert!(text(&gemini).contains("\"git\"") && text(&gemini).contains("\"time\""));
+    // The user changes the file: nothing is written until they ask for it.
+    std::fs::write(&codex, "model = \"x\"\n").unwrap();
+    std::fs::write(&gemini, "{ // mine\n}").unwrap();
+    change(&view, cx, |ws, window, cx| ws.show_library(None, window, cx));
+    assert!(drawn(cx, "lib-agent-file-codex") && drawn(cx, "lib-agent-file-gemini"));
+    assert_eq!(text(&codex), "model = \"x\"\n");
+    click(cx, "lib-agent-file-codex");
+    click(cx, "lib-agent-file-gemini");
+    assert!(text(&codex).starts_with("model = \"x\"\n") && text(&codex).contains("git"));
+    assert_eq!(text(&gemini), "{ // mine\n}", "what does not read is left as it is");
+    go(&page, Part::Installed, cx);
+    cx.update(|_, cx| app::remove(cx, "time"));
+    assert!(!text(&codex).contains("time"));
+    // The yes taken back: Trunkr's entries go, and the next one asks again.
+    click(cx, "lib-mine-server-git");
+    click(cx, "lib-agent-more-codex");
+    click(cx, "menu-row-0");
+    assert_eq!((may("codex", cx), text(&codex).as_str()), (false, "model = \"x\"\n"));
+    assert!(drawn(cx, "lib-agent-file-codex"));
+    assert!(installed(cx)[0].scope.for_agent("codex"), "whom it is for stays");
+}
+
+/// An agent whose file Trunkr wrote before there was a question is not asked about, once.
+#[gpui::test]
+fn a_file_written_before_counts_as_agreed_to(cx: &mut gpui::TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join(".codex");
+    std::fs::create_dir(&codex).unwrap();
+    let entry = "[mcp_servers.git]\ncommand = \"/old\"\nargs = [\"--mcp-run\", \"git\"]\n";
+    std::fs::write(codex.join("config.toml"), entry).unwrap();
+    cx.update(|cx| agent_files::use_places(cx, home.path()));
+    let (_view, _page, cx) = library(cx);
+    cx.update(|_, cx| {
+        assert!(agent_files::allowed(cx, "codex") && !agent_files::allowed(cx, "gemini"));
+        agent_files::withdraw(cx, "codex").unwrap();
+        std::fs::write(codex.join("config.toml"), entry).unwrap();
+        agent_files::first_look(cx);
+        assert!(!agent_files::allowed(cx, "codex"), "a yes the user took back came again");
+    });
 }
 
 /// "Library…" of a project: a tick for all it gets, in place of the switches. What it leaves out,

@@ -1,8 +1,8 @@
 //! The helper as a library server's launcher (#629), as an agent runs it in a pane:
 //! `trunkr-askpass --mcp-run <id>` against a tools listener of the test's own, which answers as
 //! the app does (`mcp_library::spawn_reply`). What the server's process gets (its stdio, its
-//! keys, not the pane's token), and that nothing starts for a server that is gone, switched off,
-//! or asked for from outside the pane.
+//! keys, not the pane's token), that one which is gone, switched off or not for the project offers
+//! no tools, and that nothing starts for a caller from outside the pane.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,7 +10,8 @@ use std::process::{Command, Output, Stdio};
 use trunkr_core::names;
 
 use trunkr_askpass::tools::{Handler, ToolServer};
-use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, TOOL_VARS, UNREACHABLE};
+use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOL_VARS};
+use trunkr_core::library_scope::ForProjects;
 use trunkr_core::mcp_library::{
     FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, failed_start, spawn_reply,
 };
@@ -132,21 +133,52 @@ fn the_helper_ends_as_the_server_did() {
     assert!(out.stdout.is_empty());
 }
 
-/// Removed, or switched off: nothing starts, stdout stays MCP's, and stderr says why.
+/// What a server without tools answers to an agent's start.
+const ASKED: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","id":4,"method":"resources/list"}"#,
+    "\n",
+);
+
+/// `out` is a server that starts, offers nothing, and ends well once its agent goes.
+fn offers_nothing(out: &Output, what: &str) {
+    let said = text(&out.stdout);
+    let replies: Vec<serde_json::Value> =
+        said.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 4, "{what}: {said}");
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18", "{what}");
+    assert_eq!(replies[1]["result"], serde_json::json!({"tools": []}), "{what}");
+    assert_eq!(replies[2]["result"], serde_json::json!({}), "{what}");
+    assert_eq!(replies[3]["error"]["code"], -32601, "{what}");
+    assert!(out.status.success() && out.stderr.is_empty(), "{what}: {}", text(&out.stderr));
+}
+
+/// An agent's own file names a server in every project, also once it is switched off or removed:
+/// there, and outside a pane, it is a server without tools, and its program does not run.
 #[test]
-fn a_server_that_is_gone_or_off_starts_nothing() {
+fn a_server_that_is_not_for_here_offers_no_tools() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("ran");
     let script = format!("echo ran > {}", marker.display());
-    let server = app(dir.path(), vec![shell("off", &script, false)]);
+    let mut other = shell("other", &script, true);
+    other.scope.projects = ForProjects::Only(["another".to_owned()].into());
+    let server = app(dir.path(), vec![shell("off", &script, false), other]);
     let env = pane(&server, 1);
-    for (id, why) in [("off", "switched off"), ("gone", "not in Trunkr's Library")] {
-        let out = launch(id, &env, "");
-        assert!(!out.status.success(), "{id}");
-        assert!(out.stdout.is_empty(), "{id}: {}", text(&out.stdout));
-        assert!(text(&out.stderr).contains(why), "{id}: {}", text(&out.stderr));
+    for id in ["off", "gone", "other"] {
+        offers_nothing(&launch(id, &env, ASKED), id);
     }
-    assert!(!marker.exists(), "a server that is off ran");
+    offers_nothing(&launch("off", &[], ASKED), "outside a pane");
+    // Gemini CLI hands variables on that are not there as empty ones.
+    let empty = [(SOCK_VAR, String::new()), (TOKEN_VAR, String::new())];
+    offers_nothing(&launch("off", &empty, ASKED), "with empty variables");
+    assert!(!marker.exists(), "a server that is not for here ran");
 }
 
 /// #503: the token alone is not enough. A caller that the pane's process did not start hears
@@ -178,11 +210,7 @@ fn a_caller_outside_the_pane_gets_nothing() {
 }
 
 #[test]
-fn outside_a_pane_or_without_its_runner_the_helper_says_so() {
-    let out = launch("anything", &[], "");
-    assert!(!out.status.success());
-    assert!(out.stdout.is_empty());
-    assert!(text(&out.stderr).contains(UNREACHABLE), "{}", text(&out.stderr));
+fn without_its_runner_the_helper_says_what_it_needs() {
     // The runner is not on the pane's PATH: the line names what to install.
     let dir = tempfile::tempdir().unwrap();
     let mut npx = shell("npx", "", true);
