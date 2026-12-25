@@ -228,7 +228,13 @@ impl App {
                 let takes = |(name, value): &(String, String)| {
                     header_name_ok(name) && header_value_ok(value.trim())
                 };
-                let shaped = headers.len() <= MAX_INPUTS && headers.iter().all(takes);
+                // Two that differ only in case are one header to the server.
+                let twice = |(i, (name, _)): (usize, &(String, String))| {
+                    headers[..i].iter().any(|(had, _)| had.eq_ignore_ascii_case(name))
+                };
+                let shaped = headers.len() <= MAX_INPUTS
+                    && headers.iter().all(takes)
+                    && !headers.iter().enumerate().any(twice);
                 if !shaped || is_sse(url) && !headers.is_empty() {
                     return Err("needs headers an import cannot take".into());
                 }
@@ -317,12 +323,23 @@ fn bare_json(text: &str) -> String {
     out
 }
 
+impl Planned {
+    /// Whether `a` and `b` name one key of it: a header's name is the same in any case.
+    fn one_key(&self, a: &str, b: &str) -> bool {
+        match self {
+            Planned::Url { .. } => a.eq_ignore_ascii_case(b),
+            Planned::Program { .. } => a == b,
+        }
+    }
+}
+
 /// Whether both are one server: the same address, or the same program with the same arguments, and
 /// no header or variable that has another value in the one than in the other.
 fn same(a: &Planned, b: &Planned) -> bool {
     let differ = |ours: &[(String, String)], theirs: &[(String, String)]| {
-        let differs =
-            |(key, value): &(String, String)| theirs.iter().any(|(k, v)| k == key && v != value);
+        let differs = |(key, value): &(String, String)| {
+            theirs.iter().any(|(k, v)| a.one_key(k, key) && v != value)
+        };
         ours.iter().any(differs)
     };
     match (a, b) {
@@ -357,7 +374,9 @@ pub fn merged(imports: &[(App, Import)]) -> Vec<Group> {
                 &mut there.planned;
             let (Planned::Program { secrets: more, .. } | Planned::Url { secrets: more, .. }) =
                 &found.planned;
-            let new = |(key, _): &&(String, String)| !secrets.iter().any(|(had, _)| had == key);
+            let new = |(key, _): &&(String, String)| {
+                !secrets.iter().any(|(had, _)| found.planned.one_key(had, key))
+            };
             let new: Vec<_> = more.iter().filter(new).cloned().collect();
             secrets.extend(new);
         }
@@ -438,6 +457,8 @@ mod tests {
                 "their-headers": {"url": "https://api.example.com/mcp", "headersHelper": "/bin/x"},
                 "its-headers": {"url": "https://api.example.com/mcp",
                     "headers": {"Mcp-Session-Id": "1"}},
+                "headers-twice": {"url": "https://api.example.com/mcp",
+                    "headers": {"X-Key": "1", "x-key": "2"}},
                 "plain-http": {"url": "http://example.com/mcp"},
                 "no-command": {"args": ["x"]},
                 "odd-args": {"command": "npx", "args": "-y x"},
@@ -461,6 +482,7 @@ mod tests {
                 ("her-headers", "has a value Claude Code fills in"),
                 ("their-headers", "has a value Claude Code fills in"),
                 ("its-headers", "needs headers an import cannot take"),
+                ("headers-twice", "needs headers an import cannot take"),
                 ("plain-http", "is at an address that cannot be used"),
                 ("no-command", UNREAD),
                 ("odd-args", UNREAD),
@@ -616,6 +638,15 @@ args = ["--mcp-run", "time"]
         assert!(!groups[1].found[0].off, "two of the three have it on");
         let Planned::Program { secrets, .. } = &groups[0].found[0].planned else { panic!() };
         assert_eq!(secrets, &[("KEY".to_owned(), "k-1".to_owned())], "the key one of them has");
+        // A header's name is the same in any case: it is one key, sent once.
+        let keyed = |name: &str| json!({"team": {"url": linear, "headers": {name: "Bearer k"}}});
+        let imports_keyed = [
+            read(App::ClaudeCode, keyed("Authorization")),
+            read(App::Cursor, keyed("authorization")),
+        ];
+        let one = merged(&imports_keyed);
+        assert_eq!((one.len(), one[0].found.len()), (1, 1));
+        assert_eq!(one[0].found[0].planned, at(linear, &[("Authorization", "Bearer k")]));
         // Which of the installed ones an agent has already.
         let seal = |key: &str| Ok(format!("sealed:{key}"));
         let install = |found: &Found| {
