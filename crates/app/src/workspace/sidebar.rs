@@ -79,7 +79,7 @@ pub(super) struct SidebarState {
     /// a reorder or a close (#891). Session-only.
     pub(super) folded: HashSet<TabKey>,
     /// The hidden projects are unfolded. Session-only, folded at start (#1228).
-    hidden_open: bool,
+    pub(super) hidden_open: bool,
 }
 
 impl SidebarState {

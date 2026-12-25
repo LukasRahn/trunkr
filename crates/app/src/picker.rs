@@ -1,5 +1,5 @@
-//! The Ctrl+K picker: one field over one list of folders and favorites, workspaces, SSH targets and
-//! actions. What it lists and in which order is `trunkr_core::picker`; this is the card, the keys
+//! The Ctrl+K picker: one field over one list of folders and favorites, projects with their saved
+//! tabs and worktrees, SSH targets, agents and actions. What it lists and in which order is `trunkr_core::picker`; this is the card, the keys
 //! and the mouse. It lies over the window beside the workspace's content, so no workspace chord
 //! acts while it has the keys. A choice closes it and hands the workspace an action to run.
 
@@ -8,9 +8,8 @@ use std::path::PathBuf;
 
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions,
-    ScrollHandle, Stateful, Subscription, WeakFocusHandle, Window, actions, div, prelude::*, px,
-    relative,
+    Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful,
+    Subscription, WeakFocusHandle, Window, actions, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
 use trunkr_config::atomic::write_atomic;
@@ -19,12 +18,13 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::picker::{
     ActionDef, ActionState, Entry, Favorite, OpenPane, Row, SshGroup, SshProfile, Target,
-    Workspace, available_actions, build_entries, label_from_cwd, move_selection, push_mru, rows,
-    ssh_backspace_fill, start_selection,
+    available_actions, build_entries, move_selection, push_mru, rows, ssh_backspace_fill,
+    start_selection,
 };
-use trunkr_core::ssh::{Destination, SshRef, parse_destination};
+use trunkr_core::projects::Project;
+use trunkr_core::sftp::visible_name;
+use trunkr_core::ssh::{self, Destination, SshRef, parse_destination};
 use trunkr_core::wizard::ssh_ref_json;
-use trunkr_core::{ssh, workspaces};
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::text_input_actions::Backspace;
@@ -34,9 +34,11 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::icons::PaneMark;
+use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
-    ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, NewTab, OpenBlockPane, OpenFolder,
-    OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab, SplitBrowser,
+    AddProject, CloneRepository, ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit,
+    HideProject, NewAgent, NewSavedTab, NewTab, NewWorktree, OpenBlockPane, OpenFolder, OpenHome,
+    OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab, SplitBrowser,
     SplitDown, SplitRight, SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar,
     WriteCommit,
 };
@@ -108,6 +110,7 @@ impl Picker {
     pub fn new(
         query: &str,
         state: &ActionState,
+        projects: &[Project],
         panes: &[OpenPane],
         switch: Option<PaneId>,
         window: &mut Window,
@@ -115,12 +118,25 @@ impl Picker {
     ) -> Self {
         let actions: Vec<&'static ActionDef> =
             available_actions(state).into_iter().filter(|a| action_for(a.id).is_some()).collect();
-        let hosts =
-            crate::launch::config_hosts(&trunkr_config::paths::home_dir().unwrap_or_default());
-        let mut entries = match cx.try_global::<AppConfig>() {
-            Some(file) => entries(&file.0.config, &hosts, &actions, panes, switch.is_some()),
-            None => entries(&Config::default(), &hosts, &actions, panes, switch.is_some()),
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
+        let hosts = crate::launch::config_hosts(&home);
+        crate::agents::look_if_old(cx);
+        // The default agent first, as Enter on "New agent" takes the first row.
+        let first = crate::agents::default_agent(cx).map(|def| def.id);
+        let found = crate::agents::found(cx).iter().map(|(def, _)| (def.id, def.name));
+        let (mut agents, others): (Vec<_>, Vec<_>) = found.partition(|(id, _)| Some(*id) == first);
+        agents.extend(others);
+        let none = Config::default();
+        let config = cx.try_global::<AppConfig>().map_or(&none, |file| &file.0.config);
+        let lists = Lists {
+            projects,
+            home: &home.to_string_lossy(),
+            hosts: &hosts,
+            agents: &agents,
+            actions: &actions,
+            panes,
         };
+        let mut entries = entries(config, &lists, switch.is_some());
         // Every block a pane can show, beside the active pane (#940): only with a tab to open in.
         if switch.is_none() && state.has_tab {
             let blocks: Vec<(String, String)> = crate::workspace::pane_blocks()
@@ -257,38 +273,22 @@ impl Picker {
         cx.emit(PickerEvent::Closed(entry_action(&entry, self.switch)));
     }
 
-    /// "+ Add folder…": the system's folder dialog; the folder joins the favorites and opens.
-    /// Cancelled, the picker stays as it was.
-    fn add_folder(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let path = path.to_string_lossy().into_owned();
-            let _ = this.update(cx, |_, cx| {
-                crate::config::update(cx, |config| with_favorite(config, &path));
-                cx.emit(PickerEvent::Closed(Some(Box::new(OpenFolder { path }))));
-            });
-        })
-        .detach();
-    }
-
     fn entry_row(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let fav = matches!(entry.target, Target::Folder { fav: true, .. });
         let (label, detail) = (entry.label.clone(), entry.detail.clone());
-        let tip = if detail.is_empty() { label.clone() } else { detail.clone() };
+        let tip = match &entry.target {
+            // Its row names the project; where it is stands nowhere else.
+            Target::Checkout { folder, .. } => visible_name(folder),
+            _ if detail.is_empty() => label.clone(),
+            _ => detail.clone(),
+        };
         let label = if fav { format!("★ {label}") } else { label };
         let mut row = PickerRow::new(("picker-row", at), label).selected(self.selected == Some(at));
         if !detail.is_empty() {
             row = row.path(detail);
         }
-        if let Target::Pane { id, .. } = entry.target
-            && let Some(&(mark, state)) = self.marks.get(&id)
+        if let Target::Pane { id, .. } = &entry.target
+            && let Some(&(mark, state)) = self.marks.get(id)
         {
             let t = *chrome(cx);
             row = row.lead(mark.draw(14.0, t.text_faint));
@@ -344,8 +344,10 @@ impl Render for Picker {
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text_dim))
             .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_folder(cx)))
-            .child("+ Add folder…");
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.emit(PickerEvent::Closed(Some(Box::new(AddProject))));
+            }))
+            .child("+ Add project…");
         let card = div()
             .id("picker")
             .key_context(CONTEXT)
@@ -450,7 +452,12 @@ pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
 fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>> {
     match &entry.target {
         Target::Folder { path, .. } => Some(Box::new(OpenFolder { path: path.clone() })),
-        Target::Workspace { id } => Some(Box::new(OpenWorkspace { id: id.clone() })),
+        Target::Project { id } => Some(Box::new(ShowProject { id: id.clone() })),
+        Target::SavedTab { id } => Some(Box::new(OpenWorkspace { id: id.clone() })),
+        Target::Checkout { project, folder } => {
+            Some(Box::new(ShowWorktree { project: project.clone(), folder: folder.clone() }))
+        }
+        Target::NewAgent { id } => Some(Box::new(NewAgent { id: Some(id.clone()), account: None })),
         Target::Action { id, .. } => action_for(id),
         Target::Pane { id, .. } => Some(Box::new(ShowPane { id: *id })),
         Target::BlockPane { block } => Some(Box::new(OpenBlockPane { block: block.clone() })),
@@ -470,6 +477,11 @@ fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>
 fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
         "new-tab" => Box::new(NewTab),
+        "new-worktree" => Box::new(NewWorktree),
+        "add-project" => Box::new(AddProject),
+        "clone-repository" => Box::new(CloneRepository),
+        "new-saved-tab" => Box::new(NewSavedTab),
+        "hide-project" => Box::new(HideProject),
         "close-tab" => Box::new(CloseTab),
         "reopen-tab" => Box::new(ReopenTab),
         "split-row" => Box::new(SplitRight),
@@ -495,15 +507,20 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
     Some(action)
 }
 
-/// The entries, read off the config. `ssh_only`: a pane's "All SSH targets…" (#606), which lists
-/// nothing else.
-fn entries(
-    config: &Config,
-    config_hosts: &[String],
-    actions: &[&'static ActionDef],
-    panes: &[OpenPane],
-    ssh_only: bool,
-) -> Vec<Entry> {
+/// What the list has beside what the config says.
+#[derive(Default)]
+struct Lists<'a> {
+    projects: &'a [Project],
+    home: &'a str,
+    hosts: &'a [String],
+    agents: &'a [(&'a str, &'a str)],
+    actions: &'a [&'static ActionDef],
+    panes: &'a [OpenPane],
+}
+
+/// The entries of the config and of `lists`. `ssh_only`: a pane's "All SSH targets…" (#606), which
+/// lists nothing else.
+fn entries(config: &Config, lists: &Lists, ssh_only: bool) -> Vec<Entry> {
     let list = |key: &str| config.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let text = |v: &Value, key: &str| String::from(v[key].as_str().unwrap_or_default());
     let favorites: Vec<Favorite> = list("favorites")
@@ -512,24 +529,6 @@ fn entries(
         .collect();
     let recents: Vec<String> =
         list("recents").iter().filter_map(|r| r.as_str().map(String::from)).collect();
-    let workspaces: Vec<Workspace> = list("workspaces")
-        .iter()
-        .map(|w| Workspace {
-            id: text(w, "id"),
-            name: text(w, "name"),
-            root_cwd: text(w, "rootCwd"),
-            last_opened_at: w.get("lastOpenedAt").and_then(Value::as_f64).unwrap_or(0.0),
-            hidden: workspaces::is_hidden(w),
-        })
-        .collect();
-    let path_links: HashMap<String, String> = config
-        .get("pathLinks")
-        .and_then(|p| p.get("links"))
-        .and_then(Value::as_object)
-        .map(|links| {
-            links.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
-        })
-        .unwrap_or_default();
     let ssh_profiles: Vec<SshProfile> = list("sshProfiles")
         .iter()
         .map(|p| {
@@ -558,30 +557,20 @@ fn entries(
     let mut all = build_entries(&trunkr_core::picker::Sources {
         favorites: &favorites,
         recents: &recents,
-        workspaces: &workspaces,
-        path_links: &path_links,
+        projects: lists.projects,
+        home: lists.home,
+        windows: cfg!(windows),
         ssh_profiles: &ssh_profiles,
         ssh_groups: &ssh_groups,
-        config_hosts,
-        actions,
-        panes,
+        config_hosts: lists.hosts,
+        agents: lists.agents,
+        actions: lists.actions,
+        panes: lists.panes,
     });
     if ssh_only {
         all.retain(|e| matches!(e.target, Target::Ssh { .. }));
     }
     all
-}
-
-/// `config` with `path` among the favorites (unless it is one already), as "+ Add folder" adds it.
-fn with_favorite(config: &Config, path: &str) -> Config {
-    let mut next = config.clone();
-    let favorites = next.entry("favorites").or_insert_with(|| json!([]));
-    if let Some(list) = favorites.as_array_mut()
-        && !list.iter().any(|f| f["path"] == path)
-    {
-        list.push(json!({"label": label_from_cwd(path), "path": path}));
-    }
-    next
 }
 
 fn mru_path(cx: &App) -> Option<PathBuf> {
@@ -623,6 +612,8 @@ mod tests {
             has_tab: true,
             can_flip: true,
             has_closed_tab: true,
+            has_project: true,
+            has_repo: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");
@@ -631,7 +622,7 @@ mod tests {
 
     #[test]
     fn a_pane_row_goes_to_that_pane() {
-        let target = Target::Pane { id: 7, needs_you: false };
+        let target = Target::Pane { id: 7, needs_you: false, tab: String::new() };
         let (key, label) = ("pane:7".into(), "x".into());
         let entry = Entry { key, label, detail: String::new(), target };
         assert!(entry_action(&entry, None).unwrap().partial_eq(&ShowPane { id: 7 }));
@@ -652,14 +643,25 @@ mod tests {
         let config = json!({
             "favorites": [{"label": "site", "path": "/code/site"}],
             "recents": ["/code/api", "/code/site"],
-            "workspaces": [{"id": "w1", "name": "Backend", "rootCwd": "/code/api"}],
-            "pathLinks": {"links": {"workspace:w1": "/mnt/api"}},
+            "workspaces": [{"id": "w1", "name": "Backend", "rootCwd": "/code/backend"}],
+            "pathLinks": {"links": {"workspace:w1": "/mnt/backend"}},
             "sshProfiles": [{"id": "p1", "name": "core", "host": "core.lan", "user": "root",
                 "port": 2222}],
             "sshGroups": [{"id": "g1", "name": "Lab", "memberIds": ["p1"]}]
         });
         let Value::Object(config) = config else { unreachable!() };
-        let all = entries(&config, &["bastion".into()], &[], &[], false);
+        let (listings, kept) = Default::default();
+        let projects = trunkr_core::projects::build(&trunkr_core::projects::Look {
+            config: &config,
+            listings: &listings,
+            used: &[],
+            kept: &kept,
+            home: "/home/u",
+            windows: cfg!(windows),
+        });
+        let hosts = ["bastion".to_owned()];
+        let lists = Lists { projects: &projects, hosts: &hosts, ..Lists::default() };
+        let all = entries(&config, &lists, false);
         let lines: Vec<(&str, &str)> =
             all.iter().map(|e| (e.label.as_str(), e.detail.as_str())).collect();
         assert_eq!(
@@ -667,13 +669,13 @@ mod tests {
             [
                 ("site", "/code/site"),
                 ("api", "/code/api"),
-                ("Backend", "/mnt/api"),
+                ("Backend", "/mnt/backend"),
                 ("core", "root@core.lan:2222 · Lab"),
                 ("bastion", "~/.ssh/config"),
             ]
         );
         // A pane's "All SSH targets…" (#606): its SSH targets only.
-        let ssh = entries(&config, &["bastion".into()], &[], &[], true);
+        let ssh = entries(&config, &lists, true);
         let labels: Vec<&str> = ssh.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(labels, ["core", "bastion"]);
     }
@@ -693,7 +695,7 @@ mod tests {
         else {
             unreachable!()
         };
-        let profile = &entries(&config, &[], &[], &[], true)[0];
+        let profile = &entries(&config, &Lists::default(), true)[0];
         let target = json!({"kind": "profile", "id": "p1"});
         let want = SwitchPaneSsh { pane: 7, target, name: "core".into() };
         assert!(entry_action(profile, Some(7)).unwrap().partial_eq(&want));
@@ -706,7 +708,7 @@ mod tests {
         else {
             unreachable!()
         };
-        let profile = &entries(&config, &[], &[], &[], false)[0];
+        let profile = &entries(&config, &Lists::default(), false)[0];
         let want = OpenSsh { target: json!({"kind": "profile", "id": "p1"}), name: "core".into() };
         assert!(entry_action(profile, None).unwrap().partial_eq(&want));
         // Typed in, not "Connect to u@127.0.0.1:1".
@@ -716,11 +718,20 @@ mod tests {
         assert_eq!(open.name, "u@127.0.0.1:1");
     }
 
+    /// A project is gone to, a saved tab opened, a worktree chosen, an agent started.
     #[test]
-    fn a_folder_is_added_to_the_favorites_once() {
-        let Value::Object(config) = json!({"favorites": []}) else { unreachable!() };
-        let once = with_favorite(&config, "/code/api");
-        assert_eq!(once["favorites"], json!([{"label": "api", "path": "/code/api"}]));
-        assert_eq!(with_favorite(&once, "/code/api"), once);
+    fn a_projects_rows_run_the_sidebars_own() {
+        let run = |target: Target| {
+            let (key, label) = ("k".into(), "x".into());
+            entry_action(&Entry { key, label, detail: String::new(), target }, None).unwrap()
+        };
+        let id = || "w1".to_owned();
+        assert!(run(Target::Project { id: id() }).partial_eq(&ShowProject { id: id() }));
+        assert!(run(Target::SavedTab { id: id() }).partial_eq(&OpenWorkspace { id: id() }));
+        let (project, folder) = ("/shop".to_owned(), "/fix".to_owned());
+        let want = ShowWorktree { project: project.clone(), folder: folder.clone() };
+        assert!(run(Target::Checkout { project, folder }).partial_eq(&want));
+        let want = NewAgent { id: Some("codex".into()), account: None };
+        assert!(run(Target::NewAgent { id: "codex".into() }).partial_eq(&want));
     }
 }
