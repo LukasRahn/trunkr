@@ -842,6 +842,7 @@ impl Workspace {
         this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
         this.refresh_projects(cx);
+        this.show_last_chosen(window, cx);
         // Only now is it known which project's start command each pane got.
         let of_pane = |(id, p): (&PaneId, &Pane)| (*id, this.agent_by_line(*id, &p.launch, cx));
         for (id, def) in this.panes.iter().map(of_pane).collect::<Vec<_>>() {
@@ -1292,7 +1293,6 @@ impl Workspace {
         self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
-        self.watch_codex(id, false, cx);
         if held.is_some() {
             self.hold_command(cx);
         }
@@ -1477,9 +1477,8 @@ impl Workspace {
             self.close_arm.pane = None;
         }
         let previous = std::mem::replace(&mut self.active, id);
-        // Made the active pane in a window the user is in: looked at. The pane that is active
-        // already when its agent finishes takes a click or a key for that.
-        if previous != id && window.is_window_active() {
+        // The active pane of a window the user is in: looked at.
+        if window.is_window_active() {
             self.pulse_seen(id, cx);
         }
         self.activated.touch(id);

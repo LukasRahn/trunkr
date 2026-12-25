@@ -222,6 +222,34 @@ mod tests {
         change(&view, cx, |ws, window, cx| {
             ws.hide_chosen_project(&HideProject, window, cx);
         });
-        cx.update(|_, cx| assert!(view.read(cx).projects.built[0].hidden));
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.projects.built[0].hidden);
+            assert!(ws.on_home(), "no other project is left");
+        });
+    }
+
+    /// Hiding the project in front goes on to the one beside it; hiding another changes nothing
+    /// in front.
+    #[gpui::test]
+    fn a_hidden_project_gives_way_to_the_one_beside_it(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["one", "two", "three"]);
+        let entry = |folder: &String| {
+            json!({"id": folder, "name": folder, "rootCwd": folder,
+                "grid": {"rows": 1, "cols": 1}})
+        };
+        let entries = json!(all.iter().map(entry).collect::<Vec<_>>());
+        let (view, cx) = window(entries, vec![tab(1, "1", &all[1], None)], cx);
+        let hide = |at: usize, cx: &mut VisualTestContext| {
+            let id = all[at].clone();
+            change(&view, cx, |ws, window, cx| ws.hide_project(&id, true, window, cx));
+        };
+        assert_eq!(at(&view, cx), Some((1, 0)));
+        hide(0, cx);
+        assert_eq!(at(&view, cx), Some((1, 0)));
+        hide(1, cx);
+        assert_eq!(at(&view, cx), Some((2, 0)));
+        cx.update(|_, cx| assert!(view.read(cx).on_empty_place(), "nothing started"));
     }
 }
