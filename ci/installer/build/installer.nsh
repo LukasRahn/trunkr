@@ -175,6 +175,10 @@
 ;  - otherwise a Yes/No question, No by default; or `--delete-user-data` on the command line, the
 ;    explicit yes a scripted (silent) uninstall can give. `--updated` wins over it.
 ; Per-machine install: the elevated uninstaller deletes the data of the account it runs as.
+;
+; Terminals kept running run from the data folder, so removing the app does not end them, and
+; nothing would show them any more, nor the agents in them. The delete ends them first; every other
+; uninstall that is no update does it with `Trunkr.exe --end-kept-terminals`.
 !define DELETE_DATA_PROMPT "Also delete your Trunkr data on this PC, including Claude logins and transcripts?"
 !define DELETE_DATA_FAILED "Some Trunkr data could not be deleted."
 
@@ -200,5 +204,9 @@
       DetailPrint "Not all user data deleted: $R0"
       MessageBox MB_OK|MB_ICONEXCLAMATION "${DELETE_DATA_FAILED}" /SD IDOK
     ${EndIf}
+  ${ElseIfNot} ${isUpdated}
+    DetailPrint "Ending the terminals that still run"
+    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --end-kept-terminals'
+    ClearErrors
   ${EndIf}
 !macroend

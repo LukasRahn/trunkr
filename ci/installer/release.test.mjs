@@ -412,6 +412,9 @@ test('the uninstall deletes the user data only when asked, never at an update or
   const ask = body.split('\n').find((l) => l.includes('MessageBox MB_YESNO'))
   assert.match(ask, /\/SD IDNO/)
   assert.match(ask, /MB_DEFBUTTON2/)
+  // Kept terminals run from the data folder, outside of what the uninstaller removes: every other
+  // uninstall that is no update ends them.
+  assert.match(body, /\$\{ElseIfNot\} \$\{isUpdated\}[^$]*"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --end-kept-terminals/)
   // The app deletes, by its own flag; never electron-builder's, which knows only one folder and does not ask.
   assert.match(body, /--delete-user-data/)
   const code = nsh.split('\n').filter((l) => !l.trim().startsWith(';'))
