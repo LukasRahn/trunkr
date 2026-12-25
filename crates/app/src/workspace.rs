@@ -449,7 +449,8 @@ pub struct Workspace {
     esc: EscPair,
     /// SSH panes' reconnect ladders and exit overlays.
     ssh_panes: HashMap<PaneId, ssh_exit::SshPaneState>,
-    /// The panes on their way to another account.
+    /// The panes whose agent met its limit and is about to go on under another account, and the
+    /// ones on their way to one.
     failover: HashMap<PaneId, failover::Phase>,
     /// The browser panes and the holes their pages leave in the ground ([`browser`]).
     browsers: browser::Browsers,
@@ -879,6 +880,8 @@ impl Workspace {
                 this.say(Message::failed("Settings", warning), cx);
             }
             this.look_at_claudes_rules(cx);
+            // The switches the last run announced: once the window is up.
+            cx.defer_in(window, Self::resume_switches);
         }
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1079,6 +1082,30 @@ impl Workspace {
         let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
         let kept = live.iter().filter(|p| on_holder(p)).count() + untabbed;
         (kept, live.len() + untabbed)
+    }
+
+    /// Saves the session now and not with the next autosave, and does `then` once it is on the
+    /// disk.
+    fn save_session(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(SaveJob { saver, ticket, config, key }) = self.persist(cx) else {
+            return then(self, cx);
+        };
+        cx.spawn(async move |this, cx| {
+            let saved = cx.background_spawn(async move { saver.save(ticket, &config) }).await;
+            let _ = this.update(cx, |this, cx| match saved {
+                Ok(_) => {
+                    this.session_saved(key, cx);
+                    then(this, cx);
+                }
+                // The autosave tries again, and says it.
+                Err(e) => log::error!("the session could not be saved: {e}"),
+            });
+        })
+        .detach();
     }
 
     /// The session as `key` is on disk: the message that it could not be saved is over.
@@ -1334,6 +1361,7 @@ impl Workspace {
             }
             PaneEvent::Looked => this.pulse_seen(id, cx),
             PaneEvent::Typed => {
+                this.typed_at_limit(id, window, cx);
                 this.typed_in_started(id, cx);
                 this.pulse_seen(id, cx)
             }
@@ -1569,7 +1597,7 @@ impl Workspace {
         }
         let key = self.tabs.tab_of(id).and_then(|index| self.tabs.tab_key(index));
         let was = key.map(|key| self.closing_in(key));
-        self.forget_pane(id);
+        self.forget_pane(id, cx);
         if self.close_arm.pane == Some(id) {
             self.close_arm.pane = None;
         }
@@ -1725,8 +1753,18 @@ impl Workspace {
             return;
         }
         // Whatever starts here, no other start is waited for any more.
-        self.failover.remove(&id);
-        self.forget_started(id);
+        if on.is_some() {
+            self.failover.remove(&id);
+        } else {
+            self.leave_switch(id, cx);
+        }
+        // An agent that goes on by itself still has its helpers, and is still the one's that
+        // started it.
+        if on.as_ref().is_some_and(|on| on.by_itself) {
+            self.forget_session(id);
+        } else {
+            self.forget_started(id);
+        }
         if let Some(session) = crate::launch::give_ssh_session(&mut launch) {
             self.edit_leaf(id, |tabs| tabs.set_ssh_session(id, &session));
         }
@@ -1824,14 +1862,14 @@ impl Workspace {
 
     /// Everything kept for a pane that left its tab. Dropping its view drops its terminal, which
     /// kills the shell.
-    pub(super) fn forget_pane(&mut self, id: PaneId) {
+    pub(super) fn forget_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        self.leave_switch(id, cx);
         self.panes.remove(&id);
         self.drags.pane_bounds.remove(&id);
         self.drop_queue(id);
         self.forget_ask(id);
         self.launcher.ssh_ended(id);
         self.ssh_panes.remove(&id);
-        self.failover.remove(&id);
         self.end_rename_of(id);
         self.former_names.remove(&id);
         self.activated.forget(id);
@@ -1891,7 +1929,7 @@ impl Workspace {
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
         for &id in &closed {
-            self.forget_pane(id);
+            self.forget_pane(id, cx);
         }
         self.tab_closed(title, closed.len(), cx);
         let Some(was) = was else { return };

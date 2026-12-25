@@ -729,7 +729,7 @@ impl Workspace {
         let before = self.tabs.active_index();
         let Some((old, new)) = self.tabs.reroot_tab(index, &tree, &root) else { return };
         for pane in old {
-            self.forget_pane(pane);
+            self.forget_pane(pane, cx);
         }
         self.tabs.select(index);
         if !self.start_tab(new, Some(root.as_str()), before, window, cx).is_empty() {

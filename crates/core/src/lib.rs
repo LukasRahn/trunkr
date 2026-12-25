@@ -45,6 +45,7 @@ pub mod names;
 pub mod onboarding;
 pub mod osc;
 pub mod page_asks;
+pub mod page_downloads;
 pub mod page_files;
 pub mod page_keys;
 pub mod palette;

@@ -64,8 +64,8 @@ impl BrowserPane {
             let row = |&(act, command, enabled): &(PageAct, i32, bool)| {
                 // The engine offers Forward where there is nothing ahead.
                 let enabled = match act {
-                    PageAct::Back => self.shown.can_back,
-                    PageAct::Forward => self.shown.can_forward,
+                    PageAct::Back => self.popup.is_none() && self.shown.can_back,
+                    PageAct::Forward => self.popup.is_none() && self.shown.can_forward,
                     _ => enabled,
                 };
                 let ((label, key), pick) = (label(act), menu.pick.clone());
@@ -99,11 +99,11 @@ impl BrowserPane {
     fn link_items(&self, link: &str, cx: &Context<Self>) -> Vec<MenuItem> {
         let mut items = Vec::new();
         // Never inward from here: a click on the link itself asks.
-        let leads = self.page.as_ref().is_some_and(|page| page.leads_to(link));
+        let leads = self.front_page().is_some_and(|page| page.leads_to(link));
         if let Some(url) = allowed_url(link).filter(|_| self.files.is_none()) {
             let (this, to) = (cx.entity().downgrade(), url.clone());
             let tab = MenuItem::item("Open link in new tab", move |_, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(BrowserEvent::OpenTab(to.clone())));
+                let _ = this.update(cx, |this, cx| this.open_in_tab(&to, false, cx));
             });
             let browser = MenuItem::item("Open link in your browser", move |_, cx| {
                 crate::pane::open_link(&url, cx);

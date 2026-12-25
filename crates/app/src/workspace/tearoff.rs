@@ -22,6 +22,7 @@ use super::Workspace;
 use super::card::{
     header_button, header_icon, header_name, header_named, name_and_hint, render_hint,
 };
+use super::failover::{CountLook, render_count};
 use super::hints::HintKind;
 use super::ssh_exit::{EndedLook, render_ssh_ended};
 use crate::config::AppConfig;
@@ -65,6 +66,8 @@ pub(super) struct PaneWindow {
     terminal: Entity<crate::pane::TerminalView>,
     /// What the overlay says while its ssh has ended.
     ended: Option<EndedLook>,
+    /// The card at its limit.
+    count: Option<CountLook>,
     /// The pane's name, as the title bar last showed it.
     name: SharedString,
     /// Where the pane came from, for the window's title.
@@ -89,6 +92,7 @@ pub(super) struct DetachedHeader {
 struct PaneWindowInit {
     terminal: Entity<crate::pane::TerminalView>,
     ended: Option<EndedLook>,
+    count: Option<CountLook>,
     name: SharedString,
     origin: Origin,
     root_focus: FocusHandle,
@@ -125,6 +129,7 @@ impl PaneWindow {
             pane,
             terminal: init.terminal,
             ended: init.ended,
+            count: init.count,
             name: init.name,
             origin: init.origin,
             overlay,
@@ -144,13 +149,13 @@ impl PaneWindow {
         let pane = self.pane;
         let ws = workspace.read(cx);
         let Some(view) = ws.panes.get(&pane).map(|p| p.view.clone()) else { return };
-        let ended = ws.ssh_ended_look(pane);
+        let (ended, count) = (ws.ssh_ended_look(pane), ws.count_look(pane));
         // The title bar shows the pane's name, hint and state, which change with the workspace.
-        if view == self.terminal && ended == self.ended {
+        if view == self.terminal && ended == self.ended && count == self.count {
             cx.notify();
             return;
         }
-        self.ended = ended;
+        (self.ended, self.count) = (ended, count);
         if view != self.terminal {
             let focus = view.read(cx).focus_handle().clone();
             self.overlay.update(cx, |host, _| host.set_root_focus(focus.clone()));
@@ -177,9 +182,9 @@ impl Render for PaneWindow {
         // The taskbar and Alt+Tab show it too.
         window.set_window_title(&window_title(&self.name, Some(&self.origin)));
         let header = self.render_header(shared, &t, cx);
-        let workspace = self.workspace.clone();
-        let ended =
-            self.ended.clone().map(|look| render_ssh_ended(look, self.pane, workspace, &t, cx));
+        let ws = || self.workspace.clone();
+        let ended = self.ended.clone().map(|look| render_ssh_ended(look, pane, ws(), &t, cx));
+        let count = self.count.clone().map(|look| render_count(look, pane, ws(), &t, cx));
         // Out here the window is the frame (`body.pane-window`): the pane fills it, with no card,
         // line or corner of its own.
         let content = div()
@@ -198,7 +203,8 @@ impl Render for PaneWindow {
                     .overflow_hidden()
                     .bg(hsla(t.bg))
                     .child(self.terminal.clone().cached(StyleRefinement::default().size_full()))
-                    .children(ended),
+                    .children(ended)
+                    .children(count),
             );
         trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
@@ -433,13 +439,13 @@ impl Workspace {
         };
         let root_focus = terminal.read(cx).focus_handle().clone();
         let had_keys = root_focus.is_focused(window);
-        let ended = self.ssh_ended_look(pane);
+        let (ended, count) = (self.ssh_ended_look(pane), self.count_look(pane));
         let opened = cx.open_window(options, {
             let workspace = workspace.clone();
             let origin = origin.clone();
             move |window, cx| {
                 cx.new(|cx| {
-                    let init = PaneWindowInit { terminal, ended, name, origin, root_focus };
+                    let init = PaneWindowInit { terminal, ended, count, name, origin, root_focus };
                     PaneWindow::new(workspace, pane, init, window, cx)
                 })
             }
@@ -486,7 +492,7 @@ impl Workspace {
             .and_then(|index| self.tabs.tab(index))
             .and_then(|tab| self.last_active(&tab.tree));
         if self.tabs.attach_pane(detached.tab, active, &detached.leaf).is_none() {
-            self.dispose_detached_pane(pane);
+            self.dispose_detached_pane(pane, cx);
             cx.notify();
             return;
         }
@@ -651,12 +657,12 @@ impl Workspace {
         let Some(detached) = self.detached.panes.remove(&pane) else { return };
         self.detached.order.retain(|&candidate| candidate != pane);
         let _ = detached.window.update(cx, |_, window, _| window.remove_window());
-        self.dispose_detached_pane(pane);
+        self.dispose_detached_pane(pane, cx);
     }
 
-    fn dispose_detached_pane(&mut self, pane: PaneId) {
+    fn dispose_detached_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         self.tabs.forget_torn_off(pane);
-        self.forget_pane(pane);
+        self.forget_pane(pane, cx);
     }
 
     /// Puts every torn-off pane's leaf back into its tab in `tabs`, in the order they left, each
@@ -705,7 +711,7 @@ impl Workspace {
         for (pane, back) in attached {
             let Some(detached) = self.detached.panes.remove(&pane) else { continue };
             if !back {
-                self.dispose_detached_pane(pane);
+                self.dispose_detached_pane(pane, cx);
             }
             let _ = detached.window.update(cx, |_, window, _| window.remove_window());
         }

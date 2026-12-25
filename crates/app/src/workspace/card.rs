@@ -23,7 +23,7 @@ use super::hints::HintKind;
 use super::pulse::mark_room;
 use super::{
     CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, Renamed, SplitBrowser, Workspace,
-    onboarding, ssh_exit,
+    failover, onboarding, ssh_exit,
 };
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
@@ -81,6 +81,9 @@ impl Workspace {
         let ended = self
             .ssh_ended_look(id)
             .map(|ended| ssh_exit::render_ssh_ended(ended, id, cx.weak_entity(), &t, cx));
+        let count = self
+            .count_look(id)
+            .map(|count| failover::render_count(count, id, cx.weak_entity(), &t, cx));
         let kind = self.pane_mark(id, cx);
         let header = self.render_header(id, look, kind, self.pane_label(id, cx), &t, cx);
         let card = div()
@@ -106,7 +109,8 @@ impl Workspace {
                     .min_h(px(0.0))
                     .relative()
                     .child(view.cached(StyleRefinement::default().size_full()))
-                    .children(ended),
+                    .children(ended)
+                    .children(count),
             )
             .map(|d| self.card_lines(d, look, &t))
             // A question keeps the default font, whatever the theme sets (#997).

@@ -67,8 +67,9 @@ pub struct Bell {
 impl Bell {
     pub const CAP: usize = 50;
 
-    /// Adds news and returns its id. A pane has one row, its newest; news about no pane one per
-    /// title and line. Past [`Bell::CAP`] the oldest read row goes, else the oldest.
+    /// Adds news and returns its id. A pane has one row, its newest, and one of news that what its
+    /// agent did since leaves there ([`replaces`]); news about no pane one per title and line. Past
+    /// [`Bell::CAP`] the oldest read row goes, else the oldest.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
@@ -82,7 +83,8 @@ impl Bell {
     ) -> u64 {
         debug_assert!(kind != Kind::NeedsYou, "who needs the user is live, not news");
         let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
-        self.news.retain(|e| !same(&e.target, &e.title, &e.line, &target, &title, &line));
+        let new = (kind, &target, title.as_str(), line.as_str());
+        self.news.retain(|e| !replaces(new, (e.kind, &e.target, &e.title, &e.line)));
         self.next += 1;
         let (id, place) = (self.next, clean(place, MAX_TITLE));
         let entry = Entry { id, kind, target, title, by_pane: false, place, line, at: now, read };
@@ -115,17 +117,18 @@ impl Bell {
         }
     }
 
-    /// The user has been in the pane: its row is read. Whether that changed anything.
+    /// The user has been in the pane: its rows are read. Whether that changed anything.
     pub fn read_pane(&mut self, leaf: &str) -> bool {
-        let unread = self.news.iter_mut().find(|e| !e.read && is_pane(&e.target, leaf));
-        unread.map(|e| e.read = true).is_some()
+        let before = self.unread();
+        self.news.iter_mut().filter(|e| is_pane(&e.target, leaf)).for_each(|e| e.read = true);
+        self.unread() != before
     }
 
     pub fn read_all(&mut self) {
         self.news.iter_mut().for_each(|e| e.read = true);
     }
 
-    /// The pane closed: its row goes. A failure stays, leading nowhere.
+    /// The pane closed: its rows go. A failure stays, leading nowhere.
     pub fn forget_pane(&mut self, leaf: &str) {
         self.news.retain(|e| e.kind == Kind::Failed || !is_pane(&e.target, leaf));
         if let Some(entry) = self.news.iter_mut().find(|e| is_pane(&e.target, leaf)) {
@@ -142,12 +145,18 @@ fn is_pane(target: &Target, leaf: &str) -> bool {
     matches!(target, Target::Pane(pane) if pane == leaf)
 }
 
-/// Whether the second takes the first one's place: about the same pane, or saying the same.
-fn same(a: &Target, title_a: &str, line_a: &str, b: &Target, title_b: &str, line_b: &str) -> bool {
-    match (a, b) {
-        (Target::Pane(a), Target::Pane(b)) => a == b,
+/// What a message says: its kind, where it leads, its title and its line.
+type Said<'a> = (Kind, &'a Target, &'a str, &'a str);
+
+/// Whether `new` takes the place of `old`: about the same pane, or saying the same. News about a
+/// pane (it went on under another account) stays when its agent is done: that says nothing of it.
+fn replaces(new: Said, old: Said) -> bool {
+    match (new.1, old.1) {
+        (Target::Pane(a), Target::Pane(b)) => {
+            a == b && (old.0 != Kind::News || new.0 == Kind::News)
+        }
         (Target::Pane(_), _) | (_, Target::Pane(_)) => false,
-        _ => title_a == title_b && line_a == line_b,
+        _ => (new.2, new.3) == (old.2, old.3),
     }
 }
 
@@ -190,6 +199,10 @@ impl<A> Card<A> {
         let (action, key, entry) = (None, None, None);
         let by_pane = false;
         Card { id: 0, kind, target, title, by_pane, line, action, key, entry, at: 0, clock }
+    }
+
+    fn said(&self) -> Said<'_> {
+        (self.kind, &self.target, &self.title, &self.line)
     }
 
     /// How long it shows; `None`: until it is over or closed.
@@ -235,12 +248,11 @@ impl<A> Stack<A> {
     /// in place while the pointer is on that one: what somebody reads does not jump away. Returns
     /// its id.
     pub fn show(&mut self, mut card: Card<A>, now: u64) -> u64 {
-        let replaced = self.cards.iter().position(|c| match (&c.key, &card.key) {
-            (None, None) => {
-                same(&c.target, &c.title, &c.line, &card.target, &card.title, &card.line)
-            }
+        let goes = |old: &Card<A>, new: &Card<A>| match (&old.key, &new.key) {
+            (None, None) => replaces(new.said(), old.said()),
             (a, b) => a == b,
-        });
+        };
+        let replaced = self.cards.iter().position(|c| goes(c, &card));
         let mut place = 0;
         card.at = now;
         match replaced {
@@ -250,6 +262,9 @@ impl<A> Stack<A> {
                 if card.clock.hovered() {
                     (place, card.at) = (old, was.at);
                 }
+                // News about a pane takes the place of two.
+                self.cards.retain(|c| !goes(c, &card));
+                place = place.min(self.cards.len());
             }
             None => {
                 self.next += 1;
@@ -384,6 +399,31 @@ mod tests {
         forward(&mut bell, "refused");
         let lines: Vec<&str> = bell.news().iter().map(|e| e.line.as_str()).collect();
         assert_eq!(lines, ["refused", "timed out", "Stopped with an error", "Done"]);
+    }
+
+    /// A pane that went on under another account and is done: both are told, in the bell and on
+    /// screen, and seen with one look.
+    #[test]
+    fn news_about_a_pane_stays_beside_what_its_agent_did_since() {
+        let (mut bell, mut stack) = (Bell::default(), Stack::<()>::default());
+        let mut say = |kind, line: &str, now| {
+            bell.add(kind, pane("a"), "a", "", line, false, now);
+            stack.show(Card::new(kind, pane("a"), "a", line), now);
+        };
+        say(Kind::News, "Now on Work", 1);
+        say(Kind::Done, "Done in 5 s", 2);
+        say(Kind::Done, "Done in 9 s", 3);
+        let lines: Vec<&str> = bell.news().iter().map(|e| e.line.as_str()).collect();
+        assert_eq!(lines, ["Done in 9 s", "Now on Work"]);
+        let lines: Vec<&str> = stack.visible().iter().map(|c| c.line.as_str()).collect();
+        assert_eq!(lines, ["Done in 9 s", "Now on Work"]);
+        assert!(bell.read_pane("a") && bell.unread() == 0);
+        bell.add(Kind::News, pane("a"), "a", "", "Now on Studio", false, 4);
+        assert_eq!(bell.news().len(), 1, "newer news takes the place of all before it");
+        stack.show(Card::new(Kind::News, pane("a"), "a", "Now on Studio"), 4);
+        assert_eq!(stack.visible().len(), 1);
+        stack.show(card(Kind::Done, "a"), 5);
+        assert!(stack.seen_pane("a", 6) && stack.visible().is_empty());
     }
 
     #[test]

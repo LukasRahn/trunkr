@@ -23,7 +23,7 @@
 //! passes, and on Windows a WebSocket, WebRTC and a host of one label (`http://nas/`) do not go
 //! through the filter for requests. There the engine's own rule for the local network holds them,
 //! which the page switches on. A click on a link with `download` still sends its one request
-//! inward; the download is refused and the page learns nothing of the answer.
+//! inward; what it would fetch is not kept, and the page learns nothing of the answer.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -427,6 +427,50 @@ pub fn frame_allowed(zone: Zone, top: &str, to: &str) -> bool {
 /// inward of itself.
 pub fn request_allowed(top: &str, to: &str) -> bool {
     reach_of(to) <= reach_of(top)
+}
+
+/// What a page's wish for a new window becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewWindow {
+    Tab {
+        background: bool,
+    },
+    /// A real one, which can talk back to its opener.
+    Popup,
+    Blocked,
+}
+
+/// The path segments of an address that asks for a sign-in.
+const SIGN_IN_PATHS: [&str; 5] = ["oauth", "oauth2", "authorize", "sso", "saml"];
+
+/// What becomes of a page's wish to open `url` in a window called `name`. Without a click it is
+/// blocked. A pop-up is only what needs one, as it hands its result back to its opener: a window
+/// with a size, with a name of its own or without an address, and a sign-in. The rest is a tab,
+/// behind the others with Ctrl (Cmd) or the middle button (`background`).
+pub fn new_window(
+    url: &str,
+    name: &str,
+    has_size: bool,
+    clicked: bool,
+    background: bool,
+) -> NewWindow {
+    let own_name = !name.is_empty() && !name.starts_with('_');
+    if !clicked {
+        NewWindow::Blocked
+    } else if has_size || own_name || matches!(url, "" | "about:blank") || is_sign_in(url) {
+        NewWindow::Popup
+    } else {
+        NewWindow::Tab { background }
+    }
+}
+
+fn is_sign_in(url: &str) -> bool {
+    let Ok(u) = Url::parse(url) else { return false };
+    let asks = |name: &str| u.query_pairs().any(|(key, _)| key == name);
+    (asks("client_id") && asks("redirect_uri"))
+        || u.path_segments().is_some_and(|mut parts| {
+            parts.any(|part| SIGN_IN_PATHS.iter().any(|p| part.eq_ignore_ascii_case(p)))
+        })
 }
 
 /// [`request_allowed`] as the rule list both WebKits compile, for every kind of request but a
@@ -1448,6 +1492,37 @@ mod tests {
             assert!(is_local_url(&url) && is_here(&url));
             assert_eq!(dev_name(port), name);
         }
+    }
+
+    #[test]
+    fn a_new_window_is_a_tab_unless_its_page_talks_back() {
+        use NewWindow::*;
+        let link = "https://example.com/docs/page";
+        for (url, name, has_size, want) in [
+            (link, "", false, Tab { background: false }),
+            (link, "_blank", false, Tab { background: false }),
+            (link, "help", false, Popup),
+            (link, "", true, Popup),
+            ("about:blank", "", false, Popup),
+            ("", "_blank", false, Popup),
+            (
+                "https://login.example.com/x?client_id=1&redirect_uri=https%3A%2F%2Fa",
+                "",
+                false,
+                Popup,
+            ),
+            // One of the two alone is any page.
+            ("https://example.com/x?client_id=1", "", false, Tab { background: false }),
+            ("https://example.com/login/OAuth/authorize", "", false, Popup),
+            ("https://example.com/sso", "_blank", false, Popup),
+            ("https://example.com/saml/start?x=1", "", false, Popup),
+            // A word of a path is not a segment of it.
+            ("https://example.com/authorized-dealers", "", false, Tab { background: false }),
+        ] {
+            assert_eq!(new_window(url, name, has_size, true, false), want, "{url} {name:?}");
+            assert_eq!(new_window(url, name, has_size, false, false), Blocked, "{url} {name:?}");
+        }
+        assert_eq!(new_window(link, "_blank", false, true, true), Tab { background: true });
     }
 
     #[test]

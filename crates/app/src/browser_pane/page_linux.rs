@@ -7,8 +7,8 @@
 //!   no inspector, no context menu, no JavaScript dialogs, no printing, no file chooser, no file
 //!   dropped onto it;
 //! - every permission request refused (autoplay is a website policy, allowed), downloads
-//!   cancelled, new windows refused (one a click asks for loads in the pane), no credential prompt,
-//!   no full screen;
+//!   cancelled, a new window only after a click and as a tab of the app's (one that would talk back
+//!   to the page loads in its place), no credential prompt, no full screen;
 //! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect.
 //!   WebKitGTK's policy decision does not say which frame navigates, so it lets through what either
 //!   rule allows and the top frame is judged again as its load starts, is redirected and commits
@@ -47,17 +47,19 @@ use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_r
 use trunkr_core::page_asks::{Answer, AskId};
 use webkit2gtk::{
     AuthenticationRequestExt, AutoplayPolicy, DownloadExt, FileChooserRequestExt, LoadEvent,
-    NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkError, PermissionRequestExt,
-    PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision,
-    ResponsePolicyDecisionExt, ScriptDialogType, SettingsExt, URIRequestExt, UserContentManager,
-    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsitePolicies,
-    ffi as webkit,
+    NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkError,
+    PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, PolicyError,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialogType, SettingsExt,
+    URIRequestExt, UserContentManager, WebContext, WebContextExt, WebView, WebViewExt,
+    WebsiteDataManager, WebsitePolicies, ffi as webkit,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
 
-use super::guard::{Chords, Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
+use super::guard::{
+    Chords, Guard, Known, Loads, NO_RULES, PageEvent, PageState, Redirect, Wish, is_blank,
+};
 
 // Exported by libgdk-3, which gtk links already: the X window behind a GDK window.
 unsafe extern "C" {
@@ -323,6 +325,7 @@ impl Page {
         folder: &Path,
         store: Store,
         known: Known,
+        loads: &Rc<Loads>,
         _chords: Chords,
         events: Sender<PageEvent>,
         cx: &mut App,
@@ -355,7 +358,7 @@ impl Page {
             .settings(&settings)
             .website_policies(&policies)
             .build();
-        let guard = Guard::new(known, events.clone());
+        let guard = Guard::new(known, loads, events.clone());
         let focused = Rc::new(Cell::new(false));
         lock_down(&view, &guard);
         // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
@@ -422,6 +425,16 @@ impl Page {
     /// The store it was made in: a page of another one needs another `Page`.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Its downloads are another pane's from here on.
+    pub fn loads_go_to(&self, loads: &Rc<Loads>) {
+        self.guard.loads_go_to(loads);
+    }
+
+    /// The address of the page shown, by what came: a script never changes its host.
+    pub fn committed(&self) -> String {
+        self.guard.page()
     }
 
     /// Loads `url`, which the user typed or picked and the caller has judged
@@ -628,11 +641,22 @@ fn certificate_why(why: TlsCertificateFlags) -> CertificateWhy {
     }
 }
 
+/// How the user asked for the new window of `action`.
+fn wish_of(action: Option<&NavigationAction>) -> Wish {
+    const MIDDLE: u32 = 2;
+    let Some(action) = action else { return Wish::default() };
+    let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
+    Wish {
+        clicked: action.is_user_gesture(),
+        background: ctrl || action.mouse_button() == MIDDLE,
+        ..Wish::default()
+    }
+}
+
 /// The handlers that make the page harmless and tell the pane what it does.
 fn lock_down(view: &WebView, guard: &Rc<Guard>) {
     // Navigations: what either the top-frame or the frame rule allows (WebKitGTK does not say
-    // which frame); the top frame is judged again by `guard_top_frame`. New windows: none, the one
-    // a click asks for loads in the pane (#513).
+    // which frame); the top frame is judged again by `guard_top_frame`.
     let clicked = Rc::new(Cell::new(false));
     let (judge, click) = (guard.clone(), clicked.clone());
     view.connect_decide_policy(move |view, decision, kind| {
@@ -667,7 +691,7 @@ fn lock_down(view: &WebView, guard: &Rc<Guard>) {
             // A link that asks for a new window never reaches `create`.
             PolicyDecisionType::NewWindowAction => {
                 decision.ignore();
-                if judge.new_window(&to, by_user) {
+                if judge.new_window(&to, &wish_of(action.as_ref())) && !is_blank(&to) {
                     view.load_uri(&to);
                 }
             }
@@ -675,12 +699,11 @@ fn lock_down(view: &WebView, guard: &Rc<Guard>) {
         }
         true
     });
-    // A script's popup, asked for by a click, loads in the pane itself likewise; any other goes
-    // nowhere, and without a word.
+    // A script's popup likewise.
     let judge = guard.clone();
     view.connect_create(move |view, action| {
         let to = action.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
-        if judge.new_window(&to, action.is_user_gesture()) {
+        if judge.new_window(&to, &wish_of(Some(action))) && !is_blank(&to) {
             view.load_uri(&to);
         }
         None

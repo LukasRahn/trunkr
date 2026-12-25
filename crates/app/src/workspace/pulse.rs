@@ -199,6 +199,13 @@ impl Workspace {
     /// The status was switched off: every mark goes, and no wait is left to be reminded of. A pane
     /// has a state again with its agent's next report.
     pub(super) fn drop_states(&mut self, cx: &mut Context<Self>) {
+        // Nor does a pane go to another account: nobody would see it arrive. One between two
+        // programs starts all the same.
+        let on_their_way: Vec<PaneId> = self.failover.keys().copied().collect();
+        for pane in on_their_way.into_iter().filter(|&pane| !self.moving(pane)).collect::<Vec<_>>()
+        {
+            self.leave_switch(pane, cx);
+        }
         for pane in self.panes.values_mut() {
             pane.limit.over();
             let PanePulse { last, since, wait, seen, last_notice, .. } = &mut pane.pulse;
@@ -521,7 +528,8 @@ impl Workspace {
 
     /// The open pane with leaf id `leaf`.
     pub(super) fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
-        layout::pane_of(leaf).filter(|id| self.panes.contains_key(id))
+        layout::pane_of(leaf)
+            .filter(|id| self.panes.contains_key(id) || self.browser_view_of(*id).is_some())
     }
 
     /// A notification, a message or a row of the bell about the pane with leaf id `leaf` was clicked:

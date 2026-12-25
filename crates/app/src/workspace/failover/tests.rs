@@ -15,25 +15,30 @@ use trunkr_ui::MenuItem;
 use super::*;
 use crate::config::AppConfig;
 
-const SID: &str = "7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";
+pub(in crate::workspace) const SID: &str = "7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";
 
 /// What a pane's start typed, where, and under which Claude Code folder.
 #[derive(Clone, Debug, PartialEq)]
-struct Start {
-    lines: Vec<String>,
-    cwd: PathBuf,
-    profile: Option<String>,
+pub(in crate::workspace) struct Start {
+    pub(in crate::workspace) lines: Vec<String>,
+    pub(in crate::workspace) cwd: PathBuf,
+    pub(in crate::workspace) profile: Option<String>,
 }
 
 pub(in crate::workspace) struct Two {
     pub(in crate::workspace) tmp: tempfile::TempDir,
     pub(in crate::workspace) work: PathBuf,
-    starts: Arc<Mutex<Vec<Start>>>,
+    pub(in crate::workspace) starts: Arc<Mutex<Vec<Start>>>,
 }
 
 impl Two {
     /// The conversation's transcript under `account`, below its folder.
-    fn log(&self, view: &Entity<Workspace>, account: Option<&str>, cx: &mut Cx) -> PathBuf {
+    pub(in crate::workspace) fn log(
+        &self,
+        view: &Entity<Workspace>,
+        account: Option<&str>,
+        cx: &mut Cx,
+    ) -> PathBuf {
         let side = cx.update(|_, cx| view.read(cx).launcher.side(Agent::Claude, account).unwrap());
         assert!(side.folder.starts_with(self.tmp.path()), "not the user's own");
         let project = mangle_project_dir(self.work.to_str().unwrap());
@@ -86,8 +91,10 @@ pub(in crate::workspace) fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>
         let launch = launched?;
         let profile = launch.spec.env.iter().rev().find(|(key, _)| key == "CLAUDE_CONFIG_DIR");
         let profile = profile.and_then(|(_, dir)| dir.clone());
-        noted.lock().unwrap().push(Start { lines: launch.lines, cwd: launch.spec.cwd, profile });
-        let (shell, runs) = Shell::silent("started");
+        let cwd = launch.spec.cwd;
+        noted.lock().unwrap().push(Start { lines: launch.lines, cwd: cwd.clone(), profile });
+        let (mut shell, runs) = Shell::silent("started");
+        shell.cwd = cwd;
         std::mem::forget(runs);
         Ok(shell)
     };
@@ -107,13 +114,13 @@ fn claude_in(sid: &str) -> PulseInfo {
     PulseInfo { status: Status::Idle, sid: Some(sid.into()), ..PulseInfo::default() }
 }
 
-fn write(file: &Path, text: &str) {
+pub(in crate::workspace) fn write(file: &Path, text: &str) {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, text).unwrap();
 }
 
 /// Runs the window until `done` holds, 10 s at most.
-fn until(cx: &mut Cx, what: &str, done: impl Fn(&mut Cx) -> bool) {
+pub(in crate::workspace) fn until(cx: &mut Cx, what: &str, done: impl Fn(&mut Cx) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(cx) {
         assert!(Instant::now() < deadline, "timed out waiting for: {what}");
@@ -122,7 +129,7 @@ fn until(cx: &mut Cx, what: &str, done: impl Fn(&mut Cx) -> bool) {
     }
 }
 
-fn runs(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> bool {
+pub(in crate::workspace) fn runs(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> bool {
     cx.update(|_, cx| view.read(cx).panes[&pane].view.read(cx).screen_text().contains("started"))
 }
 
@@ -158,14 +165,18 @@ fn dialogs(cx: &mut Cx) -> usize {
     })
 }
 
-fn news(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
+pub(in crate::workspace) fn news(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
     cx.update(|_, cx| {
         let news = view.read(cx).messages.bell.news();
         news.iter().map(|e| (e.title.clone(), e.line.clone())).collect()
     })
 }
 
-fn leaf_account(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> Value {
+pub(in crate::workspace) fn leaf_account(
+    view: &Entity<Workspace>,
+    pane: PaneId,
+    cx: &mut Cx,
+) -> Value {
     cx.update(|_, cx| view.read(cx).tabs.leaf(pane).unwrap()["accountId"].clone())
 }
 

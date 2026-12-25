@@ -6618,6 +6618,7 @@ dependencies = [
 name = "trunkr_pulse"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "icu_normalizer",
  "icu_properties",
