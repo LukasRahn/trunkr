@@ -194,6 +194,9 @@ pub struct PulseInfo {
     pub title: Option<String>,
     /// The folder the agent works in (#398), shape-checked ([`is_folder_text`]).
     pub cwd: Option<String>,
+    /// Its session itself goes to another folder with this line or the next (into a worktree or out
+    /// of one), where `cwd` else may be a `cd` for one command.
+    pub moves: bool,
     /// The turn broke off with an error.
     pub failed: bool,
     /// It may be at a limit of its plan. A hint, no more: any program in the pane can print the
@@ -253,6 +256,7 @@ pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
     let title = clamp_field(&p["title"], MAX_TITLE);
     info.title = Some(title).filter(|title| info.sid.is_some() && !title.trim().is_empty());
     info.cwd = p["cwd"].as_str().filter(|s| is_folder_text(s)).map(str::to_string);
+    info.moves = p["moves"] == true;
     info.wk = clamp_pct(&p["wk"]);
     info.s5 = clamp_pct(&p["s5"]);
     info.failed = p["failed"] == true;
@@ -731,6 +735,8 @@ mod tests {
             assert_eq!(cwd(v.clone()), None, "{v}");
         }
         assert_eq!(cwd(json!("/".repeat(MAX_CWD))).map(|c| c.len()), Some(MAX_CWD));
+        assert!(parsed(json!({"k": "thinking", "cwd": "/x", "moves": true})).moves);
+        assert!(!parsed(json!({"k": "thinking", "cwd": "/x", "moves": 1})).moves);
     }
 
     #[test]
@@ -851,6 +857,7 @@ mod tests {
             title: None,
             sid: Some("abc".into()),
             cwd: Some("/code/app".into()),
+            moves: true,
             failed: true,
             limit: true,
             until: Some(1),

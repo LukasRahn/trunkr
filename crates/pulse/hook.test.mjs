@@ -228,6 +228,18 @@ test('every line carries the folder Claude works in, and nothing that is not one
   }
 })
 
+test('says when the session itself goes into a worktree or out of one, and nothing of a subagent there', () => {
+  const { deriveState } = createRequire(import.meta.url)(HOOK)
+  const cwd = '/code/shop/.claude/worktrees/fix'
+  const moves = (event, tool_name, more) => deriveState(event, { cwd, tool_name, ...more }).moves
+  assert.equal(moves('post', 'EnterWorktree'), true)
+  assert.equal(moves('post', 'ExitWorktree'), true)
+  assert.equal(moves('pre', 'EnterWorktree'), undefined)
+  assert.equal(moves('post', 'Bash'), undefined)
+  const asks = deriveState('pre', { cwd, tool_name: 'AskUserQuestion', agent_id: 'a1' })
+  assert.deepEqual([asks.k, 'cwd' in asks], ['input', false])
+})
+
 test('that backstop is installed only when the file runs as the hook, never by a require()', () => {
   const res = spawnSync(process.execPath, ['-e',
     `require(${JSON.stringify(HOOK)}); process.stdout.write(String(process.listenerCount('uncaughtException')))`],

@@ -386,8 +386,12 @@ function deriveState(event, payload, extra) {
   // fallback, which is a placeholder and matches no real session.
   if (typeof extra.sid === 'string' && extra.sid) out.sid = extra.sid
   // Claude Code's working folder, which follows its `cd` (#398): Trunkr offers to follow an agent
-  // that moved to another repository.
-  if (payload && typeof payload.cwd === 'string' && payload.cwd) out.cwd = payload.cwd
+  // that moved to another repository. Not a subagent's, which can have a worktree of its own.
+  if (payload && !payload.agent_id) {
+    if (typeof payload.cwd === 'string' && payload.cwd) out.cwd = payload.cwd
+    // The session itself goes into a worktree or out of one: its tab goes along at once.
+    if (event === 'post' && /^(Enter|Exit)Worktree$/.test(toolName)) out.moves = true
+  }
   return out
 }
 
@@ -486,7 +490,7 @@ function mainFile(sid) { return path.join(DIR, 'subagent-acts', sid + '.json') }
 function keepMainState(sid, state, ask) {
   try {
     const kept = Object.assign({}, state)
-    for (const f of ['files', 'wk', 's5', 'sub', 'failed', 'limit']) delete kept[f]
+    for (const f of ['files', 'wk', 's5', 'sub', 'failed', 'limit', 'moves']) delete kept[f]
     if (ask) kept.ask = true
     fs.mkdirSync(path.dirname(mainFile(sid)), { recursive: true })
     fs.writeFileSync(mainFile(sid), JSON.stringify(kept))
