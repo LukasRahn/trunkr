@@ -15,6 +15,8 @@
 // shared database as `OPENCODE_DB`. Both are for OpenCode alone: a shell it starts gets back what
 // the pane had before (`TRUNKR_XDG_DATA_HOME`), as other programs keep their data there too.
 //
+// Its lines name the conversation the pane is in (`sid`), so a restart of Trunkr goes on with it.
+//
 // OpenCode loads every exported function of a plugin file as a plugin: export nothing else.
 
 import { existsSync } from 'node:fs'
@@ -84,11 +86,14 @@ function pulseHooks(env, out, proc, formerBeside) {
   // (`session.status` idle and `session.idle`).
   const busy = new Set()
   const aborted = new Set()
+  // The conversation the pane is in: the one whose turn began last, never a subagent's.
+  let main = ''
   let last = ''
 
   function send(k, extra) {
     if (!live) return
     const state = Object.assign({ k, label: LABELS[k] || k, agent: 'opencode' }, extra || {})
+    if (main) state.sid = main
     const line = JSON.stringify(state)
     if (line === last) return
     last = line
@@ -127,6 +132,7 @@ function pulseHooks(env, out, proc, formerBeside) {
   }
 
   function working(sid, k, extra) {
+    if (sid && !busy.has(sid)) main = sid
     busy.add(sid)
     send(k, extra)
   }
