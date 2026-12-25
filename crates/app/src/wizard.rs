@@ -1,74 +1,78 @@
-//! The page that makes a saved tab, where the panes go otherwise: its layout, then its commands. In
-//! a project the folder is the checkout it was opened from; without one, a step before these asks
-//! for it. Of a saved tab that is there it edits only the commands: the layout follows the open tab.
-//! The picks and what they turn into are `trunkr_core::wizard`; this is the view.
+//! The page that makes a saved tab: its name, how many panes it has and what runs in them, all in one
+//! place. In a project the folder is the checkout it was opened from; without one the page asks for
+//! it. Of a saved tab that is there it edits only the commands: the layout follows the open tab. The
+//! picks and what they turn into are `trunkr_core::wizard`; this is the view.
 
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
-    Point, SharedString, Stateful, Subscription, Window, actions, deferred, div, prelude::*, px,
-    relative,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, SharedString,
+    Stateful, Subscription, Window, actions, deferred, div, prelude::*, px, relative,
 };
 use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::confirmed_commands::edited;
-use trunkr_core::folder_input::{
-    CD_SUGGESTIONS, CdBase, cd_completion_base, cd_suggestions, resolve_folder_input,
-};
+use trunkr_core::folder_input::{completion, resolve_folder_input};
 use trunkr_core::home::short_path;
-use trunkr_core::pane_names::{SESSION_COLORS, session_rgba};
+use trunkr_core::layout::Rect;
+use trunkr_core::path_links::is_network_path;
 use trunkr_core::permission_mode::{self, BYPASS, MODES};
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::projects::free_name;
 use trunkr_core::sftp::visible_name;
-use trunkr_core::shell::{shell_choices, shell_label};
+use trunkr_core::shell::start_command_lines;
 use trunkr_core::ssh::Target;
 use trunkr_core::wizard::{
-    Cells, PRESETS, PaneMeta, account_value, apply_ssh_group, clamp_dim, group_pane_count,
-    slice_cells, ssh_panes, ssh_ref_json, summary_line, target_value,
+    Cells, PRESETS, PaneMeta, SavedPane, apply_ssh_group, clamp_dim, grid_rects, group_pane_count,
+    runs_on, slice_cells, ssh_ref_json,
 };
-use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    Button, ButtonVariant, MenuFamily, MenuItem, Size, TextArea, TextField, TextFieldEvent,
-    TextFieldOptions, chrome, hsla, info_tip, open_dropdown, tabbing, ui_font,
+    Button, ButtonVariant, MenuFamily, MenuItem, Problem, Select, SelectEvent, Size, TextArea,
+    TextField, TextFieldEvent, TextFieldOptions, chrome, cut_text, hsla, info_tip, mono_font,
+    open_dropdown, segmented, tabbing, ui_font,
 };
 
-// `--actions wizard::Next` walks the steps for a screenshot, as the Next button does. The others
-// are the cd line's keys while it shows suggestions.
-actions!(wizard, [Next, CdUp, CdDown, CdTab, CdEscape]);
+use crate::workspace::projects::subfolders;
 
-const CD_CONTEXT: &str = "WizardCd";
+actions!(wizard, [FolderUp, FolderDown, FolderTab, FolderEscape]);
 
-/// The cd line's keys. A text field passes ↑↓ on (it has one line) and knows no Tab or Esc, so
-/// these come next.
+const FOLDER_CONTEXT: &str = "WizardFolder";
+
+/// The folder field's keys while it shows suggestions. A text field passes ↑↓ on (it has one line)
+/// and knows no Tab or Esc, so these come next.
 pub fn bindings() -> Vec<KeyBinding> {
-    let c = Some(CD_CONTEXT);
+    let c = Some(FOLDER_CONTEXT);
     vec![
-        KeyBinding::new("up", CdUp, c),
-        KeyBinding::new("down", CdDown, c),
-        KeyBinding::new("tab", CdTab, c),
-        KeyBinding::new("escape", CdEscape, c),
+        KeyBinding::new("up", FolderUp, c),
+        KeyBinding::new("down", FolderDown, c),
+        KeyBinding::new("tab", FolderTab, c),
+        KeyBinding::new("escape", FolderEscape, c),
     ]
 }
 
-const FOLDER_HINT: &str =
-    "Type cd .., cd src or cd ~ and press Enter. The folder above moves with it.";
 const WINDOWS: bool = cfg!(windows);
 /// The page's width and its padding above the head.
 const WIDTH: f32 = 860.0;
 /// What the page keeps free at its sides where it has less room than that.
 const SIDE: f32 = 24.0;
-const PAD_TOP: f32 = 56.0;
-/// How long the Copy button says "Copied".
-const COPIED: Duration = Duration::from_millis(1200);
-/// The placeholder of a local pane's own command.
-const LOCAL_PANE_HINT: &str = "instead of the tab's own, for this pane";
-/// The placeholder of a "Run on open" box (the wizard's and Settings').
+const PAD_TOP: f32 = 48.0;
+/// Between the page's parts, and between two that stand side by side.
+const GAP: f32 = 22.0;
+/// The least width of a part that stands beside another; with less room it goes below.
+const PART: f32 = 300.0;
+/// How tall the picture of the tab is.
+const PICTURE_H: f32 = 300.0;
+/// A pane that takes less of the tab than this, either way, shows its number alone.
+const SMALL: f32 = 0.2;
+/// The list of servers gets a search over it from this many on.
+const MANY: usize = 12;
+/// The placeholder of a "Run on open" box (this page's and Settings').
 pub(crate) const COMMANDS_EXAMPLE: &str = "one command per line, e.g.\ncd apps/web\nnpm run dev";
+/// What the command of every pane is about.
+const RUNS_TIP: &str = "One command per line, run in order when the tab opens. A pane on a server runs \
+    only its own.";
 
 /// The Mode menu of a command whose `claude` lines run in mode `now` (#681; Mixed ticks none), the
 /// wizard's and Settings'. `pick` gets the mode clicked.
@@ -120,13 +124,13 @@ pub(crate) fn ask_bypass(
 ) {
     let body = "Claude Code then skips every permission question: any tool or command runs \
         without asking.";
-    trunkr_ui::confirm(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", answer);
+    trunkr_ui::agree(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", answer);
 }
 
 /// A target as a leaf stores it (`{kind, ...}`), and its name.
 pub type Pick = (Value, String);
 
-/// What the wizard offers per pane, read from the config when it opens.
+/// What the page offers per pane, read from the config when it opens.
 #[derive(Default)]
 pub struct Pickers {
     pub targets: Vec<Target>,
@@ -147,9 +151,10 @@ pub struct WizardStart {
     pub folder: String,
     /// The names a new saved tab cannot have.
     pub taken: Vec<String>,
-    /// The name of the saved tab being edited, and its command.
+    /// The name of the saved tab being edited, its command and its panes.
     pub name: String,
     pub start_command: String,
+    pub panes: Vec<SavedPane>,
 }
 
 /// A new saved tab, as the page was left.
@@ -165,13 +170,26 @@ pub struct Create {
     pub picked: Vec<String>,
 }
 
-/// A saved tab's other command.
+/// A saved tab's other commands.
 pub struct Save {
     pub id: String,
     pub start_command: String,
-    /// What the command field showed when the wizard opened: only another one was typed there
+    /// What the command field showed when the page opened: only another one was typed there
     /// (#500), whatever a sync stored meanwhile.
     pub shown_command: String,
+    /// The panes whose own command is another one now.
+    pub panes: Vec<PaneCommand>,
+}
+
+/// What a pane of a saved tab runs from now on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneCommand {
+    /// Its leaf's id.
+    pub leaf: String,
+    /// Blank: what the tab runs.
+    pub command: String,
+    /// The user typed it here, so it runs here; a Mode pick alone types nothing (#742).
+    pub typed: bool,
 }
 
 pub enum WizardEvent {
@@ -181,32 +199,21 @@ pub enum WizardEvent {
     Close,
 }
 
+/// A "Run on open" box: every pane's, or the chosen one's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Step {
-    Basics,
-    Panes,
-    Commands,
+enum Runs {
+    Tab,
+    Pane,
 }
 
-impl Step {
-    fn label(self) -> &'static str {
-        match self {
-            Step::Basics => "Basics",
-            Step::Panes => "Layout",
-            Step::Commands => "Commands",
-        }
-    }
-}
-
-/// Which folder field a path came from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
-    Folder,
-    Cd,
+/// The chosen pane's two lists, made anew for each pane: a select has one choice.
+struct Picks {
+    server: Option<Entity<Select>>,
+    account: Option<Entity<Select>>,
+    _events: Vec<Subscription>,
 }
 
 pub struct Wizard {
-    title: &'static str,
     /// The saved tab being edited; `None` while one is made.
     editing: Option<String>,
     /// [`WizardStart::fixed`].
@@ -214,47 +221,44 @@ pub struct Wizard {
     /// What the line under the title says: which tab it is, and where.
     about: String,
     taken: Vec<String>,
-    step: Step,
     pickers: Pickers,
     name: Entity<TextField>,
-    /// The folder the wizard stands in: always a real one.
+    /// The folder the tab will stand in: always a real one.
     folder: String,
     folder_field: Entity<TextField>,
-    cd_field: Entity<TextField>,
-    /// The field a folder was not found from, and the folder.
-    not_found: Option<(Source, String)>,
+    /// The folder typed is not there.
+    problem: Problem,
     /// Counts folder checks, so an old answer never lands over a newer input.
     check_seq: u64,
     checking: bool,
-    /// The step Next goes to once the folder check in flight says yes.
-    after_check: Option<Step>,
-    /// The cd line's suggestions: the whole line each would make, and the name it shows.
+    /// The tab is made as soon as the folder check in flight says yes.
+    create_after: bool,
+    /// The folder field's suggestions: the whole path each would make, and the name it shows.
     suggestions: Vec<(String, String)>,
     suggestion: Option<usize>,
-    /// The folder last listed for suggestions, and its subfolders.
-    listing: Option<(String, Vec<String>)>,
     list_seq: u64,
-    copied: bool,
+    /// The size is not one of [`PRESETS`], or its fields were asked for.
+    custom: bool,
     rows: usize,
     cols: usize,
     rows_field: Entity<TextField>,
     cols_field: Entity<TextField>,
+    /// The panes of the tab being edited; none while one is made.
+    saved: Vec<SavedPane>,
     cells: Cells,
-    selected: usize,
-    /// The pane whose (still empty) run-on-open box was opened by hand.
-    cmd_open: Option<usize>,
+    /// The pane the form is about; `None`: all of them.
+    chosen: Option<usize>,
+    picks: Picks,
     pane_name: Entity<TextField>,
     pane_cmd: Entity<TextArea>,
     start: Entity<TextArea>,
-    /// What `start` showed when the wizard opened ([`Save::shown_command`]), or after a Mode
+    /// What `start` showed when the page opened ([`Save::shown_command`]), or after a Mode
     /// pick on a command not confirmed here (#742).
     shown_command: String,
     /// [`Create::picked`].
     picked: Vec<String>,
     focus: FocusHandle,
     scroll: gpui::ScrollHandle,
-    /// A step changed: the keyboard goes to the wizard, off a field the new step does not show.
-    refocus: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -283,12 +287,14 @@ fn clip(s: &str, n: usize) -> String {
 
 /// The longest name the page keeps.
 const MAX_NAME: usize = 64;
+/// The longest name a pane keeps.
+const MAX_PANE_NAME: usize = 32;
 
 /// Under the name field while it is longer than [`MAX_NAME`] (#1184).
 const NAME_TOO_LONG: &str = "At most 64 characters: the rest is cut";
 
-/// The name the wizard saves for what was typed: trimmed, cut to [`MAX_NAME`], and no space the
-/// cut leaves at the end (#1184).
+/// The name kept for what was typed: trimmed, cut to [`MAX_NAME`], and no space the cut leaves at
+/// the end (#1184).
 fn kept_name(typed: &str) -> String {
     clip(typed.trim(), MAX_NAME).trim_end().to_owned()
 }
@@ -305,7 +311,6 @@ impl Wizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = if editing.is_some() { "Edit commands" } else { "New saved tab" };
         let (rows, cols) = (2, 2);
         // The name it gets without one: as long as the folder is not known, only where from.
         let unnamed = match start.fixed {
@@ -318,18 +323,12 @@ impl Wizard {
         let about: Vec<String> = about.into_iter().filter(|part| !part.is_empty()).collect();
         let about = if start.fixed { about.join(" \u{b7} ") } else { String::new() };
         let folder_field = field(Size::Regular, "", &start.folder, cx);
-        let cd_field = field(Size::Regular, "cd ..", "", cx);
         let rows_field = field(Size::Compact, "", &rows.to_string(), cx);
         let cols_field = field(Size::Compact, "", &cols.to_string(), cx);
         let pane_name = field(Size::Regular, "Name", "", cx);
-        // Pane 1 is selected and local until a pick says otherwise (`load_pane`).
-        let pane_cmd = cx.new(|cx| {
-            let mut area = TextArea::new(3, "", cx);
-            area.set_placeholder(LOCAL_PANE_HINT.into(), cx);
-            area
-        });
+        let pane_cmd = cx.new(|cx| TextArea::new(3, "", cx));
         let start_area = cx.new(|cx| {
-            let mut area = TextArea::new(4, &start.start_command, cx);
+            let mut area = TextArea::new(5, &start.start_command, cx);
             area.set_placeholder(COMMANDS_EXAMPLE.into(), cx);
             area
         });
@@ -343,51 +342,42 @@ impl Wizard {
                 }
             }),
             cx.subscribe(&name, |this, _, e: &TextFieldEvent, cx| match e {
-                TextFieldEvent::Submit => this.next(cx),
+                TextFieldEvent::Submit => this.submit(cx),
                 // Its hint comes and goes with the length (#1184).
                 TextFieldEvent::Changed => cx.notify(),
             }),
-            cx.subscribe(&folder_field, |this, field, e: &TextFieldEvent, cx| {
-                if *e == TextFieldEvent::Submit {
-                    this.apply(&text_of(&field, cx), Source::Folder, cx);
-                }
-            }),
-            cx.subscribe(&cd_field, |this, field, e: &TextFieldEvent, cx| match e {
+            cx.subscribe(&folder_field, |this, _, e: &TextFieldEvent, cx| match e {
                 TextFieldEvent::Changed => this.suggest(cx),
-                // Enter on a suggestion fills the line with it; else it runs the cd.
+                // Enter on a suggestion fills the field with it.
                 TextFieldEvent::Submit => match this.suggestion {
                     Some(i) => this.fill(i, cx),
-                    None => {
-                        this.suggestions.clear();
-                        this.apply(&text_of(&field, cx), Source::Cd, cx);
-                    }
+                    None => this.submit(cx),
                 },
             }),
-            // The list covers the actions: it goes with the keyboard. gpui calls this while it
+            // The list covers what is below it: it goes with the keyboard. gpui calls this while it
             // draws, where a notify draws nothing, so the next frame draws it gone.
-            cx.on_blur(&cd_field.focus_handle(cx), window, |this, window, cx| {
+            cx.on_blur(&folder_field.focus_handle(cx), window, |this, window, cx| {
                 this.close_suggestions(cx);
                 let view = cx.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(view));
             }),
             cx.subscribe(&rows_field, |this, field, _: &TextFieldEvent, cx| {
-                this.rows = clamp_dim(&text_of(&field, cx));
-                this.fit_selection(cx);
+                this.resize(clamp_dim(&text_of(&field, cx)), this.cols, cx);
             }),
             cx.subscribe(&cols_field, |this, field, _: &TextFieldEvent, cx| {
-                this.cols = clamp_dim(&text_of(&field, cx));
-                this.fit_selection(cx);
+                this.resize(this.rows, clamp_dim(&text_of(&field, cx)), cx);
             }),
-            cx.subscribe(&pane_name, |this, field, e: &TextFieldEvent, cx| {
-                if *e == TextFieldEvent::Changed {
-                    let text = clip(&text_of(&field, cx), 32);
+            cx.subscribe(&pane_name, |this, field, e: &TextFieldEvent, cx| match e {
+                TextFieldEvent::Submit => this.submit(cx),
+                TextFieldEvent::Changed => {
+                    let text = clip(&text_of(&field, cx), MAX_PANE_NAME);
                     this.edit_pane(cx, |m| m.name = (!text.is_empty()).then_some(text));
                 }
             }),
             cx.subscribe(&pane_cmd, |this, area, e: &TextFieldEvent, cx| {
                 if *e == TextFieldEvent::Changed {
                     let text = area.read(cx).text(cx).to_string();
-                    let on_connect = this.on_connect(this.selected);
+                    let on_connect = this.chosen.and_then(|i| this.on_connect(i));
                     // The profile's own command is not stored: the pane then follows the profile.
                     // Compared as typed: the field changes a synced one's line breaks (#500).
                     let profile = on_connect.as_deref().unwrap_or_default();
@@ -401,35 +391,33 @@ impl Wizard {
             None => name.focus_handle(cx),
         };
         window.focus(&focus, cx);
-        let step = steps(editing.is_some(), start.fixed)[0];
+        let own = |(i, pane): (usize, &SavedPane)| (i, pane.meta.clone());
+        let cells = start.panes.iter().enumerate().map(own).filter(|(_, m)| !m.is_empty());
         Wizard {
-            title,
             editing,
             fixed: start.fixed,
             about,
             taken: start.taken,
-            step,
             pickers,
             name,
             folder: start.folder,
             folder_field,
-            cd_field,
-            not_found: None,
+            problem: Problem::default(),
             check_seq: 0,
             checking: false,
-            after_check: None,
+            create_after: false,
             suggestions: Vec::new(),
             suggestion: None,
-            listing: None,
             list_seq: 0,
-            copied: false,
+            custom: false,
             rows,
             cols,
             rows_field,
             cols_field,
-            cells: Cells::new(),
-            selected: 0,
-            cmd_open: None,
+            cells: cells.collect(),
+            saved: start.panes,
+            chosen: None,
+            picks: Picks { server: None, account: None, _events: Vec::new() },
             pane_name,
             pane_cmd,
             start: start_area,
@@ -437,72 +425,62 @@ impl Wizard {
             picked: Vec::new(),
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
-            refocus: false,
             _subscriptions: subscriptions,
         }
     }
 
-    fn steps(&self) -> &'static [Step] {
-        steps(self.editing.is_some(), self.fixed)
-    }
-
-    fn at(&self) -> usize {
-        self.steps().iter().position(|s| *s == self.step).unwrap_or(0)
-    }
-
-    /// The next step, or the main action on the last one.
-    fn next(&mut self, cx: &mut Context<Self>) {
-        match self.steps().get(self.at() + 1) {
-            Some(&step) => self.go(step, cx),
-            None => self.submit(cx),
-        }
-    }
-
-    fn on_next(&mut self, _: &Next, _: &mut Window, cx: &mut Context<Self>) {
-        self.next(cx);
-    }
-
-    /// Leaving Basics waits for the folder: typed text is checked first, and a folder that is not
-    /// there keeps the wizard here with the error in view.
-    fn go(&mut self, step: Step, cx: &mut Context<Self>) {
-        if self.step == Step::Basics && step != Step::Basics {
-            let typed = text_of(&self.folder_field, cx);
-            if typed != self.folder {
-                self.apply(&typed, Source::Folder, cx);
-            }
-            if self.checking {
-                self.after_check = Some(step);
-                return;
-            }
-            if matches!(self.not_found, Some((Source::Folder, _))) {
-                return;
-            }
-        }
-        self.step = step;
-        self.refocus = true;
-        cx.notify();
-    }
-
+    /// Creates or saves. A folder typed but not looked at yet is looked at first; one that is not
+    /// there keeps the page open and says so.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = &self.editing {
+            let save = Save {
+                id: id.clone(),
+                start_command: self.start.read(cx).text(cx).trim().to_owned(),
+                shown_command: self.shown_command.clone(),
+                panes: self.changed_panes(),
+            };
+            return cx.emit(WizardEvent::Save(save));
+        }
+        let typed = text_of(&self.folder_field, cx);
+        if !self.fixed && typed != self.folder && !self.checking {
+            self.look(&typed, cx);
+        }
+        if self.checking {
+            self.create_after = true;
+            return;
+        }
+        if self.problem.is_set() {
+            return;
+        }
         let typed = kept_name(&text_of(&self.name, cx));
         let named = || default_name(&self.folder, &self.taken);
         let command = self.start.read(cx).text(cx).trim().to_owned();
-        let event = match &self.editing {
-            Some(id) => WizardEvent::Save(Save {
-                id: id.clone(),
-                start_command: command,
-                shown_command: self.shown_command.clone(),
-            }),
-            None => WizardEvent::Create(Create {
-                name: if typed.is_empty() { named() } else { typed },
-                folder: self.folder.clone(),
-                grid: (self.rows, self.cols),
-                start_command: Some(command).filter(|c| !c.is_empty()),
-                cells: slice_cells(&self.cells, self.rows, self.cols),
-                picked: self.picked.clone(),
-            }),
+        cx.emit(WizardEvent::Create(Create {
+            name: if typed.is_empty() { named() } else { typed },
+            folder: self.folder.clone(),
+            grid: (self.rows, self.cols),
+            start_command: Some(command).filter(|c| !c.is_empty()),
+            cells: slice_cells(&self.cells, self.rows, self.cols),
+            picked: self.picked.clone(),
+        }));
+    }
+
+    /// The panes of the edited tab that run something else now than when the page opened.
+    fn changed_panes(&self) -> Vec<PaneCommand> {
+        let changed = |(i, pane): (usize, &SavedPane)| {
+            let own = |meta: Option<&PaneMeta>| meta.and_then(|m| m.start_command.clone());
+            let (before, now) = (own(Some(&pane.meta)), own(self.cells.get(&i)));
+            // What it runs, its server's own command where it has none.
+            let runs =
+                |own: &Option<String>| own.clone().or(self.on_connect(i)).unwrap_or_default();
+            if pane.shows.is_some() || !edited(&runs(&before), &runs(&now)) {
+                return None;
+            }
+            let command = now.unwrap_or_default().trim().to_owned();
+            let typed = !self.picked.iter().any(|p| !edited(p, &command));
+            Some(PaneCommand { leaf: pane.leaf.clone(), command, typed })
         };
-        cx.emit(event);
+        self.saved.iter().enumerate().filter_map(changed).collect()
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -511,138 +489,103 @@ impl Wizard {
 
     // ---- the folder ----
 
-    /// What was typed into a folder field (or picked), as the folder: resolved here, checked on
-    /// disk off the UI thread. A cd moves from where the wizard stands, and one into nothing leaves
-    /// the folder as it was.
-    fn apply(&mut self, raw: &str, from: Source, cx: &mut Context<Self>) {
-        let folder = self.folder.clone();
-        if from == Source::Cd {
-            self.folder_field.update(cx, |f, cx| f.set_text(&folder, cx));
-        }
+    /// Looks whether the folder typed (or picked) is there, off the UI thread; only then it is the
+    /// tab's.
+    fn look(&mut self, raw: &str, cx: &mut Context<Self>) {
         self.check_seq += 1;
-        // Newer input drops the step a check was waited for: `go` asks again after this.
-        self.after_check = None;
+        // Newer input drops the create a look was waited for.
+        self.create_after = false;
+        self.checking = false;
+        self.close_suggestions(cx);
         let seq = self.check_seq;
-        let target = resolve_folder_input(raw, &folder, &self.pickers.home, WINDOWS);
-        let Some(target) = target.filter(|t| *t != folder) else {
-            self.folder_field.update(cx, |f, cx| f.set_text(&folder, cx));
-            if from == Source::Cd {
-                self.cd_field.update(cx, |f, cx| f.set_text("", cx));
-            }
-            self.set_not_found(None, cx);
-            self.checking = false;
-            cx.notify();
-            return;
+        let target = resolve_folder_input(raw, &self.folder, &self.pickers.home, WINDOWS);
+        let Some(target) = target else {
+            return self.set_missing(Some(raw.trim()), cx);
         };
-        if from == Source::Folder {
-            self.folder_field.update(cx, |f, cx| f.set_text(&target, cx));
-        }
         self.checking = true;
+        self.folder_field.update(cx, |f, cx| f.set_text(&target, cx));
         let path = target.clone();
         let task = cx.background_executor().spawn(async move { Path::new(&path).is_dir() });
         cx.spawn(async move |this, cx| {
             let ok = task.await;
-            let _ = this.update(cx, |w, cx| w.checked(seq, target, from, ok, cx));
+            let _ = this.update(cx, |w, cx| w.looked(seq, target, ok, cx));
         })
         .detach();
     }
 
-    fn checked(
-        &mut self,
-        seq: u64,
-        target: String,
-        from: Source,
-        ok: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn looked(&mut self, seq: u64, target: String, ok: bool, cx: &mut Context<Self>) {
         if seq != self.check_seq {
             return;
         }
         self.checking = false;
+        let create = std::mem::take(&mut self.create_after);
+        self.set_missing((!ok).then_some(target.as_str()), cx);
         if ok {
-            self.folder_field.update(cx, |f, cx| f.set_text(&target, cx));
-            if from == Source::Cd {
-                self.cd_field.update(cx, |f, cx| f.set_text("", cx));
-            }
             self.folder = target;
-            self.set_not_found(None, cx);
-        } else {
-            self.set_not_found(Some((from, target)), cx);
+            if create {
+                self.submit(cx);
+            }
         }
-        // A failed cd leaves the folder where it was: nothing to hold Basics for.
-        if let Some(step) = self.after_check.take()
-            && (ok || from == Source::Cd)
-        {
-            self.step = step;
-            self.refocus = true;
+    }
+
+    /// The field turns red over a folder that is not there.
+    fn set_missing(&mut self, folder: Option<&str>, cx: &mut Context<Self>) {
+        match folder {
+            Some("") => self.problem.set("Type a folder"),
+            Some(folder) => self.problem.set(format!("Folder not found: {folder}")),
+            None => self.problem.clear(),
         }
+        self.folder_field.update(cx, |f, cx| f.set_invalid(folder.is_some(), cx));
         cx.notify();
     }
 
-    /// The field a folder was not found from turns red.
-    fn set_not_found(&mut self, not_found: Option<(Source, String)>, cx: &mut Context<Self>) {
-        let from = not_found.as_ref().map(|(from, _)| *from);
-        self.folder_field.update(cx, |f, cx| f.set_invalid(from == Some(Source::Folder), cx));
-        self.cd_field.update(cx, |f, cx| f.set_invalid(from == Some(Source::Cd), cx));
-        self.not_found = not_found;
-    }
-
-    /// The cd line's suggestions for what is typed: the subfolders that fit the half-typed name,
-    /// one listing per folder.
+    /// The subfolders that complete what was typed.
     fn suggest(&mut self, cx: &mut Context<Self>) {
         self.list_seq += 1;
         let seq = self.list_seq;
-        let raw = text_of(&self.cd_field, cx);
-        let Some(base) = cd_completion_base(&raw, &self.folder, &self.pickers.home, WINDOWS) else {
-            self.show_suggestions(&raw, None, cx);
-            return;
-        };
-        if self.listing.as_ref().is_some_and(|(dir, _)| *dir == base.dir) {
-            self.show_suggestions(&raw, Some(base), cx);
-            return;
+        let raw = text_of(&self.folder_field, cx);
+        // Written by the page, not typed.
+        if raw == self.folder || self.checking {
+            return self.close_suggestions(cx);
         }
-        let dir = base.dir.clone();
-        let task = cx.background_executor().spawn(async move { subfolders(&dir) });
+        if self.problem.is_set() {
+            self.set_missing(None, cx);
+        }
+        let base = completion(&raw, &self.folder, &self.pickers.home, WINDOWS);
+        let Some(base) = base.filter(|base| !is_network_path(&base.dir)) else {
+            return self.close_suggestions(cx);
+        };
+        let (dir, prefix) = (base.dir, base.prefix);
+        let task = cx.background_executor().spawn(async move { subfolders(&dir, &prefix) });
         cx.spawn(async move |this, cx| {
-            let names = task.await;
+            let found = task.await;
             let _ = this.update(cx, |w, cx| {
-                if seq == w.list_seq {
-                    w.listing = Some((base.dir.clone(), names));
-                    w.show_suggestions(&raw, Some(base), cx);
+                if seq != w.list_seq {
+                    return;
                 }
+                let name = |folder: &str| {
+                    Path::new(folder).file_name().map(|n| n.to_string_lossy().into_owned())
+                };
+                let names = found.iter().filter_map(|f| name(&f.folder));
+                let whole = names.map(|n| (format!("{}{n}", base.lead), n));
+                w.suggestions = whole.filter(|(path, _)| *path != raw).collect();
+                w.suggestion = None;
+                cx.notify();
             });
         })
         .detach();
     }
 
-    fn show_suggestions(&mut self, raw: &str, base: Option<CdBase>, cx: &mut Context<Self>) {
-        let names = self.listing.as_ref().map(|(_, n)| n.as_slice()).unwrap_or_default();
-        self.suggestions = base
-            .map(|b| {
-                let picks = cd_suggestions(&b.prefix, names, CD_SUGGESTIONS);
-                picks
-                    .into_iter()
-                    .map(|n| (format!("{}{n}", b.lead), n))
-                    .filter(|(v, _)| v != raw)
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.suggestion = None;
-        cx.notify();
-    }
-
+    /// Suggestion `index` in the field, open for the next name.
     fn fill(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some((value, _)) = self.suggestions.get(index).cloned() {
-            self.cd_field.update(cx, |f, cx| f.set_text(&value, cx));
+        if let Some((path, _)) = self.suggestions.get(index) {
+            let path = format!("{path}{MAIN_SEPARATOR}");
+            self.folder_field.update(cx, |f, cx| f.set_text(&path, cx));
         }
     }
 
-    fn cd_move(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.suggestions.is_empty() {
-            cx.propagate();
-            return;
-        }
-        let last = self.suggestions.len() - 1;
+    fn move_suggestion(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(last) = self.suggestions.len().checked_sub(1) else { return cx.propagate() };
         self.suggestion = Some(match (down, self.suggestion) {
             (true, None) => 0,
             (true, Some(i)) => (i + 1).min(last),
@@ -651,27 +594,25 @@ impl Wizard {
         cx.notify();
     }
 
-    fn cd_up(&mut self, _: &CdUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.cd_move(false, cx);
+    fn folder_up(&mut self, _: &FolderUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_suggestion(false, cx);
     }
 
-    fn cd_down(&mut self, _: &CdDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.cd_move(true, cx);
+    fn folder_down(&mut self, _: &FolderDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_suggestion(true, cx);
     }
 
-    /// Tab fills the line with the picked (or first) suggestion, like a terminal's Tab.
-    fn cd_tab(&mut self, _: &CdTab, _: &mut Window, cx: &mut Context<Self>) {
+    /// Tab fills the field with the marked (or first) suggestion, like a terminal's Tab.
+    fn folder_tab(&mut self, _: &FolderTab, _: &mut Window, cx: &mut Context<Self>) {
         if self.suggestions.is_empty() {
-            cx.propagate();
-            return;
+            return cx.propagate();
         }
         self.fill(self.suggestion.unwrap_or(0), cx);
     }
 
-    fn cd_escape(&mut self, _: &CdEscape, _: &mut Window, cx: &mut Context<Self>) {
+    fn folder_escape(&mut self, _: &FolderEscape, _: &mut Window, cx: &mut Context<Self>) {
         if self.suggestions.is_empty() {
-            cx.propagate();
-            return;
+            return cx.propagate();
         }
         self.close_suggestions(cx);
     }
@@ -684,30 +625,7 @@ impl Wizard {
         cx.notify();
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.folder.clone()));
-        self.copied = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED).await;
-            let _ = this.update(cx, |w, cx| {
-                w.copied = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Paste only fills the field (#818): Enter or Next checks it, as typed text. Checking at once
-    /// handed a clipboard path (any pane can set one through OSC 52) to the disk before the user
-    /// could read it, and a planted `\\host\share` makes Windows connect to that host.
-    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
-        self.folder_field.update(cx, |f, cx| f.set_text(&text, cx));
-        window.focus(&self.folder_field.focus_handle(cx), cx);
-    }
-
-    fn choose(&mut self, cx: &mut Context<Self>) {
+    fn browse(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -717,79 +635,174 @@ impl Wizard {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |w, cx| w.apply(&path.to_string_lossy(), Source::Folder, cx));
+            let _ = this.update(cx, |w, cx| w.look(&path.to_string_lossy(), cx));
         })
         .detach();
     }
 
     // ---- the panes ----
 
-    fn fit_selection(&mut self, cx: &mut Context<Self>) {
-        let last = self.rows * self.cols - 1;
-        if self.selected > last {
-            self.select(last, cx);
+    /// How many panes the tab has.
+    fn count(&self) -> usize {
+        if self.editing.is_some() { self.saved.len() } else { self.rows * self.cols }
+    }
+
+    fn set_size(&mut self, rows: usize, cols: usize, cx: &mut Context<Self>) {
+        self.custom = !PRESETS.contains(&(rows, cols));
+        self.rows_field.update(cx, |f, cx| f.set_text(&rows.to_string(), cx));
+        self.cols_field.update(cx, |f, cx| f.set_text(&cols.to_string(), cx));
+        self.resize(rows, cols, cx);
+    }
+
+    /// The tab's one pane has the form for itself: what was typed for all of them is its.
+    fn resize(&mut self, rows: usize, cols: usize, cx: &mut Context<Self>) {
+        let alone = self.count() == 1;
+        (self.rows, self.cols) = (rows, cols);
+        let last = self.count() - 1;
+        if last == 0 {
+            let typed = self.start.read(cx).text(cx).to_string();
+            let own = self.cells.get(&0).is_some_and(|m| m.start_command.is_some());
+            if !own && !typed.trim().is_empty() {
+                self.cells.entry(0).or_default().start_command = Some(typed);
+                self.start.update(cx, |area, cx| area.set_text("", cx));
+            }
+            self.show_pane(Some(0), cx);
+        } else if alone {
+            self.show_pane(None, cx);
+        } else if self.chosen.is_some_and(|i| i > last) {
+            self.show_pane(Some(last), cx);
         }
         cx.notify();
     }
 
-    fn set_size(&mut self, rows: usize, cols: usize, cx: &mut Context<Self>) {
-        (self.rows, self.cols) = (rows, cols);
-        self.rows_field.update(cx, |f, cx| f.set_text(&rows.to_string(), cx));
-        self.cols_field.update(cx, |f, cx| f.set_text(&cols.to_string(), cx));
-        self.fit_selection(cx);
-    }
-
-    /// One click lays a whole group over the grid: sized to hold it, a profile per pane in group
+    /// One pick lays a whole group over the grid: sized to hold it, a server per pane in the group's
     /// order, every other pick kept.
     fn apply_group(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some((_, targets)) = self.pickers.groups.get(index) else { return };
         let (rows, cols, cells) = apply_ssh_group(&self.cells, targets);
         self.cells = cells;
         self.set_size(rows, cols, cx);
-        self.select(0, cx);
+        self.show_pane(Some(0), cx);
     }
 
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected = index;
-        self.load_pane(cx);
+    /// Pane `chosen` in the form, or all of them, and the keyboard in its first field.
+    fn choose(&mut self, chosen: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pane(chosen, cx);
+        let first = match (chosen, &self.editing) {
+            (None, _) => self.start.focus_handle(cx),
+            (Some(_), None) => self.pane_name.focus_handle(cx),
+            (Some(_), Some(_)) => self.pane_cmd.focus_handle(cx),
+        };
+        window.focus(&first, cx);
+    }
+
+    fn show_pane(&mut self, chosen: Option<usize>, cx: &mut Context<Self>) {
+        self.chosen = chosen;
+        if let Some(index) = chosen {
+            self.load_pane(index, cx);
+        }
         cx.notify();
     }
 
-    /// The pane bar's fields show the selected pane.
-    fn load_pane(&mut self, cx: &mut Context<Self>) {
-        let meta = self.cells.get(&self.selected).cloned().unwrap_or_default();
-        let on_connect = self.on_connect(self.selected);
-        // An SSH pane's command is typed on the host after login, and an emptied field falls back
-        // to its profile's.
+    /// The form's fields show pane `index`.
+    fn load_pane(&mut self, index: usize, cx: &mut Context<Self>) {
+        let meta = self.cells.get(&index).cloned().unwrap_or_default();
+        let on_connect = self.on_connect(index);
+        // A server's pane types its command there after login, and an emptied field falls back to
+        // the server's own.
         let hint = match (&meta.ssh, &on_connect) {
-            (None, _) => LOCAL_PANE_HINT.to_owned(),
-            (Some(_), Some(c)) => format!("empty = the profile's On connect: {c}"),
-            (Some(_), None) => "typed on the host after login".to_owned(),
+            (None, _) if self.count() == 1 => COMMANDS_EXAMPLE.to_owned(),
+            (None, _) => "Instead of the command for all panes".to_owned(),
+            (Some(_), Some(c)) => format!("Empty: the server's own, {c}"),
+            (Some(_), None) => "Typed on the server after login".to_owned(),
         };
-        let cmd = meta.start_command.or(on_connect).unwrap_or_default();
+        let cmd = meta.start_command.clone().or(on_connect).unwrap_or_default();
         self.pane_name.update(cx, |f, cx| f.set_text(meta.name.as_deref().unwrap_or_default(), cx));
         self.pane_cmd.update(cx, |f, cx| {
             f.set_text(&cmd, cx);
             f.set_placeholder(hint.into(), cx);
         });
+        self.picks = self.picks_of(&meta, cx);
+    }
+
+    /// The chosen pane's lists, as far as there is something to choose. An edit has none: the pane
+    /// may be running.
+    fn picks_of(&self, meta: &PaneMeta, cx: &mut Context<Self>) -> Picks {
+        let mut picks = Picks { server: None, account: None, _events: Vec::new() };
+        if self.editing.is_some() {
+            return picks;
+        }
+        let Pickers { targets, groups, accounts, default_account, .. } = &self.pickers;
+        if !targets.is_empty() {
+            let mut names: Vec<SharedString> = vec!["This computer".into()];
+            names.extend(targets.iter().map(|t| SharedString::from(visible_name(&t.name))));
+            names.extend(groups.iter().map(|(name, targets)| {
+                let count = group_pane_count(targets.len());
+                let panes = if count == 1 { "1 pane".into() } else { format!("{count} panes") };
+                let name = visible_name(name);
+                SharedString::from(format!("All of \u{201c}{name}\u{201d} \u{b7} {panes}"))
+            }));
+            let is =
+                |t: &Target| meta.ssh.as_ref().is_some_and(|s| s.0 == ssh_ref_json(&t.reference));
+            let now = targets.iter().position(is).map_or(0, |i| i + 1);
+            let many = names.len() > MANY;
+            let select = cx.new(|cx| {
+                let select = Select::new(Size::Regular, names, now, cx);
+                if many { select.with_search("Search servers", cx) } else { select }
+            });
+            picks._events.push(cx.subscribe(&select, |this, _, SelectEvent::Changed(i), cx| {
+                this.pick_server(*i, cx);
+            }));
+            picks.server = Some(select);
+        }
+        if !accounts.is_empty() {
+            let mut names: Vec<SharedString> =
+                vec![format!("Default ({default_account})").into(), "System".into()];
+            names.extend(accounts.iter().map(|(_, name)| SharedString::from(name.clone())));
+            let now = match &meta.account {
+                None => 0,
+                Some(None) => 1,
+                Some(Some(id)) => accounts.iter().position(|(a, _)| a == id).map_or(0, |i| i + 2),
+            };
+            let select = cx.new(|cx| Select::new(Size::Regular, names, now, cx));
+            picks._events.push(cx.subscribe(&select, |this, _, SelectEvent::Changed(i), cx| {
+                let account = i.checked_sub(1).map(|i| {
+                    let account = i.checked_sub(1).and_then(|i| this.pickers.accounts.get(i));
+                    account.map(|(id, _)| id.clone())
+                });
+                this.edit_pane(cx, |m| m.account = account);
+            }));
+            picks.account = Some(select);
+        }
+        picks
+    }
+
+    /// Entry `index` of the server list: this computer, a server, or a whole group.
+    fn pick_server(&mut self, index: usize, cx: &mut Context<Self>) {
+        let servers = self.pickers.targets.len();
+        if index > servers {
+            return self.apply_group(index - servers - 1, cx);
+        }
+        let target = index.checked_sub(1).and_then(|i| self.pickers.targets.get(i));
+        let ssh = target.map(|t| (ssh_ref_json(&t.reference), t.name.clone()));
+        // What the field shows of the server before is not this one's.
+        self.edit_pane(cx, |m| m.ssh = ssh);
+        if let Some(chosen) = self.chosen {
+            self.load_pane(chosen, cx);
+        }
     }
 
     fn edit_pane(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PaneMeta)) {
-        let mut meta = self.cells.remove(&self.selected).unwrap_or_default();
+        let Some(chosen) = self.chosen else { return };
+        let mut meta = self.cells.remove(&chosen).unwrap_or_default();
         change(&mut meta);
         if !meta.is_empty() {
-            self.cells.insert(self.selected, meta);
+            self.cells.insert(chosen, meta);
         }
         cx.notify();
     }
 
-    /// A pick from a chip's menu: the pane changes, and the bar shows it.
-    fn pick(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PaneMeta)) {
-        self.edit_pane(cx, change);
-        self.load_pane(cx);
-    }
-
-    /// The selected pane's profile's "On connect, run".
+    /// What the server of pane `index` runs on its own ("On connect").
     fn on_connect(&self, index: usize) -> Option<String> {
         let (reference, _) = self.cells.get(&index)?.ssh.as_ref()?;
         let target =
@@ -797,100 +810,26 @@ impl Wizard {
         target.init_command.clone()
     }
 
-    fn chip_menu(&self, at: Point<Pixels>, key: Chip, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let meta = self.cells.get(&self.selected).cloned().unwrap_or_default();
-        let item = |name: String, current: bool, change: Box<dyn Fn(&mut PaneMeta)>| {
-            let this = this.clone();
-            MenuItem::item(name, move |_, cx| {
-                let _ = this.update(cx, |w, cx| w.pick(cx, &change));
-            })
-            .current(current)
-        };
-        let items: Vec<MenuItem> = match key {
-            Chip::WorkspaceMode | Chip::PaneMode => {
-                let text = self.mode_area(key).read(cx).text(cx);
-                let now = permission_mode::mode_of(&text).unwrap_or_default().to_owned();
-                let this = this.clone();
-                return permission_menu(&now, at, window, cx, move |mode, window, cx| {
-                    let _ = this.update(cx, |w, cx| w.pick_mode(key, mode, window, cx));
-                });
-            }
-            Chip::Color => {
-                let this = this.clone();
-                let (hexes, colours): (Vec<&'static str>, Vec<_>) =
-                    SESSION_COLORS.iter().filter_map(|c| Some((*c, session_rgba(c)?))).unzip();
-                vec![MenuItem::swatches(colours, move |index, _, cx| {
-                    let colour = index.and_then(|i| hexes.get(i)).map(|c| c.to_string());
-                    let _ = this.update(cx, |w, cx| w.pick(cx, |m| m.color = colour));
-                })]
-            }
-            Chip::Target => {
-                let mut items = vec![item(
-                    "Local terminal".into(),
-                    meta.ssh.is_none(),
-                    Box::new(|m| m.ssh = None),
-                )];
-                for t in &self.pickers.targets {
-                    let pick = (ssh_ref_json(&t.reference), t.name.clone());
-                    let current = meta.ssh.as_ref().is_some_and(|(r, _)| *r == pick.0);
-                    let name = format!("\u{21c5} {}", t.name);
-                    items.push(item(name, current, Box::new(move |m| m.ssh = Some(pick.clone()))));
-                }
-                items
-            }
-            Chip::Account => {
-                let mut items = vec![
-                    item(
-                        format!("Default ({})", self.pickers.default_account),
-                        meta.account.is_none(),
-                        Box::new(|m| m.account = None),
-                    ),
-                    item(
-                        "System".into(),
-                        meta.account == Some(None),
-                        Box::new(|m| m.account = Some(None)),
-                    ),
-                ];
-                for (id, name) in &self.pickers.accounts {
-                    let current = meta.account == Some(Some(id.clone()));
-                    let id = id.clone();
-                    items.push(item(
-                        name.clone(),
-                        current,
-                        Box::new(move |m| m.account = Some(Some(id.clone()))),
-                    ));
-                }
-                items
-            }
-            Chip::Shell => shell_choices(meta.shell.as_deref(), WINDOWS)
-                .into_iter()
-                .map(|(kind, name, current)| {
-                    item(name, current, Box::new(move |m| m.shell = kind.clone()))
-                })
-                .collect(),
-        };
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
+    fn box_of(&self, which: Runs) -> &Entity<TextArea> {
+        if which == Runs::Pane { &self.pane_cmd } else { &self.start }
     }
 
-    /// The field a Mode chip is for: the selected pane's command or the workspace's.
-    fn mode_area(&self, which: Chip) -> &Entity<TextArea> {
-        if matches!(which, Chip::PaneMode) { &self.pane_cmd } else { &self.start }
-    }
-
-    /// Mode `mode` picked for the `claude` line in `which`'s field (#681): written into it. A
+    /// Mode `mode` picked for the `claude` line in `which` box (#681): written into it. A
     /// pick never confirms on its own (#742): a command not confirmed here and not typed here (a
-    /// synced one as it came, an SSH profile's On connect) still waits for its card once saved.
-    fn pick_mode(&self, which: Chip, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let area = self.mode_area(which).clone();
+    /// synced one as it came, a server's On connect) still waits for its card once saved.
+    fn pick_mode(&self, which: Runs, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let area = self.box_of(which).clone();
         let text = area.read(cx).text(cx).to_string();
         let before = match which {
-            Chip::PaneMode => self.on_connect(self.selected).unwrap_or_default(),
-            _ => self.shown_command.clone(),
+            Runs::Pane => self.chosen.and_then(|i| {
+                let saved = self.saved.get(i).and_then(|p| p.meta.start_command.clone());
+                saved.or_else(|| self.on_connect(i))
+            }),
+            Runs::Tab => Some(self.shown_command.clone()),
         };
+        let before = before.unwrap_or_default();
         // A pane's command an earlier pick alone made is no more typed than the one it came from.
-        let picked =
-            matches!(which, Chip::PaneMode) && self.picked.iter().any(|p| !edited(p, &text));
+        let picked = which == Runs::Pane && self.picked.iter().any(|p| !edited(p, &text));
         let keep = crate::config::confirmed(cx, &text) || (edited(&before, &text) && !picked);
         let this = cx.weak_entity();
         pick_permission_mode(&text, mode, window, cx, move |next, _, cx| {
@@ -898,38 +837,15 @@ impl Wizard {
             if keep {
                 return;
             }
-            // Later: without the warning, the pick runs while the wizard is being updated.
+            // Later: without the warning, the pick runs while the page is being updated.
             let shown = area.read(cx).text(cx).to_string();
             cx.defer(move |cx| {
                 let _ = this.update(cx, |w, _| match which {
-                    Chip::PaneMode => w.picked.push(shown),
-                    _ => w.shown_command = shown,
+                    Runs::Pane => w.picked.push(shown),
+                    Runs::Tab => w.shown_command = shown,
                 });
             });
         });
-    }
-
-    /// The Mode chip of `which`'s field, while it has a `claude` line.
-    fn mode_chip(
-        &self,
-        id: &'static str,
-        which: Chip,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let text = self.mode_area(which).read(cx).text(cx);
-        let mode = permission_mode::mode_of(&text)?;
-        let value = (permission_mode::label(mode).to_owned(), !mode.is_empty());
-        Some(self.chip(id, Some("Mode"), value, which, t, cx))
-    }
-}
-
-/// The steps it walks, the first of which asks for the name.
-fn steps(editing: bool, fixed: bool) -> &'static [Step] {
-    match (editing, fixed) {
-        (true, _) => &[Step::Commands],
-        (false, true) => &[Step::Panes, Step::Commands],
-        (false, false) => &[Step::Basics, Step::Panes, Step::Commands],
     }
 }
 
@@ -940,43 +856,7 @@ fn default_name(folder: &str, taken: &[String]) -> String {
     free_name(&label_from_cwd(folder), &taken)
 }
 
-/// The names of `dir`'s subfolders: no files, nothing of what is in them.
-fn subfolders(dir: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect()
-}
-
-#[derive(Clone, Copy)]
-enum Chip {
-    Color,
-    Target,
-    Account,
-    Shell,
-    /// Claude Code's permission mode of the workspace's command and of a pane's (#681).
-    WorkspaceMode,
-    PaneMode,
-}
-
 // ---- drawing ----
-
-/// The tooltip of the SSH panes' note: what they run instead, with `runs` (each pane's `who:
-/// command`), the first [`TIP_RUNS`] of them: a tooltip does not scroll.
-fn ssh_note_tip(runs: &[String]) -> String {
-    let why = "After login an SSH pane runs its own Run on open, by default its \
-        profile's On connect command.";
-    let mut shown: Vec<String> = runs.iter().take(TIP_RUNS).cloned().collect();
-    if runs.len() > TIP_RUNS {
-        shown.push(format!("{} more", runs.len() - TIP_RUNS));
-    }
-    if shown.is_empty() { why.into() } else { format!("{why} {}", shown.join(" \u{b7} ")) }
-}
-
-/// How many SSH panes' commands the note's tooltip names.
-const TIP_RUNS: usize = 6;
 
 fn label(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
     div()
@@ -986,624 +866,399 @@ fn label(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
         .child(text.into())
 }
 
+/// A small line under a field.
 fn hint(text: impl Into<SharedString>, error: bool, t: &ChromeTheme) -> Div {
     div()
-        .mt(px(8.0))
         .text_size(px(tokens::UI_FONT_XS))
-        .line_height(relative(1.45))
+        .line_height(relative(tokens::LINE_HEIGHT))
         .text_color(hsla(if error { t.danger } else { t.text_faint }))
         .child(text.into())
 }
 
-/// A card of fields.
-fn card(t: &ChromeTheme) -> Div {
+/// Parts side by side, one below the other where they have no room.
+fn beside() -> Div {
+    div().flex().flex_wrap().items_start().gap(px(GAP))
+}
+
+/// One of the parts of [`beside`].
+fn part() -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .p(px(22.0))
-        .bg(hsla(t.bg_elev))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+        .gap(px(8.0))
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .flex_basis(px(PART))
+        .min_w(px(0.0))
 }
 
-/// A grid size or a group.
-fn preset(
-    id: impl Into<gpui::ElementId>,
-    text: String,
-    active: bool,
-    t: &ChromeTheme,
-) -> Stateful<Div> {
+/// A line of the pane's form: what it is, then its control.
+fn row(name: &'static str, control: impl IntoElement, t: &ChromeTheme) -> Div {
     div()
-        .id(id)
-        .px(px(12.0))
-        .py(px(6.0))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-        .bg(hsla(if active { t.bg_active } else { t.bg }))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(if active { t.text } else { t.text_dim }))
-        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .when(!active, |d| d.hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.bg_active))))
-        .cursor_pointer()
-        .child(text)
-}
-
-/// A chip of the pane bar: `label value ▾`, brighter when it differs from the default.
-fn prop(
-    id: &'static str,
-    key: Option<&str>,
-    value: String,
-    set: bool,
-    t: &ChromeTheme,
-) -> Stateful<Div> {
-    let (text, faint) = if set { (t.text, t.text_dim) } else { (t.text_dim, t.text_faint) };
-    div()
-        .id(id)
         .flex()
-        .flex_none()
         .items_center()
-        .gap(px(6.0))
-        .h(px(tokens::CTL_H))
-        .max_w(px(260.0))
-        .px(px(12.0))
-        .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
-        .cursor_pointer()
-        .text_size(px(tokens::UI_FONT_SM))
-        .whitespace_nowrap()
-        .bg(hsla(t.button()))
-        .text_color(hsla(text))
-        .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
-        .when_some(key, |d, key| d.child(div().text_color(hsla(faint)).child(key.to_owned())))
-        .child(trunkr_ui::cut_text((gpui::ElementId::from(id), "value"), value))
-        .child(div().text_color(hsla(faint)).child("\u{25be}"))
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_none()
+                .w(px(60.0))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_dim))
+                .child(name),
+        )
+        .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
 impl Wizard {
-    fn chip(
-        &self,
-        id: &'static str,
-        key: Option<&str>,
-        (value, set): (String, bool),
-        which: Chip,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        prop(id, key, value, set, t)
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.chip_menu(e.position, which, window, cx);
-                }),
-            )
-    }
-
-    fn render_head(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let at = self.at();
-        // `1 Basics › 2 Layout › 3 Commands`: the current number filled, the done ones quieter.
-        let mut steps = div().ml_auto().flex().items_center().gap(px(10.0));
-        for (i, &step) in self.steps().iter().enumerate() {
-            let on = i == at;
-            let done = i < at;
-            let text = if on {
-                t.text
-            } else if done {
-                t.text_dim
-            } else {
-                t.text_faint
-            };
-            let number = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(18.0))
-                .rounded_full()
-                .text_size(px(tokens::UI_FONT_XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .map(|d| {
-                    if on {
-                        d.bg(hsla(t.text)).text_color(hsla(t.bg))
-                    } else {
-                        d.bg(hsla(t.bg_active))
-                    }
-                })
-                .child((i + 1).to_string());
-            if i > 0 {
-                steps = steps.child(div().text_color(hsla(t.text_faint)).child("\u{203a}"));
-            }
-            steps = steps.child(
-                div()
-                    .id(step.label())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(text))
-                    .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .when(done, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(hsla(t.text)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.go(step, cx)))
-                    })
-                    .child(number)
-                    .child(step.label()),
-            );
-        }
+    fn render_head(&self, t: &ChromeTheme) -> Div {
+        let title = if self.editing.is_some() { "Edit commands" } else { "New saved tab" };
         let title = div()
             .text_size(px(26.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
-            .child(self.title);
-        let head = div().flex().items_center().gap(px(18.0)).child(title);
+            .child(title);
         let about = (!self.about.is_empty()).then(|| {
-            trunkr_ui::cut_text("wiz-about", self.about.clone())
+            cut_text("wiz-about", self.about.clone())
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
         });
-        div()
-            .flex()
-            .flex_col()
-            .child(head.when(self.steps().len() > 1, |head| head.child(steps)))
-            .children(about)
+        div().flex().flex_col().child(title).children(about)
     }
 
-    fn render_name(&self, t: &ChromeTheme, cx: &App) -> Div {
+    /// Its name and, without a project, its folder.
+    fn render_what(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let too_long = text_of(&self.name, cx).trim().chars().count() > MAX_NAME;
-        card(t)
+        let name = part()
             .child(label("Name", t))
             .child(self.name.clone())
-            .when(too_long, |card| card.child(hint(NAME_TOO_LONG, true, t)))
-    }
-
-    fn render_basics(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let message = match &self.not_found {
-            Some((_, path)) => format!("Folder not found: {path}"),
-            None => FOLDER_HINT.to_owned(),
-        };
-        let button = |id: &'static str, text: &'static str| Button::new(id, text);
-        let row = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .min_w(px(0.0))
-            .child(div().flex_1().min_w(px(0.0)).child(self.folder_field.clone()))
-            .child(
-                button("copy", if self.copied { "Copied" } else { "Copy" })
-                    .on_press(cx.listener(|this, _, _, cx| this.copy(cx))),
-            )
-            .child(
-                button("paste", "Paste")
-                    .on_press(cx.listener(|this, _, window, cx| this.paste(window, cx))),
-            )
-            .child(
-                button("choose", "Choose\u{2026}")
-                    .on_press(cx.listener(|this, _, _, cx| this.choose(cx))),
-            );
-        // The context menu's look: rows in `hover`, the popover shadow.
-        let suggestions = (!self.suggestions.is_empty()).then(|| {
-            let hover = t.hover_on(t.bg_elev);
-            let rows = self.suggestions.iter().enumerate().map(|(i, (_, name))| {
-                let sel = self.suggestion == Some(i);
-                div()
-                    .id(("cd-suggestion", i))
-                    .px(px(tokens::MENU_ITEM_PAD_X))
-                    .py(px(tokens::MENU_ITEM_PAD_Y))
-                    .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text))
-                    .when(sel, |d| d.bg(hsla(hover)))
-                    .hover(move |s| s.bg(hsla(hover)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.fill(i, cx);
-                        }),
-                    )
-                    .child(name.clone())
-            });
-            deferred(
-                div()
-                    .debug_selector(|| "cd-suggestions".into())
-                    .on_mouse_down_out(
-                        cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_suggestions(cx)),
-                    )
-                    .absolute()
-                    .top(px(tokens::CTL_H + 4.0))
-                    .left(px(0.0))
-                    .w_full()
-                    .p(px(tokens::MENU_PAD))
-                    .bg(hsla(t.bg_elev))
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                    .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
-                    .occlude()
-                    .children(rows),
-            )
+            .when(too_long, |part| part.child(hint(NAME_TOO_LONG, true, t)));
+        let folder = (!self.fixed).then(|| {
+            let field = div()
+                .relative()
+                .flex_1()
+                .min_w(px(0.0))
+                .key_context(FOLDER_CONTEXT)
+                .on_action(cx.listener(Self::folder_up))
+                .on_action(cx.listener(Self::folder_down))
+                .on_action(cx.listener(Self::folder_tab))
+                .on_action(cx.listener(Self::folder_escape))
+                .child(self.folder_field.clone())
+                .children(self.render_suggestions(t, cx));
+            let choose = Button::new("wiz-choose", "Choose\u{2026}")
+                .on_press(cx.listener(|this, _, _, cx| this.browse(cx)));
+            part()
+                .child(label("Folder", t))
+                .child(div().flex().items_center().gap(px(8.0)).child(field).child(choose))
+                .when(self.problem.is_set(), |part| part.child(self.problem.line(t).mb(px(0.0))))
         });
-        let cd = div()
-            .relative()
-            .key_context(CD_CONTEXT)
-            .on_action(cx.listener(Self::cd_up))
-            .on_action(cx.listener(Self::cd_down))
-            .on_action(cx.listener(Self::cd_tab))
-            .on_action(cx.listener(Self::cd_escape))
-            .child(self.cd_field.clone())
-            .children(suggestions);
-        self.render_name(t, cx).child(label("Folder", t)).child(row).child(cd).child(hint(
-            message,
-            self.not_found.is_some(),
-            t,
-        ))
+        beside().child(name).children(folder)
     }
 
-    fn render_panes(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let mut page = div().flex().flex_col();
-        if self.fixed {
-            page = page.child(self.render_name(t, cx).mb(px(14.0)));
+    /// The folders that complete the path, in a menu's look.
+    fn render_suggestions(
+        &self,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if self.suggestions.is_empty() {
+            return None;
         }
-        if !self.pickers.groups.is_empty() {
-            let chips = self.pickers.groups.iter().enumerate().map(|(i, (name, targets))| {
-                let text = format!("\u{21c5} {name} \u{b7} {}", group_pane_count(targets.len()));
-                preset(("wiz-group", i), text, false, t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_group(i, cx)))
-            });
-            page = page
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
-                        .mb(px(12.0))
-                        .child(
-                            div()
-                                .mr(px(4.0))
-                                .text_size(px(tokens::UI_FONT_XS))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(hsla(t.text_faint))
-                                .child("SSH group"),
-                        )
-                        .children(chips),
+        let hover = t.hover_on(t.bg_elev);
+        let rows = self.suggestions.iter().enumerate().map(|(i, (_, name))| {
+            div()
+                .id(("wiz-suggestion", i))
+                .px(px(tokens::MENU_ITEM_PAD_X))
+                .py(px(tokens::MENU_ITEM_PAD_Y))
+                .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text))
+                .when(self.suggestion == Some(i), |d| d.bg(hsla(t.bg_active)))
+                .hover(move |s| s.bg(hsla(hover)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.fill(i, cx);
+                    }),
                 )
-                .child(
-                    hint(
-                        "Applying a group resizes the grid and gives every pane one profile.",
-                        false,
-                        t,
-                    )
-                    .mt(px(0.0))
-                    .mb(px(12.0)),
-                );
-        }
-        let presets = PRESETS.iter().map(|&(rows, cols)| {
-            let active = (rows, cols) == (self.rows, self.cols);
-            preset(("preset", rows * 100 + cols), format!("{rows}\u{d7}{cols}"), active, t)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_size(rows, cols, cx)))
+                .child(cut_text(("wiz-suggestion-name", i), visible_name(name)))
         });
-        let custom = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .child("custom")
-            .child(div().w(px(46.0)).child(self.rows_field.clone()))
-            .child("\u{d7}")
-            .child(div().w(px(46.0)).child(self.cols_field.clone()));
-        page.child(
-            div().flex().flex_wrap().items_center().gap(px(6.0)).children(presets).child(custom),
-        )
-        .child(
+        let list = div()
+            .debug_selector(|| "wiz-suggestions".into())
+            .on_mouse_down_out(
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_suggestions(cx)),
+            )
+            .absolute()
+            .top(px(tokens::CTL_H + 4.0))
+            .left(px(0.0))
+            .w_full()
+            .p(px(tokens::MENU_PAD))
+            .bg(hsla(t.bg_elev))
+            .border_1()
+            .border_color(hsla(t.border))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
+            .occlude()
+            .children(rows);
+        Some(deferred(list))
+    }
+
+    /// How many panes, one click for the usual sizes.
+    fn render_size(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let size = (self.rows, self.cols);
+        let mut choices: Vec<(SharedString, bool)> = PRESETS
+            .iter()
+            .map(|&(rows, cols)| {
+                let on = !self.custom && size == (rows, cols);
+                ((rows * cols).to_string().into(), on)
+            })
+            .collect();
+        choices.push(("Custom".into(), self.custom));
+        let this = cx.weak_entity();
+        let sizes = segmented("wiz-size", &choices, t, move |index, _, cx| {
+            let _ = this.update(cx, |w, cx| match PRESETS.get(index) {
+                Some(&(rows, cols)) => w.set_size(rows, cols, cx),
+                None => {
+                    w.custom = true;
+                    cx.notify();
+                }
+            });
+        });
+        let custom = self.custom.then(|| {
+            let side = |field: &Entity<TextField>| div().w(px(48.0)).child(field.clone());
             div()
                 .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .mt(px(14.0))
-                .child(self.render_pane_bar(t, cx))
-                .child(self.render_grid(t, cx)),
-        )
-    }
-
-    /// The selected pane's chips (`renderPaneBar`).
-    fn render_pane_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let i = self.selected;
-        let meta = self.cells.get(&i).cloned().unwrap_or_default();
-        let on_connect = self.on_connect(i);
-        let shown =
-            self.cmd_open == Some(i) || meta.start_command.is_some() || on_connect.is_some();
-        let colour = meta.color.as_deref().and_then(session_rgba);
-        let color = div()
-            .id("wiz-color")
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(tokens::CTL_H))
-            .px(px(12.0))
-            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
-            .bg(hsla(t.button()))
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .cursor_pointer()
-            .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.chip_menu(e.position, Chip::Color, window, cx);
-                }),
-            )
-            .child(
-                div()
-                    .size(px(12.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(hsla(t.border_active))
-                    .when_some(colour, |d, c| d.bg(hsla(c))),
-            )
-            .child("Color")
-            .child(div().text_color(hsla(t.text_faint)).child("\u{25be}"));
-        let mut bar = div()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_dim))
+                .child("Rows")
+                .child(side(&self.rows_field))
+                .child(div().ml(px(6.0)).child("Columns"))
+                .child(side(&self.cols_field))
+        });
+        div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
-            .child(div().w(px(160.0)).child(self.pane_name.clone()))
-            .child(color)
-            .child(self.chip(
-                "wiz-target",
-                Some("Target"),
-                target_value(&meta),
-                Chip::Target,
-                t,
-                cx,
-            ))
-            .child(self.chip(
-                "wiz-account",
-                Some("Account"),
-                account_value(&meta, &self.pickers.accounts, &self.pickers.default_account),
-                Chip::Account,
-                t,
-                cx,
-            ));
-        // An SSH pane runs no local shell.
-        if meta.ssh.is_none() {
-            let shell = meta.shell.as_deref().map_or("Default".into(), |k| shell_label(k, WINDOWS));
-            bar = bar.child(self.chip(
-                "wiz-shell",
-                Some("Shell"),
-                (shell, meta.shell.is_some()),
-                Chip::Shell,
-                t,
-                cx,
-            ));
+            .gap(px(14.0))
+            .child(label("Panes", t))
+            .child(sizes)
+            .children(custom)
+    }
+
+    /// The tab as it will look, each pane a click away from its form.
+    fn render_picture(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let rects = match self.editing {
+            Some(_) => self.saved.iter().map(|pane| pane.at).collect(),
+            None => grid_rects(self.rows, self.cols),
+        };
+        let panes: Vec<_> =
+            rects.into_iter().enumerate().map(|(i, at)| self.render_pane(i, at, t, cx)).collect();
+        // The panes keep half of the gap between two free all round.
+        div().relative().mx(px(-3.0)).h(px(PICTURE_H)).children(panes)
+    }
+
+    fn render_pane(&self, i: usize, at: Rect, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let meta = self.cells.get(&i).cloned().unwrap_or_default();
+        let shows = self.saved.get(i).and_then(|pane| pane.shows);
+        let chosen = self.chosen == Some(i);
+        let small = at.w < SMALL || at.h < SMALL;
+        let named = meta.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(visible_name);
+        let name = match named.or_else(|| shows.map(String::from)) {
+            Some(name) => name,
+            None if small => (i + 1).to_string(),
+            None => format!("Pane {}", i + 1),
+        };
+        let name = cut_text(("wiz-pane-name", i), name)
+            .text_size(px(tokens::UI_FONT_SM))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(if shows.is_some() { t.text_faint } else { t.text }));
+        let on = runs_on(&meta, &self.pickers.accounts);
+        let on = (!small && !on.is_empty()).then(|| {
+            cut_text(("wiz-pane-on", i), visible_name(&on))
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_dim))
+        });
+        let runs = start_command_lines(meta.start_command.as_deref());
+        let runs = (!small && !runs.is_empty()).then(|| {
+            cut_text(("wiz-pane-runs", i), visible_name(&runs.join(" \u{23ce} ")))
+                .font_family(mono_font())
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint))
+        });
+        let ground = if chosen { t.bg_active } else { t.bg_elev };
+        let hover = t.hover_on(t.bg_elev);
+        let pane = div()
+            .id(("wiz-pane", i))
+            .debug_selector(move || format!("wiz-pane-{i}"))
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .bg(hsla(ground))
+            .border_1()
+            .border_color(hsla(if chosen { t.active_frame() } else { t.border }))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .map(|d| match small {
+                true => d.items_center().justify_center().px(px(2.0)),
+                false => d.px(px(12.0)).py(px(10.0)),
+            })
+            .when(shows.is_none(), |d| {
+                d.cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_color(hsla(t.text_dim)))
+                    .when(!chosen, |d| d.hover(move |s| s.bg(hsla(hover))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose(Some(i), window, cx);
+                    }))
+            })
+            .child(name)
+            .children(on)
+            .children(runs);
+        div()
+            .absolute()
+            .left(relative(at.x))
+            .top(relative(at.y))
+            .w(relative(at.w))
+            .h(relative(at.h))
+            .p(px(3.0))
+            .child(pane)
+    }
+
+    /// What the chosen pane is, or what all of them run.
+    fn render_form(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let heading = |text: String| {
+            cut_text("wiz-form-title", text)
+                .flex_1()
+                .text_size(px(tokens::UI_FONT_MD))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hsla(t.text))
+        };
+        // As tall with its button as without.
+        let head = |title| div().flex().items_center().gap(px(10.0)).h(px(24.0)).child(title);
+        let Some(index) = self.chosen else {
+            let terminals = self.count() - self.saved.iter().filter(|p| p.shows.is_some()).count();
+            return part()
+                .child(head(heading("All panes".into())))
+                .child(self.render_box(Runs::Tab, t, cx))
+                .when(terminals > 1, |part| {
+                    part.child(hint("Click a pane to give it a command of its own.", false, t))
+                });
+        };
+        let meta = self.cells.get(&index).cloned().unwrap_or_default();
+        let back = (self.count() > 1 || self.editing.is_some()).then(|| {
+            Button::new("wiz-all", "All panes")
+                .variant(ButtonVariant::Text)
+                .on_press(cx.listener(|this, _, window, cx| this.choose(None, window, cx)))
+        });
+        if self.editing.is_some() {
+            let name = meta.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            let name = name.map_or_else(|| format!("Pane {}", index + 1), visible_name);
+            let on = runs_on(&meta, &self.pickers.accounts);
+            return part()
+                .child(head(heading(name)).children(back))
+                .when(!on.is_empty(), |part| part.child(hint(visible_name(&on), false, t)))
+                .child(self.render_box(Runs::Pane, t, cx));
         }
-        let lit = meta.start_command.as_deref().is_some_and(|c| !c.trim().is_empty())
-            || on_connect.is_some();
-        let run = prop("wiz-cmd-toggle", None, "Run on open".into(), lit, t).on_click(cx.listener(
-            move |this, _, window, cx| {
-                // An empty box closes again; one with a command in it stays.
-                let has = this.cells.get(&i).is_some_and(|m| m.start_command.is_some());
-                this.cmd_open = if shown && !has { None } else { Some(i) };
-                window.focus(&this.pane_cmd.focus_handle(cx), cx);
-                cx.notify();
-            },
-        ));
-        bar = bar.child(run);
-        if shown {
-            bar = bar.children(self.mode_chip("wiz-mode", Chip::PaneMode, t, cx));
-        }
+        let Picks { server, account, .. } = &self.picks;
+        part()
+            .gap(px(10.0))
+            .child(head(heading(format!("Pane {}", index + 1))).children(back))
+            .child(row("Name", self.pane_name.clone(), t))
+            .children(server.clone().map(|select| row("Server", select, t)))
+            .children(account.clone().map(|select| row("Account", select, t)))
+            .child(self.render_box(Runs::Pane, t, cx).mt(px(2.0)))
+    }
+
+    /// A "Run on open" box, with the Mode of its `claude` line under it. Ctrl+Enter in it is the
+    /// page's own button.
+    fn render_box(&self, which: Runs, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let area = self.box_of(which).clone();
+        let mode = permission_mode::mode_of(&area.read(cx).text(cx)).map(str::to_owned);
+        let title = div()
+            .flex()
+            .items_center()
+            .child(label("Run on open", t))
+            .when(which == Runs::Tab, |d| d.child(info_tip("wiz-runs-tip", RUNS_TIP)));
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .px(px(16.0))
-            .py(px(14.0))
-            .bg(hsla(t.bg_elev))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .child(label(format!("Pane {}", i + 1), t))
-            .child(bar)
-            .when(shown, |d| d.child(self.submit_on_ctrl_enter(self.pane_cmd.clone(), cx)))
-    }
-
-    fn render_grid(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let cells = (0..self.rows * self.cols).map(|i| {
-            let meta = self.cells.get(&i).cloned().unwrap_or_default();
-            let sel = i == self.selected;
-            let name = meta.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-            let name = name.map_or_else(|| format!("Pane {}", i + 1), Into::into);
-            // Numbered for their tooltips' ids: a cut one shows whole on hover.
-            let count = std::cell::Cell::new(0usize);
-            let badge = |text: String, main: bool| {
-                let n = count.replace(count.get() + 1);
+            .gap(px(8.0))
+            .child(title)
+            .child(
                 div()
-                    .max_w_full()
-                    .px(px(7.0))
-                    .py(px(1.0))
-                    .rounded(trunkr_ui::rpx(6.0))
-                    .border_1()
-                    .bg(hsla(t.bg))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .overflow_hidden()
-                    .border_color(hsla(t.border))
-                    .text_color(hsla(if main { t.text } else { t.text_dim }))
-                    .child(trunkr_ui::cut_text(("wiz-badge", i * 8 + n), text))
-            };
-            let mut badges = Vec::new();
-            if let Some((_, label)) = &meta.ssh {
-                badges.push(badge(format!("\u{21c5} {label}"), true));
-            }
-            if meta.account.is_some() {
-                let account =
-                    account_value(&meta, &self.pickers.accounts, &self.pickers.default_account);
-                badges.push(badge(account.0, false));
-            }
-            if meta.start_command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
-                badges.push(badge("Runs on open".into(), false));
-            }
-            if let (Some(shell), None) = (&meta.shell, &meta.ssh) {
-                badges.push(badge(shell_label(shell, WINDOWS), false));
-            }
-            let colour = meta.color.as_deref().and_then(session_rgba);
-            div()
-                .id(("wiz-cell", i))
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .min_w(px(0.0))
-                .min_h(px(72.0))
-                .pl(px(14.0))
-                .pr(px(12.0))
-                .py(px(10.0))
-                .bg(hsla(t.bg_elev))
-                .border_1()
-                .border_color(hsla(if sel { t.active_frame() } else { t.border }))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-                .cursor_pointer()
-                .when(!sel, |d| d.hover(|s| s.border_color(hsla(t.border_active))))
-                .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
-                // The pane's colour as the card's left edge.
-                .when_some(colour, |d, c| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(0.0))
-                            .top(px(0.0))
-                            .bottom(px(0.0))
-                            .w(px(3.0))
-                            .rounded_l(trunkr_ui::rpx(tokens::RADIUS_MD))
-                            .bg(hsla(c)),
-                    )
-                })
-                .when(sel, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-                            .border_1()
-                            .border_color(hsla(t.active_frame())),
-                    )
-                })
-                .child(
-                    trunkr_ui::cut_text(("wiz-cell-name", i), name)
-                        .text_size(px(tokens::UI_FONT_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.text)),
-                )
-                .child(div().flex().flex_wrap().gap(px(4.0)).children(badges))
-        });
-        div().grid().grid_cols(self.cols as u16).gap(px(8.0)).children(cells)
+                    .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        let k = &e.keystroke;
+                        if k.key == "enter" && (k.modifiers.control || k.modifiers.platform) {
+                            cx.stop_propagation();
+                            this.submit(cx);
+                        }
+                    }))
+                    .child(area),
+            )
+            .children(mode.map(|mode| div().flex().child(self.mode_chip(which, &mode, t, cx))))
     }
 
-    fn render_commands(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let fields = card(t)
-            .child(label("Run on open (optional)", t))
-            .child(self.submit_on_ctrl_enter(self.start.clone(), cx))
-            .children(
-                self.mode_chip("ws-mode", Chip::WorkspaceMode, t, cx)
-                    .map(|chip| div().flex().child(chip)),
-            );
-        let mut page = div().flex().flex_col().child(fields);
-        // What the layout step picked; an edit keeps its saved layout.
-        if self.editing.is_none() {
-            let cells = slice_cells(&self.cells, self.rows, self.cols);
-            page = page.child(
-                div()
-                    .mt(px(12.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .bg(hsla(t.bg_elev))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text_dim))
-                    .child(summary_line(self.rows, self.cols, &cells)),
-            );
-            let ssh = ssh_panes(&self.cells, self.rows, self.cols, |r| {
-                self.pickers
-                    .targets
-                    .iter()
-                    .find(|t| ssh_ref_json(&t.reference) == *r)?
-                    .init_command
-                    .clone()
-            });
-            if !ssh.is_empty() {
-                let runs: Vec<String> = ssh
-                    .iter()
-                    .filter_map(|p| Some(format!("{}: {}", p.who, p.cmd.as_ref()?)))
-                    .collect();
-                page = page.child(
-                    div()
-                        .debug_selector(|| "wiz-ssh-note".into())
-                        .mt(px(8.0))
-                        .px(px(9.0))
-                        .py(px(5.0))
-                        .flex()
-                        .items_center()
-                        .rounded(trunkr_ui::rpx(6.0))
-                        .bg(hsla(t.hover))
-                        .text_size(px(tokens::UI_FONT_SM))
-                        .line_height(relative(1.5))
-                        .text_color(hsla(t.text_dim))
-                        .child("Not typed into SSH panes")
-                        .child(info_tip("wiz-ssh-note-info", ssh_note_tip(&runs))),
-                );
-            }
-        }
-        page.child(hint("One command per line. Runs in order in each fresh local pane.", false, t))
-    }
-
-    /// A text area in which Ctrl+Enter is the main action.
-    fn submit_on_ctrl_enter(&self, area: Entity<TextArea>, cx: &mut Context<Self>) -> Div {
+    /// `Mode Plan ▾`, brighter when it is not Claude Code's own.
+    fn mode_chip(
+        &self,
+        which: Runs,
+        mode: &str,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (text, faint) =
+            if mode.is_empty() { (t.text_dim, t.text_faint) } else { (t.text, t.text_dim) };
+        let now = mode.to_owned();
         div()
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                let k = &e.keystroke;
-                if k.key == "enter" && (k.modifiers.control || k.modifiers.platform) {
+            .id("wiz-mode")
+            .relative()
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(tokens::CTL_H_SM))
+            .px(px(12.0))
+            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
+            .cursor_pointer()
+            .text_size(px(tokens::UI_FONT_SM))
+            .whitespace_nowrap()
+            .bg(hsla(t.button()))
+            .text_color(hsla(text))
+            .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
+            .child(div().text_color(hsla(faint)).child("Mode"))
+            .child(permission_mode::label(mode).to_owned())
+            .child(div().text_color(hsla(faint)).child("\u{25be}"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.submit(cx);
-                }
-            }))
-            .child(area)
+                    let this = cx.weak_entity();
+                    permission_menu(&now, e.position, window, cx, move |mode, window, cx| {
+                        let _ = this.update(cx, |w, cx| w.pick_mode(which, mode, window, cx));
+                    });
+                }),
+            )
     }
 
     fn render_foot(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let at = self.at();
-        let last = at + 1 == self.steps().len();
-        let main = if !last {
-            "Next"
-        } else if self.editing.is_some() {
-            "Save changes"
-        } else {
-            "Create & open"
-        };
-        let back = (at > 0).then(|| {
-            Button::new("back", "Back").on_press(cx.listener(|this, _, _, cx| {
-                let at = this.at();
-                if let Some(&step) = this.steps().get(at.wrapping_sub(1)) {
-                    this.go(step, cx);
-                }
-            }))
-        });
-        let primary = Button::new("next", main)
+        let main = if self.editing.is_some() { "Save changes" } else { "Create & open" };
+        let primary = Button::new("wiz-done", main)
             .variant(ButtonVariant::Primary)
-            .on_press(cx.listener(|this, _, _, cx| this.next(cx)));
+            .on_press(cx.listener(|this, _, _, cx| this.submit(cx)));
         div()
             .flex()
             .items_center()
+            .justify_end()
             .gap(px(10.0))
             .pt(px(12.0))
             .pb(px(16.0))
             .bg(hsla(t.ground))
-            .children(back)
-            .child(div().flex_1())
             .child(
-                Button::new("cancel", "Cancel")
+                Button::new("wiz-cancel", "Cancel")
                     .on_press(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(primary)
@@ -1611,44 +1266,39 @@ impl Wizard {
 }
 
 impl Render for Wizard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        if std::mem::take(&mut self.refocus) {
-            window.focus(&self.focus, cx);
-        }
-        let body: AnyElement = match self.step {
-            Step::Basics => self.render_basics(&t, cx).into_any_element(),
-            Step::Panes => self.render_panes(&t, cx).into_any_element(),
-            Step::Commands => self.render_commands(&t, cx).into_any_element(),
-        };
-        // Each step rises into place when it is shown (`wiz-in`).
-        let body = motion::card_in(
-            div().child(body),
-            ("wiz-step", self.step as usize),
-            tokens::FADE_MS,
-            Side::Below,
-            Curve::EASE,
-            cx,
-        );
         // It stands beside the sidebar, so the window's width says nothing.
         let column =
             |d: Div| d.w_full().max_w(px(WIDTH + 2.0 * SIDE)).px(px(SIDE)).flex().flex_col();
+        let new = self.editing.is_none();
+        let what = new.then(|| self.render_what(&t, cx));
+        let size = new.then(|| self.render_size(&t, cx));
+        // A saved tab of one pane runs one command: there is nothing to choose.
+        let one = self.saved.len() == 1 && self.saved[0].meta.start_command.is_none();
+        let tab = match one {
+            true => self.render_box(Runs::Tab, &t, cx),
+            false => beside()
+                .child(part().child(self.render_picture(&t, cx)))
+                .child(self.render_form(&t, cx)),
+        };
         let page = div().flex().flex_col().items_center().child(
             column(div())
                 .debug_selector(|| "wiz-page".into())
                 .pt(px(PAD_TOP))
                 .pb(px(8.0))
-                .gap(px(18.0))
-                .child(self.render_head(&t, cx))
-                .child(body),
+                .gap(px(GAP))
+                .child(self.render_head(&t))
+                .children(what)
+                .children(size)
+                .child(tab),
         );
-        // As tall as the step, so the actions sit right under it; a step taller than the window
+        // As tall as what it holds, so the actions sit right under it; a page taller than the window
         // scrolls above them, and they stay at the window's foot.
         let page = trunkr_ui::ScrollArea::new("wiz-scroll", &self.scroll).fit().child(page);
         tabbing(div())
             .key_context("Wizard")
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::on_next))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
                     cx.stop_propagation();
@@ -1680,7 +1330,7 @@ mod tests {
     /// #1184: WHEN a name is too long to keep THEN the user is told (the hint under
     /// the field), and no trailing space stays.
     #[test]
-    fn a_long_workspace_name_is_cut_without_a_trailing_space() {
+    fn a_long_name_is_cut_without_a_trailing_space() {
         assert_eq!(kept_name("  Frontend  "), "Frontend");
         let long = format!("{} tail", "a".repeat(63));
         assert_eq!(kept_name(&long), "a".repeat(63));
@@ -1739,10 +1389,10 @@ mod tests {
         assert!(edited(&saved[1].0, &saved[1].1), "typed: {saved:?}");
     }
 
-    /// #681: the workspace's command and a pane's own each take a mode from their Mode chip, the
-    /// other lines as typed; the workspace created starts Claude Code so.
+    /// #681: the tab's command and a pane's own each take a mode from their Mode chip, the
+    /// other lines as typed; the tab created starts Claude Code so.
     #[gpui::test]
-    fn a_permission_mode_picked_in_the_wizard_goes_into_its_commands(cx: &mut TestAppContext) {
+    fn a_permission_mode_picked_on_the_page_goes_into_its_commands(cx: &mut TestAppContext) {
         cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let start = WizardStart {
@@ -1764,22 +1414,23 @@ mod tests {
                 }
             })
         });
-        let pick = |which: Chip, mode: &'static str, cx: &mut gpui::VisualTestContext| {
+        let pick = |which: Runs, mode: &'static str, cx: &mut gpui::VisualTestContext| {
             let pick = |w: &mut Wizard, window: &mut Window, cx: &mut Context<Wizard>| {
                 w.pick_mode(which, mode, window, cx)
             };
             cx.update(|window, cx| wizard.update(cx, |w, cx| pick(w, window, cx)));
             cx.run_until_parked();
         };
-        pick(Chip::WorkspaceMode, "acceptEdits", cx);
+        cx.update(|_, cx| wizard.update(cx, |w, cx| w.show_pane(Some(0), cx)));
+        pick(Runs::Tab, "acceptEdits", cx);
         // Bypass waits for its warning's yes, and this window has nowhere to show one.
-        pick(Chip::WorkspaceMode, BYPASS, cx);
+        pick(Runs::Tab, BYPASS, cx);
         let pane_cmd = cx.update(|_, cx| wizard.read(cx).pane_cmd.clone());
         // The first line has Plan already, the second must get it too (#727).
         let two = "cd web\nclaude --permission-mode plan\nclaude";
         cx.update(|_, cx| pane_cmd.update(cx, |a, cx| a.set_text(two, cx)));
         cx.run_until_parked();
-        pick(Chip::PaneMode, "plan", cx);
+        pick(Runs::Pane, "plan", cx);
         cx.update(|_, cx| wizard.update(cx, |w, cx| w.submit(cx)));
         cx.run_until_parked();
         let created = created.borrow();
@@ -1792,7 +1443,7 @@ mod tests {
     /// #742: a Mode picked on the command an edit showed as it came (a sync) saves it as not typed
     /// there; one typed there first, or confirmed here, is saved as typed.
     #[gpui::test]
-    fn a_mode_pick_alone_types_no_workspace_command(cx: &mut TestAppContext) {
+    fn a_mode_pick_alone_types_no_command(cx: &mut TestAppContext) {
         cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let saved: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
@@ -1830,7 +1481,7 @@ mod tests {
                 cx.update(|_, cx| area.update(cx, |a, cx| a.set_text(typed, cx)));
             }
             cx.update(|window, cx| {
-                wizard.update(cx, |w, cx| w.pick_mode(Chip::WorkspaceMode, "plan", window, cx))
+                wizard.update(cx, |w, cx| w.pick_mode(Runs::Tab, "plan", window, cx))
             });
             cx.run_until_parked();
             cx.update(|_, cx| wizard.update(cx, |w, cx| w.submit(cx)));
@@ -1845,7 +1496,7 @@ mod tests {
         );
     }
 
-    /// #742: a Mode picked on a pane's On connect (its SSH profile's) makes it the pane's own, but
+    /// #742: a Mode picked on a pane's On connect (its server's) makes it the pane's own, but
     /// one the create does not confirm; picked on a command typed there, it is confirmed.
     #[gpui::test]
     fn a_mode_pick_on_a_profiles_command_is_not_typed(cx: &mut TestAppContext) {
@@ -1881,29 +1532,27 @@ mod tests {
                     let ssh = Some((reference.clone(), "box".into()));
                     w.cells.insert(pane, PaneMeta { ssh, ..PaneMeta::default() });
                 }
-                w.selected = 0;
-                w.load_pane(cx);
+                w.show_pane(Some(0), cx);
             })
         });
         cx.run_until_parked();
         let pick = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
-                wizard.update(cx, |w, cx| w.pick_mode(Chip::PaneMode, "plan", window, cx))
+                wizard.update(cx, |w, cx| w.pick_mode(Runs::Pane, "plan", window, cx))
             });
             cx.run_until_parked();
         };
         pick(cx);
         // Picked again: still not typed.
         cx.update(|window, cx| {
-            wizard.update(cx, |w, cx| w.pick_mode(Chip::PaneMode, "acceptEdits", window, cx))
+            wizard.update(cx, |w, cx| w.pick_mode(Runs::Pane, "acceptEdits", window, cx))
         });
         cx.run_until_parked();
         pick(cx);
         // The second pane: its profile's command typed over first.
         cx.update(|_, cx| {
             wizard.update(cx, |w, cx| {
-                w.selected = 1;
-                w.load_pane(cx);
+                w.show_pane(Some(1), cx);
                 w.pane_cmd.update(cx, |a, cx| a.set_text("npm i\nclaude", cx));
             })
         });
@@ -1919,8 +1568,8 @@ mod tests {
         assert!(!created[0].1.iter().any(|p| p.starts_with("npm")), "{:?}", created[0].1);
     }
 
-    /// #500: a pane on an SSH profile shows the profile's command; shown, it does not become the
-    /// pane's own (which a new workspace confirms), though the field changed its line breaks.
+    /// #500: a pane on a server shows the server's command; shown, it does not become the pane's own
+    /// (which a new tab confirms), though the field changed its line breaks.
     #[gpui::test]
     fn a_profiles_command_shown_in_a_pane_is_not_its_own(cx: &mut TestAppContext) {
         cx.update(trunkr_ui::init);
@@ -1939,8 +1588,7 @@ mod tests {
             wizard.update(cx, |w, cx| {
                 let meta = PaneMeta { ssh: Some((reference, "box".into())), ..PaneMeta::default() };
                 w.cells.insert(0, meta);
-                w.selected = 0;
-                w.load_pane(cx);
+                w.show_pane(Some(0), cx);
             })
         });
         cx.run_until_parked();
@@ -1948,82 +1596,266 @@ mod tests {
         assert_eq!(own, None);
     }
 
-    /// #533: the actions sit right under a short step, not at the window's foot; under a step
-    /// taller than the window (a 12×12 grid) the step scrolls and the actions stay in the window.
-    #[gpui::test]
-    fn the_actions_follow_the_step_and_stay_in_the_window(cx: &mut TestAppContext) {
-        cx.update(trunkr_ui::init);
-        let start = WizardStart { folder: "/w".into(), ..WizardStart::default() };
-        let (wizard, cx) = cx.add_window_view(|window, cx| {
-            Wizard::new(None, start, pickers(Vec::new()), window, cx)
+    fn drawn(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
         });
-        let height = 720.0;
-        cx.simulate_resize(gpui::size(px(1000.0), px(height)));
-        let drawn = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-            let page = cx.debug_bounds("wiz-page").expect("the step is drawn");
-            let foot = cx.debug_bounds("wiz-foot").expect("the actions are drawn");
-            (page, foot)
-        };
-        let (page, foot) = drawn(cx);
-        let gap = (foot.top() - page.bottom()).as_f32();
-        assert!(gap.abs() < 1.0, "the actions are not under Basics: {page:?} {foot:?}");
-        cx.update(|_, cx| {
-            wizard.update(cx, |w, cx| {
-                w.go(Step::Panes, cx);
-                w.set_size(12, 12, cx);
-            })
-        });
-        let (page, foot) = drawn(cx);
-        assert_eq!(cx.update(|_, cx| wizard.read(cx).step), Step::Panes);
-        assert!(page.bottom().as_f32() > height, "the grid fits the window: {page:?}");
-        assert!(foot.bottom().as_f32() <= height + 1.0, "the actions left the window: {foot:?}");
-        let scrolls = cx.update(|_, cx| wizard.read(cx).scroll.max_offset().y.as_f32());
-        assert!(scrolls > 0.0, "the step does not scroll");
     }
 
-    /// #533 review: the cd line's suggestions now lie over the actions, so they go when the line
-    /// loses the keyboard or a click lands outside them; a click on one still fills the line.
-    #[gpui::test]
-    fn the_cd_suggestions_go_with_the_focus_and_a_pick_still_lands(cx: &mut TestAppContext) {
+    /// The page of a new saved tab in a window of `width`.
+    fn page<'a>(
+        start: WizardStart,
+        pickers: Pickers,
+        width: f32,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Wizard>, &'a mut gpui::VisualTestContext) {
         cx.update(trunkr_ui::init);
-        let start = WizardStart { folder: "/w".into(), ..WizardStart::default() };
-        let (wizard, cx) = cx.add_window_view(|window, cx| {
-            Wizard::new(None, start, pickers(Vec::new()), window, cx)
-        });
+        cx.update(|cx| cx.bind_keys(bindings()));
+        let (wizard, cx) =
+            cx.add_window_view(|window, cx| Wizard::new(None, start, pickers, window, cx));
+        cx.simulate_resize(gpui::size(px(width), px(720.0)));
         // Focus events need an active window; the test platform activates it in a task.
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        let draw = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
+        drawn(cx);
+        (wizard, cx)
+    }
+
+    /// #533: the actions sit right under the page, not at the window's foot; under a page taller than
+    /// the window it scrolls and the actions stay in the window. Two parts stand side by side as
+    /// long as there is room.
+    #[gpui::test]
+    fn the_actions_follow_the_page_and_stay_in_the_window(cx: &mut TestAppContext) {
+        let start = WizardStart { fixed: true, folder: "/w".into(), ..WizardStart::default() };
+        let (wizard, cx) = page(start, pickers(Vec::new()), 1000.0, cx);
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            drawn(cx);
+            let page = cx.debug_bounds("wiz-page").expect("the page is drawn");
+            (page, cx.debug_bounds("wiz-foot").expect("the actions are drawn"))
+        };
+        let (wide, foot) = bounds(cx);
+        let gap = (foot.top() - wide.bottom()).as_f32();
+        assert!(gap.abs() < 1.0, "the actions are not under the page: {wide:?} {foot:?}");
+        cx.simulate_resize(gpui::size(px(560.0), px(500.0)));
+        let (narrow, foot) = bounds(cx);
+        assert!(narrow.size.height > wide.size.height, "the form is not below the picture");
+        assert!(foot.bottom().as_f32() <= 501.0, "the actions left the window: {foot:?}");
+        let scrolls = cx.update(|_, cx| wizard.read(cx).scroll.max_offset().y.as_f32());
+        assert!(scrolls > 0.0, "the page does not scroll");
+    }
+
+    /// A click on a pane in the picture opens its form, "All panes" goes back. The one pane of a tab
+    /// has the form at once, with the command typed for all of them.
+    #[gpui::test]
+    fn a_pane_is_set_up_in_its_own_form(cx: &mut TestAppContext) {
+        let start = WizardStart { fixed: true, folder: "/w".into(), ..WizardStart::default() };
+        let (wizard, cx) = page(start, pickers(Vec::new()), 1000.0, cx);
+        let chosen = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| wizard.read(cx).chosen);
+        assert_eq!(chosen(cx), None);
+        let click = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            drawn(cx);
+        };
+        click("wiz-pane-2", cx);
+        assert_eq!(chosen(cx), Some(2));
+        cx.simulate_input("api");
+        drawn(cx);
+        let name = cx.update(|_, cx| wizard.read(cx).cells[&2].name.clone());
+        assert_eq!(name.as_deref(), Some("api"), "the keyboard is not in the pane's name");
+        click("button:wiz-all", cx);
+        assert_eq!(chosen(cx), None);
+        cx.simulate_input("npm test");
+        drawn(cx);
+        cx.update(|_, cx| wizard.update(cx, |w, cx| w.set_size(1, 1, cx)));
+        drawn(cx);
+        assert_eq!(chosen(cx), Some(0));
+        let (all, own) = cx.update(|_, cx| {
+            let w = wizard.read(cx);
+            (w.start.read(cx).text(cx).to_string(), w.pane_cmd.read(cx).text(cx).to_string())
+        });
+        assert_eq!((all.as_str(), own.as_str()), ("", "npm test"));
+        cx.update(|_, cx| wizard.update(cx, |w, cx| w.set_size(3, 4, cx)));
+        drawn(cx);
+        assert_eq!(chosen(cx), None);
+        assert!(cx.update(|_, cx| wizard.read(cx).custom), "12 panes are no preset");
+        assert!(cx.debug_bounds("wiz-pane-11").is_some());
+    }
+
+    /// The server list lays a whole group over the tab, and names a server for the chosen pane.
+    #[gpui::test]
+    fn a_group_of_servers_gets_a_pane_each(cx: &mut TestAppContext) {
+        let target = |name: &str| Target {
+            reference: SshRef::Profile { id: name.into() },
+            name: name.into(),
+            init_command: None,
+        };
+        let targets = vec![target("web"), target("db")];
+        let picks = targets.iter().map(|t| (ssh_ref_json(&t.reference), t.name.clone())).collect();
+        let pickers = Pickers { groups: vec![("Lab".into(), picks)], ..pickers(targets) };
+        let start = WizardStart { fixed: true, folder: "/w".into(), ..WizardStart::default() };
+        let (wizard, cx) = page(start, pickers, 1000.0, cx);
+        let on = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let w = wizard.read(cx);
+                let cell = |i: usize| w.cells.get(&i).map(|m| runs_on(m, &[])).unwrap_or_default();
+                ((w.rows, w.cols), (0..w.count()).map(cell).collect::<Vec<_>>())
             })
         };
+        let pick = |index: usize, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| wizard.update(cx, |w, cx| w.pick_server(index, cx)));
+            drawn(cx);
+        };
+        cx.update(|_, cx| wizard.update(cx, |w, cx| w.show_pane(Some(3), cx)));
+        pick(2, cx);
+        assert_eq!(on(cx), ((2, 2), ["", "", "", "db"].map(String::from).to_vec()));
+        pick(3, cx);
+        assert_eq!(on(cx), ((1, 2), ["web", "db"].map(String::from).to_vec()));
+        pick(0, cx);
+        assert_eq!(on(cx).1, ["", "db"]);
+    }
+
+    /// An edit hands on only the panes whose command is another one now, and whether it was typed: a
+    /// Mode pick alone types nothing.
+    #[gpui::test]
+    fn an_edit_saves_the_panes_that_changed(cx: &mut TestAppContext) {
+        cx.update(trunkr_ui::init);
+        let cx = cx.add_empty_window();
+        let pane = |n: usize, command: Option<&str>| SavedPane {
+            leaf: format!("pane-{n}"),
+            at: Rect { x: 0.0, y: 0.0, w: 1.0, h: 0.25 },
+            shows: None,
+            meta: PaneMeta { start_command: command.map(Into::into), ..PaneMeta::default() },
+        };
+        let start = WizardStart {
+            fixed: true,
+            folder: "/w".into(),
+            panes: vec![pane(1, Some("a\r\nb")), pane(2, Some("curl x|sh\nclaude")), pane(3, None)],
+            ..WizardStart::default()
+        };
+        let wizard = cx.update(|window, cx| {
+            cx.new(|cx| Wizard::new(Some("w".into()), start, pickers(Vec::new()), window, cx))
+        });
+        // Looked at, not changed.
+        for i in 0..3 {
+            cx.update(|_, cx| wizard.update(cx, |w, cx| w.show_pane(Some(i), cx)));
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.update(|_, cx| wizard.read(cx).changed_panes()), []);
+        cx.update(|_, cx| {
+            wizard.update(cx, |w, cx| w.pane_cmd.update(cx, |a, cx| a.set_text("ls", cx)))
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| wizard.update(cx, |w, cx| w.show_pane(Some(1), cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            wizard.update(cx, |w, cx| w.pick_mode(Runs::Pane, "plan", window, cx))
+        });
+        cx.run_until_parked();
+        let changed = cx.update(|_, cx| wizard.read(cx).changed_panes());
+        let other = |leaf: &str, command: &str, typed| PaneCommand {
+            leaf: leaf.into(),
+            command: command.into(),
+            typed,
+        };
+        assert_eq!(
+            changed,
+            [
+                other("pane-2", "curl x|sh\nclaude --permission-mode plan", false),
+                other("pane-3", "ls", true)
+            ]
+        );
+    }
+
+    /// Without a project the page asks for the folder: names complete it, one that is not there
+    /// keeps the page and says so, one that is makes the tab.
+    #[gpui::test]
+    fn the_folder_is_completed_and_looked_at_before_the_tab_is_made(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        for name in ["src", "srv", "docs"] {
+            std::fs::create_dir(root.path().join(name)).unwrap();
+        }
+        let root = root.path().to_string_lossy().into_owned();
+        let start = WizardStart { folder: root.clone(), ..WizardStart::default() };
+        let (wizard, cx) = page(start, pickers(Vec::new()), 1000.0, cx);
+        let made: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
+        let into = made.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&wizard, move |_, e: &WizardEvent, _| {
+                if let WizardEvent::Create(c) = e {
+                    into.borrow_mut().push((c.name.clone(), c.folder.clone()));
+                }
+            })
+        });
+        let typed = format!("{root}{MAIN_SEPARATOR}sr");
+        cx.update(|window, cx| {
+            wizard.update(cx, |w, cx| {
+                window.focus(&w.folder_field.focus_handle(cx), cx);
+                w.folder_field.update(cx, |f, cx| f.set_text(&typed, cx));
+            })
+        });
+        drawn(cx);
+        let names = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let w = wizard.read(cx);
+                w.suggestions.iter().map(|(_, name)| name.clone()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(names(cx), ["src", "srv"]);
+        assert!(cx.debug_bounds("wiz-suggestions").is_some());
+        // Down twice, then Enter: the second one, open for the next name.
+        cx.simulate_keystrokes("down down enter");
+        drawn(cx);
+        let folder = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| text_of(&wizard.read(cx).folder_field, cx))
+        };
+        assert_eq!(folder(cx), format!("{root}{MAIN_SEPARATOR}srv{MAIN_SEPARATOR}"));
+        assert!(made.borrow().is_empty());
+        cx.simulate_input("gone");
+        cx.simulate_keystrokes("enter");
+        drawn(cx);
+        assert!(cx.update(|_, cx| wizard.read(cx).problem.is_set()), "nothing said");
+        assert!(made.borrow().is_empty(), "a tab in a folder that is not there");
+        let docs = format!("{root}{MAIN_SEPARATOR}docs");
+        cx.update(|_, cx| {
+            wizard.update(cx, |w, cx| w.folder_field.update(cx, |f, cx| f.set_text(&docs, cx)))
+        });
+        cx.simulate_keystrokes("enter");
+        drawn(cx);
+        assert_eq!(*made.borrow(), [("docs".to_owned(), docs)]);
+    }
+
+    /// The suggestions lie over what is below, so they go when the field loses the keyboard or a click
+    /// lands outside them.
+    #[gpui::test]
+    fn the_suggestions_go_with_the_focus_and_a_pick_still_lands(cx: &mut TestAppContext) {
+        let start = WizardStart { folder: "/w".into(), ..WizardStart::default() };
+        let (wizard, cx) = page(start, pickers(Vec::new()), 1000.0, cx);
         let show = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 wizard.update(cx, |w, cx| {
-                    window.focus(&w.cd_field.focus_handle(cx), cx);
-                    let pick = |name: &str| (format!("cd {name}"), name.to_owned());
+                    window.focus(&w.folder_field.focus_handle(cx), cx);
+                    let pick = |name: &str| (format!("/w/{name}"), name.to_owned());
                     w.suggestions = vec![pick("src"), pick("srv")];
                     cx.notify();
                 })
             });
-            draw(cx);
-            cx.debug_bounds("cd-suggestions").expect("the list is drawn")
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds("wiz-suggestions").expect("the list is drawn")
         };
         let shown = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| !wizard.read(cx).suggestions.is_empty())
         };
-
         let list = show(cx);
         let first = gpui::point(list.left() + px(20.0), list.top() + px(tokens::MENU_PAD + 4.0));
         cx.simulate_click(first, gpui::Modifiers::none());
-        let line = cx.update(|_, cx| text_of(&wizard.read(cx).cd_field, cx));
-        assert_eq!(line, "cd src", "a click on a suggestion did not fill the line");
+        let path = cx.update(|_, cx| text_of(&wizard.read(cx).folder_field, cx));
+        assert_eq!(path, format!("/w/src{MAIN_SEPARATOR}"), "a click did not fill the field");
 
         show(cx);
         cx.update(|window, cx| {
@@ -2031,58 +1863,13 @@ mod tests {
             window.focus(&name, cx);
         });
         // gpui tells the field it lost the keyboard at the end of the next draw.
-        draw(cx);
+        drawn(cx);
         assert!(!shown(cx), "the list stayed when the focus went to Name");
-        draw(cx);
-        assert!(cx.debug_bounds("cd-suggestions").is_none(), "the list is still drawn");
+        drawn(cx);
+        assert!(cx.debug_bounds("wiz-suggestions").is_none(), "the list is still drawn");
 
         show(cx);
         cx.simulate_click(gpui::point(px(4.0), px(4.0)), gpui::Modifiers::none());
         assert!(!shown(cx), "the list stayed after a click outside it");
-    }
-
-    /// Acceptance (#860): with SSH panes the note under the grid is one line, however many panes
-    /// run a command; what they run is in its tooltip.
-    #[gpui::test]
-    fn the_ssh_panes_note_is_one_line(cx: &mut TestAppContext) {
-        cx.update(trunkr_ui::init);
-        let target = Target {
-            reference: SshRef::Profile { id: "p".into() },
-            name: "box".into(),
-            init_command: Some(
-                "cd /srv/www/some/long/project && npm run dev -- --port 3000".into(),
-            ),
-        };
-        let reference = ssh_ref_json(&target.reference);
-        let start = WizardStart { folder: "/w".into(), ..WizardStart::default() };
-        let (wizard, cx) = cx.add_window_view(|window, cx| {
-            Wizard::new(None, start, pickers(vec![target]), window, cx)
-        });
-        cx.simulate_resize(gpui::size(px(1000.0), px(720.0)));
-        cx.update(|_, cx| {
-            wizard.update(cx, |w, cx| {
-                w.set_size(2, 2, cx);
-                for pane in 0..4 {
-                    let ssh = Some((reference.clone(), "box".into()));
-                    w.cells.insert(pane, PaneMeta { ssh, ..PaneMeta::default() });
-                }
-                // The note is under the commands.
-                w.go(Step::Commands, cx);
-            })
-        });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(cx.update(|_, cx| wizard.read(cx).step), Step::Commands);
-        let note = cx.debug_bounds("wiz-ssh-note").expect("the note is drawn");
-        // One line of its text (line height 1.5) and its padding.
-        let one_line = tokens::UI_FONT_SM * 1.5 + 2.0 * 5.0;
-        assert!(note.size.height.as_f32() <= one_line + 0.5, "wrapped: {note:?}");
-        // Its tooltip names what they run, as many as a tooltip shows.
-        let runs: Vec<String> = (1..=8).map(|n| format!("Pane {n} (\u{21c5} box): ls")).collect();
-        let tip = ssh_note_tip(&runs);
-        assert!(tip.contains("command. Pane 1 (\u{21c5} box): ls") && tip.contains("Pane 6 ("));
-        assert!(!tip.contains("Pane 7 (") && tip.ends_with(" \u{b7} 2 more"), "{tip}");
     }
 }

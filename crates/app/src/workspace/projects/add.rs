@@ -14,7 +14,7 @@ use serde_json::Value;
 use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_core::folder_input::{cd_completion_base, cd_suggestions, resolve_folder_input};
+use trunkr_core::folder_input::{completing, completion, resolve_folder_input};
 use trunkr_core::home::{add_recent, inside, same_path, short_path};
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::projects::{
@@ -76,7 +76,7 @@ fn address_in(text: &str) -> Option<CloneAddress> {
 }
 
 /// The subfolders of `dir` that begin with `prefix`, the first few without one.
-fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
+pub(crate) fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let folders =
         entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
@@ -87,7 +87,7 @@ fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
         names.sort_by_key(|name| name.to_lowercase());
         names.truncate(OFFERED);
     } else {
-        names = cd_suggestions(prefix, &names, OFFERED);
+        names = completing(prefix, &names, OFFERED);
     }
     let candidate = |name: String| {
         let folder = Path::new(dir).join(name);
@@ -173,7 +173,7 @@ impl AddDialog {
     /// Lists the folders that complete the path typed so far. The old rows stay until the new ones
     /// are known.
     fn complete(&mut self, text: &str, cx: &mut Context<Self>) {
-        let base = cd_completion_base(text, &self.home, &self.home, WINDOWS);
+        let base = completion(text, &self.home, &self.home, WINDOWS);
         let Some(base) = base.filter(|base| !is_network_path(&base.dir)) else {
             self.lead = None;
             return self.offers.clear();

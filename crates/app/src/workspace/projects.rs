@@ -38,7 +38,7 @@ mod remove;
 mod topics;
 mod watch;
 
-pub(crate) use add::bindings;
+pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
 
