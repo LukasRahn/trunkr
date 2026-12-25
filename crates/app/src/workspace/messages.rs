@@ -169,7 +169,7 @@ impl Workspace {
     }
 
     /// [`Self::say`], and the message's id.
-    fn put(&mut self, m: Message, cx: &mut Context<Self>) -> u64 {
+    pub(super) fn put(&mut self, m: Message, cx: &mut Context<Self>) -> u64 {
         let now = mono_ms();
         let place = match &m.target {
             Target::Pane(leaf) => layout::pane_of(leaf).map(|id| self.place_label(id)),
@@ -330,8 +330,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Takes message `id` away, clicked or closed, and returns it: it is read.
-    fn take_message(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Card<Run>> {
+    /// Takes message `id` away, clicked, closed or over, and returns it: it is read.
+    pub(super) fn take_message(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Card<Run>> {
         let card = self.messages.stack.take(id, mono_ms())?;
         if let Some(entry) = card.entry {
             self.messages.bell.read(entry);

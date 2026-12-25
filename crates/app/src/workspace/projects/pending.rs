@@ -55,6 +55,8 @@ pub(in crate::workspace) struct Pending {
     pub percent: Option<u8>,
     /// Why it failed. `None`: it runs.
     pub failed: Option<String>,
+    /// The message that told of it.
+    told: Option<u64>,
     watch: Watch,
     thread: Option<JoinHandle<()>>,
 }
@@ -100,10 +102,13 @@ impl Workspace {
         if self.is_pending(&begin.folder) {
             return;
         }
+        let failed_there =
+            |p: &&Pending| !p.runs() && same_path(&p.begun.folder, &begin.folder, WINDOWS);
+        let failed = self.projects.pending.iter().find(failed_there).map(|p| p.key);
+        if let Some(key) = failed {
+            self.drop_pending(key, cx);
+        }
         let projects = &mut self.projects;
-        projects
-            .pending
-            .retain(|p| p.runs() || !same_path(&p.begun.folder, &begin.folder, WINDOWS));
         projects.last_pending += 1;
         let key = projects.last_pending;
         let (git, watch) = (service(cx), Watch::default());
@@ -119,6 +124,7 @@ impl Workspace {
             line: String::new(),
             percent: None,
             failed: None,
+            told: None,
             watch,
             thread: Some(thread),
         });
@@ -186,7 +192,11 @@ impl Workspace {
         let (name, failed) = (pending.begun.name.clone(), pending.begun.words.failed);
         pending.failed = Some(why.clone());
         let message = Message::failed(name, format!("{failed}. {why}"));
-        self.say(message.action("Try again", move |ws, w, cx| ws.retry_pending(key, w, cx)), cx);
+        let again = message.action("Try again", move |ws, w, cx| ws.retry_pending(key, w, cx));
+        let told = self.put(again, cx);
+        if let Some(pending) = self.pending(key) {
+            pending.told = Some(told);
+        }
         None
     }
 
@@ -198,8 +208,13 @@ impl Workspace {
         }
     }
 
+    /// The row goes, and with it the message that offers another try.
     pub(in crate::workspace) fn drop_pending(&mut self, key: u64, cx: &mut Context<Self>) {
+        let told = self.pending(key).and_then(|pending| pending.told);
         self.projects.pending.retain(|pending| pending.key != key);
+        if let Some(told) = told {
+            self.take_message(told, cx);
+        }
         cx.notify();
     }
 

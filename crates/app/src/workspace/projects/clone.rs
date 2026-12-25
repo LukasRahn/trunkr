@@ -710,6 +710,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(says(&view, cx), ["Cloning\u{2026}"], "the old row stayed, or none is there");
+        cx.update(|_, cx| assert_eq!(view.read(cx).messages(), [], "it offers what is gone"));
         end.send(None).unwrap();
         until(&view, cx, |ws| ws.projects.pending.is_empty());
         cx.update(|_, cx| assert_eq!(view.read(cx).projects.built[0].name, "shop"));

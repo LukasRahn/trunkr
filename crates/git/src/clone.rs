@@ -20,8 +20,8 @@ use crate::service::{Git, error_line, not_run};
 
 const NO_GIT: &str = "git is not installed";
 const NOT_CLONED: &str = "git could not clone it";
-const UNKNOWN_SERVER: &str = "This server is not known to ssh yet. Connect once in a terminal.";
-const CHANGED_SERVER: &str = "This server's ssh key has changed. Check it in a terminal.";
+const UNKNOWN_SERVER: &str = "Unknown server. Connect with ssh once first.";
+const CHANGED_SERVER: &str = "This server's ssh key has changed. Check it.";
 const NO_ACCESS: &str = "No access. Sign in with git or gh first.";
 const NO_REPOSITORY: &str = "No repository at this address.";
 const NO_SERVER: &str = "This server cannot be reached.";
