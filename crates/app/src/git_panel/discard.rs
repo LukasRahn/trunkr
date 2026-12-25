@@ -161,9 +161,7 @@ impl GitPanel {
         if rows.is_empty() {
             return flash_refused(window, cx, why.unwrap_or("There is nothing to discard"));
         }
-        let agent =
-            self.workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_works_in(&at.root, cx));
-        let (title, body) = question(&rows, &stay, agent);
+        let (title, body) = question(&rows, &stay, self.agent_works(&at.root, cx));
         let choices = vec![
             Choice::new("Cancel", ChoiceKind::Normal, false),
             Choice::new("Discard", ChoiceKind::Danger, true),

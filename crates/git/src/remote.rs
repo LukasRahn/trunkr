@@ -27,7 +27,7 @@ pub const SIGN_IN: &str = "Sign-in failed. Push once in a terminal";
 pub const SSH_SIGN_IN: &str = "SSH sign-in failed";
 
 /// What git and the programs it asks say for each cause, the first that fits.
-const CAUSES: [(&str, &[&str]); 4] = [
+const CAUSES: [(&str, &[&str]); 5] = [
     (
         SIGN_IN,
         &[
@@ -40,9 +40,20 @@ const CAUSES: [(&str, &[&str]); 4] = [
         ],
     ),
     (SSH_SIGN_IN, &["Permission denied (", "Host key verification failed"]),
+    // A server says the same to one who may not see it.
+    (
+        "The remote was not found",
+        &["does not appear to be a git repository", "epository not found", "/' not found"],
+    ),
     (
         "The remote was not reached",
-        &["Could not resolve host", "unable to access", "timed out", "Connection refused"],
+        &[
+            "Could not resolve host",
+            "unable to access",
+            "timed out",
+            "Connection refused",
+            "Could not read from remote repository",
+        ],
     ),
     (COMMIT_FIRST, &["would be overwritten", "commit or stash them"]),
 ];
@@ -702,6 +713,11 @@ mod tests {
         assert_eq!(why(read, "x"), SIGN_IN);
         assert_eq!(why("git@example.com: Permission denied (publickey).", "x"), SSH_SIGN_IN);
         assert_eq!(why("ssh: Could not resolve host", "x"), "The remote was not reached");
+        let gone = "fatal: '/tmp/far.git' does not appear to be a git repository\nfatal: Could not \
+                    read from remote repository.";
+        assert_eq!(why(gone, "x"), "The remote was not found");
+        let gone = "fatal: repository 'https://example.test/a/b.git/' not found";
+        assert_eq!(why(gone, "x"), "The remote was not found");
         let merge = "error: Your local changes to the following files would be overwritten by \
                      merge:\n\ta.txt";
         assert_eq!(why(merge, "x"), COMMIT_FIRST);

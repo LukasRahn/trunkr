@@ -328,7 +328,10 @@ impl BranchList {
                 rows.push(heading("Remote", rows.is_empty(), t.text_faint).into_any_element());
                 far = true;
             }
-            rows.push(self.row(at, line, cx));
+            let row = self.row(at, line, cx);
+            // Not one of the remote's.
+            let apart = far && !is_far;
+            rows.push(if apart { div().pt(px(12.0)).child(row).into_any_element() } else { row });
         }
         if self.more > 0 {
             rows.push(note(format!("{} more. Type to find them", self.more)));

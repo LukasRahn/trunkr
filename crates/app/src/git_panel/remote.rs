@@ -21,7 +21,8 @@ use super::changes::Later;
 use super::{GitPanel, Job, Open, Shows};
 use crate::workspace::{Message, git_service, say};
 
-const NO_BRANCH: &str = "No branch is checked out";
+/// A detached HEAD, or a branch nothing was committed on yet.
+const NO_BRANCH: &str = "No branch with commits here";
 const NO_REMOTE: &str = "This repository has no remote";
 const PULL_FIRST: &str = "The remote has new commits. Pull first";
 const NOT_CLEAN: &str = "Commit or stash your changes first";

@@ -117,10 +117,16 @@ impl GitPanel {
     }
 }
 
-/// What a stash is called: "On main: app.rs and 2 more".
+/// What a stash is called: "app.rs and 2 more" of `On main: app.rs and 2 more`. One made without a
+/// name is called after the commit it was made at, which says nothing about what is in it.
 fn label(stash: &Stash) -> String {
     let text = visible_name(&stash.text);
-    if text.trim().is_empty() { "Without a name".into() } else { text }
+    let name = match text.split_once(": ") {
+        Some((on, _)) if on.starts_with("WIP on ") => on,
+        Some((on, name)) if on.starts_with("On ") => name,
+        _ => &text,
+    };
+    if name.trim().is_empty() { "Without a name".into() } else { name.to_owned() }
 }
 
 fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<MenuItem> {
@@ -136,7 +142,7 @@ fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<Me
             let _ = this.update(cx, |this, cx| this.unstash(stash, window, cx));
         })
         .right(age(when, epoch_now_ms()).unwrap_or_default())
-        .tip(SHARED)
+        .tip(format!("{}\n{SHARED}", visible_name(&stash.text)))
         .removable(move |window, cx| {
             let ((this, stash), at) = (drop.clone(), at.clone());
             let later = Later::Do(Box::new(move |this: &mut GitPanel, at, window, cx| {
@@ -148,4 +154,20 @@ fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<Me
     std::iter::once(MenuItem::Caption("Bring back".into()))
         .chain(stashes.into_iter().map(row))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stash_is_called_by_what_is_in_it() {
+        let called =
+            |text: &str| label(&Stash { id: String::new(), place: 0, when: 0, text: text.into() });
+        assert_eq!(called("On main: app.rs and 2 more"), "app.rs and 2 more");
+        assert_eq!(called("On main: fix: the login"), "fix: the login");
+        assert_eq!(called("WIP on feat/x: 1a2b3c4 Add the form"), "WIP on feat/x");
+        assert_eq!(called("autostash"), "autostash");
+        assert_eq!(called(""), "Without a name");
+    }
 }

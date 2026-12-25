@@ -235,7 +235,7 @@ impl FileDoc {
         let text = self.input.read(cx).content();
         let (unit, _) = text_position(text, line, col.unwrap_or(1));
         let byte = utf16_to_byte(text, unit);
-        self.input.update(cx, |input, cx| input.select(byte..byte, cx));
+        self.input.update(cx, |input, cx| input.select_into_view(byte..byte, cx));
     }
 
     /// Nothing open any more; unsaved text goes with it (the panel asked first).

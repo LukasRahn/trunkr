@@ -282,8 +282,7 @@ fn a_refusal_says_why_and_not_where() {
     assert_eq!(push(here), Err("the tests are red".into()));
     fs::remove_file(mine).unwrap();
     plain(&here.dir, &["remote", "set-url", "origin", path(&pair.tmp.path().join("gone.git"))]);
-    let gone = push(here).unwrap_err();
-    assert!(gone.starts_with("fatal:"), "{gone}");
+    assert_eq!(push(here), Err("The remote was not found".into()));
 }
 
 /// A checkout on `x`, whose one commit and the one of `main` change `a.txt` both. `gone.txt` is
@@ -484,7 +483,7 @@ fn a_stash_comes_back_as_it_was_and_a_dropped_one_too() {
     here.git.drop_stash(&here.at, &first).unwrap();
     assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
     here.git.keep_stash(&here.at, &first).unwrap();
-    assert_eq!(here.git.stashes(&here.at).unwrap(), [first.clone()]);
+    assert_eq!(here.git.stashes(&here.at).unwrap(), std::slice::from_ref(&first));
     assert_eq!(here.git.unstash(&here.at, &first), Ok(Back::Done));
     assert_eq!(here.states(), before);
     assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
@@ -504,7 +503,7 @@ fn a_stash_that_does_not_fit_is_kept() {
     here.commit("moved on");
     assert_eq!(here.git.unstash(&here.at, &stash), Ok(Back::Conflicts));
     assert_eq!(here.states(), ["UU a.txt"]);
-    assert_eq!(here.git.stashes(&here.at).unwrap(), [stash.clone()]);
+    assert_eq!(here.git.stashes(&here.at).unwrap(), std::slice::from_ref(&stash));
     assert!(here.git.unstash(&here.at, &stash).is_err(), "not twice");
     // No operation is open: the sides are told by the choice all the same.
     assert_eq!((resolve(here, "a.txt", Choice::Theirs), open(here)), (Ok(Resolved::Done), None));
