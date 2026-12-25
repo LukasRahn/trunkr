@@ -380,7 +380,8 @@ impl Guard {
         let id = AskId(self.asks.get());
         self.asks.set(id.0 + 1);
         self.waiting.borrow_mut().insert(id, Box::new(told));
-        if self.events.try_send(PageEvent::Ask(id, ask, clicked)).is_err() {
+        let heard = !self.retired.get();
+        if !heard || self.events.try_send(PageEvent::Ask(id, ask, clicked)).is_err() {
             self.answer(id, Answer::No);
         }
     }
@@ -832,13 +833,20 @@ mod tests {
         let guard = Guard::new(Known::default(), &loads, tx);
         guard.ask("https://example.com/", Zone::Web);
         shows(&guard, "https://example.com/");
-        let told = Rc::new(Cell::new(None));
-        let hears = told.clone();
-        let ask = Ask::External { from: String::new(), url: "mailto:a@example.com".into() };
-        guard.ask_user(ask, true, move |answer| hears.set(Some(answer == Answer::No)));
-        guard.retire();
-        assert_eq!(told.get(), Some(true));
+        let refused = Rc::new(Cell::new(0));
+        let asks = || {
+            let refused = refused.clone();
+            let ask = Ask::External { from: String::new(), url: "mailto:a@example.com".into() };
+            guard.ask_user(ask, true, move |answer| {
+                refused.set(refused.get() + u8::from(answer == Answer::No));
+            });
+        };
+        asks();
         all(&events);
+        guard.retire();
+        assert_eq!(refused.get(), 1);
+        asks();
+        assert_eq!(refused.get(), 2);
         assert!(!guard.top("https://example.com/next", Redirect::No, true));
         assert!(!guard.new_window("https://example.com/next", &click()));
         assert!(!guard.download("https://example.com/a.zip"));

@@ -454,6 +454,62 @@ mod tests {
         assert_eq!(goes("https://www.youtube.com/shorts/next", cx), feed);
     }
 
+    /// A link's tab is of its opener's place and keeps no code of its address. One behind loads
+    /// there, and what was shown stays.
+    #[gpui::test]
+    fn a_link_opens_a_tab_in_front_or_behind(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let link = "https://example.com/in?code=abc";
+        view.update_in(cx, |ws, window, cx| ws.open_browser_tab(link, true, 1, window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |ws, window, cx| {
+            assert_eq!((ws.tabs.count(), ws.tabs.active_index(), ws.active), (2, 0, 1));
+            let made = ws.browser_view_of(2).expect("its page loads already");
+            assert_eq!(made.read(cx).url(), link);
+            assert_eq!(ws.tabs.leaf(2).unwrap()["browser"]["url"], "https://example.com/in");
+            ws.open_browser_tab(link, false, 1, window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |ws, _| {
+            assert_eq!((ws.tabs.active_index(), ws.active), (2, 3));
+            assert_eq!(ws.browsers.panes[&3].opener, Some(1));
+        });
+    }
+
+    /// A link to a file opens no page: its tab goes again, and the download goes on where the
+    /// link was. One that ends out of sight is told, with a way to its pane.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_tab_that_is_only_a_file_goes_again(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        view.update_in(cx, |ws, window, cx| {
+            ws.open_browser_tab("https://example.com/a.zip", false, 1, window, cx);
+        });
+        cx.run_until_parked();
+        let tab = view.update(cx, |ws, _| ws.browser_view(2));
+        let file = tab.update(cx, |p, _| p.loads("a.zip"));
+        drop(tab);
+        cx.run_until_parked();
+        let opener = view.update(cx, |ws, _| {
+            assert_eq!((ws.tabs.count(), ws.active), (1, 1));
+            ws.browser_view(1)
+        });
+        assert!(!file.ended.get(), "it goes on");
+        let told = |cx: &mut VisualTestContext| opener.update(cx, |p, _| p.told_of_loads());
+        assert_eq!(told(cx).len(), 1);
+
+        opener.update(cx, |p, _| p.hidden = true);
+        file.state.set(State::Done);
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(told(cx), ["a.zip Downloaded"]);
+        view.update(cx, |ws, _| {
+            let said = ws.messages.stack.visible();
+            assert_eq!((said[0].title.as_str(), said[0].line.as_str()), ("Downloaded", "a.zip"));
+            assert_eq!(ws.open_pane_of(&layout::leaf_id(1)), Some(1));
+        });
+    }
+
     /// #513: a local page is what the agent built, so the agents finishing never stops it.
     #[gpui::test]
     fn a_local_page_is_never_stopped(cx: &mut TestAppContext) {

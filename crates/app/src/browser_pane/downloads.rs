@@ -299,3 +299,135 @@ impl BrowserPane {
             .into_any_element()
     }
 }
+
+/// A download without an engine, for the tests here and the workspace's.
+#[cfg(all(test, page))]
+pub(crate) struct Fake {
+    pub state: Cell<State>,
+    pub ended: Cell<bool>,
+}
+
+#[cfg(all(test, page))]
+impl guard::Run for Rc<Fake> {
+    fn from(&self) -> &str {
+        "https://example.com/file"
+    }
+
+    fn state(&self) -> State {
+        self.state.get()
+    }
+
+    fn keep(&self) -> bool {
+        self.state.set(State::Done);
+        true
+    }
+
+    fn end(&self) {
+        self.ended.set(true);
+    }
+}
+
+#[cfg(all(test, page))]
+impl BrowserPane {
+    /// Its page, which has shown nothing yet, downloads `name`.
+    pub(crate) fn loads(&self, name: &str) -> Rc<Fake> {
+        let running = State::Running { got: 1024, of: Some(4096) };
+        let fake = Rc::new(Fake { state: Cell::new(running), ended: Cell::default() });
+        let guard = guard::Guard::new(self.known.clone(), &self.loads, async_channel::bounded(1).0);
+        guard.load_begins(std::path::PathBuf::from(name), fake.clone());
+        fake
+    }
+
+    /// What its strips say.
+    pub(crate) fn told_of_loads(&self) -> Vec<String> {
+        let strips = self.downloads.strips(9).iter();
+        strips.map(|d| format!("{} {}", d.name, d.text())).collect()
+    }
+}
+
+#[cfg(all(test, page))]
+mod tests {
+    use super::super::tests::{drawn_wide, narrow_pane};
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use trunkr_core::browser_pane::Device;
+
+    fn after(ms: u64, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_strip_follows_its_download(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let told = |cx: &mut VisualTestContext| pane.update(cx, |p, _| p.told_of_loads());
+        let report = pane.update(cx, |p, _| p.loads("report.pdf"));
+        let setup = pane.update(cx, |p, _| p.loads("setup.exe"));
+        cx.run_until_parked();
+        after(100, cx);
+        assert_eq!(told(cx), ["setup.exe 1.0 of 4.0 KB", "report.pdf 1.0 of 4.0 KB"]);
+
+        // One nobody vouches for waits for the user, however long.
+        setup.state.set(State::Unsure);
+        after(500, cx);
+        after(60_000, cx);
+        assert_eq!(told(cx)[0], "setup.exe Might be unsafe");
+        drawn_wide(&host, 900.0, cx);
+        let keep = cx.debug_bounds("bp-load-keep").expect("a way to keep it").center();
+        cx.simulate_click(keep, Modifiers::none());
+        after(500, cx);
+        assert_eq!(told(cx)[0], "setup.exe Downloaded");
+        assert!(!setup.ended.get());
+
+        // What is there goes by itself; what failed stays, and its part is gone.
+        report.state.set(State::Failed("The disk is full"));
+        after(500, cx);
+        assert!(report.ended.get());
+        after(DONE_STAYS * 1000, cx);
+        assert_eq!(told(cx), ["report.pdf Download failed"]);
+
+        let other = pane.update(cx, |p, _| p.loads("other.pdf"));
+        cx.run_until_parked();
+        drawn_wide(&host, 900.0, cx);
+        let cancel = cx.debug_bounds("bp-load-cancel").expect("a way to end it").center();
+        cx.simulate_click(cancel, Modifiers::none());
+        assert!(other.ended.get());
+        assert_eq!(told(cx), ["report.pdf Download failed"]);
+    }
+
+    /// A pane nobody sees tells the workspace how its downloads end; its browser's end is theirs.
+    #[gpui::test]
+    fn a_hidden_panes_downloads_are_told(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hears = heard.clone();
+        cx.update(|_, cx| {
+            let hears = move |_, event: &BrowserEvent, _: &mut App| {
+                if let BrowserEvent::Downloaded { name, state } = event {
+                    hears.borrow_mut().push((name.clone(), *state));
+                }
+            };
+            cx.subscribe(&pane, hears).detach();
+        });
+        let seen = pane.update(cx, |p, _| p.loads("seen.pdf"));
+        cx.run_until_parked();
+        seen.state.set(State::Done);
+        after(100, cx);
+        assert!(heard.borrow().is_empty());
+
+        let (late, lost) = pane.update(cx, |p, _| {
+            p.hidden = true;
+            (p.loads("late.pdf"), p.loads("lost.iso"))
+        });
+        cx.run_until_parked();
+        late.state.set(State::Done);
+        after(100, cx);
+        assert_eq!(heard.take(), [("late.pdf".to_owned(), State::Done)]);
+        pane.update_in(cx, |p, window, cx| p.on_page(PageEvent::Gone, window, cx));
+        assert!(lost.ended.get());
+        let why = State::Failed("The browser has ended");
+        assert_eq!(heard.take(), [("lost.iso".to_owned(), why)]);
+    }
+}

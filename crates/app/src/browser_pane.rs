@@ -524,7 +524,6 @@ impl BrowserPane {
                         there
                     })
                 });
-                // What it still asks is a no once nobody hears it.
                 if !there.unwrap_or(false) {
                     break;
                 }
@@ -1784,9 +1783,9 @@ mod tests {
     }
 
     /// The pane in a wide window, `width` wide, as a split makes it.
-    struct Narrow {
+    pub(super) struct Narrow {
         overlay: Entity<trunkr_ui::OverlayHost>,
-        pane: Entity<BrowserPane>,
+        pub(super) pane: Entity<BrowserPane>,
         width: f32,
         height: f32,
     }
@@ -1799,7 +1798,7 @@ mod tests {
     }
 
     /// A pane on a loaded local page with every button of the bar, its preview `device`.
-    fn narrow_pane(
+    pub(super) fn narrow_pane(
         device: Device,
         cx: &mut TestAppContext,
     ) -> (Entity<Narrow>, &mut VisualTestContext) {
@@ -1825,7 +1824,7 @@ mod tests {
         (host, cx)
     }
 
-    fn drawn_wide(host: &Entity<Narrow>, width: f32, cx: &mut VisualTestContext) {
+    pub(super) fn drawn_wide(host: &Entity<Narrow>, width: f32, cx: &mut VisualTestContext) {
         host.update(cx, |h, cx| {
             h.width = width;
             cx.notify();
@@ -1994,7 +1993,7 @@ mod tests {
         pane.update(cx, |p, cx| assert_eq!(p.zoom(cx), 1.0));
     }
 
-    fn camera(page: &str) -> Ask {
+    pub(super) fn camera(page: &str) -> Ask {
         let page = page.to_owned();
         Ask::Permission { origin: page.clone(), page, kind: Permission::Camera }
     }

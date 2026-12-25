@@ -128,7 +128,6 @@ impl BrowserPane {
                         there
                     })
                 });
-                // What it still asks is a no once nobody hears it.
                 if !there.unwrap_or(false) {
                     break;
                 }
@@ -302,5 +301,92 @@ impl BrowserPane {
                         cx.notify();
                     })),
             )
+    }
+}
+
+#[cfg(all(test, page))]
+mod tests {
+    use super::super::tests::{camera, drawn_wide, narrow_pane};
+    use super::*;
+    use gpui::{Modifiers, TestAppContext};
+    use trunkr_core::browser_pane::Device;
+    use trunkr_core::page_asks::AskId;
+
+    /// The pop-up takes the stage and the bar. Its opener's questions are a no then, its own are
+    /// as it closes, and its address is its opener's until it has a page.
+    #[gpui::test]
+    fn a_popup_answers_for_itself_and_gives_the_bar_back(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let (says, hears) = async_channel::unbounded();
+        let opener = "http://localhost:5173";
+        pane.update_in(cx, |p, window, cx| {
+            p.on_page(PageEvent::Ask(AskId(1), camera(opener), true), window, cx);
+            window.focus(&p.focus, cx);
+            p.open_popup(None, hears, window, cx);
+            assert_eq!(p.answered, [(AskId(1), false)]);
+            assert_eq!(p.front_url(), "http://localhost:5173/");
+        });
+        drawn_wide(&host, 900.0, cx);
+        let close = cx.debug_bounds("bp-popup-close").expect("whose window it is").center();
+
+        let site = "https://accounts.example.com/login?state=1";
+        says.try_send(PageEvent::Loading(site.into())).unwrap();
+        cx.run_until_parked();
+        pane.update(cx, |p, _| {
+            assert!(p.front_shown().loading);
+            assert_eq!(p.front_url(), "http://localhost:5173/", "it is not there yet");
+            assert!(!p.shown.loading, "the opener does nothing");
+        });
+        says.try_send(PageEvent::Commit).unwrap();
+        says.try_send(PageEvent::Ask(AskId(2), camera("https://accounts.example.com"), true))
+            .unwrap();
+        cx.run_until_parked();
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-ask").is_some(), "it asks in the same strip");
+
+        cx.simulate_click(close, Modifiers::none());
+        drawn_wide(&host, 900.0, cx);
+        pane.update_in(cx, |p, window, _| {
+            assert!(p.popup.is_none());
+            assert_eq!(p.answered.last(), Some(&(AskId(2), false)));
+            assert!(p.focus.is_focused(window) && p.keys_to_page.get(), "the keys come back");
+        });
+        assert!(cx.debug_bounds("bp-popup-close").is_none());
+        // Nobody hears a window that is closed.
+        says.try_send(PageEvent::Closed).unwrap();
+        cx.run_until_parked();
+        assert!(says.is_closed());
+    }
+
+    /// One strip a page, however many windows it wanted. `Open` makes a tab.
+    #[gpui::test]
+    fn a_blocked_popup_is_told_once_a_page(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let opens = opened.clone();
+        cx.update(|_, cx| {
+            let hears = move |_, event: &BrowserEvent, _: &mut App| {
+                if let BrowserEvent::OpenTab { url, background } = event {
+                    opens.borrow_mut().push((url.clone(), *background));
+                }
+            };
+            cx.subscribe(&pane, hears).detach();
+        });
+        let ad = "https://ads.example.com/win?code=1";
+        let wants = |cx: &mut gpui::VisualTestContext| {
+            pane.update_in(cx, |p, window, cx| {
+                p.on_page(PageEvent::PopupBlocked(ad.into()), window, cx);
+            });
+            drawn_wide(&host, 900.0, cx);
+            cx.debug_bounds("bp-blocked-open")
+        };
+        let open = wants(cx).expect("the strip").center();
+        cx.simulate_click(open, Modifiers::none());
+        assert_eq!(*opened.borrow(), [(ad.to_owned(), false)]);
+        assert!(wants(cx).is_none(), "it was told");
+        pane.update_in(cx, |p, window, cx| p.on_page(PageEvent::Commit, window, cx));
+        assert!(wants(cx).is_some(), "another page");
     }
 }
