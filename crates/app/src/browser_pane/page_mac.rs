@@ -6,7 +6,8 @@
 //!   context menu, no JavaScript dialogs (no UI delegate method for them: WebKit answers them
 //!   itself), no file dropped onto it;
 //! - camera and microphone refused, downloads cancelled, new windows refused (one a click asks for
-//!   loads in the pane), no credential prompt, no external program for a link;
+//!   loads in the pane), no credential prompt, no external program for a
+//!   link without the user's word;
 //! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect;
 //!   every other request is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing
 //!   nearer to this computer than the page itself. A page without that list is no page. A
@@ -17,8 +18,8 @@
 //! limits.
 //!
 //! Unlike the Windows page this view lies OVER gpui's drawing, so it shows wherever it is placed;
-//! the pane hides it whenever anything of the app lies over it, as on Windows. Every call and
-//! callback runs on the main thread; a callback only sends a [`PageEvent`].
+//! the pane hides it whenever anything of the app lies over it. Every call and callback runs on the
+//! main thread; a callback only sends a [`PageEvent`].
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -47,8 +48,9 @@ use objc2_web_kit::{
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_rules};
+use trunkr_core::page_asks::{Answer, AskId};
 
-use super::guard::{Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
+use super::guard::{Chords, Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
 
 /// The properties whose change the pane reads again.
 const OBSERVED: [&str; 4] = ["URL", "title", "canGoBack", "canGoForward"];
@@ -84,6 +86,15 @@ pub const DEV_TOOLS: bool = false;
 pub const SIGN_OUT: bool = false;
 /// A failed load leaves the page before it as it was.
 pub const ERROR_IS_A_PAGE: bool = false;
+/// The page is a view over gpui's: it hides while something of the app lies over it.
+pub const LIES_UNDER: bool = false;
+/// A certificate WebKit refuses has no way past it here.
+pub const MAY_TRUST: bool = false;
+
+/// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
+pub fn is_unchecked(_store: &Store, _url: &str) -> bool {
+    false
+}
 
 /// Deletes the store claude.ai had for itself in older versions: its pages are in the shared one
 /// now. Its id goes once the store is gone.
@@ -114,6 +125,7 @@ impl Page {
         folder: &Path,
         store: Store,
         known: Known,
+        _chords: Chords,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
@@ -204,6 +216,33 @@ impl Page {
         unsafe { self.view.reloadFromOrigin() };
     }
 
+    /// The user's answer to a question of the page.
+    pub fn answer(&self, id: AskId, answer: Answer) {
+        self.delegate.ivars().guard.answer(id, answer);
+    }
+
+    /// Whether the page may lead to `url` without a question.
+    pub fn leads_to(&self, url: &str) -> bool {
+        self.delegate.ivars().guard.leads_to(url)
+    }
+
+    /// Not here ([`MAY_TRUST`]).
+    pub fn trust_host(&self) {}
+
+    /// The next match of `text` in the page (the one before, not `forward`), round its end.
+    /// WebKit selects it; how many there are nobody hears.
+    pub fn find(&self, text: &str, forward: bool) {
+        if text.is_empty() {
+            return self.end_find();
+        }
+        self.script(&super::find_script(text, forward));
+    }
+
+    /// Nothing is looked for any more.
+    pub fn end_find(&self) {
+        self.script("getSelection().removeAllRanges()");
+    }
+
     /// Runs `js` in the page, whose answer nobody reads: the page gets no way back to the app.
     pub fn script(&self, js: &str) {
         unsafe { self.view.evaluateJavaScript_completionHandler(&NSString::from_str(js), None) };
@@ -229,8 +268,8 @@ impl Page {
 
     /// Puts the page at `at` (the window's points, from its top left) at `zoom`, or hides it. A
     /// page that had the keyboard gives it back to gpui's view as it hides, so a dialog over it
-    /// gets Enter and Esc.
-    pub fn place(&self, at: Option<(Bounds<Pixels>, f64)>) {
+    /// gets Enter and Esc. The pane never shows it beneath something ([`LIES_UNDER`]).
+    pub fn place(&self, at: Option<(Bounds<Pixels>, f64)>, _under: bool, _over: &[Bounds<Pixels>]) {
         let host = self.host.frame();
         let key = at.map(|(b, zoom)| (b, zoom, host.size.height));
         if self.placed.get() == key {
@@ -299,6 +338,7 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        self.delegate.ivars().guard.no_more();
         self.release_keys();
         unsafe {
             for key in OBSERVED {

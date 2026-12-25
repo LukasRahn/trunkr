@@ -6529,13 +6529,14 @@ pub(super) mod tests {
         draw(cx);
         let pane = cx.update(|_, cx| view.read(cx).browser_view(new));
         cx.update(|_, cx| assert_eq!(pane.read(cx).url(), url));
-        // #509: the agent's next question lies over the page, so the page hides.
-        assert!(!cx.update(|_, cx| pane.read(cx).covered));
+        // #509: the agent's next question lies over the page, which leaves it its place.
+        assert!(cx.update(|_, cx| pane.read(cx).over.is_empty()));
         let next = "http://localhost:5173/other".to_owned();
         send(&view, ToolRequest::OpenUrl { pane: 1, url: next, reply: noreply() }, cx);
         assert_eq!(cards(&view, cx), 1);
         draw(cx);
-        assert!(cx.update(|_, cx| pane.read(cx).covered));
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| pane.read(cx).over.len()), 1);
     }
 
     /// #691: an HTML file's card names the file and its folder, and Open shows it beside the

@@ -392,7 +392,6 @@ impl Workspace {
         self.hold_messages(window, cx);
         let visible = self.messages.stack.visible();
         if visible.is_empty() {
-            // The next ones cover every browser page until they are drawn (`messages_over`).
             self.messages.at.set(Default::default());
             self.messages.top.set(None);
             return None;
@@ -414,18 +413,15 @@ impl Workspace {
                 .child(format!("+{waiting}"))
         });
         let (left, top) = self.messages_place(window, cx);
-        let pages = self.pages_under(|page| self.messages_over(page), cx);
         let at = self.messages.at.clone();
         let typed = trunkr_ui::typing_at(window, cx);
         // Where they lie, for the agents' questions under them (`message_gone`), the browser pages
-        // they cover (`messages_over`), and their own place in the next frame. Drawn last, so this
+        // they cover (`cards_over`), and their own place in the next frame. Drawn last, so this
         // frame's caret is noted by now: one more frame when anything moved.
         let probe = gpui::canvas(
             move |area, _, _| area,
             move |_, area, window, cx| {
-                let moved = at.replace(area) != area || trunkr_ui::typing_at(window, cx) != typed;
-                let reaches = |page: Bounds<Pixels>| super::browser::reaches(area, page);
-                if moved || pages.iter().any(|(page, over)| reaches(page.get()) != *over) {
+                if at.replace(area) != area || trunkr_ui::typing_at(window, cx) != typed {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             },
@@ -549,9 +545,9 @@ impl Workspace {
     /// Where the messages stand: at the window's right under the title bar, clear of what lies in
     /// their column: the agents' questions, the update card, the tab strip and the shown panes'
     /// headers with their buttons (#1182), and the lines the user types in. They stay where they
-    /// are while that is free, until the next one comes: nothing moves under the pointer. A web
-    /// page that has the keyboard shows only a still picture under what covers it: they stand left
-    /// of it, where there is room. Every spot is the last frame's.
+    /// are while that is free, until the next one comes: nothing moves under the pointer. Where the
+    /// user types in a web page nobody knows: they stand left of one that has the keyboard, where
+    /// there is room. Every spot is the last frame's.
     fn messages_place(&self, window: &Window, cx: &App) -> (f32, f32) {
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width), f32::from(view.height));

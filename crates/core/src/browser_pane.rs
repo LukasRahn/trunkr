@@ -404,6 +404,13 @@ pub fn top_move(zone: Zone, from: Option<&str>, to: &str, known: &HashSet<String
     }
 }
 
+/// The address another program of this computer may be handed after the user's yes, as the parser
+/// writes it; `None` for what is no such address ([`Move::External`]).
+pub fn external_url(raw: &str) -> Option<String> {
+    let external = top_move(Zone::Web, None, raw, &HashSet::new()) == Move::External;
+    Url::parse(raw).ok().filter(|_| external).map(String::from)
+}
+
 /// Whether a frame inside the page at `top` may load `to`: any http(s) page that is not inward of
 /// the top page, and `about:blank`/`about:srcdoc`. No other scheme: `mailto:` or `ms-settings:`
 /// would hand off to an OS program. A file's page counts as this computer's.
@@ -990,10 +997,132 @@ impl LeafState {
     }
 }
 
-/// The zoom a click on - or + gives from `zoom` (#515): tenths, 50% to 200%.
+/// The next zoom from `zoom`, larger or smaller (#515): tenths, 50% to 200%.
 pub fn zoom_step(zoom: f64, up: bool) -> f64 {
     let tenths = (zoom * 10.0).round() + if up { 1.0 } else { -1.0 };
     tenths.clamp(5.0, 20.0) / 10.0
+}
+
+/// The zoom of each host the user zoomed, `{"example.com": 1.1}`: this device's, for its screen.
+pub const ZOOM_KEY: &str = "browserZoom";
+/// How many hosts it keeps; the one zoomed longest ago goes first.
+const ZOOMED_HOSTS: usize = 100;
+
+/// What the page at `url` shares its zoom with: its host, a server of this computer with its port,
+/// as another port is another app, and every HTML file one.
+fn zoom_name(url: &str) -> Option<String> {
+    let u = Url::parse(url).ok()?;
+    if u.scheme() == "file" {
+        return Some("file:".into());
+    }
+    let port = u.port().filter(|_| reach(&u) == Reach::Here);
+    Some(format!("{}{}", u.host_str()?, port.map(|p| format!(":{p}")).unwrap_or_default()))
+}
+
+/// The zoom of the page at `url`, by the setting [`ZOOM_KEY`] (untrusted: from disk).
+pub fn zoom_of(setting: Option<&Value>, url: &str) -> f64 {
+    let kept = zoom_name(url).and_then(|name| setting?.get(name)?.as_f64());
+    kept.filter(|zoom| (0.5..=2.0).contains(zoom)).unwrap_or(1.0)
+}
+
+/// The setting [`ZOOM_KEY`] with `zoom` for the page at `url`; 100% needs no entry.
+pub fn with_zoom(setting: Option<&Value>, url: &str, zoom: f64) -> Value {
+    let mut hosts = setting.and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(name) = zoom_name(url) {
+        hosts.shift_remove(&name);
+        if zoom != 1.0 {
+            hosts.insert(name, zoom.into());
+        }
+    }
+    while hosts.len() > ZOOMED_HOSTS
+        && let Some(oldest) = hosts.keys().next().cloned()
+    {
+        hosts.shift_remove(&oldest);
+    }
+    Value::Object(hosts)
+}
+
+/// What stands before the address: where the page is, or that nothing protects it. None for a
+/// page over https, which is what a page is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tag {
+    /// A server of this computer.
+    Local,
+    File,
+    /// Over http from outside this computer and its network: anyone between may read along.
+    NotSecure,
+    /// The user went past the certificate's error.
+    Unchecked,
+}
+
+impl Tag {
+    /// The tag of `url`; `unchecked`: its certificate was waved through.
+    pub fn of(url: &str, unchecked: bool) -> Option<Tag> {
+        let u = Url::parse(url).ok()?;
+        let near = reach(&u);
+        match u.scheme() {
+            "file" => Some(Tag::File),
+            "https" if unchecked => Some(Tag::Unchecked),
+            "http" | "https" if near == Reach::Here => Some(Tag::Local),
+            "http" if near == Reach::Public => Some(Tag::NotSecure),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tag::Local => "Local",
+            Tag::File => "File",
+            Tag::NotSecure => "Not secure",
+            Tag::Unchecked => "Unchecked",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Tag::Local => "A page of this computer",
+            Tag::File => "A file on this computer",
+            Tag::NotSecure => "Others on the way can read and change this page",
+            Tag::Unchecked => "You went past an error of its certificate",
+        }
+    }
+
+    pub fn warns(self) -> bool {
+        matches!(self, Tag::NotSecure | Tag::Unchecked)
+    }
+}
+
+/// The host and port of `url` where the user may go past a certificate's error: a server of this
+/// computer or its network, whose certificate is often its own. No public one.
+pub fn may_trust(url: &str) -> Option<String> {
+    let u = Url::parse(url).ok().filter(|u| u.scheme() == "https")?;
+    (reach(&u) != Reach::Public)
+        .then(|| format!("{}:{}", u.host_str().unwrap_or_default(), u.port().unwrap_or(443)))
+}
+
+/// What the bar shows besides Reload, More and the address: in this order they give way, each into
+/// the More menu, as a pane gets narrower.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarFit {
+    pub preview: bool,
+    pub forward: bool,
+    pub back: bool,
+    /// The last to go but for More.
+    pub reload: bool,
+    pub address: bool,
+}
+
+/// What fits into a bar `width` wide, for buttons of `button` with `gap` between, and an address
+/// that needs `address`.
+pub fn bar_fit(width: f32, button: f32, gap: f32, address: f32) -> BarFit {
+    let room = |buttons: f32| width >= address + buttons * (button + gap);
+    BarFit {
+        preview: room(5.0),
+        forward: room(4.0),
+        back: room(3.0),
+        reload: room(2.0),
+        address: room(1.0),
+    }
 }
 
 #[cfg(test)]
@@ -1012,6 +1141,60 @@ mod tests {
             zoom = zoom_step(zoom, up);
         }
         assert_eq!(zoom, 1.5);
+    }
+
+    #[test]
+    fn a_zoom_is_the_hosts_and_the_oldest_goes() {
+        let one = with_zoom(None, "https://example.com/a", 1.1);
+        assert_eq!(one, json!({"example.com": 1.1}));
+        assert_eq!(zoom_of(Some(&one), "https://example.com/b?x"), 1.1);
+        assert_eq!(zoom_of(Some(&one), "https://www.example.com/"), 1.0);
+        let two = with_zoom(Some(&one), "http://localhost:3000/", 0.8);
+        assert_eq!(zoom_of(Some(&two), "http://localhost:3000/x"), 0.8);
+        assert_eq!(zoom_of(Some(&two), "http://localhost:5173/"), 1.0, "another app");
+        assert_eq!(
+            with_zoom(Some(&two), "https://example.com/", 1.0),
+            json!({"localhost:3000": 0.8})
+        );
+        let many = (0..150)
+            .fold(two, |all, n| with_zoom(Some(&all), &format!("https://{n}.example/"), 1.5));
+        assert_eq!(many.as_object().map(Map::len), Some(100));
+        assert_eq!(zoom_of(Some(&many), "https://49.example/"), 1.0);
+        assert_eq!(zoom_of(Some(&many), "https://50.example/"), 1.5);
+        for broken in [json!({"example.com": 90}), json!({"example.com": "1"}), json!([1])] {
+            assert_eq!(zoom_of(Some(&broken), "https://example.com/"), 1.0);
+        }
+    }
+
+    #[test]
+    fn a_tag_warns_of_a_page_nothing_protects() {
+        let tag = |url| Tag::of(url, false);
+        assert_eq!(tag("https://example.com/"), None);
+        assert_eq!(tag("http://example.com/"), Some(Tag::NotSecure));
+        assert_eq!(tag("http://192.168.1.4:3000/"), None);
+        assert_eq!(tag("http://localhost:3000/"), Some(Tag::Local));
+        assert_eq!(tag("https://127.0.0.2/"), Some(Tag::Local));
+        assert_eq!(tag("file:///home/me/a.html"), Some(Tag::File));
+        assert_eq!(Tag::of("https://localhost:3000/", true), Some(Tag::Unchecked));
+        assert_eq!(tag(""), None);
+        assert_eq!(may_trust("https://localhost:3000/x").as_deref(), Some("localhost:3000"));
+        assert_eq!(may_trust("https://nas/").as_deref(), Some("nas:443"));
+        assert_eq!(may_trust("https://example.com/"), None);
+        assert_eq!(may_trust("http://localhost:3000/"), None);
+    }
+
+    #[test]
+    fn a_narrow_bar_gives_way_in_its_order() {
+        let shown = |width| {
+            let fit = bar_fit(width, 28.0, 2.0, 80.0);
+            [fit.preview, fit.forward, fit.back, fit.reload, fit.address]
+        };
+        assert_eq!(shown(230.0), [true; 5]);
+        assert_eq!(shown(229.0), [false, true, true, true, true]);
+        assert_eq!(shown(199.0), [false, false, true, true, true]);
+        assert_eq!(shown(169.0), [false, false, false, true, true]);
+        assert_eq!(shown(139.0), [false, false, false, false, true]);
+        assert_eq!(shown(109.0), [false; 5]);
     }
 
     #[test]

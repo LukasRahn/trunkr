@@ -3,75 +3,108 @@
 //! - its profile is the pane's [`Store`]: the shared one keeps its logins, so it may offer to save
 //!   and fill them (#513); a file's page has an InPrivate one of its slot, cleared before each new
 //!   page loads, so nothing of a page survives it or mixes with another pane's;
-//! - no bridge into the page (no host objects, no web messages), no context menu, no browser
-//!   shortcuts; its dev tools are the user's, in a window of their own;
-//! - every permission request but autoplay refused, downloads cancelled, new windows refused (one
-//!   a click asks for loads in the pane), no credential prompt, no external program for a link, no
-//!   screen capture (a runtime without these hooks makes no page);
+//! - no bridge into the page (no host objects, no web messages), no menu and no shortcuts of the
+//!   engine's: the app shows its own ([`menu`], [`keys`]); its dev tools are the user's, in a
+//!   window of their own;
+//! - a permission, a log-in and a script's dialog are the user's to answer, each a no from the
+//!   start ([`ask`]); every other permission but autoplay refused, downloads cancelled, new
+//!   windows refused (one a click asks for loads in the pane), no external program for a link
+//!   without the user's word, no screen capture (a runtime without these hooks makes no page);
 //! - the top frame, every frame inside it and every request go where [`Guard`] lets them, through
 //!   every redirect: nothing nearer to this computer than the page itself. A navigation whose
 //!   address cannot be read is refused;
 //! - what comes by no hook (a WebSocket, WebRTC, what a page has loaded ahead) meets the engine's
 //!   own rule for this computer and its network, switched on here ([`OWN_NETWORK_RULE`]), and a
 //!   profile that loads nothing ahead ([`load_nothing_ahead`]);
-//! - no JavaScript dialogs, no file dropped onto the page, no way past a certificate error.
+//! - no file dropped onto the page, no way past a certificate error of a public server.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (the
 //! runtime's sandbox has to hold then, as in any browser), and what [`trunkr_core::browser_pane`]
 //! names as known limits.
 //!
 //! The app's own drawing lies over this window (gpui's composition is topmost), so the page shows
-//! only where the window paints nothing ([`super::BrowserPane`] leaves that hole). Every call and
-//! callback runs on the UI thread, WebView2's apartment; a callback only sends a [`PageEvent`].
+//! only where the window paints nothing ([`super::BrowserPane`] leaves that hole), and goes on
+//! showing under a menu or a dialog ([`host`]). Every call and callback runs on the UI thread,
+//! WebView2's apartment; a callback only sends a [`PageEvent`].
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use serde_json::{Map, Value};
 use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, request_allowed};
+use trunkr_core::page_asks::{Answer, AskId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    BasicAuthenticationRequestedEventHandler, ClearBrowsingDataCompletedHandler,
-    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
     HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    ScreenCaptureStartingEventHandler, ScriptDialogOpeningEventHandler,
-    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
+    SourceChangedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SetFocus, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::guard::{Guard, Known, PageEvent, PageState, Redirect};
+use super::guard::{Chords, Guard, Known, PageEvent, PageState, Redirect};
+
+mod ask;
+mod find;
+mod host;
+mod keys;
+mod menu;
+
+pub use ask::is_unchecked;
+
+use find::Finder;
+use host::Host;
 
 struct Live {
     controller: ICoreWebView2Controller,
     webview: ICoreWebView2,
+    /// `None` with an older runtime.
+    finder: Option<Finder>,
 }
 
 /// One pane's page. Dropping it closes the page.
 pub struct Page {
     parent: HWND,
+    host: Host,
     live: Rc<RefCell<Option<Live>>>,
     focused: Rc<Cell<bool>>,
+    searched: Searched,
     guard: Rc<Guard>,
+    load: Rc<Load>,
     store: Store,
     /// Where it was put last, in the window's pixels, and its zoom; `None` while hidden.
     placed: Cell<Option<(RECT, f64)>>,
+    /// Something of the app lies over all of it, or over these parts.
+    under: Cell<bool>,
+    over: RefCell<Vec<RECT>>,
 }
+
+/// When the page was last asked for a text while the app's window had the keys. The engine gives
+/// them to the page each time a search ends, and a longer text ends the one before it: what the
+/// user types into the strip goes on there.
+type Searched = Rc<Cell<Option<Instant>>>;
+const SEARCH_ENDS: Duration = Duration::from_secs(1);
 
 /// The engine has dev tools, and the shared profile's logins can be forgotten.
 pub const DEV_TOOLS: bool = true;
 pub const SIGN_OUT: bool = true;
 /// A failed load leaves a document of its own, so Back leads to the page before it.
 pub const ERROR_IS_A_PAGE: bool = true;
+/// The app's drawing lies over the page, which goes on showing beneath it.
+pub const LIES_UNDER: bool = true;
+/// The user may go past a certificate's error where [`trunkr_core::browser_pane::may_trust`].
+pub const MAY_TRUST: bool = true;
 
 /// Deletes the profile claude.ai had for itself in older versions: its pages are in the shared one
 /// now. A folder that is in use or gone stays as it is.
@@ -120,18 +153,35 @@ impl Page {
         folder: &Path,
         store: Store,
         known: Known,
+        chords: Chords,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
         let live = Rc::new(RefCell::new(None));
         let focused = Rc::new(Cell::new(false));
+        let searched = Searched::default();
         let guard = Guard::new(known, events);
-        let weak = Rc::downgrade(&live);
-        let (marked, judge, profile) = (focused.clone(), guard.clone(), store.clone());
+        let host = Host::new(parent).map_err(|e| e.message())?;
+        let inside = host.0;
+        let load = Rc::new(Load::default());
+        let making = Making {
+            store: store.clone(),
+            guard: guard.clone(),
+            load: load.clone(),
+            chords,
+            live: Rc::downgrade(&live),
+            focused: focused.clone(),
+            searched: searched.clone(),
+            app: parent,
+        };
+        let judge = guard.clone();
+        let mut making = Some(making);
         let handler =
             CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
                 let made = result.and_then(|()| {
                     let env = env.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-                    controller(env, parent, &profile, judge.clone(), weak, marked)
+                    let making =
+                        making.take().ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+                    making.controller(env, inside)
                 });
                 if let Err(e) = made {
                     judge.send(PageEvent::Failed(e.message()));
@@ -151,7 +201,19 @@ impl Page {
             CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
         };
         made.map_err(|e| e.message())?;
-        Ok(Page { parent, live, focused, guard, store, placed: Cell::new(None) })
+        Ok(Page {
+            parent,
+            host,
+            live,
+            focused,
+            searched,
+            guard,
+            load,
+            store,
+            placed: Cell::new(None),
+            under: Cell::new(false),
+            over: RefCell::default(),
+        })
     }
 
     /// The store it was made in: a page of another one needs another `Page`.
@@ -188,6 +250,7 @@ impl Page {
     }
 
     pub fn stop(&self) {
+        self.load.stopped.set(true);
         self.with(|l| unsafe { l.webview.Stop() });
     }
 
@@ -197,6 +260,49 @@ impl Page {
             (HSTRING::from("Page.reload"), HSTRING::from(r#"{"ignoreCache":true}"#));
         let done = None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>;
         self.with(|l| unsafe { l.webview.CallDevToolsProtocolMethod(&method, &cache, done) });
+    }
+
+    /// The user's answer to a question of the page.
+    pub fn answer(&self, id: AskId, answer: Answer) {
+        self.guard.answer(id, answer);
+    }
+
+    /// Whether the page may lead to `url` without a question.
+    pub fn leads_to(&self, url: &str) -> bool {
+        self.guard.leads_to(url)
+    }
+
+    /// The user goes past the certificate the last load failed on: loaded again, the page shows.
+    pub fn trust_host(&self) {
+        ask::pass(&self.store, &self.load);
+    }
+
+    /// The next match of `text` in the page (the one before, not `forward`), the first of a new
+    /// text. [`PageEvent::Found`] says how many there are, but for an older runtime.
+    pub fn find(&self, text: &str, forward: bool) {
+        if text.is_empty() {
+            return self.end_find();
+        }
+        self.searched.set((!self.focused.get()).then(Instant::now));
+        self.with(|l| match &l.finder {
+            Some(finder) => finder.find(text, forward),
+            None => {
+                self.script(&super::find_script(text, forward));
+                Ok(())
+            }
+        });
+    }
+
+    /// Nothing is looked for any more.
+    pub fn end_find(&self) {
+        self.searched.set(None);
+        self.with(|l| match &l.finder {
+            Some(finder) => finder.end(),
+            None => {
+                self.script("getSelection().removeAllRanges()");
+                Ok(())
+            }
+        });
     }
 
     /// Runs `js` in the page, whose answer nobody reads: the page gets no way back to the app.
@@ -245,24 +351,43 @@ impl Page {
         }
     }
 
-    /// Puts the page at `rect` (the window's pixels) at `zoom`, or hides it. A page that had the
-    /// keyboard gives it back to the window as it hides, so a dialog over it gets Enter and Esc.
-    pub fn place(&self, at: Option<(RECT, f64)>) {
-        if self.live.borrow().is_none() || self.placed.get() == at {
+    /// Puts the page at `rect` (the window's pixels) at `zoom`, or hides it; `under`: something of
+    /// the app lies over it and gets its mouse. A page that had the keyboard gives it back to the
+    /// window then, and as it hides, so a dialog over it gets Enter and Esc.
+    pub fn place(&self, at: Option<(RECT, f64)>, under: bool, over: &[RECT]) {
+        if self.live.borrow().is_none() {
+            return;
+        }
+        if self.under.replace(under) != under {
+            self.host.takes_mouse(!under);
+        }
+        if at.is_none() || under {
+            self.release_keys();
+        }
+        let moved = self.placed.get() != at;
+        if let Some((rect, _)) = at
+            && (moved || *self.over.borrow() != over)
+        {
+            self.host.leave(rect, over);
+            over.clone_into(&mut self.over.borrow_mut());
+        }
+        if !moved {
             return;
         }
         self.placed.set(at);
-        if at.is_none() {
-            self.release_keys();
-        }
         self.with(|l| unsafe {
             match at {
                 Some((rect, zoom)) => {
-                    l.controller.SetBounds(rect)?;
+                    self.host.put(rect)?;
+                    let (right, bottom) = (rect.right - rect.left, rect.bottom - rect.top);
+                    l.controller.SetBounds(RECT { left: 0, top: 0, right, bottom })?;
                     l.controller.SetZoomFactor(zoom)?;
                     l.controller.SetIsVisible(true)
                 }
-                None => l.controller.SetIsVisible(false),
+                None => {
+                    l.controller.SetIsVisible(false)?;
+                    self.host.hide()
+                }
             }
         });
     }
@@ -300,6 +425,7 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        self.guard.no_more();
         self.release_keys();
         if let Some(live) = self.live.borrow_mut().take() {
             let _ = unsafe { live.controller.Close() };
@@ -307,61 +433,74 @@ impl Drop for Page {
     }
 }
 
-/// The environment is there: make the page's window, in the profile of `store`.
-fn controller(
-    env: ICoreWebView2Environment,
-    parent: HWND,
-    store: &Store,
+/// What the page being made is, until the runtime has made it.
+struct Making {
+    store: Store,
     guard: Rc<Guard>,
+    load: Rc<Load>,
+    chords: Chords,
     live: Weak<RefCell<Option<Live>>>,
     focused: Rc<Cell<bool>>,
-) -> windows::core::Result<()> {
-    let kept = store.is_kept();
-    let maker: ICoreWebView2Environment10 = env.cast()?;
-    let options = unsafe { maker.CreateCoreWebView2ControllerOptions()? };
-    unsafe {
-        options.SetProfileName(&HSTRING::from(store.windows_profile()))?;
-        options.SetIsInPrivateModeEnabled(!kept)?;
-    }
-    let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-        move |result, controller| {
-            let controller = result
-                .and_then(|()| controller.ok_or_else(|| windows::core::Error::from(E_POINTER)));
-            let made = controller.and_then(|controller| {
-                // The pane closed while its page was being made: close the page too.
-                let Some(live) = live.upgrade() else {
-                    unsafe { controller.Close()? };
-                    return Ok(());
-                };
-                // A kept profile keeps what it holds: that is its point.
-                let set_up =
-                    lock_down(&controller, &env, kept, &guard, &focused).and_then(|webview| {
-                        if kept {
-                            guard.send(PageEvent::Ready);
-                        } else {
-                            clear_then_ready(&webview, &guard)?;
-                        }
-                        Ok(webview)
-                    });
-                match set_up {
-                    Ok(webview) => {
-                        *live.borrow_mut() = Some(Live { controller, webview });
-                        Ok(())
-                    }
-                    // A page that is not locked down is no page: closed at once.
-                    Err(e) => {
-                        let _ = unsafe { controller.Close() };
-                        Err(e)
-                    }
+    searched: Searched,
+    /// The app's window.
+    app: HWND,
+}
+
+impl Making {
+    /// The environment is there: makes the page in window `parent`, in its store's profile.
+    fn controller(self, env: ICoreWebView2Environment, parent: HWND) -> windows::core::Result<()> {
+        let maker: ICoreWebView2Environment10 = env.cast()?;
+        let options = unsafe { maker.CreateCoreWebView2ControllerOptions()? };
+        unsafe {
+            options.SetProfileName(&HSTRING::from(self.store.windows_profile()))?;
+            options.SetIsInPrivateModeEnabled(!self.store.is_kept())?;
+        }
+        let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                let controller = result
+                    .and_then(|()| controller.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                if let Err(e) = controller.and_then(|controller| self.made(controller, &env)) {
+                    self.guard.send(PageEvent::Failed(e.message()));
                 }
-            });
-            if let Err(e) = made {
-                guard.send(PageEvent::Failed(e.message()));
+                Ok(())
+            },
+        ));
+        unsafe { maker.CreateCoreWebView2ControllerWithOptions(parent, &options, &done) }
+    }
+
+    fn made(
+        &self,
+        controller: ICoreWebView2Controller,
+        env: &ICoreWebView2Environment,
+    ) -> windows::core::Result<()> {
+        // The pane closed while its page was being made: close the page too.
+        let Some(live) = self.live.upgrade() else {
+            unsafe { controller.Close()? };
+            return Ok(());
+        };
+        let set_up = self.lock_down(&controller, env).and_then(|webview| {
+            // A kept profile keeps what it holds: that is its point.
+            if self.store.is_kept() {
+                ask::forget_saved(&webview)?;
+                self.guard.send(PageEvent::Ready);
+            } else {
+                clear_then_ready(&webview, &self.guard)?;
             }
-            Ok(())
-        },
-    ));
-    unsafe { maker.CreateCoreWebView2ControllerWithOptions(parent, &options, &done) }
+            Ok(webview)
+        });
+        match set_up {
+            Ok(webview) => {
+                let finder = Finder::new(env, &webview, &self.guard);
+                *live.borrow_mut() = Some(Live { controller, webview, finder });
+                Ok(())
+            }
+            // A page that is not locked down is no page: closed at once.
+            Err(e) => {
+                let _ = unsafe { controller.Close() };
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The slot's profile may still hold a closed page's cookies and storage (its `Close()` does not
@@ -437,9 +576,19 @@ struct Load {
     shows: Cell<bool>,
     /// It turned into a download, which goes nowhere.
     download: Cell<bool>,
+    /// The user has stopped it, which the runtime calls a lost connection.
+    stopped: Cell<bool>,
     /// Its address has a certificate that was not taken. The runtime then calls the load
     /// cancelled.
     certificate: Cell<Option<CertificateWhy>>,
+    /// That certificate with its host, where the user may go past it.
+    refused: RefCell<Option<(String, String)>>,
+    /// The user is asked for a log-in. The runtime ends the load meanwhile and begins another with
+    /// the answer.
+    asks_login: Cell<bool>,
+    /// The origin the user has given a user and a password for, until a page comes: asked again,
+    /// they were wrong.
+    signed_in: RefCell<String>,
 }
 
 impl Load {
@@ -447,7 +596,9 @@ impl Load {
         self.id.set(id);
         self.shows.set(false);
         self.download.set(false);
+        self.stopped.set(false);
         self.certificate.set(None);
+        self.refused.take();
     }
 
     /// What its end means, by the runtime's `ok` and `status` and the server's `answer` (its HTTP
@@ -465,7 +616,7 @@ impl Load {
         if let Some(why) = self.certificate.get() {
             return Some(Err(LoadError::Certificate(why)));
         }
-        if self.download.get() {
+        if self.download.get() || self.stopped.get() {
             return None;
         }
         match answer {
@@ -530,269 +681,245 @@ fn request_may(
     }
 }
 
-/// The settings and the handlers that make the page harmless and tell the pane what it does.
-fn lock_down(
-    controller: &ICoreWebView2Controller,
-    env: &ICoreWebView2Environment,
-    kept: bool,
-    guard: &Rc<Guard>,
-    focused: &Rc<Cell<bool>>,
-) -> windows::core::Result<ICoreWebView2> {
-    let mut token = 0i64;
-    unsafe {
-        controller.SetIsVisible(false)?;
-        // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
-        controller.cast::<ICoreWebView2Controller4>()?.SetAllowExternalDrop(false)?;
-        let webview = controller.CoreWebView2()?;
-        let settings = webview.Settings()?;
-        settings.SetAreDevToolsEnabled(true)?;
-        settings.SetAreDefaultContextMenusEnabled(false)?;
-        // No alert, confirm or prompt: WebView2 answers them as cancelled (but a page may leave).
-        settings.SetAreDefaultScriptDialogsEnabled(false)?;
-        settings.SetAreHostObjectsAllowed(false)?;
-        settings.SetIsWebMessageEnabled(false)?;
-        settings.SetIsStatusBarEnabled(false)?;
-        // The pane says what went wrong.
-        settings.SetIsBuiltInErrorPageEnabled(false)?;
-        // The preview sets the zoom; Ctrl+wheel would undo it.
-        settings.SetIsZoomControlEnabled(false)?;
-        settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)?;
-        let autofill = settings.cast::<ICoreWebView2Settings4>()?;
-        // A kept profile keeps its logins, so it may offer to save and fill them (#513); a file's
-        // page saves nothing.
-        autofill.SetIsPasswordAutosaveEnabled(kept)?;
-        autofill.SetIsGeneralAutofillEnabled(kept)?;
+/// Whether the user presses a button of the mouse: the page under it takes the keys rightly.
+fn mouse_down() -> bool {
+    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0.into()) } < 0;
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(down)
+}
 
-        // The top frame, redirects included (they start a navigation too, under the same number).
-        // A navigation whose address cannot be read is refused.
-        let load = Rc::new(Load::default());
-        let (judge, begun) = (guard.clone(), load.clone());
-        let top = NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            let redirected = says(|v| args.IsRedirected(v));
-            let clicked = says(|v| args.IsUserInitiated(v));
-            let redirect = if redirected { Redirect::Yes } else { Redirect::No };
-            if text_of(|v| args.Uri(v)).is_ok_and(|to| judge.top(&to, redirect, clicked)) {
+impl Making {
+    /// The settings and the handlers that make the page harmless and tell the pane what it does.
+    fn lock_down(
+        &self,
+        controller: &ICoreWebView2Controller,
+        env: &ICoreWebView2Environment,
+    ) -> windows::core::Result<ICoreWebView2> {
+        let Making { store, guard, load, chords, focused, .. } = self;
+        let kept = store.is_kept();
+        let mut token = 0i64;
+        unsafe {
+            controller.SetIsVisible(false)?;
+            // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
+            controller.cast::<ICoreWebView2Controller4>()?.SetAllowExternalDrop(false)?;
+            let webview = controller.CoreWebView2()?;
+            let settings = webview.Settings()?;
+            settings.SetAreDevToolsEnabled(true)?;
+            // The app shows its own; without the engine's there is nothing to ask what works.
+            settings.SetAreDefaultContextMenusEnabled(true)?;
+            menu::listen(&webview, guard)?;
+            keys::listen(controller, guard, chords.clone())?;
+            // The pane shows them.
+            settings.SetAreDefaultScriptDialogsEnabled(false)?;
+            ask::dialogs(&webview, guard)?;
+            ask::permissions(&webview, guard)?;
+            ask::logins(&webview, guard, load)?;
+            ask::certificates(&webview, store, guard, load)?;
+            settings.SetAreHostObjectsAllowed(false)?;
+            settings.SetIsWebMessageEnabled(false)?;
+            settings.SetIsStatusBarEnabled(false)?;
+            // The pane says what went wrong.
+            settings.SetIsBuiltInErrorPageEnabled(false)?;
+            // The preview sets the zoom; Ctrl+wheel would undo it.
+            settings.SetIsZoomControlEnabled(false)?;
+            settings
+                .cast::<ICoreWebView2Settings3>()?
+                .SetAreBrowserAcceleratorKeysEnabled(false)?;
+            let autofill = settings.cast::<ICoreWebView2Settings4>()?;
+            // A kept profile keeps its logins, so it may offer to save and fill them (#513); a file's
+            // page saves nothing.
+            autofill.SetIsPasswordAutosaveEnabled(kept)?;
+            autofill.SetIsGeneralAutofillEnabled(kept)?;
+
+            // The top frame, redirects included (they start a navigation too, under the same number).
+            // A navigation whose address cannot be read is refused.
+            let (judge, begun) = (guard.clone(), load.clone());
+            let top = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let redirected = says(|v| args.IsRedirected(v));
+                let clicked = says(|v| args.IsUserInitiated(v));
+                let redirect = if redirected { Redirect::Yes } else { Redirect::No };
+                if text_of(|v| args.Uri(v)).is_ok_and(|to| judge.top(&to, redirect, clicked)) {
+                    let mut id = 0;
+                    args.NavigationId(&mut id)?;
+                    begun.begins(id);
+                    judge.started();
+                    return Ok(());
+                }
+                args.SetCancel(true)
+            }));
+            webview.add_NavigationStarting(&top, &mut token)?;
+            let judge = guard.clone();
+            let frame = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                if text_of(|v| args.Uri(v)).is_ok_and(|to| judge.frame(&to)) {
+                    return Ok(());
+                }
+                args.SetCancel(true)
+            }));
+            webview.add_FrameNavigationStarting(&frame, &mut token)?;
+            // Everything else a page asks for: what it may not have is answered in the server's place.
+            let near = webview.cast::<ICoreWebView2_22>()?;
+            for pattern in near_patterns() {
+                near.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &HSTRING::from(pattern),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )?;
+            }
+            let (judge, env) = (guard.clone(), env.clone());
+            let requests = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                // One that cannot be read is refused.
+                if request_may(&judge, &args).unwrap_or(false) {
+                    return Ok(());
+                }
+                let nothing = None::<&IStream>;
+                let refused =
+                    env.CreateWebResourceResponse(nothing, 403, w!("Forbidden"), w!(""))?;
+                args.SetResponse(&refused)
+            }));
+            webview.add_WebResourceRequested(&requests, &mut token)?;
+            // No link goes to another program by itself (the guard has asked), no screen capture.
+            let launch = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            }));
+            webview
+                .cast::<ICoreWebView2_18>()?
+                .add_LaunchingExternalUriScheme(&launch, &mut token)?;
+            let capture = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            }));
+            webview.cast::<ICoreWebView2_27>()?.add_ScreenCaptureStarting(&capture, &mut token)?;
+            // Handled without a window of its own: nothing opens. The one a click asks for loads in
+            // the pane itself, judged by the guard like any navigation (#513).
+            // shortcut: a sign-in that answers its opener has none here, a real popup window if one does
+            let judge = guard.clone();
+            let popup = NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
+                let Some(args) = args else { return Ok(()) };
+                args.SetHandled(true)?;
+                let to = text_of(|v| args.Uri(v))?;
+                if judge.new_window(&to, says(|v| args.IsUserInitiated(v)))
+                    && let Some(view) = view
+                {
+                    view.Navigate(&HSTRING::from(to))?;
+                }
+                Ok(())
+            }));
+            webview.add_NewWindowRequested(&popup, &mut token)?;
+            let begun = load.clone();
+            let download = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    begun.download.set(true);
+                    args.SetCancel(true)?;
+                    args.SetHandled(true)?;
+                }
+                Ok(())
+            }));
+            webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&download, &mut token)?;
+            // What the pane shows of it.
+            let tell = guard.clone();
+            let source = SourceChangedEventHandler::create(Box::new(move |_, _| {
+                tell.send(PageEvent::Changed);
+                Ok(())
+            }));
+            webview.add_SourceChanged(&source, &mut token)?;
+            let tell = guard.clone();
+            let history = HistoryChangedEventHandler::create(Box::new(move |_, _| {
+                tell.send(PageEvent::Changed);
+                Ok(())
+            }));
+            webview.add_HistoryChanged(&history, &mut token)?;
+            let tell = guard.clone();
+            let title = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
+                tell.send(PageEvent::Changed);
+                Ok(())
+            }));
+            webview.add_DocumentTitleChanged(&title, &mut token)?;
+            let (tell, begun) = (guard.clone(), load.clone());
+            let content = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
                 let mut id = 0;
                 args.NavigationId(&mut id)?;
-                begun.begins(id);
-                judge.started();
-                return Ok(());
-            }
-            args.SetCancel(true)
-        }));
-        webview.add_NavigationStarting(&top, &mut token)?;
-        let judge = guard.clone();
-        let frame = NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            if text_of(|v| args.Uri(v)).is_ok_and(|to| judge.frame(&to)) {
-                return Ok(());
-            }
-            args.SetCancel(true)
-        }));
-        webview.add_FrameNavigationStarting(&frame, &mut token)?;
-        // Everything else a page asks for: what it may not have is answered in the server's place.
-        let near = webview.cast::<ICoreWebView2_22>()?;
-        for pattern in near_patterns() {
-            near.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                &HSTRING::from(pattern),
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-            )?;
-        }
-        let (judge, env) = (guard.clone(), env.clone());
-        let requests = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            // One that cannot be read is refused.
-            if request_may(&judge, &args).unwrap_or(false) {
-                return Ok(());
-            }
-            let nothing = None::<&IStream>;
-            let refused = env.CreateWebResourceResponse(nothing, 403, w!("Forbidden"), w!(""))?;
-            args.SetResponse(&refused)
-        }));
-        webview.add_WebResourceRequested(&requests, &mut token)?;
-        // No credential prompt (an https iframe answering 401), no handing a link to another
-        // program, no screen capture: all refused.
-        let login = BasicAuthenticationRequestedEventHandler::create(Box::new(|_, args| {
-            if let Some(args) = args {
-                args.SetCancel(true)?;
-            }
-            Ok(())
-        }));
-        webview.cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(&login, &mut token)?;
-        let launch = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
-            if let Some(args) = args {
-                args.SetCancel(true)?;
-            }
-            Ok(())
-        }));
-        webview.cast::<ICoreWebView2_18>()?.add_LaunchingExternalUriScheme(&launch, &mut token)?;
-        let capture = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
-            if let Some(args) = args {
-                args.SetCancel(true)?;
-            }
-            Ok(())
-        }));
-        webview.cast::<ICoreWebView2_27>()?.add_ScreenCaptureStarting(&capture, &mut token)?;
-        // Handled without a window of its own: nothing opens. The one a click asks for loads in
-        // the pane itself, judged by the guard like any navigation (#513).
-        // shortcut: a sign-in that answers its opener has none here, a real popup window if one does
-        let judge = guard.clone();
-        let popup = NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
-            let Some(args) = args else { return Ok(()) };
-            args.SetHandled(true)?;
-            let to = text_of(|v| args.Uri(v))?;
-            if judge.new_window(&to, says(|v| args.IsUserInitiated(v)))
-                && let Some(view) = view
-            {
-                view.Navigate(&HSTRING::from(to))?;
-            }
-            Ok(())
-        }));
-        webview.add_NewWindowRequested(&popup, &mut token)?;
-        // Autoplay alone is allowed: a feed starts the next video on a wheel swipe, no gesture.
-        let refuse = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-            if let Some(args) = args {
-                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-                args.PermissionKind(&mut kind)?;
-                args.SetState(match kind {
-                    COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-                    _ => COREWEBVIEW2_PERMISSION_STATE_DENY,
-                })?;
-            }
-            Ok(())
-        }));
-        webview.add_PermissionRequested(&refuse, &mut token)?;
-        let begun = load.clone();
-        let download = DownloadStartingEventHandler::create(Box::new(move |_, args| {
-            if let Some(args) = args {
-                begun.download.set(true);
-                args.SetCancel(true)?;
-                args.SetHandled(true)?;
-            }
-            Ok(())
-        }));
-        webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&download, &mut token)?;
-        // A certificate error fails the load, as in WebKit: Edge's page would offer a way past it.
-        // The page's own certificate, not a picture's, is why the load failed.
-        let (judge, begun) = (guard.clone(), load.clone());
-        let certificate =
-            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                if id == begun.id.get() {
+                    let shows = !says(|v| args.IsErrorPage(v));
+                    begun.shows.set(shows);
+                    if shows {
+                        begun.signed_in.take();
+                    }
+                    tell.committed(shows);
+                }
+                Ok(())
+            }));
+            webview.add_ContentLoading(&content, &mut token)?;
+            let (tell, ended) = (guard.clone(), load.clone());
+            let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
-                args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
+                let (mut id, mut answer) = (0, 0);
+                args.NavigationId(&mut id)?;
+                // One that another load replaced, or that the guard refused; or it goes on once
+                // the user has signed in.
+                if id != ended.id.get() || ended.asks_login.get() {
+                    return Ok(());
+                }
+                let ok = says(|v| args.IsSuccess(v));
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-                args.ErrorStatus(&mut status)?;
-                if text_of(|v| args.RequestUri(v))? == judge.under_way() && !begun.shows.get() {
-                    let why = certificate_why(status).unwrap_or(CertificateWhy::Invalid);
-                    begun.certificate.set(Some(why));
+                args.WebErrorStatus(&mut status)?;
+                args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?
+                    .HttpStatusCode(&mut answer)?;
+                match ended.end(ok, status, answer) {
+                    Some(end) => tell.send(PageEvent::Loaded(end)),
+                    None => tell.gave_up(),
                 }
                 Ok(())
             }));
-        webview
-            .cast::<ICoreWebView2_14>()?
-            .add_ServerCertificateErrorDetected(&certificate, &mut token)?;
-        // A dialog unanswered is cancelled; a `beforeunload` one would keep the page from leaving
-        // (an address typed in the bar), so it is answered "leave", as macOS's WebKit does.
-        let dialog = ScriptDialogOpeningEventHandler::create(Box::new(|_, args| {
-            if let Some(args) = args {
-                let mut kind = COREWEBVIEW2_SCRIPT_DIALOG_KIND::default();
-                args.Kind(&mut kind)?;
-                if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD {
-                    args.Accept()?;
-                }
-            }
-            Ok(())
-        }));
-        webview.add_ScriptDialogOpening(&dialog, &mut token)?;
-
-        // What the pane shows of it.
-        let tell = guard.clone();
-        let source = SourceChangedEventHandler::create(Box::new(move |_, _| {
-            tell.send(PageEvent::Changed);
-            Ok(())
-        }));
-        webview.add_SourceChanged(&source, &mut token)?;
-        let tell = guard.clone();
-        let history = HistoryChangedEventHandler::create(Box::new(move |_, _| {
-            tell.send(PageEvent::Changed);
-            Ok(())
-        }));
-        webview.add_HistoryChanged(&history, &mut token)?;
-        let tell = guard.clone();
-        let title = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
-            tell.send(PageEvent::Changed);
-            Ok(())
-        }));
-        webview.add_DocumentTitleChanged(&title, &mut token)?;
-        let (tell, begun) = (guard.clone(), load.clone());
-        let content = ContentLoadingEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            let mut id = 0;
-            args.NavigationId(&mut id)?;
-            if id == begun.id.get() {
-                let shows = !says(|v| args.IsErrorPage(v));
-                begun.shows.set(shows);
-                tell.committed(shows);
-            }
-            Ok(())
-        }));
-        webview.add_ContentLoading(&content, &mut token)?;
-        let (tell, ended) = (guard.clone(), load);
-        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            let (mut id, mut answer) = (0, 0);
-            args.NavigationId(&mut id)?;
-            // One that another load replaced, or that the guard refused.
-            if id != ended.id.get() {
-                return Ok(());
-            }
-            let ok = says(|v| args.IsSuccess(v));
-            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-            args.WebErrorStatus(&mut status)?;
-            args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?
-                .HttpStatusCode(&mut answer)?;
-            match ended.end(ok, status, answer) {
-                Some(end) => tell.send(PageEvent::Loaded(end)),
-                None => tell.gave_up(),
-            }
-            Ok(())
-        }));
-        webview.add_NavigationCompleted(&completed, &mut token)?;
-        let tell = guard.clone();
-        let crashed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-            args.ProcessFailedKind(&mut kind)?;
-            let event = match kind {
-                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => PageEvent::Gone,
-                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                    PageEvent::Loaded(Err(LoadError::Crashed))
-                }
-                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
-                    PageEvent::Loaded(Err(LoadError::Hangs))
-                }
-                // An iframe's renderer, the GPU or a helper: the page goes on.
-                _ => return Ok(()),
-            };
-            tell.send(event);
-            Ok(())
-        }));
-        webview.add_ProcessFailed(&crashed, &mut token)?;
-        for got in [true, false] {
-            let (tell, focused) = (guard.clone(), focused.clone());
-            let changed = FocusChangedEventHandler::create(Box::new(move |_, _| {
-                focused.set(got);
-                tell.send(PageEvent::Focus(got));
+            webview.add_NavigationCompleted(&completed, &mut token)?;
+            let tell = guard.clone();
+            let crashed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                let event = match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => PageEvent::Gone,
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                        PageEvent::Loaded(Err(LoadError::Crashed))
+                    }
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                        PageEvent::Loaded(Err(LoadError::Hangs))
+                    }
+                    // An iframe's renderer, the GPU or a helper: the page goes on.
+                    _ => return Ok(()),
+                };
+                tell.send(event);
                 Ok(())
             }));
-            if got {
-                controller.add_GotFocus(&changed, &mut token)?;
-            } else {
-                controller.add_LostFocus(&changed, &mut token)?;
+            webview.add_ProcessFailed(&crashed, &mut token)?;
+            for got in [true, false] {
+                let (tell, focused) = (guard.clone(), focused.clone());
+                let (searched, app) = (self.searched.clone(), self.app);
+                let changed = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    focused.set(got);
+                    let search = searched.get().is_some_and(|at| at.elapsed() < SEARCH_ENDS);
+                    if got && search && !mouse_down() {
+                        SetFocus(Some(app))?;
+                        return Ok(());
+                    }
+                    tell.send(PageEvent::Focus(got));
+                    Ok(())
+                }));
+                if got {
+                    controller.add_GotFocus(&changed, &mut token)?;
+                } else {
+                    controller.add_LostFocus(&changed, &mut token)?;
+                }
             }
+            Ok(webview)
         }
-        Ok(webview)
     }
 }
 
@@ -843,6 +970,9 @@ mod tests {
         load.download.set(true);
         assert_eq!(load.end(false, ABORTED, 200), None);
         assert_eq!(load.end(false, ABORTED, 0), None);
+        load.begins(10);
+        load.stopped.set(true);
+        assert_eq!(load.end(false, ABORTED, 0), None, "the page before stays");
         let refused = load_error(COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT);
         assert_eq!(refused, Some(LoadError::Refused));
     }

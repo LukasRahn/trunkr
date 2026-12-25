@@ -1,14 +1,15 @@
 //! A browser pane: a pane that shows a web page or a local HTML file instead of a terminal. This
-//! is its toolbar (back, forward, reload, the address, the "Local" tag, the preview size and
-//! rotation) and its stage, where the page goes; what the stage shows besides one is `start`.
+//! is its state and its stage, where the page goes; what the stage shows besides one is `start`.
+//! Its toolbar is `bar`, the strips under it `strips`, what a page asks `asks`, and the menu of a
+//! right-click `page_menu`.
 //!
 //! On Windows the page is a native window UNDER the app's drawing (`page.rs`): it shows only where
 //! the window paints nothing. So the stage paints its ground around the page and hands the page's
-//! rectangle to the workspace ([`Holes`]), which paints its own ground around it too. On macOS it
-//! is a WKWebView OVER gpui's view (`page_mac.rs`), placed in the same rectangle. While
-//! anything of the app lies over the pane (a menu, a dialog, the picker, a page), its tab is not
-//! shown, or the address field has its rows in the stage, the page hides: it would take the clicks
-//! meant for what lies over it.
+//! rectangle to the workspace ([`Holes`]), which paints its own ground around it too. What else
+//! of the app lies over the pane (a menu, a dialog, the picker) draws over the page, which only
+//! stops taking the mouse. On macOS it is a WKWebView OVER gpui's view (`page_mac.rs`), placed in
+//! the same rectangle, and hides then, as under the address field's rows. Everywhere it hides
+//! while its tab is not shown.
 //!
 //! Where there is no page (no flag, Linux, no WebView2, a fifth pane) the stage says
 //! why, and the pane never becomes a terminal either.
@@ -16,6 +17,8 @@
 // Where a build has no page, what takes in a page's word is there without one.
 #![cfg_attr(not(page), allow(dead_code))]
 
+mod asks;
+mod bar;
 #[cfg(page)]
 mod guard;
 mod history;
@@ -27,7 +30,10 @@ mod page;
 #[cfg(all(target_os = "linux", page))]
 #[path = "browser_pane/page_linux.rs"]
 mod page;
+#[cfg(page)]
+mod page_menu;
 mod start;
+mod strips;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -36,16 +42,14 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Corners, CursorStyle, Div, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, Subscription,
-    Task, Window, canvas, container_query, div, fill, outline, point, prelude::*, px, relative,
-    size,
+    MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, StyledText, Subscription, Task,
+    Window, canvas, container_query, div, fill, outline, point, prelude::*, px, relative, size,
 };
 use serde_json::Value;
 use trunkr_core::browser_pane::{
     Device, Engine, FEEDS, Go, LeafState, LoadError, PageBox, Refusal, Store, Zone, address,
     allowed_url, around, error_text, file_input, file_page_parts, here_addresses, host_of,
-    is_feed_url, is_here, is_local_page, preview_viewport, scheme_guessed, search_url,
-    shown_address, zoom_step,
+    is_feed_url, is_here, may_trust, preview_viewport, scheme_guessed, search_url, shown_address,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
@@ -55,21 +59,29 @@ use trunkr_core::web_history::{Row, RowKind};
 use trunkr_ui::text_input_actions::{Delete, Down, Up};
 use trunkr_ui::{
     Button, MenuFamily, MenuItem, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions,
-    Tip, chrome, cut_text, hsla, info_tip, open_dropdown, ui_font,
+    TextInput, Tip, chrome, cut_text, hsla, info_tip, open_dropdown, ui_font,
 };
 
 use crate::icons::{self, icon};
 
+pub use bar::bind_keys;
+
+use asks::Asking;
 use start::{Failed, Rows, Why};
+use strips::Found;
 
 #[cfg(page)]
 use guard::{NO_RULES, PageEvent, PageState};
 #[cfg(page)]
-use page::{DEV_TOOLS, ERROR_IS_A_PAGE, SIGN_OUT};
+use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, SIGN_OUT};
 #[cfg(not(page))]
 const DEV_TOOLS: bool = false;
 #[cfg(not(page))]
 const ERROR_IS_A_PAGE: bool = false;
+#[cfg(not(page))]
+const LIES_UNDER: bool = false;
+#[cfg(not(page))]
+const MAY_TRUST: bool = false;
 #[cfg(not(page))]
 const SIGN_OUT: bool = false;
 
@@ -134,62 +146,15 @@ fn answers(places: &[std::net::SocketAddr], wait: Duration) -> bool {
 /// ground leaves. The workspace empties it as it draws; each shown page puts itself in.
 pub type Holes = Rc<RefCell<Vec<Bounds<Pixels>>>>;
 
-/// The bar's measures: a button, the gap between two, the room at its sides, the address's least.
-const BAR_BUTTON: f32 = 24.0;
-const BAR_GAP: f32 = 4.0;
-const BAR_PAD: f32 = 8.0;
-const ADDRESS_LEAST: f32 = 60.0;
-
-type Act = fn(&mut BrowserPane, &mut Window, &mut Context<BrowserPane>);
-
-/// A button of the bar that gives way into the More menu.
-struct BarAct {
-    id: &'static str,
-    glyph: &'static [u8],
-    label: &'static str,
-    enabled: bool,
-    run: Act,
-}
-
-/// What the bar has room for (#723). What does not fit gives way whole, from the end: first the
-/// extras, which wrap out of sight by themselves, then the last of `BrowserPane::bar_acts` into
-/// More, then the address. The size chip and More stay: the sides give way for them, then the
-/// chip's label is cut, and at last the two share the width.
-struct BarRoom {
-    buttons: usize,
-    address: bool,
-    pad: f32,
-    gap: f32,
-    /// The chip's width where its label is cut.
-    cut: Option<f32>,
-    more: f32,
-}
-
-impl BarRoom {
-    /// In a bar `width` wide, with a size chip `chip` wide whole and `count` buttons that may go.
-    fn of(width: f32, chip: f32, count: usize) -> BarRoom {
-        let ends = chip + BAR_GAP + BAR_BUTTON;
-        let left = width - 2.0 * BAR_PAD - ends - ADDRESS_LEAST - BAR_GAP;
-        let cut = width < ends;
-        let more = if cut { BAR_BUTTON.min(width / 2.0) } else { BAR_BUTTON };
-        BarRoom {
-            // A negative room is 0 buttons: `as` saturates.
-            buttons: ((left / (BAR_BUTTON + BAR_GAP)) as usize).min(count),
-            address: left >= 0.0,
-            pad: ((width - ends) / 2.0).clamp(0.0, BAR_PAD),
-            gap: if cut { 0.0 } else { BAR_GAP },
-            cut: cut.then_some(width - more),
-            more,
-        }
-    }
-}
-
 /// What a pane tells the workspace.
 pub enum BrowserEvent {
     /// Its leaf's `browser` changed (a new address, preview size or rotation): store it.
     Save(Value),
     /// The page took the keyboard: this is the active pane now.
     Activate,
+    /// The user wants this address, a link of the page, in a tab of its own.
+    #[cfg_attr(not(page), allow(dead_code))]
+    OpenTab(String),
 }
 
 /// Whether the pane has its page.
@@ -247,18 +212,19 @@ pub struct BrowserPane {
     settled: bool,
     /// The page the history took last, and when: its title may come late.
     recorded: Option<(String, Instant)>,
-    field: Entity<TextField>,
+    field: Entity<TextInput>,
     /// The text the app put into the field last: any other was typed.
     put: Option<String>,
-    /// The rows while the field is in use; the page hides under them.
+    /// The rows while the field is in use.
     rows: Option<Rows>,
     rows_scroll: ScrollHandle,
     focus: FocusHandle,
     holes: Holes,
     /// Something of the app lies over the pane this frame; the workspace says so as it draws.
     pub covered: bool,
-    /// Where its page lay in the last frame, shown or not, in the window's pixels: the notices
-    /// cover only a page they reach (#394).
+    /// Where cards of the app lie over the window, as of its last frame.
+    pub over: Vec<Bounds<Pixels>>,
+    /// Where its page lay in the last frame, shown or not, in the window's pixels.
     pub page_at: Rc<Cell<Bounds<Pixels>>>,
     /// Its tab is not shown, or another pane fills it ([`BrowserPane::set_hidden`]).
     pub hidden: bool,
@@ -266,14 +232,17 @@ pub struct BrowserPane {
     agent_worked: bool,
     /// The last agent in its tab finished: a feed stops until one works again, or a click.
     paused: bool,
-    /// The user's own mute, and zoom: this pane's, not saved.
+    /// The user's own mute: this pane's, not saved.
     muted: bool,
-    zoom: f64,
     /// The dev ports a server answers on, while the start page or the rows show.
     listening: Vec<u16>,
-    /// "Find on page" is open, and its field.
+    /// "Find on page" is open, its field, and how many matches there are.
     finding: bool,
     find: Entity<TextField>,
+    found: Option<Found>,
+    /// What the page asks.
+    asking: Asking,
+    card_scroll: ScrollHandle,
     /// Its page's profile slot, 1 to 4; `None` for a fifth.
     slot: Option<usize>,
     /// What serves the folder of the HTML file it shows (#691); `None` on any other page.
@@ -293,9 +262,11 @@ pub struct BrowserPane {
     /// The origins of this computer and its network this pane has been on.
     #[cfg(page)]
     known: guard::Known,
-    /// What a page would say, where a test has none.
+    /// What a page would say, where a test has none, and what it was answered: a yes or a no.
     #[cfg(all(test, page))]
     fake: Option<PageState>,
+    #[cfg(test)]
+    answered: Vec<(trunkr_core::page_asks::AskId, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -317,15 +288,9 @@ impl BrowserPane {
             rotated: false,
         });
         let field = cx.new(|cx| {
-            TextField::new(
-                TextFieldOptions {
-                    size: Size::Compact,
-                    placeholder: "Address or search".into(),
-                    initial: state.url.clone().into(),
-                    masked: false,
-                },
-                cx,
-            )
+            let mut field = TextInput::new(false, &state.url, cx);
+            field.set_placeholder("Address or search".into(), cx);
+            field
         });
         let submit = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed => this.typed(cx),
@@ -358,11 +323,19 @@ impl BrowserPane {
                 cx,
             )
         });
-        let found = cx.subscribe_in(&find, window, |this, _, event, _, cx| {
-            if matches!(event, TextFieldEvent::Submit) {
-                this.find_next(false, cx);
-            }
+        let found = cx.subscribe_in(&find, window, |this, _, event, _, cx| match event {
+            // Letters still being composed are nobody's text yet.
+            TextFieldEvent::Changed if this.find.read(cx).is_composing(cx) => {}
+            TextFieldEvent::Changed => this.find_again(cx),
+            // Enter is the strip's.
+            TextFieldEvent::Submit => {}
         });
+        // The pane's own keys are its page's: they come back with the window, and once a menu or a
+        // dialog over it is gone.
+        let focus = cx.focus_handle();
+        let own = cx.on_focus(&focus, window, |this, window, cx| this.keys_to_page(window, cx));
+        // What a yes answers was not seen while another window was in front.
+        let front = cx.observe_window_activation(window, |this, _, _| this.asking.came_back());
         // Every two seconds: which dev servers are up, for the start page and the rows, and whether
         // a server of this computer that refused the page answers now.
         #[cfg(not(test))]
@@ -399,18 +372,21 @@ impl BrowserPane {
             field,
             rows: None,
             rows_scroll: ScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus,
             holes,
             covered: false,
+            over: Vec::new(),
             page_at: Rc::default(),
             hidden: false,
             agent_worked: false,
             paused: false,
             muted: false,
-            zoom: 1.0,
             listening: Vec::new(),
             finding: false,
             find,
+            found: None,
+            asking: Asking::new(cx),
+            card_scroll: ScrollHandle::new(),
             slot,
             files: None,
             #[cfg(test)]
@@ -425,7 +401,9 @@ impl BrowserPane {
             known: Default::default(),
             #[cfg(all(test, page))]
             fake: None,
-            _subscriptions: vec![submit, found, focused, blurred],
+            #[cfg(test)]
+            answered: Vec::new(),
+            _subscriptions: vec![submit, found, focused, blurred, own, front],
         };
         // The window moved: the page's own popups follow it.
         #[cfg(page)]
@@ -480,10 +458,12 @@ impl BrowserPane {
         let (tx, rx) = async_channel::unbounded();
         let store = Store::of(self.asked.as_ref().map_or("", |asked| &asked.url), slot);
         let known = self.known.clone();
+        let chords = cx.try_global::<bar::PageKeys>().map(|keys| keys.chords.clone());
+        let chords = chords.unwrap_or_default();
         #[cfg(target_os = "linux")]
-        let made = page::Page::open(parent, &folder, store, known, tx, cx);
+        let made = page::Page::open(parent, &folder, store, known, chords, tx, cx);
         #[cfg(not(target_os = "linux"))]
-        let made = page::Page::open(parent, &folder, store, known, tx);
+        let made = page::Page::open(parent, &folder, store, known, chords, tx);
         match made {
             Ok(page) => self.page = Some(Rc::new(page)),
             Err(e) => {
@@ -522,7 +502,17 @@ impl BrowserPane {
 
     #[cfg(page)]
     fn on_page(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(event, PageEvent::Changed | PageEvent::Focus(_) | PageEvent::Blocked(..)) {
+        if matches!(
+            event,
+            PageEvent::Ready
+                | PageEvent::Failed(_)
+                | PageEvent::Loading(_)
+                | PageEvent::Commit
+                | PageEvent::Loaded(_)
+                | PageEvent::Stopped
+                | PageEvent::Leave(_)
+                | PageEvent::Gone
+        ) {
             self.finding_out = None;
         }
         match event {
@@ -540,6 +530,8 @@ impl BrowserPane {
             }
             PageEvent::Changed => self.read_page(window, cx),
             PageEvent::Loading(url) => {
+                // Whoever asked is on its way out.
+                self.no_to_all(cx);
                 self.shown.loading = true;
                 self.settled = false;
                 self.under_way = self.address_of(&url);
@@ -547,12 +539,17 @@ impl BrowserPane {
                     asked.begun = true;
                 }
             }
-            PageEvent::Commit => self.page_there(window, cx),
+            PageEvent::Commit => {
+                self.new_page_asks();
+                self.set_found(None, cx);
+                self.page_there(window, cx);
+            }
             PageEvent::Loaded(Ok(())) => {
                 self.shown.loading = false;
                 // A move inside the page ends without another one.
                 self.page_there(window, cx);
                 self.remember(cx);
+                self.find_again(cx);
             }
             PageEvent::Loaded(Err(LoadError::Other(0))) => self.find_out(window, cx),
             PageEvent::Loaded(Err(why)) => self.failed(Why::Load(why), window, cx),
@@ -572,6 +569,10 @@ impl BrowserPane {
             PageEvent::Leave(url) => {
                 self.navigate(&url, window, cx);
             }
+            PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
+            PageEvent::Found { at, of } => self.set_found(Some(Found { at, of }), cx),
+            PageEvent::Key(stroke) => self.key_from_page(&stroke, window, cx),
+            PageEvent::Menu(menu) => self.open_page_menu(menu, window, cx),
             PageEvent::Focus(true) => cx.emit(BrowserEvent::Activate),
             PageEvent::Focus(false) => {}
             // Nothing calls into the dead page again; Reload makes a new one.
@@ -590,6 +591,11 @@ impl BrowserPane {
     /// The page of the load under way is there: nothing hides it any more, and its address is the
     /// leaf's.
     fn page_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A pane starts with its address in use: its first page takes over, unless somebody types.
+        let field = self.field.read(cx).is_focused(window);
+        if field && self.shown.url.is_empty() && self.rows.is_none() && self.untouched(cx) {
+            window.focus(&self.focus, cx);
+        }
         self.settled = true;
         self.shown.error = None;
         self.under_way = None;
@@ -621,6 +627,7 @@ impl BrowserPane {
         if self.asked.as_ref().is_some_and(|asked| !asked.begun) {
             return;
         }
+        self.no_to_all(cx);
         let (asked, typed) = self.asked.take().map(|a| (a.url, a.typed)).unzip();
         let url = self.under_way.take().or(asked).unwrap_or_else(|| self.page_url().to_owned());
         self.shown.loading = false;
@@ -751,7 +758,7 @@ impl BrowserPane {
     /// Whether the field had another text.
     fn restore_address(&mut self, cx: &mut Context<Self>) -> bool {
         let url = self.bar_url().to_owned();
-        let other = self.field.read(cx).text(cx) != url;
+        let other = self.field.read(cx).text() != url;
         if other {
             self.field.update(cx, |f, cx| f.set_text(&url, cx));
         }
@@ -761,7 +768,7 @@ impl BrowserPane {
 
     /// The field has what the app put there.
     fn untouched(&self, cx: &App) -> bool {
-        self.put.as_deref() == Some(self.field.read(cx).text(cx).as_ref())
+        self.put.as_deref() == Some(self.field.read(cx).text().as_ref())
     }
 
     /// The field's text changed: typed, unless it is what the app put there.
@@ -775,7 +782,7 @@ impl BrowserPane {
 
     /// The rows for the field as it is: the start page's while nothing is typed.
     fn rows_now(&self, cx: &mut App) -> Rows {
-        let text = self.field.read(cx).text(cx);
+        let text = self.field.read(cx).text();
         if self.untouched(cx) || text.trim().is_empty() {
             let list = history::start_rows(&self.listening, cx);
             return Rows { list, at: None, refusal: None, start: true };
@@ -794,7 +801,7 @@ impl BrowserPane {
     /// Up or Down in the field: another row, and Down opens them.
     fn step_row(&mut self, down: bool, cx: &mut Context<Self>) {
         // While an IME composes they pick its candidate.
-        if self.field.read(cx).is_composing(cx) {
+        if self.field.read(cx).is_composing() {
             return;
         }
         cx.stop_propagation();
@@ -817,7 +824,7 @@ impl BrowserPane {
         let Some(rows) = &self.rows else { return };
         let page = rows.picked().filter(|row| row.kind == RowKind::Page);
         let (Some(url), Some(at)) = (page.map(|row| row.url.clone()), rows.at) else { return };
-        if self.field.read(cx).is_composing(cx) {
+        if self.field.read(cx).is_composing() {
             return;
         }
         cx.stop_propagation();
@@ -833,7 +840,7 @@ impl BrowserPane {
         match picked.filter(|row| !matches!(row.kind, RowKind::Enter(_))) {
             Some(row) => self.open_row(&row, window, cx),
             None => {
-                let text = self.field.read(cx).text(cx);
+                let text = self.field.read(cx).text();
                 if self.navigate(&text, window, cx) {
                     self.leave_field(window, cx);
                 }
@@ -844,7 +851,7 @@ impl BrowserPane {
     /// Goes where `row` leads.
     fn open_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(row.kind, RowKind::Enter(_)) {
-            let text = self.field.read(cx).text(cx);
+            let text = self.field.read(cx).text();
             if !self.navigate(&text, window, cx) {
                 return;
             }
@@ -865,7 +872,7 @@ impl BrowserPane {
 
     /// Esc in the field: the page's address again and no rows; then the keys to the page.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.field.read(cx).is_composing(cx) {
+        if self.field.read(cx).is_composing() {
             return;
         }
         if self.rows.take().is_some() || !self.untouched(cx) {
@@ -994,24 +1001,10 @@ impl BrowserPane {
         self.bar_url().is_empty()
     }
 
-    /// Back to the start page (#515): the leaf's address goes, and the page with it, so a feed's
-    /// video ends; a new page waits for the next address.
-    fn home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready() || self.is_empty() {
-            return;
-        }
-        self.state.url.clear();
-        cx.emit(BrowserEvent::Save(self.state.to_json()));
-        self.asked = None;
-        self.finding = false;
-        self.renew(window, cx);
-        self.put_address(window, cx);
-        cx.notify();
-    }
-
     /// A new page in the place of this one, which loads what is asked for once it is there.
     fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(slot) = self.slot else { return };
+        self.no_to_all(cx);
         self.files = None;
         self.shown = Shown::default();
         self.under_way = None;
@@ -1030,8 +1023,15 @@ impl BrowserPane {
 
     /// The page before a failed load is still there, under the error.
     fn page_under_error(&self) -> bool {
-        let failed = self.shown.error.as_ref();
-        !ERROR_IS_A_PAGE && !self.shown.url.is_empty() && failed.is_some_and(|f| !f.page_died())
+        let Some(failed) = &self.shown.error else { return false };
+        // A certificate stops a load before any engine has a page for it.
+        let stays = !ERROR_IS_A_PAGE || matches!(failed.why, Why::Load(LoadError::Certificate(_)));
+        stays && !self.shown.url.is_empty() && !failed.page_died()
+    }
+
+    fn go_forward(&mut self, _: &mut Context<Self>) {
+        #[cfg(page)]
+        self.with_page(|p| p.forward());
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1047,48 +1047,55 @@ impl BrowserPane {
         self.with_page(|p| p.back());
     }
 
-    fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
-        self.zoom = zoom;
-        cx.notify();
+    /// Reload past what is kept of the page.
+    fn hard_reload(&mut self, _: &mut Context<Self>) {
+        #[cfg(page)]
+        if !self.shown.url.is_empty() {
+            self.with_page(|p| p.hard_reload());
+        }
     }
 
-    fn hard_reload(&self) {
+    /// The user goes past the certificate of the address that failed.
+    fn trust_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(page)]
-        self.with_page(|p| p.hard_reload());
+        self.with_page(|p| p.trust_host());
+        self.reload(window, cx);
+    }
+
+    /// Reload by its button or key: nothing happens where there is nothing to load.
+    fn reload_by_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.ready() && !self.is_empty()) || matches!(self.made, Made::Gone) {
+            self.reload(window, cx);
+        }
+    }
+
+    /// The pane has the keys, so its page gets them, as soon as it shows.
+    fn keys_to_page(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window) && !self.page_has_keys() {
+            self.keys_to_page.set(true);
+            cx.notify();
+        }
+    }
+
+    /// Whether something of the app lies over the whole pane, and where cards lie over the window:
+    /// their parts of a page are theirs, or the page hides where it would lie over them. The
+    /// page's keys come back once it is free again.
+    pub fn set_covered(
+        &mut self,
+        covered: bool,
+        over: Vec<Bounds<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.over = over;
+        if std::mem::replace(&mut self.covered, covered) && !covered {
+            self.keys_to_page(window, cx);
+        }
     }
 
     fn dev_tools(&self) {
         #[cfg(page)]
         self.with_page(|p| p.dev_tools());
-    }
-
-    /// "Find on page": its strip opens under the bar and takes the keys.
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finding = true;
-        self.release_keys();
-        window.focus(&self.find.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// The next match of the strip's text (the one before, `back`), by the page's own
-    /// `window.find`; the text goes in as a JSON string, which is a JavaScript one.
-    fn find_next(&self, back: bool, cx: &App) {
-        let text = self.find.read(cx).text(cx).to_string();
-        if text.is_empty() {
-            return;
-        }
-        let _script = format!("window.find({}, false, {back}, true)", Value::from(text));
-        #[cfg(page)]
-        self.with_page(|p| p.script(&_script));
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finding = false;
-        // The strip held the keys: they go to the address, not nowhere.
-        window.focus(&self.field.focus_handle(cx), cx);
-        #[cfg(page)]
-        self.with_page(|p| p.script("getSelection().removeAllRanges()"));
-        cx.notify();
     }
 
     /// Asks before every site's login goes.
@@ -1104,87 +1111,6 @@ impl BrowserPane {
             }
         };
         trunkr_ui::confirm(window, cx, "Sign out of all sites?", body, "Sign out", "Cancel", asked);
-    }
-
-    /// The bar's last button: what has no button of its own, after those of `bar_acts` past the
-    /// first `shown`, which the bar had no room for.
-    fn more_menu(
-        &mut self,
-        at: Point<Pixels>,
-        shown: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.entity().downgrade();
-        let gave_way = self.bar_acts().into_iter().skip(shown).map(|act| {
-            let this = this.clone();
-            let item = MenuItem::item(act.label, move |window, cx| {
-                let _ = this.update(cx, |pane, cx| (act.run)(pane, window, cx));
-            });
-            if act.enabled { item } else { item.disabled() }
-        });
-        let mut items: Vec<MenuItem> = gave_way.collect();
-        // A page that is gone has only those: Reload brings it back.
-        if self.ready() {
-            if !items.is_empty() {
-                items.push(MenuItem::Separator);
-            }
-            items.extend(self.more_items(cx));
-        }
-        // Empty: the page left since the frame that took the press.
-        if !items.is_empty() {
-            open_dropdown(window, cx, MenuFamily::Floating, at, items);
-        }
-    }
-
-    fn more_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
-        let this = cx.entity().downgrade();
-        let act = |label: &'static str, f: Act| {
-            let this = this.clone();
-            MenuItem::item(label, move |window, cx| {
-                let _ = this.update(cx, |pane, cx| f(pane, window, cx));
-            })
-        };
-        let url = self.shown.url.clone();
-        let loaded = !url.is_empty();
-        let engine = history::engine(cx);
-        let follow = crate::config::setting(cx, FOLLOW_AGENT, true);
-        let mut items = Vec::new();
-        if loaded {
-            // Not for a file's page (#691): `open_link` hands over an http(s) address only.
-            if !url.starts_with("file:") {
-                items.push(MenuItem::item("Open in system browser", move |_, cx| {
-                    crate::pane::open_link(&url, cx)
-                }));
-            }
-            items.push(act("Find on page", |pane, window, cx| pane.open_find(window, cx)));
-            items.push(act("Hard reload", |pane, _, _| pane.hard_reload()));
-        }
-        if DEV_TOOLS && loaded {
-            items.push(act("Dev tools", |pane, _, _| pane.dev_tools()));
-        }
-        if !items.is_empty() {
-            items.push(MenuItem::Separator);
-        }
-        let switch = MenuItem::item("Stop feeds with the agent", move |_, cx| {
-            crate::config::set_setting(cx, FOLLOW_AGENT, (!follow).into());
-            cx.refresh_windows();
-        });
-        let tip = "A feed stops when the agents in its tab finish, and plays on when one works \
-                   again.";
-        let engines = Engine::ALL.into_iter().map(|e| {
-            let item = MenuItem::item(e.label(), move |_, cx| history::set_engine(e, cx));
-            item.current(e == engine)
-        });
-        items.push(MenuItem::submenu("Search with", engines.collect()).right(engine.label()));
-        items.push(switch.current(follow).tip(tip));
-        if SIGN_OUT && loaded && self.files.is_none() {
-            let ask = act("Sign out of all sites\u{2026}", |pane, window, cx| {
-                pane.ask_sign_out(window, cx)
-            });
-            items.push(ask.danger());
-        }
-        items
     }
 
     /// Goes where `text` leads, as typed into the address field: to an address, to a search for
@@ -1236,6 +1162,8 @@ impl BrowserPane {
         if self.made.without_page() {
             return;
         }
+        // Another address is an answer too.
+        self.no_to_all(cx);
         self.asked = Some(Asked { url, typed, begun: false });
         if fresh || matches!(self.made, Made::Gone) {
             self.renew(window, cx);
@@ -1273,13 +1201,13 @@ impl BrowserPane {
         cx.notify();
     }
 
-    /// What takes the keys when the pane becomes the active one: the address bar, unless the
-    /// page holds them already (that is what made it active). `None` for a pane that will have
-    /// no page: it takes no address, and the workspace keeps the keys.
+    /// What takes the keys when the pane becomes the active one: its page, or the address bar
+    /// while it has none. `None` for a pane that will have no page: it takes no address, and the
+    /// workspace keeps the keys.
     pub fn focus_target(&self, cx: &App) -> Option<FocusHandle> {
         if self.made.without_page() {
             None
-        } else if self.page_has_keys() {
+        } else if self.page_has_keys() || self.shows_a_page() {
             Some(self.focus.clone())
         } else {
             Some(self.field.focus_handle(cx))
@@ -1291,6 +1219,7 @@ impl BrowserPane {
     pub fn set_hidden(&mut self, hidden: bool) {
         if hidden != self.hidden {
             self.hidden = hidden;
+            self.asking.came_back();
             self.sound();
         }
         if hidden {
@@ -1329,11 +1258,7 @@ impl BrowserPane {
     // whose mute pauses); pause the media itself if that shows in the CPU.
     fn sound(&self) {
         #[cfg(page)]
-        self.with_page(|p| {
-            // A local page has no Sound button: it never keeps a mute.
-            let muted = self.muted && !is_local_page(self.page_url());
-            p.mute(self.hidden || muted || self.feed_paused())
-        });
+        self.with_page(|p| p.mute(self.hidden || self.muted || self.feed_paused()));
     }
 
     pub(crate) fn page_has_keys(&self) -> bool {
@@ -1361,7 +1286,7 @@ impl BrowserPane {
 
     fn hide(&self) {
         #[cfg(page)]
-        self.with_page(|p| p.place(None));
+        self.with_page(|p| p.place(None, false, &[]));
     }
 
     #[cfg(test)]
@@ -1399,374 +1324,20 @@ impl BrowserPane {
         }
     }
 
-    fn device_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.state.device.unwrap_or(Device::Fit);
-        let rotated = self.state.rotated;
-        let items = Device::ALL
-            .into_iter()
-            .map(|device| {
-                let (w, h) = device.size();
-                let label = match device {
-                    Device::Fit => device.label().to_owned(),
-                    _ => format!("{} {w}\u{d7}{h}", device.label()),
-                };
-                let this = cx.entity().downgrade();
-                let item = MenuItem::item(label, move |_, cx| {
-                    let _ = this.update(cx, |p, cx| p.set_preview(device, rotated, cx));
-                });
-                // ✓ on the current one (#583), which a click leaves as it is.
-                if device == current { item.current(true).inert() } else { item.current(false) }
-            })
-            .collect();
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
-    }
-
-    /// The bar's buttons that may give way, in its order (Rotate, beside More, last).
-    fn bar_acts(&self) -> Vec<BarAct> {
-        let ready = self.ready();
-        let mut acts = vec![
-            BarAct {
-                id: "bp-back",
-                glyph: icons::BACK,
-                label: "Back",
-                enabled: ready && self.can_go_back(),
-                run: |this, window, cx| this.go_back(window, cx),
-            },
-            BarAct {
-                id: "bp-forward",
-                glyph: icons::FORWARD,
-                label: "Forward",
-                enabled: ready && self.shown.can_forward,
-                run: |_this, _, _| {
-                    #[cfg(page)]
-                    _this.with_page(|p| p.forward());
-                },
-            },
-            // While a page loads, Reload is Stop.
-            if ready && self.shown.loading {
-                BarAct {
-                    id: "bp-stop",
-                    glyph: icons::CLOSE,
-                    label: "Stop",
-                    enabled: true,
-                    run: |this, _, cx| {
-                        #[cfg(page)]
-                        this.with_page(|p| p.stop());
-                        this.shown.loading = false;
-                        cx.notify();
-                    },
-                }
-            } else {
-                BarAct {
-                    id: "bp-reload",
-                    glyph: icons::RELOAD,
-                    label: "Reload",
-                    enabled: (ready && !self.is_empty()) || matches!(self.made, Made::Gone),
-                    run: |this, window, cx| this.reload(window, cx),
-                }
-            },
-            BarAct {
-                id: "bp-home",
-                glyph: icons::HOME,
-                label: "Home",
-                enabled: ready && !self.is_empty(),
-                run: |this, window, cx| this.home(window, cx),
-            },
-        ];
-        if self.state.device.unwrap_or(Device::Fit) != Device::Fit {
-            acts.push(BarAct {
-                id: "bp-rotate",
-                glyph: icons::ROTATE,
-                label: "Rotate",
-                enabled: true,
-                run: |this, _, cx| {
-                    let device = this.state.device.unwrap_or(Device::Fit);
-                    this.set_preview(device, !this.state.rotated, cx);
-                },
-            });
-        }
-        acts
-    }
-
-    /// The bar's box. Its row is made once the box's width is known, as that decides what is in it.
-    fn render_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        // Its tallest part and 4 px over and under it: the address field, or a button without one.
-        let tallest = if self.made.without_page() { BAR_BUTTON } else { tokens::CTL_H_SM };
-        let (this, theme) = (cx.entity(), *t);
-        let row = container_query(move |room, window, cx| {
-            this.update(cx, |this, cx| this.bar_row(room.width.into(), &theme, window, cx))
-        });
-        div().flex_none().h(px(tallest + 8.0)).bg(hsla(t.bg)).child(row)
-    }
-
-    /// The bar's row in a bar `width` wide.
-    fn bar_row(
-        &self,
+    /// The stage: its ground around the page, the page placed in it, and what shows instead of one.
+    fn render_stage(
+        &mut self,
         width: f32,
         t: &ChromeTheme,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let ready = self.ready();
-        let device = self.state.device.unwrap_or(Device::Fit);
-        let acts = self.bar_acts();
-        let room = BarRoom::of(width, chip_width(device.label(), window), acts.len());
-        let mut buttons = acts.iter().take(room.buttons).map(|act| {
-            let run = act.run;
-            let button = bar_button(act.id, act.glyph, act.label, act.enabled, t);
-            button.on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)),
-            )
-        });
-        // The first four are left of the address.
-        let nav: Vec<_> = buttons.by_ref().take(4).collect();
-        let rotate = buttons.next();
-        let loading = ready && self.shown.loading;
-        let loaded = ready && !self.shown.url.is_empty();
-        let copy = bar_button("bp-copy", icons::COPY, "Copy address", loaded, t).on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| {
-                if !this.shown.url.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.shown.url.clone()));
-                    trunkr_ui::flash(window, cx, "Copied");
-                }
-            }),
-        );
-        let sound = (loaded && !is_local_page(&self.shown.url)).then(|| {
-            let (glyph, label) =
-                if self.muted { (icons::SOUND_OFF, "Sound on") } else { (icons::SOUND_ON, "Mute") };
-            bar_button("bp-sound", glyph, label, true, t).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    this.muted = !this.muted;
-                    this.sound();
-                    cx.notify();
-                },
-            ))
-        });
-        let zoom = loaded.then(|| {
-            let step = |id: &'static str, sign: &'static str, up: bool| {
-                div().id(id).px(px(5.0)).cursor_pointer().child(sign).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.set_zoom(zoom_step(this.zoom, up), cx);
-                    },
-                ))
-            };
-            let percent = format!("{}%", (self.zoom * 100.0).round() as i64);
-            let reset = div()
-                .id("bp-zoom-reset")
-                .cursor_pointer()
-                .child(percent)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(1.0, cx)));
-            let group = tag(div().id("bp-zoom"), t)
-                .debug_selector(|| "bp-zoom".into())
-                .flex()
-                .items_center()
-                .px(px(0.0))
-                .child(step("bp-zoom-out", "-", false))
-                .child(reset)
-                .child(step("bp-zoom-in", "+", true));
-            Tip::new("bp-zoom-tip", "Zoom", group)
-        });
-        // With a button that can act in it, More opens without a page too.
-        let shown = room.buttons;
-        let opens = ready || acts.iter().skip(shown).any(|act| act.enabled);
-        let more = bar_button("bp-more", icons::MORE, "More", opens, t)
-            .w(px(room.more))
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    if opens {
-                        this.more_menu(e.position, shown, window, cx);
-                    }
-                }),
-            );
-        // Without the keys the field is only a box with the address. A pane that will have no page
-        // shows it greyed out and takes nothing.
-        let field = div().debug_selector(|| "bp-address".into());
-        let field = if room.address {
-            field.relative().flex_1().min_w(px(ADDRESS_LEAST))
-        } else {
-            // Out of sight, but still there for the keys it may hold.
-            field.absolute().w(px(0.0)).h(px(0.0)).overflow_hidden()
-        };
-        let field = if self.made.without_page() {
-            field.opacity(0.5).child(
-                div()
-                    .px(px(10.0))
-                    .text_size(px(tokens::CTL_FONT_SM))
-                    .text_color(hsla(t.text_faint))
-                    // One line: the bar is as tall as a button, and a second would lie over the
-                    // header.
-                    .child(cut_text("bp-address-off", "Address or search")),
-            )
-        } else {
-            field
-                .when(self.shown.loading, |d| d.opacity(0.8))
-                .capture_action(cx.listener(|this, _: &Down, _, cx| this.step_row(true, cx)))
-                .capture_action(cx.listener(|this, _: &Up, _, cx| this.step_row(false, cx)))
-                .capture_action(cx.listener(|this, _: &Delete, _, cx| this.forget_row(cx)))
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    if e.keystroke.key == "escape" {
-                        this.escape(window, cx);
-                    }
-                }))
-                .map(|field| {
-                    let in_use = self.field.focus_handle(cx).is_focused(window);
-                    match in_use || !room.address || self.bar_url().is_empty() {
-                        true => field.child(self.field.clone()),
-                        false => field.child(self.address_box(t, cx)),
-                    }
-                })
-        };
-        // The load line, under the address while a page loads.
-        let line = loading.then(|| {
-            div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(hsla(t.text_dim))
-        });
-        let field = field.children(line);
-        let local = (ready && is_here(self.bar_url())).then(|| {
-            let badge = tag(div().id("bp-local-tag"), t).child("Local");
-            Tip::new("bp-local", "Local connection", badge)
-        });
-        let label = div().child(device.label());
-        let preview = tag(div().id("bp-device").cursor_pointer(), t)
-            .debug_selector(|| "bp-device".into())
-            .relative()
-            // Over the tag's border, as `tag` gives it one.
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
-            .map(|chip| match room.cut {
-                Some(w) => chip
-                    .w(px(w))
-                    .px(px(1.0))
-                    .overflow_hidden()
-                    .child(label.overflow_hidden().whitespace_nowrap().text_ellipsis()),
-                None => chip.child(label),
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.device_menu(e.position, window, cx);
-                }),
-            );
-        let tip: SharedString = match room.cut {
-            Some(_) => format!("Preview size: {}", device.label()).into(),
-            None => "Preview size".into(),
-        };
-        // In a narrow pane (#675) the address gives way first, down to its least; then these,
-        // whole and from the end: one that does not fit goes to a row under the bar, out of sight.
-        // A row keeps its first child, so that is an empty one, and the margin takes back its gap.
-        let extras = room.address.then(|| {
-            div()
-                .debug_selector(|| "bp-extras".into())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(BAR_GAP))
-                .gap_y(px(BAR_BUTTON))
-                .ml(px(-BAR_GAP))
-                .h(px(BAR_BUTTON))
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .child(div().flex_none().w(px(0.0)).h(px(BAR_BUTTON)))
-                .child(copy)
-                .children(local)
-                .children(sound)
-                .children(zoom)
-        });
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(room.gap))
-            .px(px(room.pad))
-            .children(nav)
-            .child(field)
-            .children(extras)
-            .child(Tip::new("bp-device-tip", tip, preview))
-            .children(rotate)
-            .child(more)
-    }
-
-    /// The address field without the keys: the host stands out, so nobody takes one site for
-    /// another. A click gives the field the keys with the whole address selected.
-    fn address_box(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (before, host, rest) = shown_address(self.bar_url());
-        let text = SharedString::from(format!("{before}{host}{rest}"));
-        let end = before.len() + host.len();
-        let faint = HighlightStyle { color: Some(hsla(t.text_faint)), ..Default::default() };
-        let parts = [0..before.len(), end..text.len()].into_iter().filter(|part| !part.is_empty());
-        let shown = StyledText::new(text.clone()).with_highlights(parts.map(|part| (part, faint)));
-        div()
-            .id("bp-address-box")
-            .debug_selector(|| "bp-address-box".into())
-            .flex()
-            .items_center()
-            .h(px(tokens::CTL_H_SM))
-            .px(px(tokens::SPACE_SM))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.field_line()))
-            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
-            .font_family(ui_font())
-            .text_size(px(tokens::CTL_FONT_SM))
-            .line_height(relative(tokens::LINE_HEIGHT))
-            .text_color(hsla(t.text))
-            .cursor(CursorStyle::IBeam)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    // The pane's own box would take the keys.
-                    window.prevent_default();
-                    window.focus(&this.field.focus_handle(cx), cx);
-                }),
-            )
-            .child(
-                Tip::new("bp-address-text", text, shown)
-                    .when_cut()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis(),
-            )
-    }
-
-    /// "Find on page": the text, the match before and the next one, and its close. Enter finds
-    /// the next, Esc closes.
-    fn render_find(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        let step = |id: &'static str, glyph: &'static [u8], label: &'static str, back: bool| {
-            bar_button(id, glyph, label, true, t)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.find_next(back, cx)))
-        };
-        self.finding.then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .py(px(4.0))
-                .bg(hsla(t.bg))
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    if e.keystroke.key == "escape" {
-                        this.close_find(window, cx);
-                    }
-                }))
-                .child(div().flex_1().min_w(px(60.0)).child(self.find.clone()))
-                .child(step("bp-find-prev", icons::BACK, "Previous", true))
-                .child(step("bp-find-next", icons::FORWARD, "Next", false))
-                .child(bar_button("bp-find-close", icons::CLOSE, "Close", true, t).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.close_find(window, cx)),
-                ))
-        })
-    }
-
-    /// The stage: its ground around the page, the page placed in it, and what shows instead of one.
-    fn render_stage(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let show = self.shows_page();
+        let card = self.render_card(window, cx);
+        // On top of the page: it gets none of the mouse meant for that.
+        let under = self.covered || card.is_some() || self.rows.is_some();
+        // While a log-in is asked for, the engine has a blank page in the old one's place.
+        let login = matches!(self.asking.front(), Some(trunkr_core::page_asks::Ask::Login { .. }));
+        let show = self.shows_page() && !login && (LIES_UNDER || !under);
         let device = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
         let (holes, page_at) = (self.holes.clone(), self.page_at.clone());
@@ -1776,8 +1347,9 @@ impl BrowserPane {
         let page = self.page.clone();
         #[cfg(page)]
         let (keys, focus) = (self.keys_to_page.clone(), self.focus.clone());
-        let user_zoom = self.zoom;
-        let rows = self.render_rows(t, cx);
+        let user_zoom = self.zoom(cx);
+        let over = self.over.clone();
+        let rows = self.render_rows(width, t, cx);
         let error = self.render_error(t, cx);
         let starting = matches!(self.made, Made::Pending) && self.slow_start && self.rows.is_none();
         let starting = starting.then_some(("Starting the browser\u{2026}", None));
@@ -1846,13 +1418,17 @@ impl BrowserPane {
                 let (b, zoom) = preview_viewport(w, h, device, rotated);
                 let page = page_bounds(bounds, b);
                 page_at.set(page);
+                // Inside a card's round corners, where the page goes on showing.
+                let over = over.into_iter().filter(|card| card.intersects(&page));
+                let over: Vec<_> = over.map(|card| card.inset(px(3.0))).collect();
+                let show = show && (LIES_UNDER || over.is_empty());
                 let hole = (show && b.width > 0 && b.height > 0).then_some(page);
                 if let Some(hole) = hole {
                     holes.borrow_mut().push(hole);
                 }
-                (page, hole, zoom)
+                (page, hole, zoom, over)
             },
-            move |bounds, (page_box, hole, zoom), window, _| {
+            move |bounds, (page_box, hole, zoom, over), window, _| {
                 let holes: Vec<Rect> = hole.iter().map(|h| rect_of(*h)).collect();
                 let whole = rect_of(bounds);
                 for part in around(whole, &holes) {
@@ -1868,20 +1444,28 @@ impl BrowserPane {
                     };
                     window.paint_quad(fill(bounds_of(part), ground).corner_radii(corners));
                 }
+                // Nor does it show between two cards.
+                for card in over.iter().filter_map(|card| Some(card.intersect(&hole?))) {
+                    window.paint_quad(fill(card, ground));
+                }
                 if device != Device::Fit {
                     window.paint_quad(outline(page_box, line, gpui::BorderStyle::Solid));
                 }
                 #[cfg(page)]
                 if let Some(page) = &page {
                     let scale = window.scale_factor();
-                    page.place(hole.map(|h| (physical(h, scale), zoom * user_zoom)));
+                    let over: Vec<_> = over.iter().map(|card| physical(*card, scale)).collect();
+                    let at = hole.map(|h| (physical(h, scale), zoom * user_zoom));
+                    page.place(at, under, &over);
                     // The user went on from the field to another part of the app: not to the page.
-                    let asked = hole.is_some() && window.is_window_active() && keys.take();
+                    // Nor beneath something: it takes them once that is gone.
+                    let shows = hole.is_some() && !under;
+                    let asked = shows && window.is_window_active() && keys.take();
                     if asked && focus.is_focused(window) {
                         page.take_keys();
                     }
                 }
-                let _ = (zoom, user_zoom);
+                let _ = (zoom, user_zoom, under);
             },
         )
         .absolute()
@@ -1897,18 +1481,19 @@ impl BrowserPane {
             .children(note)
             .children(paused)
             .children(error)
+            .children(card)
             .children(rows)
     }
 
-    /// Whether its page shows: nothing of the app is in its place.
+    /// Whether a page is there: no start page, and no error in its place.
+    fn shows_a_page(&self) -> bool {
+        self.ready() && !self.shown.url.is_empty() && self.shown.error.is_none()
+    }
+
+    /// Whether its page shows: nothing of the pane's own is in its place.
     fn shows_page(&self) -> bool {
-        self.ready()
-            && !self.shown.url.is_empty()
-            && self.shown.error.is_none()
-            && self.rows.is_none()
-            && !self.covered
-            && !self.hidden
-            && !self.feed_paused()
+        let rows = self.rows.is_some() && !LIES_UNDER;
+        self.shows_a_page() && !rows && !self.hidden && !self.feed_paused()
     }
 }
 
@@ -1921,72 +1506,27 @@ impl Focusable for BrowserPane {
 impl Render for BrowserPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        let this = cx.entity();
+        // The strips under the bar go by how much room they leave the page.
+        let below = container_query(move |room, window, cx| {
+            this.update(cx, |this, cx| this.render_below(room, &t, window, cx))
+        });
         let bar = self.render_bar(&t, cx);
-        let find = self.render_find(&t, cx);
-        div()
+        self.listen_to_keys(div(), cx)
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .child(bar)
-            .children(find)
-            .child(self.render_stage(&t, cx))
+            .child(div().flex_1().min_h(px(0.0)).child(below))
     }
 }
 
-/// How wide the size chip is with `label` whole ([`tag`]'s padding and border around it).
-fn chip_width(label: &'static str, window: &Window) -> f32 {
-    let run = window.text_style().to_run(label.len());
-    let size = px(tokens::UI_FONT_SM);
-    let line = window.text_system().shape_line(label.into(), size, &[run], None);
-    f32::from(line.width.ceil()) + 14.0
-}
-
-/// A toolbar button: faint while it cannot act.
-fn bar_button(
-    id: &'static str,
-    glyph: &'static [u8],
-    label: &'static str,
-    enabled: bool,
-    t: &ChromeTheme,
-) -> Stateful<Div> {
-    let button = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w_full()
-        .h(px(BAR_BUTTON))
-        .rounded(trunkr_ui::rpx(5.0))
-        .child(
-            icon(glyph, 14.0)
-                .debug_selector(move || format!("{id}-icon"))
-                .max_w_full()
-                .text_color(hsla(t.text_dim)),
-        );
-    let button = if enabled {
-        button.cursor_pointer().hover(|s| s.bg(hsla(t.hover)))
-    } else {
-        button.opacity(0.4)
-    };
-    // The box has the width, so that More's can narrow in the narrowest bar.
-    div()
-        .id((id, 1usize))
-        .debug_selector(move || id.into())
-        .flex_none()
-        .w(px(BAR_BUTTON))
-        .child(Tip::new((id, 2usize), label, button))
-}
-
-/// A small tag: the "Local" badge and the preview size.
-fn tag(d: Stateful<Div>, t: &ChromeTheme) -> Stateful<Div> {
-    d.flex_none()
-        .px(px(6.0))
-        .rounded(trunkr_ui::rpx(8.0))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_faint))
-        .border_1()
-        .border_color(hsla(t.border))
+/// "Find on page" for an engine that counts no matches: the page's own `window.find`. The text
+/// goes in as a JSON string, which is a JavaScript one.
+#[cfg(page)]
+fn find_script(text: &str, forward: bool) -> String {
+    format!("window.find({}, false, {}, true)", Value::from(text), !forward)
 }
 
 /// Why a page could not be made, on this platform.
@@ -2120,7 +1660,9 @@ fn physical(b: Bounds<Pixels>, scale: f32) -> windows::Win32::Foundation::RECT {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Point, TestAppContext, VisualTestContext};
+    use trunkr_core::browser_pane::bar_fit;
+    use trunkr_core::page_asks::{Ask, AskId, DialogKind, Permission};
     use trunkr_core::page_files::HtmlFile;
 
     /// A folder `mockups` with `a.html` in it.
@@ -2144,46 +1686,17 @@ mod tests {
         })
     }
 
-    /// #675: in a narrow pane the address and the bar's extras give way, and the preview size and
-    /// ⋯ stay whole inside the bar.
-    #[gpui::test]
-    fn a_narrow_bar_keeps_the_preview_size_and_more(cx: &mut TestAppContext) {
-        let local = "http://localhost:5173/";
-        let (pane, cx) = pane_on(local, cx);
-        pane.update(cx, |p, _| {
-            p.made = Made::Ready;
-            p.shown.url = local.into();
-            p.state.device = Some(Device::Laptop);
-        });
-        let drawn_at = |width: f32, cx: &mut VisualTestContext| {
-            cx.simulate_resize(gpui::size(px(width), px(600.0)));
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-            let names = ["bp-device", "bp-more", "bp-extras", "bp-zoom"];
-            names.map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")))
-        };
-        let [device, more, extras, zoom] = drawn_at(340.0, cx);
-        assert!(more.right() <= px(340.0 - 8.0), "⋯ is cut: {more:?}");
-        assert!(device.right() <= more.left(), "the preview size is cut: {device:?}");
-        assert!(extras.right() <= device.left(), "{extras:?}");
-        assert!(zoom.top() >= extras.bottom(), "the zoom is cut, not gone: {zoom:?}");
-        // Wide, nothing gives way.
-        let [.., extras, zoom] = drawn_at(900.0, cx);
-        assert!(zoom.bottom() <= extras.bottom(), "the zoom is gone: {zoom:?}");
-    }
-
     /// The pane in a wide window, `width` wide, as a split makes it.
     struct Narrow {
         overlay: Entity<trunkr_ui::OverlayHost>,
         pane: Entity<BrowserPane>,
         width: f32,
+        height: f32,
     }
 
     impl Render for Narrow {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let pane = div().w(px(self.width)).h(px(400.0)).child(self.pane.clone());
+            let pane = div().w(px(self.width)).h(px(self.height)).child(self.pane.clone());
             trunkr_ui::window_root(pane, &self.overlay)
         }
     }
@@ -2206,6 +1719,7 @@ mod tests {
                 pane
             }),
             width: 900.0,
+            height: 400.0,
         });
         cx.update(|window, _| window.activate_window());
         cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
@@ -2264,91 +1778,67 @@ mod tests {
         assert_eq!(hovered(start, cx), None, "a whole note shows a tooltip");
     }
 
-    /// The sweeps' least width. A divider leaves a pane 5 % of its split: about 9 px in the least
-    /// window beside both side columns. Splits in splits can leave less, which holds no two boxes
-    /// with a border and an icon.
-    const NARROWEST: u16 = 8;
+    /// The sweeps' least width: More with the bar's room around it.
+    const NARROWEST: u16 = 40;
 
-    /// #723: at every width Copy is whole or out of sight, and wide it follows the address as the
-    /// other buttons follow each other.
-    #[gpui::test]
-    fn copy_is_whole_or_not_shown_at_every_width(cx: &mut TestAppContext) {
-        let (host, cx) = narrow_pane(Device::Laptop, cx);
-        for width in NARROWEST..=900 {
-            drawn_wide(&host, width.into(), cx);
-            let Some(copy) = cx.debug_bounds("bp-copy") else { continue };
-            let row = cx.debug_bounds("bp-extras").unwrap();
-            if copy.top() >= row.bottom() {
-                continue;
-            }
-            let whole = copy.left() >= row.left() && copy.right() <= row.right();
-            assert!(whole && copy.size.width == px(24.0), "cut at {width}: {copy:?} in {row:?}");
-        }
-        let [address, copy] = ["bp-address", "bp-copy"].map(|n| cx.debug_bounds(n).unwrap());
-        assert_eq!(copy.left() - address.right(), px(4.0), "a gap before Copy");
+    /// The labels of the More menu in a bar `width` wide.
+    fn more_in(pane: &Entity<BrowserPane>, width: f32, cx: &mut VisualTestContext) -> Vec<String> {
+        let label = |item: &MenuItem| match item {
+            MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => label.to_string(),
+            _ => "-".into(),
+        };
+        let fit = bar_fit(width - 12.0, 28.0, 2.0, 90.0);
+        pane.update(cx, |p, cx| p.more_items(fit, cx).iter().map(label).collect())
     }
 
-    /// #723: at every width down to the narrowest the size chip and ⋯ are whole inside the pane,
-    /// apart from the other buttons, and a click opens each one's menu.
+    /// #723: at every width what the bar shows is whole, inside the pane and in its order, and
+    /// what it has no room for is first in More. More itself never goes.
     #[gpui::test]
-    fn the_size_chip_and_more_are_whole_at_every_width(cx: &mut TestAppContext) {
+    fn the_bars_buttons_are_whole_or_in_more_at_every_width(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Laptop, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let row = ["bp-back", "bp-forward", "bp-reload", "bp-address", "bp-device", "bp-more"];
+        let gone = [
+            ("bp-back", "Back"),
+            ("bp-forward", "Forward"),
+            ("bp-reload", "Reload"),
+            ("bp-device", "Preview size"),
+        ];
+        for width in NARROWEST..=700 {
+            drawn_wide(&host, width.into(), cx);
+            let mut end = px(0.0);
+            for name in row {
+                let Some(b) = cx.debug_bounds(name).filter(|b| b.size.width > px(0.0)) else {
+                    continue;
+                };
+                assert!(b.left() >= end, "{name} at {width} lies over another: {b:?}");
+                end = b.right();
+                if name != "bp-address" {
+                    assert_eq!(b.size.width, px(28.0), "{name} at {width} is cut");
+                }
+            }
+            assert!(cx.debug_bounds("bp-more").is_some(), "no More at {width}");
+            assert!(end <= px(width.into()), "cut at {width}");
+            let more = more_in(&pane, width.into(), cx);
+            for (name, label) in gone {
+                let shown = cx.debug_bounds(name).is_some();
+                assert_ne!(shown, more.iter().any(|l| l == label), "{name} at {width}");
+            }
+        }
+    }
+
+    /// The More menu says what the page can do now, and works from there; a page that is gone has
+    /// what the bar lost and nothing else.
+    #[gpui::test]
+    fn more_has_what_the_page_can_do(cx: &mut TestAppContext) {
         let (host, cx) = narrow_pane(Device::Fit, cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
-        for device in Device::ALL {
-            pane.update(cx, |p, cx| {
-                p.state.device = Some(device);
-                cx.notify();
-            });
-            drawn_wide(&host, 900.0, cx);
-            // With its whole label.
-            let full = cx.debug_bounds("bp-device").unwrap().size.width;
-            for width in NARROWEST..=900 {
-                drawn_wide(&host, width.into(), cx);
-                let [chip, more] = ["bp-device", "bp-more"].map(|n| cx.debug_bounds(n).unwrap());
-                let (end, at) = (px(width.into()), format!("{device:?} at {width}"));
-                assert!(chip.left() >= px(0.0), "the chip is cut, {at}: {chip:?}");
-                assert!(chip.right() <= more.left(), "⋯ over the chip, {at}: {chip:?} {more:?}");
-                assert!(more.right() <= end, "⋯ is cut, {at}: {more:?}");
-                let glyph = cx.debug_bounds("bp-more-icon").unwrap();
-                let whole = glyph.left() >= more.left() && glyph.right() <= more.right();
-                assert!(whole, "⋯'s icon is cut, {at}: {glyph:?} in {more:?}");
-                let least = px(4.0);
-                assert!(chip.size.width >= least && more.size.width >= least, "no room, {at}");
-                if end >= full + px(30.0) {
-                    assert!((chip.size.width - full).abs() <= px(1.0), "label cut, {at}: {chip:?}");
-                    assert_eq!(more.size.width, px(24.0), "{at}");
-                }
-                for name in ["bp-back", "bp-forward", "bp-reload", "bp-home"] {
-                    if let Some(b) = cx.debug_bounds(name) {
-                        let whole = b.size.width == px(24.0) && b.left() >= px(0.0);
-                        assert!(whole && b.right() <= chip.left(), "{name}, {at}: {b:?}");
-                    }
-                }
-                if let Some(b) = cx.debug_bounds("bp-rotate") {
-                    let between = b.left() >= chip.right() && b.right() <= more.left();
-                    assert!(between && b.size.width == px(24.0), "Rotate, {at}: {b:?}");
-                }
-            }
-            for width in [NARROWEST, 48, 100, 200, 256, 306] {
-                for name in ["bp-device", "bp-more"] {
-                    drawn_wide(&host, width.into(), cx);
-                    let button = cx.debug_bounds(name).unwrap();
-                    cx.simulate_click(button.center(), gpui::Modifiers::none());
-                    cx.update(|_, cx| {
-                        let overlay = host.read(cx).overlay.clone();
-                        assert!(overlay.read(cx).menu_open(), "{name} at {width}, {device:?}");
-                        overlay.update(cx, |o, cx| o.close_menu(cx));
-                    });
-                }
-            }
-        }
-    }
-
-    /// #723: what gave way in the narrow bar is first in ⋯, and works from there.
-    #[gpui::test]
-    fn what_gave_way_is_in_more(cx: &mut TestAppContext) {
-        let (host, cx) = narrow_pane(Device::Laptop, cx);
-        let pane = host.update(cx, |h, _| h.pane.clone());
+        let mut page = vec!["Find on page", "Zoom in", "Zoom out", "Mute", "-", "Copy address"];
+        page.extend(["Open in your browser", "Hard reload"]);
+        page.extend(DEV_TOOLS.then_some("Developer tools"));
+        page.extend(["-", "Search with"]);
+        page.extend(SIGN_OUT.then_some("Sign out of all sites\u{2026}"));
+        assert_eq!(more_in(&pane, 900.0, cx), page);
         let pick = |row: &'static str, cx: &mut VisualTestContext| {
             drawn_wide(&host, 120.0, cx);
             let more = cx.debug_bounds("bp-more").unwrap();
@@ -2357,28 +1847,224 @@ mod tests {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
-            let item = cx.debug_bounds(row).expect("no such row in ⋯");
+            let item = cx.debug_bounds(row).expect("no such row in More");
             cx.simulate_click(item.center(), gpui::Modifiers::none());
             cx.run_until_parked();
         };
-        // Back, Forward, Reload, Home, Rotate.
-        pick("menu-row-4", cx);
-        pane.update(cx, |p, _| assert!(p.state.rotated, "Rotate"));
-        pick("menu-row-3", cx);
-        pane.update(cx, |p, _| assert!(p.is_empty(), "Home"));
+        let at = more_in(&pane, 120.0, cx).iter().position(|l| l == "Mute").unwrap();
+        let row: &'static str = Box::leak(format!("menu-row-{at}").into_boxed_str());
+        pick(row, cx);
+        pane.update(cx, |p, _| assert!(p.muted, "Mute"));
         // Its page gone, More still opens: Reload is in it.
         pane.update(cx, |p, cx| {
             p.made = Made::Gone;
             cx.notify();
         });
-        cx.update(|_, cx| {
-            let overlay = host.read(cx).overlay.clone();
-            overlay.update(cx, |o, cx| o.close_menu(cx));
-        });
+        let lost = more_in(&pane, 120.0, cx);
+        assert_eq!(lost.last().map(String::as_str), Some("Preview size"));
+        assert!(lost.contains(&"Reload".to_owned()) && !lost.contains(&"Mute".to_owned()));
         drawn_wide(&host, 120.0, cx);
         let more = cx.debug_bounds("bp-more").unwrap();
         cx.simulate_click(more.center(), gpui::Modifiers::none());
         cx.update(|_, cx| assert!(host.read(cx).overlay.read(cx).menu_open(), "no Reload"));
+    }
+
+    /// The zoom is the site's: it stays with its host and port, shows in the bar while the page is
+    /// not whole, and is written to this device's settings.
+    #[gpui::test]
+    fn a_site_keeps_its_zoom(cx: &mut TestAppContext) {
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+        cx.update(|cx| cx.set_global(crate::config::AppConfig(file)));
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-zoom").is_none());
+        pane.update(cx, |p, cx| p.set_zoom(1.25, cx));
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-zoom").is_some());
+        pane.update(cx, |p, cx| {
+            p.shown.url = "http://localhost:5173/other".into();
+            assert_eq!(p.zoom(cx), 1.25);
+            p.shown.url = "http://localhost:3000/".into();
+            assert_eq!(p.zoom(cx), 1.0);
+            p.shown.url = "http://localhost:5173/".into();
+            cx.notify();
+        });
+        drawn_wide(&host, 900.0, cx);
+        let chip = cx.debug_bounds("bp-zoom").unwrap();
+        cx.simulate_click(chip.center(), gpui::Modifiers::none());
+        pane.update(cx, |p, cx| assert_eq!(p.zoom(cx), 1.0));
+    }
+
+    fn camera(page: &str) -> Ask {
+        let page = page.to_owned();
+        Ask::Permission { origin: page.clone(), page, kind: Permission::Camera }
+    }
+
+    fn alert(text: &str) -> Ask {
+        Ask::Dialog {
+            origin: "http://localhost:5173".into(),
+            kind: DialogKind::Alert,
+            text: text.into(),
+        }
+    }
+
+    /// A yes counts only once the question was up for a moment; then it holds for the site in
+    /// every pane, and nobody is asked again.
+    #[gpui::test]
+    fn a_yes_counts_once_the_question_was_read(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let site = "http://localhost:5173";
+        pane.update_in(cx, |p, window, cx| p.on_ask(AskId(1), camera(site), true, window, cx));
+        drawn_wide(&host, 900.0, cx);
+        let allow = cx.debug_bounds("bp-ask-yes").expect("the strip").center();
+        cx.simulate_click(allow, gpui::Modifiers::none());
+        pane.update(cx, |p, _| {
+            assert_eq!(p.answered, [], "a click that was meant for the page");
+            p.asking.up_for(trunkr_ui::GUARD);
+        });
+        cx.simulate_click(allow, gpui::Modifiers::none());
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-ask").is_none(), "the strip stays");
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.answered, [(AskId(1), true)]);
+            p.on_ask(AskId(2), camera(site), true, window, cx);
+            assert_eq!(p.answered.last(), Some(&(AskId(2), true)));
+            p.on_ask(AskId(3), camera("https://example.com"), true, window, cx);
+            assert_eq!(p.answered.len(), 2, "another site is asked for");
+        });
+        // Another pane on the same profile.
+        let raw = serde_json::json!({"url": site});
+        let other = cx.update(|window, cx| {
+            cx.new(|cx| BrowserPane::new(&raw, Some(2), Holes::default(), window, cx))
+        });
+        other.update_in(cx, |p, window, cx| {
+            p.on_ask(AskId(1), camera(site), true, window, cx);
+            assert_eq!(p.answered, [(AskId(1), true)]);
+        });
+    }
+
+    /// No is at once, and so is whatever ends the page: a load, a crash. A script's dialog nobody
+    /// can see is answered at once too, and so is the fourth of a page that goes on and on.
+    #[gpui::test]
+    fn what_nobody_answers_is_a_no(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let no = |p: &BrowserPane, ids: &[u64]| {
+            let ids: Vec<_> = ids.iter().map(|id| (AskId(*id), false)).collect();
+            assert_eq!(p.answered, ids);
+        };
+        pane.update_in(cx, |p, window, cx| {
+            p.on_ask(AskId(1), camera("https://example.com"), true, window, cx);
+            p.on_ask(AskId(2), alert("Saved"), false, window, cx);
+        });
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-card").is_none(), "one at a time");
+        let block = cx.debug_bounds("bp-ask-no").expect("the strip").center();
+        cx.simulate_click(block, gpui::Modifiers::none());
+        pane.update(cx, |p, _| no(p, &[1]));
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-card").is_some());
+        #[cfg(page)]
+        pane.update_in(cx, |p, window, cx| {
+            p.on_page(PageEvent::Loading("https://example.com/".into()), window, cx);
+        });
+        #[cfg(not(page))]
+        pane.update(cx, |p, cx| p.no_to_all(cx));
+        pane.update_in(cx, |p, window, cx| {
+            no(p, &[1, 2]);
+            p.set_hidden(true);
+            p.on_ask(AskId(3), alert("Hello?"), false, window, cx);
+            no(p, &[1, 2, 3]);
+            p.set_hidden(false);
+            p.answered.clear();
+            for id in 4..8 {
+                p.on_ask(AskId(id), alert("Again"), false, window, cx);
+                p.asking.up_for(trunkr_ui::GUARD);
+                p.decide(true, window, cx);
+            }
+            let yes: Vec<_> = p.answered.iter().map(|(_, yes)| *yes).collect();
+            assert_eq!(yes, [true, true, true, false]);
+        });
+    }
+
+    /// A card takes the keys of its own pane only: Enter agrees, Esc refuses, and the page has
+    /// them again.
+    #[gpui::test]
+    fn a_card_takes_the_pages_keys_and_gives_them_back(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let login = |again| Ask::Login {
+            origin: "http://localhost:5173".into(),
+            realm: "Staging".into(),
+            again,
+        };
+        // Somebody types an address: the card waits for the user.
+        pane.update_in(cx, |p, window, cx| {
+            p.focus_address(window, cx);
+            p.field.update(cx, |f, cx| f.set_text("example", cx));
+            p.on_ask(AskId(1), login(false), true, window, cx);
+            assert!(p.field.focus_handle(cx).is_focused(window));
+            p.no_to_all(cx);
+        });
+        pane.update_in(cx, |p, window, cx| p.escape(window, cx));
+        pane.update_in(cx, |p, window, cx| {
+            window.focus(&p.focus, cx);
+            p.on_ask(AskId(2), login(false), true, window, cx);
+            p.answered.clear();
+        });
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_input("mara");
+        // The user's name leads on to the password.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("right");
+        pane.update(cx, |p, _| {
+            assert_eq!(p.answered, []);
+            p.asking.up_for(trunkr_ui::GUARD);
+        });
+        cx.simulate_keystrokes("enter");
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.answered, [(AskId(2), true)]);
+            assert!(p.focus.is_focused(window));
+            p.on_ask(AskId(3), login(true), true, window, cx);
+        });
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_keystrokes("escape");
+        pane.update_in(cx, |p, window, _| {
+            assert_eq!(p.answered.last(), Some(&(AskId(3), false)));
+            assert!(p.focus.is_focused(window));
+        });
+    }
+
+    /// Find's strip: Esc closes it, and the page gets the keys. The strips leave the page room, and
+    /// what the page asks comes first.
+    #[gpui::test]
+    fn the_strips_leave_the_page_its_room(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        pane.update_in(cx, |p, window, cx| {
+            p.on_ask(AskId(1), camera("https://example.com"), true, window, cx);
+            p.open_find(window, cx);
+        });
+        drawn_wide(&host, 900.0, cx);
+        let [ask, find] = ["bp-ask", "bp-find"].map(|n| cx.debug_bounds(n).expect("a strip"));
+        assert!(ask.bottom() <= find.top());
+        host.update(cx, |h, cx| {
+            h.height = 38.0 + 36.0 + 80.0;
+            cx.notify();
+        });
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-ask").is_some());
+        assert!(cx.debug_bounds("bp-find").is_none(), "nothing left of the page");
+        host.update(cx, |h, _| h.height = 400.0);
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_keystrokes("escape");
+        pane.update_in(cx, |p, window, _| {
+            assert!(!p.finding && p.focus.is_focused(window));
+            assert!(p.keys_to_page.get());
+        });
     }
 
     /// #723: without a page the greyed address is cut on one line, inside the bar.
@@ -2393,7 +2079,7 @@ mod tests {
         for width in NARROWEST..=900 {
             drawn_wide(&host, width.into(), cx);
             let address = cx.debug_bounds("bp-address").unwrap();
-            let one_line = address.size.height <= px(BAR_BUTTON);
+            let one_line = address.size.height <= px(tokens::CTL_H_SM);
             assert!(one_line, "wrapped at {width}: {address:?}");
         }
     }
@@ -2408,7 +2094,7 @@ mod tests {
         drawn_wide(&host, 120.0, cx);
         assert_eq!(cx.debug_bounds("bp-address").unwrap().size.width, px(0.0));
         cx.simulate_input("x");
-        cx.update(|_, cx| assert!(field.read(cx).text(cx).contains('x'), "the keys went nowhere"));
+        cx.update(|_, cx| assert!(field.read(cx).text().contains('x'), "the keys went nowhere"));
     }
 
     /// The leaf's address asked for again, as at a start.
@@ -2513,10 +2199,10 @@ mod tests {
         load_leaf(&pane, cx);
         let offers = |p: &BrowserPane, cx: &Context<BrowserPane>| {
             let named = |i: &MenuItem| match i {
-                MenuItem::Item { label, .. } => label.as_ref() == "Open in system browser",
+                MenuItem::Item { label, .. } => label.as_ref() == "Open in your browser",
                 _ => false,
             };
-            p.more_items(cx).iter().any(named)
+            p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0), cx).iter().any(named)
         };
         pane.update_in(cx, |p, window, cx| {
             // The page came, and the user clicked on to b.html: the leaf stays on the file the
@@ -2548,10 +2234,10 @@ mod tests {
         });
     }
 
-    /// The rows under the address field are in the page's place: it hides while they show, and is
-    /// back as it was on Esc. Another Esc leaves the field.
+    /// The rows under the address field lie over the page, or in its place where it would lie over
+    /// them, until Esc. Another Esc leaves the field.
     #[gpui::test]
-    fn the_rows_hide_the_page_until_esc(cx: &mut TestAppContext) {
+    fn the_rows_go_with_esc(cx: &mut TestAppContext) {
         let (host, cx) = narrow_pane(Device::Fit, cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
         let shows = |cx: &mut VisualTestContext| {
@@ -2565,16 +2251,17 @@ mod tests {
         let address = cx.debug_bounds("bp-address-box").expect("the address");
         cx.simulate_click(address.center(), gpui::Modifiers::none());
         assert!(shows(cx));
-        assert!(cx.debug_bounds("bp-address-box").is_none(), "the field has the keys");
+        pane.update_in(cx, |p, window, cx| assert!(p.field.read(cx).is_focused(window)));
         cx.simulate_input("exa");
-        assert!(!shows(cx), "the page lies under the rows");
+        assert_eq!(shows(cx), LIES_UNDER);
+        assert_eq!(cx.debug_bounds("bp-rows-panel").is_some(), LIES_UNDER);
         assert!(cx.debug_bounds("bp-row-0").is_some());
-        pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(cx), "exa"));
+        pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(), "exa"));
 
         cx.simulate_keystrokes("escape");
         assert!(shows(cx), "the page is not back");
         pane.update_in(cx, |p, window, cx| {
-            assert_eq!(p.field.read(cx).text(cx), "http://localhost:5173/");
+            assert_eq!(p.field.read(cx).text(), "http://localhost:5173/");
             assert_eq!(p.shown.url, "http://localhost:5173/");
             assert!(p.field.focus_handle(cx).is_focused(window));
         });
@@ -2618,7 +2305,7 @@ mod tests {
         assert_eq!(urls(cx).1, Some(1));
         cx.simulate_keystrokes("delete");
         assert_eq!(urls(cx), (vec![search, a.clone()], Some(1)));
-        pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(cx), "exam", "the text stays"));
+        pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(), "exam", "the text stays"));
         cx.simulate_keystrokes("enter");
         pane.update(cx, |p, _| {
             assert!(p.rows.is_none());
@@ -2634,7 +2321,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         pane.update(cx, |p, cx| {
             assert_eq!(p.asked.as_ref().map(|asked| asked.url.as_str()), Some(a.as_str()));
-            assert_eq!(p.field.read(cx).text(cx), "javascript:x", "the refused text went");
+            assert_eq!(p.field.read(cx).text(), "javascript:x", "the refused text went");
         });
     }
 

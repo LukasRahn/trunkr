@@ -7,16 +7,14 @@
 //! is refused before the split; a restored layout with more shows "Too many browser panes" in the
 //! extra ones.
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
     WindowBackgroundAppearance, actions, div, prelude::*, px,
 };
 use serde_json::json;
-use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf};
+use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf, stored_url};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::pane_names::is_first_name;
@@ -101,18 +99,13 @@ impl Workspace {
             }
         }
         let covered = self.browsers_covered(cx);
-        // The update card under the title bar (#685) covers only the pages it reaches, as it can
-        // stay up for long.
-        let update_card = self.update_notice_at(cx);
+        let cards = self.cards_over(cx);
         let follow = crate::config::setting(cx, crate::browser_pane::FOLLOW_AGENT, true);
         for (id, b) in &self.browsers.panes {
             let shown = drawn.contains(id);
             let working = self.agent_working_beside(*id, cx);
-            b.view.update(cx, |pane, _| {
-                let page = pane.page_at.get();
-                pane.covered = covered
-                    || self.messages_over(page)
-                    || update_card.is_some_and(|card| reaches(card, page));
+            b.view.update(cx, |pane, cx| {
+                pane.set_covered(covered, cards.clone(), window, cx);
                 pane.set_hidden(!shown);
                 if follow {
                     pane.set_agent_working(working);
@@ -153,7 +146,7 @@ impl Workspace {
         self.browsers.panes[&pane].view.read(cx).feed_paused()
     }
 
-    /// Whether something of the app lies over the panes: their pages would take its clicks.
+    /// Whether something of the app lies over the panes: their pages would take its mouse.
     fn browsers_covered(&self, cx: &App) -> bool {
         let overlay = self.overlay.read(cx);
         overlay.menu_open()
@@ -166,17 +159,16 @@ impl Workspace {
             || self.boot != Boot::Gone
             // A header in flight lands on the cards, not in a page.
             || self.drags.header.is_some()
-            // An agent's question at the top right: its buttons, not a page, take the click.
-            || !self.asks.is_empty()
     }
 
-    /// Whether the messages at the top right lie over a page at `page`: they take the clicks it
-    /// would get. Only the pages they reach, as they can stay up for long
-    /// (#394). Both spots are the last frame's: a stack not drawn yet covers every page, and one
-    /// that comes to reach a page, or no longer does, asks for one more frame to tell it
-    /// (`render_messages`).
-    pub(super) fn messages_over(&self, page: Bounds<Pixels>) -> bool {
-        !self.messages.stack.visible().is_empty() && reaches(self.messages.at.get(), page)
+    /// Where the cards lie that stay up for long: the messages (#394), the update card (#685),
+    /// the agents' questions. They take only their own part of a page. All the last frame's: a
+    /// card that moved asks for one more frame.
+    fn cards_over(&self, cx: &App) -> Vec<Bounds<Pixels>> {
+        let messages = !self.messages.stack.visible().is_empty();
+        let messages = messages.then(|| self.messages.at.get());
+        let asks = self.asks_at_panes().chain(self.asks_stack_at());
+        messages.into_iter().chain(self.update_notice_at(cx)).chain(asks).collect()
     }
 
     /// Where the page that has the keyboard lies, if one has it.
@@ -184,21 +176,6 @@ impl Workspace {
         let mut views = self.browsers.panes.values().map(|b| b.view.read(cx));
         let page = views.find(|v| !v.hidden && v.page_has_keys())?.page_at.get();
         (!page.is_empty()).then_some(page)
-    }
-
-    /// Each page's spot and whether a card covered it (`over`) as this frame began, for the
-    /// card's own paint: a page it reaches now, or no longer, is told so in the next frame.
-    pub(super) fn pages_under(
-        &self,
-        over: impl Fn(Bounds<Pixels>) -> bool,
-        cx: &App,
-    ) -> Vec<(Rc<Cell<Bounds<Pixels>>>, bool)> {
-        let under = |b: &Browser| {
-            let page = b.view.read(cx).page_at.clone();
-            let over = over(page.get());
-            (page, over)
-        };
-        self.browsers.panes.values().map(under).collect()
     }
 
     fn make_browser(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -220,6 +197,11 @@ impl Workspace {
                     cx.notify();
                 }
                 BrowserEvent::Activate => this.activate(id, window, cx),
+                BrowserEvent::OpenTab(url) => {
+                    let tab = this.tab_index_of_pane(id);
+                    let place = tab.and_then(|tab| this.place_of_tab(tab));
+                    this.browser_tab(url, place, window, cx);
+                }
             });
         // A new pane opens with its address bar taking the keys.
         if id == self.active
@@ -284,12 +266,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.browser_tab("", place, window, cx);
+    }
+
+    /// The same with a page at `url` in it.
+    fn browser_tab(
+        &mut self,
+        url: &str,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.browser_fits(window, cx) {
             return;
         }
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
-        self.tabs.set_browser(id, json!({"url": ""}));
+        self.tabs.set_browser(id, json!({"url": stored_url(url)}));
+        if !url.is_empty() {
+            self.browsers.first_url.insert(id, url.to_owned());
+        }
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
         self.activate(id, window, cx);
@@ -305,12 +301,6 @@ impl Workspace {
     pub(super) fn browser_view_of(&self, pane: PaneId) -> Option<Entity<BrowserPane>> {
         self.browsers.panes.get(&pane).map(|b| b.view.clone())
     }
-}
-
-/// Whether a notice stack at `stack` reaches a page at `page`. One not drawn yet reaches every
-/// page, and a page not drawn yet is reached.
-pub(super) fn reaches(stack: Bounds<Pixels>, page: Bounds<Pixels>) -> bool {
-    stack.is_empty() || page.is_empty() || stack.intersects(&page)
 }
 
 #[cfg(test)]
@@ -495,11 +485,9 @@ mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).browsers.panes.len(), 3));
     }
 
-    /// #394: a notice can stay up for long, so it covers only the page it reaches: the page at
-    /// the right (#688: the notices' top right) shows its still picture under the stack, the one
-    /// beside it plays on. Only
-    /// the frames the app asks for itself are drawn: one that finds the stack reaching another
-    /// page than the frame began with asks for the next.
+    /// #394: a notice can stay up for long, so it takes only its own part of a page: of the one at
+    /// the right (#688: the notices' top right), not of the one beside it. Only the frames the app
+    /// asks for itself are drawn: a card that moved asks for the next.
     #[gpui::test]
     fn a_notice_covers_only_the_page_under_it(cx: &mut TestAppContext) {
         let file =
@@ -542,18 +530,22 @@ mod tests {
             });
             settle(cx);
         };
+        // Whether a card lies over pane `id`'s page; nothing covers it as a whole.
+        let reached = |id: PaneId, cx: &mut VisualTestContext| {
+            assert_eq!(told(&view, id, cx), (false, false), "page {id} takes no clicks");
+            cx.update(|_, cx| {
+                let pane = view.read(cx).browsers.panes[&id].view.read(cx);
+                pane.over.iter().any(|card| card.intersects(&pane.page_at.get()))
+            })
+        };
         settle(cx);
-        assert_eq!((told(&view, 1, cx), told(&view, 2, cx)), ((false, false), (false, false)));
+        assert_eq!((reached(1, cx), reached(2, cx)), (false, false));
         change(cx, &|ws, cx| ws.say(Message::failed("Settings", "Not saved"), cx));
-        assert_eq!(told(&view, 1, cx), (false, false), "the page beside the stack froze");
-        assert_eq!(told(&view, 2, cx), (true, false), "the page under the stack takes its clicks");
-        // They trade places: the frame that moves them began with the old places.
+        assert_eq!((reached(1, cx), reached(2, cx)), (false, true));
         change(cx, &|ws, _| assert!(ws.tabs.swap(1, 2)));
-        assert_eq!(told(&view, 1, cx), (true, false), "the page now under the stack");
-        assert_eq!(told(&view, 2, cx), (false, false), "the page now beside it");
-        // Closed: both play on.
+        assert_eq!((reached(1, cx), reached(2, cx)), (true, false));
         change(cx, &|ws, _| ws.messages = Default::default());
-        assert_eq!((told(&view, 1, cx), told(&view, 2, cx)), ((false, false), (false, false)));
+        assert_eq!((reached(1, cx), reached(2, cx)), (false, false));
     }
 
     /// What the workspace told pane `id` as it drew last: (covered, hidden).
@@ -565,7 +557,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_hides_under_each_overlay_and_with_its_tab(cx: &mut TestAppContext) {
+    fn each_overlay_covers_the_page_and_its_tab_hides_it(cx: &mut TestAppContext) {
         let (view, cx) = setup_tabs(cx, 2);
         // The boot screen's fade is over.
         cx.update(|_, cx| {
@@ -606,21 +598,6 @@ mod tests {
         cx.update(|window, cx| {
             let host = trunkr_ui::OverlayHost::for_window(window, cx).unwrap();
             host.update(cx, |h, cx| h.close_menu(cx));
-        });
-        cx.run_until_parked();
-        assert_eq!(told(&view, 1, cx), (false, false));
-
-        // A message.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| ws.say(Message::news("Web", "Something happened"), cx))
-        });
-        cx.run_until_parked();
-        assert_eq!(told(&view, 1, cx), (true, false));
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.messages = Default::default();
-                cx.notify();
-            })
         });
         cx.run_until_parked();
         assert_eq!(told(&view, 1, cx), (false, false));
