@@ -33,13 +33,14 @@ use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
     CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
     resolve_spawn_cwd, resolve_start_command, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
-    SshRef, identity_file_on_disk, key_folder_problem, label, ref_refusal, resolve_spawn,
-    spawn_refusal, target_list,
+    InFolder, SshRef, folder_refusal, identity_file_on_disk, is_valid_session_id,
+    key_folder_problem, label, ref_refusal, resolve_spawn, spawn_refusal, target_list,
 };
 use trunkr_core::ssh_config::{PathEnv, Tokens, normalize_ssh_path};
 use trunkr_core::ssh_guard::{Route, SshGuards, init_steps};
@@ -50,7 +51,7 @@ use trunkr_pulse::accounts::{
 };
 use trunkr_pulse::carry::Side;
 use trunkr_pulse::failover::Candidate;
-use trunkr_pulse::{Agent, codex, opencode};
+use trunkr_pulse::{Agent, codex, opencode, remote_hooks};
 use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
 use zeroize::Zeroizing;
@@ -481,6 +482,19 @@ impl Launcher {
         }
     }
 
+    /// [`Self::agent_launch`] in the folder `at` of a server, by the login the agent has there.
+    /// `command`: which of its commands was found there, its first without an answer.
+    pub fn server_agent_launch(
+        &self,
+        def: &AgentDef,
+        command: Option<&str>,
+        at: &ServerPlace,
+    ) -> PaneLaunch {
+        let mode = self.agent_modes.get(def.id).and_then(Value::as_str);
+        let line = start_line_as_set(def, command.unwrap_or(def.commands[0]), mode);
+        PaneLaunch { start_command: Some(line), ..PaneLaunch::on_server(at) }
+    }
+
     /// The start command of a pane with its own picks `pane` in a project with `workspace`'s.
     pub fn start_command(&self, pane: &PaneLaunch, workspace: &PaneLaunch) -> Option<String> {
         resolve_start_command(
@@ -681,8 +695,21 @@ impl Launcher {
     ) -> Result<Launch, String> {
         let reference = SshRef::from_json(ssh).ok_or_else(|| ref_refusal(ssh))?;
         self.key_folder_of(&reference, profiles)?;
+        let folder = pane.ssh_folder.as_deref();
+        if let Some(why) = folder.and_then(|folder| folder_refusal(&reference, folder)) {
+            return Err(why.into());
+        }
+        // The pane's own lines replace the profile's ([`init_steps`]).
+        let own = pane.start_command.as_deref();
+        // In a server's folder Claude Code reports its state through a settings file there. It is
+        // no part of the pane's command: that one is what the user confirms and edits.
+        let reports = folder.filter(|_| self.pulse.enabled).and(own);
+        let reports = reports.and_then(remote_hooks::with_status);
+        let status = reports.is_some().then(remote_hooks::settings_json);
+        let place = folder.map(|folder| InFolder { folder, claude_status: status.as_deref() });
         let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
-        let spawn = resolve_spawn(&reference, profiles, pane.ssh_session.as_deref(), &key_exists)
+        let session = pane.ssh_session.as_deref();
+        let spawn = resolve_spawn(&reference, profiles, session, place.as_ref(), &key_exists)
             .ok_or_else(|| spawn_refusal(&reference, profiles))?;
         let program = self
             .which
@@ -735,15 +762,14 @@ impl Launcher {
             }),
             _ => None,
         };
-        // The pane's own lines replace the profile's ([`init_steps`]): the one that would run.
-        let own = pane.start_command.as_deref();
+        // The one that would run.
         let used =
             if start_command_lines(own).is_empty() { spawn.init_command.as_deref() } else { own };
         let held = self.held(used);
         let steps = if held.is_some() {
             Vec::new()
         } else {
-            init_steps(spawn.init_command.as_deref(), own)
+            init_steps(spawn.init_command.as_deref(), reports.as_deref().or(own))
         };
         // Last, so askpass and the route saw the ssh itself: behind the relay, the pty runs the
         // helper, which runs this ssh.
@@ -1155,9 +1181,9 @@ impl Launcher {
 }
 
 /// An SSH pane without a tmux session id gets one (every SSH leaf: the profile decides at the spawn
-/// whether it is used). Returns the new id, for the leaf.
+/// whether it is used), and so does one whose id is none. Returns the new id, for the leaf.
 pub fn give_ssh_session(launch: &mut PaneLaunch) -> Option<String> {
-    if launch.ssh.is_none() || launch.ssh_session.is_some() {
+    if launch.ssh.is_none() || launch.ssh_session.as_deref().is_some_and(is_valid_session_id) {
         return None;
     }
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -1183,7 +1209,9 @@ mod tests {
     use serde_json::json;
     use std::path::{Path, PathBuf};
     use trunkr_config::repair::{Platform, repair};
+    use trunkr_core::agents::find;
     use trunkr_core::names;
+    use trunkr_core::server_place::ServerPlace;
     use trunkr_core::shell::PaneLaunch;
 
     fn launcher(config: serde_json::Value, run: Option<&str>) -> Launcher {
@@ -1995,6 +2023,57 @@ mod tests {
         let mut g = l.launch_pane(3, &own, &ws, &profiles(&l)).unwrap().guards.unwrap();
         g.on_output("root@web.lan's password: ", 10);
         assert_eq!(typed(g.on_output("\r\nroot@web:~# ", 20)), ["htop\r"]);
+    }
+
+    /// A pane in a server's folder: its agent starts there, reports its state where the status is
+    /// on, and the profile's own command, which could leave the folder, is not typed.
+    #[test]
+    fn a_pane_in_a_servers_folder_starts_its_agent_there() {
+        let at = ServerPlace::new("web", "/srv/api").unwrap();
+        let typed = |settings: serde_json::Value, agent: Option<&str>| {
+            let l = launcher(json!({"settings": settings}), None);
+            let mut pane = agent.map_or_else(
+                || PaneLaunch::on_server(&at),
+                |id| l.server_agent_launch(find(id).unwrap(), None, &at),
+            );
+            assert_eq!(pane.server_place().as_ref(), Some(&at));
+            assert!(super::give_ssh_session(&mut pane).is_some());
+            let launch = l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+            let folder = "/srv/api";
+            let status = trunkr_pulse::remote_hooks::settings_json();
+            let command = |claude_status| {
+                let place = trunkr_core::ssh::InFolder { folder, claude_status };
+                trunkr_core::ssh::project_command(pane.ssh_session.as_deref()?, &place)
+            };
+            let ran = launch.spec.args.last().cloned();
+            let writes = ran == command(Some(&status));
+            assert!(writes || ran == command(None), "{ran:?}");
+            let mut g = launch.guards.expect("guards");
+            g.on_output("root@web.lan's password: ", 10);
+            let typed = g.on_output("\r\nroot@web:/srv/api# ", 20);
+            (writes, typed.first().map(|line| line.as_str().to_owned()), launch.held)
+        };
+        let line = |s: &str| Some(s.to_owned());
+        let on = json!({"pulse": {"enabled": true}});
+        let reports = line("claude --settings ~/.trunkr/claude-status.json\r");
+        assert_eq!(typed(on.clone(), Some("claude")), (true, reports, None));
+        assert_eq!(typed(on.clone(), Some("codex")), (false, line("codex\r"), None));
+        assert_eq!(typed(on, None), (false, None, None), "a terminal, no \"cd\" of the profile");
+        let off = json!({"pulse": {"enabled": false}});
+        assert_eq!(typed(off, Some("claude")), (false, line("claude\r"), None));
+        // A line with a mode waits for its yes as it does here, and is asked about without ours.
+        let mode = json!({"pulse": {"enabled": true}, "agentModes": {"claude": "plan"}});
+        let held = line("claude --permission-mode plan");
+        assert_eq!(typed(mode, Some("claude")), (true, None, held));
+        // Anything but an absolute path, or no saved profile, starts nothing.
+        let l = with_ssh();
+        for (ssh, folder) in [
+            (json!({"kind": "profile", "id": "web"}), "srv/api"),
+            (json!({"kind": "config-host", "host": "web"}), "/srv/api"),
+        ] {
+            let pane = PaneLaunch { ssh_folder: Some(folder.into()), ..ssh_pane(ssh) };
+            assert!(l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).is_err());
+        }
     }
 
     /// #500: an SSH profile's init command a sync brought is not typed after login either.
