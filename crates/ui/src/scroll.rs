@@ -17,6 +17,8 @@ use crate::{chrome, hsla};
 pub const GUTTER: f32 = 10.0;
 /// The transparent border around the visible thumb.
 const INSET: f32 = 2.0;
+/// How wide the thumb is in a margin.
+const SLIM: f32 = 4.0;
 const MIN_THUMB: f32 = 20.0;
 
 /// The thumb's top and length in a track as tall as the `viewport`, for `content` scrolled by
@@ -97,8 +99,9 @@ impl ScrollArea {
         self
     }
 
-    /// The bar lies in the margin the content itself keeps free at its right, instead of beside it:
-    /// the rows keep their width when it comes and goes, and nothing is lost to it.
+    /// The bar lies in the margin of 8 px the content itself keeps free at its right, instead of
+    /// beside it: the rows keep their width when it comes and goes, and nothing is lost to it. It is
+    /// slimmer, so it touches no row.
     pub fn bar_in_margin(mut self) -> Self {
         self.margin = true;
         self
@@ -209,6 +212,7 @@ impl Bar {
         let offset = (-handle.offset().y.as_f32()).clamp(0.0, max);
         let content = viewport + max;
         let overflows = max > 0.5;
+        let left = if self.margin { GUTTER - INSET - SLIM } else { INSET };
         let (top, length) = thumb_metrics(viewport, content, offset);
         let drag = window.use_keyed_state(
             ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "drag".into()),
@@ -258,7 +262,7 @@ impl Bar {
                             .absolute()
                             .top(px(INSET))
                             .bottom(px(INSET))
-                            .left(px(INSET))
+                            .left(px(left))
                             .right(px(INSET))
                             .rounded(crate::rpx(5.0 - INSET))
                             .bg(hsla(if dragging.is_some() { t.scroll_hover } else { t.scroll }))

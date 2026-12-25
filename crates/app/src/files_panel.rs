@@ -1122,13 +1122,13 @@ impl Render for FilesPanel {
             _ => "Files".to_owned(),
         };
         let this = cx.weak_entity();
-        let new_file = IconButton::new("files-new", IconKind::Header, "+").on_press({
+        let new_file = IconButton::svg("files-new", IconKind::Header, icons::PLUS).on_press({
             let this = this.clone();
             move |_, window, cx| {
                 let _ = this.update(cx, |this, cx| this.new_file(String::new(), window, cx));
             }
         });
-        let refresh = IconButton::new("files-refresh", IconKind::Header, "⟳").on_press({
+        let refresh = IconButton::svg("files-refresh", IconKind::Header, icons::RELOAD).on_press({
             let this = this.clone();
             move |_, _, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -1142,8 +1142,9 @@ impl Render for FilesPanel {
             .flex_none()
             .items_center()
             .justify_between()
-            .px(px(10.0))
-            .py(px(8.0))
+            .h(px(tokens::SIDE_ROW_H + 2.0 * tokens::SPACE_XS))
+            .pl(px(tokens::SPACE_MD))
+            .pr(px(tokens::SPACE_XS))
             .child(
                 trunkr_ui::cut_text("files-title", title)
                     .text_size(px(tokens::UI_FONT_MD))
@@ -1197,7 +1198,7 @@ impl Render for FilesPanel {
                 .flex_none()
                 .items_center()
                 .gap(px(6.0))
-                .px(px(10.0))
+                .px(px(tokens::SPACE_MD))
                 .py(px(3.0))
                 .child(Tip::new("files-root-tip", tip, folder).flex_1().min_w(px(0.0)))
                 .when(picked, |d| {

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, KeyBinding, KeyDownEvent, SharedString,
-    Window, actions, div, prelude::*, px,
+    Window, actions, div, prelude::*, px, svg,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
@@ -304,7 +304,7 @@ pub enum IconKind {
     Close,
     /// A small button at a row's end: 24×24, which leaves a row's own edge around it.
     Nav,
-    /// A panel header's glyph (the Files and Memory headers): dim, 28×28.
+    /// A button of a panel's or a document's header: dim, 24×24.
     Header,
 }
 
@@ -314,6 +314,8 @@ pub struct IconButton {
     id: ElementId,
     kind: IconKind,
     glyph: SharedString,
+    /// Drawn instead of the glyph.
+    icon: Option<&'static [u8]>,
     force: ForcedState,
     focus: Option<FocusHandle>,
     on_press: Option<Handler>,
@@ -326,11 +328,17 @@ impl IconButton {
             id: id.into(),
             kind,
             glyph: glyph.into(),
+            icon: None,
             force: ForcedState::None,
             focus: None,
             on_press: None,
             chrome: None,
         }
+    }
+
+    /// One that shows the SVG `icon`.
+    pub fn svg(id: impl Into<ElementId>, kind: IconKind, icon: &'static [u8]) -> Self {
+        IconButton { icon: Some(icon), ..Self::new(id, kind, "") }
     }
 
     /// Draws it in `t` instead of the window's theme: a card that asks for a yes keeps the
@@ -362,7 +370,7 @@ impl RenderOnce for IconButton {
         let (side, hover_bg, rest) = match self.kind {
             IconKind::Close => (28.0, t.hover_step(), t.text_faint),
             IconKind::Nav => (24.0, t.button(), t.text_faint),
-            IconKind::Header => (28.0, t.hover_step(), t.text_dim),
+            IconKind::Header => (24.0, t.hover_step(), t.text_dim),
         };
         let radius = tokens::RADIUS_XS;
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
@@ -371,6 +379,10 @@ impl RenderOnce for IconButton {
         let press = self.on_press.clone();
         let key_press = self.on_press.clone();
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
+        let fg = hsla(between(rest, t.text, a));
+        let icon = self
+            .icon
+            .map(|icon| svg().data(icon).flex_none().size(px(tokens::ICON)).text_color(fg));
         div()
             .id(self.id)
             .key_context(CONTEXT)
@@ -384,7 +396,7 @@ impl RenderOnce for IconButton {
             .font_family(ui_font())
             .text_size(px(tokens::UI_FONT_MD))
             .cursor_pointer()
-            .text_color(hsla(between(rest, t.text, a)))
+            .text_color(fg)
             .bg(hsla(between(Rgba::hexa(0, 0.0), hover_bg, a)))
             .relative()
             .when(ringed, |d| d.child(focus_ring(radius, 0.0, &t)))
@@ -399,7 +411,10 @@ impl RenderOnce for IconButton {
                     press(&Pressed, window, cx);
                 }
             })
-            .child(self.glyph)
+            .map(|d| match icon {
+                Some(icon) => d.child(icon),
+                None => d.child(self.glyph),
+            })
     }
 }
 

@@ -48,7 +48,7 @@ pub const CHROME_KEYS: [(&str, &str); 17] = [
     ("hover", "a row or a button under the mouse; left out, it is mixed from bg and bgActive"),
     ("scroll", "a scroll bar's thumb"),
     ("scrollHover", "a scroll bar's thumb under the mouse"),
-    ("accent", "the primary button and the bar beside the chosen worktree, nothing else"),
+    ("accent", "the primary button and the chosen worktree's dot in the sidebar, nothing else"),
     ("accentContrast", "text on the accent"),
     ("danger", "errors, Delete and End buttons, removed diff lines"),
     ("warning", "warnings"),

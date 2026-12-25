@@ -660,7 +660,11 @@ impl OverlayHost {
     }
 
     /// The tooltip, unless a flash is up: the two would lie over each other at the pointer.
-    fn render_tip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn render_tip(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let tip = self.tip.as_ref().filter(|_| !self.flash_showing())?;
         let t = tip.chrome.unwrap_or(*chrome(cx));
         let id = SharedString::from(format!("tip-{:?}", tip.owner));
@@ -696,6 +700,8 @@ impl OverlayHost {
         };
         const PAD: f32 = 6.0;
         const GAP: f32 = 6.0;
+        /// Less room than this beside a column is none.
+        const TIP_LEAST: f32 = 160.0;
         let place = match tip.says.column {
             // The hairline round it, its padding and half a line of its text.
             Some(column) => {
@@ -704,18 +710,25 @@ impl OverlayHost {
             }
             None => Place::Beside(tip.anchor, GAP),
         };
+        // Beside a column it breaks its lines rather than cover the column for want of room.
+        let room = tip.says.column.map(|column| {
+            let right = window.viewport_size().width - column.right();
+            right.max(column.left()) - px(GAP + tokens::MENU_EDGE)
+        });
+        let widest = px(tip.says.width);
+        let widest = room.filter(|&room| room >= px(TIP_LEAST)).map_or(widest, |r| widest.min(r));
         Some(
             Popup::new(place).paint_if(reported).child(
                 div()
                     .debug_selector(|| "tooltip".into())
-                    .max_w(px(tip.says.width))
+                    .max_w(widest)
                     .px(px(10.0))
                     .py(px(PAD))
                     .bg(hsla(t.bg_elev))
                     .border_1()
                     .border_color(hsla(t.border))
                     .rounded(crate::rpx(6.0))
-                    .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
+                    .shadow(vec![shadow(tokens::SHADOW_TIP)])
                     .font_family(ui_font())
                     .text_size(px(tokens::UI_FONT_XS))
                     .line_height(gpui::relative(tokens::LINE_HEIGHT))
@@ -793,7 +806,9 @@ impl Render for OverlayHost {
                 deferred(shown).with_priority(DIALOGS + i)
             }))
             .children(menu.map(|m| deferred(m).with_priority(ABOVE_DIALOGS)))
-            .children(self.render_tip(cx).map(|t| deferred(t).with_priority(ABOVE_DIALOGS + 1)))
+            .children(
+                self.render_tip(window, cx).map(|t| deferred(t).with_priority(ABOVE_DIALOGS + 1)),
+            )
             .children(
                 (self.flash.as_ref().filter(|f| f.showing()))
                     .map(|f| deferred(f.render(cx)).with_priority(ABOVE_DIALOGS + 1)),

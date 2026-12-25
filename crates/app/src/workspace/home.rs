@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, CursorStyle, Div, Entity, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Point, ScrollHandle, SharedString,
-    Stateful, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
+    Action, AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Point, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
@@ -31,7 +31,7 @@ use trunkr_core::workspaces;
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, ScrollArea, TextFieldEvent, TextInput, Tip, chrome,
-    hovering, hsla, menu_anchor, open_dropdown, open_menu, ui_font,
+    cut_text, hovering, hsla, menu_anchor, open_dropdown, open_menu, ui_font,
 };
 
 use super::sidebar::{BUTTON, ROW, row_button, swap};
@@ -103,12 +103,6 @@ impl FolderRow {
             path: f.path,
             missing: f.missing,
         }
-    }
-
-    fn tip(&self) -> String {
-        let folder = self.short.clone();
-        let folder = if self.missing { Trouble::Missing.tip(&folder, false) } else { folder };
-        format!("{}\n{folder}", self.label)
     }
 }
 
@@ -842,7 +836,7 @@ impl Home {
             .items_center()
             .h(px(BUTTON))
             .gap(px(tokens::SPACE_SM))
-            .child(line(r.name.clone(), tokens::UI_FONT_MD, t.text))
+            .child(line(("home-project-name", ix), r.name.clone(), tokens::UI_FONT_MD, t.text))
             .children(tags)
             .child(div().flex_1())
             .when(r.missing, |d| d.child(self.find_chip(ix, &r.id, t, cx)))
@@ -860,14 +854,19 @@ impl Home {
                 }),
             )
             .child(thumb(&r.lead, selected, t))
-            .child(body(first, r.line.clone(), t));
+            .child(body(first, ("home-project-line", ix), r.line.clone(), t));
         let row = hovering(("home-project", ix), row, item_look(selected, t));
-        Tip::new(("home-project-tip", ix), r.tip(), row).into_any_element()
+        // The texts say themselves whole where they are cut; the card has a word of its own only
+        // for a folder that is not there.
+        if !r.missing {
+            return row.into_any_element();
+        }
+        Tip::new(("home-project-tip", ix), "The folder is not on this PC", row).into_any_element()
     }
 
     fn folder_row(&self, ix: usize, f: &FolderRow, t: &ChromeTheme) -> AnyElement {
         let selected = self.sel == Some(Selection { column: Column::Folders, index: ix });
-        let first = line(f.label.clone(), tokens::UI_FONT_MD, t.text);
+        let first = line(("home-folder-name", ix), f.label.clone(), tokens::UI_FONT_MD, t.text);
         let first = div().flex().items_center().h(px(BUTTON)).child(first);
         let row = item(("home-folder", ix), selected, f.missing, t)
             .on_click(ask(OpenFolder { path: f.path.clone() }))
@@ -882,21 +881,13 @@ impl Home {
                     .h(px(THUMB.1))
                     .child(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint))),
             )
-            .child(body(first, f.short.clone(), t));
+            .child(body(first, ("home-folder-line", ix), f.short.clone(), t));
         let row = hovering(("home-folder", ix), row, item_look(selected, t));
-        Tip::new(("home-folder-tip", ix), f.tip(), row).into_any_element()
-    }
-}
-
-impl ProjectRow {
-    /// Everything the row may cut.
-    fn tip(&self) -> String {
-        let open = if self.open { " \u{b7} open" } else { "" };
-        let mut tip = format!("{}{open}\n{}", self.name, self.line);
-        if self.missing {
-            tip.push_str("\nThe folder is not on this PC");
+        if !f.missing {
+            return row.into_any_element();
         }
-        tip
+        let tip = Trouble::Missing.tip(&f.short, false);
+        Tip::new(("home-folder-tip", ix), tip, row).into_any_element()
     }
 }
 
@@ -958,12 +949,7 @@ fn action_row(
 
 /// A list row's box: the hover fill, the keyboard selection's fill and line, and set back while
 /// its folder is missing here (full strength again under the pointer or the selection).
-fn item(
-    id: impl Into<gpui::ElementId>,
-    selected: bool,
-    missing: bool,
-    t: &ChromeTheme,
-) -> Stateful<Div> {
+fn item(id: impl Into<ElementId>, selected: bool, missing: bool, t: &ChromeTheme) -> Stateful<Div> {
     div()
         .id(id)
         .group(ROW)
@@ -1025,20 +1011,13 @@ fn thumb(lead: &Value, lit: bool, t: &ChromeTheme) -> Div {
 
 /// A row's two lines: `first` with the name, and `sub` across the whole width, cut short with an
 /// ellipsis.
-fn body(first: Div, sub: String, t: &ChromeTheme) -> Div {
+fn body(first: Div, id: impl Into<ElementId>, sub: String, t: &ChromeTheme) -> Div {
     let body = div().flex_1().min_w(px(0.0)).flex().flex_col();
-    body.child(first).child(line(sub, tokens::UI_FONT_XS, t.text_dim))
+    body.child(first).child(line(id, sub, tokens::UI_FONT_XS, t.text_dim))
 }
 
-fn line(text: impl Into<SharedString>, size: f32, colour: Rgba) -> Div {
-    div()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_size(px(size))
-        .text_color(hsla(colour))
-        .child(text.into())
+fn line(id: impl Into<ElementId>, text: impl Into<SharedString>, size: f32, colour: Rgba) -> Tip {
+    cut_text(id, text).text_size(px(size)).text_color(hsla(colour))
 }
 
 /// A word beside a row's name: "open", "hidden", or when it was opened.

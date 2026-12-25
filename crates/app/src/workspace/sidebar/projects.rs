@@ -20,6 +20,16 @@ use crate::workspace::{AddProject, onboarding};
 /// The buttons of a project's or a checkout's row: ＋ and "…".
 const BUTTONS: f32 = 2.0 * BUTTON + 2.0;
 
+/// How much of a row's end they come over: of one with a word that can be clicked ("Find folder…"),
+/// what is before that.
+fn covered(trouble: Option<Trouble>) -> f32 {
+    if trouble.is_some_and(can_be_clicked) { BUTTONS + 80.0 } else { BUTTONS }
+}
+
+fn can_be_clicked(trouble: Trouble) -> bool {
+    trouble.text().ends_with('\u{2026}')
+}
+
 /// The panes open in each checkout, by its spot, in the tabs' order.
 type Open = HashMap<(usize, usize), Vec<PaneId>>;
 
@@ -112,7 +122,7 @@ impl Workspace {
             .text_color(hsla(t.text_faint))
             .child(pending.says());
         let line = pending.failed.as_ref().unwrap_or(&pending.line);
-        let cut = Cut::default();
+        let cut = rail.cut(BUTTON);
         let mut tip =
             vec![Said::cut(title.clone(), &cut), Said::always(shown_folder(&pending.begun.folder))];
         tip.extend(Some(visible_name(line)).filter(|line| !line.is_empty()).map(Said::always));
@@ -141,10 +151,11 @@ impl Workspace {
             )
             .child(mark)
             .child(label.text_color(hsla(t.text_dim)))
-            .child(swap(
+            .child(over_end(
                 BUTTON,
                 at_rest().child(says),
                 rail.hint(id("pending-menu-tip"), "More", more),
+                hover_on(None, t),
             ));
         rail.tip(id("pending-tip"), tip, row).into_any_element()
     }
@@ -413,7 +424,7 @@ impl Workspace {
         let branch = branch_name(own).filter(|_| alone && trouble.is_none());
         let end =
             End { trouble, text: branch.map(|b| visible_name(&b).into()), cut: Cut::default() };
-        let cut = Cut::default();
+        let cut = rail.cut(covered(trouble));
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
         if alone {
@@ -470,7 +481,7 @@ impl Workspace {
                 .into_any_element(),
             None => node.into_any_element(),
         };
-        let cut = Cut::default();
+        let cut = rail.cut(covered(trouble));
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&checkout.folder, trouble, spot));
         tip.extend(checkout_says(checkout, Some((&title, None))));
@@ -585,12 +596,13 @@ impl Workspace {
         let says = |text: SharedString| {
             end.cut.text(text).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_faint))
         };
-        let act = end.trouble.filter(|trouble| trouble.text().ends_with('\u{2026}'));
+        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
         let Some(act) = act else {
             let trouble = end.trouble.map(|trouble| trouble.text().into());
             let text = trouble.or_else(|| end.text.clone());
             let rest = at_rest().children(text.map(says)).children(mark);
-            return swap(BUTTONS, rest, buttons).max_w(gpui::relative(0.55));
+            let ground = hover_on(fill, t);
+            return over_end(BUTTONS, rest, buttons, ground).max_w(gpui::relative(0.55));
         };
         let project = self.projects.built[spot.0].id.clone();
         let word = div()
@@ -613,19 +625,13 @@ impl Workspace {
                 }
             }))
             .child(act.text());
-        // Over the end of a long name, on the row's own ground while the pointer is on it. Where a
-        // theme's fill shows through that, they have room of their own.
+        // As `over_end` has them, before the word.
         let ground = hover_on(fill, t);
-        let beside = div()
-            .when(ground.a >= 1.0, |d| {
-                d.absolute().top_0().right(gpui::relative(1.0)).bg(hsla(ground))
-            })
-            .h_full()
-            .flex()
-            .items_center()
-            .invisible()
-            .group_hover(ROW, |s| s.visible())
-            .child(buttons);
+        let beside = match ground.a >= 1.0 {
+            true => on_ground(buttons, ground).right(gpui::relative(1.0)),
+            false => div().h_full().flex().items_center().child(buttons),
+        };
+        let beside = beside.invisible().group_hover(ROW, |s| s.visible());
         div()
             .relative()
             .flex()
@@ -752,10 +758,11 @@ struct End {
 }
 
 /// How far across a worktree's node is, how wide its ring, and how far below its row's top it is:
-/// in whole pixels, so the trunk ends right at it.
-const NODE: f32 = 11.0;
+/// in whole pixels, so the trunk ends right at it, and even as the trunk's, so that meets its middle.
+const NODE: f32 = 12.0;
 const RING: f32 = 2.0;
 const NODE_TOP: f32 = 10.0;
+const _: () = assert!((NODE - TRUNK) % 2.0 == 0.0 && 2.0 * NODE_TOP + NODE == tokens::SIDE_ROW_H);
 
 /// How far below the top of a project's row its trunk begins: under its icon.
 const STEM: f32 = (tokens::SIDE_HEAD_H + tokens::ICON) / 2.0 + 4.0;
@@ -1035,7 +1042,9 @@ mod tests {
             {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": one},
             {"id": "long", "name": name, "rootCwd": long, "grid": one},
         ]);
-        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        let loose = root.path().to_string_lossy().into_owned();
+        let tabs = vec![tab(1, "1", shop, None), tab(2, "2", &loose, None)];
+        let (view, cx) = window(entries, tabs, cx);
         draw(cx);
         let says = |selector: &str, cx: &mut VisualTestContext| {
             let row = row_of(selector, cx).unwrap();
@@ -1052,6 +1061,38 @@ mod tests {
         assert_eq!(tip.unwrap(), format!("{name}\n{}", shown_folder(long)));
         // Its name is in the row.
         assert_eq!(says("pane-row-1", cx).0.unwrap(), "Ended");
+        // The row of a tab of one pane is that pane's row too.
+        assert_eq!(says("tab-row-1", cx).0.unwrap(), "Ended");
+    }
+
+    /// A list longer than the sidebar fades out above the Library, until its end is there; the row of
+    /// the active pane is brought in above that.
+    #[gpui::test]
+    fn a_list_that_goes_on_fades_out(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let names: [String; 40] = std::array::from_fn(|n| format!("p{n}"));
+        let all = folders(&root, names.each_ref().map(String::as_str));
+        let entry = |(name, folder): (&String, &String)| {
+            json!({"id": name, "name": name, "rootCwd": folder,
+                "grid": {"rows": 1, "cols": 1}})
+        };
+        let entries = names.iter().zip(&all).map(entry).collect();
+        let tabs = vec![tab(1, "1", &all[0], None), tab(2, "2", &all[30], None)];
+        let (view, cx) = window(entries, tabs, cx);
+        draw(cx);
+        let end = row_of("sidebar-goes-on", cx).expect("it goes on");
+        assert!(row_of("project-p30", cx).unwrap().top() > end.bottom());
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.pick_pane_row(2, false, window, cx)));
+        draw(cx);
+        draw(cx);
+        let row = row_of("pane-row-2", cx).unwrap();
+        assert_eq!(row.bottom(), row_of("sidebar-goes-on", cx).unwrap().top());
+        cx.update(|_, cx| {
+            let list = &view.read(cx).sidebar.scroll;
+            list.set_offset(gpui::point(px(0.0), -list.max_offset().y));
+        });
+        draw(cx);
+        assert!(row_of("sidebar-goes-on", cx).is_none());
     }
 
     /// Hidden projects are at the foot of the list, under a row that opens them.

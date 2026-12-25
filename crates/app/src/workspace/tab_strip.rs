@@ -189,7 +189,8 @@ impl Workspace {
                 this.close_tab_of(first, window, cx);
             }));
         let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
-        let rest = div().flex().items_center().children(mark);
+        // Where the × comes, nearer to its own name than to the next chip's.
+        let rest = div().flex().items_center().justify_center().w(px(BUTTON)).children(mark);
         let hover = hover_on(fill, t);
         chip_box(("tab-chip", index), active, t, cx)
             .debug_selector(move || format!("tab-chip-{index}"))

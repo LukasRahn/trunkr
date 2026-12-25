@@ -323,14 +323,14 @@ impl ChromeTheme {
     pub const SOLARIZED_LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xede6d4),
         bg_elev: Rgba::hex(0xfefaed),
-        bg_active: Rgba::hex(0xdad3bf),
+        bg_active: Rgba::hex(0xd5cdb7),
         ground: Rgba::hex(0xf1ebda),
         border: Rgba::hexa(0x000000, 23.0 / 255.0),
         border_active: Rgba::hex(0xb5ad95),
         text: Rgba::hex(0x073642),
-        text_dim: Rgba::hex(0x445d65),
+        text_dim: Rgba::hex(0x415a62),
         text_faint: Rgba::hex(0x536a70),
-        hover: Rgba::hex(0xe5decb),
+        hover: Rgba::hex(0xe3dcc8),
         scroll: Rgba::hex(0xd5cdb4),
         scroll_hover: Rgba::hex(0xc0b8a0),
         accent: Rgba::hex(0x1d7a73),
@@ -559,6 +559,8 @@ pub mod tokens {
 
     pub const SHADOW_MODAL: Shadow = Shadow { y: 24.0, blur: 64.0, alpha: 0.6 };
     pub const SHADOW_POPOVER: Shadow = Shadow { y: 10.0, blur: 30.0, alpha: 0.5 };
+    /// A tooltip is a line or two: a menu's shadow under it is a smear.
+    pub const SHADOW_TIP: Shadow = Shadow { y: 4.0, blur: 12.0, alpha: 0.28 };
 }
 
 #[cfg(test)]
@@ -636,7 +638,7 @@ mod tests {
             let (t, name) = (id.chrome(), id.id());
             assert_eq!(t.hover, ChromeTheme::hover_of(t.bg, t.bg_active), "{name}");
             let step = |from: Rgba, to: Rgba| (light(to) - light(from)).abs();
-            assert!(step(t.bg, t.hover) >= 2.5, "{name}: {:.1}", step(t.bg, t.hover));
+            assert!(step(t.bg, t.hover) >= 3.0, "{name}: {:.1}", step(t.bg, t.hover));
             assert!(step(t.hover, t.bg_active) >= 3.5, "{name}: as a chosen row");
             for on in [t.bg_elev, t.bg_active] {
                 let hover = t.hover_on(on);

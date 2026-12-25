@@ -41,6 +41,7 @@ use super::send::{AgentPane, send_text};
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
 use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard};
+use crate::icons::{self, icon};
 
 actions!(memory, [SaveNote, CloseNote]);
 
@@ -1235,18 +1236,19 @@ impl MemoryPanel {
         let (title, tip) = self.heading();
         let own =
             self.all.is_none() && self.pane_bucket.is_some() && self.pane_bucket == self.bucket;
-        let caret = if self.buckets.is_empty() { "" } else { " ▾" };
+        let caret = (!self.buckets.is_empty())
+            .then(|| icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)));
         let picker = div()
             .id("memory-picker")
             .relative()
             .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
-            .flex_1()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
             .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .px(px(4.0))
-            .rounded(trunkr_ui::rpx(4.0))
+            .h(px(tokens::SIDE_ROW_H))
+            .px(px(tokens::SPACE_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
@@ -1257,34 +1259,39 @@ impl MemoryPanel {
                     this.bucket_menu(e.position, window, cx)
                 }),
             )
-            .child(format!("{title}{caret}"));
-        let scope = div()
-            .flex_none()
-            .size(px(7.0))
-            .rounded_full()
-            .bg(hsla(t.text_dim))
-            .when(!own, |d| d.invisible());
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(title),
+            )
+            .children(caret);
+        let scope = own.then(|| {
+            let dot = div().flex_none().size(px(7.0)).rounded_full().bg(hsla(t.text_dim));
+            Tip::new("memory-scope", "This pane's folder", dot).flex_none()
+        });
         let (new_tip, reveal_tip) = ("New note", "Reveal in file manager");
-        let new = IconButton::new("memory-new", IconKind::Header, "+")
+        let new = IconButton::svg("memory-new", IconKind::Header, icons::PLUS)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.new_note(window, cx)));
-        let reveal = IconButton::new("memory-reveal", IconKind::Header, "⤢")
+        let reveal = IconButton::svg("memory-reveal", IconKind::Header, icons::FOLDER)
             .on_press(cx.listener(|this, _: &Pressed, _, cx| this.reveal(cx)));
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
-            .py(px(8.0))
-            .px(px(10.0))
-            .child(Tip::new("memory-scope", "This pane's folder", scope))
-            .child(Tip::new("memory-title", tip, picker).into_any_element())
+            .gap(px(tokens::SPACE_XS))
+            .p(px(tokens::SPACE_XS))
+            .child(Tip::new("memory-title", tip, picker).min_w(px(0.0)))
+            .children(scope)
+            .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.0))
-                    .pl(px(8.0))
+                    .gap(px(tokens::SPACE_XS))
                     .child(Tip::new("memory-new-tip", new_tip, new))
                     .child(Tip::new("memory-reveal-tip", reveal_tip, reveal)),
             )

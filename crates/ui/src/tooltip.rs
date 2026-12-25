@@ -51,9 +51,11 @@ fn repaint_after_delay(view: EntityId, cx: &mut App) {
     .detach();
 }
 
-/// The widest a tooltip gets, in px, and one with a line for each of many facts ([`Tip::made`]).
+/// The widest a tooltip gets, in px, one with a line for each of many facts ([`Tip::made`]), and one
+/// beside a column, whose folders and branches are long.
 const TIP_WIDTH: f32 = 280.0;
 const FACTS_WIDTH: f32 = 360.0;
+const COLUMN_WIDTH: f32 = 520.0;
 
 /// Makes a tooltip's text from the box its element has.
 type MakeText = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString>;
@@ -109,6 +111,7 @@ fn reporter(
             let visible = visible && !text.is_empty() && (!cut || overflows(&text, bounds, window));
             let view = window.current_view();
             let column = column.as_ref().map(|column| column.get());
+            let width = if column.is_some() { COLUMN_WIDTH } else { width };
             let tip = visible.then_some(TipText { text, width, column });
             if let Some(host) = OverlayHost::for_window(window, cx)
                 && host.update(cx, |h, cx| h.report_tip(&owner, tip, bounds, view, chrome, cx))
