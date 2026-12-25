@@ -73,6 +73,20 @@ impl Workspace {
         Some(own.and_then(find).map_or("claude", |def| def.id))
     }
 
+    /// The account a pane that runs `command` starts on beside `pane`, whose agent asked for it: the
+    /// same agent goes on with that pane's own, System too, and another one has its default, as a
+    /// new terminal of it.
+    pub(super) fn account_beside(&self, pane: PaneId, command: &str, cx: &App) -> Option<String> {
+        let p = self.panes.get(&pane)?;
+        match of_line(command).filter(|def| def.home.is_some()) {
+            None => p.launch.account.clone(),
+            Some(def) if self.accounts_agent(pane, cx) == Some(def.id) => {
+                self.running_account(p, def.id).map(str::to_owned)
+            }
+            Some(def) => self.launcher.default_account(def.id),
+        }
+    }
+
     /// The Account row's value: the pane's account by name, or System. `None` where there are no
     /// accounts to pick from.
     pub(super) fn account_value(&self, pane: PaneId, cx: &App) -> Option<String> {
