@@ -85,7 +85,7 @@ impl Workspace {
             .count_look(id)
             .map(|count| failover::render_count(count, id, cx.weak_entity(), &t, cx));
         let kind = self.pane_mark(id, cx);
-        let header = self.render_header(id, look, kind, self.pane_label(id), &t, cx);
+        let header = self.render_header(id, look, kind, self.pane_label(id, cx), &t, cx);
         let card = div()
             .id(("card", id))
             .relative()
@@ -147,7 +147,7 @@ impl Workspace {
 
     /// A browser pane's card: the globe and the page's title, the page under them.
     fn render_browser_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        let title = self.browser_title(id, cx);
+        let title = self.pane_label(id, cx);
         let body = self.render_browser_body(id);
         self.render_plain_card(id, icons::GLOBE, title, body, cx)
     }
@@ -981,7 +981,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let ids: Vec<(PaneId, PaneLaunch)> =
                 vec![(1, PaneLaunch::default()), (2, PaneLaunch::default())];
-            let mut tabs = Tabs::new(&ids, 1);
+            let mut tabs = Tabs::new(&ids);
             let shells: Vec<_> = ids
                 .into_iter()
                 .map(|(id, launch)| {

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use trunkr_git::branches::NamedBranch;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, NewBranch};
 
@@ -125,6 +126,57 @@ fn a_cancelled_worktree_leaves_nothing_and_ends_its_programs() {
     assert_eq!(left, [beside.join("fix")]);
     assert_eq!(fs::read_to_string(beside.join("fix/mine.txt")).unwrap(), "mine\n");
     assert!(!ended.exists(), "the hook ran on");
+}
+
+#[test]
+fn a_made_branch_gets_its_name_once_and_only_while_nobody_goes_by_the_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let git = service(&[&dir]);
+    let root = &spelled(&dir);
+    let make = |name: &str| {
+        let branches = git.branches(root).unwrap();
+        let base = branches.all.iter().find(|b| b.name == "main").unwrap();
+        let new = NewBranch::From { name, base };
+        git.add_worktree(root, &new, &Watch::default()).unwrap().path
+    };
+    let on = |path: &str| plain(there(path), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let done = |name: &str| NamedBranch::Done(name.into());
+    let one = make("work-1");
+    assert_eq!(git.name_branch(&one, "work-1", "bad name"), NamedBranch::Never);
+    assert_eq!(git.name_branch(&one, "work-1", "fix-login"), done("fix-login"));
+    assert_eq!(on(&one), "fix-login");
+    assert!(there(&one).ends_with("work-1"), "programs run in the folder");
+    assert_eq!(git.name_branch(&one, "work-1", "fix-other"), NamedBranch::Never);
+    // Another one for the same thing, in the middle of a merge first.
+    let two = make("work-2");
+    let own = git.repo_at(&two).ok().unwrap().git_dir;
+    fs::write(own.join("MERGE_HEAD"), format!("{}\n", plain(&dir, &["rev-parse", "HEAD"])))
+        .unwrap();
+    assert_eq!(git.name_branch(&two, "work-2", "fix-login"), NamedBranch::Later);
+    fs::remove_file(own.join("MERGE_HEAD")).unwrap();
+    assert_eq!(git.name_branch(&two, "work-2", "fix-login"), done("fix-login-2"));
+    // One that was pushed, with and without git keeping what it follows, and one that was left.
+    plain(tmp.path(), &["init", "-q", "--bare", "far"]);
+    plain(&dir, &["remote", "add", "origin", &spelled(&tmp.path().join("far"))]);
+    for (name, how) in [("work-3", &["-q"][..]), ("work-4", &["-q", "-u"])] {
+        let path = make(name);
+        plain(there(&path), &[&["push"], how, &["origin", name]].concat());
+        assert_eq!(git.name_branch(&path, name, "fix-it"), NamedBranch::Never);
+        assert_eq!(on(&path), name);
+    }
+    // The same where the repository keeps track of no other branch than main.
+    plain(&dir, &["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"]);
+    let six = make("work-6");
+    plain(there(&six), &["push", "-q", "-u", "origin", "work-6"]);
+    let refs = plain(&dir, &["for-each-ref", "refs/remotes/origin/work-6"]);
+    assert_eq!(refs, "", "git tells of the push elsewhere too");
+    assert_eq!(git.name_branch(&six, "work-6", "fix-it"), NamedBranch::Never);
+    assert_eq!(on(&six), "work-6");
+    let five = make("work-5");
+    plain(there(&five), &["checkout", "-q", "-b", "own"]);
+    assert_eq!(git.name_branch(&five, "work-5", "fix-it"), NamedBranch::Never);
+    assert_eq!(on(&five), "own");
 }
 
 #[test]

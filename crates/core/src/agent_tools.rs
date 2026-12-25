@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::browser_pane::{Go, Refusal, address, file_input, is_claude_artifact_url, is_local_url};
+use crate::command_name::without_keys;
 use crate::flags::Flags;
 use crate::js::js_space;
 use crate::names;
@@ -497,7 +498,7 @@ pub fn tools() -> Value {
                 },
                 "replace": {
                     "type": "string",
-                    "description": "The name of a pane on this computer you started with run_in_pane, as get_context lists it: what runs there ends and the command runs there instead; not with `ssh`"
+                    "description": "The handle of a pane on this computer you started with run_in_pane, as get_context lists it: what runs there ends and the command runs there instead; not with `ssh`"
                 }
             },
             "required": ["command"],
@@ -699,7 +700,7 @@ fn helper_tools() -> [Value; 2] {
                 "properties": {
                     "pane": {
                         "type": "string",
-                        "description": "The pane's name, as get_context gives it"
+                        "description": "The pane's handle, as get_context gives it"
                     },
                     "text": {
                         "type": "string",
@@ -722,7 +723,7 @@ fn helper_tools() -> [Value; 2] {
                 "properties": {
                     "pane": {
                         "type": "string",
-                        "description": "The pane's name, as get_context gives it"
+                        "description": "The pane's handle, as get_context gives it"
                     },
                     "seconds": {
                         "type": "integer",
@@ -768,10 +769,11 @@ fn place_tools() -> [Value; 5] {
                 worktree_folder when the tab is in a worktree of the project; null in a tab of \
                 no project), the saved entry its settings come from (workspace: name and \
                 folder){}, the folder open_file shows \
-                files from, this pane's name and folder, this tab's panes (each with its name, \
-                its kind: terminal, ssh, browser or block, whether its session has ended, \
+                files from, this pane (its name and handle, and its folder), this tab's panes (each \
+                with its name, as the user reads it, its handle, by which the other tools call \
+                it, its kind: terminal, ssh, browser or block, whether its session has ended, \
                 and which one is active; a terminal running an agent \
-                is a terminal, block a part of Trunkr's window such as Files), the panes you started with run_in_pane, each with its name, the \
+                is a terminal, block a part of Trunkr's window such as Files), the panes you started, each with its name and handle, the \
                 user's projects and saved tabs (workspaces: name, folder on this computer, whether \
                 one is open in a tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
                 themes folder (its themes, the one in use), and which tools the user \
@@ -806,13 +808,13 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": CLOSE_PANE,
-            "description": "Offer the user to close a pane of this tab, given by the name in its \
-                header. Use it when the user asks you to close a pane, and close a pane you started \
+            "description": "Offer the user to close a pane of this tab, given by its handle or \
+                its name. Use it when the user asks you to close a pane, and close a pane you started \
                 with run_in_pane once you are done with it when its command has ended (an install, \
                 a build, a run that failed) or you are about to start it again. Never close one on \
                 your own that still runs something the user may be using (a dev server, a page in \
                 a browser pane): once the user seems done with it and has not closed it, ask them \
-                in the chat and close it on their yes. get_context has the names. A pane you \
+                in the chat and close it on their yes. get_context has both. A pane you \
                 started that nobody typed into, other than a page, closes after a 10-second notice \
                 the user can cancel; a cancelled one is theirs, and closing it later asks them. \
                 Whatever runs in the pane ends, your own session too when it is your pane; only on \
@@ -826,7 +828,7 @@ fn place_tools() -> [Value; 5] {
                 "properties": {
                     "pane": {
                         "type": "string",
-                        "description": "The pane's name, as get_context gives it"
+                        "description": "The pane's handle, as get_context gives it"
                     }
                 },
                 "required": ["pane"],
@@ -1259,11 +1261,11 @@ pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr. When you 
     whether that login works, and add_ssh_profile offers the user to add a server they have no \
     profile for. What runs longer there \
     than ssh_run allows (a build, a log tail) goes to run_in_pane with `ssh`. To learn where you \
-    are (this tab's project, its branch and folder, its panes' names, the panes you started), call \
+    are (this tab's project, its branch and folder, its panes, the panes you started), call \
     get_context. When the user wants this project in another folder, call \
     switch_workspace_folder. When the user asks you to close a pane, or you are done with a pane \
     you started whose command has ended (an install, a build, a run that failed), call close_pane \
-    with the pane's name. A pane that still runs something the user may use (a dev server, a \
+    with the pane's handle. A pane that still runs something the user may use (a dev server, a \
     page in a browser pane) you never close on your own: once the user seems done with it and \
     has not closed it, ask them in the chat and close it on their yes. To close a whole tab \
     for them, call close_tab. To give an agent in a pane you started (hand_off, \
@@ -1623,8 +1625,10 @@ pub fn pane_name_arg(args: &Value) -> Result<String, String> {
 
 /// A pane's name from its session's title (#553), which Claude Code writes and any agent could:
 /// what [`pane_name_arg`] takes of it. Anything else in it becomes a space, and a title longer
-/// than a name ends at its last whole word. `None` when nothing is left.
+/// than a name ends at its last whole word. A key or an address with a password in it goes
+/// ([`without_keys`]). `None` when no letter or digit is left.
 pub fn title_pane_name(title: &str) -> Option<String> {
+    let title = without_keys(title);
     let plain: String = title.chars().map(|c| if plain_name_char(c) { c } else { ' ' }).collect();
     let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = clamp_agent_pane_name(&words);
@@ -1633,7 +1637,7 @@ pub fn title_pane_name(title: &str) -> Option<String> {
     let name =
         if whole { cut.as_str() } else { cut.rsplit_once(' ').map_or(cut.as_str(), |w| w.0) };
     let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    name.contains(char::is_alphanumeric).then(|| name.to_owned())
 }
 
 /// What an agent may put in a pane name: ASCII letters and digits, a plain space, a few signs, and

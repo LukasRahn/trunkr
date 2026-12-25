@@ -497,7 +497,7 @@ mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.projects.built[0].name, "Web");
-            assert_eq!(ws.tabs.shown_title(0), "Web");
+            assert_eq!(ws.tab_label(0, cx), "Web");
         });
     }
 

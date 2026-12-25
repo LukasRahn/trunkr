@@ -652,13 +652,12 @@ impl Workspace {
                     continue;
                 }
                 let state = self.pane_state(id, cx);
-                let name = self.pane_label(id);
                 open.push(OpenPane {
                     id,
-                    name: if name.is_empty() { "Terminal".into() } else { name.to_string() },
-                    tab: self.tabs.shown_title(index).into_owned(),
+                    name: self.pane_label(id, cx).to_string(),
+                    tab: self.tab_label(index, cx).to_string(),
                     place: match self.spot_of_tab(index) {
-                        Some(_) => self.place_label(id),
+                        Some(_) => self.place_label(id, cx),
                         None => self.folder_label(id).unwrap_or_default(),
                     },
                     state: state.map_or("", AgentState::word),
@@ -759,7 +758,7 @@ pub(super) mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let ids: Vec<(PaneId, PaneLaunch)> =
                 (1..=panes).map(|id| (id, PaneLaunch::default())).collect();
-            let tabs = Tabs::new(&ids, 1);
+            let tabs = Tabs::new(&ids);
             // Panes whose shells never started: the blink needs their status, not their output.
             let shells = ids
                 .into_iter()

@@ -539,6 +539,57 @@ pub(crate) fn first_row(file: &Path) -> Option<Value> {
     serde_json::from_slice(&row).ok()
 }
 
+/// Where Codex keeps the names its conversations were given, a row for each time.
+const TITLES: &str = "session_index.jsonl";
+/// How much of the end of that file is read, and how much of a conversation's start.
+const TITLES_MOST: u64 = 1024 * 1024;
+
+/// What conversation `id` is called in the Codex folder `home`: the name it was given there, else
+/// what the user asked first. Text from outside, which its reader cleans. Touches the disk.
+pub fn title_of(home: &Path, id: &str) -> Option<String> {
+    given_title(&home.join(TITLES), id).or_else(|| {
+        let mut asked = None;
+        let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
+            if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
+                return ControlFlow::Continue(());
+            }
+            asked = first_asked(file);
+            ControlFlow::Break(())
+        });
+        asked
+    })
+}
+
+fn given_title(file: &Path, id: &str) -> Option<String> {
+    let mut file = File::open(file).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TITLES_MOST);
+    let mut text = Vec::new();
+    file.seek(SeekFrom::Start(from)).ok()?;
+    file.take(TITLES_MOST).read_to_end(&mut text).ok()?;
+    let rows = text.rsplit(|&b| b == b'\n').filter_map(|r| serde_json::from_slice::<Value>(r).ok());
+    let mut own = rows.filter(|row| row["id"] == id);
+    own.find_map(|row| title_line(row["thread_name"].as_str()?))
+}
+
+/// The first line of `text` that says anything.
+fn title_line(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)
+}
+
+/// What the user asked first in the conversation in `file`. A single word ("hi", "continue") names
+/// no work, so the next message is looked at then.
+fn first_asked(file: &Path) -> Option<String> {
+    let rows = BufReader::new(File::open(file).ok()?).take(FIRST_ROW_MAX).split(b'\n');
+    let rows = rows.map_while(Result::ok).filter(|row| {
+        let word = b"\"user_message\"";
+        row.windows(word.len()).any(|part| part == word)
+    });
+    let rows = rows.filter_map(|row| serde_json::from_slice::<Value>(&row).ok());
+    rows.filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "user_message")
+        .filter_map(|row| title_line(row["payload"]["message"].as_str()?))
+        .find(|line| line.split_whitespace().nth(1).is_some())
+}
+
 /// The folder the conversation in `file` went on in last, or began in: Codex asks which one to use
 /// when it goes on from another. `None` for one that cannot be read, or that Codex has pressed.
 pub(crate) fn folder_of(file: &Path) -> Option<PathBuf> {
@@ -622,6 +673,36 @@ fn turn_in(file: &Path, window: &RangeInclusive<f64>) -> io::Result<Option<Began
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_conversation_is_called_as_it_was_named_else_as_the_user_asked() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join(SESSIONS).join("2026").join("12").join("25");
+        fs::create_dir_all(&day).unwrap();
+        let id = "019b5a00-1111-7222-8333-94445555aaaa";
+        let row = |kind: &str, payload: Value| {
+            json!({"timestamp": "2026-12-25T01:00:00.000Z", "type": kind, "payload": payload})
+                .to_string()
+        };
+        let says = |text: &str| row("event_msg", json!({"type": "user_message", "message": text}));
+        let rows = [
+            row("session_meta", json!({"id": id})),
+            says("hi"),
+            row("event_msg", json!({"type": "agent_message", "message": "a \"user_message\""})),
+            says("\n  Fix the login redirect\nIt goes to the wrong page"),
+            says("and then the tests"),
+        ];
+        let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
+        fs::write(&file, rows[..2].join("\n")).unwrap();
+        assert_eq!(title_of(home.path(), id), None, "one word is no work");
+        fs::write(&file, rows.join("\n")).unwrap();
+        assert_eq!(title_of(home.path(), id).as_deref(), Some("Fix the login redirect"));
+        let names = [("other", "Not this"), (id, "Old"), (id, "Login"), (id, " ")];
+        let names = names.map(|(id, name)| json!({"id": id, "thread_name": name}).to_string());
+        fs::write(home.path().join(TITLES), names.join("\n")).unwrap();
+        assert_eq!(title_of(home.path(), id).as_deref(), Some("Login"));
+        assert_eq!(title_of(home.path(), "019b5a00-2222-7222-8333-94445555aaaa"), None);
+    }
 
     const SYSTEM: &str = "\
 # mine

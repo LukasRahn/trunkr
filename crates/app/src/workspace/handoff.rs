@@ -155,7 +155,7 @@ impl Workspace {
         let source = self.panes.get(&pane).filter(|_| self.tabs.tab_of(pane).is_some());
         let Some(source) = source else { return Err(NOT_IN_TAB) };
         let (leaf, start) = successor(&source.launch, account, cwd);
-        let name = pane_name(&self.pane_label(pane));
+        let name = pane_name(&self.pane_label(pane, cx));
         let id = self.tabs.next_pane_id();
         if !self.tabs.split_beside(pane, Dir::Row, id, &leaf) {
             // It is in a tab (above): a pane beside it would be too small to use (#1187).
@@ -261,7 +261,7 @@ mod tests {
         });
         let (view, cx) = cx.add_window_view(|window, cx| {
             let plain = |id| (id, PaneLaunch::default());
-            let mut tabs = Tabs::new(&[plain(1), plain(2)], 1);
+            let mut tabs = Tabs::new(&[plain(1), plain(2)]);
             tabs.open_tab(3, &PaneLaunch::default());
             Workspace::new(tabs, vec![], launcher, false, window, cx)
         });

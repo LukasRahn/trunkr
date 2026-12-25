@@ -140,7 +140,7 @@ impl Workspace {
             return note(id, "Not in this version".to_owned(), None, t);
         };
         if let Some(there) = self.block_pane_of(block).filter(|p| *p != id) {
-            let text = format!("{} shows in pane \"{}\"", block.name(), self.pane_label(there));
+            let text = format!("{} shows in pane \"{}\"", block.name(), self.pane_label(there, cx));
             let here = Button::new(("block-show-here", id), "Show here")
                 .variant(ButtonVariant::Text)
                 .on_press(cx.listener(move |ws, _: &Pressed, _, cx| {
@@ -534,7 +534,7 @@ mod tests {
             open_root: None,
             place: None,
         };
-        let tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
+        let tabs = Tabs::from_session(vec![tab], 0).unwrap();
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.tabs = tabs;

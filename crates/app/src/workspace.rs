@@ -28,6 +28,7 @@ pub(crate) mod library;
 mod limits;
 mod memory;
 mod messages;
+mod names;
 pub(crate) mod onboarding;
 mod pane_agent;
 mod parts;
@@ -49,6 +50,7 @@ mod start;
 mod tab_strip;
 mod tearoff;
 mod titlebar;
+mod titles;
 
 pub(crate) use git::{
     GitFetch, GitHistory, GitPull, GitPush, SwitchBranch, WriteCommit, branch_check,
@@ -99,7 +101,7 @@ use trunkr_core::pane_drop::DropZone;
 use trunkr_core::picker::{ActionState, Flag};
 use trunkr_core::projects::Place;
 use trunkr_core::session;
-use trunkr_core::shell::PaneLaunch;
+use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::sidebar::{PanelDrag, SidebarDrag};
 use trunkr_core::timers::{EscPair, EscPress};
 use trunkr_core::tree::{self, Node};
@@ -284,6 +286,9 @@ struct Pane {
     held: Option<String>,
     /// What its header says after its name.
     hints: hints::Hints,
+    /// What it is called while nobody named it and its shell runs nothing: the shell, or the server
+    /// it is on.
+    shell: SharedString,
     _events: Subscription,
 }
 
@@ -376,6 +381,8 @@ pub struct Workspace {
     /// The pane whose name is being typed in its header, and the field. While it is up, no
     /// workspace chord acts.
     renaming: Option<Rename>,
+    /// The names panes had before the one they have now, the last one last ([`names`]).
+    former_names: HashMap<PaneId, Vec<String>>,
     /// The pages, windows and dialogs that are open.
     open: Open,
     autosave: Autosave,
@@ -589,8 +596,8 @@ pub(crate) enum Renamed {
 pub(crate) struct Rename {
     pub(crate) what: Renamed,
     pub(crate) field: Entity<InlineEdit>,
-    /// A tab's field that started with a name its row only borrows (its pane's, #976): committed
-    /// unchanged, it claims nothing.
+    /// The name a field started with that nobody typed (a pane's own, or for a tab its first
+    /// pane's, #976): committed unchanged, it claims nothing.
     borrowed: Option<String>,
     /// It is drawn in the tab's chip, not in its sidebar row: one field is only ever in one place.
     in_strip: bool,
@@ -786,6 +793,7 @@ impl Workspace {
             },
             library: None,
             renaming: None,
+            former_names: HashMap::new(),
             open: Open::default(),
             autosave: Autosave { saver, ..Default::default() },
             quit: Quit::default(),
@@ -1264,7 +1272,7 @@ impl Workspace {
             tabs.name_by_server(id, server);
         });
         let refusal = shell.refusal.clone();
-        let resumed = shell.resumed.clone();
+        let (resumed, attached) = (shell.resumed.clone(), shell.attached);
         let held = shell.held.clone();
         // The view's output and blink loops run in the window it is made in. A pane started
         // again in its own window lives on when that window closes (it docks back): its view is
@@ -1292,7 +1300,15 @@ impl Workspace {
         });
         let events = Self::pane_events(id, &view, window, cx);
         let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
+        let agent = agent::PaneAgent::resuming(resumed, &cwd);
         let started = std::time::Instant::now();
+        let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
+        let named = match &ssh_label {
+            Some(server) => server.clone().into(),
+            None => names::shell_name(kind, std::env::var("SHELL").ok().as_deref()),
+        };
+        let shows_command = ssh_label.is_none() && kind != ShellKind::Wsl;
+        view.update(cx, |view, _| view.goes_by_command(shows_command));
         let ssh = launch.ssh.as_ref();
         let profiles = ssh.map(|_| crate::config::ssh_profiles(cx)).unwrap_or_default();
         let ssh_connection = host_paste::profile_connection(ssh, &profiles);
@@ -1305,7 +1321,7 @@ impl Workspace {
             git,
             pulse,
             account_error,
-            agent: agent::PaneAgent::resuming(resumed),
+            agent,
             limit: limits::PaneLimit::default(),
             ssh_label,
             ssh_connection,
@@ -1313,9 +1329,11 @@ impl Workspace {
             started,
             held: held.clone(),
             hints: hints::Hints::default(),
+            shell: named,
             _events: events,
         };
         self.panes.insert(id, pane);
+        self.name_at_start(id, attached, cx);
         self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
@@ -1357,6 +1375,7 @@ impl Workspace {
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
             PaneEvent::FirstOutput => this.end_boot(cx),
             PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),
+            PaneEvent::Command => cx.notify(),
             PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
             PaneEvent::OpenPath { workspace, rel, line, col } => {
                 this.open_path(id, workspace, rel.clone(), *line, *col, window, cx)
@@ -1857,6 +1876,7 @@ impl Workspace {
         self.launcher.ssh_ended(id);
         self.ssh_panes.remove(&id);
         self.end_rename_of(id);
+        self.former_names.remove(&id);
         self.activated.forget(id);
         self.maximized.remove(&id);
         self.forget_messages(id);
@@ -1910,7 +1930,7 @@ impl Workspace {
                 self.abandon_detached(pane, cx);
             }
         }
-        let title = self.tabs.shown_title(index).into_owned();
+        let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
         for &id in &closed {
@@ -1973,7 +1993,7 @@ impl Workspace {
         let panes = self.panes_in_tab(index);
         let live = self.running_in_tab(index);
         // As the sidebar names it.
-        let shown = self.tabs.shown_title(index);
+        let shown = self.tab_label(index, cx);
         let Some((title, body)) = close_tab_question(&shown, live) else {
             self.close_tab_at(index, window, cx);
             return;
@@ -2420,21 +2440,6 @@ impl Workspace {
         }
     }
 
-    /// What a pane is called: its name (every pane gets one when it opens).
-    fn pane_label(&self, id: PaneId) -> SharedString {
-        self.tabs
-            .name_of(id)
-            .or_else(|| {
-                self.detached_leaf(id)?
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|n| !n.is_empty())
-            })
-            .unwrap_or_default()
-            .to_owned()
-            .into()
-    }
-
     /// A divider's slim pill (`.divider::after`): faint under the pointer, strong while held.
     fn divider_pill(dir: Dir, held: bool, t: &ChromeTheme) -> Div {
         let pill = div().absolute().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.text_dim));
@@ -2585,10 +2590,11 @@ impl Workspace {
     }
 
     /// The inline name field over `pane`'s name (`beginRename`): Enter or leaving it saves what
-    /// is typed, trimmed and cut to 100; a blank name changes nothing. Esc drops the edit.
+    /// is typed, trimmed and cut to 100; a blank one brings back the name it has by itself. Esc
+    /// drops the edit.
     fn begin_rename(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.tabs.name_of(pane).unwrap_or_default().to_owned();
-        self.begin_inline_edit(Renamed::Pane(pane), &value, None, window, cx);
+        let value = self.pane_label(pane, cx).to_string();
+        self.begin_inline_edit(Renamed::Pane(pane), &value, Some(value.clone()), window, cx);
     }
 
     /// The inline field over the title of the tab holding `pane` in its sidebar row (a double click
@@ -2600,9 +2606,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
-        // As its row shows it (#976): a tab of one named pane by that name.
-        let value = self.tabs.shown_title(index).into_owned();
-        let borrowed = (value != self.tabs.title(index)).then(|| value.clone());
+        // As its row shows it (#976).
+        let value = self.tab_label(index, cx).to_string();
+        let borrowed = self.tabs.given_title(index).is_none().then(|| value.clone());
         self.begin_inline_edit(Renamed::Tab(pane), &value, borrowed, window, cx);
     }
 
@@ -2635,8 +2641,10 @@ impl Workspace {
             };
             if let InlineEditEvent::Commit(typed) = event {
                 match what {
+                    // Left as its header showed it: it goes on following what the pane does.
+                    Renamed::Pane(_) if unchanged => {}
                     Renamed::Pane(pane) => {
-                        this.tabs.rename(pane, typed);
+                        this.rename_pane(pane, typed, cx);
                         if trunkr_core::pane_names::pane_name_cut(typed) {
                             trunkr_ui::flash(window, cx, trunkr_core::pane_names::NAME_CUT);
                         }
@@ -2909,7 +2917,7 @@ impl Render for Workspace {
             }
         };
         self.tell_side_tabs(window, cx);
-        self.tell_window_title(window);
+        self.tell_window_title(window, cx);
         let content = div()
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -3068,7 +3076,7 @@ mod close_tests {
         if both {
             tabs.insert(0, tab(json!({"type": "leaf", "id": "pane-1", "browser": {"url": ""}})));
         }
-        let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+        let tabs = Tabs::from_session(tabs, 0).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
             // The boot screen's fade waits on a timer the test clock never runs: gone at once.

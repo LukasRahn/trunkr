@@ -35,6 +35,7 @@ mod manage;
 mod new_worktree;
 mod pending;
 mod remove;
+mod topics;
 mod watch;
 
 pub(crate) use add::bindings;
@@ -68,6 +69,15 @@ pub(super) struct Projects {
     last_pending: u64,
     /// The worktrees that are being removed, or looked at for that.
     removing: Vec<remove::Removing>,
+    /// The worktrees whose branch is to be called as their topic, by folder ([`topics`]).
+    naming: HashMap<String, Naming>,
+}
+
+/// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
+#[derive(Default)]
+struct Naming {
+    done: u8,
+    running: bool,
 }
 
 /// A tab's [`TabFacts`], kept, and the checkout they led to.
@@ -455,11 +465,11 @@ impl Workspace {
 
     /// Where pane `pane` is, in words: "shop · fix/header"; the title of a loose tab. Whole: who
     /// shows it cuts it.
-    pub(super) fn place_label(&self, pane: PaneId) -> String {
+    pub(super) fn place_label(&self, pane: PaneId, cx: &App) -> String {
         let Some(index) = self.tab_index_of_pane(pane) else { return String::new() };
         match self.spot_of_tab(index) {
             Some(spot) => projects::label(&self.projects.built, spot),
-            None => self.tabs.shown_title(index).into_owned(),
+            None => self.tab_label(index, cx).to_string(),
         }
     }
 
@@ -679,7 +689,7 @@ pub(super) mod tests {
         // A new pane's shell has threads of its own.
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+            let tabs = Tabs::from_session(tabs, 0).unwrap();
             let none = || "none".to_owned();
             let shells = tabs.iter().flat_map(trunkr_core::layout::panes).map(|id| {
                 let theme = Palette::builtin(ThemeId::default());
@@ -738,7 +748,7 @@ pub(super) mod tests {
             for loose in [0, 2, 3] {
                 assert!(saved["tabs"][loose].get("place").is_none_or(Value::is_null), "{saved}");
             }
-            let labels = [1, 2, 3, 9].map(|pane| ws.place_label(pane));
+            let labels = [1, 2, 3, 9].map(|pane| ws.place_label(pane, cx));
             assert_eq!(labels, ["Shop", "Shop", "Notes", ""]);
             let ids = || vec!["shop".to_owned(), "api".to_owned()];
             assert_eq!(ws.level_of_tab(0), Level { own: Some("api".into()), ids: ids() });
@@ -896,8 +906,16 @@ pub(super) mod tests {
         let tabs = vec![tab(1, "1", "/shop/src", None), tab(2, "Docs", "/docs", Some("docs"))];
         let (view, cx) = setup(cx, tabs);
         cx.update(|_, cx| assert_eq!(view.read(cx).trouble((0, 0)), Some(Trouble::Missing)));
-        change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", new, window, cx));
+        let topic = |cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, _| ws.projects.kept.topics[0].0.clone())
+        };
+        change(&view, cx, |ws, window, cx| {
+            ws.projects.kept.topic_mut("/shop/fix", WINDOWS).name = Some("Login".into());
+            ws.move_project_folder("shop", new, window, cx);
+        });
         assert_eq!(places(&view, cx), [at(new), at("/docs")]);
+        let now = trunkr_core::path_links::remap_path("/shop/fix", "/shop", new);
+        assert_eq!(topic(cx), now, "a worktree's name");
         let asked = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
         };
@@ -979,7 +997,7 @@ pub(super) mod tests {
             tab(2, "2", "/shop/src", None),
             tab(3, "3", "/elsewhere", None),
         ];
-        let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+        let tabs = Tabs::from_session(tabs, 0).unwrap();
         let launches = launches(&config, &tabs);
         let of = |i: usize| (launches[i].shell.is_some(), launches[i].start_command.as_deref());
         assert_eq!([of(0), of(1), of(2)], [(false, Some("echo api")), (true, None), (false, None)]);

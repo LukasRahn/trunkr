@@ -7,11 +7,14 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::agent_tools::title_pane_name;
 use crate::browser_pane::needs_no_shell;
+use crate::command_name::without_keys;
 use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
-use crate::pane_names::is_first_name;
+use crate::pane_names::{clamp_agent_pane_name, is_first_name};
 use crate::path_links::{effective_path, set_path_link, ws_link_key};
+use crate::session::Conversation;
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
 use crate::tree::{Node, all_leaves, normalize_tree};
@@ -62,8 +65,11 @@ pub struct Project {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Checkout {
     pub folder: String,
-    /// The name the user gave its row on this device ([`Kept::names`]), in place of the branch.
+    /// What it goes by on this device in place of its branch: the name the user gave it
+    /// ([`Kept::names`]), else what its agent works on ([`Kept::topics`]).
     pub name: Option<String>,
+    /// Its agent has yet to say what it works on; `name` says that it is new.
+    pub waits: bool,
     /// `None`: detached, or no git.
     pub branch: Option<String>,
     /// The commit checked out.
@@ -168,6 +174,71 @@ pub struct Kept {
     pub folded_checkouts: Vec<String>,
     /// The names the user gave checkouts, by their folder.
     pub names: Vec<(String, String)>,
+    /// What the agents in the worktrees work on, by the worktree's folder.
+    pub topics: Vec<(String, Topic)>,
+}
+
+/// What a worktree gets its name from while the user gives it none: the work of the first agent
+/// that started in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Topic {
+    /// What that agent works on, once it is known. Only the agent itself changes it later.
+    pub name: Option<String>,
+    /// The conversation it is in.
+    pub owner: Option<Conversation>,
+    /// The branch Trunkr made for the worktree under a name that says nothing ("work-1"), until it
+    /// was given the topic's.
+    pub branch: Option<String>,
+    /// The user chose the branch: that is the worktree's name, and no agent's work.
+    pub fixed: bool,
+}
+
+/// A worktree's name from the title of its agent's conversation: the words a pane takes of it
+/// ([`title_pane_name`]), so that the two read the same. A title in another script has none of
+/// those, and is taken as it is; one of signs alone says nothing, and the next one may.
+pub fn topic_name(title: &str) -> Option<String> {
+    let title = &without_keys(title);
+    let plain = title_pane_name(title);
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
+    let foreign = |c: char| c.is_alphabetic() && !matches!(c, '\0'..='\u{24F}');
+    if !title.chars().any(foreign) && plain.as_deref().is_some_and(|name| letters(name) > 0) {
+        return plain;
+    }
+    let drawn = |c: char| visible_name(c.encode_utf8(&mut [0; 4])).starts_with(c);
+    let shown: String = title.chars().map(|c| if drawn(c) { c } else { ' ' }).collect();
+    let name = clamp_agent_pane_name(&shown.split_whitespace().collect::<Vec<_>>().join(" "));
+    name.contains(char::is_alphanumeric).then_some(name)
+}
+
+/// What a worktree is called until its agent says what it works on.
+pub const NEW_WORK: &str = "New work";
+
+impl Topic {
+    fn from_json(v: &Value) -> Topic {
+        let field = |key: &str| text(v, key).map(str::to_owned);
+        Topic {
+            name: field("name"),
+            owner: field("agent").zip(field("conversation")),
+            branch: field("branch"),
+            fixed: v["fixed"] == true,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let (agent, conversation) = self.owner.clone().unzip();
+        let fields = [
+            ("name", self.name.clone()),
+            ("agent", agent),
+            ("conversation", conversation),
+            ("branch", self.branch.clone()),
+        ];
+        let fields = fields.into_iter().filter_map(|(key, v)| Some((key.to_owned(), v?.into())));
+        let mut json: Map<String, Value> = fields.collect();
+        if self.fixed {
+            json.insert("fixed".into(), true.into());
+        }
+        json.into()
+    }
 }
 
 impl Kept {
@@ -180,11 +251,14 @@ impl Kept {
         let names = kept.and_then(|kept| kept.get("names")?.as_object()).into_iter().flatten();
         let name =
             |(folder, name): (&String, &Value)| Some((folder.clone(), name.as_str()?.into()));
+        let topics = kept.and_then(|kept| kept.get("topics")?.as_object()).into_iter().flatten();
+        let topics = topics.map(|(folder, topic)| (folder.clone(), Topic::from_json(topic)));
         Kept {
             order: list("order"),
             folded: list("folded"),
             folded_checkouts: list("foldedCheckouts"),
             names: names.filter_map(name).collect(),
+            topics: topics.collect(),
         }
     }
 
@@ -194,12 +268,17 @@ impl Kept {
             .iter()
             .map(|(folder, name)| (folder.clone(), name.as_str().into()))
             .collect();
-        json!({
+        let mut json = json!({
             "order": self.order,
             "folded": self.folded,
             "foldedCheckouts": self.folded_checkouts,
             "names": names,
-        })
+        });
+        if !self.topics.is_empty() {
+            let topics = self.topics.iter().map(|(folder, t)| (folder.clone(), t.to_json()));
+            json["topics"] = topics.collect::<Map<String, Value>>().into();
+        }
+        json
     }
 
     /// Whether `project` is folded: under any of its ids, as its lead may have gone since.
@@ -230,7 +309,56 @@ impl Kept {
         self.names.iter().find(|(f, _)| same_path(f, folder, windows)).map(|(_, name)| &**name)
     }
 
-    /// The checkout in `folder` goes by `name`; blank brings its branch back.
+    pub fn topic_of(&self, folder: &str, windows: bool) -> Option<&Topic> {
+        self.topics.iter().find(|(f, _)| same_path(f, folder, windows)).map(|(_, topic)| topic)
+    }
+
+    /// The topic of the worktree in `folder`, a blank one where there is none yet.
+    pub fn topic_mut(&mut self, folder: &str, windows: bool) -> &mut Topic {
+        let at = self.topics.iter().position(|(f, _)| same_path(f, folder, windows));
+        let at = at.unwrap_or_else(|| {
+            self.topics.push((folder.to_owned(), Topic::default()));
+            self.topics.len() - 1
+        });
+        &mut self.topics[at].1
+    }
+
+    /// The conversation `of` runs in the worktree in `folder`: the first that does gives the
+    /// worktree its name. Another one takes its place only while that has said nothing and is over
+    /// (`runs` knows). Whether anything changed.
+    pub fn claim(
+        &mut self,
+        folder: &str,
+        of: &Conversation,
+        runs: impl Fn(&Conversation) -> bool,
+        windows: bool,
+    ) -> bool {
+        if let Some(topic) = self.topic_of(folder, windows)
+            && (topic.fixed
+                || topic.name.is_some()
+                || topic.owner.as_ref().is_some_and(|owner| owner == of || runs(owner)))
+        {
+            return false;
+        }
+        self.topic_mut(folder, windows).owner = Some(of.clone());
+        true
+    }
+
+    /// The conversation `of` says what it works on: every worktree it names takes that, once. `own`:
+    /// the agent chose the name itself, which holds at any time. Whether anything changed.
+    pub fn name_by(&mut self, of: &Conversation, name: &str, own: bool) -> bool {
+        let mut changed = false;
+        for (_, topic) in &mut self.topics {
+            let takes = topic.owner.as_ref() == Some(of) && (own || topic.name.is_none());
+            if takes && !topic.fixed && topic.name.as_deref() != Some(name) {
+                topic.name = Some(name.to_owned());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The checkout in `folder` goes by `name`; blank brings the automatic one back.
     pub fn set_name(&mut self, folder: &str, name: &str, windows: bool) {
         self.names.retain(|(f, _)| !same_path(f, folder, windows));
         if !name.trim().is_empty() {
@@ -250,6 +378,12 @@ impl Kept {
         self.order = order;
     }
 
+    /// The worktree in `folder` was removed: what it was called goes.
+    pub fn forget(&mut self, folder: &str, windows: bool) {
+        self.names.retain(|(f, _)| !same_path(f, folder, windows));
+        self.topics.retain(|(f, _)| !same_path(f, folder, windows));
+    }
+
     /// Without what no longer exists: projects that are gone and, once git has said what there is
     /// for every one of `projects`, the folders none of them has. Before that a folder may just not
     /// be listed yet.
@@ -264,6 +398,7 @@ impl Kept {
             };
             self.folded_checkouts.retain(|folder| there(folder));
             self.names.retain(|(folder, _)| there(folder));
+            self.topics.retain(|(folder, _)| there(folder));
         }
     }
 }
@@ -403,8 +538,19 @@ pub fn build(look: &Look) -> Vec<Project> {
         project.checkouts.push(Checkout { folder, gone: answered, ..Checkout::default() });
     }
 
-    for checkout in projects.iter_mut().flat_map(|p| &mut p.checkouts) {
+    let used = |folder: &str| look.used.iter().any(|place| same(&place.folder, folder));
+    for (at, checkout) in projects.iter_mut().flat_map(|p| p.checkouts.iter_mut().enumerate()) {
         checkout.name = look.kept.name_of(&checkout.folder, look.windows).map(str::to_owned);
+        // Never the project's own folder.
+        let topic = look.kept.topic_of(&checkout.folder, look.windows).filter(|_| at > 0);
+        let Some(topic) = topic.filter(|_| checkout.name.is_none()) else { continue };
+        checkout.name = topic.name.clone().filter(|_| !topic.fixed);
+        // What starts in it says so soon; with nothing in it any more its branch is all there is.
+        let made = topic.branch.is_some() && topic.branch == checkout.branch;
+        if checkout.name.is_none() && made && used(&checkout.folder) {
+            checkout.name = Some(NEW_WORK.to_owned());
+            checkout.waits = true;
+        }
     }
 
     let order = &look.kept.order;
@@ -486,7 +632,7 @@ pub fn label(projects: &[Project], at: (usize, usize)) -> String {
     }
 }
 
-/// What a checkout goes by: the name the user gave it, its branch, its short commit, else a
+/// What a checkout goes by: its name ([`Checkout::name`]), its branch, its short commit, else a
 /// worktree's folder. `None` for a project's `own` folder of which none is known.
 pub fn checkout_name(checkout: &Checkout, own: bool) -> Option<String> {
     let folder = || {
@@ -702,6 +848,24 @@ mod tests {
     ) -> Option<(usize, usize)> {
         let folder = Some(folder).filter(|f| !f.is_empty());
         place_of(&TabFacts { entry, place, folder }, projects, HOME, false)
+    }
+
+    #[test]
+    fn a_topic_reads_as_the_panes_name_does() {
+        for (title, want) in [
+            ("Fix login redirect", Some("Fix login redirect")),
+            ("Fix the\u{202e} login\u{1b}[31m", title_pane_name("Fix the login[31m").as_deref()),
+            (
+                "\u{30ed}\u{30b0}\u{30a4}\u{30f3}\u{3092}\u{76f4}\u{3059}",
+                Some("\u{30ed}\u{30b0}\u{30a4}\u{30f3}\u{3092}\u{76f4}\u{3059}"),
+            ),
+            ("  \u{200b} ", None),
+            ("\u{1f680}\u{1f525} -> ...", None),
+        ] {
+            assert_eq!(topic_name(title).as_deref(), want, "{title:?}");
+        }
+        let long = topic_name("Rework how the settings of a project are saved and read").unwrap();
+        assert!(long.chars().count() <= 32 && long.starts_with("Rework how the"), "{long}");
     }
 
     #[test]
@@ -1065,6 +1229,61 @@ mod tests {
                 "shop \u{b7} cart"
             ]
         );
+    }
+
+    /// A worktree goes by the user's name for it, else by what the first agent in it works on, else
+    /// by its branch. Kept on this device, for the worktrees alone.
+    #[test]
+    fn a_worktree_is_named_by_its_first_agent_until_the_user_does() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        let mut listing = shop();
+        listing.rows.push(row("/code/shop.worktrees/work-1", "work-1", false));
+        let listings = listed(vec![("/code/shop", listing)]);
+        let (fix, new) = ("/code/shop.worktrees/fix", "/code/shop.worktrees/work-1");
+        let here = Place::here("/code/shop", new);
+        let names = |kept: &Kept, used: &[Place]| {
+            let look =
+                Look { config: &c, listings: &listings, used, kept, home: HOME, windows: false };
+            let checkouts = build(&look).remove(0).checkouts;
+            let name = |c: &Checkout| checkout_name(c, false).unwrap_or_default();
+            checkouts.iter().map(name).collect::<Vec<_>>()
+        };
+        let mut kept = Kept::default();
+        kept.topic_mut(new, false).branch = Some("work-1".into());
+        assert_eq!(names(&kept, &[]), ["main", "fix", "work-1"], "nothing works in it");
+        assert_eq!(names(&kept, std::slice::from_ref(&here)), ["main", "fix", NEW_WORK]);
+
+        let of = |id: &str| ("claude".to_owned(), id.to_owned());
+        let nobody = |_: &Conversation| false;
+        for folder in [fix, new, "/code/shop"] {
+            assert!(kept.claim(folder, &of("a"), nobody, false));
+        }
+        assert!(!kept.claim(new, &of("b"), |_| true, false), "a second agent");
+        assert!(kept.name_by(&of("a"), "Fix login", false));
+        assert!(!kept.name_by(&of("a"), "Another title", false), "later titles change nothing");
+        assert!(!kept.name_by(&of("b"), "Mine", true), "not its agent");
+        assert_eq!(names(&kept, std::slice::from_ref(&here)), ["main", "Fix login", "Fix login"]);
+        assert!(kept.name_by(&of("a"), "Login", true), "its own word");
+        assert!(!kept.claim(new, &of("b"), nobody, false), "it has its name");
+
+        // The user's name is over it, and gone again leaves it.
+        kept.set_name(new, " Mine ", false);
+        assert_eq!(names(&kept, std::slice::from_ref(&here)), ["main", "Login", "Mine"]);
+        kept.set_name(new, "", false);
+        // A branch the user chose is a name of theirs.
+        kept.topic_mut(fix, false).fixed = true;
+        assert_eq!(names(&kept, std::slice::from_ref(&here)), ["main", "fix", "Login"]);
+        let saved = config(json!({"ui": {"projects": kept.to_json()}}));
+        assert_eq!(Kept::load(&saved), kept);
+
+        // One that ended without a word gives way.
+        let mut kept = Kept::default();
+        assert!(
+            kept.claim(new, &of("a"), nobody, false) && kept.claim(new, &of("b"), nobody, false)
+        );
+        assert!(kept.name_by(&of("b"), "Cart", false) && !kept.name_by(&of("a"), "Old", false));
+        kept.prune(&built(&c, &HashMap::new()), true, false);
+        assert!(kept.topics.is_empty(), "the worktree is gone");
     }
 
     #[test]

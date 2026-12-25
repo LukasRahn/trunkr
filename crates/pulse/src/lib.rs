@@ -190,6 +190,8 @@ pub struct PulseInfo {
     pub model: Option<String>,
     /// The agent's session id, shape-checked ([`is_session_id`]): Claude Code's or OpenCode's.
     pub sid: Option<String>,
+    /// What the agent calls that session: OpenCode's, which says it in its line.
+    pub title: Option<String>,
     /// The folder the agent works in (#398), shape-checked ([`is_folder_text`]).
     pub cwd: Option<String>,
     /// The turn broke off with an error.
@@ -209,6 +211,7 @@ const MAX_LABEL: usize = 64;
 const MAX_DETAIL: usize = 256;
 const MAX_MODE: usize = 32;
 const MAX_MODEL: usize = 64;
+const MAX_TITLE: usize = 200;
 /// The last moment a date can be, in ms.
 const MAX_TIME: f64 = 8_640_000_000_000_000.0;
 /// Far above a real path (Windows' long paths end at 32767 UTF-16 units, Linux's at 4096 bytes).
@@ -247,6 +250,8 @@ pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
     info.sub = p["sub"].as_f64();
     info.dur = p["dur"].as_str().filter(|d| is_duration(d)).map(str::to_string);
     info.sid = p["sid"].as_str().filter(|s| is_session_id(s)).map(str::to_string);
+    let title = clamp_field(&p["title"], MAX_TITLE);
+    info.title = Some(title).filter(|title| info.sid.is_some() && !title.trim().is_empty());
     info.cwd = p["cwd"].as_str().filter(|s| is_folder_text(s)).map(str::to_string);
     info.wk = clamp_pct(&p["wk"]);
     info.s5 = clamp_pct(&p["s5"]);
@@ -335,6 +340,7 @@ pub fn status_after_key(data: &[u8], info: Option<&PulseInfo>) -> Option<PulseIn
         s5: info.s5,
         model: info.model.clone(),
         sid: info.sid.clone(),
+        title: info.title.clone(),
         ..PulseInfo::default()
     })
 }
@@ -768,6 +774,18 @@ mod tests {
     }
 
     #[test]
+    fn a_title_comes_with_its_session_and_without_what_changes_a_line() {
+        let title = |v: Value| parsed(json!({"k": "done", "sid": "ses_1", "title": v})).title;
+        assert_eq!(
+            title(json!("Fix\u{1b}[2J the\u{202e} login")).as_deref(),
+            Some("Fix[2J the login")
+        );
+        assert_eq!(title(json!("x".repeat(500))).map(|t| t.len()), Some(200));
+        assert_eq!((title(json!(" ")), title(json!(7))), (None, None));
+        assert_eq!(parsed(json!({"k": "done", "title": "Whose?"})).title, None);
+    }
+
+    #[test]
     fn session_id_shape() {
         for ok in ["7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92", "a", "A_b-9"] {
             assert!(is_session_id(ok), "{ok}");
@@ -830,6 +848,7 @@ mod tests {
             wk: Some(40),
             s5: Some(12),
             model: Some("claude-opus-5-5".into()),
+            title: None,
             sid: Some("abc".into()),
             cwd: Some("/code/app".into()),
             failed: true,

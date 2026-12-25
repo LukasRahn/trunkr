@@ -196,7 +196,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (target, name) = match self.tab_pane_named(pane, wanted) {
+        let (target, name) = match self.tab_pane_named(pane, wanted, cx) {
             Ok(found) => found,
             Err(why) => return self.refuse(pane, &reply, why),
         };

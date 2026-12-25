@@ -316,12 +316,12 @@ impl Workspace {
 
     /// The window's own title, as the taskbar has it: where the user is, "shop · fix/header", a tab
     /// of no project by its title.
-    pub(super) fn tell_window_title(&mut self, window: &mut Window) {
+    pub(super) fn tell_window_title(&mut self, window: &mut Window, cx: &App) {
         let nowhere = self.tabs.count() == 0 && !self.on_empty_place();
         let title = match self.chosen_spot() {
             _ if self.page.is_some() || nowhere => "Trunkr".to_owned(),
             Some(spot) => projects::label(&self.projects.built, spot),
-            None => self.tabs.shown_title(self.tabs.active_index()).into_owned(),
+            None => self.tab_label(self.tabs.active_index(), cx).to_string(),
         };
         if self.window_title != title {
             window.set_window_title(&title);
@@ -809,7 +809,7 @@ mod tests {
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let ids: Vec<(PaneId, PaneLaunch)> = vec![(1, PaneLaunch::default())];
-            let tabs = Tabs::new(&ids, 1);
+            let tabs = Tabs::new(&ids);
             let none = || "none".to_owned();
             let shell = Shell::start_pane(
                 Err(none()),

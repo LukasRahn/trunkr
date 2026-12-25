@@ -3,11 +3,6 @@
 //! [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree
 //! the user parked looks exactly like one an agent abandoned.
 
-use std::collections::HashSet;
-
-use trunkr_core::git_names::worktree_slug;
-use trunkr_core::pane_names::pick_name;
-
 use crate::branches::{Branch, Branches};
 
 /// Every worktree, main first (git documents that order, and [`build_rows`] relies on it). `-z`: a
@@ -242,17 +237,22 @@ pub fn bases(branches: &Branches) -> Vec<&Branch> {
     all
 }
 
-/// The name a new branch is offered: one the panes have not, and no branch either. `rand` is a number
-/// in `0..1`.
-pub fn free_branch(mut used: HashSet<String>, branches: &Branches, rand: f64) -> String {
+/// Whether no branch, here or on a remote, stands in the way of a new one called `name`.
+pub fn is_free(branches: &Branches, name: &str) -> bool {
+    let taken = |b: &Branch| b.name.to_lowercase() == name.to_lowercase();
+    !branches.all.iter().any(taken) && named(branches, name) == Named::New
+}
+
+/// The branch of a worktree that has no name yet: `work-1`, `work-2` and so on, the first that is no
+/// branch and not `used` otherwise (a folder that is still called so).
+pub fn free_branch(branches: &Branches, used: impl Fn(&str) -> bool) -> String {
+    let mut n = 1;
     loop {
-        let name = pick_name(&used, || rand);
-        let branch = worktree_slug(&name);
-        let taken = |b: &Branch| b.name.to_lowercase() == branch.to_lowercase();
-        if !branches.all.iter().any(taken) && named(branches, &branch) == Named::New {
-            return branch;
+        let name = format!("work-{n}");
+        if !used(&name) && is_free(branches, &name) {
+            return name;
         }
-        used.insert(name);
+        n += 1;
     }
 }
 
@@ -317,20 +317,17 @@ mod tests {
     }
 
     #[test]
-    fn an_offered_name_is_no_branch_yet() {
-        let first = free_branch(HashSet::new(), &Branches::default(), 0.0);
+    fn a_worktree_without_a_name_gets_the_first_free_number() {
         let taken = |names: &[&str]| Branches {
             all: names.iter().map(|name| branch(None, name, None)).collect(),
             ..Branches::default()
         };
-        let next = free_branch(HashSet::new(), &taken(&[&first.to_uppercase()]), 0.0);
-        assert_ne!(next, first);
-        // Every name is a pane's: they count on, past the branches there are.
-        let used: HashSet<String> =
-            trunkr_core::pane_names::PANE_NAMES.iter().map(|name| name.to_string()).collect();
-        assert_eq!(free_branch(used.clone(), &Branches::default(), 0.0), format!("{first}-2"));
-        let two = taken(&[&format!("{first}-2")]);
-        assert_eq!(free_branch(used, &two, 0.0), format!("{first}-3"));
+        assert_eq!(free_branch(&Branches::default(), |_| false), "work-1");
+        assert_eq!(free_branch(&taken(&["Work-1", "work-3"]), |_| false), "work-2");
+        // The folder of one whose branch was renamed since, and a branch only a remote has.
+        assert_eq!(free_branch(&taken(&["fix-login"]), |name| name == "work-1"), "work-2");
+        let far = Branches { all: vec![branch(Some("fork"), "work-1", None)], ..taken(&[]) };
+        assert_eq!(free_branch(&far, |_| false), "work-2");
     }
 
     /// Real output of git 2.52 on Windows: forward slashes even there.

@@ -299,7 +299,7 @@ impl Workspace {
         let Some(pane) = used.into_iter().map(|(pane, _)| pane).min() else { return false };
         let line = format!(
             "\u{201c}{}\u{201d} still works in this folder",
-            visible_name(&self.name_or_terminal(pane))
+            visible_name(&self.pane_label(pane, cx))
         );
         let said = Message::failed(target.name.clone(), line);
         let show = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -495,6 +495,7 @@ impl Workspace {
         if let Some(listing) = self.projects.listings.get_mut(&listing_key(project, WINDOWS)) {
             listing.rows.retain(|row| !same_path(&row.folder, folder, WINDOWS));
         }
+        self.projects.kept.forget(folder, WINDOWS);
         self.refresh_projects(cx);
         self.project_changed(project, cx);
         self.tell_git_panel(cx);
@@ -578,6 +579,20 @@ mod tests {
         ([shop, fix], view, cx)
     }
 
+    /// The worktree `fix` is called "Mine", and nobody has said yet what there is for the project
+    /// "Other", as for one on a drive that is not there.
+    fn name_it(view: &Entity<Workspace>, [shop, fix]: &[String; 2], cx: &mut VisualTestContext) {
+        change(view, cx, |ws, _, cx| {
+            ws.projects.kept.set_name(fix, "Mine", WINDOWS);
+            ws.projects.listings.retain(|key, _| *key == listing_key(shop, WINDOWS));
+            ws.refresh_projects(cx);
+        });
+    }
+
+    fn names(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        cx.update(|_, cx| view.read(cx).projects.kept.names.len())
+    }
+
     fn ask(view: &Entity<Workspace>, folder: &str, cx: &mut VisualTestContext) {
         change(view, cx, |ws, window, cx| ws.ask_remove_worktree("shop", folder, window, cx));
     }
@@ -605,6 +620,7 @@ mod tests {
     fn a_worktree_goes_with_its_tabs(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let ([shop, fix], view, cx) = with_worktree(&root, cx);
+        name_it(&view, &[shop.clone(), fix.clone()], cx);
         ask(&view, &fix, cx);
         let lines = asked(cx);
         assert!(says_line(&lines, "The branch is merged and is deleted too."), "{lines:?}");
@@ -614,6 +630,7 @@ mod tests {
         yes(cx);
         until(&view, cx, |ws| ws.projects.removing.is_empty());
         assert!(!Path::new(&fix).exists());
+        assert_eq!(names(&view, cx), 0, "another one in its folder would have its name");
         assert_eq!(plain(&shop, &["branch", "--list", "fix"]), "");
         cx.update(|_, cx| {
             let ws = view.read(cx);
@@ -621,9 +638,22 @@ mod tests {
             assert_eq!(ws.tabs.count(), 1);
             assert!(!ws.tabs.has_closed(), "its tab can be reopened");
             assert_eq!(ws.chosen_place().unwrap().folder, shop);
-            let said = ("Removed fix".to_owned(), "The branch is deleted".to_owned());
+            let said = ("Removed Mine".to_owned(), "The branch is deleted".to_owned());
             assert_eq!(ws.messages(), [said]);
         });
+    }
+
+    /// One removed by an agent or in a terminal: its name goes with it too.
+    #[gpui::test]
+    fn a_worktree_removed_outside_takes_its_name_along(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (at, view, cx) = with_worktree(&root, cx);
+        change(&view, cx, |ws, window, cx| ws.close_tab_at(1, window, cx));
+        name_it(&view, &at, cx);
+        plain(&at[0], &["worktree", "remove", "--force", &at[1]]);
+        change(&view, cx, |ws, _, cx| ws.project_changed(&at[0], cx));
+        until(&view, cx, |ws| ws.projects.built[0].checkouts.len() == 1);
+        assert_eq!(names(&view, cx), 0);
     }
 
     /// The question names what is lost. What came while it was up is asked about once more, and only

@@ -789,8 +789,7 @@ fn start_panes(
     start: Start<'_>,
     theme: Palette,
 ) -> (Tabs, Vec<(PaneId, PaneLaunch, pane::Shell)>) {
-    let seed = name_seed();
-    if let Some(restored) = saved.and_then(|s| Tabs::from_session(s.tabs, s.active, seed)) {
+    if let Some(restored) = saved.and_then(|s| Tabs::from_session(s.tabs, s.active)) {
         let started = start_shells(restored, start, theme);
         // A pane left is a shell that started or a browser pane, which needs none.
         if started.0.iter().any(|tab| !layout::panes(tab).is_empty()) {
@@ -802,7 +801,7 @@ fn start_panes(
     }
     let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
     // Fresh panes resume nothing.
-    start_shells(Tabs::new(&picks, seed), (start.0, start.1, None, start.3), theme)
+    start_shells(Tabs::new(&picks), (start.0, start.1, None, start.3), theme)
 }
 
 /// A shell for every pane of `tabs`, in its leaf's folder with its shell and command, else its
@@ -891,12 +890,6 @@ fn start_shells(
         }
     }
     (tabs, shells)
-}
-
-/// A seed for the pane names of this run: the clock, so each start draws its own.
-fn name_seed() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| d.as_nanos() as u64)
 }
 
 /// `--actions`, then `--keys`, into `handle`'s window.
@@ -1100,7 +1093,7 @@ mod tests {
         let mut launcher = launcher(&config);
         let here = if confirmed { vec!["echo ws".to_owned()] } else { Vec::new() };
         launcher.set_confirmed(&here);
-        let mut tabs = Tabs::new(&[(1, PaneLaunch::default()), (2, PaneLaunch::default())], 1);
+        let mut tabs = Tabs::new(&[(1, PaneLaunch::default()), (2, PaneLaunch::default())]);
         tabs.set_workspace(0, Some(("w".into(), "/".into())));
         tabs.open_tab(3, &PaneLaunch::default());
         let theme =

@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{App, Context, Global};
-use trunkr_core::agent_tools::title_pane_name;
 use trunkr_core::claude_models::label_for_model;
 use trunkr_core::layout::PaneId;
+use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::context::{ContextReader, ContextReading, ContextStep};
 use trunkr_pulse::usage::usage_roots;
 use trunkr_pulse::{Agent, PulseInfo};
@@ -34,7 +34,7 @@ fn transcript_roots() -> Vec<PathBuf> {
     usage_roots(claude, &home.join("claude-profiles")).into_iter().map(|(_, root)| root).collect()
 }
 
-fn reader(cx: &mut App) -> Arc<ContextReader> {
+pub(super) fn reader(cx: &mut App) -> Arc<ContextReader> {
     if let Some(t) = cx.try_global::<Transcripts>() {
         return t.0.clone();
     }
@@ -99,40 +99,13 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 let Some(p) = ws.panes.get(&pane).filter(|p| p.started == started) else { return };
                 let step = p.agent.context.on_answer(&sid, reading, Instant::now());
-                // Only the title of the session the pane is still on.
-                let current = step.state.sid.as_deref() == Some(sid.as_str());
                 ws.context_step(pane, step, cx);
-                if let Some(title) = title.filter(|_| current) {
-                    ws.name_from_title(pane, &sid, &title, cx);
+                if let Some((thread, title)) = Thread::new(Agent::Claude, &sid).zip(title) {
+                    ws.title_known(pane, &thread, title, cx);
                 }
             });
         })
         .detach();
-    }
-
-    /// Pane `pane` is named after the title of its session `sid` (#553), as Claude Code wrote it:
-    /// by default, with no call of its agent's. Never over a name the user typed, nor over one its
-    /// agent gave it with `name_pane` (unless that was in an earlier session, whose task is
-    /// over), and never a name another pane has.
-    // shortcut: the title is whatever the transcript's last `ai-title` line says, and any program
-    // of the user's can write that file, so one pane's agent could rename another title-named
-    // pane (never a user-named one). Bind it to the pane once agents are seen doing that.
-    pub(super) fn name_from_title(
-        &mut self,
-        pane: PaneId,
-        sid: &str,
-        title: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(name) = title_pane_name(title) else { return };
-        let earlier = self.tabs.named_in(pane).is_some_and(|s| s != sid);
-        let agents = self.tabs.named_by(pane) == Some("agent") && !earlier;
-        if agents || self.tabs.user_named(pane) || self.name_taken(pane, &name) {
-            return;
-        }
-        if self.tabs.rename_by(pane, &name, "title", None) {
-            cx.notify();
-        }
     }
 }
 
@@ -177,12 +150,15 @@ mod tests {
         let roots = root.path().to_path_buf();
         let reader = ContextReader::new(move || vec![roots.clone()]);
         cx.update(|_, cx| cx.set_global(Transcripts(Arc::new(reader))));
-        // A local pane, its terminal idle: it has a thread of its own.
+        // A local pane, its terminal silent: it has a thread of its own, and its end would end
+        // the conversation at any moment.
         cx.executor().allow_parking();
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let launch = trunkr_core::shell::PaneLaunch::default();
-                ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
+                let (shell, runs) = crate::pane::Shell::silent("");
+                std::mem::forget(runs);
+                ws.new_pane(1, shell, launch, window, cx);
             })
         });
         let report = |sid: &str, cx: &mut gpui::VisualTestContext| {
@@ -193,7 +169,7 @@ mod tests {
             });
         };
         let named = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).pane_label(1).to_string())
+            cx.update(|_, cx| view.read(cx).pane_label(1, cx).to_string())
         };
         // A read that lands once the pane is on another session names nothing: "a"'s title
         // comes after the pane went on to "b", which has no transcript.

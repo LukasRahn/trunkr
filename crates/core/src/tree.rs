@@ -285,16 +285,26 @@ pub fn all_node_ids(tree: &Node) -> Vec<&str> {
     ids
 }
 
-/// Drops every pane's own font size (global zoom).
-pub fn clear_all_font_sizes(tree: &Node) -> Node {
+/// `tree` with every leaf's fields changed by `change`.
+pub fn map_leaves(tree: &Node, change: &impl Fn(&mut Map<String, Value>)) -> Node {
     if is_leaf(tree) {
         let mut leaf = object(tree);
-        // JavaScript's `delete`: the keys after it move up, they do not swap.
-        leaf.shift_remove("fontSize");
+        change(&mut leaf);
         return Value::Object(leaf);
     }
-    let kids = children(tree).iter().map(clear_all_font_sizes).collect();
+    if !tree.get("children").is_some_and(Value::is_array) {
+        return tree.clone();
+    }
+    let kids = children(tree).iter().map(|c| map_leaves(c, change)).collect();
     spread(tree, [("children", Value::Array(kids))])
+}
+
+/// Drops every pane's own font size (global zoom).
+pub fn clear_all_font_sizes(tree: &Node) -> Node {
+    // JavaScript's `delete`: the keys after it move up, they do not swap.
+    map_leaves(tree, &|leaf| {
+        leaf.shift_remove("fontSize");
+    })
 }
 
 /// Gives every leaf a fresh id from `next`, in leaf order (a saved workspace opened twice must
@@ -323,7 +333,7 @@ pub fn remint_leaf_ids_where(tree: &Node, next: &mut impl FnMut(&str) -> Option<
 /// The leaf fields [`set_leaf_meta`] patches, in the order it applies them: a field the leaf did
 /// not have yet is appended, so the order is part of the saved JSON. `id`, `type` and `cwd` are
 /// not among them — a patch never renames a leaf, turns it into a split or moves its folder.
-pub const LEAF_META_FIELDS: [&str; 11] = [
+pub const LEAF_META_FIELDS: [&str; 12] = [
     "name",
     "color",
     "fontSize",
@@ -335,6 +345,7 @@ pub const LEAF_META_FIELDS: [&str; 11] = [
     "browser",
     "nameBy",
     "block",
+    "number",
 ];
 
 /// Patches leaf `leaf_id`: a key missing from `patch` stays as it is, `null` removes it, any

@@ -528,7 +528,7 @@ impl Workspace {
                 .collect(),
         };
         let local = |id: &PaneId| self.panes.get(id).is_some_and(|pane| pane.launch.ssh.is_none());
-        panes.into_iter().filter(local).map(|id| (id, self.pane_label(id))).collect()
+        panes.into_iter().filter(local).map(|id| (id, self.pane_label(id, cx))).collect()
     }
 
     /// The checkout in `folder` in front, as a click on its row in the sidebar would do. `false`: no

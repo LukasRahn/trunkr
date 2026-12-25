@@ -844,7 +844,7 @@ pub(super) mod tests {
             cx.set_global(AppConfig(file));
         });
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut tabs = Tabs::new(&[(1, PaneLaunch::default())], 1);
+            let mut tabs = Tabs::new(&[(1, PaneLaunch::default())]);
             tabs.rename_tab(0, "Alpha");
             if linked {
                 tabs.set_workspace(0, Some(("a".into(), "/alpha".into())));
@@ -910,9 +910,10 @@ pub(super) mod tests {
     fn a_tab_of_one_named_pane_is_named_as_its_pane(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, false);
         let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).tabs.shown_title(0).into_owned())
+            cx.update(|_, cx| view.read(cx).tab_label(0, cx).to_string())
         };
-        let place = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).place_label(1));
+        let place =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).place_label(1, cx));
         // What Enter or a click away does: the field commits its text.
         let commit = |cx: &mut VisualTestContext, text: &str| {
             cx.update(|_, cx| {
@@ -931,9 +932,9 @@ pub(super) mod tests {
                 view.read(cx).renaming.as_ref().map(|r| r.field.read(cx).text(cx).to_string())
             })
         };
-        // A new tab's title, and the name a new pane gets.
+        // A new tab's title, and what a new pane is called.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename_tab(0, "Tab 1")));
-        let pane = cx.update(|_, cx| view.read(cx).tabs.name_of(1).unwrap_or("Tab 1").to_owned());
+        let pane = cx.update(|_, cx| view.read(cx).pane_label(1, cx).to_string());
         assert_eq!(shown(cx), pane);
         // Its agent names the pane, then the session's title: the row follows.
         cx.update(|_, cx| {
@@ -987,7 +988,7 @@ pub(super) mod tests {
                 assert!(ws.tabs.rename_by(1, "Fix login", "agent", None));
             })
         });
-        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.shown_title(0), "Tab 1"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).tab_label(0, cx), "Tab 1"));
     }
 
     /// A saved tree with no leaf opens the workspace's grid, not a blank tab every later open

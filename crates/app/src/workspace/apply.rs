@@ -334,7 +334,7 @@ mod tests {
         });
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut tabs = Tabs::new(&[(1, PaneLaunch::default())], 1);
+            let mut tabs = Tabs::new(&[(1, PaneLaunch::default())]);
             tabs.open_tab(2, &PaneLaunch::default());
             let shells = [1, 2]
                 .map(|id: PaneId| {

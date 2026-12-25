@@ -260,7 +260,7 @@ pub(super) mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let ids: Vec<(PaneId, PaneLaunch)> =
                 (1..=2).map(|id| (id, PaneLaunch::default())).collect();
-            let tabs = Tabs::new(&ids, 1);
+            let tabs = Tabs::new(&ids);
             let shells = ids.into_iter().map(|(id, launch)| (id, launch, sleeping())).collect();
             let mut ws = Workspace::new(tabs, shells, launcher, false, window, cx);
             ws.boot = super::super::Boot::Gone;

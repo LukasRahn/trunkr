@@ -280,7 +280,7 @@ impl Workspace {
         Some(DetachedHeader {
             kind: self.pane_mark(pane, cx),
             colour: self.session_colour(pane),
-            name: self.pane_label(pane),
+            name: self.pane_label(pane, cx),
             hint: self.hint_of(pane),
             mark: self.render_mark(pane, &frame, t, cx),
         })
@@ -398,7 +398,7 @@ impl Workspace {
             .or_else(|| self.panes.get(&pane)?.cwd.to_str())
             .unwrap_or_default()
             .to_owned();
-        let name = self.pane_label(pane);
+        let name = self.pane_label(pane, cx);
         let Some((tab_key, detached)) = self.tabs.detach_pane(pane, self.active, &root) else {
             return;
         };
@@ -796,7 +796,7 @@ pub(super) mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let ids: Vec<(PaneId, PaneLaunch)> =
                 (1..=2).map(|id| (id, PaneLaunch::default())).collect();
-            let mut tabs = Tabs::new(&ids, 1);
+            let mut tabs = Tabs::new(&ids);
             tabs.rename_tab(0, "Web");
             tabs.set_workspace(0, Some(("web".into(), "/web".into())));
             // Panes whose shells never started: a torn-off window needs a view, not a shell.
@@ -1296,7 +1296,7 @@ pub(super) mod tests {
             let ws = view.read(cx);
             let index = ws.tabs.tab_of_workspace("web").expect("not opened");
             let panes = layout::panes(&ws.tabs.tab(index).unwrap().tree);
-            let names: Vec<_> = panes.iter().map(|&p| ws.pane_label(p).to_string()).collect();
+            let names: Vec<_> = panes.iter().map(|&p| ws.pane_label(p, cx).to_string()).collect();
             assert_eq!(names, ["Ada", "Bea"], "not back with the others");
             panes
         });

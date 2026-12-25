@@ -474,8 +474,8 @@ pub(super) struct Started {
     /// The user cancelled a notice that closed it (#951): theirs now, as if they had typed into
     /// it, though its agent still reads it.
     pub(super) kept: bool,
-    /// Its name when the agent started it (#1186): the agent finds it by that name after a
-    /// session's title renamed it.
+    /// Its handle when the agent started it (#1186): the agent finds it by that one after a
+    /// session's title named it.
     pub(super) given: String,
 }
 
@@ -485,8 +485,6 @@ pub(super) struct AgentAsk {
     card: Card,
     /// The call that waits for the answer (#471); none for Trunkr's own offer.
     reply: Option<Reply>,
-    /// The asking pane's name: with several agents, the card says which one asks.
-    from: String,
     /// The buttons' focus, no Tab stops: no key meant for something else reaches them. The ⓘ's
     /// too.
     no: FocusHandle,
@@ -1444,8 +1442,6 @@ impl Workspace {
             }
             return;
         }
-        // A pane's name can be an agent's: shown as it is.
-        let from = visible_name(&self.pane_label(pane));
         let (no, yes) = (cx.focus_handle().tab_stop(false), cx.focus_handle().tab_stop(false));
         let tip = cx.focus_handle().tab_stop(false);
         let once_focus = cx.focus_handle().tab_stop(false);
@@ -1473,7 +1469,6 @@ impl Workspace {
             pane,
             card,
             reply,
-            from,
             no,
             yes,
             tip,
@@ -1698,12 +1693,14 @@ impl Workspace {
 
     /// Who a card in the stack is from: its pane ("From …"), and that pane's tab ("in …") while
     /// another one is on screen (#557).
-    fn ask_from(&self, ask: &AgentAsk) -> (String, Option<String>) {
+    fn ask_from(&self, ask: &AgentAsk, cx: &App) -> (String, Option<String>) {
         let tab = self.tabs.tab_of(ask.pane).filter(|&tab| tab != self.tabs.active_index());
         // As the sidebar names it (#976).
-        let tab = tab.map(|tab| visible_name(&self.tabs.shown_title(tab)));
-        let tab = tab.filter(|tab| !tab.is_empty() && *tab != ask.from);
-        (format!("From {}", ask.from), tab.map(|tab| format!("in {tab}")))
+        let tab = tab.map(|tab| visible_name(&self.tab_label(tab, cx)));
+        // A pane's name can be an agent's: shown as it is.
+        let from = visible_name(&self.pane_label(ask.pane, cx));
+        let tab = tab.filter(|tab| !tab.is_empty() && *tab != from);
+        (format!("From {from}"), tab.map(|tab| format!("in {tab}")))
     }
 
     /// The pointer went over pane `pane`'s card, or left it.
@@ -1884,13 +1881,13 @@ impl Workspace {
             return;
         }
         // What came of it is heard once it went, or waited for the user's typing too long.
-        if let Card::SendToPane { target, name, line, until } = &ask.card {
+        if let Card::SendToPane { target, line, until, .. } = &ask.card {
             // A helper the user gave a task of their own is its agent's again (#778).
             if let Some(s) = self.started.get_mut(target).filter(|s| s.by == pane) {
                 s.asks_first = false;
             }
             if let Some(reply) = ask.reply {
-                let (name, line) = (name.clone(), line.clone());
+                let (name, line) = (self.pane_handle(*target, cx), line.clone());
                 self.send_to_helper(pane, *target, name, line, *until, reply, window, cx);
             }
             return;
@@ -2061,7 +2058,7 @@ impl Workspace {
                 // A pane named so since the card would share a name with a new one (#482).
                 let cells = create.cells.iter().flatten();
                 let mut names = cells.filter_map(|c| c.get("name")?.as_str());
-                if let Some(taken) = names.find(|n| self.name_in_use(pane, n)) {
+                if let Some(taken) = names.find(|n| self.name_in_use(pane, n, cx)) {
                     return Err(format!("Not created: a pane is named \"{taken}\" now"));
                 }
                 let lower = create.name.to_lowercase();
@@ -2138,9 +2135,9 @@ impl Workspace {
                 // Named for its task, the brief's first line (#1186): its session's title, which
                 // Claude Code makes of the brief, does not replace an agent's name.
                 if let Some(task) = trunkr_core::agent_tools::title_pane_name(title) {
-                    self.tabs.rename_by(id, &task, "agent", None);
+                    self.name_pane_by(id, &task, "agent", None);
                 }
-                let given = self.pane_label(id).to_string();
+                let given = self.pane_handle(id, cx);
                 let helper =
                     Started { by: pane, command, cwd, helper: true, given, ..Default::default() };
                 self.started.insert(id, helper);
@@ -2215,12 +2212,8 @@ impl Workspace {
                 Ok(format!("{} is added. test_ssh_profile checks its login.", ask.name))
             }
             Card::RenamePane(name) => {
-                if self.name_taken(pane, name) {
+                if self.name_taken(pane, name, cx) {
                     return Err(format!("Not renamed: a pane is named \"{name}\" now"));
-                }
-                // Out in its own window since: its leaf is not in a tab.
-                if self.tabs.leaf(pane).is_none() {
-                    return Err("Not renamed: its pane is in its own window".into());
                 }
                 self.name_as_agent(pane, name, cx);
                 Ok(String::new())
@@ -2333,7 +2326,7 @@ impl Workspace {
     /// one). A profile gone or changed since the card runs nothing: the user agreed to what they
     /// saw. What ran goes on Settings' list (#555).
     fn ssh_run(&self, pane: PaneId, run: SshAsk, reply: Reply, said: String, cx: &App) {
-        let from = visible_name(&self.pane_label(pane));
+        let from = visible_name(&self.pane_label(pane, cx));
         let fail = |why: &str| {
             let _ = reply.try_send(Outcome::error(format!("{said}Not run: {why}")));
         };
@@ -2426,7 +2419,7 @@ impl Workspace {
         // Not a name a pane has, nor two alike (#482): a card's "From" line tells agents apart.
         let mut names = HashSet::new();
         for own in panes.iter().filter_map(|p| p.name.as_deref()) {
-            if !names.insert(own.to_lowercase()) || self.name_in_use(pane, own) {
+            if !names.insert(own.to_lowercase()) || self.name_in_use(pane, own, cx) {
                 return self.refuse(pane, &reply, format!("A pane is named \"{own}\" already."));
             }
         }
@@ -2609,10 +2602,11 @@ impl Workspace {
     /// `close_pane` (#627): the pane of the asking one's tab named `wanted` (exactly, else in any
     /// case), its own too, then the card. No pane of that name, or two, hear the names there are.
     fn ask_close_pane(&mut self, pane: PaneId, wanted: &str, reply: Reply, cx: &mut Context<Self>) {
-        let (target, name) = match self.tab_pane_named(pane, wanted) {
+        let (target, _) = match self.tab_pane_named(pane, wanted, cx) {
             Ok(found) => found,
             Err(why) => return self.refuse(pane, &reply, why),
         };
+        let name = self.name_on_card(target, cx);
         // Its own start, and nobody typed into it since: what a setting can let it close, and
         // what closes after a notice (#951).
         let command = self.own_untouched(pane, target).map(|s| s.command.clone());
@@ -2620,30 +2614,24 @@ impl Workspace {
         self.put_card(pane, card, Some(reply), cx);
     }
 
-    /// The pane named `wanted` (exactly, else in any case) in pane `pane`'s tab, and its name, as
-    /// `close_pane` and `run_in_pane`'s `replace` take it; else why not, with the names there are.
+    /// The pane that `wanted` calls in pane `pane`'s tab ([`Self::called`]), and its handle, as
+    /// `close_pane` and `run_in_pane`'s `replace` take it; else why not, with the handles there are.
     pub(super) fn tab_pane_named(
         &self,
         pane: PaneId,
         wanted: &str,
+        cx: &App,
     ) -> Result<(PaneId, String), String> {
         let index = self.tab_index_of_pane(pane).ok_or("This pane is in no tab.")?;
         let panes = self.panes_in_tab(index);
-        let names: Vec<String> = panes.iter().map(|&p| self.pane_label(p).to_string()).collect();
-        // A pane this agent started, by the name it had then (#1186): a title may have renamed it.
-        let given: Vec<String> = panes
-            .iter()
-            .map(|p| self.started.get(p).filter(|s| s.by == pane).map(|s| s.given.clone()))
-            .map(Option::unwrap_or_default)
-            .collect();
-        match named(&names, wanted).or_else(|e| named(&given, wanted).map_err(|_| e)) {
-            Ok(at) => Ok((panes[at], names[at].clone())),
-            Err(many) => {
-                let listed: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+        self.called(pane, &panes, wanted, cx).map(|at| (at, self.pane_handle(at, cx))).map_err(
+            |many| {
+                let handles = panes.iter().map(|&p| format!("\"{}\"", self.pane_handle(p, cx)));
+                let listed = handles.collect::<Vec<_>>().join(", ");
                 let why = if many { "Two panes of this tab are" } else { "No pane of this tab is" };
-                Err(format!("{why} named \"{wanted}\". Panes: {}.", listed.join(", ")))
-            }
-        }
+                format!("{why} named \"{wanted}\". Panes: {listed}.")
+            },
+        )
     }
 
     /// `run_in_pane` with `replace` (#639): the pane named `wanted` in the asking pane's tab, if
@@ -2658,7 +2646,7 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let (target, name) = match self.tab_pane_named(pane, wanted) {
+        let (target, handle) = match self.tab_pane_named(pane, wanted, cx) {
             Ok(found) => found,
             Err(why) => return self.refuse(pane, &reply, why),
         };
@@ -2667,12 +2655,13 @@ impl Workspace {
             None => "is not one you started with run_in_pane, or the user typed into it since",
             Some(s) if s.on.is_some() || on_server => "is on an SSH server, not this computer",
             Some(_) => {
+                let name = self.name_on_card(target, cx);
                 let card = Card::ReplacePane { target, name, command, cwd };
                 return self.put_card(pane, card, Some(reply), cx);
             }
         };
         let why = format!(
-            "Pane \"{name}\" {why}: it cannot be replaced. run_in_pane without `replace` starts a \
+            "Pane \"{handle}\" {why}: it cannot be replaced. run_in_pane without `replace` starts a \
             new pane."
         );
         self.refuse(pane, &reply, why);
@@ -2703,7 +2692,7 @@ impl Workspace {
                 // A saved workspace's tab is titled as the workspace is named; a tab is found
                 // as the sidebar names it (#976), else by its own title.
                 let shown: Vec<String> =
-                    (0..count).map(|i| self.tabs.shown_title(i).into()).collect();
+                    (0..count).map(|i| self.tab_label(i, cx).to_string()).collect();
                 let stored: Vec<String> = (0..count).map(|i| self.tabs.title(i).into()).collect();
                 match named(&shown, wanted).or_else(|e| named(&stored, wanted).map_err(|_| e)) {
                     Ok(at) => Some(at),
@@ -2723,7 +2712,7 @@ impl Workspace {
         };
         let live = self.running_in_tab(index);
         // As the sidebar names it (#976).
-        let title = self.tabs.shown_title(index).into_owned();
+        let title = self.tab_label(index, cx).to_string();
         let workspace = self.workspace_name(index, cx).is_some();
         self.put_card(pane, Card::CloseTab { key, title, workspace, live }, Some(reply), cx);
     }
@@ -3151,18 +3140,23 @@ impl Workspace {
             })
         });
         let shown = |folder: &Path| folder.to_string_lossy().into_owned();
-        // A pane's name is what `close_pane` takes (#627).
-        let name = |id: PaneId| self.pane_label(id).to_string();
+        // What the user reads, and what `close_pane` takes (#627): that stays while the other
+        // follows what the pane does.
+        let name = |id: PaneId| self.pane_label(id, cx).to_string();
+        let handle = |id: PaneId| self.pane_handle(id, cx);
         let started: Vec<_> = self
             .started_by(pane)
             .into_iter()
             .map(|(id, s)| match &s.on {
                 // Its folder is on the server (#556).
                 Some(server) => {
-                    serde_json::json!({"name": name(*id), "command": s.command, "ssh": server})
+                    serde_json::json!({
+                        "name": name(*id), "handle": handle(*id), "command": s.command, "ssh": server
+                    })
                 }
                 None => serde_json::json!({
-                    "name": name(*id), "command": s.command, "folder": shown(&s.cwd)
+                    "name": name(*id), "handle": handle(*id), "command": s.command,
+                    "folder": shown(&s.cwd)
                 }),
             })
             .collect();
@@ -3177,7 +3171,10 @@ impl Workspace {
                 (if ssh { "ssh" } else { "terminal" }, !self.is_live(id))
             };
             let current = active == Some(id);
-            serde_json::json!({"name": name(id), "kind": kind, "ended": ended, "active": current})
+            serde_json::json!({
+                "name": name(id), "handle": handle(id), "kind": kind, "ended": ended,
+                "active": current
+            })
         });
         // Read in place: `workspace_root` would copy the whole config for each of them.
         let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
@@ -3192,12 +3189,13 @@ impl Workspace {
         let folder = self.pane_folder(pane);
         let mut context = serde_json::json!({
             // As the sidebar names it (#976).
-            "tab": index.filter(|_| tab.is_some()).map(|i| self.tabs.shown_title(i)),
+            "tab": index.filter(|_| tab.is_some()).map(|i| self.tab_label(i, cx).to_string()),
             "project": project,
             "workspace": workspace,
             "files_folder": self.tool_files_root(pane, cx).map(|(_, root)| shown(&root)),
             "pane": {
                 "name": name(pane),
+                "handle": handle(pane),
                 "folder": folder.as_deref().map(shown),
             },
             "panes": context_list(panes.collect()),
@@ -3393,7 +3391,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (target, name) = match self.tab_pane_named(pane, wanted) {
+        let (target, handle) = match self.tab_pane_named(pane, wanted, cx) {
             Ok(found) => found,
             Err(why) => return self.refuse(pane, &reply, why),
         };
@@ -3403,7 +3401,7 @@ impl Workspace {
         // Whose words they are, in front: no `/` or `!` of the agent's starts a Claude Code
         // command there, and that agent does not take them for the user's. One clean line, as the
         // card shows it: no control, bidi or zero-width character.
-        let from = self.pane_label(pane).to_string();
+        let from = self.pane_handle(pane, cx);
         let lead = format!("From the agent in pane \"{from}\": {text}");
         let Some(line) = trunkr_pulse::send::agent_line(&lead) else {
             return self.refuse(pane, &reply, "Nothing to send.");
@@ -3411,7 +3409,7 @@ impl Workspace {
         // Its own helper's send says itself why it waits or goes not (a brief not yet typed).
         if self.sends_freely(pane, target) {
             self.launcher.tool_answered(pane);
-            return self.send_to_helper(pane, target, name, line, until, reply, window, cx);
+            return self.send_to_helper(pane, target, handle, line, until, reply, window, cx);
         }
         // No card for what no click would change.
         if self.send_route(target, cx).is_none() {
@@ -3420,6 +3418,7 @@ impl Workspace {
         if trunkr_pulse::wait::wait_kind_of(self.pulse_of(target, cx).as_ref()).is_some() {
             return self.refuse(pane, &reply, super::helpers::NEEDS_YOU);
         }
+        let name = self.name_on_card(target, cx);
         self.put_card(pane, Card::SendToPane { target, name, line, until }, Some(reply), cx);
     }
 
@@ -3478,15 +3477,15 @@ impl Workspace {
     /// typed is theirs to give up (#553): a card asks them, once until the pane starts again, and
     /// the call does not wait for it.
     fn name_pane(&mut self, pane: PaneId, name: &str, cx: &mut Context<Self>) -> Outcome {
-        if self.tabs.name_of(pane) == Some(name) {
+        if self.given_name(pane) == Some(name) {
             // Its agent's choice from now on (#553): a later title of its session leaves it be.
             self.name_as_agent(pane, name, cx);
             return Outcome::ok(format!("Named this pane \"{name}\"."));
         }
-        if self.name_taken(pane, name) {
+        if self.name_taken(pane, name, cx) {
             return Outcome::error(format!("Another pane is named \"{name}\"."));
         }
-        if self.tabs.user_named(pane) {
+        if self.leaf(pane).is_some_and(layout::user_named) {
             if self.keeps_name.contains(&pane) {
                 return Outcome::ok(KEEPS_NAME);
             }
@@ -3582,30 +3581,26 @@ impl Workspace {
         }
     }
 
-    /// Pane `pane` gets its agent's `name`, with the session it was given in, as its Pulse says:
-    /// a later session's title may replace the name. Unknown, the name stays the agent's.
-    fn name_as_agent(&mut self, pane: PaneId, name: &str, cx: &App) -> bool {
-        let sid = self.pulse_of(pane, cx).and_then(|p| p.sid);
-        self.tabs.rename_by(pane, name, "agent", sid.as_deref())
+    /// Pane `pane` gets its agent's `name`, with the conversation it was given in, which it goes
+    /// with. Where that one is not known yet, the name is about the next that is
+    /// ([`Self::set_conversation`]). A worktree that goes by this agent's work takes it too.
+    fn name_as_agent(&mut self, pane: PaneId, name: &str, cx: &mut Context<Self>) -> bool {
+        let known = self.panes.get(&pane).and_then(|p| p.agent.remembered.as_ref());
+        let known = known.map(|thread| thread.id.clone());
+        let sid = known.or_else(|| self.pulse_of(pane, cx)?.sid);
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.agent.named_itself = sid.is_none();
+        }
+        let named = self.name_pane_by(pane, name, "agent", sid.as_deref());
+        self.follow_topics(cx);
+        named
     }
 
     /// Whether any pane has the name `name` already, `asker` too, whatever its case: a new pane
     /// named so could pose as it on a card's "From" line (#482).
-    fn name_in_use(&self, asker: PaneId, name: &str) -> bool {
-        let own = self.tabs.name_of(asker).is_some_and(|n| n.to_lowercase() == name.to_lowercase());
-        own || self.name_taken(asker, name)
-    }
-
-    /// Whether a pane other than `pane`, in a tab or torn off into a window of its own, has the
-    /// name `name`, whatever its case.
-    pub(super) fn name_taken(&self, pane: PaneId, name: &str) -> bool {
-        let (me, name) = (layout::leaf_id(pane), name.to_lowercase());
-        let torn_off = self.detached.panes.values().map(|d| &d.leaf);
-        let leaves = self.tabs.iter().flat_map(trunkr_core::tree::all_leaves).chain(torn_off);
-        let text = |leaf: &serde_json::Value, key: &str| leaf.get(key)?.as_str().map(str::to_owned);
-        leaves
-            .filter(|leaf| text(leaf, "id").as_deref() != Some(me.as_str()))
-            .any(|leaf| text(leaf, "name").is_some_and(|n| n.to_lowercase() == name))
+    fn name_in_use(&self, asker: PaneId, name: &str, cx: &App) -> bool {
+        let own = self.pane_handle(asker, cx).to_lowercase() == name.to_lowercase();
+        own || self.name_taken(asker, name, cx)
     }
 
     /// What pane `pane`'s files are under and their folder on this device: what `open_file` shows
@@ -3716,9 +3711,8 @@ impl Workspace {
             };
             match heir {
                 Some(p) => {
-                    let from = visible_name(&self.pane_label(p));
                     let ask = &mut self.asks[at];
-                    (ask.pane, ask.from, ask.at_pane) = (p, from, None);
+                    (ask.pane, ask.at_pane) = (p, None);
                     ask.scroll = gpui::ScrollHandle::new();
                 }
                 None => {
@@ -4006,7 +4000,7 @@ impl Workspace {
         }
         let cards: Vec<Stateful<Div>> = stacked
             .into_iter()
-            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask)), cx))
+            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask, cx)), cx))
             .collect();
         // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
         // no click (the panes under it keep theirs), and the cards where they always were.
@@ -4126,7 +4120,7 @@ impl Workspace {
         if let Some(new) = self.panes.get_mut(&id) {
             new.launch.start_command = None;
         }
-        let given = self.pane_label(id).to_string();
+        let given = self.pane_handle(id, cx);
         self.started.insert(id, Started { given, ..started });
         self.unmaximize_tab_of(pane);
         cx.notify();
@@ -4178,7 +4172,7 @@ impl Workspace {
             self.activate_unless_detached(target, window, cx);
         }
         // Its start forgot the old run; the pane is still the agent's.
-        let given = self.pane_label(target).to_string();
+        let given = self.pane_handle(target, cx);
         let again = Started { by: pane, command, cwd, given, ..Default::default() };
         self.started.insert(target, again);
         cx.notify();
@@ -4288,7 +4282,7 @@ pub(super) mod tests {
                 .unwrap();
                 (*id, launch.clone(), shell)
             });
-            let mut tabs = Tabs::new(&ids, 1);
+            let mut tabs = Tabs::new(&ids);
             if root.is_some() {
                 let tree = serde_json::json!({"type": "leaf", "id": "pane-1"});
                 let workspace_id = Some("w1".to_owned());
@@ -4299,7 +4293,7 @@ pub(super) mod tests {
                     open_root: None,
                     place: None,
                 };
-                tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
+                tabs = Tabs::from_session(vec![tab], 0).unwrap();
             }
             let mut ws = Workspace::new(tabs, started.collect(), launcher, false, window, cx);
             ws.boot = super::super::Boot::Gone;
@@ -4984,12 +4978,14 @@ pub(super) mod tests {
         // get_context names its server, not a folder of this computer.
         let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
         let context: serde_json::Value = serde_json::from_str(&context.text).unwrap();
-        let name = cx.update(|_, cx| {
+        let (name, handle) = cx.update(|_, cx| {
             let ws = view.read(cx);
-            ws.pane_label(ws.panes.keys().copied().find(|&id| id != 1).unwrap()).to_string()
+            let id = ws.panes.keys().copied().find(|&id| id != 1).unwrap();
+            (ws.pane_label(id, cx).to_string(), ws.pane_handle(id, cx))
         });
-        let started =
-            serde_json::json!([{"name": name, "command": "tail -f app.log", "ssh": "Box"}]);
+        let started = serde_json::json!([
+            {"name": name, "handle": handle, "command": "tail -f app.log", "ssh": "Box"}
+        ]);
         assert_eq!(context["started_panes"], started);
         let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
@@ -5184,12 +5180,12 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         let from = cx.update(|_, cx| {
             let ws = view.read(cx);
-            (ws.tabs.shown_title(0).into_owned(), ws.ask_from(&ws.asks[0]))
+            (ws.tab_label(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
         // A title the user typed: the card says it.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0]));
+        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx));
         assert_eq!(from, ("From Fix login".into(), Some("in Backend".into())));
     }
 
@@ -5206,10 +5202,10 @@ pub(super) mod tests {
         let from = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let ws = view.read(cx);
-                ws.ask_from(&ws.asks[0])
+                ws.ask_from(&ws.asks[0], cx)
             })
         };
-        let name = cx.update(|_, cx| view.read(cx).asks[0].from.clone());
+        let name = cx.update(|_, cx| view.read(cx).pane_label(1, cx));
         assert!(at_pane(&view, cx), "on screen, with room");
         change(&view, cx, |ws, _, _| {
             ws.maximized.insert(2);
@@ -5698,7 +5694,7 @@ pub(super) mod tests {
 
     /// The line pane 2 gets of [`send_2`]: whose words they are in front, one line.
     fn sent_line(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
-        let from = cx.update(|_, cx| view.read(cx).pane_label(1).to_string());
+        let from = cx.update(|_, cx| view.read(cx).pane_handle(1, cx));
         format!("From the agent in pane \"{from}\": Now the tests, please")
     }
 
@@ -5713,7 +5709,7 @@ pub(super) mod tests {
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
-        let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
+        let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         let line = sent_line(&view, cx);
         let typed = |cx: &mut VisualTestContext| cx.update(|_, cx| helper.read(cx).take_sent());
         claude_at_prompt(&view, 2, cx);
@@ -5725,7 +5721,8 @@ pub(super) mod tests {
         cx.run_until_parked();
         claude_shows(&view, 2, &line, cx);
         tick(cx);
-        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{name}\"."));
+        let now = pane_name(&view, 2, cx);
+        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{now}\"."));
         assert_eq!(typed(cx), format!("{line}\r"), "one line with its lead, then its Enter");
         // Its own helper: at once. Where Claude's prompt does not show the line (a frame a dead
         // Claude left over its shell), no Enter.
@@ -5782,7 +5779,8 @@ pub(super) mod tests {
         let heard = asked(&view, send_2(&name), cx);
         claude_shows(&view, 2, &line, cx);
         tick(cx);
-        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{name}\"."));
+        let now = pane_name(&view, 2, cx);
+        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{now}\"."));
         assert_eq!(typed(cx), format!("{line}\r"));
         // It asks the user something: no message, nothing typed into their question.
         use trunkr_pulse::{Key, Status};
@@ -5809,7 +5807,7 @@ pub(super) mod tests {
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
-        let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
+        let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         let line = sent_line(&view, cx);
         helper_of_1(&view, cx);
         claude_at_prompt(&view, 2, cx);
@@ -5834,28 +5832,34 @@ pub(super) mod tests {
         tick(cx);
         claude_shows(&view, 2, &line, cx);
         tick(cx);
-        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{name}\"."));
+        // Called "Terminal 2" before its agent began, and still found by that.
+        let now = pane_name(&view, 2, cx);
+        assert_ne!(now, name);
+        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{now}\"."));
         assert_eq!(cx.update(|_, cx| helper.read(cx).take_sent()), format!("{line}\r"));
     }
 
-    /// #1186: WHEN an agent names a pane it started by the name it was given THEN the
-    /// call reaches that pane even after a title renamed it; another agent's old name does not.
+    /// #1186: WHEN an agent names a pane it started by the handle it was given THEN the
+    /// call reaches that pane even after a title named it, by any name it has or had.
     #[gpui::test]
     fn a_started_pane_is_found_by_its_first_name_after_a_title(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
-        let first = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
+        let first = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         change(&view, cx, |ws, _, _| {
             let given = first.clone();
             ws.started.insert(2, Started { by: 1, given, ..Default::default() });
         });
         let title = "Handoff brief continuation";
-        change(&view, cx, |ws, _, cx| ws.name_from_title(2, "s1", title, cx));
+        change(&view, cx, |ws, _, cx| ws.converse(2, "s1", Some(title), cx));
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert_ne!(ws.pane_label(2).to_string(), first, "the title did not rename it");
-            assert_eq!(ws.tab_pane_named(1, &first).map(|(p, _)| p), Ok(2));
-            assert!(ws.tab_pane_named(2, &first).is_err(), "found by a name it never gave");
+            assert_eq!(ws.pane_label(2, cx), title);
+            for called in [first.as_str(), "terminal 2", title] {
+                let found = ws.tab_pane_named(1, called, cx);
+                assert_eq!(found, Ok((2, title.to_owned())), "{called}");
+            }
+            assert!(ws.tab_pane_named(1, "Terminal 7", cx).is_err());
         });
     }
 
@@ -5927,7 +5931,7 @@ pub(super) mod tests {
         let (view, cx) = setup_with(cx, data, 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
-        let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
+        let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         helper_of_1(&view, cx);
         claude_at_prompt(&view, 2, cx);
         (view, helper, name, cx)
@@ -5951,7 +5955,8 @@ pub(super) mod tests {
         assert_eq!(cards(view, cx), 0, "an answer is no task of their own");
         claude_shows(view, 2, &line, cx);
         tick(cx);
-        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{name}\"."));
+        let now = pane_name(view, 2, cx);
+        assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{now}\"."));
     }
 
     /// #778, WHEN the user answers a helper's question or permission prompt THEN its agent's next
@@ -6109,7 +6114,8 @@ pub(super) mod tests {
             cx.run_until_parked();
             claude_shows(&view, 2, &line, cx);
             tick(cx);
-            assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{name}\"."));
+            let now = pane_name(&view, 2, cx);
+            assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{now}\"."));
             assert_eq!(cx.update(|_, cx| helper.read(cx).take_sent()), format!("{line}\r"));
         };
         user_enters(&view, cx);
@@ -6162,9 +6168,10 @@ pub(super) mod tests {
         assert!(heard.try_recv().is_err(), "it works");
         pulse(&view, 2, Status::Done, Key::Done, cx);
         tick(cx);
+        let now = pane_name(&view, 2, cx);
         assert_eq!(
             heard.try_recv().unwrap().text,
-            format!("Pane \"{name}\" is done. read_output shows what it wrote.")
+            format!("Pane \"{now}\" is done. read_output shows what it wrote.")
         );
         asked(&view, send_2(&name), cx);
         assert_eq!(cards(&view, cx), 1, "a message asks first all the while");
@@ -6178,7 +6185,7 @@ pub(super) mod tests {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
-        let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
+        let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         let wait = |secs: u64| {
             let target = name.clone();
             move |reply| ToolRequest::WaitForPane {
@@ -6196,9 +6203,10 @@ pub(super) mod tests {
         assert!(heard.try_recv().is_err(), "it works");
         pulse(&view, 2, Status::Done, Key::Done, cx);
         tick(cx);
+        let now = pane_name(&view, 2, cx);
         assert_eq!(
             heard.try_recv().unwrap().text,
-            format!("Pane \"{name}\" is done. read_output shows what it wrote.")
+            format!("Pane \"{now}\" is done. read_output shows what it wrote.")
         );
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         let heard = asked(&view, wait(30), cx);
@@ -6213,7 +6221,7 @@ pub(super) mod tests {
     }
 
     /// #553: a name the user typed is replaced only on their click, asked once until the pane
-    /// starts again; a first name and an agent's own are replaced at once.
+    /// starts again; an agent's own is replaced at once.
     #[gpui::test]
     fn name_pane_asks_before_it_replaces_a_name_the_user_typed(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -6276,7 +6284,7 @@ pub(super) mod tests {
     }
 
     /// #553: the session's title names a pane nobody named, and one it named before; never one
-    /// the user named, never as another pane, and an agent's name only from an earlier session.
+    /// the user named, never as another pane, nor over the name its agent gave it in this session.
     #[gpui::test]
     fn a_sessions_title_names_a_pane_nobody_named(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -6284,7 +6292,7 @@ pub(super) mod tests {
         let title = |cx: &mut VisualTestContext, pane: u64, title: &str| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
-                    ws.name_from_title(pane, "s2", title, cx);
+                    ws.converse(pane, "s2", Some(title), cx);
                     ws.tabs.name_of(pane).map(str::to_owned)
                 })
             })
@@ -6302,17 +6310,17 @@ pub(super) mod tests {
         assert!(by_agent(cx, "this task", Some("s2")));
         assert_eq!(title(cx, 1, "Another title").as_deref(), Some("this task"), "this session's");
         // Given in an earlier session: that task is over, this session's title takes its place.
+        let earlier = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, cx| ws.converse(1, "s1", None, cx)));
+            assert_eq!(cx.update(|_, cx| view.read(cx).given_name(1).map(str::to_owned)), None);
+        };
+        earlier(cx);
         assert!(by_agent(cx, "old task", Some("s1")));
         assert_eq!(title(cx, 1, "Another title").as_deref(), Some("Another title"));
-        // The name it has, picked by its agent: the agent's now, and an earlier session's name
-        // picked again is this session's.
+        // The name it has, picked by its agent: the agent's now.
         let same = |reply| ToolRequest::NamePane { pane: 1, name: "Another title".into(), reply };
         assert_eq!(done(&view, same, cx), Outcome::ok("Named this pane \"Another title\"."));
         assert_eq!(title(cx, 1, "A later title").as_deref(), Some("Another title"), "picked");
-        assert!(by_agent(cx, "old task", Some("s1")));
-        let again = |reply| ToolRequest::NamePane { pane: 1, name: "old task".into(), reply };
-        assert_eq!(done(&view, again, cx), Outcome::ok("Named this pane \"old task\"."));
-        assert_eq!(title(cx, 1, "A later title").as_deref(), Some("old task"), "picked again");
         // The user's own name stays, whatever title is free.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(2, "Mine")));
         assert_eq!(title(cx, 2, "A free title").as_deref(), Some("Mine"), "the user's");
@@ -7431,7 +7439,7 @@ pub(super) mod tests {
             );
             // #1186: WHEN a helper starts from a brief THEN its pane is named for
             // its task, and its session's title does not rename it.
-            assert_eq!(ws.pane_label(new).to_string(), "Fix login");
+            assert_eq!(ws.pane_label(new, cx).to_string(), "Fix login");
             assert_eq!(ws.tabs.named_by(new), Some("agent"));
             assert_eq!(ws.briefs.len(), 1, "the brief waits for the new agent");
             let line = &ws.briefs[0].line;
@@ -8391,9 +8399,14 @@ pub(super) mod tests {
         assert_eq!(servers(local, cx), Some(vec![]));
     }
 
-    /// Pane `id`'s name, as its header shows it.
+    /// What agents call pane `id` by.
     fn pane_name(view: &Entity<Workspace>, id: u64, cx: &mut VisualTestContext) -> String {
-        cx.update(|_, cx| view.read(cx).pane_label(id).to_string())
+        cx.update(|_, cx| view.read(cx).pane_handle(id, cx))
+    }
+
+    /// What the user reads for pane `id`, on its header and on cards.
+    fn label(view: &Entity<Workspace>, id: u64, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| view.read(cx).pane_label(id, cx).to_string())
     }
 
     /// The panes of the tab on screen, in the order of their ids.
@@ -8431,17 +8444,21 @@ pub(super) mod tests {
         };
         let none = format!("No pane of this tab is named \"nope\". Panes: {}.", listed(&names));
         assert_eq!(done(&view, close("nope"), cx), Outcome::error(none));
-        // Two of that name (the user's own rename takes any): theirs to pick from.
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(4, &names[1])));
-        let twins = [&names[..3], &names[1..2]].concat();
-        let two =
-            format!("Two panes of this tab are named \"{}\". Panes: {}.", names[1], listed(&twins));
-        assert_eq!(done(&view, close(&names[1]), cx), Outcome::error(two));
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(4, "Logs")));
+        // Two of that name (the user's own rename takes any): theirs to pick from, by handles that
+        // tell them apart.
+        for pane in [3, 4] {
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(pane, "Logs")));
+        }
+        let twins: Vec<String> = (1..=4).map(|id| pane_name(&view, id, cx)).collect();
+        assert!(twins[2] != twins[3], "{twins:?}");
+        let two = format!("Two panes of this tab are named \"logs\". Panes: {}.", listed(&twins));
+        assert_eq!(done(&view, close("logs"), cx), Outcome::error(two));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.unname(3)));
         assert_eq!(cards(&view, cx), 0, "nothing asked");
         // Any case; the card names it as its header does, and nothing closes before a click.
         let declined = asked(&view, close(&names[1].to_lowercase()), cx);
-        assert_eq!(card_up(&view, cx), (format!("Close pane {}?", names[1]), vec![], "Close"));
+        let shown = label(&view, 2, cx);
+        assert_eq!(card_up(&view, cx), (format!("Close pane {shown}?"), vec![], "Close"));
         assert_eq!(tab_panes(&view, cx), [1, 2, 3, 4]);
         click("No", cx);
         assert_eq!(declined.try_recv().unwrap(), Outcome::ok("The user declined."));
@@ -8498,14 +8515,13 @@ pub(super) mod tests {
         let order = cx.update(|_, cx| layout::panes(view.read(cx).tabs.active()));
         let names: Vec<String> = order.iter().map(|&id| pane_name(&view, id, cx)).collect();
         assert!(names.len() == 3 && names.contains(&started), "{names:?}");
-        let listed: Vec<&str> = context["panes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|p| p["name"].as_str())
-            .collect();
-        assert_eq!(listed, names);
-        assert_eq!(context["started_panes"][0]["name"], started.as_str());
+        let labels: Vec<String> = order.iter().map(|&id| label(&view, id, cx)).collect();
+        let listed = |key: &str| -> Vec<String> {
+            let panes = context["panes"].as_array().unwrap().iter();
+            panes.filter_map(|p| p[key].as_str().map(str::to_owned)).collect()
+        };
+        assert_eq!((listed("handle"), listed("name")), (names, labels));
+        assert_eq!(context["started_panes"][0]["handle"], started.as_str());
         // Without the setting it is a notice (#951), with it no card at all.
         let allow = serde_json::json!({CLOSE_PANE: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, allow));
@@ -8516,9 +8532,10 @@ pub(super) mod tests {
         assert_eq!(done(&view, close_of(1, &started), cx), allowed);
         assert_eq!((tab_panes(&view, cx), cards(&view, cx)), (vec![1, 2], 0));
         // What another agent started is not its to close without a click, nor its command to see.
-        let (_, theirs) = run(2, cx);
+        let (other, theirs) = run(2, cx);
         assert_eq!(done(&view, close_of(1, &theirs), cx), Outcome::ok(CARD_UP));
-        assert_eq!(card_up(&view, cx), (format!("Close pane {theirs}?"), vec![], "Close"));
+        let shown = label(&view, other, cx);
+        assert_eq!(card_up(&view, cx), (format!("Close pane {shown}?"), vec![], "Close"));
         click("No", cx);
         // The user typed into the next one: theirs now, and a click again.
         let (new, started) = run(1, cx);
@@ -8559,6 +8576,16 @@ pub(super) mod tests {
         })
     }
 
+    /// What [`notice_up`] says of pane `id` with `left` seconds to go.
+    fn closes_in(
+        view: &Entity<Workspace>,
+        id: u64,
+        left: u64,
+        cx: &mut VisualTestContext,
+    ) -> Option<String> {
+        Some(format!("Pane {} closes in {left} s", label(view, id, cx)))
+    }
+
     /// `time` passing for a notice (#951). Its cards up long enough first to take a click
     /// ([`ASK_GUARD`]), as the notice counts only then; between its ticks a frame comes only when
     /// something asked for one, a tick itself as in the app.
@@ -8582,13 +8609,13 @@ pub(super) mod tests {
         let heard = asked(&view, close_of(1, &name), cx);
         draw(cx);
         draw(cx);
-        assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 10 s")));
+        assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
         assert_eq!(card_up(&view, cx).1, [Line::from("echo hi")], "what runs there");
         assert!(cx.debug_bounds("agent-ask-1-Cancel").is_some(), "its Cancel");
         let yes = ["agent-ask-1-Close", "agent-ask-1-No"];
         assert!(yes.iter().all(|b| cx.debug_bounds(b).is_none()), "no other button");
         notice_time(CLOSE_NOTICE - NOTICE_TICK, cx);
-        assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 1 s")));
+        assert_eq!(notice_up(&view, cx), closes_in(&view, new, 1, cx));
         assert!(tab_panes(&view, cx).contains(&new) && heard.try_recv().is_err(), "not yet");
         notice_time(NOTICE_TICK, cx);
         let closed = Outcome::ok("The user did not cancel the notice: the pane is closed.");
@@ -8616,7 +8643,8 @@ pub(super) mod tests {
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(KEPT_BY_USER)));
         assert!(tab_panes(&view, cx).contains(&new) && cards(&view, cx) == 0, "kept");
         let again = asked(&view, close_of(1, &name), cx);
-        assert_eq!(card_up(&view, cx), (format!("Close pane {name}?"), vec![], "Close"));
+        let shown = label(&view, new, cx);
+        assert_eq!(card_up(&view, cx), (format!("Close pane {shown}?"), vec![], "Close"));
         assert_eq!(notice_up(&view, cx), None, "a question");
         notice_time(CLOSE_NOTICE + NOTICE_TICK, cx);
         assert!(tab_panes(&view, cx).contains(&new) && again.try_recv().is_err(), "no click");
@@ -8644,7 +8672,7 @@ pub(super) mod tests {
         draw(cx);
         cx.deactivate_window();
         notice_time(CLOSE_NOTICE * 2, cx);
-        assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 10 s")));
+        assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
         assert!(tab_panes(&view, cx).contains(&new) && heard.try_recv().is_err(), "behind");
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -8657,7 +8685,7 @@ pub(super) mod tests {
         crate::global_key::IN_FRONT.with(|front| front.set(false));
         notice_time(CLOSE_NOTICE * 2, cx);
         assert!(cx.update(|window, _| window.is_window_active()), "gpui's word alone");
-        assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 10 s")));
+        assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
         assert!(tab_panes(&view, cx).contains(&new) && heard.try_recv().is_err(), "locked");
         crate::global_key::IN_FRONT.with(|front| front.set(true));
         notice_time(CLOSE_NOTICE, cx);
@@ -8670,7 +8698,7 @@ pub(super) mod tests {
             trunkr_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {})
         });
         notice_time(CLOSE_NOTICE * 2, cx);
-        assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 10 s")));
+        assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
         assert!(tab_panes(&view, cx).contains(&new) && heard.try_recv().is_err(), "a dialog");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -8715,9 +8743,10 @@ pub(super) mod tests {
     fn close_pane_asks_for_what_is_not_the_agents_untouched_start(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        let question = |name: &str, cx: &mut VisualTestContext| {
-            let heard = asked(&view, close_of(1, name), cx);
-            assert_eq!(card_up(&view, cx).0, format!("Close pane {name}?"));
+        let question = |pane: u64, cx: &mut VisualTestContext| {
+            let (name, shown) = (pane_name(&view, pane, cx), label(&view, pane, cx));
+            let heard = asked(&view, close_of(1, &name), cx);
+            assert_eq!(card_up(&view, cx).0, format!("Close pane {shown}?"));
             assert_eq!(notice_up(&view, cx), None, "{name}: a question");
             notice_time(CLOSE_NOTICE + NOTICE_TICK, cx);
             assert!(heard.try_recv().is_err() && cards(&view, cx) == 1, "{name}: time answers");
@@ -8725,14 +8754,14 @@ pub(super) mod tests {
             assert_eq!(heard.try_recv(), Ok(Outcome::ok("The user declined.")));
         };
         // Another agent's start, and the user's own pane.
-        let (_, theirs) = run_by(&view, 2, here.path(), cx);
-        question(&theirs, cx);
-        question(&pane_name(&view, 2, cx), cx);
+        let (theirs, _) = run_by(&view, 2, here.path(), cx);
+        question(theirs, cx);
+        question(2, cx);
         // Typed into before the call.
-        let (new, typed) = run_by(&view, 1, here.path(), cx);
+        let (new, _) = run_by(&view, 1, here.path(), cx);
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(new, window, cx)));
         cx.simulate_keystrokes("a");
-        question(&typed, cx);
+        question(new, cx);
         // Typed into while its notice counts: the notice turns into a question.
         let (new, name) = run_by(&view, 1, here.path(), cx);
         let heard = asked(&view, close_of(1, &name), cx);
@@ -8754,10 +8783,10 @@ pub(super) mod tests {
             let ws = view.read(cx);
             layout::panes(ws.tabs.active()).into_iter().find(|&p| ws.is_browser(p)).unwrap()
         });
-        question(&pane_name(&view, page, cx), cx);
+        question(page, cx);
         let allow = serde_json::json!({CLOSE_PANE: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, allow));
-        question(&pane_name(&view, page, cx), cx);
+        question(page, cx);
         assert!(tab_panes(&view, cx).contains(&page));
     }
 
@@ -8773,15 +8802,13 @@ pub(super) mod tests {
         let notice = |by: u64, target: u64, command: String, cx: &mut VisualTestContext| {
             let started = Started { by, command: command.clone(), ..Default::default() };
             change(&view, cx, |ws, _, _| _ = ws.started.insert(target, started));
-            let name = pane_name(&view, target, cx);
+            let name = label(&view, target, cx);
             let card = Card::ClosePane { target, name, command: Some(command) };
             let (reply, outcome) = std::sync::mpsc::sync_channel(1);
             change(&view, cx, |ws, _, cx| ws.put_card(by, card, Some(reply), cx));
             outcome
         };
-        let title = |left: u64, cx: &mut VisualTestContext| {
-            Some(format!("Pane {} closes in {left} s", pane_name(&view, 2, cx)))
-        };
+        let title = |left: u64, cx: &mut VisualTestContext| closes_in(&view, 2, left, cx);
         // The last of a stack taller than the window.
         change(&view, cx, |ws, _, cx| {
             (6..=9).for_each(|p| ws.put_card(p, Card::CodexTools, None, cx))
@@ -8823,8 +8850,7 @@ pub(super) mod tests {
         let heard = notice(1, 3, long.join("\n"), cx);
         notice_time(CLOSE_NOTICE * 2, cx);
         assert!(cx.update(|_, cx| view.read(cx).ask_unread(1)), "its end was never on screen");
-        let name = pane_name(&view, 3, cx);
-        assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 10 s")));
+        assert_eq!(notice_up(&view, cx), closes_in(&view, 3, 10, cx));
         assert!(tab_panes(&view, cx).contains(&3) && heard.try_recv().is_err(), "unread");
     }
 
@@ -8855,10 +8881,11 @@ pub(super) mod tests {
             cx.update(|_, cx| view.read(cx).panes[&id].view.entity_id())
         };
         let old = terminal(id, cx);
+        let shown = label(&view, id, cx);
         let heard = asked(&view, replace(&name, "echo two"), cx);
         let ends = "What runs there now ends.".to_owned();
         let lines = plain(vec!["echo two".to_owned(), folder.display().to_string(), ends]);
-        assert_eq!(card_up(&view, cx), (format!("Restart pane {name}?"), lines, "Run"));
+        assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Run"));
         click("Run", cx);
         let again = "that pane started again and runs it; read_output shows the new run.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(format!("The user agreed: {again}"))));
@@ -8970,7 +8997,7 @@ pub(super) mod tests {
         assert_eq!(titles(cx), ["W1", "Tab 2"]);
         // A tab of one pane goes by that pane's name.
         let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).tabs.shown_title(1).into_owned())
+            cx.update(|_, cx| view.read(cx).tab_label(1, cx).to_string())
         };
         let none = format!("No open tab is named \"web\". Open tabs: \"W1\", \"{}\".", shown(cx));
         assert_eq!(done(&view, close(1, Some("web")), cx), Outcome::error(none));
@@ -9145,7 +9172,7 @@ pub(super) mod tests {
     /// one; a pane's, what the agent started there.
     #[test]
     fn a_close_card_says_what_ends() {
-        let key = Tabs::new(&[(1, PaneLaunch::default())], 1).tab_key(0).unwrap();
+        let key = Tabs::new(&[(1, PaneLaunch::default())]).tab_key(0).unwrap();
         let tab = |workspace, live| Card::CloseTab { key, title: "Api".into(), workspace, live };
         let (title, lines, act) = card_text(&tab(false, 0));
         assert_eq!((title.as_str(), lines.len(), act), ("Close tab Api?", 0, "Close"));
@@ -9167,7 +9194,7 @@ pub(super) mod tests {
     /// start still asks.
     #[test]
     fn a_card_that_always_asked_goes_through_on_its_own_allow_only() {
-        let key = Tabs::new(&[(1, PaneLaunch::default())], 1).tab_key(0).unwrap();
+        let key = Tabs::new(&[(1, PaneLaunch::default())]).tab_key(0).unwrap();
         let create = crate::wizard::Create {
             name: "api".into(),
             folder: "/w/api".into(),

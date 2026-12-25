@@ -322,7 +322,7 @@ mod tests {
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let none = || "none".to_owned();
-            let tabs = Tabs::new(&[(PANE, PaneLaunch::default())], PANE);
+            let tabs = Tabs::new(&[(PANE, PaneLaunch::default())]);
             let shell = Shell::start_pane(
                 Err(none()),
                 Some(none()),

@@ -9,6 +9,7 @@ pub mod chord_hints;
 pub mod chrome;
 pub mod claude_models;
 pub mod clock;
+pub mod command_name;
 pub mod confirmed_commands;
 pub mod contrast;
 pub mod dialog;

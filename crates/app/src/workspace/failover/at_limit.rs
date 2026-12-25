@@ -215,7 +215,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let line = format!("Limit reached. {}", reset_line(until, epoch_now_ms()));
-        self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+        self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
     }
 
     /// The card over pane `pane` announces the switch to `to` and counts from the start.
@@ -331,7 +331,7 @@ impl Workspace {
             None => format!("{} did not go on", agent_name(agent)),
         };
         let line = format!("Could not switch to {to}: {why}");
-        self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+        self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
         cx.notify();
     }
 
@@ -362,7 +362,7 @@ impl Workspace {
         self.failover.remove(&pane);
         if works && !told {
             let line = format!("Limit reached. Now on {to}");
-            self.say(Message::news(self.name_or_terminal(pane), line).pane(pane), cx);
+            self.say(Message::news(self.pane_label(pane, cx).to_string(), line).pane(pane), cx);
         }
         cx.notify();
     }

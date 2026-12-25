@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -82,6 +82,8 @@ struct Shared {
     /// it is a directory: the reader never waits for the disk.
     cwd: Mutex<Option<PathBuf>>,
     cwd_changed: AtomicBool,
+    /// When it did, the same folder too: Windows' shells do at each prompt.
+    prompt_at: Mutex<Option<SystemTime>>,
     /// The payloads of the Pulse lines (OSC 777) not yet taken, oldest first, still unparsed.
     pulse: Mutex<Vec<String>>,
     /// A program's last status report (OSC 7501, #759) not yet taken: each replaces the one before.
@@ -119,6 +121,7 @@ impl Shared {
             clipboard: Mutex::new(None),
             cwd_changed: AtomicBool::new(before.cwd.is_some()),
             cwd: Mutex::new(before.cwd),
+            prompt_at: Mutex::new(None),
             pulse: Mutex::new(Vec::new()),
             program: Mutex::new(None),
             replay: Mutex::new(Replay { before: before.since, ..Replay::default() }),
@@ -152,6 +155,7 @@ impl Shared {
             }
             7 => {
                 let Some(dir) = resolve_osc7(&osc.payload, hostname) else { return };
+                *self.prompt_at.lock().unwrap() = Some(SystemTime::now());
                 let mut cwd = self.cwd.lock().unwrap();
                 if cwd.as_ref() != Some(&dir) {
                     *cwd = Some(dir);
@@ -1053,6 +1057,12 @@ impl Terminal {
     /// ask that off the UI thread, the program picks the path.
     pub fn reported_cwd(&self) -> Option<PathBuf> {
         self.shared.cwd.lock().unwrap().clone()
+    }
+
+    /// When the shell last reported its folder: on Windows, where its prompt does, what it started
+    /// before runs beside it.
+    pub fn prompt_at(&self) -> Option<SystemTime> {
+        *self.shared.prompt_at.lock().unwrap()
     }
 
     /// Whether the reported folder changed since the last call.
@@ -2187,8 +2197,11 @@ mod tests {
         shared.take_osc(&osc, "box");
         assert!(shared.cwd_changed.swap(false, std::sync::atomic::Ordering::Relaxed));
         assert_eq!(*shared.cwd.lock().unwrap(), Some(std::path::absolute(dir.path()).unwrap()));
-        // The same folder again is no change; another host's changes nothing.
+        // The same folder again is no change, but a prompt; another host's changes nothing.
+        let prompt = shared.prompt_at.lock().unwrap().take();
+        assert!(prompt.is_some());
         shared.take_osc(&osc, "box");
+        assert!(shared.prompt_at.lock().unwrap().is_some());
         assert!(!shared.cwd_changed.load(std::sync::atomic::Ordering::Relaxed));
         let remote = super::Osc { number: 7, payload: format!("file://elsewhere{sep}{path}") };
         shared.take_osc(&remote, "box");

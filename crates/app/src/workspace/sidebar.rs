@@ -20,7 +20,7 @@ use trunkr_account::copy::SyncShown;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::layout::{Dir, PaneId, TabKey, and_more, is_new_title};
+use trunkr_core::layout::{Dir, PaneId, TabKey};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
 use trunkr_core::sidebar::{SidebarDrag, chosen_sidebar_width, sidebar_width_in};
 use trunkr_pulse::Key;
@@ -338,7 +338,7 @@ impl Workspace {
         // A card points at a pane of this tab, which lists no rows of its own (#688).
         let pointed = self.pointed_pane();
         let lit = !listing && pointed.is_some_and(|p| panes.contains(&p));
-        let title = self.row_title(index, panes, cx);
+        let title = self.tab_label(index, cx);
         let hover = hover_on(fill, t);
         let own = panes.to_vec();
         // Of one pane, it is told apart as that pane's row would be.
@@ -423,21 +423,6 @@ impl Workspace {
         rows
     }
 
-    /// The name of tab `index`: that of the block or the page it is or begins with, unless somebody
-    /// gave it one.
-    pub(super) fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
-        let title = self.tabs.shown_title(index);
-        let own = self.tabs.tab(index).is_some_and(|tab| {
-            tab.workspace_id.is_none() && (is_new_title(&title) || *title != tab.title)
-        });
-        match panes.first() {
-            Some(&first) if own && self.no_shell(first) && !self.tabs.user_named(first) => {
-                and_more(&self.row_label(first, cx), panes.len()).into_owned().into()
-            }
-            _ => title.into_owned().into(),
-        }
-    }
-
     /// Whether pane `id` is what the user is in: active, in the tab on screen, with nothing over
     /// the panes.
     fn is_active_row(&self, id: PaneId) -> bool {
@@ -454,16 +439,6 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)))?;
         Some(div().flex_none().child(state_mark(state, on, MARK, t)).into_any_element())
-    }
-
-    /// What pane `id`'s row calls it: a block by what it shows and a page by its title, as their
-    /// headers do.
-    fn row_label(&self, id: PaneId, cx: &App) -> SharedString {
-        match self.block_of(id) {
-            Some(block) => block.name().into(),
-            None if self.is_browser(id) => self.browser_title(id, cx),
-            None => self.pane_label(id),
-        }
     }
 
     /// A pane's row: a click shows its tab with it active, a double click also lets it fill the
@@ -495,7 +470,7 @@ impl Workspace {
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.unwrap_or(t.bg);
-        let label = self.row_label(id, cx);
+        let label = self.pane_label(id, cx);
         let word = self.state_in_words(id, cx);
         let own_window = detached.then(|| {
             icon(icons::WINDOW, 14.0)
@@ -1431,7 +1406,7 @@ mod scroll_tests {
             open_root: None,
             place: None,
         };
-        let tabs = Tabs::from_session((1..=30).map(tab).collect(), 29, 1).unwrap();
+        let tabs = Tabs::from_session((1..=30).map(tab).collect(), 29).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
             ws.boot = super::super::Boot::Gone;

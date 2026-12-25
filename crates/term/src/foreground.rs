@@ -1,4 +1,5 @@
-//! The folder a pane's program works in now, as the OS has it (#1036): most shells send no OSC 7,
+//! What runs in a pane's terminal ([`foreground_args`]), and the folder it works in now, as the OS
+//! has it (#1036): most shells send no OSC 7,
 //! so a `cd` would go unseen. Asked of the terminal's foreground process group's leader (what the
 //! user runs now, or the shell at its prompt), found from the shell's own process: the shell's
 //! folder when that leader cannot be read (ended, another user's after `sudo`). Unix only:
@@ -13,6 +14,32 @@ use std::path::PathBuf;
 pub fn foreground_cwd(pid: u32) -> Option<PathBuf> {
     let leader = sys::foreground_leader(pid).filter(|&p| p != pid);
     leader.and_then(sys::cwd).or_else(|| sys::cwd(pid))
+}
+
+/// The arguments of the program the shell `pid` runs in the terminal's foreground, its name first;
+/// `None` while that is the shell itself, or on Windows.
+pub fn foreground_args(pid: u32) -> Option<Vec<String>> {
+    let leader = sys::foreground_leader(pid).filter(|&p| p != pid)?;
+    sys::args(leader).filter(|args| !args.is_empty())
+}
+
+/// The arguments in `text`, a NUL behind each, at most `most` of them.
+#[cfg(any(unix, test))]
+fn split_args(text: &[u8], most: usize) -> Vec<String> {
+    let text = text.strip_suffix(b"\0").unwrap_or(text);
+    let args = text.split(|&b| b == 0).take(most);
+    args.map(|arg| String::from_utf8_lossy(arg).into_owned()).collect()
+}
+
+/// The arguments in what macOS tells of a process (`KERN_PROCARGS2`): how many there are, the
+/// program's path, NULs up to the next word, the arguments, then the environment.
+#[cfg(any(target_os = "macos", test))]
+fn told_args(told: &[u8]) -> Option<Vec<String>> {
+    let (count, rest) = told.split_first_chunk::<4>()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let rest = &rest[rest.iter().position(|&b| b == 0)?..];
+    let rest = &rest[rest.iter().position(|&b| b != 0)?..];
+    Some(split_args(rest, count))
 }
 
 #[cfg(target_os = "macos")]
@@ -32,6 +59,25 @@ mod sys {
             libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
         };
         (n == size && info.e_tpgid != 0 && info.e_tpgid != u32::MAX).then_some(info.e_tpgid)
+    }
+
+    pub fn args(pid: u32) -> Option<Vec<String>> {
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, libc::c_int::try_from(pid).ok()?];
+        // As much as a process may be started with, its environment too.
+        let mut told = vec![0u8; 1024 * 1024];
+        let mut size = told.len();
+        // SAFETY: `name` holds three numbers, `told` `size` writable bytes; nothing is written.
+        let failed = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                name.len() as libc::c_uint,
+                told.as_mut_ptr().cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if failed != 0 { None } else { super::told_args(told.get(..size)?) }
     }
 
     pub fn cwd(pid: u32) -> Option<PathBuf> {
@@ -66,6 +112,12 @@ mod sys {
         super::tpgid(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
     }
 
+    pub fn args(pid: u32) -> Option<Vec<String>> {
+        let told = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        // Empty: a thread of the kernel, or one that ended.
+        (!told.is_empty()).then(|| super::split_args(&told, usize::MAX))
+    }
+
     pub fn cwd(pid: u32) -> Option<PathBuf> {
         // A folder deleted under the process reads as "<path> (deleted)": the caller's look
         // whether it is a folder drops it.
@@ -78,6 +130,10 @@ mod sys {
     use std::path::PathBuf;
 
     pub fn foreground_leader(_: u32) -> Option<u32> {
+        None
+    }
+
+    pub fn args(_: u32) -> Option<Vec<String>> {
         None
     }
 
@@ -104,6 +160,15 @@ mod tests {
         assert_eq!(tpgid(stat), Some(5151));
         assert_eq!(tpgid("7 (sh) S 1 7 7 0 -1 4194560 0"), None);
         assert_eq!(tpgid("7 (sh) S 1"), None);
+    }
+
+    #[test]
+    fn a_programs_arguments_end_at_their_nuls() {
+        let told = b"npm\0run\0\0dev\0";
+        assert_eq!(split_args(told, usize::MAX), ["npm", "run", "", "dev"]);
+        let mac = [&3i32.to_ne_bytes()[..], b"/usr/bin/npm\0\0\0\0npm\0run\0dev\0KEY=x\0"].concat();
+        assert_eq!(told_args(&mac), Some(vec!["npm".into(), "run".into(), "dev".into()]));
+        assert_eq!((told_args(b"\x01"), told_args(b"\x01\0\0\0/bin")), (None, None));
     }
 
     /// This test's own process: no terminal to follow (or the runner's), but its folder.

@@ -48,6 +48,8 @@ pub struct Entry {
     pub kind: Kind,
     pub target: Target,
     pub title: String,
+    /// The title is the pane's name: it goes by the one it has now.
+    pub by_pane: bool,
     /// Where the pane is (`shop · fix/header`); empty for news about no pane.
     pub place: String,
     pub line: String,
@@ -85,7 +87,8 @@ impl Bell {
         self.news.retain(|e| !replaces(new, (e.kind, &e.target, &e.title, &e.line)));
         self.next += 1;
         let (id, place) = (self.next, clean(place, MAX_TITLE));
-        self.news.insert(0, Entry { id, kind, target, title, place, line, at: now, read });
+        let entry = Entry { id, kind, target, title, by_pane: false, place, line, at: now, read };
+        self.news.insert(0, entry);
         if self.news.len() > Self::CAP {
             let goes = self.news.iter().rposition(|e| e.read).unwrap_or(self.news.len() - 1);
             self.news.remove(goes);
@@ -104,6 +107,13 @@ impl Bell {
     pub fn read(&mut self, id: u64) {
         if let Some(entry) = self.news.iter_mut().find(|e| e.id == id) {
             entry.read = true;
+        }
+    }
+
+    /// The title of news `id` is its pane's name.
+    pub fn goes_by_pane(&mut self, id: u64) {
+        if let Some(entry) = self.news.iter_mut().find(|e| e.id == id) {
+            entry.by_pane = true;
         }
     }
 
@@ -169,6 +179,8 @@ pub struct Card<A> {
     pub kind: Kind,
     pub target: Target,
     pub title: String,
+    /// The title is the pane's name: it goes by the one it has now.
+    pub by_pane: bool,
     pub line: String,
     pub action: Option<(String, A)>,
     /// Shows until [`Stack::drop_key`] or its ×: what it says still holds.
@@ -185,7 +197,8 @@ impl<A> Card<A> {
         let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
         let clock = HoldClock::default();
         let (action, key, entry) = (None, None, None);
-        Card { id: 0, kind, target, title, line, action, key, entry, at: 0, clock }
+        let by_pane = false;
+        Card { id: 0, kind, target, title, by_pane, line, action, key, entry, at: 0, clock }
     }
 
     fn said(&self) -> Said<'_> {

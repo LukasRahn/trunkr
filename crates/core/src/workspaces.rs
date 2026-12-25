@@ -7,7 +7,7 @@
 //! the merge); readers test `== true`, so a malformed value from a peer never counts.
 
 use crate::shell::PaneLaunch;
-use crate::tree::{Node, children, is_split};
+use crate::tree::{Node, children, is_split, map_leaves};
 use crate::wizard::MAX_GRID;
 use crate::workspace_about;
 use serde_json::{Map, Value};
@@ -93,9 +93,22 @@ pub fn strip_agent_sessions(tree: &Node) -> Node {
     out
 }
 
+/// `tree` as a workspace keeps it: without its panes' conversations ([`strip_agent_sessions`]), the
+/// names those gave and the numbers the panes have in this window.
+pub fn kept_tree(tree: &Node) -> Node {
+    map_leaves(&strip_agent_sessions(tree), &|leaf| {
+        leaf.shift_remove("number");
+        let note = leaf.get("nameBy").filter(|note| note.get("name") == leaf.get("name"));
+        if note.is_some_and(|note| note["by"] == "title" || note["sid"].is_string()) {
+            leaf.shift_remove("name");
+            leaf.shift_remove("nameBy");
+        }
+    })
+}
+
 fn without_sessions(w: &Value) -> Value {
     let mut w = w.clone();
-    if let Some(tree) = w.get("tree").filter(|t| t.is_object()).map(strip_agent_sessions) {
+    if let Some(tree) = w.get("tree").filter(|t| t.is_object()).map(kept_tree) {
         w["tree"] = tree;
     }
     w
@@ -205,9 +218,9 @@ pub fn remove(config: &Config, id: &str) -> Config {
     workspace_about::prune(&with_list(config, kept))
 }
 
-/// The workspace's saved layout and name replaced, without session ids.
+/// The workspace's saved layout and name replaced, without what is of this window alone.
 pub fn sync_layout(config: &Config, id: &str, tree: &Node, name: &str) -> Config {
-    let tree = strip_agent_sessions(tree);
+    let tree = kept_tree(tree);
     map_one(config, id, |w| {
         w.insert("tree".into(), tree.clone());
         w.insert("name".into(), name.into());
@@ -446,6 +459,21 @@ mod tests {
         assert_eq!(list(&out).len(), 2);
         let no_children = json!({"type": "split", "id": "s", "children": "junk"});
         same(&strip_agent_sessions(&no_children), &no_children);
+        same(&kept_tree(&no_children), &no_children);
+    }
+
+    /// A name that came from a conversation is not a saved tab's: that opens without it.
+    #[test]
+    fn a_saved_tab_keeps_only_the_names_of_its_own() {
+        let leaf = |by: &str, sid: Value| {
+            let note = json!({"by": by, "name": "Fix login", "sid": sid});
+            json!({"type": "leaf", "id": "p", "name": "Fix login", "nameBy": note, "number": 3})
+        };
+        let name = |leaf: Value| kept_tree(&leaf).get("name").is_some();
+        assert!(!name(leaf("title", json!(SID))) && !name(leaf("agent", json!(SID))));
+        assert!(name(leaf("agent", Value::Null)) && name(leaf("user", Value::Null)));
+        let bare = json!({"type": "leaf", "id": "p"});
+        same(&kept_tree(&leaf("title", json!(SID))), &bare);
     }
 
     const SID: &str = "7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";

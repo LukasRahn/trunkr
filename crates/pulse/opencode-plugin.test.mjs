@@ -112,6 +112,28 @@ test("the lines name the pane's conversation, a subagent's work too", async () =
   ])
 })
 
+test('the title OpenCode gives a session comes with its lines', async () => {
+  const { hooks, out } = plugin()
+  const updated = (id, title, parentID) =>
+    hooks.event({ event: { type: 'session.updated', properties: { info: { id, title, parentID } } } })
+  await updated('ses_a', 'New session - 2026-12-25T10:00:00.000Z')
+  await hooks.event(status('ses_a', 'busy'))
+  await updated('ses_kid', 'Look around', 'ses_a')
+  await updated('ses_other', 'Another one')
+  await updated('ses_a', 'Fix the  login\nredirect')
+  await updated('ses_a', 'Fix the  login\nredirect')
+  await hooks.event(status('ses_a', 'idle'))
+  // Another session of the pane has its own.
+  await hooks.event(status('ses_other', 'busy'))
+  assert.deepEqual(lines(out).map((l) => [l.k, l.title]), [
+    ['ready', undefined],
+    ['thinking', undefined],
+    ['thinking', 'Fix the login redirect'],
+    ['done', 'Fix the login redirect'],
+    ['thinking', 'Another one']
+  ])
+})
+
 // The events OpenCode 1.18 gives while its provider refuses, as measured.
 test('a plan that is used up is a limit until an answer comes', async () => {
   const { hooks, out } = plugin()

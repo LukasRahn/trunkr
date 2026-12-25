@@ -347,7 +347,7 @@ impl Workspace {
             Say::Nothing => self.say_stays(pane, to, why, cx),
             Say::Continue => {
                 let line = format!("Could not switch to {to}: {why}");
-                self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+                self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
             }
         }
     }
@@ -361,7 +361,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let line = format!("Could not switch to {to}: {why}");
-        self.say(Message::failed(self.name_or_terminal(pane), line).pane(pane), cx);
+        self.say(Message::failed(self.pane_label(pane, cx).to_string(), line).pane(pane), cx);
     }
 
     /// What lies over pane `pane` while it is on its way.
