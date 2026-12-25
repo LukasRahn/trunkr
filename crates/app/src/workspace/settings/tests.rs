@@ -374,6 +374,22 @@ fn a_recording_row_keeps_the_way_back_from_ending_the_theme(cx: &mut gpui::TestA
     });
 }
 
+/// What fails on a page is said beside its title until the next press on it; with the page out of
+/// sight it is a message that leads there.
+#[gpui::test]
+fn a_failure_is_said_on_the_open_page_else_as_a_message(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let panel = tools_page(&view, cx);
+    let fail = |page: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| crate::workspace::page_failed(page, "No server", window, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| (panel.read(cx).problem.is_set(), view.read(cx).messages().len()))
+    };
+    assert_eq!(fail(Cat::Tools.label(), cx), (true, 0));
+    panel.update(cx, |p, cx| p.tried_again(cx));
+    assert_eq!(fail("Sync", cx), (false, 1), "another page's");
+}
+
 #[gpui::test]
 fn no_data_folder_offers_only_the_built_in_themes(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -382,7 +398,7 @@ fn no_data_folder_offers_only_the_built_in_themes(cx: &mut gpui::TestAppContext)
     assert_eq!(theme_labels(cx).0.len(), ThemeId::ALL.len() + 1, "the ten and Soft");
     cx.update(open_theme_folder);
     let said = cx.update(|window, cx| {
-        trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
+        trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_flash())
     });
     assert_eq!(said.as_deref(), Some("No data folder"));
 }
@@ -589,7 +605,7 @@ fn without_a_keystore_a_tool_that_always_asked_stays_on_ask(cx: &mut gpui::TestA
     cx.update(|_, cx| {
         // The test's window has no data folder: no keystore.
         assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 0, "the confirm stayed");
-        assert!(view.read(cx).overlay.read(cx).toast_showing(), "nothing said why");
+        assert!(view.read(cx).overlay.read(cx).flash_showing(), "nothing said why");
         assert!(!agent_tools::allowed(crate::config::settings(cx), tool));
     });
 }
@@ -605,7 +621,7 @@ fn allowing_a_tool_with_ssh_calls_takes_a_confirm(cx: &mut gpui::TestAppContext)
     let overlay = |cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| {
             let overlay = view.read(cx).overlay.read(cx);
-            (overlay.dialog_count(), overlay.toast_showing())
+            (overlay.dialog_count(), overlay.flash_showing())
         })
     };
     let state = |cx: &mut gpui::VisualTestContext| {

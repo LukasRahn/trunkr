@@ -1630,7 +1630,7 @@ pub(super) mod tests {
     }
 
     /// "Send to pane…" greys out what it cannot reach, and a row goes through the send, which
-    /// answers in a toast (#292).
+    /// answers in a flash (#292).
     #[gpui::test]
     fn send_to_pane_greys_out_what_it_cannot_reach(cx: &mut TestAppContext) {
         let greyed = |item: &MenuItem| matches!(item, MenuItem::Item { disabled: true, .. });
@@ -1662,7 +1662,7 @@ pub(super) mod tests {
         panel.update_in(cx, |p, window, cx| p.send_line("x".into(), 2, window, cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert!(view.read(cx).overlay.read(cx).toast_showing(), "the send never ran");
+            assert!(view.read(cx).overlay.read(cx).flash_showing(), "the send never ran");
         });
     }
 
@@ -1690,8 +1690,8 @@ pub(super) mod tests {
             cx.run_until_parked();
             cx.executor().advance_clock(std::time::Duration::from_millis(SUBMIT_GAP_MS));
             cx.run_until_parked();
-            // The toast's own words: one still up from the send before would pass as "a toast".
-            let said = cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast());
+            // Its own words: one still up from the send before would pass as "a flash".
+            let said = cx.update(|_, cx| view.read(cx).overlay.read(cx).last_flash());
             (cx.update(|_, cx| pane.read(cx).take_sent()), said.unwrap_or_default().to_string())
         };
         let refused = (String::new(), "Not sent: Claude's prompt is not on screen".to_owned());

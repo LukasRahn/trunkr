@@ -705,8 +705,8 @@ pub(super) mod tests {
         // The question names a document in Files.
         let file = trunkr_core::workspace_files::read_file(dir.path(), "a.md").unwrap();
         let doc = cx.update(|_, cx| view.read(cx).files.as_ref().unwrap().read(cx).doc_for_test());
-        doc.update_in(cx, |doc, window, cx| {
-            doc.show(dir.path().to_path_buf(), "a.md".into(), file, window, cx);
+        doc.update(cx, |doc, cx| {
+            doc.show(dir.path().to_path_buf(), "a.md".into(), file, cx);
             doc.type_text("x", cx);
         });
         assert!(!quit(&view, cx));

@@ -28,8 +28,8 @@ use trunkr_core::ssh::SshRef;
 use trunkr_sftp::fs::{MAX_LIST_ENTRIES, is_inside, name_allowed, remove_tree};
 use trunkr_sftp::{Fs, Listing, LocalFs, RemoteFs, Session};
 use trunkr_ui::{
-    MenuFamily, MenuItem, PromptOptions, ScrollArea, TextFieldEvent, TextInput, Tip, chrome,
-    confirm, hsla, open_menu, prompt, toast_refused,
+    MenuFamily, MenuItem, Pressed, Problem, PromptOptions, ScrollArea, TextFieldEvent, TextInput,
+    Tip, chrome, confirm, hsla, open_menu, prompt,
 };
 
 use super::{DraggedFiles, SftpWindow};
@@ -140,7 +140,10 @@ pub struct Column {
     /// Stops the deletes started at this side's place, all of them; `None` while none runs, and
     /// once the side shows another place (those deletes then run to their end).
     deleting: Option<Arc<AtomicBool>>,
-    error: Option<String>,
+    /// The folder asked for did not list: said until one does.
+    unlisted: Problem,
+    /// What the last action on this side's files failed at, said until the next one.
+    problem: Problem,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -239,7 +242,8 @@ impl Column {
             connected: None,
             config_hosts: read_config_hosts(),
             deleting: None,
-            error: None,
+            unlisted: Problem::default(),
+            problem: Problem::default(),
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _subs: subs,
@@ -427,8 +431,10 @@ impl Column {
                         let same = this.path == listing.path;
                         this.path = listing.path.clone();
                         this.listing = Some(listing);
-                        this.error = None;
+                        this.unlisted.clear();
                         if !same {
+                            // It was about the folder left.
+                            this.problem.clear();
                             this.sel = Selection::default();
                             this.scroll.set_offset(Point::default());
                             this.filter.update(cx, |f, cx| f.set_text("", cx));
@@ -441,7 +447,7 @@ impl Column {
                             this.lost(e.message, cx);
                         } else {
                             // It may name what the server sent (#921).
-                            this.error = Some(visible_name(&e.message));
+                            this.unlisted.set(visible_name(&e.message));
                             this.show_path(cx);
                             cx.notify();
                         }
@@ -477,6 +483,14 @@ impl Column {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.place.is_some() {
             self.navigate(self.path.clone(), false, cx);
+        }
+    }
+
+    /// A file of location `id` did not open: said on the side that shows the location.
+    pub fn not_opened(&mut self, id: &str, why: String, cx: &mut Context<Self>) {
+        if self.place.as_ref().is_some_and(|p| p.id == id) {
+            self.problem.set(why);
+            cx.notify();
         }
     }
 
@@ -575,21 +589,25 @@ impl Column {
         }
     }
 
-    /// Runs `op` on this side's file system off the UI thread; a failure is a toast, and the
-    /// folder is read again either way.
+    /// Runs `op` on this side's file system off the UI thread; a failure is said under
+    /// the path, and the folder is read again either way.
     fn run(
         &mut self,
-        window: &mut Window,
         cx: &mut Context<Self>,
         op: impl FnOnce(&dyn Fs) -> trunkr_sftp::Result<()> + Send + 'static,
     ) {
         let Some(place) = self.place.clone() else { return };
+        self.problem.clear();
+        cx.notify();
+        let id = place.id.clone();
         let task = cx.background_executor().spawn(async move { op(place.fs.as_ref()) });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let done = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if let Err(e) = done {
-                    toast_refused(window, cx, visible_name(&e.message));
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = done
+                    && this.place.as_ref().is_some_and(|p| p.id == id)
+                {
+                    this.problem.set(visible_name(&e.message));
                 }
                 // The last delete is over: an op lets go of its Stop when it returns.
                 if this.deleting.as_ref().is_some_and(|stop| Arc::strong_count(stop) == 1) {
@@ -621,15 +639,17 @@ impl Column {
             cancel_label: "Cancel".into(),
             validate: Some(std::rc::Rc::new(rule)),
         };
-        prompt(window, cx, opts, move |name, window, cx| {
+        prompt(window, cx, opts, move |name, _, cx| {
             let Some(name) = name else { return };
-            let _ =
-                this.update(cx, |this, cx| {
-                    let Some(path) = this.join(&name) else { return };
-                    this.run(window, cx, move |fs| {
+            let _ = this.update(cx, |this, cx| {
+                let Some(path) = this.join(&name) else { return };
+                this.run(
+                    cx,
+                    move |fs| {
                         if folder { fs.mkdir(&path) } else { fs.create_file(&path) }
-                    });
-                });
+                    },
+                );
+            });
         });
     }
 
@@ -652,11 +672,11 @@ impl Column {
             cancel_label: "Cancel".into(),
             validate: Some(std::rc::Rc::new(rule)),
         };
-        prompt(window, cx, opts, move |name, window, cx| {
+        prompt(window, cx, opts, move |name, _, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |this, cx| {
                 let Some(to) = this.join(&name) else { return };
-                this.run(window, cx, move |fs| fs.rename(&from, &to));
+                this.run(cx, move |fs| fs.rename(&from, &to));
             });
         });
     }
@@ -680,10 +700,9 @@ impl Column {
             cancel_label: "Cancel".into(),
             validate: Some(std::rc::Rc::new(rule)),
         };
-        prompt(window, cx, opts, move |text, window, cx| {
+        prompt(window, cx, opts, move |text, _, cx| {
             let Some(mode) = text.as_deref().and_then(parse_octal_mode) else { return };
-            let _ =
-                this.update(cx, |this, cx| this.run(window, cx, move |fs| fs.chmod(&path, mode)));
+            let _ = this.update(cx, |this, cx| this.run(cx, move |fs| fs.chmod(&path, mode)));
         });
     }
 
@@ -704,15 +723,15 @@ impl Column {
         let this = cx.weak_entity();
         let title = format!("Delete {what}?");
         let body = "Folders go with everything in them. This can’t be undone.";
-        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
+        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, _, cx| {
             if yes {
-                let _ = this.update(cx, |this, cx| this.remove(paths, window, cx));
+                let _ = this.update(cx, |this, cx| this.remove(paths, cx));
             }
         });
     }
 
     /// Deletes `paths` (folders with everything in them) until the foot's Stop.
-    fn remove(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         if self.place.is_none() {
             return;
         }
@@ -722,7 +741,7 @@ impl Column {
         }
         let stop = self.deleting.clone().unwrap_or_default();
         cx.notify();
-        self.run(window, cx, move |fs| {
+        self.run(cx, move |fs| {
             let stopped = || stop.load(Ordering::Relaxed);
             paths.iter().try_for_each(|p| remove_tree(fs, p, &stopped))
         });
@@ -951,7 +970,7 @@ impl Column {
         if d.side == self.side {
             // Onto a folder row of this side: moved there.
             if let Some(dir) = dir {
-                self.move_into(d.paths.to_vec(), dir, window, cx);
+                self.move_into(d.paths.to_vec(), dir, cx);
             }
             return;
         }
@@ -964,14 +983,8 @@ impl Column {
 
     /// Rows of this side dropped on folder `dir`: renamed into it, a taken name refused (the
     /// file system's rename never replaces), the folder itself and its own parents left out.
-    fn move_into(
-        &mut self,
-        paths: Vec<String>,
-        dir: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.run(window, cx, move |fs| {
+    fn move_into(&mut self, paths: Vec<String>, dir: String, cx: &mut Context<Self>) {
+        self.run(cx, move |fs| {
             for path in &paths {
                 let to = fs.join(&dir, &fs.basename(path));
                 if is_inside(fs, &dir, path, true) || fs.normalize(&to) == fs.normalize(path) {
@@ -1097,6 +1110,18 @@ impl Column {
             .child(Tip::new(("sftp-new-tip", self.side), new_tip, new))
             .child(Tip::new(("sftp-hidden-tip", self.side), hidden_tip, hidden))
             .child(boxed(self.filter.clone(), Some(110.0)))
+    }
+
+    /// Under the path: the folder that did not list, else the action that failed.
+    fn render_problem(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = if self.unlisted.is_set() { &self.unlisted } else { &self.problem };
+        let id = if self.side == 0 { "sftp-problem-left" } else { "sftp-problem-right" };
+        let clear = cx.listener(|this, _: &Pressed, _, cx| {
+            this.unlisted.clear();
+            this.problem.clear();
+            cx.notify();
+        });
+        shown.row(id, t, clear)
     }
 
     fn header_cell(
@@ -1479,10 +1504,9 @@ impl Column {
 
     fn render_foot(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let deleting = self.deleting.is_some();
-        let text = match (&self.view, &self.listing, &self.error) {
+        let text = match (&self.view, &self.listing) {
             _ if deleting => "Deleting\u{2026}".to_string(),
-            (View::List, _, Some(error)) => error.clone(),
-            (View::List, Some(l), None) => {
+            (View::List, Some(l)) => {
                 let n = self.rows.len();
                 let mut parts = vec![match self.sel.selected.len() {
                     0 => format!("{n} items"),
@@ -1516,7 +1540,6 @@ impl Column {
                 button,
             )
         });
-        let danger = self.error.is_some() && !deleting;
         div()
             .flex()
             .flex_none()
@@ -1525,7 +1548,7 @@ impl Column {
             .px(px(10.0))
             .py(px(4.0))
             .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(if danger { t.danger } else { t.text_faint }))
+            .text_color(hsla(t.text_faint))
             .child(trunkr_ui::cut_text(("sftp-foot", self.side), text).flex_1())
             .children(stop)
     }
@@ -1590,7 +1613,10 @@ impl Render for Column {
             // One card for both sides (the window's), split by a line (`.sf-pane + .sf-pane`).
             .when(self.side == 1, |d| d.border_l_1().border_color(hsla(t.border)))
             .child(self.render_top(&t, cx))
-            .when(matches!(self.view, View::List), |d| d.child(self.render_nav(&t, cx)))
+            .when(matches!(self.view, View::List), |d| {
+                let nav = self.render_nav(&t, cx);
+                d.child(nav).children(self.render_problem(&t, cx))
+            })
             .child(body)
             .when(matches!(self.view, View::List), |d| d.child(self.render_foot(&t, cx)))
     }
@@ -1767,9 +1793,9 @@ mod tests {
         let src = dirs[0].path().join("src");
         let paths = vec![src.to_string_lossy().into_owned()];
         // Stopped before the delete's thread gets its turn: nothing goes.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             left.update(cx, |c, cx| {
-                c.remove(paths, window, cx);
+                c.remove(paths, cx);
                 assert!(c.deleting.is_some(), "no Stop while it deletes");
             })
         });
@@ -1791,9 +1817,9 @@ mod tests {
         // delete: that Stop would be another place's.
         let paths = vec![src.to_string_lossy().into_owned()];
         let elsewhere = dirs[1].path().to_string_lossy().into_owned();
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             left.update(cx, |c, cx| {
-                c.remove(paths, window, cx);
+                c.remove(paths, cx);
                 c.show_local(Some(elsewhere), cx);
                 assert!(c.deleting.is_none(), "another place shows this one's Stop");
             })
@@ -1803,29 +1829,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn another_folder_starts_unfiltered(cx: &mut TestAppContext) {
+    fn another_folder_starts_afresh(cx: &mut TestAppContext) {
         let (win, cx, dirs) = two_sides(cx);
         let left = column(&win, 0, cx);
         cx.update(|_, cx| {
-            left.update(cx, |c, cx| c.filter.update(cx, |f, cx| f.set_text("src", cx)))
+            left.update(cx, |c, cx| {
+                c.problem.set("a.txt did not open");
+                c.filter.update(cx, |f, cx| f.set_text("src", cx));
+            })
         });
         cx.run_until_parked();
-        cx.update(|_, cx| assert_eq!(left.read(cx).order(), ["src"]));
+        cx.update(|_, cx| {
+            let c = left.read(cx);
+            assert!(c.order() == ["src"] && c.problem.is_set());
+        });
         let inner = dirs[0].path().join("src").to_string_lossy().into_owned();
         cx.update(|_, cx| left.update(cx, |c, cx| c.navigate(inner, true, cx)));
         cx.run_until_parked();
         cx.update(|_, cx| {
             let c = left.read(cx);
             assert_eq!(c.filter.read(cx).text(), "", "the filter stayed");
+            assert!(!c.problem.is_set(), "what went wrong in the folder left stayed");
             assert_eq!(c.order(), ["b.txt"]);
         });
-    }
-
-    fn last_toast(cx: &mut VisualTestContext) -> String {
-        let said = cx.update(|window, cx| {
-            trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
-        });
-        said.expect("a toast").to_string()
     }
 
     /// The name in `text` with its controls as marks: nothing reordered, no line broken.
@@ -1844,12 +1870,13 @@ mod tests {
         let odd = dirs[0].path().join("x\u{202e}y\nz").to_string_lossy().into_owned();
         cx.update(|_, cx| left.update(cx, |c, cx| c.navigate(odd.clone(), false, cx)));
         cx.run_until_parked();
-        shows_marks(&cx.update(|_, cx| left.read(cx).error.clone()).expect("it listed after all"));
+        let said = |p: &Problem| p.text().expect("no problem said").to_owned();
+        shows_marks(&cx.update(|_, cx| said(&left.read(cx).unlisted)));
 
         let action = move |fs: &dyn Fs| fs.list(&odd, 1).map(drop);
-        cx.update(|window, cx| left.update(cx, |c, cx| c.run(window, cx, action)));
+        cx.update(|_, cx| left.update(cx, |c, cx| c.run(cx, action)));
         cx.run_until_parked();
-        shows_marks(&last_toast(cx));
+        shows_marks(&cx.update(|_, cx| said(&left.read(cx).problem)));
 
         // A file whose folder goes while it is open: the save fails with its path.
         let folder = dirs[0].path().join("f\u{202e}d");
@@ -1863,8 +1890,8 @@ mod tests {
         let overwrite = Some(trunkr_core::file_stamp::SaveExpect::Overwrite);
         cx.update(|window, cx| editor.update(cx, |e, cx| e.save(overwrite, window, cx)));
         cx.run_until_parked();
-        let said = last_toast(cx);
-        assert!(said.contains("a.txt"), "the save's own toast, not the action's: {said:?}");
+        let said = cx.update(|_, cx| editor.read(cx).problem_text()).expect("no problem said");
+        assert!(said.contains("a.txt"), "the save's own problem: {said:?}");
         shows_marks(&said);
     }
 }

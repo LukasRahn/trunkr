@@ -11,7 +11,7 @@ use trunkr_ui::{
     Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, ForcedState, IconButton,
     IconKind, ListRow, MenuFamily, MenuItem, OverlayHost, PickerRow, Problem, ScrollArea, Select,
     SelectEvent, Size, Switch, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
-    confirm, flash, flash_refused, hsla, info_tip, open_dialog, open_menu, prompt, toast, ui_font,
+    confirm, flash, flash_refused, hsla, info_tip, open_dialog, open_menu, prompt, ui_font,
 };
 
 actions!(
@@ -20,8 +20,6 @@ actions!(
         FocusField,
         FocusArea,
         ScrollListToEnd,
-        ShowToast,
-        ShowLongToast,
         ShowFlash,
         FocusInfo,
         OpenContextMenu,
@@ -158,21 +156,8 @@ impl Gallery {
         window.focus(&self.fields[0].focus_handle(cx), cx);
     }
 
-    fn show_toast(&mut self, _: &ShowToast, window: &mut Window, cx: &mut Context<Self>) {
-        toast(window, cx, "Copied 12 chars");
-    }
-
     fn show_flash(&mut self, _: &ShowFlash, window: &mut Window, cx: &mut Context<Self>) {
         flash_refused(window, cx, "No room for another pane here");
-    }
-
-    fn show_long_toast(&mut self, _: &ShowLongToast, window: &mut Window, cx: &mut Context<Self>) {
-        toast(
-            window,
-            cx,
-            "Workspace “trunkr” saved. Its panes start in the same folder with the same \
-             command the next time it opens.",
-        );
     }
 
     fn open_context_menu(
@@ -743,8 +728,6 @@ impl Render for Gallery {
             .on_action(cx.listener(Self::focus_field))
             .on_action(cx.listener(Self::focus_area))
             .on_action(cx.listener(Self::scroll_list_to_end))
-            .on_action(cx.listener(Self::show_toast))
-            .on_action(cx.listener(Self::show_long_toast))
             .on_action(cx.listener(Self::show_flash))
             .on_action(cx.listener(Self::focus_info))
             .on_action(cx.listener(Self::open_context_menu))

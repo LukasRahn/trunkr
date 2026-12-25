@@ -427,7 +427,7 @@ impl Render for AdminPage {
                     .size(Size::Compact)
                     .on_press(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        trunkr_ui::toast(window, cx, "Copied");
+                        trunkr_ui::flash(window, cx, "Copied");
                     });
                 invites.push(list_row(None, code.clone(), String::new(), true, copy, &t));
             }

@@ -15,7 +15,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Global, Task};
-use trunkr_account::transport::{HttpTransport, Method, Request, Transport};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::agent_tools::{HELPER_VAR, Outcome, SOCK_VAR, TOKEN_VAR};
 use trunkr_core::clock::epoch_now_ms;
@@ -26,6 +25,7 @@ use trunkr_core::mcp_library::{
 };
 use trunkr_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
 use trunkr_core::names;
+use trunkr_mcp::http::Address;
 use trunkr_process::{Io, Launch, spawn};
 use trunkr_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
 use trunkr_update::updater::{Fetch, HttpFetch};
@@ -347,10 +347,7 @@ pub fn locked(cx: &App) -> Task<HashSet<String>> {
     let servers = servers(cx);
     let open = opener(cx);
     cx.background_executor().spawn(async move {
-        let keyed = servers.into_iter().filter(|s| {
-            matches!(&s.run,
-            Run::Program { secrets, .. } if !secrets.is_empty())
-        });
+        let keyed = servers.into_iter().filter(|s| !s.secrets().is_empty());
         let shut = keyed.filter(|s| told(s, &open).is_error);
         shut.map(|s| s.id).collect()
     })
@@ -362,10 +359,10 @@ fn told(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Outcome {
     library::spawn_reply(&[live], &[], &library::spawn_args(&server.id), open)
 }
 
-/// The test after an install or an edit: a program is started once, so that its row says at once
-/// whether it works. An address is the agent's to reach, and a test's window starts nothing.
+/// The test after an install or an edit, so that its row says at once whether it works. A test's
+/// window starts nothing and asks nobody.
 pub fn check(cx: &mut App, server: &Server) {
-    if !cfg!(test) && matches!(server.run, Run::Program { .. }) {
+    if !cfg!(test) {
         test(cx, server);
     }
 }
@@ -376,7 +373,7 @@ pub fn ask_addresses(cx: &mut App) {
     if cfg!(test) {
         return;
     }
-    let online = servers(cx).into_iter().filter(|s| s.on && matches!(s.run, Run::Url(_)));
+    let online = servers(cx).into_iter().filter(|s| s.on && s.is_online());
     for server in online.collect::<Vec<_>>() {
         if cx.default_global::<McpTests>().asked.insert(server.id.clone()) {
             test(cx, &server);
@@ -384,14 +381,14 @@ pub fn ask_addresses(cx: &mut App) {
     }
 }
 
-/// The user's Test on `server`: it is started as an agent's helper would start it and asked for
-/// its tools, on a thread of its own, and the row says what came of it. One test of a server at
+/// The user's Test on `server`: it is started, or spoken to at its address, as an agent's helper
+/// would do it, and asked for its tools, on a thread of its own, and the row says what came of it. One test of a server at
 /// a time.
 pub fn test(cx: &mut App, server: &Server) {
     let open = opener(cx);
     let server = server.clone();
     test_with(cx, &server.id.clone(), move || match &server.run {
-        Run::Url(url) => test_address(url),
+        Run::Url { url, .. } => test_address(url, &server, &open),
         Run::Program { .. } => test_program(&server, &open),
     });
 }
@@ -438,34 +435,27 @@ pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 
     .detach();
 }
 
-/// How long an address has to answer, and how many are asked at a time.
+/// How long an address has for each answer, and how many are asked at a time.
 const ADDRESS_WAIT: Duration = Duration::from_secs(10);
 const ADDRESSES_AT_ONCE: usize = 4;
 
-/// Whether an address answers one `initialize`: its tools are behind a sign-in that is the
-/// agent's own.
-fn test_address(url: &str) -> Verdict {
+/// An address's test: asked for its tools with its opened keys, as the helper would send them.
+fn test_address(url: &str, server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
+    let told = told(server, open);
+    let address = match library::parse_spawn(&told.text).filter(|_| !told.is_error) {
+        Some(Spawn::Http { url, headers, until }) => Address { url, headers, until },
+        // An agent speaks to it itself.
+        Some(Spawn::Nothing) => Address { url: url.to_owned(), headers: Vec::new(), until: None },
+        Some(Spawn::SignIn(_)) => return Verdict::SignIn,
+        _ => return Verdict::Failed(probe::one_line(&told.text)),
+    };
     type Slots = (async_channel::Sender<()>, async_channel::Receiver<()>);
     static SLOTS: LazyLock<Slots> = LazyLock::new(|| async_channel::bounded(ADDRESSES_AT_ONCE));
     let (taken, free) = &*SLOTS;
     let _ = taken.send_blocking(());
-    let verdict = ask_address(url);
+    let verdict = trunkr_mcp::probe::test(&address, ADDRESS_WAIT);
     let _ = free.try_recv();
     verdict
-}
-
-fn ask_address(url: &str) -> Verdict {
-    let body: serde_json::Value = serde_json::from_str(&probe::initialize()).unwrap_or_default();
-    let (url, body) = (url.to_owned(), Some(body));
-    let timeout = Some(ADDRESS_WAIT);
-    let request = Request { method: Method::Post, url, token: None, body, timeout };
-    // A server on this computer answers in plain http, which a release build's own transport
-    // refuses (#908); `url_ok` let only such an address be http.
-    let transport = match trunkr_core::browser_pane::is_local_url(&request.url) {
-        true => HttpTransport::local(),
-        false => HttpTransport::new(),
-    };
-    probe::address_verdict(transport.send(&request).status)
 }
 
 /// A program's test: started with its variables and opened keys, asked `initialize` and

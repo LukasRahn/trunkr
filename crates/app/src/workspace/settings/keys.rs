@@ -10,9 +10,7 @@ use trunkr_core::keybindings::{
     record_verdict, reset_binding, set_binding,
 };
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{
-    Button, ButtonVariant, IconButton, IconKind, Size, Tip, agree, hsla, info_tip, toast_refused,
-};
+use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, agree, hsla, info_tip};
 
 use super::rows::{card, heading, icheck, irow, note_row, seg, spot};
 use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
@@ -178,6 +176,7 @@ impl SettingsPanel {
     ) {
         let Some(action) = self.recording else { return };
         cx.stop_propagation();
+        self.problem.clear();
         let k = &e.keystroke;
         let m = &k.modifiers;
         let plain = !(m.control || m.alt || m.shift || m.platform);
@@ -200,7 +199,7 @@ impl SettingsPanel {
         match record_verdict(&chord, action, &bindings, MAC) {
             Verdict::Same => self.recording = None,
             // The row keeps recording, for another try.
-            Verdict::Refuse(why) => toast_refused(window, cx, refusal_text(why, &chord)),
+            Verdict::Refuse(why) => self.problem.set(refusal_text(why, &chord)),
             Verdict::Ok => {
                 self.recording = None;
                 edit_settings(cx, |s| set_binding(s, action, Some(&chord)));
@@ -288,7 +287,7 @@ fn key_caps(chord: &str, overridden: bool, t: &ChromeTheme) -> Div {
     })
 }
 
-/// Why a shortcut is refused, shown as a toast.
+/// Why a shortcut is refused: the page says it until the next key.
 fn refusal_text(why: Refusal, chord: &str) -> String {
     match why {
         Refusal::WinKey => "The Windows key belongs to the system.".into(),

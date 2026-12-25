@@ -29,8 +29,8 @@ pub enum Speed {
     Fast,
 }
 
-/// Which way an element moves as it comes in: a card drops in from above, a wizard step and a toast
-/// rise from below.
+/// Which way an element moves as it comes in: a card drops in from above, a wizard step
+/// rises from below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Above,
@@ -156,7 +156,7 @@ pub struct Curve {
 
 impl Curve {
     pub const LINEAR: Curve = Curve::new(0.0, 0.0, 1.0, 1.0);
-    /// CSS `ease`: hover and active states, the wizard, the toast.
+    /// CSS `ease`: hover and active states, the wizard.
     pub const EASE: Curve = Curve::new(0.25, 0.1, 0.25, 1.0);
     /// CSS `ease-out`: the entrances.
     pub const EASE_OUT: Curve = Curve::new(0.0, 0.0, 0.58, 1.0);

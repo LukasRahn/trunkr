@@ -244,22 +244,23 @@ impl<A> Default for Stack<A> {
 impl<A> Stack<A> {
     pub const VISIBLE: usize = 3;
 
-    /// Shows `card` on top. It replaces the one with its key, about its pane or saying the same,
-    /// in place while the pointer is on that one: what somebody reads does not jump away. Returns
-    /// its id.
+    /// Shows `card` on top, or right under the one the pointer is on: what somebody reads or is
+    /// about to press does not jump away. It replaces the one with its key, about its pane or
+    /// saying the same, in place while the pointer is on any. Returns its id.
     pub fn show(&mut self, mut card: Card<A>, now: u64) -> u64 {
         let goes = |old: &Card<A>, new: &Card<A>| match (&old.key, &new.key) {
             (None, None) => replaces(new.said(), old.said()),
             (a, b) => a == b,
         };
         let replaced = self.cards.iter().position(|c| goes(c, &card));
-        let mut place = 0;
+        let pointed = self.cards.iter().position(|c| c.clock.hovered());
+        let mut place = pointed.map_or(0, |at| at + 1);
         card.at = now;
         match replaced {
             Some(old) => {
                 let was = self.cards.remove(old);
                 (card.id, card.clock) = (was.id, was.clock);
-                if card.clock.hovered() {
+                if pointed.is_some() {
                     (place, card.at) = (old, was.at);
                 }
                 // News about a pane takes the place of two.
@@ -363,6 +364,80 @@ impl<A> Stack<A> {
             if !shows {
                 card.clock.hover(false, now);
             }
+        }
+    }
+}
+
+/// Where the messages stand in their column, from the top down. One that goes leaves its room: the
+/// others stay where they are, so no second click presses the next one's button. A new one on top
+/// starts the column anew.
+#[derive(Default)]
+pub struct Column {
+    spots: Vec<Spot>,
+}
+
+/// A message's room in the [`Column`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub id: u64,
+    /// How high it was drawn last; about one before that.
+    pub high: f32,
+    /// Its message went: the room stays empty.
+    pub gone: bool,
+}
+
+impl Column {
+    /// Between two messages.
+    pub const GAP: f32 = 8.0;
+    /// About how high one is.
+    const ONE: f32 = 60.0;
+
+    /// Takes the messages on screen now, newest first. Returns how much lower the column begins
+    /// for the ones gone from its top.
+    pub fn settle(&mut self, ids: &[u64]) -> f32 {
+        let before = std::mem::take(&mut self.spots);
+        let mut rest = ids.iter().copied().peekable();
+        for spot in &before {
+            let gone = !ids.contains(&spot.id);
+            // A newer one stands here: from here on the column is anew.
+            if !gone && rest.next_if_eq(&spot.id).is_none() {
+                self.drop_end();
+                break;
+            }
+            self.spots.push(Spot { gone, ..*spot });
+        }
+        if self.spots.iter().all(|s| s.gone) {
+            self.spots.clear();
+        }
+        let first = self.spots.iter().take_while(|s| s.gone).count();
+        let lower = self.spots.drain(..first).map(|s| s.high + Self::GAP).sum();
+        self.spots.extend(rest.map(|id| {
+            let high = before.iter().find(|s| s.id == id).map_or(Self::ONE, |s| s.high);
+            Spot { id, high, gone: false }
+        }));
+        self.drop_end();
+        lower
+    }
+
+    /// The room after the last message is nobody's.
+    fn drop_end(&mut self) {
+        while self.spots.pop_if(|s| s.gone).is_some() {}
+    }
+
+    pub fn spots(&self) -> &[Spot] {
+        &self.spots
+    }
+
+    /// From the first message's top to the last one's bottom.
+    pub fn high(&self) -> f32 {
+        let gaps = self.spots.len().saturating_sub(1) as f32 * Self::GAP;
+        self.spots.iter().map(|s| s.high).sum::<f32>() + gaps
+    }
+
+    /// Message `id` was drawn `high`.
+    pub fn drawn(&mut self, id: u64, high: f32) {
+        if let Some(spot) = self.spots.iter_mut().find(|s| s.id == id) {
+            spot.high = high;
         }
     }
 }
@@ -497,6 +572,50 @@ mod tests {
 
     fn shown(stack: &Stack<()>) -> Vec<&str> {
         stack.visible().iter().map(|c| c.title.as_str()).collect()
+    }
+
+    /// When the first of two goes, the second stays where it is, and one that
+    /// waited comes in below. Only a new one on top starts the column anew.
+    #[test]
+    fn no_message_moves_up_when_another_goes() {
+        let mut column = Column::default();
+        let ids = |c: &Column| c.spots().iter().map(|s| (s.id, s.gone)).collect::<Vec<_>>();
+        assert_eq!(column.settle(&[3, 2, 1]), 0.0);
+        column.drawn(3, 50.0);
+        column.drawn(2, 70.0);
+        // The first goes: the column begins lower by its room, and a waiting one comes in below.
+        assert_eq!(column.settle(&[2, 1, 9]), 58.0);
+        assert_eq!(ids(&column), [(2, false), (1, false), (9, false)]);
+        // One in the middle leaves its room, the last one none.
+        assert_eq!(column.settle(&[2, 9]), 0.0);
+        assert_eq!(ids(&column), [(2, false), (1, true), (9, false)]);
+        assert_eq!(column.high(), 70.0 + 60.0 + 60.0 + 2.0 * Column::GAP);
+        // The next top one goes: its room and the empty one under it.
+        assert_eq!(column.settle(&[9]), 70.0 + 60.0 + 2.0 * Column::GAP);
+        // New on top: no room is kept, a height is.
+        column.drawn(9, 44.0);
+        assert_eq!(column.settle(&[10, 9]), 0.0);
+        assert_eq!((ids(&column), column.high()), (vec![(10, false), (9, false)], 112.0));
+        // All gone: the next one begins at the top.
+        assert_eq!(column.settle(&[11]), 0.0);
+        assert_eq!(column.settle(&[]), 0.0);
+        assert!(column.spots().is_empty());
+    }
+
+    #[test]
+    fn a_new_message_comes_in_under_the_one_the_pointer_is_on() {
+        let mut stack = Stack::default();
+        let a = stack.show(card(Kind::Done, "a"), 1);
+        stack.show(card(Kind::Done, "b"), 2);
+        stack.hover(a, true, 3);
+        stack.show(card(Kind::Done, "c"), 4);
+        assert_eq!(shown(&stack), ["b", "a", "c"]);
+        // One that was up already is told anew where it stands.
+        stack.show(card(Kind::Done, "b"), 5);
+        assert_eq!(shown(&stack), ["b", "a", "c"]);
+        stack.hover(a, false, 6);
+        stack.show(card(Kind::Done, "d"), 7);
+        assert_eq!(shown(&stack), ["d", "b", "a"]);
     }
 
     fn expired(stack: &mut Stack<()>, now: u64) -> Vec<String> {

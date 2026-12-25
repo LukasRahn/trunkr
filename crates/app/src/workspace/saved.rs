@@ -27,9 +27,9 @@ use trunkr_core::tree::{
 };
 use trunkr_core::wizard::{saved_panes, ssh_ref_json};
 use trunkr_core::workspaces::{self, MAX_PANES};
-use trunkr_ui::{CheckText, PromptOptions, flash, flash_refused, prompt, toast_refused};
+use trunkr_ui::{CheckText, PromptOptions, flash, flash_refused, prompt};
 
-use super::{EditWorkspace, NewWorkspacePane, OpenWorkspace, Workspace};
+use super::{EditWorkspace, Message, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
 use crate::launch::Launcher;
 use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
@@ -95,7 +95,6 @@ impl Workspace {
         &mut self,
         pane: PaneId,
         name: &str,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
@@ -103,7 +102,7 @@ impl Workspace {
         let error = saved_config(cx)
             .and_then(|config| workspaces::linked_tab_name_error(&config, id, name));
         if let Some(message) = error {
-            toast_refused(window, cx, message);
+            self.say(Message::failed("Project", message), cx);
             return;
         }
         self.tabs.rename_tab(index, name);
@@ -136,7 +135,7 @@ impl Workspace {
         let Some(config) = saved_config(cx) else { return };
         // A row from before it went (Home, the picker).
         let Some(w) = workspaces::find(&config, id) else {
-            toast_refused(window, cx, super::home::GONE);
+            self.say(Message::failed("Project", super::home::GONE), cx);
             return;
         };
         // Nothing of it could start: its place says so, with "Find folder…". It is looked for
@@ -189,7 +188,7 @@ impl Workspace {
             return;
         }
         if leaves > max {
-            toast_refused(window, cx, format!("Opened {max} of {leaves} panes"));
+            self.say(Message::news("Project", format!("Opened {max} of {leaves} panes")), cx);
         }
         self.remember_layout(id);
         // Left out of the baseline, so the next commit saves them and a reopen re-attaches.
@@ -1113,7 +1112,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.tabs.count(), 1);
-            assert!(ws.overlay.read(cx).toast_showing(), "nothing said");
+            assert_eq!(ws.messages(), [("Project".into(), super::super::home::GONE.into())]);
         });
     }
 
@@ -1548,13 +1547,12 @@ pub(super) mod tests {
             cx.global_mut::<AppConfig>().0.config["workspaces"][1]["tree"] =
                 json!({"type": "split", "id": "s", "direction": "row", "children": leaves});
         });
-        // Asked at once: the toast shows for about a second of the real clock.
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.open_at_most("b", 3, window, cx));
             let ws = view.read(cx);
             let tab = ws.tabs.tab(ws.tabs.tab_of_workspace("b").expect("not opened")).unwrap();
             assert_eq!(trunkr_core::layout::panes(&tab.tree).len(), 3);
-            assert!(ws.overlay.read(cx).toast_showing(), "nothing said");
+            assert_eq!(ws.messages(), [("Project".into(), "Opened 3 of 4 panes".into())]);
         });
         cx.run_until_parked();
     }

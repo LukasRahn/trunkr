@@ -1,5 +1,5 @@
-//! The layer over a window's content that holds what floats: the toast, a flash, a tooltip, a
-//! menu, the open list of a select, dialogs. One per window; the window's root view creates it and
+//! The layer over a window's content that holds what floats: a flash, a tooltip, a menu, the
+//! open list of a select, dialogs. One per window; the window's root view creates it and
 //! draws it as its last child, so anything in the window can show something through it.
 //!
 //! The layer must be a sibling of the element that carries the window's key context, not inside
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnimationExt, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, FocusHandle,
     Global, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px, relative,
+    Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::placement::Align;
@@ -23,7 +23,7 @@ use trunkr_core::timers::HoldClock;
 use crate::dialog::DialogView;
 use crate::flash::Flash;
 use crate::menu::{self, MenuFamily, MenuItem, MenuState};
-use crate::motion::{self, Curve, Side};
+use crate::motion::{self, Curve};
 use crate::popup::{Place, Popup};
 use crate::{chrome, hsla, shadow, ui_font};
 
@@ -31,7 +31,7 @@ use crate::{chrome, hsla, shadow, ui_font};
 /// targets of a popup nested in a dialog (a select's list) over everything of the dialog's round,
 /// whatever its priority, so a popup that can open inside a dialog must also be drawn over the
 /// dialogs, or it takes the clicks where the dialog is seen.
-const TOAST: usize = 1;
+///
 /// The first dialog; the n-th one opened is drawn at `DIALOGS + n`.
 const DIALOGS: usize = 10;
 /// Menus, a select's open list and (one higher) flashes and tooltips: over every dialog.
@@ -69,16 +69,6 @@ struct Hosts(HashMap<WindowId, WeakEntity<OverlayHost>>);
 
 impl Global for Hosts {}
 
-struct ToastState {
-    text: SharedString,
-    /// It says something was refused or failed: a dot in front, so it does not look like a
-    /// success (#394).
-    refused: bool,
-    clock: HoldClock,
-    /// Counts messages, so each one fades in anew.
-    seq: usize,
-}
-
 /// What a tooltip says, the widest it gets in px, and, for one of a column, where that is.
 #[derive(PartialEq)]
 pub(crate) struct TipText {
@@ -106,7 +96,6 @@ type Home = Rc<dyn Fn() -> Option<Bounds<Pixels>>>;
 
 #[derive(Default)]
 pub struct OverlayHost {
-    toast: Option<ToastState>,
     flash: Option<Flash>,
     /// Where the window's last press was; a key since then forgets it.
     last_press: Option<Point<Pixels>>,
@@ -376,6 +365,11 @@ impl OverlayHost {
         self.dialogs.last().map(|(_, dialog)| dialog.read(cx).title.clone())
     }
 
+    /// What the top dialog says went wrong at the last try ([`crate::open_work`]), for a check.
+    pub fn top_dialog_problem<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.dialogs.last()?.1.read(cx).problem.text()
+    }
+
     /// The top dialog's text under its title, for a check of its words.
     pub fn top_dialog_body(&self, cx: &App) -> Option<SharedString> {
         self.dialogs.last().and_then(|(_, dialog)| dialog.read(cx).body.clone())
@@ -395,16 +389,6 @@ impl OverlayHost {
     /// Which menu is open, if one is: each has a number of its own.
     pub fn open_menu_id(&self) -> Option<usize> {
         self.menu.as_ref().map(|_| self.menu_seq)
-    }
-
-    /// Whether the toast is up (not while it fades out).
-    pub fn toast_showing(&self) -> bool {
-        self.toast.as_ref().is_some_and(|t| t.clock.visible(mono_ms()))
-    }
-
-    /// What the last toast said, up or gone.
-    pub fn last_toast(&self) -> Option<SharedString> {
-        self.toast.as_ref().map(|t| t.text.clone())
     }
 
     /// Whether a flash is up.
@@ -524,39 +508,6 @@ impl OverlayHost {
         .detach();
     }
 
-    fn show_toast(&mut self, text: SharedString, refused: bool, cx: &mut Context<Self>) {
-        let seq = self.toast.as_ref().map_or(0, |t| t.seq + 1);
-        let mut clock = self.toast.take().map(|t| t.clock).unwrap_or_default();
-        clock.show(mono_ms(), &text);
-        self.toast = Some(ToastState { text, refused, clock, seq });
-        self.repaint_at_deadline(cx);
-        cx.notify();
-    }
-
-    fn hover_toast(&mut self, inside: bool, cx: &mut Context<Self>) {
-        if let Some(t) = &mut self.toast {
-            t.clock.hover(inside, mono_ms());
-            self.repaint_at_deadline(cx);
-            cx.notify();
-        }
-    }
-
-    /// Draw again when the toast hides and when its fade-out ends.
-    fn repaint_at_deadline(&self, cx: &mut Context<Self>) {
-        let Some(deadline) = self.toast.as_ref().and_then(|t| t.clock.deadline()) else { return };
-        let wait = deadline.saturating_sub(mono_ms());
-        let fade = motion::ms(cx, tokens::FADE_MS);
-        cx.spawn(async move |this, cx| {
-            for delay in [wait, fade + 10] {
-                cx.background_executor().timer(Duration::from_millis(delay)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-    }
-
     /// An element with a tooltip reports each frame what its tooltip shows, and how wide that may
     /// get; `None`: it does not show. Returns whether that changed what the layer shows; the
     /// caller, still drawing, then asks for a new frame.
@@ -593,70 +544,6 @@ impl OverlayHost {
             cx.notify();
         }
         changed
-    }
-
-    fn render_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let t = *chrome(cx);
-        let toast = self.toast.as_ref()?;
-        let now = mono_ms();
-        let visible = toast.clock.visible(now);
-        let fade = motion::ms(cx, tokens::FADE_MS);
-        let fading = !visible && toast.clock.deadline().is_some_and(|d| now < d + fade);
-        if !visible && !fading {
-            return None;
-        }
-        let fade = motion::animation(cx, tokens::FADE_MS, Curve::EASE);
-        let id = SharedString::from(format!(
-            "toast-{}-{}",
-            toast.seq,
-            if visible { "in" } else { "out" }
-        ));
-        let dot = toast.refused.then(|| {
-            div()
-                .flex_none()
-                .size(px(7.0))
-                .rounded_full()
-                .bg(hsla(t.warning))
-                .debug_selector(|| "toast-dot".into())
-        });
-        let card = div()
-            .id("toast")
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .max_w(relative(0.5))
-            .px(px(14.0))
-            .py(px(6.0))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
-            .rounded(crate::rpx(tokens::RADIUS_SM))
-            .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
-            .font_family(ui_font())
-            .text_size(px(tokens::UI_FONT_SM))
-            .line_height(gpui::relative(tokens::LINE_HEIGHT))
-            .text_color(hsla(t.text_dim))
-            // No `occlude`: clicks, right-clicks and the wheel go through to the terminal. Hovering
-            // keeps it.
-            .on_hover(cx.listener(|this, inside: &bool, _, cx| this.hover_toast(*inside, cx)))
-            .children(dot)
-            // Shrinks below its text's width, so a long one wraps beside the dot.
-            .child(div().min_w(px(0.0)).child(toast.text.clone()))
-            .with_animation(id, fade, move |el, delta| {
-                // In: rise 8 px while fading in; out: the reverse.
-                let shown = if visible { delta } else { 1.0 - delta };
-                el.opacity(shown).top(px(Side::Below.offset(8.0, shown)))
-            });
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(22.0))
-                .flex()
-                .justify_center()
-                .child(card),
-        )
     }
 
     /// The tooltip, unless a flash is up: the two would lie over each other at the pointer.
@@ -740,36 +627,6 @@ impl OverlayHost {
     }
 }
 
-/// Shows `text` in the window's toast: bottom centre, gone its reading time after the last
-/// message, but not while the pointer rests on it. For what answers the user's own action; what
-/// comes on its own is a message at the top right (the app's `Workspace::say`, #394).
-pub fn toast(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
-    show(window, cx, text.into(), false);
-}
-
-/// [`toast`] for a refusal or a failure: with a dot in front, so it does not look like a success.
-pub fn toast_refused(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
-    show(window, cx, text.into(), true);
-}
-
-/// [`toast`] for `Ok`, [`toast_refused`] for `Err`.
-pub fn toast_result(
-    window: &Window,
-    cx: &mut App,
-    said: Result<impl Into<SharedString>, impl Into<SharedString>>,
-) {
-    match said {
-        Ok(text) => toast(window, cx, text),
-        Err(text) => toast_refused(window, cx, text),
-    }
-}
-
-fn show(window: &Window, cx: &mut App, text: SharedString, refused: bool) {
-    if let Some(host) = OverlayHost::for_window(window, cx) {
-        host.update(cx, |h, cx| h.show_toast(text, refused, cx));
-    }
-}
-
 impl Render for OverlayHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame += 1;
@@ -794,7 +651,6 @@ impl Render for OverlayHost {
             .left_0()
             .size_full()
             .child(presses)
-            .children(self.render_toast(cx).map(|t| deferred(t).with_priority(TOAST)))
             .children(self.dialogs.iter().enumerate().map(|(i, (_, d))| {
                 // A question's dialog keeps the default font, whatever the theme sets (#997).
                 let dialog = d.clone().into_any_element();
