@@ -144,8 +144,9 @@ impl Workspace {
                 self.projects.chosen = Some(place);
             }
             let kept = &mut self.projects.kept;
-            let folders = kept.names.iter_mut().map(|(folder, _)| folder);
-            for folder in folders.chain(&mut kept.folded_checkouts) {
+            let names = kept.names.iter_mut().map(|(folder, _)| folder);
+            let topics = kept.topics.iter_mut().map(|(folder, _)| folder);
+            for folder in names.chain(topics).chain(&mut kept.folded_checkouts) {
                 *folder = remap_path(folder, from, path);
             }
         }

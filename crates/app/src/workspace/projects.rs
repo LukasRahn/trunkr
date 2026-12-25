@@ -906,8 +906,16 @@ pub(super) mod tests {
         let tabs = vec![tab(1, "1", "/shop/src", None), tab(2, "Docs", "/docs", Some("docs"))];
         let (view, cx) = setup(cx, tabs);
         cx.update(|_, cx| assert_eq!(view.read(cx).trouble((0, 0)), Some(Trouble::Missing)));
-        change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", new, window, cx));
+        let topic = |cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, _| ws.projects.kept.topics[0].0.clone())
+        };
+        change(&view, cx, |ws, window, cx| {
+            ws.projects.kept.topic_mut("/shop/fix", WINDOWS).name = Some("Login".into());
+            ws.move_project_folder("shop", new, window, cx);
+        });
         assert_eq!(places(&view, cx), [at(new), at("/docs")]);
+        let now = trunkr_core::path_links::remap_path("/shop/fix", "/shop", new);
+        assert_eq!(topic(cx), now, "a worktree's name");
         let asked = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
         };
