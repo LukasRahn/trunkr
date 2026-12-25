@@ -250,6 +250,7 @@ impl Page {
     }
 
     pub fn stop(&self) {
+        self.load.stopped.set(true);
         self.with(|l| unsafe { l.webview.Stop() });
     }
 
@@ -575,6 +576,8 @@ struct Load {
     shows: Cell<bool>,
     /// It turned into a download, which goes nowhere.
     download: Cell<bool>,
+    /// The user has stopped it, which the runtime calls a lost connection.
+    stopped: Cell<bool>,
     /// Its address has a certificate that was not taken. The runtime then calls the load
     /// cancelled.
     certificate: Cell<Option<CertificateWhy>>,
@@ -593,6 +596,7 @@ impl Load {
         self.id.set(id);
         self.shows.set(false);
         self.download.set(false);
+        self.stopped.set(false);
         self.certificate.set(None);
         self.refused.take();
     }
@@ -612,7 +616,7 @@ impl Load {
         if let Some(why) = self.certificate.get() {
             return Some(Err(LoadError::Certificate(why)));
         }
-        if self.download.get() {
+        if self.download.get() || self.stopped.get() {
             return None;
         }
         match answer {
@@ -966,6 +970,9 @@ mod tests {
         load.download.set(true);
         assert_eq!(load.end(false, ABORTED, 200), None);
         assert_eq!(load.end(false, ABORTED, 0), None);
+        load.begins(10);
+        load.stopped.set(true);
+        assert_eq!(load.end(false, ABORTED, 0), None, "the page before stays");
         let refused = load_error(COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT);
         assert_eq!(refused, Some(LoadError::Refused));
     }
