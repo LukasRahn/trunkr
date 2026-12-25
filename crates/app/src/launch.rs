@@ -45,10 +45,11 @@ use trunkr_core::ssh_config::{PathEnv, Tokens, normalize_ssh_path};
 use trunkr_core::ssh_guard::{Route, SshGuards, init_steps};
 use trunkr_core::ssh_reconnect::ExitReason;
 use trunkr_pulse::accounts::{
-    Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, default_of,
+    Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, candidates, default_of,
     home_has_project_settings, home_settings_win,
 };
 use trunkr_pulse::carry::Side;
+use trunkr_pulse::failover::Candidate;
 use trunkr_pulse::{Agent, codex, opencode};
 use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
@@ -420,6 +421,18 @@ impl Launcher {
     pub fn side(&self, agent: Agent, id: Option<&str>) -> Option<Side> {
         let homes = self.home.join(home_name());
         Side::of(agent, id.and_then(|id| self.account(id)), &homes, &self.system)
+    }
+
+    /// What there is to know of `agent`'s accounts in `config` when one of them is full; `provider`:
+    /// who refused, if anybody says. What it returns touches the disk: never on the UI's thread.
+    pub fn candidates(
+        &self,
+        config: Config,
+        agent: Agent,
+        provider: Option<String>,
+    ) -> impl FnOnce() -> Vec<Candidate> + Send + use<> {
+        let (homes, system) = (self.home.join(home_name()), self.system.clone());
+        move || candidates(&config, agent.name(), provider.as_deref(), &homes, &system)
     }
 
     /// What account `id` needs on the disk before a pane starts on it. An error says why none can.

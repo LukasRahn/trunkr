@@ -41,7 +41,7 @@ use crate::icons::agent_mark;
 /// How often the page looks whether a sign-in is through.
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
 /// The switch "Switch at a limit": absent means on.
-const FAILOVER: &str = "failover";
+pub(in crate::workspace) const FAILOVER: &str = "failover";
 /// How often the page looks at the clock: an account is full until a time.
 const TICK: Duration = Duration::from_secs(30);
 

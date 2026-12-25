@@ -159,6 +159,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Another model may have a limit of its own: the pane is the user's.
+        self.typed_at_limit(pane, window, cx);
         let Some(p) = self.panes.get_mut(&pane) else { return };
         if p.view.read(cx).switch_model(alias) {
             let choice = MODEL_CHOICES.iter().find(|c| c.alias == alias);

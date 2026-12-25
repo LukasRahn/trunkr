@@ -1,0 +1,522 @@
+//! A pane's agent met its plan's limit ([`super::super::limits`]): it goes on by itself under the
+//! next account that has room (`trunkr_pulse::failover::next`). A card at the pane's bottom edge
+//! counts down to that. Cancel, or a key typed into the pane, takes it away for good, and so does
+//! the agent when it works again. Where no account can take over, a message says when the limit
+//! resets, and the agent is left as it is: some go on by themselves then.
+//!
+//! The card counts whether or not anyone sees it: the switch is one the user agreed to in Settings,
+//! and it is there for the time nobody is at the screen. As it ends, the accounts are looked at once
+//! more. That the agent went on is said once it was seen to: it may stop at a question of its own.
+//!
+//! A switch that is announced outlives the app: at the next start its card counts again, in full.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{AnyElement, App, Context, WeakEntity, Window, div, prelude::*, px};
+use trunkr_core::agents::find;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::accounts::account_key;
+use trunkr_pulse::agent_session::{Say, Thread};
+use trunkr_pulse::codex::{TurnEnd, last_end};
+use trunkr_pulse::failover::{Candidate, Next, Pending, full_line, next, reset_line};
+use trunkr_pulse::limits::Hit;
+use trunkr_pulse::{Agent, PulseInfo, Status};
+use trunkr_ui::{Button, Size, Tip, hsla, shadow};
+
+use super::super::conversation::in_codex;
+use super::super::settings::FAILOVER;
+use super::super::{Message, Workspace};
+use super::Phase;
+use crate::agents;
+use crate::config::{AppConfig, setting};
+
+/// How long the card counts.
+const COUNT: Duration = Duration::from_secs(10);
+/// How often it looks at the clock.
+const TICK: Duration = Duration::from_millis(250);
+/// How often it is looked whether Codex has answered. It takes 8 s at most.
+const ANSWER: Duration = Duration::from_millis(100);
+const ANSWERS: usize = 90;
+/// How long the agent may take under the new account until it works.
+const WORD: Duration = Duration::from_secs(30);
+/// No limit lasts longer: a turn that ended before met none that still holds.
+const LONGEST: Duration = Duration::from_secs(8 * 24 * 60 * 60);
+
+/// An agent stopped at a limit.
+#[derive(Clone)]
+pub(in crate::workspace) struct Stop {
+    hit: Hit,
+    /// The key of the account that is full.
+    from: String,
+}
+
+impl Stop {
+    /// The conversation that goes on.
+    pub(super) fn thread(&self) -> Option<Thread> {
+        Thread::new(self.hit.agent, &self.hit.sid)
+    }
+}
+
+/// The card's countdown.
+pub(in crate::workspace) struct Count {
+    pub(super) stop: Stop,
+    /// The account it goes to; `None`: System.
+    to: Option<String>,
+    name: String,
+    due: Instant,
+    /// The seconds the card shows.
+    left: u64,
+}
+
+impl Workspace {
+    /// Pane `pane`'s agent met `hit`, and that is news: it goes on under another account, or a
+    /// message says why not.
+    pub(in crate::workspace) fn go_on_elsewhere(
+        &mut self,
+        pane: PaneId,
+        hit: Hit,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.plan_of(pane, hit.agent) else { return };
+        if !self.switches(hit.agent, cx) {
+            return self.tell_reset(pane, hit.until, window, cx);
+        }
+        let stop = Stop { hit, from };
+        self.failover.insert(pane, Phase::Checking(stop.clone()));
+        self.look_for_room(pane, stop, cx);
+    }
+
+    /// Whether an agent of `agent` goes on by itself at all.
+    fn switches(&self, agent: Agent, cx: &App) -> bool {
+        setting(cx, FAILOVER, true) && !self.launcher.accounts(agent.name()).is_empty()
+    }
+
+    /// Finds out off the UI's thread what the accounts have left, for pane `pane` that stopped at
+    /// `stop`.
+    fn look_for_room(&self, pane: PaneId, stop: Stop, cx: &mut Context<Self>) {
+        let config = cx.try_global::<AppConfig>().map(|config| config.0.config.clone());
+        let hit = &stop.hit;
+        let read =
+            self.launcher.candidates(config.unwrap_or_default(), hit.agent, hit.provider.clone());
+        let main = self.main_window;
+        cx.spawn(async move |this, cx| {
+            let all = cx.background_executor().spawn(async move { read() }).await;
+            if stop.hit.agent == Agent::Codex {
+                let Ok(asked) = this.update(cx, |ws, cx| ws.ask_codex_of(&all, &stop, cx)) else {
+                    return;
+                };
+                for _ in 0..ANSWERS {
+                    let waits = this.read_with(cx, |_, cx| agents::codex_answers(&asked, cx));
+                    if !waits.unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(ANSWER).await;
+                }
+            }
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| ws.room_found(pane, &stop, all, window, cx))
+            });
+        })
+        .detach();
+    }
+
+    /// Asks Codex about the accounts of `all` that could take over from `stop`'s; their keys.
+    fn ask_codex_of(&self, all: &[Candidate], stop: &Stop, cx: &mut App) -> Vec<String> {
+        let Some(from) = all.iter().find(|account| account.key == stop.from) else {
+            return Vec::new();
+        };
+        let system = account_key(Agent::Codex.name(), None);
+        let asked = all.iter().filter(|account| account.may_follow(from)).filter_map(|account| {
+            let id = (account.key != system).then_some(account.key.as_str());
+            Some((account.key.clone(), self.launcher.codex_home(id)?))
+        });
+        let asked: Vec<_> = asked.collect();
+        let keys = asked.iter().map(|(key, _)| key.clone()).collect();
+        agents::ask_codex(asked, cx);
+        keys
+    }
+
+    /// What there is to know of the accounts, `all`, is there: the card of pane `pane` comes, or
+    /// what it announced happens, or a message says that there is nowhere to go.
+    fn room_found(
+        &mut self,
+        pane: PaneId,
+        stop: &Stop,
+        mut all: Vec<Candidate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // It may have gone on, closed or been taken over meanwhile.
+        let announced = match self.failover.get(&pane) {
+            Some(Phase::Checking(now)) if now.hit.event == stop.hit.event => None,
+            Some(Phase::Counting(count)) if count.stop.hit.event == stop.hit.event => {
+                Some(count.to.clone())
+            }
+            _ => return,
+        };
+        if self.quit.under_way {
+            return;
+        }
+        if stop.hit.agent == Agent::Codex {
+            for account in &mut all {
+                account.usage =
+                    agents::codex_used(&account.key, cx).0.and_then(|used| used.usage.clone());
+            }
+        }
+        let now = epoch_now_ms();
+        let agent = stop.hit.agent.name();
+        // Its conversation goes along, so it has to be the one that stopped.
+        let its_own = self.panes.get_mut(&pane).is_some_and(|p| {
+            p.agent.remembered = p.agent.remembered.take().or_else(|| stop.thread());
+            p.agent.remembered == stop.thread()
+        });
+        let goes = if its_own && self.switches(stop.hit.agent, cx) {
+            next(&all, &stop.from, &agents::marks(cx), stop.hit.meter.as_deref(), now)
+        } else {
+            Next::Alone
+        };
+        let id = |i: usize| Some(all[i].key.clone()).filter(|key| *key != account_key(agent, None));
+        match goes {
+            Next::Switch(i) if announced == Some(id(i)) => {
+                self.move_pane(pane, id(i), Say::Continue, window, cx);
+            }
+            Next::Switch(i) => self.count_down(pane, stop.clone(), id(i), cx),
+            Next::Full { first, until } => {
+                self.leave_switch(pane, cx);
+                if agents::all_full(agent, until, cx) {
+                    let first = first.map(|(i, at)| (self.account_label(id(i).as_deref()), at));
+                    let line =
+                        full_line(first.as_ref().map(|(name, at)| (name.as_str(), *at)), now);
+                    self.tell_limit(pane, agent_name(stop.hit.agent), line, window, cx);
+                }
+            }
+            Next::Alone => {
+                self.leave_switch(pane, cx);
+                self.tell_reset(pane, stop.hit.until, window, cx);
+            }
+        }
+    }
+
+    /// Pane `pane` waits for its limit, which resets at `until`.
+    fn tell_reset(
+        &mut self,
+        pane: PaneId,
+        until: Option<u64>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = format!("Limit reached. {}", reset_line(until, epoch_now_ms()));
+        self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+    }
+
+    /// The card over pane `pane` announces the switch to `to` and counts from the start.
+    fn count_down(&mut self, pane: PaneId, stop: Stop, to: Option<String>, cx: &mut Context<Self>) {
+        let Some(thread) = stop.thread() else { return };
+        let Stop { hit, from } = &stop;
+        let (event, provider) = (hit.event.clone(), hit.provider.clone());
+        agents::announce_switch(Pending { thread, from: from.clone(), event, provider }, cx);
+        let name = self.account_label(to.as_deref());
+        let due = cx.background_executor().now() + COUNT;
+        let count = Count { stop, to, name, due, left: COUNT.as_secs() };
+        self.failover.insert(pane, Phase::Counting(count));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if !this.update(cx, |ws, cx| ws.tick_count(pane, due, cx)).unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The clock of pane `pane`'s card that is over at `due`: whether it goes on.
+    fn tick_count(&mut self, pane: PaneId, due: Instant, cx: &mut Context<Self>) -> bool {
+        let left = due.saturating_duration_since(cx.background_executor().now());
+        let left = left.as_millis().div_ceil(1000) as u64;
+        let Some(Phase::Counting(count)) = self.failover.get_mut(&pane) else { return false };
+        if count.due != due || self.quit.under_way {
+            return false;
+        }
+        if std::mem::replace(&mut count.left, left) != left {
+            cx.notify();
+        }
+        if left == 0 {
+            // Another pane may have filled the account up meanwhile.
+            let stop = count.stop.clone();
+            self.look_for_room(pane, stop, cx);
+        }
+        left > 0
+    }
+
+    /// The card's Cancel.
+    fn cancel_switch(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_switch(pane, cx);
+        // The button had the keys, and is gone.
+        if let Some(p) = self.panes.get(&pane) {
+            window.focus(&p.view.read(cx).focus_handle().clone(), cx);
+        }
+    }
+
+    /// The user typed into pane `pane`, or picked another model there: it is theirs. Before the
+    /// card came nothing was said of the limit yet.
+    pub(in crate::workspace) fn typed_at_limit(
+        &mut self,
+        pane: PaneId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.failover.get(&pane) {
+            Some(Phase::Checking(stop)) => {
+                let until = stop.hit.until;
+                self.leave_switch(pane, cx);
+                self.tell_reset(pane, until, window, cx);
+            }
+            Some(Phase::Counting(_) | Phase::Arriving { told: true, .. }) => {
+                self.leave_switch(pane, cx)
+            }
+            // What they answer there may be what the agent asked before it goes on.
+            Some(Phase::Arriving { .. } | Phase::Moving { .. }) | None => {}
+        }
+    }
+
+    /// Pane `pane`'s program starts under `to` now, and its agent is to go on there.
+    pub(super) fn await_word(&mut self, pane: PaneId, to: String, cx: &mut Context<Self>) {
+        let since = cx.background_executor().now();
+        self.failover.insert(pane, Phase::Arriving { to, since, told: false });
+        let main = self.main_window;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WORD).await;
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| {
+                    let at = ws.failover.get(&pane);
+                    if matches!(at, Some(Phase::Arriving { since: at, .. }) if *at == since) {
+                        ws.no_word(pane, window, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    /// Pane `pane`'s agent has not gone on under its new account. The pane needs the user until it
+    /// does: it may stand at a question.
+    fn no_word(&mut self, pane: PaneId, window: &Window, cx: &mut Context<Self>) {
+        let Some(Phase::Arriving { to, told, .. }) = self.failover.get_mut(&pane) else { return };
+        if std::mem::replace(told, true) || self.quit.under_way {
+            return;
+        }
+        let to = to.clone();
+        let Some(p) = self.panes.get(&pane) else { return };
+        let why = match (&p.account_error, &p.agent.remembered) {
+            (Some(e), _) => format!("{to} cannot start: {e}"),
+            (None, Some(thread)) => format!("{} did not go on", agent_name(thread.agent)),
+            (None, None) => "The agent did not go on".to_owned(),
+        };
+        let line = format!("Could not switch to {to}: {why}");
+        self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+        cx.notify();
+    }
+
+    /// Pane `pane`'s agent says `info`, or is `gone`: if that is its first word after a switch, the
+    /// switch is through.
+    pub(in crate::workspace) fn heard_after_switch(
+        &mut self,
+        pane: PaneId,
+        info: &PulseInfo,
+        gone: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Phase::Arriving { to, told, .. }) = self.failover.get(&pane) else { return };
+        let (to, told) = (to.clone(), *told);
+        let its_own = self
+            .panes
+            .get(&pane)
+            .and_then(|p| p.agent.remembered.as_ref())
+            .is_some_and(|thread| thread.agent == info.agent);
+        // That it is there, at its prompt, is not that it goes on.
+        let works = matches!(info.status, Status::Working | Status::Waiting | Status::Done)
+            && (its_own || self.codex_speaks(pane, info, cx));
+        if gone {
+            self.no_word(pane, window, cx);
+        } else if !works {
+            return;
+        }
+        self.failover.remove(&pane);
+        if works && !told {
+            let line = format!("Limit reached. Now on {to}");
+            self.say(Message::news(self.name_or_terminal(pane), line).pane(pane), cx);
+        }
+        cx.notify();
+    }
+
+    /// What pane `pane` waits for on its way to another account, if it is on one.
+    pub(in crate::workspace) fn switch_line(&self, pane: PaneId) -> Option<String> {
+        match self.failover.get(&pane)? {
+            Phase::Counting(Count { name: to, .. }) => {
+                Some(format!("Limit reached \u{b7} switching to {to}"))
+            }
+            Phase::Moving { to, .. } | Phase::Arriving { to, told: false, .. } => {
+                Some(format!("Switching to {to}"))
+            }
+            Phase::Arriving { to, told: true, .. } => Some(format!("Did not go on under {to}")),
+            Phase::Checking(_) => None,
+        }
+    }
+
+    /// The panes of the last run are back: the switches it announced are announced anew, in full,
+    /// as the user must be able to stop them. Not where the conversation is in no pane any more, or
+    /// under another account, nor once the limit is over. And a Codex that met its limit while
+    /// nobody was there to see it stands at it now.
+    pub(in crate::workspace) fn resume_switches(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = crate::pulse::enabled(cx);
+        for Pending { thread, from, event, provider } in agents::announced_switches(cx).to_vec() {
+            let its = |p: &super::super::Pane| p.agent.remembered.as_ref() == Some(&thread);
+            let pane = self.panes.iter().find(|(_, p)| its(p)).map(|(id, _)| *id);
+            let pane =
+                pane.filter(|&id| on && self.plan_of(id, thread.agent).as_ref() == Some(&from));
+            let mark = agents::full(&from, cx);
+            let (Some(pane), Some(mark)) = (pane, mark) else {
+                agents::settle_switch(&thread, cx);
+                continue;
+            };
+            let until = (!mark.guess).then_some(mark.until);
+            let hit = Hit {
+                agent: thread.agent,
+                sid: thread.id.clone(),
+                event,
+                meter: mark.meter,
+                provider,
+                until,
+            };
+            if let Some(p) = self.panes.get_mut(&pane) {
+                p.limit.wait_at(Some(until));
+            }
+            self.go_on_elsewhere(pane, hit, window, cx);
+        }
+        self.keep_blinking(window, cx);
+        if on {
+            self.look_at_resting_codex(cx);
+        }
+    }
+
+    /// A Codex runs on while the app is closed, and tells it nothing of a limit it met then: that is
+    /// in its files.
+    fn look_at_resting_codex(&self, cx: &mut Context<Self>) {
+        let since = SystemTime::now() - LONGEST;
+        for (&pane, p) in self.panes.iter().filter(|(_, p)| in_codex(p) && p.launch.ssh.is_none()) {
+            let account = p.launch.account.as_deref().filter(|_| p.account_error.is_none());
+            let home = self.launcher.codex_home(account);
+            let Some((home, thread)) = home.zip(p.agent.remembered.clone()) else { continue };
+            let (was, main) = (p.view.entity_id(), self.main_window);
+            cx.spawn(async move |this, cx| {
+                let id = thread.id.clone();
+                let look = async move { last_end(&home, &id, since) };
+                let TurnEnd::Limit(hit) = cx.background_executor().spawn(look).await else {
+                    return;
+                };
+                let _ = main.update(cx, |_, window, cx| {
+                    this.update(cx, |ws, cx| {
+                        let there = ws.panes.get(&pane).is_some_and(|p| {
+                            p.view.entity_id() == was
+                                && p.agent.remembered.as_ref() == Some(&thread)
+                                && p.view.read(cx).pulse().is_none_or(|info| {
+                                    !matches!(info.status, Status::Working | Status::Waiting)
+                                })
+                        });
+                        let holds = hit.until.is_some_and(|until| until > epoch_now_ms());
+                        if there && holds && !agents::knows_hit(&hit, cx) {
+                            ws.limit_met(pane, &hit, window, cx);
+                        }
+                    })
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The card over pane `pane`, while it counts.
+    pub(in crate::workspace) fn count_look(&self, pane: PaneId) -> Option<CountLook> {
+        let Phase::Counting(count) = self.failover.get(&pane)? else { return None };
+        Some(CountLook { to: count.name.clone(), left: count.left })
+    }
+}
+
+/// What the user calls `agent`.
+fn agent_name(agent: Agent) -> String {
+    find(agent.name()).map_or(agent.label(), |def| def.name).to_owned()
+}
+
+/// What the card says. A value, so the pane's own window (`tearoff`) can keep it: that one cannot
+/// read the workspace while it draws.
+#[derive(Clone, PartialEq)]
+pub(in crate::workspace) struct CountLook {
+    to: String,
+    left: u64,
+}
+
+/// The card at the bottom edge of pane `id`; its button acts on `workspace`. It fades in once when
+/// it comes, not with each second.
+pub(in crate::workspace) fn render_count(
+    look: CountLook,
+    id: PaneId,
+    workspace: WeakEntity<Workspace>,
+    t: &ChromeTheme,
+    cx: &App,
+) -> AnyElement {
+    let CountLook { to, left } = look;
+    // A name that is cut on the card is whole here.
+    let tip =
+        format!("The same conversation goes on under {to}. Commands running in this pane end.");
+    let line = div()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(format!("Limit reached. Switching to {to}"));
+    let cancel = Button::new(("switch-cancel", id), "Cancel").size(Size::Compact).on_press(
+        move |_, window, cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.cancel_switch(id, window, cx));
+        },
+    );
+    let card = div()
+        .id(("switch-card", id))
+        .debug_selector(move || format!("switch-card-{id}"))
+        .absolute()
+        .left(px(8.0))
+        .right(px(8.0))
+        .bottom(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .py(px(8.0))
+        .pl(px(12.0))
+        .pr(px(8.0))
+        .bg(hsla(t.bg_elev))
+        .border_1()
+        .border_color(hsla(t.border_active))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+        .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text))
+        // The screen under it takes no clicks.
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(Tip::new(("switch-tip", id), tip, line).flex_1().min_w(px(0.0)))
+        .child(div().flex_none().text_color(hsla(t.text_dim)).child(format!("{left} s")))
+        .child(
+            div().flex_none().debug_selector(move || format!("switch-cancel-{id}")).child(cancel),
+        );
+    trunkr_ui::motion::fade_in(card, ("switch-card-in", id as usize), cx).into_any_element()
+}
+
+#[cfg(test)]
+mod tests;

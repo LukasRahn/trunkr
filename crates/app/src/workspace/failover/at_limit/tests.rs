@@ -1,0 +1,366 @@
+use std::path::PathBuf;
+
+use gpui::{Entity, TestAppContext};
+use serde_json::{Value, json};
+use trunkr_pulse::Key;
+use trunkr_pulse::limits::claude_hit;
+use trunkr_pulse::state::AgentState;
+
+use super::super::super::limits::tests::{append, begin, claude_row, end, is_full, reset};
+use super::super::super::pulse::tests::{click_on, set_info};
+use super::super::tests::{Cx, SID, Two, leaf_account, news, runs, setup, until, write};
+use super::*;
+use crate::pulse::PulseSettings;
+
+const THREAD: &str = "019b5a00-7777-7222-8333-94445555aaaa";
+const SECOND: Duration = Duration::from_secs(1);
+
+/// [`setup`]'s window with the agents' status on, and a conversation in pane 1.
+fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
+    let (view, cx, two) = setup(cx);
+    let pulse = json!({"enabled": true, "inAppNotifications": true});
+    cx.update(|_, cx| cx.set_global(PulseSettings(pulse)));
+    write(&two.log(&view, None, cx), "{\"type\":\"user\"}\n");
+    (view, cx, two)
+}
+
+/// Somebody is signed in to Claude Code's account `id`.
+fn sign_in(view: &Entity<Workspace>, id: &str, cx: &mut Cx) {
+    let side = cx.update(|_, cx| view.read(cx).launcher.side(Agent::Claude, Some(id)).unwrap());
+    write(&side.folder.join(".claude.json"), &login(id));
+}
+
+fn login(id: &str) -> String {
+    let account = json!({"emailAddress": format!("{id}@example.test"), "accountUuid": id});
+    json!({"oauthAccount": account}).to_string()
+}
+
+fn claude(status: Status, limit: bool) -> PulseInfo {
+    let sid = Some(SID.to_owned());
+    PulseInfo { status, sid, limit, failed: limit, ..PulseInfo::default() }
+}
+
+/// Pane 1's Claude Code, whose conversation is in `file`, works, and stops at a limit.
+fn meet(view: &Entity<Workspace>, file: &PathBuf, event: &str, until: u64, cx: &mut Cx) {
+    set_info(view, 1, claude(Status::Working, false), cx);
+    append(file, &[claude_row(event, Some(until), 0)]);
+    set_info(view, 1, claude(Status::Done, true), cx);
+}
+
+fn pass(time: Duration, cx: &mut Cx) {
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+}
+
+/// Where the card over `pane` says it goes, and the seconds it shows.
+fn card(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> Option<(String, u64)> {
+    cx.update(|_, cx| view.read(cx).count_look(pane).map(|look| (look.to, look.left)))
+}
+
+fn state(view: &Entity<Workspace>, cx: &mut Cx) -> Option<AgentState> {
+    cx.update(|_, cx| view.read(cx).pane_state(1, cx))
+}
+
+/// What was said, the newest first.
+fn lines(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<String> {
+    news(view, cx).into_iter().map(|(_, line)| line).collect()
+}
+
+fn announced(cx: &mut Cx) -> usize {
+    cx.update(|_, cx| agents::announced_switches(cx).len())
+}
+
+/// The pane is as it was: no card, nothing started, and a card that is gone stays gone.
+fn left_alone(view: &Entity<Workspace>, two: &Two, cx: &mut Cx) {
+    assert_eq!((card(view, 1, cx), announced(cx)), (None, 0));
+    pass(COUNT * 2, cx);
+    assert_eq!(leaf_account(view, 1, cx), Value::Null);
+    assert!(two.starts.lock().unwrap().is_empty());
+    assert!(cx.update(|_, cx| view.read(cx).failover.is_empty()));
+}
+
+/// The whole way: the card counts 10 s and says nothing yet, the pane goes on under the next
+/// account with its conversation, which hears a word, and the message comes once it works there.
+/// Both accounts full, it stays: a message says so once, and nothing goes back and forth.
+#[gpui::test]
+fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    // Claude Code keeps System's beside its folder.
+    write(&two.tmp.path().join("home").join(".claude.json"), &login("system"));
+    let (first, _) = reset(3);
+    let from = two.log(&view, None, cx);
+    meet(&view, &from, "row-1", first, cx);
+    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    assert_eq!((lines(&view, cx), announced(cx)), (vec![], 1), "the card says it");
+    let tip = cx.update(|_, cx| view.read(cx).pane_doing(1, cx));
+    assert_eq!(tip.as_deref(), Some("limit reached \u{b7} switching to Work"));
+    pass(SECOND * 9, cx);
+    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 1)));
+    assert!(two.starts.lock().unwrap().is_empty(), "before its time");
+    pass(SECOND, cx);
+    until(cx, "the pane under Work", |cx| runs(&view, 1, cx));
+    let start = two.starts.lock().unwrap().pop().unwrap();
+    assert_eq!(start.lines, [format!("claude --resume {SID} \"Continue where you left off.\"")]);
+    let to = two.log(&view, Some("w"), cx);
+    assert!(to.starts_with(start.profile.unwrap()), "not under Work's folder");
+    assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(&from).unwrap());
+    assert_eq!(leaf_account(&view, 1, cx), "w");
+    assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0));
+
+    // It is there, and that is not yet that it goes on.
+    let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
+    set_info(&view, 1, ready, cx);
+    assert_eq!((lines(&view, cx), state(&view, cx)), (vec![], Some(AgentState::NeedsYou)));
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"]);
+    assert_eq!(state(&view, cx), Some(AgentState::Working));
+    pass(WORD, cx);
+    assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"], "it is through");
+
+    // Work is full too, and System still is.
+    let (_, resets) = reset(3);
+    meet(&view, &to, "row-2", first + 3_600_000, cx);
+    assert_eq!(card(&view, 1, cx), None);
+    let line =
+        format!("All accounts are full. System resets first, at{}", &resets["Resets at".len()..]);
+    let said = news(&view, cx)[0].clone();
+    assert_eq!(said, ("Claude Code".to_owned(), line));
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    pass(COUNT * 2, cx);
+    assert_eq!(leaf_account(&view, 1, cx), "w");
+    assert!(two.starts.lock().unwrap().is_empty());
+
+    // Another pane there meets it: that is no news.
+    let before = lines(&view, cx).len();
+    let hit = claude_hit(&to.ancestors().nth(3).unwrap().to_path_buf(), SID, 0.0).unwrap();
+    let hit = Hit { event: "claude:row-3".into(), ..hit };
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.limit_met(2, &hit, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(lines(&view, cx).len(), before);
+}
+
+/// Cancel, a key typed into the pane and an agent that works again take the card away, and the
+/// same limit said once more does not bring it back.
+#[gpui::test]
+fn the_card_goes_for_good(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let file = two.log(&view, None, cx);
+    let (until, _) = reset(3);
+
+    meet(&view, &file, "row-1", until, cx);
+    pass(SECOND * 3, cx);
+    click_on("switch-cancel-1", cx);
+    set_info(&view, 1, claude(Status::Done, true), cx);
+    left_alone(&view, &two, cx);
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou), "it waits at its limit");
+    let focused = cx.update(|window, cx| {
+        view.read(cx).panes[&1].view.read(cx).focus_handle().is_focused(window)
+    });
+    assert!(focused, "the keys went with the button");
+
+    meet(&view, &file, "row-2", until, cx);
+    assert!(card(&view, 1, cx).is_some(), "another limit");
+    cx.simulate_keystrokes("a");
+    left_alone(&view, &two, cx);
+
+    meet(&view, &file, "row-3", until, cx);
+    assert!(card(&view, 1, cx).is_some());
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    left_alone(&view, &two, cx);
+    assert_eq!(state(&view, cx), Some(AgentState::Working));
+
+    meet(&view, &file, "row-4", until, cx);
+    assert!(card(&view, 1, cx).is_some());
+    set_info(&view, 1, PulseInfo { key: Some(Key::Idle), ..claude(Status::Idle, false) }, cx);
+    left_alone(&view, &two, cx);
+    assert_eq!(lines(&view, cx), [""; 0], "nothing went wrong");
+
+    // A closed pane announces nothing either.
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    meet(&view, &file, "row-5", until, cx);
+    assert_eq!(announced(cx), 1);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
+    assert_eq!(announced(cx), 0);
+}
+
+/// Switched off, or with no other account that could take over, a message says when the limit
+/// resets.
+#[gpui::test]
+fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let file = two.log(&view, None, cx);
+    let switch = |on: bool, cx: &mut Cx| {
+        cx.update(|_, cx| crate::config::set_setting(cx, FAILOVER, json!(on)));
+    };
+    let meet = |hours: u64, cx: &mut Cx| {
+        let (until, resets) = reset(hours);
+        meet(&view, &file, &format!("row-{hours}"), until, cx);
+        (card(&view, 1, cx).is_some(), format!("Limit reached. {resets}"))
+    };
+    let (counts, said) = meet(1, cx);
+    assert_eq!((counts, &lines(&view, cx)[0]), (false, &said), "nobody signed in");
+    left_alone(&view, &two, cx);
+
+    sign_in(&view, "w", cx);
+    switch(false, cx);
+    let (counts, said) = meet(2, cx);
+    assert_eq!((counts, &lines(&view, cx)[0]), (false, &said));
+
+    // Switched off while the card counts.
+    switch(true, cx);
+    let (counts, said) = meet(3, cx);
+    assert!(counts && lines(&view, cx)[0] != said);
+    switch(false, cx);
+    pass(COUNT, cx);
+    left_alone(&view, &two, cx);
+    assert_eq!(lines(&view, cx)[0], said);
+}
+
+/// The account that was announced fills up while the card counts: the card names the next one, and
+/// counts anew.
+#[gpui::test]
+fn an_account_that_fills_up_meanwhile_is_passed_over(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    sign_in(&view, "p", cx);
+    let (until_, _) = reset(3);
+    meet(&view, &two.log(&view, None, cx), "row-1", until_, cx);
+    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
+    let other = Hit {
+        agent: Agent::Claude,
+        sid: "other".into(),
+        event: "claude:other".into(),
+        meter: Some("five_hour".into()),
+        provider: None,
+        until: Some(until_),
+    };
+    cx.update(|_, cx| agents::met_limit("w", &other, cx));
+    pass(COUNT, cx);
+    assert_eq!(card(&view, 1, cx), Some(("Play".into(), 10)));
+    pass(COUNT, cx);
+    until(cx, "the pane under Play", |cx| runs(&view, 1, cx));
+    assert_eq!(leaf_account(&view, 1, cx), "p");
+}
+
+/// What cannot go along stays where it is, and one that starts and never says a word is told of.
+#[gpui::test]
+fn a_switch_that_fails_says_why(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let file = two.log(&view, None, cx);
+    let (until_, _) = reset(3);
+    meet(&view, &file, "row-1", until_, cx);
+    let row = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    pass(COUNT, cx);
+    until(cx, "why it stays", |cx| !lines(&view, cx).is_empty());
+    let line = "Could not switch to Work: The conversation was not found";
+    assert_eq!(lines(&view, cx), [line]);
+    left_alone(&view, &two, cx);
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+
+    // A file where the account's conversations would go: it goes on where it was, at its limit.
+    std::fs::write(&file, row).unwrap();
+    let theirs = two.log(&view, Some("w"), cx);
+    let folder = theirs.ancestors().nth(2).unwrap();
+    write(folder, "");
+    meet(&view, &file, "row-2", until_, cx);
+    pass(COUNT, cx);
+    until(cx, "the pane under System", |cx| runs(&view, 1, cx));
+    let start = two.starts.lock().unwrap().pop().unwrap();
+    assert_eq!((start.lines, start.profile), (vec![format!("claude --resume {SID}")], None));
+    assert!(lines(&view, cx)[0].starts_with("Could not switch to Work: Copying"));
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    left_alone(&view, &two, cx);
+
+    std::fs::remove_file(folder).unwrap();
+    meet(&view, &file, "row-3", until_, cx);
+    pass(COUNT, cx);
+    until(cx, "the pane under Work", |cx| runs(&view, 1, cx) && leaf_account(&view, 1, cx) == "w");
+    pass(WORD - SECOND, cx);
+    let line = "Could not switch to Work: Claude Code did not go on";
+    assert_ne!(lines(&view, cx)[0], line, "it still may");
+    pass(SECOND, cx);
+    assert_eq!(lines(&view, cx)[0], line);
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    // The user answered what it asked.
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    assert_eq!((state(&view, cx), lines(&view, cx)[0].as_str()), (Some(AgentState::Working), line));
+}
+
+/// The app comes back while a switch was announced: its card counts again from the start, for the
+/// pane that has the conversation now. One whose limit is over or whose pane is gone is not.
+#[gpui::test]
+fn an_announced_switch_is_announced_again_after_a_restart(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let (until_, _) = reset(3);
+    let announce = |from: &str, sid: &str, cx: &mut Cx| {
+        let thread = Thread::new(Agent::Claude, sid).unwrap();
+        let (from, event) = (from.to_owned(), format!("claude:{sid}"));
+        let switch = Pending { thread, from, event, provider: None };
+        cx.update(|_, cx| agents::announce_switch(switch, cx));
+    };
+    let start = |cx: &mut Cx| {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_switches(window, cx)));
+        cx.run_until_parked();
+    };
+    announce("claude:system", SID, cx);
+    start(cx);
+    assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0), "that account is not full");
+
+    let hit = Hit {
+        agent: Agent::Claude,
+        sid: SID.into(),
+        event: format!("claude:{SID}"),
+        meter: Some("five_hour".into()),
+        provider: None,
+        until: Some(until_),
+    };
+    cx.update(|_, cx| agents::met_limit("claude:system", &hit, cx));
+    announce("claude:system", "gone", cx);
+    announce("w", SID, cx);
+    start(cx);
+    assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0), "no such pane");
+    announce("claude:system", SID, cx);
+    start(cx);
+    assert_eq!((card(&view, 1, cx), announced(cx)), (Some(("Work".into(), 10)), 1));
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    // Its agent comes up again under the full account, and what a kept one shows is no news.
+    append(&two.log(&view, None, cx), &[claude_row(SID, Some(until_), 0)]);
+    let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
+    set_info(&view, 1, ready, cx);
+    set_info(&view, 1, claude(Status::Done, true), cx);
+    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
+    pass(COUNT, cx);
+    until(cx, "the pane under Work", |cx| runs(&view, 1, cx));
+    assert_eq!((leaf_account(&view, 1, cx), announced(cx)), (json!("w"), 0));
+}
+
+/// A Codex that ran on while the app was closed stands at its limit: its file says so, once.
+#[gpui::test]
+fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    assert!(home.starts_with(two.tmp.path()), "not the user's own");
+    let (until_, resets) = reset(2);
+    let file = begin(THREAD, &home, &two.work);
+    end(&file, Some(until_));
+    cx.update(|_, cx| {
+        view.update(cx, |ws, _| {
+            ws.panes.get_mut(&2).unwrap().agent.remembered = Thread::new(Agent::Codex, THREAD);
+        })
+    });
+    for _ in 0..2 {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_switches(window, cx)));
+        cx.run_until_parked();
+        // "Shop" is not signed in: there is nowhere to go.
+        assert_eq!(lines(&view, cx), [format!("Limit reached. {resets}")]);
+    }
+    assert!(is_full("codex:system", cx));
+    let state = cx.update(|_, cx| view.read(cx).pane_state(2, cx));
+    assert_eq!(state, Some(AgentState::NeedsYou));
+}

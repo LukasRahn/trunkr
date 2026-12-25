@@ -53,7 +53,7 @@ impl Workspace {
     /// while the pane is on its way to another one.
     fn accounts_agent(&self, pane: PaneId, cx: &App) -> Option<&'static str> {
         let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
-        if self.failover.contains_key(&pane) {
+        if self.moving(pane) {
             return None;
         }
         if let Some(def) = self.agent_of(pane, cx) {
