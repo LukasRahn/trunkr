@@ -614,6 +614,13 @@ pub(super) mod tests {
         cx.update(|cx| crate::workspace::git::use_git(git, cx));
     }
 
+    /// What git told of the projects is not known any more, as right after a start.
+    pub(in crate::workspace) fn forget_listings(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        ws.projects.listings.clear();
+        ws.projects.watch = Default::default();
+        ws.refresh_projects(cx);
+    }
+
     /// The lines the window shows.
     pub(super) fn shown(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|window, _| window.record_painted_text(true));

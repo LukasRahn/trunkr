@@ -15,11 +15,10 @@ use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::path_problem;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::{Dir, PaneId, starter_of};
-use trunkr_core::projects::{GitState, Place, Project, checkout_name, label};
+use trunkr_core::projects::{Checkout, GitState, Place, Project, checkout_name, label};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_git::agent_folder::worktree_of;
-use trunkr_git::preflight;
+use trunkr_git::agent_folder::{spelled_in, worktree_of};
 use trunkr_pulse::{Key, PulseInfo, Status};
 
 use super::Workspace;
@@ -80,37 +79,60 @@ fn lists(project: &Project, folder: &str) -> bool {
 }
 
 impl Workspace {
-    /// `then`, once the window knows the checkout `folder` is in, as seen from pane `pane`: at once,
-    /// unless it is a worktree of that one's repository that git has not listed yet. Only for a
-    /// trusted repository: git runs in no other.
+    /// `then` with `folder`, once the window knows the checkout that is in, as seen from pane `pane`:
+    /// at once where it is one itself, else after a look at the disk. A worktree of that pane's
+    /// repository which git has not listed yet is listed first, and right after the start all of them
+    /// are. Only for a trusted repository: git runs in no other. `then` gets the folder as the
+    /// checkouts are spelled ([`spelled_in`]).
     pub(super) fn once_known(
         &mut self,
         pane: PaneId,
         folder: &Path,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
     ) {
         let project = self.tab_index_of_pane(pane).and_then(|index| self.spot_of_tab(index));
         let project = project.map(|(project, _)| &self.projects.built[project]);
-        let folder = folder.to_string_lossy().into_owned();
-        let unsure = |project: &&Project| project.git == GitState::Repo && !lists(project, &folder);
-        let Some(root) = project.filter(unsure).map(|project| project.folder.clone()) else {
-            return then(self, cx);
+        let text = folder.to_string_lossy().into_owned();
+        let unsure = |project: &&Project| {
+            matches!(project.git, GitState::Repo | GitState::Unknown) && !lists(project, &text)
         };
-        let look = root.clone();
-        let worktree = cx.background_spawn(async move { worktree_of(&folder, &look) });
-        cx.spawn(async move |this, cx| {
-            if let Some(top) = worktree.await {
-                let listed = this.update(cx, |ws, cx| {
-                    let project = ws.projects.built.iter().find(|p| same(&p.folder, &root))?;
-                    let listed = lists(project, &top.to_string_lossy());
-                    (!listed).then(|| ws.list_now(&root, LISTED_IN, cx))
-                });
-                if let Ok(Some(listed)) = listed {
-                    let _ = listed.recv().await;
-                }
+        let folder = folder.to_path_buf();
+        let Some(project) = project.filter(unsure) else { return then(self, folder, cx) };
+        let (root, unasked) = (project.folder.clone(), project.git == GitState::Unknown);
+        let checkouts = |project: &Project| -> Vec<String> {
+            project.checkouts.iter().map(|checkout| checkout.folder.clone()).collect()
+        };
+        let known = checkouts(project);
+        let look = {
+            let (text, root) = (text.clone(), root.clone());
+            move || {
+                let top = worktree_of(&text, &root);
+                let top = top.map(|top| spelled_in(&top.to_string_lossy(), &known));
+                let is_one = |top: PathBuf| known.iter().any(|c| same(c, &top.to_string_lossy()));
+                let listed = top.is_none_or(|top| top.is_some_and(is_one));
+                (listed && !unasked).then(|| spelled_in(&text, &known))
             }
-            let _ = this.update(cx, |ws, cx| then(ws, cx));
+        };
+        let looked = cx.background_spawn(async move { look() });
+        cx.spawn(async move |this, cx| {
+            let spelled = match looked.await {
+                Some(spelled) => spelled,
+                None => {
+                    let listed = this.update(cx, |ws, cx| ws.list_now(&root, LISTED_IN, cx));
+                    if let Ok(listed) = listed {
+                        let _ = listed.recv().await;
+                    }
+                    let known = this.update(cx, |ws, _| {
+                        let project = ws.projects.built.iter().find(|p| same(&p.folder, &root));
+                        project.map(checkouts).unwrap_or_default()
+                    });
+                    let known = known.unwrap_or_default();
+                    cx.background_spawn(async move { spelled_in(&text, &known) }).await
+                }
+            };
+            let folder = spelled.unwrap_or(folder);
+            let _ = this.update(cx, |ws, cx| then(ws, folder, cx));
         })
         .detach();
     }
@@ -168,15 +190,6 @@ impl Workspace {
         self.save_session(|_, _| {}, cx);
     }
 
-    /// Pane `pane` is no more: the ones its agent started are nobody's, also once the next start
-    /// gives another pane its number.
-    pub(super) fn forget_starter(&mut self, pane: PaneId) {
-        let started = |(id, leaf): (PaneId, _)| (starter_of(leaf) == Some(pane)).then_some(id);
-        for id in self.leaves_but(pane).filter_map(started).collect::<Vec<_>>() {
-            self.edit_leaf(id, |tabs| tabs.set_starter(id, None));
-        }
-    }
-
     /// The panes the tools of pane `pane`'s agent reach: those of its tab first, then the ones it
     /// started elsewhere and the one whose agent started it.
     pub(super) fn in_reach(&self, pane: PaneId) -> Vec<PaneId> {
@@ -191,8 +204,8 @@ impl Workspace {
         panes
     }
 
-    /// `hand_off`'s `folder` for pane `pane`: the checkout of its project that it is, as git spells
-    /// it. Else why not, with the ones there are.
+    /// `hand_off`'s `folder` for pane `pane`, as [`Workspace::once_known`] gave it: the checkout of its
+    /// project that it is. Else why not, with the ones there are.
     pub(super) fn hand_off_folder(&self, pane: PaneId, folder: &Path) -> Result<PathBuf, String> {
         let spot = self.tab_index_of_pane(pane).and_then(|index| self.spot_of_tab(index));
         let Some(project) = spot.map(|(project, _)| &self.projects.built[project]) else {
@@ -203,9 +216,8 @@ impl Workspace {
             );
         };
         let there = || project.checkouts.iter().enumerate().filter(|(_, c)| !c.gone);
-        let real = preflight::real(folder);
-        let is = |c: &str| same(c, &folder.to_string_lossy()) || same(c, &real.to_string_lossy());
-        if let Some((_, checkout)) = there().find(|(_, checkout)| is(&checkout.folder)) {
+        let is = |checkout: &Checkout| same(&checkout.folder, &folder.to_string_lossy());
+        if let Some((_, checkout)) = there().find(|(_, checkout)| is(checkout)) {
             return Ok(PathBuf::from(&checkout.folder));
         }
         let unlisted = match project.git {
@@ -266,18 +278,17 @@ impl Workspace {
         // An Esc that ends a turn says no folder: the last one holds.
         let goes = place.moves && !place.moved;
         let Some(cwd) = place.says.clone().filter(|_| turns || goes) else { return };
-        self.once_known(pane, &PathBuf::from(&cwd), cx, move |ws, cx| {
-            ws.settle(pane, &cwd, turns, cx)
+        self.once_known(pane, &PathBuf::from(&cwd), cx, move |ws, folder, cx| {
+            // It went on while git was asked.
+            if ws.panes.get(&pane).is_some_and(|p| p.agent.place.says.as_ref() == Some(&cwd)) {
+                ws.settle(pane, &folder.to_string_lossy(), turns, cx);
+            }
         });
     }
 
     /// Pane `pane`'s agent is in `folder`; `turns`: between two turns, not within one.
     fn settle(&mut self, pane: PaneId, folder: &str, turns: bool, cx: &mut Context<Self>) {
-        // It went on while git was asked.
-        let still = |p: &super::Pane| p.agent.place.says.as_deref() == Some(folder);
-        let Some(p) = self.panes.get(&pane).filter(|p| still(p) && !self.quit.under_way) else {
-            return;
-        };
+        let Some(p) = self.panes.get(&pane).filter(|_| !self.quit.under_way) else { return };
         let shell = p.git.reported().unwrap_or(&p.cwd).to_string_lossy().into_owned();
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         let (Some(here), Some(there)) = (self.spot_of_tab(index), self.spot_of_folder(folder))
@@ -423,7 +434,7 @@ mod tests {
     use super::*;
     use crate::agent_tools::ToolRequest;
     use crate::workspace::projects::tests::{
-        change, folders, plain, real_repository, repository, tab, window,
+        change, folders, forget_listings, plain, real_repository, repository, tab, window,
     };
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
@@ -538,6 +549,70 @@ mod tests {
         });
     }
 
+    /// `link`, another way to the folder `target`.
+    fn link_dir(link: &str, target: &str) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = ["/C", "mklink", "/J", link, target];
+            let made = std::process::Command::new("cmd").args(made).output().unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        }
+    }
+
+    /// Whichever way leads into a worktree, it is that worktree: a helper named through a link has
+    /// its tab there, and so has a session that says the link. Right after the start, too, when git
+    /// has not told of any yet.
+    #[gpui::test]
+    fn a_link_into_a_worktree_is_that_worktree(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [own] = &folders(&root, ["shop"]);
+        real_repository(own, true, cx);
+        let (view, cx) = window(shop(own), vec![tab(1, "1", own, None)], cx);
+        let base = trunkr_git::preflight::real(root.path());
+        let [fix, link] =
+            ["fix", "link"].map(|name| base.join(name).to_string_lossy().into_owned());
+        plain(own, &["worktree", "add", "-q", "-b", "fix-login", &fix]);
+        link_dir(&link, &fix);
+        std::fs::create_dir(Path::new(&fix).join("src")).unwrap();
+
+        let within = Path::new(&link).join("src");
+        let heard = runs(&view, &within.to_string_lossy(), cx);
+        assert!(heard.contains("in a tab of its own in worktree fix-login"), "{heard}");
+        change(&view, cx, |ws, _, _| {
+            assert_eq!(ws.spot_of_tab(1), Some((0, 1)));
+            let helper = ws.panes_in_tab(1)[0];
+            let cwd = ws.panes[&helper].launch.cwd.clone().unwrap();
+            assert!(same(&cwd.to_string_lossy(), &format!("{fix}/src")), "{cwd:?}");
+        });
+        // As right after the start: nothing is known of the project's folder but its path.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                forget_listings(ws, cx);
+                assert_eq!(ws.projects.built[0].git, GitState::Unknown);
+            })
+        });
+        says(&view, (Status::Working, Key::Thinking), &link, true, cx);
+        let (spot, from, starts) = stands(&view, cx);
+        assert_eq!((spot, from), (Some(1), Some(own.clone())));
+        assert!(same(&starts, &fix), "{starts}");
+        // `hand_off`'s folder: the worktree as git spells it, never a folder within it.
+        let hand_off = |folder: PathBuf, cx: &mut VisualTestContext| {
+            let heard = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let hears = heard.clone();
+            change(&view, cx, |ws, _, cx| {
+                ws.once_known(1, &folder, cx, move |ws, folder, _| {
+                    *hears.borrow_mut() = Some(ws.hand_off_folder(1, &folder));
+                });
+            });
+            heard.take().expect("an answer")
+        };
+        let goes = hand_off(PathBuf::from(&link), cx).unwrap();
+        assert!(same(&goes.to_string_lossy(), &fix), "{goes:?}");
+        assert!(hand_off(within, cx).is_err());
+    }
+
     /// A session that goes into a worktree takes its tab along and brings it back, once in a turn;
     /// a `cd` for one command counts only once the turn is over.
     #[gpui::test]
@@ -630,7 +705,12 @@ mod tests {
             ws.name_pane_by(1, "Fix login", "title", Some(SID));
             ws.name_pane_by(3, "Fix login", "user", None);
             assert_eq!(ws.pane_label(1, cx), "Fix login");
-            [1, 2, 3].map(|pane| ws.row_label(pane, cx))
+            let rows = [1, 2, 3].map(|pane| ws.row_label(pane, cx));
+            // The user's own word for the pane stands in its row, whatever it says.
+            ws.name_pane_by(1, "Login", "user", None);
+            ws.name_pane_by(1, "Fix login", "user", None);
+            assert_eq!(ws.row_label(1, cx), ("Fix login".into(), None));
+            rows
         });
         let (named, other, elsewhere) = (&rows[0], &rows[1], &rows[2]);
         assert_eq!(named.1.as_deref(), Some("Fix login"));

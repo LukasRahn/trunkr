@@ -137,7 +137,9 @@ impl Workspace {
     pub(super) fn row_label(&self, pane: PaneId, cx: &App) -> (SharedString, Option<SharedString>) {
         let label = self.pane_label(pane, cx);
         let says_so = |pane: PaneId| {
-            let given = self.leaf(pane).and_then(given_name)?;
+            // The user's own word stands, whatever it says.
+            let leaf = self.leaf(pane).filter(|leaf| !layout::user_named(leaf))?;
+            let given = given_name(leaf)?;
             let spot = self.spot_of_tab(self.tab_index_of_pane(pane)?).filter(|spot| spot.1 > 0)?;
             let checkout = &self.projects.built.get(spot.0)?.checkouts[spot.1];
             checkout.name.as_deref().filter(|name| same(name, given)).map(|_| spot)

@@ -260,13 +260,14 @@ impl Workspace {
     }
 
     /// Whether pane `pane`'s agent may wait for pane `target`: it started it, in this run of the app or
-    /// in one before, which the saved tab says ([`Self::in_reach`]), and the user did not take it over.
-    /// The saved tab is a line of the config, which any program can write: no more than a wait comes of
-    /// it. A message asks on a card, and what the pane wrote is not read.
+    /// in one before, which the saved tab says ([`Self::in_reach`]) until the pane is the user's. The
+    /// saved tab is a line of the config, which any program can write: no more than a wait comes of it.
+    /// A message asks on a card, and what the pane wrote is not read.
     pub(super) fn waits_for(&self, pane: PaneId, target: PaneId) -> bool {
-        let taken = self.started.contains_key(&target) || self.typed_at.contains_key(&target);
-        let before = || !taken && self.leaf(target).and_then(starter_of) == Some(pane);
-        self.started_by_pane(pane, target) || before()
+        match self.started.get(&target) {
+            Some(started) => started.by == pane,
+            None => self.leaf(target).and_then(starter_of) == Some(pane),
+        }
     }
 
     /// Pane `pane`'s agent just sent pane `target` a message: a wait counts what came after it,

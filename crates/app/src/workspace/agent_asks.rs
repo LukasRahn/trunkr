@@ -1251,9 +1251,10 @@ impl Workspace {
                     return self.refuse(pane, &reply, UNKNOWN_PANE);
                 }
                 // A worktree it made a second ago has to be known first, here and below.
-                let there = folder.clone().unwrap_or_else(|| self.works_in(pane, cx));
-                return self.once_known(pane, &there, cx, move |ws, cx| {
-                    ws.ask_hand_off(pane, &brief, folder, reply, cx)
+                let named = folder.is_some();
+                let there = folder.unwrap_or_else(|| self.works_in(pane, cx));
+                return self.once_known(pane, &there, cx, move |ws, there, cx| {
+                    ws.ask_hand_off(pane, &brief, there, named, reply, cx)
                 });
             }
             ToolRequest::PortForward { name, until, reply, .. } => {
@@ -1312,7 +1313,7 @@ impl Workspace {
             }
             ToolRequest::OpenFolder { path, reply, .. } => (Card::OpenFolder(path), reply),
             ToolRequest::RunInPane { command, cwd, reply, .. } if !gone => {
-                return self.once_known(pane, &cwd.clone(), cx, move |ws, cx| {
+                return self.once_known(pane, &cwd, cx, move |ws, cwd, cx| {
                     if !ws.panes.contains_key(&pane) {
                         return ws.refuse(pane, &reply, UNKNOWN_PANE);
                     }
@@ -1851,9 +1852,9 @@ impl Workspace {
             }
             // No to a message for a helper the user gave a task of their own (#778): theirs now.
             if let Card::SendToPane { target, .. } = &ask.card
-                && self.started_by_pane(pane, *target)
+                && self.waits_for(pane, *target)
             {
-                self.drop_started(*target);
+                self.give_to_user(*target);
             }
             // A notice cancelled (#951): the pane is the user's now, so closing or replacing it
             // asks them. Its agent still reads what it started there.
@@ -2143,13 +2144,18 @@ impl Workspace {
             }
             // As Handoff's new pane: beside it or in a tab of its own, under its account, the brief
             // typed in once the new agent is ready.
-            Card::HandOff { path, cwd, title, place } => {
+            Card::HandOff { path, cwd, title, .. } => {
                 // Without Pulse nothing would see the new agent ready, and it would never hear.
                 if !crate::pulse::enabled(cx) {
                     return Err("Not started: Pulse is off".into());
                 }
+                // Gone since the ask: it would start beside the asking agent, in that one's files.
+                if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
+                    return Err("Not started: its folder is gone".into());
+                }
                 let account = self.panes.get(&pane).and_then(|p| p.launch.account.clone());
-                let follow = trunkr_pulse::handoff::continue_line(path, place.is_some());
+                let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
+                let follow = trunkr_pulse::handoff::continue_line(path, apart);
                 // The click's answer: the card's own toast says why, nothing stays (#394).
                 let (id, opened) = self
                     .open_successor(pane, account, cwd.clone(), "a new agent", &follow, window, cx)
@@ -2754,13 +2760,14 @@ impl Workspace {
     }
 
     /// `hand_off`: the brief goes into the data folder's handoffs (as Handoff's do), then the card.
-    /// From a terminal pane in a tab with Pulse on, which tells when the new agent is ready. In
-    /// `folder` of its project, else where the agent works.
+    /// From a terminal pane in a tab with Pulse on, which tells when the new agent is ready. In `cwd`:
+    /// where the agent works, or one of its project's folders that it `named`.
     fn ask_hand_off(
         &mut self,
         pane: PaneId,
         brief: &str,
-        folder: Option<PathBuf>,
+        cwd: PathBuf,
+        named: bool,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -2772,8 +2779,8 @@ impl Workspace {
         if !self.panes.contains_key(&pane) || self.tabs.tab_of(pane).is_none() {
             return self.refuse(pane, &reply, "Only a terminal pane in a tab can hand off.");
         }
-        let cwd = match folder.map(|folder| self.hand_off_folder(pane, &folder)).transpose() {
-            Ok(folder) => folder.unwrap_or_else(|| self.works_in(pane, cx)),
+        let cwd = match named.then(|| self.hand_off_folder(pane, &cwd)).transpose() {
+            Ok(folder) => folder.unwrap_or(cwd),
             Err(why) => return self.refuse(pane, &reply, why),
         };
         let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
@@ -3337,13 +3344,10 @@ impl Workspace {
     pub(super) fn forget_started(&mut self, id: PaneId) {
         // Its helpers too: once forgotten, nothing would take back what it queued there when the
         // user gives one a task of their own.
-        let helpers: Vec<_> =
-            self.started.iter().filter(|(_, s)| s.by == id).map(|(h, _)| *h).collect();
-        for pane in helpers.into_iter().chain([id]) {
-            if self.started.contains_key(&pane) {
-                self.edit_leaf(pane, |tabs| tabs.set_starter(pane, None));
-            }
-            self.drop_started(pane);
+        let helpers: Vec<_> = self.leaves_but(id).map(|(helper, _)| helper).collect();
+        let helpers = helpers.into_iter().filter(|&helper| self.waits_for(id, helper));
+        for pane in helpers.collect::<Vec<_>>().into_iter().chain([id]) {
+            self.give_to_user(pane);
         }
         self.forget_session(id);
     }
@@ -3375,11 +3379,14 @@ impl Workspace {
         self.typed_at.insert(id, trunkr_core::clock::epoch_now_ms());
         // An agent's helper stays its while that agent lives: the user answers it, and the agent
         // that handed off may still give it more work and read what it wrote. Once the helper's
-        // Claude ended, the pane is the user's again.
-        let ended = self.pulse_of(id, cx).is_some_and(|p| {
+        // Claude ended, the pane is the user's again. Of one from before a restart only what its
+        // agent says now is known.
+        let pulse = self.pulse_of(id, cx);
+        let ended = pulse.as_ref().is_some_and(|p| {
             p.status == trunkr_pulse::Status::Exited || p.key == Some(trunkr_pulse::Key::Idle)
         });
-        if (ended || self.started.get(&id).is_none_or(|s| !s.helper)) && self.drop_started(id) {
+        let helps = self.started.get(&id).map_or(pulse.is_some(), |s| s.helper);
+        if (ended || !helps) && self.give_to_user(id) {
             self.refresh_queue(id, cx);
         }
     }
@@ -3387,6 +3394,14 @@ impl Workspace {
     /// Pane `id` is no agent's helper any more: what that agent still has in the pane's prompt
     /// queue is taken back, or the Stop hook hands it to whatever works there next, with no card
     /// (#778). `true` when there was some.
+    fn give_to_user(&mut self, id: PaneId) -> bool {
+        if self.leaf(id).and_then(layout::starter_of).is_some() {
+            self.edit_leaf(id, |tabs| tabs.set_starter(id, None));
+        }
+        self.drop_started(id)
+    }
+
+    /// [`Self::give_to_user`], but the saved tab still says who started the pane.
     pub(super) fn drop_started(&mut self, id: PaneId) -> bool {
         let Some(gone) = self.started.remove(&id) else { return false };
         let Some(root) = self.launcher.queue_root() else { return false };
@@ -6233,6 +6248,38 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "a message asks first all the while");
     }
 
+    /// After a restart only the saved tab says whose helper a pane is: an answer the user types to
+    /// the agent there leaves it that one's, so a wait goes on, and once no agent is there it is the
+    /// user's. The asking pane's own new start makes it nobody's too.
+    #[gpui::test]
+    fn a_helper_from_before_a_restart_is_still_waited_for(cx: &mut TestAppContext) {
+        use trunkr_pulse::{Key, Status};
+        let data = tempfile::tempdir().unwrap();
+        let (view, _, name, cx) = with_helper(cx, data.path());
+        let restart = |ws: &mut Workspace| {
+            ws.started.clear();
+            ws.edit_leaf(2, |tabs| tabs.set_starter(2, Some(1)));
+        };
+        change(&view, cx, |ws, _, _| restart(ws));
+        pulse(&view, 2, Status::Waiting, Key::Input, cx);
+        change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
+        pulse(&view, 2, Status::Working, Key::Thinking, cx);
+        let heard = asked(&view, wait_2(&name), cx);
+        tick(cx);
+        assert!(heard.try_recv().is_err(), "it works");
+        pulse(&view, 2, Status::Done, Key::Done, cx);
+        tick(cx);
+        assert!(heard.try_recv().unwrap().text.contains("is done"));
+        pulse(&view, 2, Status::Idle, Key::Idle, cx);
+        change(&view, cx, |ws, _, cx| {
+            ws.typed_in_started(2, cx);
+            assert!(!ws.waits_for(1, 2), "nobody works there");
+            restart(ws);
+            ws.forget_started(1);
+            assert!(!ws.waits_for(1, 2), "the agent that started it is no more");
+        });
+    }
+
     /// #761: a wait on a helper answers once it is done or needs the user, and says which; at its
     /// limit at the latest. A pane the agent did not start is not waited for.
     #[gpui::test]
@@ -7476,6 +7523,27 @@ pub(super) mod tests {
         cx.update(|_, cx| view.update(cx, |ws, _| ws.forget_ask(1)));
         assert_eq!((cards(&view, cx), kept()), (0, 0), "the pane went, so did the brief");
         assert!(!done(&view, hand("# Fix login\nsteps"), cx).is_error);
+        // Its worktree went while the card was up: it starts nowhere else, and the brief goes.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                let Card::HandOff { cwd, .. } = &mut ws.asks[0].card else { panic!("its card") };
+                *cwd = Some(data.path().join("gone"));
+            })
+        });
+        click("Start", cx);
+        assert_eq!((cards(&view, cx), kept()), (0, 0));
+        assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), 1, "nothing started");
+        assert!(
+            !done(
+                &view,
+                hand(
+                    "# Fix login
+steps"
+                ),
+                cx
+            )
+            .is_error
+        );
         // Start types `claude` into the new pane: not where a real one would come up (an npm
         // install is `claude.cmd`).
         let path = std::env::var("PATH").unwrap_or_default();

@@ -40,6 +40,23 @@ pub fn worktree_of(folder: &str, root: &str) -> Option<PathBuf> {
     (linked && repository_of(root)? == common).then(|| top.to_path_buf())
 }
 
+/// `folder` as it reads below the one of `checkouts` it lies in, the deepest one: the same folder can
+/// be spelled through a link or a junction, by a short name or on a drive that stands for a folder,
+/// and the checkouts can be too. `None`: it is in none of them.
+pub fn spelled_in(folder: &str, checkouts: &[String]) -> Option<PathBuf> {
+    let real = |path: &str| (!is_network_path(path)).then(|| crate::preflight::real(path.as_ref()));
+    let folder = real(folder)?;
+    let around = checkouts.iter().filter_map(|checkout| {
+        let own = real(checkout)?;
+        let rest = folder.strip_prefix(&own).ok()?;
+        // Joined with nothing it would end in a separator.
+        let whole = rest.as_os_str().is_empty();
+        let at = Path::new(checkout);
+        Some((own.as_os_str().len(), if whole { at.to_path_buf() } else { at.join(rest) }))
+    });
+    around.max_by_key(|(len, _)| *len).map(|(_, spelled)| spelled)
+}
+
 /// The common git folder of the repository `root` lies in: that of the nearest folder at or
 /// above it with a `.git` entry, as git's own search stops there.
 fn repository_of(root: &str) -> Option<PathBuf> {
@@ -232,6 +249,27 @@ mod tests {
         assert_eq!(of(&base), None, "no repository");
         let other = repo(&base.join("other"));
         assert_eq!(of(&linked(&base.join("theirs"), &gitdir(&other))), None);
+    }
+
+    #[test]
+    fn a_folder_reads_as_the_checkout_around_it_is_spelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = real(&tmp);
+        let (shop, fix) = (base.join("shop"), base.join("shop").join("trees").join("fix"));
+        fs::create_dir_all(fix.join("src")).unwrap();
+        let checkouts = [text(&shop), text(&fix)];
+        let of = |folder: &Path| spelled_in(&text(folder), &checkouts);
+        assert_eq!(of(&fix.join("src")), Some(fix.join("src")), "the deepest one");
+        assert_eq!(of(&fix), Some(fix.clone()));
+        assert_eq!(of(&base), None);
+        // Through a link, on either side.
+        let link = base.join("link");
+        link_dir(&link, &shop);
+        let through = link.join("trees").join("fix");
+        assert_eq!(of(&through), Some(fix.clone()));
+        let linked = [text(&link), text(&through)];
+        assert_eq!(spelled_in(&text(&fix.join("src")), &linked), Some(through.join("src")));
+        assert_eq!(spelled_in(&text(&shop), &linked), Some(link));
     }
 
     #[test]
