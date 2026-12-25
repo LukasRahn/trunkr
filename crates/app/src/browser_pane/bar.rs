@@ -1,7 +1,7 @@
 //! A browser pane's bar: one quiet row. Back, Forward, Reload, the address with its tag, the
 //! preview's size and More. What the row has no room for goes into More, in [`bar_fit`]'s order.
 
-use gpui::{Animation, AnimationExt, KeyBinding, Keystroke, actions};
+use gpui::{Animation, AnimationExt, KeyBinding, actions};
 use trunkr_core::browser_pane::{BarFit, Tag, ZOOM_KEY, bar_fit, with_zoom, zoom_of, zoom_step};
 use trunkr_core::chrome::Rgba;
 use trunkr_core::keybindings::{PaneModifier, keystroke_of};
@@ -648,7 +648,7 @@ impl BrowserPane {
     /// page keeps the keyboard unless what the key does takes it.
     #[cfg(page)]
     pub(super) fn key_from_page(&self, stroke: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(key) = Keystroke::parse(stroke) else { return };
+        let Ok(key) = gpui::Keystroke::parse(stroke) else { return };
         window.focus(&self.focus, cx);
         let this = cx.entity().downgrade();
         // Its action may be this pane's, which is in use until this event is done.

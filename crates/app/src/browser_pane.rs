@@ -2008,6 +2008,9 @@ mod tests {
             p.on_ask(AskId(1), login(false), true, window, cx);
             assert!(p.field.focus_handle(cx).is_focused(window));
             p.no_to_all(cx);
+        });
+        pane.update_in(cx, |p, window, cx| p.escape(window, cx));
+        pane.update_in(cx, |p, window, cx| {
             window.focus(&p.focus, cx);
             p.on_ask(AskId(2), login(false), true, window, cx);
             p.answered.clear();

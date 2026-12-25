@@ -269,12 +269,7 @@ impl Page {
     /// Puts the page at `at` (the window's points, from its top left) at `zoom`, or hides it. A
     /// page that had the keyboard gives it back to gpui's view as it hides, so a dialog over it
     /// gets Enter and Esc. The pane never shows it beneath something ([`LIES_UNDER`]).
-    pub fn place(
-        &self,
-        at: Option<(Bounds<Pixels>, f64)>,
-        _under: bool,
-        _over: &[Bounds<Pixels>],
-    ) {
+    pub fn place(&self, at: Option<(Bounds<Pixels>, f64)>, _under: bool, _over: &[Bounds<Pixels>]) {
         let host = self.host.frame();
         let key = at.map(|(b, zoom)| (b, zoom, host.size.height));
         if self.placed.get() == key {
