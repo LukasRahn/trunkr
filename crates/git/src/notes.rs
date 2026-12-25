@@ -38,6 +38,14 @@ pub struct Lines {
     pub quote: Vec<String>,
 }
 
+/// A commit, and the one its changes are against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InCommit {
+    pub id: String,
+    /// `None`: it has none.
+    pub parent: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     /// When it was made, moved on a little where that would be another's.
@@ -46,7 +54,7 @@ pub struct Note {
     pub root: String,
     pub path: String,
     /// The commit whose change it is about. `None`: what is not committed yet.
-    pub commit: Option<String>,
+    pub commit: Option<InCommit>,
     pub lines: Lines,
     pub text: String,
     pub sent_at: Option<u64>,
@@ -155,7 +163,8 @@ pub fn find(lines: &Lines, rows: &[DiffLine]) -> Found {
 pub fn message<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
     let mut notes: Vec<&Note> = notes.into_iter().collect();
     notes.sort_by_key(|note| {
-        (&note.commit, &note.path, note.lines.first, note.lines.old_side, note.id)
+        let commit = note.commit.as_ref().map(|commit| &commit.id);
+        (commit, &note.path, note.lines.first, note.lines.old_side, note.id)
     });
     let mut out = String::from("Notes on the changes in this folder:");
     for note in notes {
@@ -167,7 +176,7 @@ pub fn message<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
             1 => "removed line".to_owned(),
             _ => "removed lines".to_owned(),
         });
-        let commit = note.commit.as_deref().map(|id| format!("commit {}", short(id)));
+        let commit = note.commit.as_ref().map(|commit| format!("commit {}", short(&commit.id)));
         let about: Vec<String> = removed.into_iter().chain(commit).collect();
         if !about.is_empty() {
             out.push_str(&format!(" ({})", about.join(", ")));
@@ -278,7 +287,8 @@ fn note_json(note: &Note) -> Value {
         "id": note.id,
         "root": note.root,
         "path": note.path,
-        "commit": note.commit,
+        "commit": note.commit.as_ref().map(|commit| &commit.id),
+        "parent": note.commit.as_ref().and_then(|commit| commit.parent.as_ref()),
         "oldSide": note.lines.old_side,
         "first": note.lines.first,
         "last": note.lines.last,
@@ -304,7 +314,7 @@ fn parse_note(value: &Value) -> Option<Note> {
         id: value["id"].as_u64()?,
         root: text("root")?,
         path: text("path")?,
-        commit: text("commit"),
+        commit: text("commit").map(|id| InCommit { id, parent: text("parent") }),
         lines,
         text: text("text")?.chars().take(MAX_TEXT).collect(),
         sent_at: value["sentAt"].as_u64(),
@@ -399,7 +409,7 @@ mod tests {
              Why did this change?"
         );
         // Of a commit, after what is not committed yet.
-        let commit = Some("1a2b3c4d5e6f".to_owned());
+        let commit = Some(InCommit { id: "1a2b3c4d5e6f".into(), parent: None });
         let old = Note { commit, ..note("a.rs", lines(2, 5), "Keep it") };
         let said = message([&old, &added]);
         assert!(said.contains("\n\na.rs:119-120 (removed lines, commit 1a2b3c4)\n"), "{said}");
@@ -426,7 +436,7 @@ mod tests {
         let one = note("a.rs", Lines::pick(&rows, 3, 4).unwrap(), "One");
         let mut notes = Notes::default();
         let first = notes.add(one.clone(), 1_000).unwrap();
-        let commit = Some("1a2b3c4d".into());
+        let commit = Some(InCommit { id: "1a2b3c4d".into(), parent: Some("5e6f".into()) });
         let second = notes.add(Note { commit, ..one.clone() }, 1_000).unwrap();
         assert_ne!(first, second);
         notes.sent(&[second], 2_000);

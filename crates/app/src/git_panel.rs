@@ -14,6 +14,7 @@ mod diff;
 mod discard;
 mod graph;
 mod history;
+mod notes;
 mod operation;
 mod read;
 mod remote;
@@ -52,15 +53,18 @@ use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
 use history::{Here, History, HistoryOut, Picked};
+use notes::Strip;
+pub(crate) use notes::forget_notes;
 use read::{Found, Help, Off, look};
 
 actions!(git_panel, [Commit]);
 
-/// Ctrl+Enter in the message commits; the diff, the history and the branch list have keys of their
-/// own. Bound with the app's own keys (`bind_all_keys`).
+/// Ctrl+Enter in the message commits; the diff, its notes, the history and the branch list have keys
+/// of their own. Bound with the app's own keys (`bind_all_keys`).
 pub fn bindings() -> Vec<KeyBinding> {
     let mut all = vec![KeyBinding::new("secondary-enter", Commit, Some(MESSAGE))];
     all.extend(diff::bindings());
+    all.extend(notes::bindings());
     all.extend(branch_list::bindings());
     all.extend(history::bindings());
     all
@@ -250,6 +254,8 @@ pub struct GitPanel {
     history: Entity<History>,
     /// What changed in one file, over the panes.
     doc: Entity<DiffDoc>,
+    /// The line under it with the checkout's notes.
+    strip: Strip,
     /// The roots whose old discards are cleared away by now.
     cleaned: HashSet<String>,
     /// The window is in front.
@@ -344,7 +350,8 @@ impl GitPanel {
             this.front = window.is_window_active();
             this.follow(cx);
         });
-        let doc = cx.new(DiffDoc::new);
+        let this = cx.weak_entity();
+        let doc = cx.new(|cx| DiffDoc::new(this, cx));
         let heard = cx.subscribe_in(&doc, window, |this, _, out: &DiffOut, window, cx| {
             this.hear_diff(out, window, cx)
         });
@@ -361,6 +368,7 @@ impl GitPanel {
             part: Part::default(),
             history,
             doc,
+            strip: Strip::default(),
             cleaned: HashSet::new(),
             front: window.is_window_active(),
             epoch: 0,
@@ -822,6 +830,7 @@ impl GitPanel {
             DiffOut::Close => return self.leave_diff(window, cx),
             DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
             DiffOut::StageHunk(hunk) => return self.stage_hunk(hunk, window, cx),
+            DiffOut::NotKept(why) => return flash_refused(window, cx, why),
             DiffOut::OpenFile | DiffOut::StageFile => {}
         }
         let Some(subject) = self.doc.read(cx).subject().cloned() else { return };

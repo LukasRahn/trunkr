@@ -146,6 +146,22 @@ impl Workspace {
         Ok(Delivered::Sent)
     }
 
+    /// [`Self::deliver`], sent where that can be, for the parts of the app around the panes. The answer
+    /// is what the button says then.
+    pub(crate) fn send_text(
+        &mut self,
+        pane: PaneId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<&'static str, &'static str> {
+        self.deliver(pane, text, Put::Send, window, cx).map(|delivered| match delivered {
+            Delivered::Inserted => "Inserted",
+            Delivered::Sent => "Sent",
+            Delivered::Queued => "Queued",
+        })
+    }
+
     /// Whether `pane`'s shell runs nothing any more: an agent that was killed leaves its last report
     /// behind, and its prompt on the screen, over the shell that would get the text. Asked now, not
     /// from memory.

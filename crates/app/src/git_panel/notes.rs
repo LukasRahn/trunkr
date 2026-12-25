@@ -1,0 +1,1049 @@
+//! Notes on the lines of a diff, from the list on this device to the agent that gets them: the card
+//! one is written in, the strip under the diff that counts, copies and sends them, and the way of a
+//! text of the panel's to an agent of the checkout.
+//!
+//! What a note says is the user's own. So nothing but Cancel, Esc and Delete drops what was typed: a
+//! card that is left behind keeps its text as a note.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable, Global, KeyBinding, Pixels, Point,
+    ScrollStrategy, SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
+    relative,
+};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::layout::PaneId;
+use trunkr_core::placement::Align;
+use trunkr_core::sftp::visible_name;
+use trunkr_git::graph::Oid;
+use trunkr_git::notes::{Found, InCommit, Lines, MAX_TEXT, Note, Notes, find, message, numbers};
+use trunkr_git::run::Watch;
+use trunkr_ui::{
+    AreaLook, Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, TextArea, TextFieldEvent,
+    Tip, chrome, confirm, flash, flash_refused, hsla, menu_anchor, open_dropdown,
+    open_dropdown_above, rpx, ui_font,
+};
+
+use super::changes::{Group, find as find_file, grouped, split};
+use super::diff::{Columns, DiffDoc, DiffOut, LINE, Subject};
+use super::history::Picked;
+use super::{GitPanel, keeps_keys};
+use crate::workspace::git_service;
+
+actions!(git_notes, [SaveNote, DropNote]);
+
+/// The key context of the card.
+const CONTEXT: &str = "GitNote";
+
+/// Bound with the app's own keys (`bind_all_keys`).
+pub(super) fn bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("secondary-enter", SaveNote, Some(CONTEXT)),
+        KeyBinding::new("escape", DropNote, Some(CONTEXT)),
+    ]
+}
+
+/// How long after its last change the list is written.
+const SAVE_AFTER: Duration = Duration::from_millis(300);
+/// How long the button says what became of the notes.
+const SAID: Duration = Duration::from_secs(2);
+/// How long the notes' files are looked at before a list opens or a message goes. The notes of those
+/// that are left count as standing where they were.
+const LOOK: Duration = Duration::from_secs(2);
+/// The room a card gets under its line: what it takes with a text of many lines.
+const CARD_ROOM: f32 = 220.0;
+/// Of a note's text its row in the list shows no more.
+const SHORT: usize = 60;
+/// The most files a request names.
+const MAX_NAMED: usize = 50;
+
+pub(super) const NO_AGENT: &str = "Start an agent in this worktree";
+
+/// The list of all notes, as it is in `git-notes.json`. Without a data folder, or when that file is
+/// not to be written over, it lives as long as the app.
+struct Store {
+    notes: Notes,
+    file: Option<PathBuf>,
+    /// Counts the changes, and up to which one the list was given to be written.
+    changes: u64,
+    given: u64,
+    /// The number of the list in the file: two writes may run at once.
+    written: Arc<Mutex<u64>>,
+    /// Writes it once [`SAVE_AFTER`] is over; a further change puts a new one in its place.
+    saving: Task<()>,
+}
+
+impl Global for Store {}
+
+/// A list to be written.
+struct Unsaved {
+    file: PathBuf,
+    text: String,
+    number: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Unsaved {
+    fn save(self) {
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written >= self.number {
+            return;
+        }
+        match write_atomic(&self.file, self.text.as_bytes()) {
+            Ok(()) => *written = self.number,
+            Err(e) => log::error!("git notes: not saved: {e}"),
+        }
+    }
+}
+
+impl Store {
+    fn unsaved(&mut self) -> Option<Unsaved> {
+        let file = self.file.clone()?;
+        let number = self.changes;
+        let new = std::mem::replace(&mut self.given, number) != number;
+        let written = self.written.clone();
+        new.then(|| Unsaved { file, text: self.notes.to_json(), number, written })
+    }
+}
+
+/// The list in `file`. One that does not read is moved aside, for whoever wants to look into it.
+/// `None`: it could not be moved, and is not to be written over.
+fn read(file: &Path) -> Option<Notes> {
+    let notes = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Notes::default()),
+        read => read.ok().and_then(|text| Notes::parse(&text)),
+    };
+    if notes.is_some() {
+        return notes;
+    }
+    log::warn!("git notes: the list does not read and is moved aside");
+    let moved = std::fs::rename(file, file.with_extension("json.bad"));
+    moved.map(|()| Notes::default()).map_err(|e| log::error!("git notes: not moved: {e}")).ok()
+}
+
+fn load(cx: &mut App) {
+    if cx.has_global::<Store>() {
+        return;
+    }
+    let file = crate::config::data_dir(cx).map(|folder| folder.join("git-notes.json"));
+    let notes = file.as_deref().map(read);
+    let file = file.filter(|_| !matches!(notes, Some(None)));
+    let mut notes = notes.flatten().unwrap_or_default();
+    notes.expire(epoch_now_ms());
+    let (written, saving) = (Arc::default(), Task::ready(()));
+    cx.set_global(Store { notes, file, changes: 0, given: 0, written, saving });
+    cx.on_app_quit(|cx| {
+        if let Some(unsaved) = cx.global_mut::<Store>().unsaved() {
+            unsaved.save();
+        }
+        std::future::ready(())
+    })
+    .detach();
+}
+
+/// The notes. Asking for them tells no observer.
+fn all(cx: &mut App) -> &Notes {
+    load(cx);
+    &cx.global::<Store>().notes
+}
+
+/// Changes the notes with `edit`, and saves them a moment later, off the UI thread.
+fn change<R>(cx: &mut App, edit: impl FnOnce(&mut Notes) -> R) -> R {
+    load(cx);
+    let done = edit(&mut cx.global_mut::<Store>().notes);
+    let saving = cx.spawn(async move |cx| {
+        cx.background_executor().timer(SAVE_AFTER).await;
+        if let Some(unsaved) = cx.update(|cx| cx.global_mut::<Store>().unsaved()) {
+            // Apart from this task: a change while it writes must not end it.
+            cx.background_executor().spawn(async move { unsaved.save() }).detach();
+        }
+    });
+    let store = cx.global_mut::<Store>();
+    store.changes += 1;
+    store.saving = saving;
+    done
+}
+
+/// The document follows the list, whoever changes it.
+pub(super) fn watch(cx: &mut Context<DiffDoc>) {
+    cx.observe_global::<Store>(|doc, cx| doc.look_at_notes(cx)).detach();
+}
+
+/// The checkout at `root` is gone. Another one may get its folder, and these notes are not for it.
+pub(crate) fn forget_notes(root: &str, cx: &mut App) {
+    if all(cx).of(root).next().is_some() {
+        change(cx, |notes| notes.clear(root));
+    }
+}
+
+/// The notes of the file on screen, and what is being picked and written.
+#[derive(Default)]
+pub(super) struct Noted {
+    pub(super) marks: Vec<Mark>,
+    pub(super) card: Option<Card>,
+    /// The rows a drag down the gutter goes over: the one it began at, and the one under the mouse.
+    pub(super) pick: Option<(usize, usize)>,
+    /// The note whose card opens once the diff was read.
+    wants: Option<u64>,
+}
+
+/// A note as the rows show it.
+pub(super) struct Mark {
+    pub(super) id: u64,
+    /// Where they stand in the diff on screen.
+    pub(super) lines: Lines,
+    /// The last one's row.
+    pub(super) row: usize,
+    pub(super) sent: bool,
+    pub(super) text: SharedString,
+}
+
+/// Where a note is written.
+pub(super) struct Card {
+    /// `None`: a new one.
+    id: Option<u64>,
+    pub(super) lines: Lines,
+    /// The diff does not have them any more.
+    pub(super) gone: bool,
+    /// The rows of the first and the last one, as long as they were there.
+    rows: (usize, usize),
+    area: Entity<TextArea>,
+    /// What it said when it opened.
+    before: SharedString,
+    /// The keyboard goes into it as soon as it shows.
+    wants_keys: bool,
+    _typed: Subscription,
+}
+
+impl Card {
+    fn text(&self, cx: &App) -> String {
+        self.area.read(cx).text(cx).trim().to_owned()
+    }
+
+    /// How many characters it has too many.
+    fn over(&self, cx: &App) -> usize {
+        self.text(cx).chars().count().saturating_sub(MAX_TEXT)
+    }
+}
+
+/// The rows of the first and the last of `lines`.
+fn rows_of(lines: &Lines, rows: &[trunkr_core::diff_lines::DiffLine]) -> Option<(usize, usize)> {
+    let held = |row| lines.hold(row);
+    Some((rows.iter().position(held)?, rows.iter().rposition(held)?))
+}
+
+impl DiffDoc {
+    /// The notes of the file as they stand in the diff on screen. A note whose lines moved is told
+    /// where they are, and the card goes along with its own.
+    pub(super) fn look_at_notes(&mut self, cx: &mut Context<Self>) {
+        let (Some(subject), Some(sheet)) = (&self.subject, &self.sheet) else {
+            self.noted.marks.clear();
+            return;
+        };
+        let (rows, commit) = (&sheet.diff.rows, subject.commit.as_ref().map(|c| c.id.to_string()));
+        let (mut marks, mut moved) = (Vec::new(), Vec::new());
+        for note in all(cx).of(&subject.at.root) {
+            let of = note.commit.as_ref().map(|commit| &commit.id);
+            if note.path != subject.entry.path || of != commit.as_ref() {
+                continue;
+            }
+            let mut lines = note.lines.clone();
+            match find(&lines, rows) {
+                Found::Here => {}
+                Found::Moved(first) => {
+                    lines.move_to(first);
+                    moved.push((note.id, first));
+                }
+                Found::Gone => continue,
+            }
+            let Some((_, row)) = rows_of(&lines, rows) else { continue };
+            let (sent, text) = (note.sent_at.is_some(), note.text.clone().into());
+            marks.push(Mark { id: note.id, lines, row, sent, text });
+        }
+        self.noted.marks = marks;
+        if let Some(card) = &mut self.noted.card {
+            let found = find(&card.lines, rows);
+            if let Found::Moved(first) = found {
+                card.lines.move_to(first);
+            }
+            card.gone = found == Found::Gone;
+            card.rows = rows_of(&card.lines, rows).filter(|_| !card.gone).unwrap_or(card.rows);
+            // It was deleted in the list.
+            if card.id.is_some_and(|id| all(cx).get(id).is_none()) {
+                self.noted.card = None;
+            }
+        }
+        if !moved.is_empty() {
+            change(cx, |notes| moved.iter().for_each(|(id, first)| _ = notes.moved(*id, *first)));
+        }
+        if let Some(id) = self.noted.wants.take() {
+            self.open_note(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the card of note `id`, of the file shown, as soon as the diff is there.
+    pub(super) fn show_note(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.noted.wants = Some(id);
+        self.look_at_notes(cx);
+    }
+
+    fn open_note(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(note) = all(cx).get(id).cloned() else { return };
+        let mark = self.noted.marks.iter().find(|mark| mark.id == id);
+        let (row, lines) = mark.map(|mark| (mark.row, mark.lines.clone())).unzip();
+        self.open_card(Some(id), lines.unwrap_or(note.lines), &note.text, cx);
+        let view = self.view();
+        if let Some(row) = row.filter(|row| !view.contains(row)) {
+            self.list.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    fn open_card(&mut self, id: Option<u64>, lines: Lines, text: &str, cx: &mut Context<Self>) {
+        self.keep_card(cx);
+        let Some(sheet) = &self.sheet else { return };
+        let rows = rows_of(&lines, &sheet.diff.rows);
+        let gone = rows.is_none() || find(&lines, &sheet.diff.rows) != Found::Here;
+        let area = cx.new(|cx| {
+            let mut area = TextArea::new(3, text, cx).look(AreaLook::Panel).wraps(cx).grows(8);
+            area.set_placeholder("Note for the agent".into(), cx);
+            area
+        });
+        let typed = cx.subscribe(&area, |_, _, event: &TextFieldEvent, cx| {
+            if *event == TextFieldEvent::Changed {
+                cx.notify();
+            }
+        });
+        let before = area.read(cx).text(cx);
+        self.noted.card = Some(Card {
+            id,
+            lines,
+            gone,
+            rows: rows.unwrap_or_default(),
+            area,
+            before,
+            wants_keys: true,
+            _typed: typed,
+        });
+        cx.notify();
+    }
+
+    /// Puts the card away. What was typed into it stays as a note.
+    pub(super) fn keep_card(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.noted.card.take() else { return };
+        if card.area.read(cx).text(cx) != card.before
+            && let Err(why) = self.write(&card, cx)
+        {
+            cx.emit(DiffOut::NotKept(why));
+        }
+        cx.notify();
+    }
+
+    /// The card's text as its note. An empty one changes nothing.
+    fn write(&self, card: &Card, cx: &mut App) -> Result<(), &'static str> {
+        let text: String = card.text(cx).chars().take(MAX_TEXT).collect();
+        let Some(subject) = self.subject.as_ref().filter(|_| !text.is_empty()) else {
+            return Ok(());
+        };
+        if let Some(id) = card.id {
+            change(cx, |notes| notes.rewrite(id, text));
+            return Ok(());
+        }
+        let commit = subject.commit.as_ref().map(|commit| InCommit {
+            id: commit.id.to_string(),
+            parent: commit.parent.map(|parent| parent.to_string()),
+        });
+        let note = Note {
+            id: 0,
+            root: subject.at.root.clone(),
+            path: subject.entry.path.clone(),
+            commit,
+            lines: card.lines.clone(),
+            text,
+            sent_at: None,
+        };
+        change(cx, |notes| notes.add(note, epoch_now_ms())).map(|_| ())
+    }
+
+    fn save_note(&mut self, _: &SaveNote, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = &self.noted.card else { return };
+        if card.text(cx).is_empty() || card.over(cx) > 0 {
+            return;
+        }
+        match self.write(card, cx) {
+            Ok(()) => self.close_card(window, cx),
+            Err(why) => flash_refused(window, cx, why),
+        }
+    }
+
+    fn drop_note(&mut self, _: &DropNote, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_card(window, cx);
+    }
+
+    fn delete_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.noted.card.as_ref().and_then(|card| card.id) {
+            change(cx, |notes| notes.remove(id));
+        }
+        self.close_card(window, cx);
+    }
+
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.noted.card = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// A press on row `at`'s gutter. The lines are picked when the button goes up.
+    pub(super) fn press_gutter(&mut self, at: usize, cx: &mut Context<Self>) {
+        let line = |sheet: &Arc<super::diff::Sheet>| Lines::pick(&sheet.diff.rows, at, at);
+        if self.sheet.as_ref().and_then(line).is_some() {
+            self.noted.pick = Some((at, at));
+            cx.notify();
+        }
+    }
+
+    /// The mouse is at `y` with the button down.
+    pub(super) fn drag_gutter(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let (Some((from, to)), Some(sheet)) = (self.noted.pick, &self.sheet) else { return };
+        let list = self.list.0.borrow().base_handle.clone();
+        let (seen, last) = (list.bounds(), sheet.diff.rows.len().saturating_sub(1));
+        let row = (f32::from(y - seen.top() - list.offset().y) / LINE).floor().max(0.0) as usize;
+        // Beyond the edge the list goes along.
+        if y < seen.top() {
+            self.scroll_by(-1.0, cx);
+        } else if y > seen.bottom() {
+            self.scroll_by(1.0, cx);
+        }
+        let row = row.min(last);
+        if row != to {
+            self.noted.pick = Some((from, row));
+            cx.notify();
+        }
+    }
+
+    /// The button is up: a card for the lines, or, on a dot, the note's own. Of several notes that
+    /// end there each press opens the next.
+    pub(super) fn leave_gutter(&mut self, cx: &mut Context<Self>) {
+        let Some((from, to)) = self.noted.pick.take() else { return };
+        cx.notify();
+        if from == to {
+            let here: Vec<u64> =
+                self.noted.marks.iter().filter(|mark| mark.row == to).map(|mark| mark.id).collect();
+            let open = self.noted.card.as_ref().and_then(|card| card.id);
+            let open = here.iter().position(|id| Some(*id) == open);
+            let next = open.map_or(here.last(), |at| here.get((at + 1) % here.len()));
+            if let Some(&id) = next {
+                return self.open_note(id, cx);
+            }
+        }
+        let lines = self.sheet.as_ref().and_then(|sheet| Lines::pick(&sheet.diff.rows, from, to));
+        if let Some(lines) = lines {
+            self.open_card(None, lines, "", cx);
+        }
+    }
+
+    /// The lines that are picked now, or that the card is about.
+    pub(super) fn held(&self) -> Option<Lines> {
+        match self.noted.pick {
+            Some((from, to)) => Lines::pick(&self.sheet.as_ref()?.diff.rows, from, to),
+            None => {
+                let card = self.noted.card.as_ref().filter(|card| !card.gone)?;
+                Some(card.lines.clone())
+            }
+        }
+    }
+
+    /// The card, under its lines, or over them where there is no room below. While they are not on
+    /// screen it stays at the edge they went over.
+    pub(super) fn render_card(
+        &mut self,
+        columns: Option<&Columns>,
+        t: &ChromeTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (list, height) = (self.list.0.borrow().base_handle.clone(), self.rows_at.get());
+        let height = f32::from(height.size.height);
+        let card = self.noted.card.as_mut()?;
+        if std::mem::take(&mut card.wants_keys) {
+            window.focus(&card.area.focus_handle(cx), cx);
+        }
+        let card = self.noted.card.as_ref()?;
+        let line = |row: usize| row as f32 * LINE + f32::from(list.offset().y);
+        let (above, below) = (line(card.rows.0), line(card.rows.1 + 1));
+        let most = (height - CARD_ROOM).max(0.0);
+        let (over, blank) = (card.over(cx), card.text(cx).is_empty());
+        let said = match over {
+            0 if card.gone => Some(("Line is gone".to_owned(), t.text_faint)),
+            0 => None,
+            n => Some((format!("{} too many characters", grouped(n)), t.warning)),
+        };
+        let save = Button::new("note-save", "Save")
+            .variant(ButtonVariant::Primary)
+            .size(Size::Compact)
+            .disabled(blank || over > 0)
+            .on_press(
+                cx.listener(|this, _: &Pressed, window, cx| this.save_note(&SaveNote, window, cx)),
+            );
+        let key = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+        let cancel = Button::new("note-cancel", "Cancel")
+            .variant(ButtonVariant::Ghost)
+            .size(Size::Compact)
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| this.close_card(window, cx)));
+        let delete = card.id.map(|_| {
+            Button::new("note-delete", "Delete")
+                .variant(ButtonVariant::Ghost)
+                .size(Size::Compact)
+                .on_press(cx.listener(|this, _: &Pressed, window, cx| this.delete_note(window, cx)))
+        });
+        let said = said.map(|(said, colour)| div().text_color(hsla(colour)).child(said));
+        let buttons = keeps_keys(div())
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .children(delete)
+            .child(div().flex_1().min_w(px(0.0)).truncate().children(said))
+            .child(cancel)
+            .child(Tip::new("note-save-tip", key, save));
+        let box_ = div()
+            .id("diff-card")
+            .debug_selector(|| "diff-card".into())
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::save_note))
+            .on_action(cx.listener(Self::drop_note))
+            // What lies under it is not pressed, and a press on it leaves it the keyboard.
+            .occlude()
+            .absolute()
+            .left(columns.map_or(px(tokens::SPACE_MD), |columns| columns.gutter))
+            .right(px(tokens::SPACE_XL))
+            .max_w(px(560.0))
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_SM))
+            .p(px(tokens::SPACE_SM))
+            .rounded(rpx(tokens::RADIUS_SM))
+            .border(trunkr_ui::line())
+            .border_color(hsla(t.border_active))
+            .bg(hsla(t.bg_elev))
+            .font_family(ui_font())
+            .text_size(px(tokens::UI_FONT_SM))
+            .line_height(relative(tokens::LINE_HEIGHT))
+            .child(card.area.clone())
+            .child(buttons);
+        let room = columns.is_none() || height == 0.0 || below + CARD_ROOM <= height;
+        Some(
+            match room {
+                true if columns.is_none() => box_.top(px(tokens::SPACE_SM)),
+                true => box_.top(px(below.max(0.0))),
+                // Nothing above either: at the foot, over its lines.
+                false if above < CARD_ROOM => box_.top(px(below.clamp(0.0, most))),
+                false => box_.bottom(px((height - above).clamp(0.0, most))),
+            }
+            .into_any_element(),
+        )
+    }
+}
+
+/// What the strip under the diff does.
+#[derive(Default)]
+pub(super) struct Strip {
+    /// The notes are looked at, or on their way.
+    busy: bool,
+    /// What became of the last ones, for a moment, and its number.
+    said: Option<&'static str>,
+    number: u64,
+}
+
+/// Where the lines of a note are now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    In(Group),
+    Gone,
+    /// Nobody looked: a commit's stay where they are, and for others there was no time.
+    Unread,
+}
+
+/// "3 notes · 1 sent".
+fn count_of(all: usize, sent: usize) -> String {
+    let notes = if all == 1 { "1 note".to_owned() } else { format!("{all} notes") };
+    match sent {
+        0 => notes,
+        sent if sent == all => format!("{notes} sent"),
+        sent => format!("{notes} \u{b7} {sent} sent"),
+    }
+}
+
+/// The start of a note, for its row in the list.
+fn short(text: &str) -> String {
+    let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = words.char_indices().nth(SHORT) {
+        words.truncate(end);
+        words.push('\u{2026}');
+    }
+    words
+}
+
+/// What an agent is asked about files in conflict.
+fn resolve_text(paths: &[&str]) -> String {
+    let mut named: Vec<String> =
+        paths.iter().take(MAX_NAMED).map(|path| visible_name(path)).collect();
+    if paths.len() > MAX_NAMED {
+        named.push(format!("and {} more", paths.len() - MAX_NAMED));
+    }
+    format!("Resolve the merge conflicts in: {}. Do not commit.", named.join(", "))
+}
+
+/// Where the menu of the agents opens.
+type Opens = fn(&Window, &mut App, MenuFamily, Point<Pixels>, Vec<MenuItem>);
+
+impl GitPanel {
+    /// The panes an agent of this checkout runs in, and their names.
+    fn agents(&self, cx: &App) -> Vec<(PaneId, SharedString)> {
+        let (Some(root), Some(ws)) = (self.root(), self.workspace.upgrade()) else {
+            return Vec::new();
+        };
+        ws.read(cx).agents_at(root, cx)
+    }
+
+    /// `send` with the agent the user means: the only one here, else the one picked in a menu.
+    fn with_agent(
+        &mut self,
+        opens: Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        send: impl Fn(&mut Self, PaneId, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let agents = self.agents(cx);
+        match agents[..] {
+            [] => return flash_refused(window, cx, NO_AGENT),
+            [(pane, _)] => return send(self, pane, window, cx),
+            _ => {}
+        }
+        let (this, send) = (cx.weak_entity(), Rc::new(send));
+        let item = |(pane, name): (PaneId, SharedString)| {
+            let (this, send) = (this.clone(), send.clone());
+            MenuItem::item(visible_name(&name), move |window, cx| {
+                let _ = this.update(cx, |this, cx| send(this, pane, window, cx));
+            })
+        };
+        let items = agents.into_iter().map(item).collect();
+        opens(window, cx, MenuFamily::Floating, window.mouse_position(), items);
+    }
+
+    /// `text` into the prompt of `pane`'s agent, and what became of it.
+    fn put(
+        &self,
+        pane: PaneId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<&'static str, &'static str> {
+        let sent = self.workspace.update(cx, |ws, cx| ws.send_text(pane, text, window, cx));
+        sent.unwrap_or(Err(NO_AGENT))
+    }
+
+    /// The operation bar's "Ask the agent".
+    pub(super) fn ask_agent_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let agents = self.agents(cx);
+        let ask = Button::new("git-ask-agent", with_arrow("Ask the agent", agents.len()))
+            .size(Size::Compact)
+            .disabled(agents.is_empty())
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| this.ask_agent(window, cx)));
+        let ask = div().relative().child(ask).children(anchor(agents.len()));
+        Tip::new(
+            "git-ask-agent-tip",
+            tip_of(&agents, "Resolves the conflicts, commits nothing"),
+            ask,
+        )
+    }
+
+    fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_agent(open_dropdown, window, cx, |this, pane, window, cx| {
+            let Some(open) = this.open() else { return };
+            let files = open.changes.entries.iter().filter(|entry| entry.conflict.is_some());
+            let paths: Vec<&str> = files.map(|entry| entry.path.as_str()).collect();
+            if paths.is_empty() {
+                return flash_refused(window, cx, "No conflicts left");
+            }
+            match this.put(pane, &resolve_text(&paths), window, cx) {
+                Ok(said) => flash(window, cx, said),
+                Err(why) => flash_refused(window, cx, why),
+            }
+        });
+    }
+
+    /// The strip under the diff: how many notes the checkout has, and what can be done with them.
+    /// `None`: it has none.
+    pub(super) fn render_notes(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = *chrome(cx);
+        let root = self.root()?.to_owned();
+        let sent = all(cx).of(&root).map(|note| note.sent_at.is_some()).collect::<Vec<_>>();
+        let (count, sent) = (sent.len(), sent.iter().filter(|sent| **sent).count());
+        if count == 0 {
+            return None;
+        }
+        let agents = self.agents(cx);
+        let list = Button::new("notes-list", count_of(count, sent))
+            .variant(ButtonVariant::Text)
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| this.list_notes(window, cx)));
+        let list = div().relative().flex_none().child(list).child(menu_anchor(Align::Left));
+        let quiet = |id: &'static str, label: &'static str| {
+            Button::new(id, label).variant(ButtonVariant::Text)
+        };
+        let clear = quiet("notes-clear", "Clear")
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| this.clear_notes(window, cx)));
+        let copy =
+            quiet("notes-copy", "Copy").on_press(cx.listener(|this, _: &Pressed, window, cx| {
+                this.doc.update(cx, |doc, cx| doc.keep_card(cx));
+                let text = message(&this.to_send(cx));
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                flash(window, cx, "Copied");
+            }));
+        let label = if sent == count { "Send again" } else { "Send to agent" };
+        let label = self.strip.said.map_or_else(|| with_arrow(label, agents.len()), Into::into);
+        let send = Button::new("notes-send", label)
+            .size(Size::Compact)
+            .disabled(agents.is_empty() || self.strip.busy)
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| {
+                this.with_agent(open_dropdown_above, window, cx, Self::send_notes)
+            }));
+        let send = div().relative().child(send).children(anchor(agents.len()));
+        let send = Tip::new("notes-send-tip", tip_of(&agents, ""), send);
+        let strip = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .px(px(tokens::SPACE_SM))
+            .py(px(tokens::SPACE_XS))
+            .border_t(trunkr_ui::line())
+            .border_color(hsla(t.border))
+            .child(list)
+            .child(div().flex_1())
+            .child(clear)
+            .child(copy)
+            .child(send);
+        Some(strip.into_any_element())
+    }
+
+    /// The notes a press sends or copies: those that were not sent yet, else all of them again.
+    fn to_send(&self, cx: &mut Context<Self>) -> Vec<Note> {
+        let Some(root) = self.root() else { return Vec::new() };
+        let notes: Vec<Note> = all(cx).of(root).cloned().collect();
+        let new: Vec<Note> = notes.iter().filter(|note| note.sent_at.is_none()).cloned().collect();
+        if new.is_empty() { notes } else { new }
+    }
+
+    fn send_notes(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc.update(cx, |doc, cx| doc.keep_card(cx));
+        // The agent may have moved the lines since a file was last on screen.
+        self.locate(window, cx, move |this, _, window, cx| {
+            let notes = this.to_send(cx);
+            match this.put(pane, &message(&notes), window, cx) {
+                Ok(said) => {
+                    let ids: Vec<u64> = notes.iter().map(|note| note.id).collect();
+                    change(cx, |notes| notes.sent(&ids, epoch_now_ms()));
+                    this.say_on_strip(said, cx);
+                }
+                Err(why) => flash_refused(window, cx, why),
+            }
+        });
+    }
+
+    /// Says `said` on the button for a moment.
+    fn say_on_strip(&mut self, said: &'static str, cx: &mut Context<Self>) {
+        self.strip.said = Some(said);
+        self.strip.number += 1;
+        let number = self.strip.number;
+        self.doc.update(cx, |_, cx| cx.notify());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAID).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.strip.number == number {
+                    this.strip.said = None;
+                    this.doc.update(cx, |_, cx| cx.notify());
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn clear_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(str::to_owned) else { return };
+        let notes: Vec<bool> = all(cx).of(&root).map(|note| note.sent_at.is_some()).collect();
+        let (count, unsent) = (notes.len(), notes.iter().filter(|sent| !**sent).count());
+        if unsent == 0 {
+            return change(cx, |notes| notes.clear(&root));
+        }
+        let title = format!("Delete {}?", count_of(count, 0));
+        let body = match unsent {
+            _ if count == 1 => "It is not sent yet.".to_owned(),
+            all if all == count => "They are not sent yet.".to_owned(),
+            1 => "1 of them is not sent yet.".to_owned(),
+            n => format!("{n} of them are not sent yet."),
+        };
+        confirm(window, cx, title, body, "Delete", "Cancel", move |sure, _, cx| {
+            if sure {
+                change(cx, |notes| notes.clear(&root));
+            }
+        });
+    }
+
+    /// Looks for the notes that are of no commit in the diffs as they are now, tells the list where
+    /// they stand, and goes on with that. A press meanwhile does nothing.
+    fn locate(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, HashMap<u64, Stands>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(open) = self.open().filter(|_| !self.strip.busy) else { return };
+        let at = open.at.clone();
+        // By file, and in which diffs that one is.
+        let mut files: BTreeMap<String, Vec<(u64, Lines)>> = BTreeMap::new();
+        for note in all(cx).of(&at.root).filter(|note| note.commit.is_none()) {
+            files.entry(note.path.clone()).or_default().push((note.id, note.lines.clone()));
+        }
+        let files: Vec<_> =
+            files.into_iter().map(|(path, notes)| (self.subjects(&path), notes)).collect();
+        let git = git_service(cx);
+        let look = cx.background_executor().spawn(async move {
+            let (mut stand, began) = (HashMap::new(), Instant::now());
+            for (subjects, notes) in files {
+                if began.elapsed() > LOOK {
+                    break;
+                }
+                let diffs: Vec<_> = subjects
+                    .iter()
+                    .map(|subject| (subject.group, subject.diff(&git, &Watch::default())))
+                    .collect();
+                for (id, lines) in notes {
+                    // A diff that does not read says nothing about its lines.
+                    let unread = diffs.iter().any(|(_, diff)| diff.is_err());
+                    let mut place = (if unread { Stands::Unread } else { Stands::Gone }, None);
+                    for (group, diff) in &diffs {
+                        let Ok(diff) = diff else { continue };
+                        match find(&lines, &diff.rows) {
+                            Found::Here => place = (Stands::In(*group), Some(lines.first)),
+                            Found::Moved(first) => place = (Stands::In(*group), Some(first)),
+                            Found::Gone => continue,
+                        }
+                        break;
+                    }
+                    stand.insert(id, place);
+                }
+            }
+            stand
+        });
+        self.set_busy(true, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let stand = look.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.set_busy(false, cx);
+                if this.root() != Some(&at.root) {
+                    return;
+                }
+                change(cx, |notes| {
+                    for (id, (_, first)) in &stand {
+                        first.map(|first| notes.moved(*id, first));
+                    }
+                });
+                let stand = stand.into_iter().map(|(id, (stands, _))| (id, stands)).collect();
+                then(this, stand, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.strip.busy = busy;
+        self.doc.update(cx, |_, cx| cx.notify());
+    }
+
+    /// The file at `path` in each group it is in: what is not staged yet first, as that is what the
+    /// agent sees.
+    fn subjects(&self, path: &str) -> Vec<Subject> {
+        let Some(open) = self.open() else { return Vec::new() };
+        let subject = |group: Group| {
+            let entry = find_file(open, group, path).1?.clone();
+            Some(Subject { at: open.at.clone(), group, entry, commit: None })
+        };
+        [Group::Conflicts, Group::Changes, Group::Staged].into_iter().filter_map(subject).collect()
+    }
+
+    /// The list a press on the count opens: a row for each note, which leads to its lines.
+    fn list_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = window.mouse_position();
+        self.doc.update(cx, |doc, cx| doc.keep_card(cx));
+        self.locate(window, cx, move |this, stand, window, cx| {
+            let Some(root) = this.root() else { return };
+            let mut notes: Vec<Note> = all(cx).of(root).cloned().collect();
+            notes.sort_by(|a, b| {
+                (&a.path, a.lines.first, a.id).cmp(&(&b.path, b.lines.first, b.id))
+            });
+            let this = cx.weak_entity();
+            let item = |note: Note| {
+                let (id, this) = (note.id, this.clone());
+                let stands = stand.get(&id).copied().unwrap_or(Stands::Unread);
+                let place = format!(":{}", numbers(&note.lines));
+                let label = format!("{}{place}", visible_name(split(&note.path).0));
+                let whole = format!("{}{place}\n{}", visible_name(&note.path), note.text);
+                let item = MenuItem::item(label, move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.go_to_note(id, stands, window, cx));
+                });
+                let item = item
+                    .about(short(&note.text))
+                    .tip(whole)
+                    .removable(move |_, cx| change(cx, |notes| notes.remove(id)));
+                match (stands, note.sent_at) {
+                    (Stands::Gone, _) => item.right("Line is gone"),
+                    (_, Some(_)) => item.right("Sent"),
+                    _ => item,
+                }
+            };
+            let items = notes.into_iter().map(item).collect();
+            open_dropdown_above(window, cx, MenuFamily::List, at, items);
+        });
+    }
+
+    /// Opens the diff that has the note's lines, with its card.
+    fn go_to_note(&mut self, id: u64, stands: Stands, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = all(cx).get(id).cloned() else { return };
+        if let Some(commit) = note.commit {
+            return self.go_to_commit_note(id, note.path, commit, window, cx);
+        }
+        let mut subjects = self.subjects(&note.path);
+        if let Some(at) = subjects.iter().position(|one| Stands::In(one.group) == stands) {
+            subjects.swap(0, at);
+        }
+        let Some(subject) = subjects.into_iter().next() else {
+            return flash_refused(window, cx, "This file has no changes left");
+        };
+        let place = self.open().map(|open| find_file(open, subject.group, &note.path).0);
+        self.show_diff(subject, place.unwrap_or_default(), cx);
+        self.doc.update(cx, |doc, cx| doc.show_note(id, cx));
+    }
+
+    fn go_to_commit_note(
+        &mut self,
+        id: u64,
+        path: String,
+        commit: InCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(open), Some(of)) = (self.open(), Oid::parse(&commit.id)) else { return };
+        let parent = commit.parent.as_deref().and_then(Oid::parse);
+        let (git, at) = (git_service(cx), open.at.clone());
+        let root = at.root.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { git.details(&at, of, parent, &Watch::default()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let details = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.root() != Some(&root) {
+                    return;
+                }
+                let files = match details {
+                    Ok(details) => details.files,
+                    Err(why) => return flash_refused(window, cx, why),
+                };
+                let Some(index) = files.iter().position(|file| file.entry.path == path) else {
+                    return flash_refused(window, cx, "The commit does not have this file");
+                };
+                this.open_commit_file(Arc::new(Picked { id: of, parent, files }), index, cx);
+                this.doc.update(cx, |doc, cx| doc.show_note(id, cx));
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+impl GitPanel {
+    /// The notes of the checkout: the lines, the text, and whether it was sent.
+    pub(crate) fn notes_say(&self, cx: &mut App) -> Vec<String> {
+        let Some(root) = self.root() else { return Vec::new() };
+        let sent = |note: &Note| if note.sent_at.is_some() { " (sent)" } else { "" };
+        let say = |note: &Note| {
+            format!("{}:{} {}{}", note.path, numbers(&note.lines), note.text, sent(note))
+        };
+        all(cx).of(root).map(say).collect()
+    }
+}
+
+/// A button's label, with an arrow where a menu opens.
+fn with_arrow(label: &'static str, agents: usize) -> SharedString {
+    if agents > 1 { format!("{label} \u{25be}").into() } else { label.into() }
+}
+
+/// What the menu hangs off, on a button that opens one.
+fn anchor(agents: usize) -> Option<impl IntoElement> {
+    (agents > 1).then(|| menu_anchor(Align::Right))
+}
+
+/// The tooltip of a button that sends: to whom, or why it is off.
+fn tip_of(agents: &[(PaneId, SharedString)], what: &'static str) -> String {
+    match agents {
+        [] => NO_AGENT.to_owned(),
+        [(_, name)] => {
+            let to = format!("To {}", visible_name(name));
+            if what.is_empty() { to } else { format!("{to}. {what}") }
+        }
+        _ if what.is_empty() => "Pick an agent".to_owned(),
+        _ => what.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unsaved(file: &Path, text: &str, number: u64, written: &Arc<Mutex<u64>>) -> Unsaved {
+        Unsaved { file: file.into(), text: text.into(), number, written: written.clone() }
+    }
+
+    #[test]
+    fn a_list_that_does_not_read_is_moved_aside() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, aside) =
+            (folder.path().join("git-notes.json"), folder.path().join("git-notes.json.bad"));
+        assert_eq!(read(&file), Some(Notes::default()), "there is none yet");
+        let written = Arc::default();
+        unsaved(&file, "{", 1, &written).save();
+        assert_eq!(read(&file), Some(Notes::default()));
+        assert_eq!((std::fs::read_to_string(&aside).unwrap(), file.exists()), ("{".into(), false));
+        // The next list takes its place, and an older one that comes later does not.
+        unsaved(&file, &Notes::default().to_json(), 3, &written).save();
+        unsaved(&file, "{", 2, &written).save();
+        assert_eq!(read(&file), Some(Notes::default()));
+        assert!(file.exists());
+        // A folder has its name: that is no list, and nothing may be written there.
+        std::fs::remove_file(&aside).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(aside.join("x")).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(read(&file), None);
+    }
+
+    #[test]
+    fn the_words_of_the_strip_and_the_request() {
+        let said = [(1, 0), (2, 0), (3, 1), (2, 2)].map(|(all, sent)| count_of(all, sent));
+        assert_eq!(said, ["1 note", "2 notes", "3 notes \u{b7} 1 sent", "2 notes sent"]);
+        assert_eq!(short("Do not\n\tlog it"), "Do not log it");
+        assert_eq!(short(&"x".repeat(90)).chars().count(), SHORT + 1);
+        let asked = resolve_text(&["src/a.rs", "b\nc"]);
+        let whole = "Resolve the merge conflicts in: src/a.rs, b\u{240a}c. Do not commit.";
+        assert_eq!(asked, whole);
+        let many = resolve_text(&["x"; MAX_NAMED + 7]);
+        assert!(many.ends_with("x, and 7 more. Do not commit."), "{many}");
+    }
+}

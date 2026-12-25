@@ -134,6 +134,7 @@ impl GitPanel {
             .h(px(tokens::ROW_H))
             .child(line)
             .child(div().flex_none().child(end));
+        let ask = (conflicts > 0).then(|| self.ask_agent_button(cx));
         let steps = (operation.kind != Kind::Merge).then(|| {
             let ready = conflicts == 0 && running.is_none();
             let on = Button::new("git-continue", "Continue")
@@ -152,11 +153,19 @@ impl GitPanel {
                 .size(Size::Compact)
                 .disabled(running.is_some())
                 .on_press(cx.listener(|this, _: &Pressed, window, cx| this.ask_skip(window, cx)));
-            let over = Tip::new("git-skip-tip", "Go on without this commit", over);
-            div().flex().gap(px(tokens::SPACE_XS)).pb(px(tokens::SPACE_SM)).child(on).child(over)
+            [on, Tip::new("git-skip-tip", "Go on without this commit", over).into_any_element()]
+        });
+        let more = (steps.is_some() || ask.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(tokens::SPACE_XS))
+                .pb(px(tokens::SPACE_SM))
+                .children(steps.into_iter().flatten())
+                .children(ask)
         });
         let bar = keeps_keys(div()).flex().flex_none().flex_col().px(px(tokens::SPACE_MD));
-        Some(bar.child(first).children(steps))
+        Some(bar.child(first).children(more))
     }
 
     fn ask_abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
