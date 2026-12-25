@@ -172,13 +172,15 @@ pub struct Loads {
     news: Sender<LoadNews>,
     /// Never held while one is asked for something: the engine may begin the next one meanwhile.
     running: RefCell<HashMap<u32, Rc<dyn Run>>>,
+    /// Closed pages that these still need ([`Loads::outlive`]).
+    pages: RefCell<Vec<Rc<super::page::Page>>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Loads {
     pub fn new() -> (Rc<Loads>, Receiver<LoadNews>) {
         let (news, heard) = async_channel::unbounded();
-        (Rc::new(Loads { news, running: RefCell::default() }), heard)
+        (Rc::new(Loads { news, running: RefCell::default(), pages: RefCell::default() }), heard)
     }
 
     /// Whether one more may run; says so where not.
@@ -212,7 +214,23 @@ impl Loads {
                 State::Failed(_) => self.end(*id),
             }
         }
+        if self.running.borrow().is_empty() {
+            drop(self.pages.take());
+        }
         states
+    }
+
+    /// `page` is closed: emptied and out of sight while something downloads, which would end
+    /// with it, and gone after that.
+    pub fn outlive(&self, page: Option<Rc<super::page::Page>>) {
+        #[cfg(windows)]
+        if let Some(page) = &page
+            && !self.running.borrow().is_empty()
+        {
+            page.retire();
+            self.pages.borrow_mut().push(page.clone());
+        }
+        drop(page);
     }
 
     pub fn keep(&self, id: u32) -> bool {
@@ -235,6 +253,7 @@ impl Loads {
     /// Those that run are `other`'s from here on.
     pub fn hand_to(&self, other: &Loads) {
         other.running.borrow_mut().extend(self.running.borrow_mut().drain());
+        other.pages.borrow_mut().append(&mut self.pages.borrow_mut());
     }
 }
 
@@ -268,6 +287,8 @@ pub struct Guard {
     blank: Cell<bool>,
     /// A page has shown.
     has_shown: Cell<bool>,
+    /// It is closed, and there for its downloads alone ([`Loads::outlive`]).
+    retired: Cell<bool>,
     /// There while the pane has a pop-up: a pane has one at most.
     popup: RefCell<Weak<()>>,
     loads: RefCell<Weak<Loads>>,
@@ -287,6 +308,7 @@ impl Guard {
             by_user: Cell::new(false),
             blank: Cell::new(false),
             has_shown: Cell::new(false),
+            retired: Cell::new(false),
             popup: RefCell::default(),
             loads: RefCell::new(Rc::downgrade(loads)),
         })
@@ -311,6 +333,7 @@ impl Guard {
             by_user: Cell::new(false),
             blank: Cell::new(true),
             has_shown: Cell::new(false),
+            retired: Cell::new(false),
             popup: self.popup.clone(),
             loads: self.loads.clone(),
         };
@@ -369,6 +392,13 @@ impl Guard {
         waiting.into_values().for_each(|told| told(Answer::No));
     }
 
+    /// The page is closed but for its downloads: it goes nowhere from here on but to an empty one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn retire(&self) {
+        self.retired.set(true);
+        self.no_more();
+    }
+
     /// Tells the pane of a move of the top frame that does not go on by itself: a question where
     /// one may be asked, else a refusal. The pane goes on from a yes, so the engine waits for
     /// nothing. Another program only after a click: a script never brings one up.
@@ -392,8 +422,8 @@ impl Guard {
     /// Whether the top frame may go to `to`. What it may not is the pane's to tell or to ask, by
     /// whether the user clicked or gave the address that led there.
     pub fn top(&self, to: &str, redirect: Redirect, clicked: bool) -> bool {
-        if self.blank.get() && is_blank(to) {
-            return true;
+        if self.retired.get() || self.blank.get() && is_blank(to) {
+            return is_blank(to);
         }
         if redirect == Redirect::No || self.asked.get() {
             self.by_user.set(self.asked.get());
@@ -446,6 +476,9 @@ impl Guard {
     /// The page asks for a new window at `to`. The pane hears of a tab to open and of a pop-up
     /// that was blocked. Whether the engine is to make a pop-up, under [`Guard::popup`].
     pub fn new_window(&self, to: &str, wish: &Wish) -> bool {
+        if self.retired.get() {
+            return false;
+        }
         let (judged, from) = match is_blank(to) {
             true => (Move::Go, String::new()),
             false => self.judge(to, Redirect::No),
@@ -475,7 +508,7 @@ impl Guard {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn download(&self, from: &str) -> bool {
         let goes_there = near_origin(from) == near_origin(&self.under_way.borrow());
-        let may = goes_there || request_allowed(&self.page.borrow(), from);
+        let may = !self.retired.get() && (goes_there || request_allowed(&self.page.borrow(), from));
         may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room())
     }
 
@@ -777,6 +810,28 @@ mod tests {
         drop(other);
         assert_eq!(*ended.borrow(), [2, 0]);
         assert!(!guard.download("https://example.com/a.zip"), "no pane");
+    }
+
+    /// A page that is only there for its downloads does nothing more.
+    #[test]
+    fn a_retired_page_goes_nowhere_but_empty() {
+        let (tx, events) = async_channel::unbounded();
+        let (loads, _heard) = Loads::new();
+        let guard = Guard::new(Known::default(), &loads, tx);
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        let told = Rc::new(Cell::new(None));
+        let hears = told.clone();
+        let ask = Ask::External { from: String::new(), url: "mailto:a@example.com".into() };
+        guard.ask_user(ask, true, move |answer| hears.set(Some(answer == Answer::No)));
+        guard.retire();
+        assert_eq!(told.get(), Some(true));
+        all(&events);
+        assert!(!guard.top("https://example.com/next", Redirect::No, true));
+        assert!(!guard.new_window("https://example.com/next", &click()));
+        assert!(!guard.download("https://example.com/a.zip"));
+        assert!(all(&events).is_empty());
+        assert!(guard.top("about:blank", Redirect::No, false));
     }
 
     /// The engine calls a load that became a file a lost connection: the pane hears of a file.

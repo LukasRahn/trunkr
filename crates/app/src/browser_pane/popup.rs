@@ -119,14 +119,17 @@ impl BrowserPane {
         }
         cx.spawn_in(window, async move |this, cx| {
             while let Some(events) = guard::next_of(&events, moment(cx)).await {
-                let heard = this.update_in(cx, |this, window, cx| {
-                    for event in events {
-                        if this.popup.as_ref().is_some_and(|popup| popup.id == id) {
+                let there = this.update_in(cx, |this, window, cx| {
+                    events.into_iter().all(|event| {
+                        let there = this.popup.as_ref().is_some_and(|popup| popup.id == id);
+                        if there {
                             this.on_popup(event, window, cx);
                         }
-                    }
+                        there
+                    })
                 });
-                if heard.is_err() {
+                // What it still asks is a no once nobody hears it.
+                if !there.unwrap_or(false) {
                     break;
                 }
             }
@@ -192,7 +195,9 @@ impl BrowserPane {
             }
             PageEvent::Leave(url) => self.open_in_tab(&url, false, cx),
             PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
-            PageEvent::Closed | PageEvent::Gone | PageEvent::Failed(_) => {
+            PageEvent::Closed | PageEvent::Failed(_) => self.close_popup(window, cx),
+            PageEvent::Gone => {
+                self.lose_downloads(cx);
                 self.close_popup(window, cx);
             }
             PageEvent::Ready | PageEvent::Found { .. } | PageEvent::Popup(..) => {}
@@ -228,7 +233,9 @@ impl BrowserPane {
         }
         let keys = self.page_has_keys() || self.focus.contains_focused(window, cx);
         self.no_to_all(cx);
-        self.popup = None;
+        let _popup = self.popup.take();
+        #[cfg(page)]
+        self.loads.outlive(_popup.and_then(|popup| popup.page));
         if keys {
             window.focus(&self.focus, cx);
             self.keys_to_page.set(true);

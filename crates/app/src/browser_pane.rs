@@ -261,6 +261,9 @@ pub struct BrowserPane {
     /// How often an agent's `open_url` reloaded it.
     #[cfg(test)]
     pub(crate) reloads: usize,
+    /// Before its pages: as the pane goes this ends what they download, which needs them.
+    #[cfg(page)]
+    loads: Rc<guard::Loads>,
     #[cfg(page)]
     page: Option<Rc<page::Page>>,
     /// Counts its pages: what an earlier one still says is not heard.
@@ -274,8 +277,6 @@ pub struct BrowserPane {
     refused: popup::Refused,
     /// What its pages download, how they go on, and what is still to be heard of them.
     downloads: Downloads,
-    #[cfg(page)]
-    loads: Rc<guard::Loads>,
     #[cfg(page)]
     load_news: async_channel::Receiver<guard::LoadNews>,
     /// Asks how they go on, while one runs.
@@ -514,14 +515,17 @@ impl BrowserPane {
         let this_one = self.page_count;
         cx.spawn_in(window, async move |this, cx| {
             while let Some(events) = guard::next_of(&rx, moment(cx)).await {
-                let heard = this.update_in(cx, |this, window, cx| {
-                    for event in events.into_iter() {
-                        if this.page_count == this_one {
+                let there = this.update_in(cx, |this, window, cx| {
+                    events.into_iter().all(|event| {
+                        let there = this.page_count == this_one;
+                        if there {
                             this.on_page(event, window, cx);
                         }
-                    }
+                        there
+                    })
                 });
-                if heard.is_err() {
+                // What it still asks is a no once nobody hears it.
+                if !there.unwrap_or(false) {
                     break;
                 }
             }
@@ -636,6 +640,7 @@ impl BrowserPane {
             PageEvent::Focus(false) => {}
             // Nothing calls into the dead page again; Reload makes a new one.
             PageEvent::Gone => {
+                self.lose_downloads(cx);
                 self.close_popup(window, cx);
                 self.page = None;
                 self.made = Made::Gone;
@@ -1073,9 +1078,7 @@ impl BrowserPane {
         self.under_way = None;
         self.settled = false;
         #[cfg(page)]
-        {
-            self.page = None;
-        }
+        self.loads.outlive(self.page.take());
         self.made = self.open(slot, window, cx);
     }
 

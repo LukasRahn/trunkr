@@ -92,7 +92,7 @@ pub struct Page {
     under: Cell<bool>,
     over: RefCell<Vec<RECT>>,
     /// A pop-up says with this that it is there ([`Guard::popup`]).
-    _open: Option<Rc<()>>,
+    open: Cell<Option<Rc<()>>>,
 }
 
 /// What the pages of a pane are made with, a pop-up like its opener.
@@ -236,10 +236,19 @@ impl Page {
             placed: Cell::new(None),
             under: Cell::new(false),
             over: RefCell::default(),
-            _open: open,
+            open: Cell::new(open),
         };
         let making = Making { live: Rc::downgrade(&page.live), ..making };
         Ok((page, making))
+    }
+
+    /// Nobody sees it any more, and only its downloads still need it: it is emptied.
+    pub fn retire(&self) {
+        self.guard.retire();
+        self.open.take();
+        self.place(None, false, &[]);
+        self.mute(true);
+        self.with(|l| unsafe { l.webview.Navigate(w!("about:blank")) });
     }
 
     /// Its downloads are another pane's from here on.

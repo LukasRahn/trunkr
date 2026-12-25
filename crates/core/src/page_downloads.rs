@@ -129,6 +129,17 @@ impl Downloads {
         (was != state && !matches!(state, State::Running { .. })).then_some(&*d)
     }
 
+    /// Those that run have failed, for `why`: returns them.
+    pub fn lose(&mut self, why: &'static str) -> Vec<Download> {
+        let running = self.0.iter_mut().filter(|d| d.is_running());
+        running
+            .map(|d| {
+                d.state = State::Failed(why);
+                d.clone()
+            })
+            .collect()
+    }
+
     pub fn get(&self, id: u32) -> Option<&Download> {
         self.0.iter().find(|d| d.id == id)
     }
@@ -264,5 +275,7 @@ mod tests {
         }
         assert_eq!(list.0.len(), KEPT);
         assert!(list.get(1).is_some_and(Download::is_running));
+        assert_eq!(list.lose("Gone").iter().map(|d| d.id).collect::<Vec<_>>(), [3, 2, 1]);
+        assert!(list.lose("Gone").is_empty());
     }
 }

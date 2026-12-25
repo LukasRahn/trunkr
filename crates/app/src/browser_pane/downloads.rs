@@ -90,6 +90,15 @@ impl BrowserPane {
         }));
     }
 
+    /// The browser has ended, and what it was downloading with it.
+    #[cfg(page)]
+    pub(super) fn lose_downloads(&mut self, cx: &mut Context<Self>) {
+        self.loads.end_all();
+        for lost in self.downloads.lose("The browser has ended") {
+            self.load_ended(lost, cx);
+        }
+    }
+
     #[cfg(page)]
     fn load_ended(&mut self, ended: Download, cx: &mut Context<Self>) {
         if self.hidden {
@@ -139,6 +148,7 @@ impl BrowserPane {
             let (list, unheard) = from.update(cx, |from, _| {
                 from.loads.hand_to(&self.loads);
                 from.each_page(|page| page.loads_go_to(&self.loads));
+                self.loads.outlive(from.page.take());
                 let unheard = std::iter::from_fn(|| from.load_news.try_recv().ok());
                 (std::mem::take(&mut from.downloads), unheard.collect::<Vec<_>>())
             });
