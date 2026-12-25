@@ -164,9 +164,13 @@ impl GitPanel {
         let (watch, began) = (Watch::default(), mono_ms());
         let job = Job::watched(Shows::Line, "Fetching\u{2026}", &watch);
         let work = move |git: &Git, at: &RepoAt| git.fetch(at, from.as_deref(), &watch);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-            Ok(()) => this.worked("Fetch", "Fetched", began, here, window, cx),
-            Err(why) => this.failed("Fetch", why, here, window, cx),
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
+            // What is new there may be a check or a review alone.
+            this.pulls.update(cx, |pulls, cx| pulls.hint(cx));
+            match done {
+                Ok(()) => this.worked("Fetch", "Fetched", began, here, window, cx),
+                Err(why) => this.failed("Fetch", why, here, window, cx),
+            }
         });
     }
 

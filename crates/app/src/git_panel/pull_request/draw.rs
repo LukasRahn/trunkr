@@ -300,32 +300,44 @@ impl PullRequests {
     ) -> Div {
         let tally = Tally::of(&pull.checks);
         let colour = if tally.failed > 0 { t.text } else { t.text_dim };
-        let head = div()
-            .flex()
-            .items_center()
-            .h(px(tokens::ROW_H))
-            .pl(px(tokens::SPACE_MD))
-            .pr(px(tokens::SPACE_XS))
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(colour))
-            .child(cut_text("pull-tally", tally.line()).flex_1())
-            .child(self.render_refresh(t, cx));
         let over = |check: &&Check| matches!(check.state, State::Passed | State::Skipped);
         let now = pull.checks.iter().enumerate().filter(|(_, check)| !over(check));
         let mut rows: Vec<AnyElement> =
             now.map(|(at, check)| self.render_check(at, check, kept, t, cx)).collect();
-        if tally.passed + tally.skipped > 0 {
-            rows.push(self.render_fold(&tally, t, cx));
-            if self.all {
-                let rest = pull.checks.iter().enumerate().filter(|(_, check)| over(check));
-                rows.extend(rest.map(|(at, check)| self.render_check(at, check, kept, t, cx)));
+        let fold = (tally.passed + tally.skipped > 0).then(|| self.render_fold(&tally, t, cx));
+        // With nothing else to list, the row that stands for them says all there is.
+        let (head, fold) = match fold {
+            Some(fold) if rows.is_empty() => {
+                (fold.flex_1().min_w(px(0.0)).into_any_element(), None)
             }
+            fold => {
+                let line = cut_text("pull-tally", tally.line()).flex_1().pl(px(tokens::SPACE_MD));
+                let line = line.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(colour));
+                (line.into_any_element(), fold.map(IntoElement::into_any_element))
+            }
+        };
+        rows.extend(fold);
+        if self.all {
+            let rest = pull.checks.iter().enumerate().filter(|(_, check)| over(check));
+            rows.extend(rest.map(|(at, check)| self.render_check(at, check, kept, t, cx)));
         }
+        let head = div()
+            .flex()
+            .items_center()
+            .h(px(tokens::ROW_H))
+            .pr(px(tokens::SPACE_XS))
+            .child(head)
+            .child(self.render_refresh(t, cx));
         div().flex().flex_col().child(head).children(rows)
     }
 
     /// The row that stands for what needs nobody.
-    fn render_fold(&self, tally: &Tally, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_fold(
+        &self,
+        tally: &Tally,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let rest = Tally { passed: tally.passed, skipped: tally.skipped, ..Tally::default() };
         let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
         row("pull-passed".into(), t)
@@ -336,7 +348,6 @@ impl PullRequests {
                 this.all = !this.all;
                 cx.notify();
             }))
-            .into_any_element()
     }
 
     fn render_check(
@@ -363,7 +374,7 @@ impl PullRequests {
         let end = div()
             .flex()
             .flex_none()
-            .max_w(gpui::relative(0.5))
+            .max_w(px(MOST_BESIDE))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
@@ -530,6 +541,8 @@ impl PullRequests {
     }
 }
 
+/// What the workflow and the time take of a check's row at most: the name comes first.
+const MOST_BESIDE: f32 = 120.0;
 /// The size of the sign in front of a row.
 const SIGN: f32 = 14.0;
 

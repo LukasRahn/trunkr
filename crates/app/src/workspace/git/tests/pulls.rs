@@ -317,6 +317,8 @@ fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
     };
     rest(&view, cx);
     assert_eq!(asked(&hub), ["pr view"]);
+    click("git-fetch", cx);
+    assert_eq!(asked(&hub), ["pr view"]);
     click("git-part-changes", cx);
     rest(&view, cx);
     assert_eq!(asked(&hub), Vec::<String>::new());
