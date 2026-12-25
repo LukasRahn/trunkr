@@ -405,6 +405,7 @@ pub struct Page {
 impl Page {
     /// Makes a page in gpui's X11 window `parent`, in the context of `store` (its files in
     /// `folder`); [`PageEvent::Ready`] follows once the rule list is on it.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         parent: u32,
         folder: &Path,

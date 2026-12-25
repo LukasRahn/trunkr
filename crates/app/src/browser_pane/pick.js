@@ -247,10 +247,11 @@
     let over = false;
 
     // Behind a dialog that keeps the rest of the page from being clicked, the layer would be too.
+    // An older WebKit knows neither, and has the layer over all but such a dialog.
     const put = () => {
-      const dialogs = document.querySelectorAll("dialog:modal");
+      const dialogs = host.showPopover ? document.querySelectorAll("dialog:modal") : [];
       (dialogs[dialogs.length - 1] ?? document.documentElement).append(host);
-      host.showPopover();
+      host.showPopover?.();
     };
     const gone = () => {
       if (over) return;
