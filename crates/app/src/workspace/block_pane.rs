@@ -37,6 +37,8 @@ pub(super) struct BlockPanes {
     here: HashMap<Block, PaneId>,
     /// Where the Workspaces pane's list is scrolled to: not the sidebar's.
     pub(super) scroll: gpui::ScrollHandle,
+    /// Where that pane is, for the tooltips of its rows.
+    pub(super) projects_at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
 impl Workspace {

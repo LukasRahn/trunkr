@@ -344,7 +344,7 @@ impl Render for Picker {
             .rounded(trunkr_ui::rpx(6.0))
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text_dim))
-            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.emit(PickerEvent::Closed(Some(Box::new(AddProject))));
             }))

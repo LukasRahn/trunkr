@@ -97,7 +97,7 @@ impl GitPanel {
             .rounded(rpx(tokens::RADIUS_XS))
             .cursor_pointer()
             .when(listed, |d| d.bg(hsla(t.bg_active)))
-            .hover(|s| s.bg(hsla(t.hover)))
+            .hover(|s| s.bg(hsla(t.hover_on(if listed { t.bg_active } else { t.bg }))))
             .child(probe(&self.name_at))
             .child(cut_text("git-branch-name", head(status)).min_w(px(0.0)))
             .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))

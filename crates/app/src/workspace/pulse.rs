@@ -767,7 +767,7 @@ pub(super) mod tests {
         let (view, cx) = setup(cx, 2);
         ask_approval(&view, 2, cx);
         let narrowest = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH;
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.width = narrowest));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(narrowest)));
         let look = |icon: f32, least: f32, cx: &mut VisualTestContext| {
             draw(cx);
             let row = cx.debug_bounds("pane-row-2").expect("the pane's row is drawn");

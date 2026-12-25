@@ -2540,7 +2540,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
             .cursor_pointer()
             .text_size(px(15.0))
             .text_color(hsla(t.text_dim))
-            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(move |_, _, cx| {
                 let next = clamp_font_size(size, delta);
                 set_setting(cx, "fontSize", json!(next));
@@ -3028,7 +3028,7 @@ impl SettingsPanel {
             .rounded(trunkr_ui::rpx(4.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
-            .hover(|s| s.bg(hsla(t.hover)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
             .when(recording, |d| d.border_1().border_color(hsla(t.ring())))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.recording = Some(action);
@@ -3050,6 +3050,10 @@ impl SettingsPanel {
             .on_click(move |_, _, cx| edit_settings(cx, |s| reset_binding(s, action)))
             .child("\u{21ba}");
         let reset = Tip::new(("set-key-reset-tip", i), "Reset to default", reset);
+        let refused = match action {
+            KeyAction::BringToFront => crate::global_key::refused(cx),
+            _ => None,
+        };
         div()
             .flex()
             .items_center()
@@ -3069,6 +3073,13 @@ impl SettingsPanel {
                             "Works from any app. Pressed while Trunkr is in front, it \
                              minimizes it.",
                         )
+                    }))
+                    .children(refused.map(|why| {
+                        div()
+                            .debug_selector(|| "set-key-refused".into())
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .text_color(hsla(t.warning))
+                            .child(why.says())
                     })),
             )
             .child(cell)

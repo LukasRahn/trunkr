@@ -1183,7 +1183,7 @@ impl Wizard {
             );
         // The context menu's look: rows in `hover`, the popover shadow.
         let suggestions = (!self.suggestions.is_empty()).then(|| {
-            let hover = t.hover;
+            let hover = t.hover_on(t.bg_elev);
             let rows = self.suggestions.iter().enumerate().map(|(i, (_, name))| {
                 let sel = self.suggestion == Some(i);
                 div()

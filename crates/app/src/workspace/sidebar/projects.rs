@@ -1,5 +1,7 @@
 //! The projects' rows. One with a single checkout is that checkout's row too, its panes right below
-//! it; with more, it is a heading and every checkout has a row, the project's own folder first.
+//! it; with more, it is a heading and every checkout has a row, the project's own folder first. A
+//! line runs from such a project down to its last checkout, each a node on it, as branches on their
+//! trunk; the node of the one the user is in is the list's only accent colour.
 
 use std::collections::HashMap;
 
@@ -49,26 +51,25 @@ impl Workspace {
     pub(super) fn project_rows(
         &self,
         tabs: &[Vec<PaneId>],
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let t = &rail.t;
         let add = nav_button("add-project", icons::PLUS, t)
             .debug_selector(|| "add-project".into())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.add_project(&AddProject, window, cx);
             }));
-        let heading = section("Projects", t).child(div().flex_1()).child(Tip::new(
-            "add-project-tip",
-            "Add project",
-            add,
-        ));
+        let add = rail.hint("add-project-tip", "Add project", add);
+        let heading = section("Projects", t).child(div().flex_1()).child(add);
         let mut rows = vec![heading.into_any_element()];
         if self.projects.built.is_empty() && self.projects.pending.is_empty() {
             rows.push(self.no_projects(t, cx).into_any_element());
         }
         let open = self.open_panes_by_checkout(tabs);
         for (at, _) in self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden) {
-            self.push_project(at, &open, &mut rows, t, cx);
+            let gap = if rows.len() > 1 { BETWEEN } else { 0.0 };
+            self.push_project(at, gap, &open, &mut rows, rail, cx);
         }
         // Those of a project are among its rows, as long as it has some.
         let listed = |pending: &&Pending| {
@@ -76,7 +77,11 @@ impl Workspace {
             shown.any(|p| pending.is_of(p))
         };
         let pending = self.projects.pending.iter().filter(|pending| !listed(pending));
-        rows.extend(pending.map(|pending| self.pending_row(pending, 0, t, cx)));
+        for pending in pending {
+            let gap = if rows.len() > 1 { BETWEEN } else { 0.0 };
+            let row = self.pending_row(pending, Place::Project, rail, cx);
+            rows.push(div().flex_none().mt(px(gap)).child(row).into_any_element());
+        }
         rows
     }
 
@@ -84,17 +89,17 @@ impl Workspace {
     fn pending_row(
         &self,
         pending: &Pending,
-        depth: usize,
-        t: &ChromeTheme,
+        place: Place,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let t = &rail.t;
         let key = pending.key;
         let id = |part: &str| SharedString::from(format!("{part}-{key}"));
         let title = SharedString::from(visible_name(&pending.begun.name));
         let failed = pending.failed.is_some();
-        let glyph = if pending.begun.project.is_some() { icons::BRANCH } else { icons::FOLDER };
         let menu = move |this: &Self, cx: &Context<Self>| this.pending_menu(key, cx);
-        let more = nav_button(id("pending-menu"), icons::MORE, t)
+        let more = row_button(id("pending-menu"), icons::MORE, t)
             .debug_selector(move || format!("pending-menu-{key}"))
             .child(menu_anchor(Align::Left))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -103,14 +108,23 @@ impl Workspace {
                 open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
         let says = div()
-            .pr(px(tokens::SPACE_XS))
-            .text_size(px(tokens::UI_FONT_XS))
+            .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
             .child(pending.says());
         let line = pending.failed.as_ref().unwrap_or(&pending.line);
-        let mut tip = vec![title.to_string(), shown_folder(&pending.begun.folder)];
-        tip.extend(Some(visible_name(line)).filter(|line| !line.is_empty()));
-        let row = row(id("pending"), depth, None, false, t)
+        let cut = Cut::default();
+        let mut tip =
+            vec![Said::cut(title.clone(), &cut), Said::always(shown_folder(&pending.begun.folder))];
+        tip.extend(Some(visible_name(line)).filter(|line| !line.is_empty()).map(Said::always));
+        let glyph = |glyph| icon(glyph, tokens::ICON).text_color(hsla(t.text_faint));
+        let mark = match place {
+            Place::Project => glyph(icons::FOLDER).into_any_element(),
+            Place::Beside => glyph(icons::BRANCH).into_any_element(),
+            Place::Node { .. } => node(false, t).into_any_element(),
+        };
+        let label = name(title, &cut, false, t);
+        let label = if place == Place::Project { heads(label) } else { label };
+        let row = place_ground(row(id("pending"), place.inset(), None, t), place, None, t)
             .debug_selector(move || format!("pending-{key}"))
             .when(failed, |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -125,10 +139,14 @@ impl Workspace {
                     trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
-            .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
-            .child(name(title).text_color(hsla(t.text_dim)))
-            .child(swap(BUTTON, says, Tip::new(id("pending-menu-tip"), "More", more)));
-        Tip::new(id("pending-tip"), tip.join("\n"), row).into_any_element()
+            .child(mark)
+            .child(label.text_color(hsla(t.text_dim)))
+            .child(swap(
+                BUTTON,
+                at_rest().child(says),
+                rail.hint(id("pending-menu-tip"), "More", more),
+            ));
+        rail.tip(id("pending-tip"), tip, row).into_any_element()
     }
 
     fn no_projects(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
@@ -142,8 +160,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(tokens::SPACE_SM))
-            .px(px(tokens::SPACE_SM))
+            .gap(px(GAP))
+            .px(px(PAD))
             .pb(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
@@ -156,9 +174,10 @@ impl Workspace {
     pub(super) fn hidden_rows(
         &self,
         tabs: &[Vec<PaneId>],
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let t = &rail.t;
         let hidden: Vec<usize> =
             (0..self.projects.built.len()).filter(|&at| self.projects.built[at].hidden).collect();
         if hidden.is_empty() {
@@ -169,24 +188,29 @@ impl Workspace {
         let inside = open.iter().filter(|((at, _), _)| hidden.contains(at));
         let panes: Vec<PaneId> = inside.flat_map(|(_, panes)| panes).copied().collect();
         let mark = self.rolled_up(&panes, t.bg, t, cx).filter(|_| folded);
-        let heading = row("hidden-projects", 0, None, false, t)
+        let title = SharedString::from(format!("Hidden ({})", hidden.len()));
+        // No icon to turn into the chevron: it is there without the pointer.
+        let chevron = icon(if folded { icons::RIGHT } else { icons::CHEVRON }, 14.0)
+            .text_color(hsla(t.text_faint));
+        let heading = row("hidden-projects", Inset::TOP, None, t)
             .debug_selector(|| "hidden-projects".into())
-            .mt(px(tokens::SPACE_XS))
-            .text_size(px(tokens::UI_FONT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(t.text_faint))
+            .h(px(tokens::SIDE_HEAD_H))
+            .mt(px(BETWEEN))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim))
             .cursor_pointer()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.sidebar.hidden_open = !this.sidebar.hidden_open;
                 cx.notify();
             }))
-            .child(twisty("hidden-fold".into(), folded, t))
-            .child(name(format!("Hidden ({})", hidden.len()).into()))
-            .child(div().flex_none().pr(px(tokens::SPACE_XS)).children(mark));
+            .child(twisty("hidden-fold".into(), folded, chevron, t))
+            .child(name(title, &Cut::default(), false, t))
+            .child(at_rest().flex_none().children(mark));
         let mut rows = vec![heading.into_any_element()];
         if !folded {
             for at in hidden {
-                self.push_project(at, &open, &mut rows, t, cx);
+                let gap = if rows.len() > 1 { BETWEEN } else { 0.0 };
+                self.push_project(at, gap, &open, &mut rows, rail, cx);
             }
         }
         rows
@@ -216,13 +240,14 @@ impl Workspace {
         shown.chain(hidden).flat_map(rows).collect()
     }
 
-    /// Project `at`'s row and, unfolded, what is in it.
+    /// Project `at`'s row, `gap` px below what is above it, and, unfolded, what is in it.
     fn push_project(
         &self,
         at: usize,
+        gap: f32,
         open: &Open,
         rows: &mut Vec<AnyElement>,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) {
         let project = &self.projects.built[at];
@@ -230,20 +255,23 @@ impl Workspace {
         let folded = self.projects.kept.is_folded(project);
         let panes_in = |c: usize| open.get(&(at, c)).map(Vec::as_slice).unwrap_or_default();
         let pending = self.projects.pending.iter().filter(|p| !project.hidden && p.is_of(project));
-        let pending: Vec<_> = pending.map(|pending| self.pending_row(pending, 1, t, cx)).collect();
+        let pending: Vec<&Pending> = pending.collect();
+        let mut push = |row: Tip| rows.push(row.mt(px(gap)).into_any_element());
         if project.checkouts.len() == 1 {
             let mut below = Vec::new();
-            self.push_checkout(project, 0, panes_in(0), 1, &mut below, t, cx);
-            below.extend(pending);
+            self.push_checkout(project, 0, panes_in(0), Inset::in_by(1), &mut below, rail, cx);
+            let pending = pending.into_iter();
+            below.extend(pending.map(|p| self.pending_row(p, Place::Beside, rail, cx)));
             // The row of the active pane is the one to bring into view, while it is listed.
             let probed = chosen.is_some() && (folded || !self.lists_active(panes_in(0)));
             let line = Line {
+                place: Place::Project,
                 folds: (!below.is_empty()).then_some(folded),
                 chosen: chosen.is_some(),
                 probed,
                 panes: if folded { panes_in(0) } else { &[] },
             };
-            rows.push(self.project_row(at, line, t, cx));
+            push(self.project_row(at, false, line, rail, cx));
             if !folded {
                 rows.append(&mut below);
             }
@@ -251,44 +279,53 @@ impl Workspace {
         }
         let all: Vec<PaneId> = (0..project.checkouts.len()).flat_map(panes_in).copied().collect();
         let line = Line {
+            place: Place::Project,
             folds: Some(folded),
             chosen: folded && chosen.is_some(),
             probed: folded && chosen.is_some(),
             panes: if folded { &all } else { &[] },
         };
-        rows.push(self.project_row(at, line, t, cx));
+        push(self.project_row(at, !folded, line, rail, cx));
         if folded {
             return;
         }
         let (shown, more) = self.shown_in(at, open);
-        for c in shown {
+        let nodes = shown.len() + pending.len();
+        for (n, c) in shown.into_iter().enumerate() {
             let checkout = &project.checkouts[c];
             let folded = self.projects.kept.is_checkout_folded(&checkout.folder, cfg!(windows));
+            let last = n + 1 == nodes;
             let mut below = Vec::new();
-            self.push_checkout(project, c, panes_in(c), 2, &mut below, t, cx);
+            let inset = Inset::in_by(2).by_trunk(!last);
+            self.push_checkout(project, c, panes_in(c), inset, &mut below, rail, cx);
             let line = Line {
+                place: Place::Node { last },
                 folds: (!below.is_empty()).then_some(folded),
                 chosen: chosen == Some(c),
                 probed: chosen == Some(c) && (folded || !self.lists_active(panes_in(c))),
                 panes: if folded { panes_in(c) } else { &[] },
             };
-            rows.push(self.checkout_row((at, c), line, t, cx));
+            rows.push(self.checkout_row((at, c), line, rail, cx));
             if !folded {
                 rows.append(&mut below);
             }
         }
-        rows.extend(pending);
+        let count = pending.len();
+        for (n, pending) in pending.into_iter().enumerate() {
+            let place = Place::Node { last: n + 1 == count };
+            rows.push(self.pending_row(pending, place, rail, cx));
+        }
         if more > 0 {
+            let t = &rail.t;
             let id = project.id.clone();
-            let more = row(SharedString::from(format!("more-{id}")), 1, None, false, t)
+            let more = row(SharedString::from(format!("more-{id}")), Inset::in_by(1), None, t)
                 .cursor_pointer()
                 .text_color(hsla(t.text_faint))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.projects.all_shown.insert(id.clone());
                     cx.notify();
                 }))
-                .child(div().flex_none().size(px(tokens::ICON)))
-                .child(name(format!("{more} more").into()));
+                .child(name(format!("{more} more").into(), &Cut::default(), false, t));
             rows.push(more.into_any_element());
         }
     }
@@ -305,16 +342,16 @@ impl Workspace {
         project: &Project,
         c: usize,
         panes: &[PaneId],
-        depth: usize,
+        inset: Inset,
         rows: &mut Vec<AnyElement>,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) {
         for &id in panes {
-            rows.push(self.pane_row(id, depth, t, cx).into_any_element());
+            rows.push(self.pane_row(id, inset, rail, cx));
         }
         for saved in self.closed_tabs(project, c, !panes.is_empty()) {
-            rows.push(self.saved_row(saved, depth, t, cx));
+            rows.push(self.saved_row(saved, inset, rail, cx));
         }
     }
 
@@ -337,23 +374,31 @@ impl Workspace {
         }
     }
 
+    /// Project `at`'s row; `stem`: its trunk begins below its icon.
     fn project_row(
         &self,
         at: usize,
+        stem: bool,
         line: Line,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Tip {
+        let t = &rail.t;
         let project = &self.projects.built[at];
         let alone = project.checkouts.len() == 1;
         let own = &project.checkouts[0];
         let title = SharedString::from(visible_name(&project.name));
         let id = project.id.clone();
-        let glyph = icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint));
+        let here = line.chosen && self.page.is_none();
+        let glyph = icon(icons::FOLDER, tokens::ICON).text_color(hsla(if here {
+            t.accent
+        } else {
+            t.text_dim
+        }));
         let slot = match line.folds {
             Some(folded) => {
                 let id = id.clone();
-                twisty(format!("fold-{id}"), folded, t)
+                twisty(format!("fold-{id}"), folded, glyph, t)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         // Folding must not also choose the row.
                         cx.stop_propagation();
@@ -366,18 +411,23 @@ impl Workspace {
         // A heading's checkouts say it themselves.
         let trouble = self.trouble((at, 0)).filter(|_| alone);
         let branch = branch_name(own).filter(|_| alone && trouble.is_none());
-        let mut tip = vec![title.to_string(), shown_folder(&project.folder)];
+        let end =
+            End { trouble, text: branch.map(|b| visible_name(&b).into()), cut: Cut::default() };
+        let cut = Cut::default();
+        let mut tip = vec![Said::cut(title.clone(), &cut)];
+        tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
         if alone {
-            tip.extend(checkout_tip(own));
+            let shown = end.text.as_ref().map(|text| (text, Some(&end.cut)));
+            tip.extend(checkout_says(own, shown));
         }
-        tip.extend(self.listing_error(project).map(visible_name));
-        let tip = self.with_trouble(tip, trouble, &project.folder, (at, 0));
+        tip.extend(self.listing_error(project).map(visible_name).map(Said::always));
         let menu = RowMenu::Project(id.clone());
-        let end = End { trouble, text: branch.map(|b| visible_name(&b).into()) };
         let (drag, onto) = (DraggedProject { id: id.clone(), title: title.clone() }, id.clone());
         let hover = t.hover;
+        let folded = line.folds == Some(true);
         let row = self
-            .place_row(format!("project-{id}"), (at, 0), 0, &line, menu.clone(), t, cx)
+            .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), t, cx)
+            .when(stem, |d| d.child(trunk(STEM, tokens::SIDE_HEAD_H, None, t)))
             .on_drag(drag, |project, grab, _, cx| trunkr_ui::drag_chip(project.clone(), grab, cx))
             .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
                 this.move_project(&dragged.id, &onto, cx)
@@ -388,19 +438,19 @@ impl Workspace {
                 },
             )
             .child(slot)
-            .child(name(title).font_weight(FontWeight::SEMIBOLD))
-            .child(self.row_end((at, 0), menu, end, &line, t, cx));
-        Tip::new(SharedString::from(format!("project-tip-{}", project.id)), tip, row)
-            .into_any_element()
+            .child(heads(name(title, &cut, folded, t)))
+            .child(self.row_end((at, 0), menu, end, &line, rail, cx));
+        rail.tip(SharedString::from(format!("project-tip-{}", project.id)), tip, row)
     }
 
     fn checkout_row(
         &self,
         spot: (usize, usize),
         line: Line,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let t = &rail.t;
         let project = &self.projects.built[spot.0];
         let checkout = &project.checkouts[spot.1];
         let key = format!("{}-{}", project.id, checkout.folder);
@@ -409,64 +459,58 @@ impl Workspace {
         let title = checkout_name(checkout, false).unwrap_or_else(|| project.name.clone());
         let title = SharedString::from(visible_name(&title));
         let folder = checkout.folder.clone();
+        let here = line.chosen && self.page.is_none();
+        let node = node(here, t);
         let slot = match line.folds {
-            Some(folded) => twisty(format!("fold-{key}"), folded, t)
+            Some(folded) => twisty(format!("fold-{key}"), folded, node, t)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.fold_checkout(&folder, cx);
                 }))
                 .into_any_element(),
-            None => {
-                icon(icons::BRANCH, tokens::ICON).text_color(hsla(t.text_faint)).into_any_element()
-            }
+            None => node.into_any_element(),
         };
-        let mut tip = vec![title.to_string(), shown_folder(&checkout.folder)];
-        tip.extend(checkout_tip(checkout).into_iter().filter(|says| *says != title.as_ref()));
-        let tip = self.with_trouble(tip, trouble, &checkout.folder, spot);
+        let cut = Cut::default();
+        let mut tip = vec![Said::cut(title.clone(), &cut)];
+        tip.extend(self.place_says(&checkout.folder, trouble, spot));
+        tip.extend(checkout_says(checkout, Some((&title, None))));
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
-        let end = match self.removal_says(&checkout.folder) {
-            Some(says) => End { trouble: None, text: Some(says.into()) },
-            None => End { trouble, text: self.distance(spot) },
+        let (trouble, text) = match self.removal_says(&checkout.folder) {
+            Some(says) => (None, Some(says.into())),
+            None => (trouble, self.distance(spot)),
         };
-        let gone = trouble == Some(Trouble::Gone);
+        let end = End { trouble, text, cut: Cut::default() };
+        let gone = self.trouble(spot) == Some(Trouble::Gone);
+        let folded = line.folds == Some(true);
+        let label = name(title, &cut, folded, t);
+        let label = if here { label.font_weight(FontWeight::SEMIBOLD) } else { label };
         let row = self
-            .place_row(format!("checkout-{key}"), spot, 1, &line, menu.clone(), t, cx)
+            .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), t, cx)
             .when(gone, |d| d.text_color(hsla(t.text_faint)))
             .child(slot)
-            .child(name(title))
-            .child(self.row_end(spot, menu, end, &line, t, cx));
-        Tip::new(SharedString::from(format!("checkout-tip-{key}")), tip, row).into_any_element()
+            .child(label)
+            .child(self.row_end(spot, menu, end, &line, rail, cx));
+        rail.tip(SharedString::from(format!("checkout-tip-{key}")), tip, row).into_any_element()
     }
 
-    /// The row of a checkout before what stands in it: a click chooses it, and while it is the
-    /// chosen one, with no page over it, it has the ground of a chosen row and a bar at its edge.
-    #[allow(clippy::too_many_arguments)]
+    /// The row of a checkout before what stands in it: a click chooses it. While it is the chosen
+    /// one, with no page over it, and the active pane has no row of its own, it is the one that is
+    /// filled.
     fn place_row(
         &self,
         key: String,
         spot: (usize, usize),
-        depth: usize,
         line: &Line,
         menu: RowMenu,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let chosen = line.chosen && self.page.is_none();
-        let fill = chosen.then(|| tab_fill(true, t, cx)).flatten();
+        let fill = self.place_fill(line, t, cx);
         let place = self.place_at(spot);
-        let bar = div()
-            .absolute()
-            .left_0()
-            .top(px((tokens::ROW_H - tokens::ICON) / 2.0))
-            .w(px(2.0))
-            .h(px(tokens::ICON))
-            .rounded(trunkr_ui::rpx(1.0))
-            .bg(hsla(t.accent));
         let key = SharedString::from(key);
-        row(key.clone(), depth, fill, chosen, t)
+        place_ground(row(key.clone(), line.place.inset(), fill, t), line.place, fill, t)
             .debug_selector(move || key.to_string())
             .cursor_pointer()
-            .when(chosen, |d| d.child(bar))
             .when(line.probed, |d| d.child(onboarding::probe(&self.sidebar.active_row)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(place) = place.clone() {
@@ -483,6 +527,10 @@ impl Workspace {
             )
     }
 
+    fn place_fill(&self, line: &Line, t: &ChromeTheme, cx: &App) -> Option<Rgba> {
+        (line.probed && self.page.is_none()).then(|| tab_fill(true, t, cx)).flatten()
+    }
+
     /// What stands at the end of a checkout's row: the state of the panes folded in it, and its
     /// branch, how far it is from its upstream, or what is up with it. While the mouse is on the row
     /// its buttons are there instead; beside a word that can be clicked, before it.
@@ -492,16 +540,17 @@ impl Workspace {
         menu: RowMenu,
         end: End,
         line: &Line,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = &rail.t;
         let key = match &menu {
             RowMenu::Project(id) => id.clone(),
             RowMenu::Checkout(id, folder) => format!("{id}-{folder}"),
         };
         let id = |what: &str| SharedString::from(format!("{what}-{key}"));
         let place = self.place_at(spot);
-        let plus = nav_button(id("new-tab"), icons::PLUS, t)
+        let plus = row_button(id("new-tab"), icons::PLUS, t)
             .debug_selector({
                 let id = id("new-tab");
                 move || id.to_string()
@@ -514,7 +563,7 @@ impl Workspace {
                     open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
                 }
             }));
-        let more = nav_button(id("row-menu"), icons::MORE, t)
+        let more = row_button(id("row-menu"), icons::MORE, t)
             .debug_selector({
                 let id = id("row-menu");
                 move || id.to_string()
@@ -527,37 +576,20 @@ impl Workspace {
             }));
         // Nothing can start in a folder that is not there.
         let away = matches!(end.trouble, Some(Trouble::Missing | Trouble::Gone));
-        let plus = (!away).then(|| Tip::new(id("new-tab-tip"), "New tab", plus));
-        let buttons = div().flex().gap(px(2.0)).children(plus).child(Tip::new(
-            id("row-menu-tip"),
-            "More",
-            more,
-        ));
-        let chosen = line.chosen && self.page.is_none();
-        let fill = chosen.then(|| tab_fill(true, t, cx)).flatten();
+        let plus = (!away).then(|| rail.hint(id("new-tab-tip"), "New tab", plus));
+        let more = rail.hint(id("row-menu-tip"), "More", more);
+        let buttons = div().flex().gap(px(2.0)).children(plus).child(more);
+        let fill = self.place_fill(line, t, cx);
         let mark = self.rolled_up(line.panes, fill.unwrap_or(t.bg), t, cx);
         let mark = mark.map(|mark| div().debug_selector(|| "row-mark".into()).child(mark));
         let says = |text: SharedString| {
-            div()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .child(text)
+            end.cut.text(text).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_faint))
         };
         let act = end.trouble.filter(|trouble| trouble.text().ends_with('\u{2026}'));
         let Some(act) = act else {
-            let text = end.trouble.map(|trouble| trouble.text().into()).or(end.text);
-            let rest = div()
-                .flex()
-                .items_center()
-                .min_w(px(0.0))
-                .gap(px(tokens::SPACE_XS))
-                .pr(px(tokens::SPACE_XS))
-                .children(mark)
-                .children(text.map(says));
+            let trouble = end.trouble.map(|trouble| trouble.text().into());
+            let text = trouble.or_else(|| end.text.clone());
+            let rest = at_rest().children(text.map(says)).children(mark);
             return swap(BUTTONS, rest, buttons).max_w(gpui::relative(0.55));
         };
         let project = self.projects.built[spot.0].id.clone();
@@ -568,9 +600,9 @@ impl Workspace {
                 move || id.to_string()
             })
             .flex_none()
-            .px(px(tokens::SPACE_XS))
+            .px(px(PAD - END))
             .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_XS))
+            .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
             .hover(|s| s.text_color(hsla(t.text)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -581,7 +613,8 @@ impl Workspace {
                 }
             }))
             .child(act.text());
-        let ground = fill.unwrap_or_else(|| hover_on(Some(t.bg), t));
+        // The row's own ground while the pointer is on it, over the end of a long name.
+        let ground = hover_on(fill, t).over(t.bg);
         let beside = div()
             .absolute()
             .top_0()
@@ -598,6 +631,7 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
+            .gap(px(tokens::SPACE_XS))
             .h_full()
             .child(beside)
             .children(mark)
@@ -620,32 +654,31 @@ impl Workspace {
         (!parts.is_empty()).then(|| parts.join(" ").into())
     }
 
-    fn with_trouble(
+    /// Where a checkout is, and what is up with it there.
+    fn place_says(
         &self,
-        mut tip: Vec<String>,
-        trouble: Option<Trouble>,
         folder: &str,
+        trouble: Option<Trouble>,
         spot: (usize, usize),
-    ) -> SharedString {
+    ) -> Vec<Said> {
+        let shown = shown_folder(folder);
         let tabs = || (0..self.tabs.count()).any(|index| self.spot_of_tab(index) == Some(spot));
-        if let Some(trouble) = trouble {
-            if trouble == Trouble::Missing {
-                // It names the folder itself.
-                tip.retain(|line| *line != shown_folder(folder));
-            }
-            tip.push(trouble.tip(&shown_folder(folder), tabs()));
-        }
-        tip.join("\n").into()
+        let trouble_says = trouble.map(|trouble| trouble.tip(&shown, tabs()));
+        // One that is missing names the folder itself.
+        let folder = (trouble != Some(Trouble::Missing)).then_some(shown);
+        folder.into_iter().chain(trouble_says).map(Said::always).collect()
     }
 
     /// A closed saved tab: a click opens it.
     fn saved_row(
         &self,
         saved: &Saved,
-        depth: usize,
-        t: &ChromeTheme,
+        inset: Inset,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let t = &rail.t;
+        let cut = Cut::default();
         let title = SharedString::from(visible_name(&saved.name));
         let panes = match saved.panes {
             1 => "1 pane".to_owned(),
@@ -653,7 +686,7 @@ impl Workspace {
         };
         let key = SharedString::from(format!("saved-{}", saved.id));
         let (open, menu) = (saved.id.clone(), saved.id.clone());
-        let row = row(key.clone(), depth, None, false, t)
+        let row = row(key.clone(), inset, None, t)
             .debug_selector({
                 let key = key.clone();
                 move || key.to_string()
@@ -672,27 +705,95 @@ impl Workspace {
                 }),
             )
             .child(icon(icons::SAVED, tokens::ICON).text_color(hsla(t.text_faint)))
-            .child(name(title.clone()));
-        let tip = format!("{title}\nSaved tab \u{b7} {panes}");
-        Tip::new(SharedString::from(format!("{key}-tip")), tip, row).into_any_element()
+            .child(name(title.clone(), &cut, false, t));
+        let tip = vec![Said::cut(title, &cut), Said::always(format!("Saved tab \u{b7} {panes}"))];
+        rail.tip(SharedString::from(format!("{key}-tip")), tip, row).into_any_element()
+    }
+}
+
+/// Where the row of a project, a checkout or one git is making stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Project,
+    /// Among the panes of a project that has no other checkout yet.
+    Beside,
+    /// On its project's trunk, which ends at the `last` one.
+    Node {
+        last: bool,
+    },
+}
+
+impl Place {
+    fn inset(self) -> Inset {
+        match self {
+            Place::Beside => Inset::in_by(1),
+            Place::Project | Place::Node { .. } => Inset::TOP,
+        }
     }
 }
 
 /// How a project's or a checkout's row is drawn.
 struct Line<'a> {
+    place: Place,
     /// It has something under it, and whether that is folded.
     folds: Option<bool>,
     chosen: bool,
-    /// It is the row to bring into view.
+    /// It is the row to bring into view, and the one that is filled: the active pane has none.
     probed: bool,
     /// The panes it speaks for: those of its folded rows.
     panes: &'a [PaneId],
 }
 
-/// What a row's end says.
+/// What a row's end says, and whether that was cut.
 struct End {
     trouble: Option<Trouble>,
     text: Option<SharedString>,
+    cut: Cut,
+}
+
+/// How far across a worktree's node is, how wide its ring, and how far below its row's top it is:
+/// in whole pixels, so the trunk ends right at it.
+const NODE: f32 = 11.0;
+const RING: f32 = 2.0;
+const NODE_TOP: f32 = 10.0;
+
+/// How far below the top of a project's row its trunk begins: under its icon.
+const STEM: f32 = (tokens::SIDE_HEAD_H + tokens::ICON) / 2.0 + 4.0;
+
+/// `row`, filled with `fill`, as tall as its `place` asks, with the pieces of the trunk that run
+/// through it.
+fn place_ground(
+    row: Stateful<Div>,
+    place: Place,
+    fill: Option<Rgba>,
+    t: &ChromeTheme,
+) -> Stateful<Div> {
+    match place {
+        Place::Project => row.h(px(tokens::SIDE_HEAD_H)),
+        Place::Beside => row,
+        Place::Node { last } => row
+            .child(trunk(0.0, NODE_TOP, fill, t))
+            .when(!last, |d| d.child(trunk(NODE_TOP + NODE, tokens::SIDE_ROW_H, fill, t))),
+    }
+}
+
+/// A worktree's place on its project's trunk, in an icon's room: a ring, and filled in the accent for
+/// the one the user is in.
+fn node(chosen: bool, t: &ChromeTheme) -> Div {
+    let top = NODE_TOP - (tokens::SIDE_ROW_H - tokens::ICON) / 2.0;
+    let left = (tokens::ICON - NODE) / 2.0;
+    let ring = div().absolute().top(px(top)).left(px(left)).size(px(NODE)).rounded_full();
+    let ring = if chosen {
+        ring.bg(hsla(t.accent)).debug_selector(|| "node-chosen".into())
+    } else {
+        ring.border(px(RING)).border_color(hsla(t.trunk_node()))
+    };
+    div().relative().flex_none().size(px(tokens::ICON)).child(ring)
+}
+
+/// A project's name, which heads what is under it.
+fn heads(name: Div) -> Div {
+    name.text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// Whose menu a row opens.
@@ -712,14 +813,16 @@ pub(super) fn locked(why: &str) -> String {
     }
 }
 
-/// The branch of a checkout for its tooltip, and why it is locked.
-fn checkout_tip(checkout: &Checkout) -> Vec<String> {
+/// The branch of a checkout for its tooltip, and why it is locked. A branch the row has `shown` is
+/// said while it is cut there, or never: the name says its own.
+fn checkout_says(checkout: &Checkout, shown: Option<(&SharedString, Option<&Cut>)>) -> Vec<Said> {
     let head = branch_name(checkout).map(|branch| visible_name(&branch));
-    let head = match checkout.branch {
-        Some(_) => head,
-        None => head.map(|commit| format!("Detached at {commit}")),
-    };
-    let locked = checkout.locked.as_ref().map(|why| locked(why));
+    let head = head.and_then(|head| match shown {
+        _ if checkout.branch.is_none() => Some(Said::always(format!("Detached at {head}"))),
+        Some((shown, cut)) if head == shown.as_ref() => cut.map(|cut| Said::cut(head, cut)),
+        _ => Some(Said::always(head)),
+    });
+    let locked = checkout.locked.as_ref().map(|why| Said::always(locked(why)));
     head.into_iter().chain(locked).collect()
 }
 

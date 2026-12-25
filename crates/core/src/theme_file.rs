@@ -45,7 +45,7 @@ pub const CHROME_KEYS: [(&str, &str); 17] = [
     ),
     ("textDim", "secondary text: details, hints"),
     ("textFaint", "the faintest text: counts, captions"),
-    ("hover", "the tint under the mouse (transparent: #rrggbbaa)"),
+    ("hover", "a row or a button under the mouse; left out, it is mixed from bg and bgActive"),
     ("scroll", "a scroll bar's thumb"),
     ("scrollHover", "a scroll bar's thumb under the mouse"),
     ("accent", "the primary button and the bar beside the chosen worktree, nothing else"),
@@ -271,6 +271,10 @@ fn read(id: &str, text: &str, warnings: &mut Vec<Problem>) -> Result<ThemeFile, 
             }
             _ => warnings.push(unknown(group)),
         }
+    }
+    if top.get("chrome").is_none_or(|chrome| chrome.get("hover").is_none()) {
+        let c = &mut palette.chrome;
+        c.hover = ChromeTheme::hover_of(c.bg, c.bg_active);
     }
     legible(&palette.chrome)?;
     legible_fills(&palette.chrome, &style)?;
@@ -879,6 +883,16 @@ mod tests {
         assert_eq!(p.palette.chrome.bg, Rgba::hex(0x0a0b0c));
     }
 
+    /// A file that names no `hover` gets one of its own colours, not its base's.
+    #[test]
+    fn a_hover_left_out_is_of_the_files_own_colours() {
+        let text = r##"{"chrome":{"bg":"#200a0a","bgActive":"#4a1c1c"}}"##;
+        let c = parse("x", text).theme.unwrap().palette.chrome;
+        assert_eq!(c.hover, ChromeTheme::hover_of(Rgba::hex(0x200a0a), Rgba::hex(0x4a1c1c)));
+        let style = parse("x", r##"{"style":{"font":"Inter"}}"##).theme.unwrap().palette.chrome;
+        assert_eq!(style.hover, ChromeTheme::GRAPHITE.hover);
+    }
+
     #[test]
     fn a_bom_and_crlf_parse() {
         let t = "\u{feff}{\r\n\"base\": \"light\"\r\n}\r\n";
@@ -895,12 +909,7 @@ mod tests {
         let example = g.rsplit("```json").next().and_then(|s| s.split("```").next()).unwrap();
         let parsed = parse("graphite", example);
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
-        // An alpha in hex is a step of 1/255: Graphite's `hover` (0.06) is written as `0f`.
-        let mut p = parsed.theme.unwrap().palette;
-        let graphite = Palette::builtin(ThemeId::Graphite);
-        assert!((p.chrome.hover.a - graphite.chrome.hover.a).abs() <= 1.0 / 255.0);
-        p.chrome.hover = graphite.chrome.hover;
-        assert_eq!(p, graphite);
+        assert_eq!(parsed.theme.unwrap().palette, Palette::builtin(ThemeId::Graphite));
     }
 
     #[test]

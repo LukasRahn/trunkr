@@ -513,7 +513,7 @@ impl ForwardsEditor {
         forward_row(i, raw, &status, profiles, t)
             .cursor_pointer()
             .when(selected, |d| d.bg(hsla(t.bg_active)))
-            .when(!selected, |d| d.hover(|d| d.bg(hsla(t.hover))))
+            .when(!selected, |d| d.hover(|d| d.bg(hsla(t.hover_on(t.bg_elev)))))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.pick(id.clone(), window, cx);
             }))
@@ -681,7 +681,7 @@ impl ForwardsEditor {
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
-            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(move |e: &ClickEvent, window, cx| {
                 let me = me.clone();
                 let pick = move |kind: Kind, _: &mut Window, cx: &mut App| {

@@ -121,6 +121,13 @@ pub fn style(cx: &App) -> &Style {
     cx.try_global::<ActiveTheme>().map_or(&*NONE, |t| &t.style)
 }
 
+/// The colours of a part that a theme's style may have `filled` in its own way: there the hover's own
+/// colour, made for the window's ground, would be a patch of another one, so the pointer lightens or
+/// darkens what is there.
+pub fn over_fill(t: &ChromeTheme, filled: bool) -> ChromeTheme {
+    if filled { ChromeTheme { hover: t.hover_step(), ..*t } } else { *t }
+}
+
 /// The image behind the panes (#997) and how it is laid.
 pub fn background(cx: &App) -> Option<(Arc<gpui::Image>, &Background)> {
     let theme = cx.try_global::<ActiveTheme>()?;

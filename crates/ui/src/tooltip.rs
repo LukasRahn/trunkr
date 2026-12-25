@@ -13,6 +13,7 @@
 //! never the whole window: a window refresh would make every cached terminal pane render and
 //! build its frame again (#201).
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::timers::TooltipClock;
 
 use crate::button::own_focus;
-use crate::overlay::{OverlayHost, mono_ms};
+use crate::overlay::{OverlayHost, TipText, mono_ms};
 use crate::{chrome, focus_visible, hsla};
 
 #[derive(Default)]
@@ -57,6 +58,9 @@ const FACTS_WIDTH: f32 = 360.0;
 /// Makes a tooltip's text from the box its element has.
 type MakeText = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString>;
 
+/// Where a column of rows was drawn last.
+type Column = Rc<Cell<Bounds<Pixels>>>;
+
 /// What a tooltip says.
 #[derive(Clone)]
 enum Said {
@@ -78,13 +82,13 @@ pub fn overflows(text: &str, bounds: Bounds<Pixels>, window: &Window) -> bool {
 /// Reports to the overlay layer, after layout, whether this tooltip shows and where. Pinned to the
 /// element's corner: without insets it would sit below the element's content (its static
 /// position), and the tooltip placed above that would cover the element. `cut`: only while the
-/// text does not fit. One with nothing to say does not show.
+/// text does not fit; `column`: it stands beside that. One with nothing to say does not show.
 fn reporter(
     owner: ElementId,
     said: Said,
     state: Entity<TipState>,
     keyboard_focus: bool,
-    cut: bool,
+    (cut, column): (bool, Option<Column>),
     chrome: Option<ChromeTheme>,
 ) -> impl IntoElement {
     canvas(
@@ -104,7 +108,8 @@ fn reporter(
             };
             let visible = visible && !text.is_empty() && (!cut || overflows(&text, bounds, window));
             let view = window.current_view();
-            let tip = visible.then_some((text, width));
+            let column = column.as_ref().map(|column| column.get().right());
+            let tip = visible.then_some(TipText { text, width, column });
             if let Some(host) = OverlayHost::for_window(window, cx)
                 && host.update(cx, |h, cx| h.report_tip(&owner, tip, bounds, view, chrome, cx))
             {
@@ -191,7 +196,14 @@ impl RenderOnce for InfoTip {
                 }
             })
             .child(icon)
-            .child(reporter(self.id, Said::Text(self.text), state, keyboard, false, self.chrome))
+            .child(reporter(
+                self.id,
+                Said::Text(self.text),
+                state,
+                keyboard,
+                (false, None),
+                self.chrome,
+            ))
     }
 }
 
@@ -207,6 +219,7 @@ pub struct Tip {
     child: AnyElement,
     style: StyleRefinement,
     cut: bool,
+    column: Option<Column>,
     chrome: Option<ChromeTheme>,
 }
 
@@ -244,12 +257,20 @@ impl Tip {
     }
 
     fn says(id: ElementId, said: Said, child: AnyElement) -> Self {
-        Tip { id, said, child, style: StyleRefinement::default(), cut: false, chrome: None }
+        let style = StyleRefinement::default();
+        Tip { id, said, child, style, cut: false, column: None, chrome: None }
     }
 
     /// Draws the tooltip in `t`, not the window's chrome (#815, as [`InfoTip::chrome`]).
     pub fn chrome(mut self, t: ChromeTheme) -> Self {
         self.chrome = Some(t);
+        self
+    }
+
+    /// The tooltip stands right of `column` (where the list its element is in was drawn), level with
+    /// the element, so it covers none of the rows.
+    pub fn beside(mut self, column: &Rc<Cell<Bounds<Pixels>>>) -> Self {
+        self.column = Some(column.clone());
         self
     }
 
@@ -293,7 +314,14 @@ impl RenderOnce for Tip {
                 click_state.update(cx, |s, _| s.clock.escape());
                 cx.notify(view);
             })
-            .child(reporter(self.id.clone(), self.said, state, false, self.cut, self.chrome));
+            .child(reporter(
+                self.id.clone(),
+                self.said,
+                state,
+                false,
+                (self.cut, self.column),
+                self.chrome,
+            ));
         let mut wrapper = div();
         *wrapper.style() = self.style;
         wrapper.id(self.id.clone()).relative().child(self.child).child(over)

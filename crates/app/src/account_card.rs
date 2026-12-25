@@ -706,7 +706,7 @@ impl Render for AccountCard {
         // Filled, not underlined; the active one on `bg_active`.
         let tab = |id: &'static str, text: &'static str, mode: Mode, cx: &mut Context<Self>| {
             let active = self.mode == mode;
-            let (hover, text_colour) = (t.hover, t.text);
+            let (hover, text_colour) = (t.hover_on(t.bg_elev), t.text);
             div()
                 .id(id)
                 .flex_1()

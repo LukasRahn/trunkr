@@ -20,19 +20,22 @@ use trunkr_ui::{
 
 use super::block_pane::stays;
 use super::pulse::mark_shape;
-use super::sidebar::{BUTTON, DraggedTab, ROW, hover_on, item, nav_button, swap, tab_fill};
+use super::sidebar::{
+    BUTTON, DraggedTab, ROW, hover_on, item, nav_button, row_button, swap, tab_fill,
+};
 use super::{EditWorkspace, NewTab, PaneDrag, Renamed, Workspace};
 use crate::config::AppConfig;
 use crate::icons::{self, icon};
 
-/// How tall the strip is.
-pub(super) const HEIGHT: f32 = 36.0;
+/// How tall the strip is, and a chip in it: as a row of the sidebar beside it.
+pub(super) const HEIGHT: f32 = CHIP_H + 8.0;
+const CHIP_H: f32 = tokens::SIDE_ROW_H;
 
 /// The arrow beside ＋.
 const ARROW: f32 = 18.0;
 
 /// What the strip's right end takes: ＋ and the arrow, with the gap before each.
-const END: f32 = tokens::ROW_H + ARROW + 2.0 * GAP;
+const END: f32 = CHIP_H + ARROW + 2.0 * GAP;
 
 /// One chip of the strip.
 #[derive(Clone)]
@@ -74,6 +77,9 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
+        let style = crate::theme::style(cx);
+        let filled = style.ground.is_some() || style.background.is_some();
+        let t = &crate::theme::over_fill(t, filled);
         let chips = self.chips();
         let front = chips.iter().position(|chip| match chip {
             Chip::Tab { index, .. } => self.is_front_tab(*index),
@@ -94,14 +100,14 @@ impl Workspace {
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let plus = nav_button("strip-new", icons::PLUS, t)
             .debug_selector(|| "strip-new".into())
-            .size(px(tokens::ROW_H))
+            .size(px(CHIP_H))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.new_tab(&NewTab, window, cx);
             }));
         let arrow = nav_button("strip-menu", icons::CHEVRON, t)
             .debug_selector(|| "strip-menu".into())
             .w(px(ARROW))
-            .h(px(tokens::ROW_H))
+            .h(px(CHIP_H))
             .child(menu_anchor(Align::Right))
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                 let items = this.new_tab_items(this.chosen_place(), cx);
@@ -176,7 +182,7 @@ impl Workspace {
                 .child(cut_text(("tab-chip-name", index), title.clone()))
                 .into_any_element(),
         };
-        let close = nav_button(("close-chip", index), icons::CLOSE, t)
+        let close = row_button(("close-chip", index), icons::CLOSE, t)
             .debug_selector(move || format!("close-chip-{index}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -244,7 +250,7 @@ impl Workspace {
             DocKind::Note => (1, icons::NOTE),
             DocKind::Diff => (2, icons::BRANCH),
         };
-        let close = nav_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
+        let close = row_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
             move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.close_doc(kind, window, cx);
@@ -406,7 +412,7 @@ impl Workspace {
     }
 }
 
-/// A chip's box: as tall as a row, raised while it is the one in front. The chips give way together
+/// A chip's box: raised while it is the one in front. The chips give way together
 /// down to their least width.
 fn chip_box(id: impl Into<ElementId>, active: bool, t: &ChromeTheme, cx: &App) -> Stateful<Div> {
     let fill = tab_fill(active, t, cx);
@@ -420,16 +426,16 @@ fn chip_box(id: impl Into<ElementId>, active: bool, t: &ChromeTheme, cx: &App) -
         .gap(px(6.0))
         .min_w(px(CHIP_MIN))
         .max_w(px(CHIP_MAX))
-        .h(px(tokens::ROW_H))
-        .pl(px(10.0))
+        .h(px(CHIP_H))
+        .pl(px(tokens::SPACE_MD))
         .pr(px(tokens::SPACE_XS))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .cursor_pointer()
         .whitespace_nowrap()
-        .text_size(px(tokens::UI_FONT_SM))
+        .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(if active { t.text } else { t.text_dim }))
         .when_some(fill, |d, fill| d.bg(hsla(fill)))
-        .when(!active, |d| d.hover(|s| s.bg(hsla(tint)).text_color(hsla(t.text))))
+        .hover(|s| s.bg(hsla(tint)).text_color(hsla(t.text)))
 }
 
 #[cfg(test)]

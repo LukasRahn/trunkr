@@ -360,7 +360,7 @@ impl BrowserPane {
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
                 .cursor_pointer()
-                .hover(|s| s.bg(hsla(t.hover)))
+                .hover(|s| s.bg(hsla(t.hover_step())))
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();

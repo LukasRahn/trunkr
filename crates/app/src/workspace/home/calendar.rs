@@ -279,7 +279,7 @@ impl Home {
 
     /// The picked day, in the title row: a click (or Esc) shows every row again.
     fn picked_chip(&self, date: NaiveDate, t: &ChromeTheme, cx: &mut Context<Self>) -> Tip {
-        let (text, hover) = (t.text, t.hover);
+        let (text, hover) = (t.text, t.button_hover());
         let chip = div()
             .id("home-day-picked")
             .debug_selector(|| "home-day-picked".into())

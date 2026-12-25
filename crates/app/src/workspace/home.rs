@@ -34,7 +34,7 @@ use trunkr_ui::{
     hovering, hsla, menu_anchor, open_dropdown, open_menu, ui_font,
 };
 
-use super::sidebar::{BUTTON, ROW, nav_button, swap};
+use super::sidebar::{BUTTON, ROW, row_button, swap};
 use super::{AddProject, CloneRepository, OpenFolder, OpenHome, OpenPicker, Workspace};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
@@ -461,7 +461,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = project.to_owned();
-        let (text, hover) = (t.text, t.hover);
+        let (text, hover) = (t.text, t.button_hover());
         // Muted on Home: with several devices most rows can carry it, and a wall of red read as a
         // fault.
         div()
@@ -824,7 +824,7 @@ impl Home {
     ) -> AnyElement {
         let selected = self.sel == Some(Selection { column: Column::Projects, index: ix });
         let (id, menu_id, more_id) = (r.id.clone(), r.id.clone(), r.id.clone());
-        let more = nav_button(("home-project-more", ix), icons::MORE, t)
+        let more = row_button(("home-project-more", ix), icons::MORE, t)
             .debug_selector(move || format!("home-project-more-{ix}"))
             .child(menu_anchor(Align::Right))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -983,7 +983,7 @@ fn item(
 
 /// A list row's colours under the pointer (`.start-item:hover`), eased; none on the selected one.
 fn item_look(selected: bool, t: &ChromeTheme) -> HoverLook {
-    if selected { HoverLook::default() } else { HoverLook::bg(t.bg_elev, t.bg_active) }
+    if selected { HoverLook::default() } else { HoverLook::bg(t.bg_elev, t.hover_on(t.bg_elev)) }
 }
 
 /// A left-column action's card under the pointer (`.start-action:hover`), eased.

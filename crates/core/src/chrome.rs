@@ -100,6 +100,8 @@ pub struct ChromeTheme {
     pub text: Rgba,
     pub text_dim: Rgba,
     pub text_faint: Rgba,
+    /// A row, a tab or a button of the window under the pointer: a colour of the theme's own, no
+    /// veil ([`ChromeTheme::hover_of`]). On any other ground: [`ChromeTheme::hover_on`].
     pub hover: Rgba,
     pub scroll: Rgba,
     pub scroll_hover: Rgba,
@@ -129,7 +131,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xe6e6e6),
         text_dim: Rgba::hex(0x9a9a9a),
         text_faint: Rgba::hex(0x8a8a8a),
-        hover: Rgba::hexa(0xffffff, 0.06),
+        hover: Rgba::hex(0x1b1d22),
         scroll: Rgba::hex(0x3a3a3a),
         scroll_hover: Rgba::hex(0x4d4d4d),
         accent: Rgba::hex(0xff5a36),
@@ -144,14 +146,14 @@ impl ChromeTheme {
     pub const LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xe4e4e3),
         bg_elev: Rgba::hex(0xffffff),
-        bg_active: Rgba::hex(0xd7d7d6),
+        bg_active: Rgba::hex(0xcdcdcb),
         ground: Rgba::hex(0xeaeae9),
         border: Rgba::hexa(0x000000, 23.0 / 255.0),
         border_active: Rgba::hex(0xb3b3b0),
         text: Rgba::hex(0x1f1f1f),
         text_dim: Rgba::hex(0x575757),
         text_faint: Rgba::hex(0x646464),
-        hover: Rgba::hexa(0x000000, 0.05),
+        hover: Rgba::hex(0xdadad9),
         scroll: Rgba::hex(0xc9c9c7),
         scroll_hover: Rgba::hex(0xb0b0ae),
         accent: Rgba::hex(0xd92a12),
@@ -173,7 +175,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xe3e8f0),
         text_dim: Rgba::hex(0x93a0b3),
         text_faint: Rgba::hex(0x7b889d),
-        hover: Rgba::hexa(0xffffff, 0.06),
+        hover: Rgba::hex(0x171c24),
         scroll: Rgba::hex(0x2f3a4c),
         scroll_hover: Rgba::hex(0x43526a),
         accent: Rgba::hex(0x5aa0d8),
@@ -195,7 +197,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xece6dd),
         text_dim: Rgba::hex(0xa99e8e),
         text_faint: Rgba::hex(0x918778),
-        hover: Rgba::hexa(0xffffff, 0.05),
+        hover: Rgba::hex(0x1f1c18),
         scroll: Rgba::hex(0x3d362e),
         scroll_hover: Rgba::hex(0x524940),
         accent: Rgba::hex(0xd9a05f),
@@ -217,7 +219,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xeceff4),
         text_dim: Rgba::hex(0xacb6c8),
         text_faint: Rgba::hex(0x9aa6bb),
-        hover: Rgba::hexa(0xffffff, 0.06),
+        hover: Rgba::hex(0x2f3542),
         scroll: Rgba::hex(0x434c5e),
         scroll_hover: Rgba::hex(0x4c566a),
         accent: Rgba::hex(0x88c0d0),
@@ -239,7 +241,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xf8f8f2),
         text_dim: Rgba::hex(0xa8aec5),
         text_faint: Rgba::hex(0x939cbb),
-        hover: Rgba::hexa(0xffffff, 0.06),
+        hover: Rgba::hex(0x2d2f3c),
         scroll: Rgba::hex(0x44475a),
         scroll_hover: Rgba::hex(0x565b74),
         accent: Rgba::hex(0xbd93f9),
@@ -261,7 +263,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xebdbb2),
         text_dim: Rgba::hex(0xb5a68d),
         text_faint: Rgba::hex(0xa49681),
-        hover: Rgba::hexa(0xffffff, 0.05),
+        hover: Rgba::hex(0x292827),
         scroll: Rgba::hex(0x453f3b),
         scroll_hover: Rgba::hex(0x504945),
         accent: Rgba::hex(0xd79921),
@@ -283,7 +285,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xc0caf5),
         text_dim: Rgba::hex(0x9aa5ce),
         text_faint: Rgba::hex(0x7d88b1),
-        hover: Rgba::hexa(0xffffff, 0.06),
+        hover: Rgba::hex(0x1c1e2b),
         scroll: Rgba::hex(0x2f334d),
         scroll_hover: Rgba::hex(0x414868),
         accent: Rgba::hex(0x7aa2f7),
@@ -305,7 +307,7 @@ impl ChromeTheme {
         text: Rgba::hex(0xcdd6f4),
         text_dim: Rgba::hex(0xa6adc8),
         text_faint: Rgba::hex(0x888ea7),
-        hover: Rgba::hexa(0xffffff, 0.06),
+        hover: Rgba::hex(0x21212f),
         scroll: Rgba::hex(0x313244),
         scroll_hover: Rgba::hex(0x45475a),
         accent: Rgba::hex(0xcba6f7),
@@ -321,14 +323,14 @@ impl ChromeTheme {
     pub const SOLARIZED_LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xede6d4),
         bg_elev: Rgba::hex(0xfefaed),
-        bg_active: Rgba::hex(0xded8c6),
+        bg_active: Rgba::hex(0xdad3bf),
         ground: Rgba::hex(0xf1ebda),
         border: Rgba::hexa(0x000000, 23.0 / 255.0),
         border_active: Rgba::hex(0xb5ad95),
         text: Rgba::hex(0x073642),
         text_dim: Rgba::hex(0x445d65),
         text_faint: Rgba::hex(0x536a70),
-        hover: Rgba::hexa(0x000000, 0.05),
+        hover: Rgba::hex(0xe5decb),
         scroll: Rgba::hex(0xd5cdb4),
         scroll_hover: Rgba::hex(0xc0b8a0),
         accent: Rgba::hex(0x1d7a73),
@@ -346,6 +348,35 @@ impl ChromeTheme {
             .iter()
             .position(|&c| c == colour)
             .map_or(Rgba::hex(colour), |i| self.states[i])
+    }
+
+    /// The hover colour of a theme that names none: on the way from the window's ground to a chosen
+    /// row, so a row under the pointer is seen as one and is never taken for the chosen one.
+    pub fn hover_of(bg: Rgba, bg_active: Rgba) -> Rgba {
+        bg_active.mix(bg, 0.42)
+    }
+
+    /// What lies under the pointer where the ground is not known, laid over it: a little of the
+    /// text, or the theme's own hover colour.
+    pub fn hover_step(&self) -> Rgba {
+        if self.hover == ChromeTheme::hover_of(self.bg, self.bg_active) {
+            self.text.with_alpha(0.06)
+        } else {
+            self.hover
+        }
+    }
+
+    /// The colour of a row or a button under the pointer on the opaque ground `on`: `hover` on the
+    /// window's own, one step further on a chosen row or a raised card, so each of them answers.
+    pub fn hover_on(&self, on: Rgba) -> Rgba {
+        if on == self.bg || on == self.ground {
+            return self.hover.over(on);
+        }
+        // A solid colour of a theme's own would be the same on a chosen row, or darker than it.
+        let step = self.hover_step();
+        let step =
+            if on == self.bg_elev || step.a < 1.0 { step } else { self.text.with_alpha(0.06) };
+        step.over(on)
     }
 
     /// The fill of a button that is not the primary one, and of the picked choice of a segmented
@@ -400,6 +431,16 @@ impl ChromeTheme {
     /// The line round the field or select that has the keyboard.
     pub fn field_focus(&self) -> Rgba {
         self.border_active.over(self.bg_elev).visible_on(self.bg_elev)
+    }
+
+    /// The line that joins a project's worktrees in the sidebar: there, but quieter than any word.
+    pub fn trunk(&self) -> Rgba {
+        self.text.with_alpha(0.17)
+    }
+
+    /// A worktree's place on that line, a mark to be found.
+    pub fn trunk_node(&self) -> Rgba {
+        self.text.with_alpha(0.5)
     }
 
     /// The faint lines inside a card (the sidebar's tree lines): the text at 6 %.
@@ -479,6 +520,10 @@ pub mod tokens {
     /// A row of a list, and one with a second line.
     pub const ROW_H: f32 = 28.0;
     pub const ROW_H_TWO: f32 = 44.0;
+    /// A row of the sidebar and of the right panel's lists, and what heads such rows: a project, the
+    /// list's own title.
+    pub const SIDE_ROW_H: f32 = 32.0;
+    pub const SIDE_HEAD_H: f32 = 36.0;
     /// An icon in a row or a button.
     pub const ICON: f32 = 16.0;
     pub const CTL_H: f32 = 34.0;
@@ -578,6 +623,38 @@ mod tests {
         }
     }
 
+    /// A row under the pointer is seen, on every ground it can lie on, and stays short of a chosen
+    /// one; its words read as before.
+    #[test]
+    fn the_hover_is_a_colour_of_its_own_between_the_ground_and_a_chosen_row() {
+        use crate::contrast::relative_luminance;
+        let light = |c: Rgba| {
+            let y = relative_luminance(crate::palette::Rgb { r: c.r, g: c.g, b: c.b });
+            if y > 0.008856 { 116.0 * y.cbrt() - 16.0 } else { 903.3 * y }
+        };
+        for id in crate::palette::ThemeId::ALL {
+            let (t, name) = (id.chrome(), id.id());
+            assert_eq!(t.hover, ChromeTheme::hover_of(t.bg, t.bg_active), "{name}");
+            let step = |from: Rgba, to: Rgba| (light(to) - light(from)).abs();
+            assert!(step(t.bg, t.hover) >= 2.5, "{name}: {:.1}", step(t.bg, t.hover));
+            assert!(step(t.hover, t.bg_active) >= 3.5, "{name}: as a chosen row");
+            for on in [t.bg_elev, t.bg_active] {
+                let hover = t.hover_on(on);
+                assert!(step(on, hover) >= 2.5, "{name}: {:.1} on {on:?}", step(on, hover));
+                assert!(ratio(t.text, hover) >= 4.5, "{name}: the text on {on:?}");
+            }
+            assert!(ratio(t.text_dim, t.hover) >= 4.5, "{name}: dim text under the pointer");
+            assert_eq!(t.hover_on(t.bg), t.hover);
+        }
+        // A theme's own: on every ground as it says, but never hiding that a row is chosen.
+        let veil = ChromeTheme { hover: Rgba::hexa(0xffffff, 0.1), ..G };
+        assert_eq!(veil.hover_on(G.bg), veil.hover.over(G.bg));
+        assert_eq!(veil.hover_on(G.bg_active), veil.hover.over(G.bg_active));
+        let solid = ChromeTheme { hover: Rgba::hex(0x30201c), ..G };
+        assert_eq!([G.bg, G.ground, G.bg_elev].map(|on| solid.hover_on(on)), [solid.hover; 3]);
+        assert_eq!(solid.hover_on(G.bg_active), G.hover_on(G.bg_active));
+    }
+
     #[test]
     fn a_switch_reads_in_every_theme() {
         for id in crate::palette::ThemeId::ALL {
@@ -645,7 +722,7 @@ mod tests {
     fn graphite_has_its_three_levels() {
         assert_eq!((G.bg, G.ground), (Rgba::hex(0x101114), Rgba::hex(0x131518)));
         assert_eq!(G.border, Rgba::hexa(0xffffff, 23.0 / 255.0), "a hairline, white at 9 %");
-        assert_eq!(G.hover, Rgba::hexa(0xffffff, 0.06));
+        assert_eq!(G.hover, Rgba::hex(0x1b1d22));
         assert_eq!((G.accent, G.accent_contrast), (Rgba::hex(0xff5a36), Rgba::hex(0x1c1210)));
         assert_eq!(G.border_active, Rgba::hex(0x5a5a5a));
     }

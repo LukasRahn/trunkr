@@ -76,7 +76,7 @@ impl RenderOnce for Segmented {
                                 d.bg(hsla(t.button())).text_color(hsla(t.text))
                             } else {
                                 d.text_color(hsla(between(t.text_dim, t.text, a)))
-                                    .bg(hsla(between(Rgba::hexa(0, 0.0), t.hover, a)))
+                                    .bg(hsla(between(Rgba::hexa(0, 0.0), t.hover_step(), a)))
                             }
                         })
                         .when(ringed, |d| d.child(focus_ring(radius, 0.0, &t)))

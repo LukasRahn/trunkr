@@ -286,7 +286,7 @@ impl BranchList {
             .debug_selector(move || selector)
             .cursor_pointer()
             .rounded(rpx(tokens::RADIUS_XS))
-            .hover(|s| s.bg(hsla(t.hover)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| this.choose(at, cx)),

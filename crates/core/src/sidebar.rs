@@ -1,8 +1,15 @@
 //! The two side columns' widths: the sidebar on the left and the right panel (Memory, Files).
 
 /// The stored widths' bounds: what a drag records and what the config carries.
-pub const SIDEBAR_MIN_WIDTH: f32 = 160.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
+/// The sidebar's width until the user drags it, and that in a window narrower than
+/// [`SMALL_WINDOW`].
+pub const SIDEBAR_WIDTH: f32 = 288.0;
+pub const SIDEBAR_WIDTH_SMALL: f32 = 240.0;
+pub const SMALL_WINDOW: f32 = 1200.0;
+/// What the config holds for a sidebar nobody dragged: the width every sidebar once started with.
+pub const SIDEBAR_UNSET: f32 = 220.0;
 pub const PANEL_MIN_WIDTH: f32 = 220.0;
 pub const PANEL_MAX_WIDTH: f32 = 720.0;
 /// What the terminal area keeps before either column may go under its own minimum.
@@ -10,6 +17,27 @@ pub const MIN_TERMINAL_WIDTH: f32 = 240.0;
 
 pub fn clamp_sidebar_width(w: f32) -> f32 {
     w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// The width the user dragged the sidebar to, of the `stored` one; `None`: it goes by the window.
+pub fn chosen_sidebar_width(stored: Option<f64>) -> Option<f32> {
+    let stored = stored.filter(|w| w.is_finite())? as f32;
+    (stored != SIDEBAR_UNSET).then(|| clamp_sidebar_width(stored))
+}
+
+/// What to store for the width `chosen`, in whole pixels. One dragged to just the width that
+/// stands for none is a pixel wider.
+pub fn stored_sidebar_width(chosen: Option<f32>) -> f64 {
+    match chosen.map(f32::round) {
+        None => f64::from(SIDEBAR_UNSET),
+        Some(width) if width == SIDEBAR_UNSET => f64::from(SIDEBAR_UNSET + 1.0),
+        Some(width) => f64::from(width),
+    }
+}
+
+/// The sidebar's own width in a window `window` wide.
+pub fn sidebar_width_in(window: f32) -> f32 {
+    if window < SMALL_WINDOW { SIDEBAR_WIDTH_SMALL } else { SIDEBAR_WIDTH }
 }
 
 pub fn clamp_panel_width(w: f32) -> f32 {
@@ -97,12 +125,25 @@ mod tests {
 
     #[test]
     fn the_stored_widths_are_bounded() {
-        assert_eq!(clamp_sidebar_width(100.0), 160.0);
+        assert_eq!(clamp_sidebar_width(100.0), 200.0);
         assert_eq!(clamp_sidebar_width(220.0), 220.0);
         assert_eq!(clamp_sidebar_width(900.0), 640.0);
         assert_eq!(clamp_panel_width(100.0), 220.0);
         assert_eq!(clamp_panel_width(300.0), 300.0);
         assert_eq!(clamp_panel_width(900.0), 720.0);
+    }
+
+    /// The old default is nobody's choice; any other width is the user's, through a save and a load.
+    #[test]
+    fn a_sidebar_nobody_dragged_goes_by_the_window() {
+        assert_eq!([None, Some(220.0), Some(f64::NAN)].map(chosen_sidebar_width), [None; 3]);
+        assert_eq!(chosen_sidebar_width(Some(160.0)), Some(200.0));
+        for chosen in [None, Some(200.0), Some(219.0), Some(221.0), Some(288.0), Some(640.0)] {
+            assert_eq!(chosen_sidebar_width(Some(stored_sidebar_width(chosen))), chosen);
+        }
+        assert_eq!(chosen_sidebar_width(Some(stored_sidebar_width(Some(220.2)))), Some(221.0));
+        assert_eq!([1920.0, 1200.0].map(sidebar_width_in), [288.0; 2]);
+        assert_eq!([1199.0, 760.0].map(sidebar_width_in), [240.0; 2]);
     }
 
     #[test]
@@ -113,8 +154,8 @@ mod tests {
         // 500 + 8 + 240 = 748 in a 700 row: the sidebar gives 48.
         assert_eq!(fit(700.0, 500.0), 452.0);
         // Down to its minimum, then the terminal's 240 go, then the sidebar again.
-        assert_eq!(fit(400.0, 500.0), 160.0);
-        assert_eq!(fit(160.0, 500.0), 152.0);
+        assert_eq!(fit(440.0, 500.0), 200.0);
+        assert_eq!(fit(200.0, 500.0), 192.0);
         assert_eq!(fit(100.0, 500.0), 92.0);
         // Never below nothing.
         assert_eq!(fit(0.0, 500.0), 0.0);
@@ -127,13 +168,13 @@ mod tests {
         // 300 + 8 + 400 + 8 + 240 = 956.
         assert_eq!(fit(2000.0), (300.0, 400.0));
         assert_eq!(fit(900.0), (300.0, 344.0));
-        // Panel at 220, then the sidebar down to 160.
+        // Panel at 220, then the sidebar down to 200.
         assert_eq!(fit(700.0), (224.0, 220.0));
         // Both at their minimums, then the terminal's 240.
-        assert_eq!(fit(500.0), (160.0, 220.0));
-        assert_eq!(fit(396.0), (160.0, 220.0));
+        assert_eq!(fit(500.0), (200.0, 220.0));
+        assert_eq!(fit(436.0), (200.0, 220.0));
         // Then the panel below its minimum, then the sidebar.
-        assert_eq!(fit(300.0), (160.0, 124.0));
+        assert_eq!(fit(300.0), (200.0, 84.0));
         assert_eq!(fit(100.0), (84.0, 0.0));
         // A hidden column takes no room and draws nothing.
         assert_eq!(fit_side_columns(900.0, None, Some(400.0), 8.0), (0.0, 400.0));
@@ -148,7 +189,7 @@ mod tests {
         assert_eq!(drag.width_at(300.0, 700.0, None, 8.0), 452.0);
         // Wider than the row allows stops at what fits; the bounds still hold.
         assert_eq!(drag.width_at(400.0, 700.0, None, 8.0), 452.0);
-        assert_eq!(drag.width_at(0.0, 700.0, None, 8.0), 160.0);
+        assert_eq!(drag.width_at(0.0, 700.0, None, 8.0), 200.0);
         // Room for all: the stored width is the one on screen.
         let wide = SidebarDrag::begin(220.0, 1264.0, 220.0, None, 8.0);
         assert_eq!(wide.width_at(250.0, 1264.0, None, 8.0), 250.0);

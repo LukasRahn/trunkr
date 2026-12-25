@@ -927,7 +927,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
         wide: menu.family == MenuFamily::Wide,
         list,
         context,
-        hover_bg: if context { t.hover } else { t.bg_active },
+        hover_bg: if context { t.hover_on(t.bg_elev) } else { t.bg_active },
         gutter: menu.items.iter().any(MenuItem::checkable),
         label_col: label_col(&menu.items, window)
             .map(|w| if list { w.min(px(LABEL_MAX)) } else { w }),

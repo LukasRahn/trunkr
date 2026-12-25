@@ -27,10 +27,48 @@ struct GlobalKey {
     /// Lets go of the chord when dropped.
     #[cfg(windows)]
     held: Option<win::Hold>,
+    /// Why the system did not give it.
+    refused: Option<Refused>,
     pressed: async_channel::Sender<()>,
 }
 
 impl Global for GlobalKey {}
+
+/// Why the chord is not held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refused {
+    /// Another app holds it.
+    Taken,
+    /// Windows has no such system-wide shortcut.
+    Impossible,
+    Failed,
+}
+
+impl Refused {
+    /// What its row in Settings says.
+    pub fn says(self) -> &'static str {
+        match self {
+            Refused::Taken => "Taken by another app",
+            Refused::Impossible => "Cannot be a system-wide shortcut",
+            Refused::Failed => "Could not be held",
+        }
+    }
+
+    /// The message's line, which names the action.
+    fn message(self, chord: &str) -> String {
+        let why = match self {
+            Refused::Taken => "is taken by another app",
+            Refused::Impossible => "cannot be a system-wide shortcut",
+            Refused::Failed => "could not be held",
+        };
+        format!("Bring to front: {chord} {why}.")
+    }
+}
+
+/// Why this run does not hold the chord Settings has, if it was refused.
+pub fn refused(cx: &App) -> Option<Refused> {
+    cx.try_global::<GlobalKey>()?.refused
+}
 
 /// Lets this run hold the chord from the next [`apply`] on, and act on its presses.
 pub fn init(cx: &mut App) {
@@ -42,6 +80,7 @@ pub fn init(cx: &mut App) {
         chord: None,
         #[cfg(windows)]
         held: None,
+        refused: None,
         pressed,
     });
     cx.spawn(async move |cx| {
@@ -59,12 +98,17 @@ pub fn apply(cx: &mut App) {
         return;
     }
     let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
-    let chord = crate::resolved_bindings(config).chord(Action::BringToFront).map(str::to_owned);
+    let bindings = crate::resolved_bindings(config);
+    let chosen = bindings.is_override(Action::BringToFront);
+    let chord = bindings.chord(Action::BringToFront).map(str::to_owned);
     let state = cx.global_mut::<GlobalKey>();
     if state.chord == chord {
         return;
     }
     state.chord.clone_from(&chord);
+    state.refused = None;
+    #[cfg(not(windows))]
+    let _ = chosen;
     #[cfg(windows)]
     {
         // The old one goes first, so a chord moved away and back is free again when taken.
@@ -72,9 +116,20 @@ pub fn apply(cx: &mut App) {
         let Some(chord) = chord else { return };
         match win::hold(&chord, state.pressed.clone()) {
             Ok(held) => state.held = Some(held),
-            // At the start no window is open yet: the message waits for the first one.
-            Err(text) => cx.spawn(async move |cx| cx.update(|cx| say_refused(cx, text))).detach(),
+            Err(why) => refuse(why, &chord, chosen, cx),
         }
+    }
+}
+
+/// `chord` was refused: its row in Settings says so, and a message too for one the user `chosen`
+/// themselves. Nobody asked for the default, so that it is taken is no news.
+fn refuse(why: Refused, chord: &str, chosen: bool, cx: &mut App) {
+    cx.global_mut::<GlobalKey>().refused = Some(why);
+    cx.refresh_windows();
+    if chosen {
+        let text = why.message(chord);
+        // At the start no window is open yet: the message waits for the first one.
+        cx.spawn(async move |cx| cx.update(|cx| say_refused(cx, text))).detach();
     }
 }
 
@@ -224,6 +279,7 @@ fn hotkey_of(chord: &str, scan: impl Fn(char) -> Option<(u16, u8)>) -> Option<(u
 
 #[cfg(windows)]
 mod win {
+    use super::Refused;
     use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -253,12 +309,10 @@ mod win {
         }
     }
 
-    /// Holds `chord` until the [`Hold`] drops, each press into `pressed`. The error is the toast,
-    /// which names the action: a user who never set the default would not know whose key it is.
-    pub fn hold(chord: &str, pressed: async_channel::Sender<()>) -> Result<Hold, String> {
-        let refused = |why: &str| format!("Bring to front: {chord} {why}.");
+    /// Holds `chord` until the [`Hold`] drops, each press into `pressed`.
+    pub fn hold(chord: &str, pressed: async_channel::Sender<()>) -> Result<Hold, Refused> {
         let Some((mods, vk)) = super::hotkey_of(chord, scan) else {
-            return Err(refused("cannot be a system-wide shortcut"));
+            return Err(Refused::Impossible);
         };
         let (said, told) = std::sync::mpsc::channel();
         let join = std::thread::Builder::new()
@@ -291,12 +345,12 @@ mod win {
                     let _ = UnregisterHotKey(None, 1);
                 }
             })
-            .map_err(|_| refused("could not be held"))?;
+            .map_err(|_| Refused::Failed)?;
         let taken = HRESULT::from_win32(ERROR_HOTKEY_ALREADY_REGISTERED.0);
         match told.recv() {
             Ok(Ok(thread)) => Ok(Hold { thread, join: Some(join) }),
-            Ok(Err(e)) if e.code() == taken => Err(refused("is taken by another app")),
-            _ => Err(refused("could not be held")),
+            Ok(Err(e)) if e.code() == taken => Err(Refused::Taken),
+            _ => Err(Refused::Failed),
         }
     }
 
@@ -393,18 +447,19 @@ mod tests {
         assert_eq!(hotkey_of("Ctrl+~", us), None);
     }
 
-    // #620: the message names the action, for a user who never set the default and its key.
+    // #620: the message names the action.
     #[cfg(windows)]
     #[test]
     fn a_refusal_names_bring_to_front() {
         let (pressed, _presses) = async_channel::unbounded();
         let refused = win::hold("Cmd+K", pressed).err();
+        assert_eq!(refused, Some(Refused::Impossible));
         let text = "Bring to front: Cmd+K cannot be a system-wide shortcut.";
-        assert_eq!(refused.as_deref(), Some(text));
+        assert_eq!(Refused::Impossible.message("Cmd+K"), text);
     }
 
     // Changing the chord drops the old hold: its key must be free again at once, for this app's
-    // next hold as for any other. Another holder's key is refused with the message's words.
+    // next hold as for any other.
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a desktop session: the CI runner's service session holds no keys"]
@@ -412,9 +467,7 @@ mod tests {
         let (pressed, _presses) = async_channel::unbounded();
         let chord = "Ctrl+Alt+Shift+F24";
         let first = win::hold(chord, pressed.clone()).expect("a free chord is held");
-        let refused = win::hold(chord, pressed.clone()).err();
-        let text = "Bring to front: Ctrl+Alt+Shift+F24 is taken by another app.";
-        assert_eq!(refused.as_deref(), Some(text));
+        assert_eq!(win::hold(chord, pressed.clone()).err(), Some(Refused::Taken));
         drop(first);
         assert!(win::hold(chord, pressed).is_ok());
     }
@@ -435,16 +488,31 @@ mod tests {
         }
     }
 
-    // A chord Windows refuses says so in the window, which is not open yet at the start. Without a
-    // workspace in it, as here, the line is a flash.
+    // A chord the user chose and Windows refuses says so in the window, which is not open yet at the
+    // start; the default, which nobody chose, only in its row in Settings. Without a workspace in
+    // it, as here, the line is a flash.
     #[gpui::test]
-    fn a_refused_chord_says_so_in_the_window(cx: &mut TestAppContext) {
+    fn only_a_chosen_chord_says_that_it_is_refused(cx: &mut TestAppContext) {
         let window = cx.add_window(|window, cx| Root(OverlayHost::install(window, cx)));
+        let (pressed, _presses) = async_channel::unbounded();
+        cx.update(|cx| {
+            cx.set_global(GlobalKey {
+                chord: None,
+                #[cfg(windows)]
+                held: None,
+                refused: None,
+                pressed,
+            })
+        });
+        let said = |chosen: bool, cx: &mut TestAppContext| {
+            cx.update(|cx| refuse(Refused::Taken, "Ctrl+Alt+1", chosen, cx));
+            cx.run_until_parked();
+            assert_eq!(cx.update(|cx| refused(cx)), Some(Refused::Taken));
+            window.update(cx, |root, _, cx| root.0.read(cx).last_flash()).unwrap()
+        };
+        assert_eq!(said(false, cx), None, "the default says it unasked");
         let text = "Bring to front: Ctrl+Alt+1 is taken by another app.";
-        cx.update(|cx| say_refused(cx, text.into()));
-        cx.run_until_parked();
-        let said = window.update(cx, |root, _, cx| root.0.read(cx).last_flash()).unwrap();
-        assert_eq!(said.as_deref(), Some(text));
+        assert_eq!(said(true, cx).as_deref(), Some(text));
     }
 
     #[gpui::test]

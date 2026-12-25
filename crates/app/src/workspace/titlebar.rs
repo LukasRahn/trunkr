@@ -109,6 +109,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = &crate::theme::over_fill(t, crate::theme::style(cx).title_bar.is_some());
         // macOS keeps its traffic lights at the left; Windows gets our buttons at the right.
         let (left, right) = window_chrome::insets(10.0);
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));

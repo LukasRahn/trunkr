@@ -476,7 +476,7 @@ impl Workspace {
             .text_color(hsla(t.text_faint))
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
-            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(cx.listener(move |ws, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 ws.take_message(id, cx);

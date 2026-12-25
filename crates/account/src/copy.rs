@@ -249,13 +249,10 @@ pub struct ButtonModel {
 }
 
 impl ButtonModel {
-    /// The button's tooltip: both lines whole (the name ellipsizes in a narrow column), which
-    /// Premium it is with its term (#695), and what the status line leaves unsaid (offline:
-    /// nothing is lost, #547).
-    pub fn tip(&self) -> String {
-        let lines =
-            [Some(self.name.as_str()), Some(self.sub.as_str()), self.premium.as_deref(), self.hint];
-        lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
+    /// What the button's two lines leave unsaid, for its tooltip: which Premium it is with its term
+    /// (#695), and what the status line means (offline: nothing is lost, #547).
+    pub fn unsaid(&self) -> impl Iterator<Item = String> + use<> {
+        self.premium.clone().into_iter().chain(self.hint.map(str::to_owned))
     }
 }
 
@@ -949,10 +946,11 @@ mod tests {
         };
         let alpha = premium(true, Some("alpha"), None);
         assert_eq!(line(Some(alpha.clone())).as_deref(), Some("Premium (alpha) · no end date"));
-        // Hovering the ringed avatar says it, under the button's two lines.
+        // Hovering the ringed avatar says it, and nothing of the button's two lines.
         let ann = AuthState { premium: Some(alpha.clone()), ..signed_in(Some(Some("ann")), None) };
-        assert_eq!(model(&ann).tip(), "ann\nSync off\nPremium (alpha) · no end date");
-        assert_eq!(model(&signed_in(Some(Some("ann")), None)).tip(), "ann\nSync off");
+        let unsaid = |auth: &AuthState| model(auth).unsaid().collect::<Vec<_>>();
+        assert_eq!(unsaid(&ann), ["Premium (alpha) · no end date"]);
+        assert!(unsaid(&signed_in(Some(Some("ann")), None)).is_empty());
         let code = premium(true, Some("code"), Some(DAY * 400));
         assert_eq!(line(Some(code)).as_deref(), Some("Premium until day 400"));
         let for_good = premium(true, Some("code"), None);
@@ -965,7 +963,7 @@ mod tests {
         let mut offline = AuthState { premium: Some(alpha.clone()), ..signed_in(None, None) };
         offline.status = AuthStatus::Offline;
         assert!(model(&offline).premium.is_some());
-        assert!(model(&offline).tip().ends_with(OFFLINE_HINT), "what offline means comes last");
+        assert_eq!(unsaid(&offline).last().unwrap(), OFFLINE_HINT, "what offline means comes last");
         let out = AuthState { premium: Some(alpha), ..AuthState::logged_out() };
         assert_eq!(model(&out).premium, None);
     }

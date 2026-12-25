@@ -685,7 +685,7 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     let row = Self::row_width(window);
-                    let sidebar = this.sidebar.visible.then_some(this.sidebar.width);
+                    let sidebar = this.sidebar.visible.then_some(this.sidebar.width());
                     let x = event.position.x.into();
                     let drag = PanelDrag::begin(x, row, sidebar, this.side.width, GUTTER);
                     this.drags.divider = Some(Drag::Panel(drag));
@@ -697,7 +697,7 @@ impl Workspace {
 
     /// A drag of the panel's divider moved to `x`.
     pub(super) fn drag_panel(&mut self, drag: PanelDrag, x: f32, window: &Window) {
-        let sidebar = self.sidebar.visible.then_some(self.sidebar.width);
+        let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         self.side.width = drag.width_at(x, Self::row_width(window), sidebar, GUTTER);
     }
 

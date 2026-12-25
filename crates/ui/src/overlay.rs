@@ -79,12 +79,18 @@ struct ToastState {
     seq: usize,
 }
 
+/// What a tooltip says, the widest it gets in px, and, for one of a column, where that ends.
+#[derive(PartialEq)]
+pub(crate) struct TipText {
+    pub text: SharedString,
+    pub width: f32,
+    pub column: Option<Pixels>,
+}
+
 /// A tooltip being shown: whose it is, what it says, where its element is.
 pub(crate) struct TipShown {
     pub owner: ElementId,
-    pub text: SharedString,
-    /// The widest it gets, in px.
-    pub width: f32,
+    pub says: TipText,
     pub anchor: Bounds<Pixels>,
     /// The frame its element last reported it visible in. An element that is no longer drawn
     /// reports nothing, so its tooltip goes with it.
@@ -418,7 +424,7 @@ impl OverlayHost {
 
     /// What the shown tooltip says, if one shows.
     pub fn tip_text(&self) -> Option<&SharedString> {
-        self.tip.as_ref().map(|t| &t.text)
+        self.tip.as_ref().map(|t| &t.says.text)
     }
 
     /// The chrome the shown tooltip draws in, when its element gave one (#815).
@@ -557,7 +563,7 @@ impl OverlayHost {
     pub(crate) fn report_tip(
         &mut self,
         owner: &ElementId,
-        says: Option<(SharedString, f32)>,
+        says: Option<TipText>,
         anchor: Bounds<Pixels>,
         view: EntityId,
         chrome: Option<ChromeTheme>,
@@ -570,12 +576,12 @@ impl OverlayHost {
         if says.is_some() && taken {
             return false;
         }
-        let changed = if let Some((text, width)) = says {
-            let same = |t: &TipShown| t.anchor == anchor && t.text == text;
+        let changed = if let Some(says) = says {
+            let same = |t: &TipShown| t.anchor == anchor && t.says == says;
             let changed = !mine || !self.tip.as_ref().is_some_and(same);
             let frame = self.frame;
             let owner = owner.clone();
-            self.tip = Some(TipShown { owner, text, width, anchor, frame, view, chrome });
+            self.tip = Some(TipShown { owner, says, anchor, frame, view, chrome });
             changed
         } else if mine {
             self.tip = None;
@@ -688,12 +694,22 @@ impl OverlayHost {
             })
             .unwrap_or(false)
         };
+        const PAD: f32 = 6.0;
+        const GAP: f32 = 6.0;
+        let place = match tip.says.column {
+            // The hairline round it, its padding and half a line of its text.
+            Some(right) => {
+                let line = 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0;
+                Place::Column { of: tip.anchor, right, gap: GAP, line }
+            }
+            None => Place::Beside(tip.anchor, GAP),
+        };
         Some(
-            Popup::new(Place::Beside(tip.anchor, 6.0)).paint_if(reported).child(
+            Popup::new(place).paint_if(reported).child(
                 div()
-                    .max_w(px(tip.width))
+                    .max_w(px(tip.says.width))
                     .px(px(10.0))
-                    .py(px(6.0))
+                    .py(px(PAD))
                     .bg(hsla(t.bg_elev))
                     .border_1()
                     .border_color(hsla(t.border))
@@ -703,7 +719,7 @@ impl OverlayHost {
                     .text_size(px(tokens::UI_FONT_XS))
                     .line_height(gpui::relative(tokens::LINE_HEIGHT))
                     .text_color(hsla(t.text))
-                    .child(tip.text.clone())
+                    .child(tip.says.text.clone())
                     .with_animation(id, fade, |el, delta| el.opacity(delta)),
             ),
         )

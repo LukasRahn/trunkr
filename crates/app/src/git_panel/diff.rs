@@ -914,7 +914,7 @@ impl DiffDoc {
                     .rounded(rpx(tokens::RADIUS_XS))
                     .cursor_pointer()
                     .text_color(hsla(t.text))
-                    .hover(|s| s.bg(hsla(t.hover)))
+                    .hover(|s| s.bg(hsla(t.hover_step())))
                     .child(if staged { "Unstage hunk" } else { "Stage hunk" })
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(DiffOut::StageHunk(number))

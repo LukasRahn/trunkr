@@ -164,8 +164,12 @@ fn look(variant: ButtonVariant, t: &ChromeTheme) -> Look {
         ButtonVariant::Standard => filled(t.button(), t.button_hover(), t.text, regular),
         ButtonVariant::Primary => filled(t.accent, t.primary_hover(), t.accent_contrast, strong),
         ButtonVariant::Danger => filled(t.danger, t.danger_hover(), t.accent_contrast, strong),
-        ButtonVariant::Ghost => Look { fg: t.text_dim, ..filled(none, t.hover, t.text, regular) },
-        ButtonVariant::Text => Look { fg: t.text_faint, ..filled(none, t.hover, t.text, regular) },
+        ButtonVariant::Ghost => {
+            Look { fg: t.text_dim, ..filled(none, t.hover_step(), t.text, regular) }
+        }
+        ButtonVariant::Text => {
+            Look { fg: t.text_faint, ..filled(none, t.hover_step(), t.text, regular) }
+        }
         ButtonVariant::Link => {
             let (text, line) = t.link();
             Look { line, hover_line: text, ..filled(none, none, text, regular) }
@@ -356,9 +360,9 @@ impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
         let (side, hover_bg, rest) = match self.kind {
-            IconKind::Close => (28.0, t.hover, t.text_faint),
+            IconKind::Close => (28.0, t.hover_step(), t.text_faint),
             IconKind::Nav => (24.0, t.button(), t.text_faint),
-            IconKind::Header => (28.0, t.hover, t.text_dim),
+            IconKind::Header => (28.0, t.hover_step(), t.text_dim),
         };
         let radius = tokens::RADIUS_XS;
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));

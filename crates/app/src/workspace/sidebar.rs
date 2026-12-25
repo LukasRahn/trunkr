@@ -2,7 +2,9 @@
 //! closed ([`projects`]), then the tabs that belong to none, the hidden projects, and the Library and
 //! the account at its foot. Nothing moves when the mouse crosses a row: what stands at its end
 //! trades places with its buttons. A row's mark is the most urgent state of what it stands for; a
-//! pane that needs the user says how long, too.
+//! pane that needs the user says how long, too. One row at most is filled: that of the active pane, or
+//! of what holds it while it is not listed. What a row cannot say stands beside the list
+//! ([`Rail::tip`]), never over it.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -20,7 +22,7 @@ use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{Dir, PaneId, TabKey, and_more, is_new_title};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
-use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
+use trunkr_core::sidebar::{SidebarDrag, chosen_sidebar_width, sidebar_width_in};
 use trunkr_pulse::state::{AgentState, roll_up};
 use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
@@ -37,8 +39,8 @@ mod projects;
 
 pub(super) use menus::item;
 
-/// Below this window width the sidebar and the right panel step aside on their own: at 220 px
-/// the sidebar left two panes side by side too little room for their names (#532).
+/// Below this window width the sidebar and the right panel step aside on their own: the sidebar
+/// left two panes side by side too little room for their names (#532).
 const NARROW_WINDOW: f32 = 800.0;
 
 /// The sidebar or the right panel shown or not (`visible`) in a window `width` wide: on the way
@@ -60,10 +62,12 @@ pub(super) struct SidebarState {
     /// While the window is narrower than [`NARROW_WINDOW`]: the setting from before, which the
     /// config keeps and a wide window gets back.
     wide: Option<bool>,
-    /// The width as the user set it; a narrow window draws it narrower
-    /// ([`fit_side_columns`](trunkr_core::sidebar::fit_side_columns)) and gives this back
-    /// when it grows.
-    pub(super) width: f32,
+    /// The width the user dragged it to; `None`: its own, which goes by the window. A narrow window
+    /// draws it narrower ([`fit_side_columns`](trunkr_core::sidebar::fit_side_columns)) and gives
+    /// this back when it grows.
+    pub(super) dragged: Option<f32>,
+    /// Its own width in the window as it is.
+    own_width: f32,
     /// Where the list is scrolled to.
     scroll: gpui::ScrollHandle,
     /// Where the row of what the user is in was drawn last, what the list last brought into view,
@@ -92,7 +96,8 @@ impl SidebarState {
         Self {
             visible: visible.unwrap_or(true),
             wide: None,
-            width: clamp_sidebar_width(width.unwrap_or(220.0) as f32),
+            dragged: chosen_sidebar_width(width),
+            own_width: trunkr_core::sidebar::SIDEBAR_WIDTH,
             scroll: gpui::ScrollHandle::new(),
             active_row: Rc::default(),
             in_view: Cell::new(None),
@@ -104,10 +109,16 @@ impl SidebarState {
         }
     }
 
+    /// As wide as it is to be, before the window's other columns take their share.
+    pub(super) fn width(&self) -> f32 {
+        self.dragged.unwrap_or(self.own_width)
+    }
+
     /// For a window `width` wide: on the way under [`NARROW_WINDOW`] the sidebar goes and its
     /// setting is kept aside; on the way back the setting returns, whatever the toggle did
     /// meanwhile.
     pub(super) fn fit_window(&mut self, width: f32) {
+        self.own_width = sidebar_width_in(width);
         step_aside(&mut self.visible, &mut self.wide, width);
     }
 
@@ -143,14 +154,14 @@ fn dragged_row(title: SharedString, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
-        .h(px(tokens::ROW_H))
-        .px(px(tokens::SPACE_SM))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .h(px(tokens::SIDE_ROW_H))
+        .px(px(PAD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .bg(hsla(tab_fill(true, &t, cx).unwrap_or(t.bg_active)))
         .border_1()
         .border_color(hsla(t.border))
         .font_family(ui_font())
-        .text_size(px(tokens::UI_FONT_SM))
+        .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text))
         .child(title)
 }
@@ -203,20 +214,23 @@ impl Workspace {
     /// The sidebar: the projects and the other tabs in one list that scrolls, the Library and the
     /// account at its foot.
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let t = *chrome(cx);
+        let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
+        let rail = Rail { t, column: self.onboarding.spots.sidebar.clone() };
         let rows = rail_list()
-            .children(self.project_rows(&tabs, &t, cx))
-            .children(self.other_tabs(&tabs, &t, cx))
-            .children(self.hidden_rows(&tabs, &t, cx));
+            .children(self.project_rows(&tabs, &rail, cx))
+            .children(self.other_tabs(&tabs, &rail, cx))
+            .children(self.hidden_rows(&tabs, &rail, cx));
         self.keep_active_in_view(cx);
-        let list = trunkr_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
+        let list = trunkr_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll)
+            .bar_in_margin()
+            .child(rows);
         let library = Flags::this_build().mcp_library.then(|| library_row(&t, cx));
         let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(
             div()
                 .relative()
                 .child(super::onboarding::probe(&self.onboarding.spots.account))
-                .child(account_button(&t, cx)),
+                .child(account_button(&rail, cx)),
         );
         takes_folders(rail_card(&t, cx), &t, cx)
             .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
@@ -226,14 +240,18 @@ impl Workspace {
 
     /// The projects as a pane shows them (#940), in a list of their own that scrolls.
     pub(super) fn render_workspaces_pane(&self, cx: &mut Context<Self>) -> Div {
-        let t = *chrome(cx);
+        let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
+        let rail = Rail { t, column: self.block_panes.projects_at.clone() };
         let rows = rail_list()
-            .children(self.project_rows(&tabs, &t, cx))
-            .children(self.hidden_rows(&tabs, &t, cx));
+            .children(self.project_rows(&tabs, &rail, cx))
+            .children(self.hidden_rows(&tabs, &rail, cx));
         let scroll = &self.block_panes.scroll;
-        let list = trunkr_ui::ScrollArea::new("block-workspaces", scroll).child(rows);
-        takes_folders(rail_card(&t, cx), &t, cx).child(div().flex_1().min_h(px(0.0)).child(list))
+        let list =
+            trunkr_ui::ScrollArea::new("block-workspaces", scroll).bar_in_margin().child(rows);
+        takes_folders(rail_card(&t, cx), &t, cx)
+            .child(super::onboarding::probe(&rail.column))
+            .child(div().flex_1().min_h(px(0.0)).child(list))
     }
 
     fn panes_by_tab(&self) -> Vec<Vec<PaneId>> {
@@ -244,17 +262,18 @@ impl Workspace {
     fn other_tabs(
         &self,
         tabs: &[Vec<PaneId>],
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let loose = (0..tabs.len())
             .filter(|&index| !tabs[index].is_empty() && self.spot_of_tab(index).is_none());
         let mut rows = Vec::new();
         for index in loose {
-            rows.extend(self.tab_rows(index, &tabs[index], t, cx));
+            rows.extend(self.tab_rows(index, &tabs[index], rail, cx));
         }
         if !rows.is_empty() {
-            rows.insert(0, section("Other tabs", t).into_any_element());
+            let heading = section("Other tabs", &rail.t).mt(px(BETWEEN));
+            rows.insert(0, heading.into_any_element());
         }
         rows
     }
@@ -275,7 +294,7 @@ impl Workspace {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     let (row, panel) = (Self::row_width(window), this.side.shown_width());
                     let x = event.position.x.into();
-                    let drag = SidebarDrag::begin(x, row, this.sidebar.width, panel, GUTTER);
+                    let drag = SidebarDrag::begin(x, row, this.sidebar.width(), panel, GUTTER);
                     this.drags.divider = Some(Drag::Sidebar(drag));
                     cx.stop_propagation();
                     cx.notify();
@@ -289,9 +308,10 @@ impl Workspace {
         &self,
         index: usize,
         panes: &[PaneId],
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let t = &rail.t;
         // Under a page, a document or an empty view no tab row is the active one.
         let active_tab = self.is_front_tab(index);
         let lists = panes.len() > 1;
@@ -308,10 +328,15 @@ impl Workspace {
         let title = self.row_title(index, panes, cx);
         let hover = t.hover;
         let own = panes.to_vec();
+        // Of one pane, it is told apart as that pane's row would be.
+        let waits = panes.iter().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou));
+        let colour = if lists || active_tab || waits { t.text } else { t.text_dim };
         // Clicks name the tab by a pane in it (see `select_tab_of`).
         let first = panes[0];
+        let mark = self.pane_mark(first, cx).draw(tokens::ICON, t.text_faint);
         let slot = if lists {
-            twisty(format!("twisty-{index}"), folded, t)
+            let tabs = icon(icons::LAYOUT, tokens::ICON).text_color(hsla(t.text_faint));
+            twisty(format!("twisty-{index}"), folded, tabs, t)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     // Folding must not also select the row.
                     cx.stop_propagation();
@@ -324,17 +349,17 @@ impl Workspace {
                 }))
                 .into_any_element()
         } else {
-            self.pane_mark(first, cx).draw(tokens::ICON, t.text_faint).into_any_element()
+            mark
         };
         let close_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             this.close_tab_of(first, window, cx);
         });
-        let close = nav_button(("close-tab", index), icons::CLOSE, t).on_click(close_tab);
+        let close = row_button(("close-tab", index), icons::CLOSE, t).on_click(close_tab);
         // Its panes' most urgent state, while they are not listed with their own.
         let mark = self.rolled_up(panes, fill.unwrap_or(t.bg), t, cx).filter(|_| !listing);
-        let rest = div().flex().items_center().children(mark);
-        let row = row(("tab-row", index), 0, fill, filled, t)
+        let rest = at_rest().children(mark);
+        let row = row(("tab-row", index), Inset::TOP, fill, t)
             .debug_selector(move || format!("tab-row-{index}"))
             .when(filled, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -370,12 +395,13 @@ impl Workspace {
             )
             .when(lit, |d| d.child(pointed_ring(("tab-row-lit", index), t)))
             .child(slot)
-            .child(self.tab_title(index, first, title, cx))
+            .text_color(hsla(colour))
+            .child(self.tab_title(index, first, title, folded, rail, cx))
             .child(swap(BUTTON, rest, close));
         let mut rows = vec![row.into_any_element()];
         if listing {
             for &id in panes {
-                rows.push(self.pane_row(id, 1, t, cx).into_any_element());
+                rows.push(self.pane_row(id, Inset::in_by(1), rail, cx));
             }
         }
         rows
@@ -431,10 +457,11 @@ impl Workspace {
     fn pane_row(
         &self,
         id: PaneId,
-        depth: usize,
-        t: &ChromeTheme,
+        inset: Inset,
+        rail: &Rail,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
+        let t = &rail.t;
         let active = self.is_active_row(id);
         let close_pane = cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -445,58 +472,52 @@ impl Workspace {
                 this.close_press(id, window, cx);
             }
         });
-        let close = nav_button(("close-pane", id), icons::CLOSE, t).on_click(close_pane);
+        let close = row_button(("close-pane", id), icons::CLOSE, t).on_click(close_pane);
         let state = self.pane_state(id, cx);
         let ended = !self.no_shell(id) && !self.is_live(id);
         let detached = self.detached.panes.contains_key(&id);
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
+        let ground = fill.unwrap_or(t.bg);
         let label = self.row_label(id, cx);
-        // The mark hides while the mouse is on the row, so its name says the state then.
-        let says = match state {
+        // The mark is a shape and a colour, and hides while the mouse is on the row: its word.
+        let word = match state {
             Some(state) => Some(self.state_tip(id, state, cx)),
             None => ended.then(|| "Ended".to_owned()),
         };
-        let name = match says {
-            Some(says) => Tip::new(("pane-row-name", id), format!("{label} \u{b7} {says}"), label)
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis(),
-            None => cut_name(("pane-row-name", id), label),
-        };
         let own_window = detached.then(|| {
-            icon(icons::WINDOW, 12.0)
+            icon(icons::WINDOW, 14.0)
+                .flex_none()
                 .debug_selector(move || format!("pane-row-window-{id}"))
                 .text_color(hsla(t.text_faint))
         });
         // How long it has waited, only for one that needs the user (#753).
         let waits = state == Some(AgentState::NeedsYou);
         let age = waits.then(|| self.state_age(id, trunkr_ui::mono_ms())).flatten().map(|age| {
+            let colour = t.state(AgentState::NeedsYou.color()).readable_on(ground);
             div()
                 .debug_selector(move || format!("pane-row-age-{id}"))
                 .whitespace_nowrap()
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(colour))
                 .child(age)
         });
         let mark = state.map(|state| {
-            let mark = state_mark(state, fill.unwrap_or(t.bg), MARK, t);
+            let mark = state_mark(state, ground, MARK, t);
             div().flex_none().debug_selector(move || format!("pane-row-mark-{id}")).child(mark)
         });
-        let rest =
-            div().flex().items_center().gap(px(tokens::SPACE_XS)).children(age).children(mark);
+        let rest = at_rest().children(age).children(mark);
         let tail = if detached { rest.flex_none() } else { swap(BUTTON, rest, close) };
         // One that needs the user stands out among its neighbours, as the active one does.
-        let colour = match (active || waits, ended) {
-            (true, false) => t.text,
-            (false, false) => t.text_dim,
-            (_, true) => t.text_faint,
+        let (colour, glyph) = match (active || waits, ended) {
+            (true, false) => (t.text, t.text_dim),
+            (false, false) => (t.text_dim, t.text_faint),
+            (_, true) => (t.text_faint, t.text_faint),
         };
         let hover = t.hover;
         let own = self.tab_index_of_pane(id).map(|tab| self.panes_in_tab(tab)).unwrap_or_default();
-        row(("pane-row", id), depth, fill, active, t)
+        let cut = Cut::default();
+        let row = row(("pane-row", id), inset, fill, t)
             .debug_selector(move || format!("pane-row-{id}"))
             .when(active, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
             // The pane's own menu (#578), on the pane: its tab comes up and it is the active one.
@@ -523,10 +544,12 @@ impl Workspace {
             .when(self.pointed_pane() == Some(id), |d| {
                 d.child(pointed_ring(("pane-row-lit", id as usize), t))
             })
-            .child(self.pane_mark(id, cx).draw(tokens::ICON, t.text_faint))
-            .child(name)
+            .child(self.pane_mark(id, cx).draw(tokens::ICON, glyph))
+            .child(name(label.clone(), &cut, false, t))
             .children(own_window)
-            .child(tail)
+            .child(tail);
+        let says = [Said::cut(label, &cut)].into_iter().chain(word.map(Said::always));
+        rail.tip(("pane-row-tip", id), says.collect(), row).into_any_element()
     }
 
     fn pick_pane_row(
@@ -586,6 +609,8 @@ impl Workspace {
         index: usize,
         first: PaneId,
         title: SharedString,
+        folded: bool,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(Rename { field, .. }) =
@@ -594,17 +619,24 @@ impl Workspace {
             // As wide as the name was.
             return div().flex_1().min_w(px(0.0)).child(field.clone()).into_any_element();
         }
-        div()
+        let cut = Cut::default();
+        let says = vec![Said::cut(title.clone(), &cut)];
+        let label = div()
             .id(("tab-title", index))
-            .flex_1()
-            .min_w(px(0.0))
+            .size_full()
+            .flex()
+            .items_center()
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     cx.stop_propagation();
                     this.begin_rename_tab(first, window, cx);
                 }
             }))
-            .child(cut_name(("tab-title-text", index), title))
+            .child(name(title, &cut, folded, &rail.t));
+        rail.tip(("tab-title-text", index), says, label)
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
             .into_any_element()
     }
 }
@@ -618,7 +650,7 @@ fn pointed_ring(id: (&'static str, usize), t: &ChromeTheme) -> Div {
         .top_0()
         .left_0()
         .size_full()
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .border_1()
         .border_color(hsla(t.ring()))
 }
@@ -629,23 +661,113 @@ fn section(label: &'static str, t: &ChromeTheme) -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .h(px(tokens::ROW_H))
-        .mt(px(tokens::SPACE_XS))
-        .pl(px(tokens::SPACE_SM))
-        .pr(px(tokens::SPACE_XS))
-        .text_size(px(tokens::UI_FONT_XS))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hsla(t.text_faint))
+        .h(px(tokens::SIDE_HEAD_H))
+        .pl(px(PAD))
+        .pr(px(END))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_dim))
         .child(label)
 }
 
-/// A row of the list, `depth` steps in, before what stands in it. `fill` is its ground; one that is
-/// `filled`, as the current one is, takes no tint from the mouse.
+/// What the rows of one list are drawn with: the colours, and where the list is.
+struct Rail {
+    t: ChromeTheme,
+    column: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Rail {
+    /// `row` with a tooltip right of the list, level with it, of what the row itself does not say; none
+    /// while that is nothing.
+    fn tip(&self, id: impl Into<gpui::ElementId>, says: Vec<Said>, row: impl IntoElement) -> Tip {
+        Tip::made(id, row, move |_, _, _| {
+            let lines = says.iter().filter(|said| said.cut.as_ref().is_none_or(|cut| cut.0.get()));
+            lines.map(|said| said.text.as_ref()).collect::<Vec<_>>().join("\n").into()
+        })
+        .beside(&self.column)
+    }
+
+    /// The tooltip of a button in a row.
+    fn hint(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        text: &'static str,
+        button: impl IntoElement,
+    ) -> Tip {
+        Tip::new(id, text, button).beside(&self.column)
+    }
+}
+
+/// A line of a row's tooltip.
+struct Said {
+    text: SharedString,
+    /// What of the row says it already, unless it is cut there.
+    cut: Option<Cut>,
+}
+
+impl Said {
+    fn always(text: impl Into<SharedString>) -> Said {
+        Said { text: text.into(), cut: None }
+    }
+
+    fn cut(text: impl Into<SharedString>, cut: &Cut) -> Said {
+        Said { text: text.into(), cut: Some(cut.clone()) }
+    }
+}
+
+/// Whether a text of a row was cut with "…" as it was drawn last.
+#[derive(Clone, Default)]
+struct Cut(Rc<Cell<bool>>);
+
+impl Cut {
+    /// `text` on one line that ends in "…" when its box is too narrow, noted here.
+    fn text(&self, text: SharedString) -> Div {
+        let (cut, whole) = (self.0.clone(), text.clone());
+        let watch = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| cut.set(trunkr_ui::overflows(&whole, bounds, window)),
+        );
+        div()
+            .relative()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(text)
+            .child(watch.absolute().top_0().left_0().size_full())
+    }
+}
+
+/// Where a row stands: how far in it begins, and whether its project's trunk runs by it to a worktree
+/// further down.
+#[derive(Clone, Copy)]
+struct Inset {
+    left: f32,
+    trunk: bool,
+}
+
+impl Inset {
+    const TOP: Inset = Inset { left: PAD, trunk: false };
+
+    /// `steps` below a row at the top: the first is where that one's name begins.
+    fn in_by(steps: usize) -> Inset {
+        let left = match steps {
+            0 => PAD,
+            n => PAD + tokens::ICON + GAP + (n - 1) as f32 * STEP,
+        };
+        Inset { left, trunk: false }
+    }
+
+    fn by_trunk(self, trunk: bool) -> Inset {
+        Inset { trunk, ..self }
+    }
+}
+
+/// A row of the list before what stands in it. `fill` is its ground; the pointer takes it one step
+/// further, a filled one too.
 fn row(
     id: impl Into<gpui::ElementId>,
-    depth: usize,
+    inset: Inset,
     fill: Option<Rgba>,
-    filled: bool,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
     let tint = hover_on(fill, t);
@@ -656,36 +778,66 @@ fn row(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(tokens::SPACE_SM))
-        .h(px(tokens::ROW_H))
-        .pl(px(tokens::SPACE_SM + depth as f32 * STEP))
-        .pr(px(tokens::SPACE_XS))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-        .text_size(px(tokens::UI_FONT_SM))
+        .gap(px(GAP))
+        .h(px(tokens::SIDE_ROW_H))
+        .pl(px(inset.left))
+        .pr(px(END))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+        .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text))
         .when_some(fill, |d, fill| d.bg(hsla(fill)))
-        .when(!filled, |d| d.hover(|s| s.bg(hsla(tint))))
+        .hover(|s| s.bg(hsla(tint)))
+        .when(inset.trunk, |d| d.child(trunk(0.0, tokens::SIDE_ROW_H, fill, t)))
+}
+
+/// A piece of a project's trunk in a row filled with `fill`, from `top` to `bottom` px below the
+/// row's top. It runs down the middle of the icons, and stays as quiet on a filled row.
+fn trunk(top: f32, bottom: f32, fill: Option<Rgba>, t: &ChromeTheme) -> Div {
+    let line = t.trunk();
+    let line = if fill.is_some() { line.with_alpha(line.a / 2.0) } else { line };
+    div()
+        .absolute()
+        .left(px(PAD + (tokens::ICON - TRUNK) / 2.0))
+        .top(px(top))
+        .w(px(TRUNK))
+        .h(px(bottom - top))
+        .bg(hsla(line))
 }
 
 /// The way to the Library, at the foot.
 fn library_row(t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    row("library-row", 0, None, false, t)
+    row("library-row", Inset::TOP, None, t)
         .debug_selector(|| "library-row".into())
         .cursor_pointer()
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_mcp_library(&super::settings::OpenMcpLibrary, window, cx)
         }))
         .child(icon(icons::NAV_LIBRARY, tokens::ICON).text_color(hsla(t.text_faint)))
-        .child(name("Library".into()))
+        .child(name("Library".into(), &Cut::default(), false, t))
 }
 
-/// [`name`] for a row without a tooltip of its own: the whole name on hover while it is cut.
-fn cut_name(id: impl Into<gpui::ElementId>, text: SharedString) -> Tip {
-    trunkr_ui::cut_text(id, text).flex_1()
+/// A row's name, cut with "…" as `cut` notes, over the room between the row's icon and its end. A
+/// `folded` row has a small chevron behind it, until the pointer brings the one that unfolds it.
+fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme) -> Div {
+    let more = folded.then(|| {
+        icon(icons::RIGHT, 12.0)
+            .flex_none()
+            .text_color(hsla(t.text_faint))
+            .group_hover(ROW, |s| s.invisible())
+    });
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(cut.text(text))
+        .children(more)
 }
 
-fn name(text: SharedString) -> Div {
-    div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text)
+/// What a row shows at its end while the pointer is not on it.
+fn at_rest() -> Div {
+    div().flex().items_center().min_w(px(0.0)).gap(px(tokens::SPACE_SM)).pr(px(PAD - END))
 }
 
 /// What a tab's row or chip is filled with (#1199): the theme's `activeTab`, else `bgActive`, for
@@ -695,22 +847,37 @@ pub(super) fn tab_fill(active: bool, t: &ChromeTheme, cx: &App) -> Option<Rgba> 
     if active { Some(style.active_tab.unwrap_or(t.bg_active)) } else { style.tab }
 }
 
-/// The tint under the mouse on a row filled with `fill`, which it replaces.
+/// The colour under the mouse of a row or a tab filled with `fill`, which it replaces.
 pub(super) fn hover_on(fill: Option<Rgba>, t: &ChromeTheme) -> Rgba {
-    fill.map_or(t.hover, |fill| t.hover.with_alpha(1.0).mix(fill, t.hover.a))
+    fill.map_or(t.hover, |fill| t.hover_on(fill.over(t.bg)))
 }
 
 /// A row's mark: big enough that its shape reads.
-const MARK: f32 = 7.0;
+const MARK: f32 = 9.0;
 
-/// How far a row's name moves in for each step down.
-const STEP: f32 = tokens::ICON;
+/// Before a row's icon, and behind what stands at its end.
+const PAD: f32 = 12.0;
+
+/// Behind a row's buttons, whose own box has some room already.
+const END: f32 = 8.0;
+
+/// Between a row's icon, its name and what stands at its end.
+const GAP: f32 = 10.0;
+
+/// How far a worktree's rows move in from its name.
+const STEP: f32 = 20.0;
+
+/// Above each project but the first, and above each further section of the list.
+const BETWEEN: f32 = 12.0;
+
+/// How wide a project's trunk is.
+const TRUNK: f32 = 2.0;
 
 /// The side of a row's button.
-pub(super) const BUTTON: f32 = 22.0;
+pub(super) const BUTTON: f32 = 24.0;
 
 /// What the list keeps free at its sides.
-const LIST_PAD: f32 = 6.0;
+const LIST_PAD: f32 = 8.0;
 
 /// A row's tail: what it shows at rest, and its buttons in the same place while the mouse is on
 /// the row, so the name keeps its box. `min` is the room the buttons take.
@@ -738,10 +905,29 @@ pub(crate) fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
         )
 }
 
-/// A row's button: ×, ＋ or "…".
+/// A button by itself on the window's ground: ＋ over the panes, "…" beside a panel's title.
 pub(crate) fn nav_button(
     id: impl Into<gpui::ElementId>,
     glyph: &'static [u8],
+    t: &ChromeTheme,
+) -> Stateful<Div> {
+    glyph_button(id, glyph, t.hover, t)
+}
+
+/// A row's or a chip's button: ×, ＋ or "…". The row under it has the hover colour already, so this
+/// one's is a step further on whatever the row is filled with.
+pub(crate) fn row_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static [u8],
+    t: &ChromeTheme,
+) -> Stateful<Div> {
+    glyph_button(id, glyph, t.button(), t)
+}
+
+fn glyph_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static [u8],
+    under: Rgba,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
     div()
@@ -753,37 +939,48 @@ pub(crate) fn nav_button(
         .items_center()
         .justify_center()
         .size(px(BUTTON))
-        .rounded(trunkr_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
         .cursor_pointer()
-        .hover(|s| s.bg(hsla(t.bg_active)))
+        .hover(|s| s.bg(hsla(under)))
         .child(
-            icon(glyph, 14.0)
-                .text_color(hsla(t.text_faint))
+            icon(glyph, tokens::ICON)
+                .text_color(hsla(t.text_dim))
                 .group_hover("nav-btn", |s| s.text_color(hsla(t.text))),
         )
 }
 
-/// The chevron that folds what is under a row: down while it shows, turned while folded.
-fn twisty(id: String, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
-    let chevron = icon(icons::CHEVRON, 12.0)
-        .text_color(hsla(t.text_faint))
-        .group_hover("twisty", |s| s.text_color(hsla(t.text)));
+/// How far the place that folds a row reaches over its icon on both sides.
+const REACH: f32 = 6.0;
+
+/// The place of a row's icon, `rest`, which turns into the chevron that folds what is under the row
+/// while the pointer is on it: down while that shows, turned while `folded`. It takes the click
+/// whatever it shows.
+fn twisty(id: String, folded: bool, rest: impl IntoElement, t: &ChromeTheme) -> Stateful<Div> {
     let id = SharedString::from(id);
-    let turned = SharedString::from(format!("{id}-turn"));
-    // It turns as the row folds and unfolds (`.nav-closed svg`'s transition).
-    let chevron = turn(turned, chevron, folded, -std::f32::consts::FRAC_PI_2);
+    let chevron = fold_chevron(&id, folded, t);
+    let over =
+        || div().absolute().top_0().left_0().size_full().flex().items_center().justify_center();
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
         .group("twisty")
-        .flex()
+        .relative()
         .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(tokens::ICON))
-        .rounded(trunkr_ui::rpx(4.0))
+        .w(px(tokens::ICON + 2.0 * REACH))
+        .h_full()
+        .mx(px(-REACH))
         .cursor_pointer()
-        .child(chevron)
+        .child(over().group_hover(ROW, |s| s.invisible()).child(rest))
+        .child(over().invisible().group_hover(ROW, |s| s.visible()).child(chevron))
+}
+
+/// It turns as its row folds and unfolds.
+fn fold_chevron(id: &SharedString, folded: bool, t: &ChromeTheme) -> impl IntoElement + use<> {
+    let chevron = icon(icons::CHEVRON, 14.0)
+        .text_color(hsla(t.text_dim))
+        .group_hover("twisty", |s| s.text_color(hsla(t.text)));
+    let turned = SharedString::from(format!("{id}-turn"));
+    turn(turned, chevron, folded, -std::f32::consts::FRAC_PI_2)
 }
 
 /// The room the sidebar's rows lie in.
@@ -818,26 +1015,43 @@ fn takes_folders(card: Div, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Div
 
 /// The account button: avatar · name · one status line · ▾, at the foot of the sidebar. A click
 /// opens its menu (`openAccountMenu`, #579): the account, its sync, Settings and help.
-fn account_button(t: &ChromeTheme, cx: &App) -> Tip {
+fn account_button(rail: &Rail, cx: &App) -> Tip {
+    let t = &rail.t;
     let m = crate::account::button_model(cx);
-    let line = || div().overflow_hidden().whitespace_nowrap().text_ellipsis();
     // With Premium, the ring around it (#695).
     let ring = m.premium.as_ref().map(|_| "account-ring");
-    let avatar = crate::account::avatar(m.initial.clone(), ring, 26.0, tokens::UI_FONT_SM, t);
-    let tip = m.tip();
+    let avatar = crate::account::avatar(m.initial.clone(), ring, AVATAR, tokens::UI_FONT_SM, t);
     let id = "account-btn";
+    // The avatar in the middle of the icons above it, the lines where the names begin.
+    let left = PAD + (tokens::ICON - AVATAR) / 2.0;
+    let gap = PAD + tokens::ICON + GAP - left - AVATAR;
+    let (whole, status) = (Cut::default(), Cut::default());
+    let lines = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(1.0))
+        .child(whole.text(m.name.clone().into()).text_color(hsla(t.text)))
+        .child(
+            status
+                .text(m.sub.clone().into())
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint)),
+        );
     let button = div()
         .id(id)
         .debug_selector(|| id.to_owned())
         .relative()
         .flex()
         .items_center()
-        .gap(px(8.0))
         .w_full()
         .min_w(px(0.0))
-        .px(px(9.0))
-        .py(px(7.0))
-        .rounded(trunkr_ui::rpx(6.0))
+        .h(px(ACCOUNT_H))
+        .pl(px(left))
+        .pr(px(PAD))
+        .gap(px(gap))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_MD))
         .on_click(|e: &ClickEvent, window, cx| account_menu(e.position(), window, cx))
@@ -845,33 +1059,19 @@ fn account_button(t: &ChromeTheme, cx: &App) -> Tip {
         // menu (#860).
         .child(menu_anchor(Align::Left))
         .child(avatar)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(line().text_color(hsla(t.text)).child(m.name))
-                .child(
-                    line()
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_faint))
-                        .child(m.sub),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_faint))
-                .child("▾"),
-        );
+        .child(lines)
+        .child(icon(icons::CHEVRON, 14.0).flex_none().text_color(hsla(t.text_faint)));
     // Its fill and text ease in.
     let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
     let button = hovering(id, button, look);
-    Tip::new("account-tip", tip, button)
+    let mut says = vec![Said::cut(m.name.clone(), &whole), Said::cut(m.sub.clone(), &status)];
+    says.extend(m.unsaid().map(Said::always));
+    rail.tip("account-tip", says, button)
 }
+
+/// The account's picture, and how tall its button is: two lines.
+const AVATAR: f32 = 24.0;
+const ACCOUNT_H: f32 = 48.0;
 
 /// The account menu (#579): a context menu opened UPWARD off the button pressed at `at`, its
 /// bottom edge 4 px above the button's top and its left edge on the button's, as the button sits

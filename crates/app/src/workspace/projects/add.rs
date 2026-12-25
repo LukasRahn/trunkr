@@ -348,7 +348,7 @@ impl AddDialog {
                 None,
             ),
         };
-        let hover = t.hover;
+        let hover = t.hover_on(t.bg_elev);
         let faint = |text: &'static str| {
             div()
                 .flex_none()

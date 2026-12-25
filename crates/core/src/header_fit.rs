@@ -13,7 +13,7 @@ pub const SEARCH_ICON: f32 = 28.0;
 
 /// A tab's chip: never narrower, so its name stays readable, and never wider.
 pub const CHIP_MIN: f32 = 72.0;
-pub const CHIP_MAX: f32 = 180.0;
+pub const CHIP_MAX: f32 = 200.0;
 /// The `+N` button.
 pub const MORE: f32 = 44.0;
 

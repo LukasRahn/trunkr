@@ -35,7 +35,7 @@ impl Workspace {
         let t = *chrome(cx);
         let tabs: Vec<SideTab> =
             SideTab::ALL.into_iter().filter(|tab| !self.in_pane(*tab)).collect();
-        let sidebar = self.sidebar.visible.then_some(self.sidebar.width);
+        let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         let panel = self.side.shown_width();
         let wide = Self::row_width(window);
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
@@ -67,7 +67,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
-        let sidebar = self.sidebar.visible.then_some(self.sidebar.width);
+        let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         let wide = Self::row_width(window);
         let (left, _) = fit_side_columns(wide, sidebar, None, GUTTER);
         let width = if sidebar.is_some() { wide - left - GUTTER } else { wide };
@@ -169,8 +169,8 @@ pub(super) mod tests {
         cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn"))
     }
 
-    /// The body is the sidebar at its 220, the panes, the panel at its 300, left to right, and the
-    /// strip over the panes alone.
+    /// The body is the sidebar at its own width, the panes, the panel at its 300, left to right, and
+    /// the strip over the panes alone.
     #[gpui::test]
     fn the_body_is_sidebar_panes_and_panel(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -185,7 +185,7 @@ pub(super) mod tests {
         let (left, panes) = (at("area-left", cx), at("area-panes", cx));
         let right = at("area-right", cx);
         assert_eq!(f32::from(left.origin.x), GUTTER);
-        assert_eq!(f32::from(left.size.width), 220.0);
+        assert_eq!(f32::from(left.size.width), 288.0);
         assert_eq!(f32::from(right.size.width), 300.0);
         assert!(left.right() < panes.left() && panes.right() < right.left());
         assert_eq!(f32::from(right.right()), 1400.0 - GUTTER);
@@ -194,7 +194,7 @@ pub(super) mod tests {
         assert_eq!((strip.top(), strip.bottom()), (left.top(), panes.top()));
         // Narrower than the columns want: they give way as `fit_side_columns` has them, which the
         // dividers' drags use too.
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.width = 400.0));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(400.0)));
         cx.simulate_resize(size(px(900.0), px(900.0)));
         draw(cx);
         let row = 900.0 - 2.0 * GUTTER;

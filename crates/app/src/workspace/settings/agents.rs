@@ -656,7 +656,7 @@ impl AgentsPage {
                 .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+                .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
                 .on_click(move |event: &ClickEvent, window, cx| {
                     let items = account_menu(&page, &account);
                     open_dropdown(window, cx, MenuFamily::Floating, event.position(), items);

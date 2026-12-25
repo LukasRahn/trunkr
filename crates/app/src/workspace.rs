@@ -55,7 +55,7 @@ pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
-pub(crate) use sidebar::{ROW, nav_button, swap};
+pub(crate) use sidebar::{ROW, nav_button, row_button, swap};
 
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
@@ -1181,8 +1181,7 @@ impl Workspace {
             .map(|t| session::Tab { tree: with_agent_sessions(&t.tree, &remembered), ..t.clone() })
             .collect();
         let snap = session::snapshot(&with, all.active_index());
-        // Whole pixels.
-        let width = f64::from(self.sidebar.width).round();
+        let width = trunkr_core::sidebar::stored_sidebar_width(self.sidebar.dragged);
         let mut ui = json!({"sidebarVisible": self.sidebar.setting(), "sidebarWidth": width});
         for (key, value) in self.side.ui() {
             ui[key] = value;
@@ -2344,8 +2343,12 @@ impl Workspace {
             }
             Drag::Sidebar(drag) => {
                 let (x, panel) = (event.position.x.into(), self.side.shown_width());
-                self.sidebar.width = drag.width_at(x, Self::row_width(window), panel, GUTTER);
-                cx.notify();
+                let width = drag.width_at(x, Self::row_width(window), panel, GUTTER);
+                // A press on the grip alone chooses no width.
+                if width != self.sidebar.width() {
+                    self.sidebar.dragged = Some(width);
+                    cx.notify();
+                }
             }
             Drag::Panel(drag) => {
                 let drag = *drag;

@@ -63,6 +63,7 @@ pub struct ScrollArea {
     children: Vec<AnyElement>,
     fit: bool,
     stable: bool,
+    margin: bool,
     pad: (f32, f32),
     chrome: Option<ChromeTheme>,
 }
@@ -76,6 +77,7 @@ impl ScrollArea {
             children: Vec::new(),
             fit: false,
             stable: false,
+            margin: false,
             pad: (0.0, 0.0),
             chrome: None,
         }
@@ -92,6 +94,13 @@ impl ScrollArea {
     /// keep their width when the bar comes and goes.
     pub fn stable_gutter(mut self) -> Self {
         self.stable = true;
+        self
+    }
+
+    /// The bar lies in the margin the content itself keeps free at its right, instead of beside it:
+    /// the rows keep their width when it comes and goes, and nothing is lost to it.
+    pub fn bar_in_margin(mut self) -> Self {
+        self.margin = true;
         self
     }
 
@@ -129,7 +138,14 @@ impl RenderOnce for ScrollArea {
             .children(self.children)
             .when(self.pad.1 > 0.0, |d| d.child(div().h(px(self.pad.1))));
         let t = self.chrome.unwrap_or(*chrome(cx));
-        let bar = Bar { id: self.id, handle: self.handle, fit: self.fit, stable: self.stable, t };
+        let bar = Bar {
+            id: self.id,
+            handle: self.handle,
+            fit: self.fit,
+            stable: self.stable,
+            margin: self.margin,
+            t,
+        };
         bar.beside(content, window, cx)
     }
 }
@@ -166,7 +182,8 @@ impl RenderOnce for UniformScroll {
             .h_full()
             .track_scroll(&self.handle);
         let handle = self.handle.0.borrow().base_handle.clone();
-        let bar = Bar { id: self.id, handle, fit: false, stable: false, t: *chrome(cx) };
+        let bar =
+            Bar { id: self.id, handle, fit: false, stable: false, margin: false, t: *chrome(cx) };
         bar.beside(content, window, cx)
     }
 }
@@ -177,6 +194,7 @@ struct Bar {
     handle: ScrollHandle,
     fit: bool,
     stable: bool,
+    margin: bool,
     t: ChromeTheme,
 }
 
@@ -207,6 +225,7 @@ impl Bar {
         let gutter = div()
             .id("gutter")
             .relative()
+            .when(self.margin, |d| d.absolute().top_0().right_0())
             .flex_none()
             .w(px(GUTTER))
             .h_full()
@@ -251,6 +270,7 @@ impl Bar {
         let drag_end = drag.clone();
         div()
             .id(self.id)
+            .relative()
             .flex()
             .when(!self.fit, |d| d.size_full())
             .when(self.fit, |d| d.w_full().min_h(px(0.0)).flex_shrink(1.0))

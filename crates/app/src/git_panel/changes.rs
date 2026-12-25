@@ -24,7 +24,7 @@ use super::read::native;
 use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, Shows, keeps_keys, middle};
 use crate::icons;
 use crate::workspace::onboarding::probe;
-use crate::workspace::{ROW, git_service, nav_button, swap};
+use crate::workspace::{ROW, git_service, nav_button, row_button, swap};
 
 /// The changes in the order they are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -697,7 +697,7 @@ impl GitPanel {
         let glyph = if stage { icons::PLUS } else { icons::MINUS };
         let selector = id.clone();
         let (row, named) = (entry.clone(), entry.has_valid_name());
-        let button = nav_button(id.clone(), glyph, t)
+        let button = row_button(id.clone(), glyph, t)
             .debug_selector(move || selector.to_string())
             .when(!named, |d| d.opacity(0.45))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -721,7 +721,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Tip {
         let (selector, row, why) = (id.clone(), entry.clone(), why_not_discard(entry));
-        let button = nav_button(id.clone(), icons::DISCARD, t)
+        let button = row_button(id.clone(), icons::DISCARD, t)
             .debug_selector(move || selector.to_string())
             .when(why.is_some(), |d| d.opacity(0.45))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
