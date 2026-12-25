@@ -72,6 +72,7 @@ const CLEARS: Duration = Duration::from_secs(1);
 /// connection, and a file that waits for the user.
 struct Op {
     op: ICoreWebView2DownloadOperation,
+    from: String,
     path: PathBuf,
     /// Since when all of the file has been there.
     whole: Cell<Option<Instant>>,
@@ -115,6 +116,10 @@ impl Op {
 }
 
 impl Run for Op {
+    fn from(&self) -> &str {
+        &self.from
+    }
+
     fn state(&self) -> State {
         if let Some((file, since)) = &*self.kept.borrow() {
             let got = file.metadata().map_or(0, |of| of.len());
@@ -172,7 +177,8 @@ pub(super) fn listen(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>
             args.SetCancel(true)?;
             args.SetHandled(true)?;
             let op = args.DownloadOperation()?;
-            let may = text_of(|v| op.Uri(v)).is_ok_and(|from| judge.download(&from));
+            let from = text_of(|v| op.Uri(v))?;
+            let may = judge.download(&from);
             // Judged by where the load went, so only now.
             if told {
                 judge.was_file();
@@ -185,7 +191,7 @@ pub(super) fn listen(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>
             }
             args.SetCancel(false)?;
             let (whole, kept) = Default::default();
-            judge.load_begins(path.clone(), Op { op, path, whole, kept });
+            judge.load_begins(path.clone(), Op { op, from, path, whole, kept });
             Ok(())
         }
     }));

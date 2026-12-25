@@ -158,6 +158,8 @@ pub enum LoadNews {
 
 /// A download the engine runs.
 pub trait Run {
+    /// Its address.
+    fn from(&self) -> &str;
     /// How it stands.
     fn state(&self) -> State;
     /// The user keeps one that is [`State::Unsure`]. Whether its file is still there.
@@ -183,9 +185,15 @@ impl Loads {
         (Rc::new(Loads { news, running: RefCell::default(), pages: RefCell::default() }), heard)
     }
 
-    /// Whether one more may run; says so where not.
-    pub fn has_room(&self) -> bool {
-        let room = self.running.borrow().len() < MAX_RUNNING;
+    /// Whether the file at `from` may be downloaded now; says so where that is one too many. The
+    /// engine by itself begins one again that has lost its connection: that one has failed.
+    fn has_room(&self, from: &str) -> bool {
+        let running: Vec<_> = self.running.borrow().values().cloned().collect();
+        let failed = |run: &Rc<dyn Run>| matches!(run.state(), State::Failed(_));
+        if running.iter().any(|run| run.from() == from && failed(run)) {
+            return false;
+        }
+        let room = running.len() < MAX_RUNNING;
         if !room {
             let _ = self.news.try_send(LoadNews::TooMany);
         }
@@ -509,7 +517,7 @@ impl Guard {
     pub fn download(&self, from: &str) -> bool {
         let goes_there = near_origin(from) == near_origin(&self.under_way.borrow());
         let may = !self.retired.get() && (goes_there || request_allowed(&self.page.borrow(), from));
-        may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room())
+        may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room(from))
     }
 
     /// The download [`Guard::download`] let begin goes into the file at `path`.
@@ -770,6 +778,9 @@ mod tests {
         let ended: Rc<RefCell<Vec<u32>>> = Rc::default();
         struct Fake(u32, State, Rc<RefCell<Vec<u32>>>);
         impl Run for Fake {
+            fn from(&self) -> &str {
+                ["https://example.com/0", "", "https://example.com/2"][self.0 as usize]
+            }
             fn state(&self) -> State {
                 self.1
             }
@@ -785,6 +796,7 @@ mod tests {
         for (n, state) in states.into_iter().enumerate() {
             guard.load_begins(PathBuf::from("a"), Fake(n as u32, state, ended.clone()));
         }
+        assert!(!guard.download("https://example.com/2"), "it has failed, and is no news");
         assert!(!guard.download("https://example.com/a.zip"));
         let news: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
         assert!(matches!(
