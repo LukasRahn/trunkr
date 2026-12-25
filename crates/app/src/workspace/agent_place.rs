@@ -22,6 +22,7 @@ use trunkr_git::agent_folder::{spelled_in, worktree_of};
 use trunkr_pulse::{Key, PulseInfo, Status};
 
 use super::Workspace;
+use super::agent_asks::Line;
 use super::projects::is_linked;
 use crate::config::AppConfig;
 
@@ -153,6 +154,15 @@ impl Workspace {
             true => "the project's own folder".to_owned(),
             false => format!("project {}", label(&self.projects.built, spot)),
         }
+    }
+
+    /// Where pane `target` is, for a card of pane `pane`'s agent about it: `None` in the same
+    /// checkout. The pane in front may read the same as that one.
+    pub(super) fn place_on_card(&self, pane: PaneId, target: PaneId) -> Option<Line> {
+        let spot = |pane: PaneId| self.spot_of_tab(self.tab_index_of_pane(pane)?);
+        let there = spot(target).filter(|there| spot(pane) != Some(*there))?;
+        let folder = self.projects.built[there.0].checkouts[there.1].folder.clone();
+        Some(Line::at(&self.spot_words(pane, there), Some(folder)))
     }
 
     /// Makes room for the new pane `id` with `leaf`, which has to be started then: beside pane
@@ -517,6 +527,10 @@ mod tests {
             assert!(heard.contains(&handle), "{heard}");
             // Its tools reach it there, and it the pane that started it, after a restart too.
             assert_eq!(ws.tab_pane_named(1, &handle, cx), Ok((helper, handle)));
+            // A card about it says where it is: a pane in front may read the same.
+            let place = ws.place_on_card(1, helper).map(|line| line.to_string());
+            assert_eq!(place.as_deref(), Some("In worktree fix-login"));
+            assert!(ws.place_on_card(helper, helper).is_none());
             ws.started.clear();
             assert_eq!((ws.in_reach(1), ws.in_reach(helper)), (vec![1, helper], vec![helper, 1]));
             assert!(ws.waits_for(1, helper) && !ws.waits_for(helper, 1));

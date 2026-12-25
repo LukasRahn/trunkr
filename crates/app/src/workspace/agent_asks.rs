@@ -198,6 +198,8 @@ enum Card {
         target: PaneId,
         name: String,
         command: Option<String>,
+        /// Where it is, in another checkout than the asking pane ([`Workspace::place_on_card`]).
+        place: Option<Line>,
     },
     /// The open tab `key` (`title`) with all its panes, `live` of them running, closed as Close
     /// tab does (#627); `workspace`: it is a saved tab, which stays saved.
@@ -281,6 +283,8 @@ enum Card {
         target: PaneId,
         name: String,
         line: String,
+        /// As a [`Card::ClosePane`]'s.
+        place: Option<Line>,
         until: Instant,
     },
     /// A picture of the window for the asking agent (#1025): all it shows, the other panes, what
@@ -834,7 +838,7 @@ fn pulse_folder(cwd: Option<String>) -> Option<PathBuf> {
 /// apart (#740): drawn in a column of its own, so a long value wraps under the value and never
 /// reads as a row below it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Line {
+pub(super) struct Line {
     /// The line as it reads: "Host box" for a row.
     text: String,
     /// How long the row's label is at the front of `text`; 0 for a plain line.
@@ -846,6 +850,11 @@ struct Line {
 impl Line {
     fn row(label: &'static str, value: &str) -> Line {
         Line { text: format!("{label} {value}"), label: label.len(), whole: None }
+    }
+
+    /// Where a pane is or starts, in the words of [`Workspace::spot_words`], and the folder `whole`.
+    pub(super) fn at(place: &str, whole: Option<String>) -> Line {
+        Line { whole, ..Line::from(format!("In {place}")) }
     }
 
     /// The row's label, if it is one, and the rest.
@@ -991,9 +1000,10 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             (format!("Open {}?", visible_name(name)), lines, "Open")
         }
         // What the agent started there says which pane it is; a tab, how much ends with it.
-        Card::ClosePane { name, command, .. } => {
-            let lines = command.iter().cloned().collect();
-            (format!("Close pane {}?", visible_name(name)), plain(lines), "Close")
+        Card::ClosePane { name, command, place, .. } => {
+            let mut lines = plain(command.iter().cloned().collect());
+            lines.extend(place.clone());
+            (format!("Close pane {}?", visible_name(name)), lines, "Close")
         }
         Card::CloseTab { title, workspace, live, .. } => {
             let what = if *workspace { "saved tab" } else { "tab" };
@@ -1006,7 +1016,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             // checkout by its name.
             let folder = cwd.as_ref().map(|d| d.display().to_string());
             let at = match (place, folder) {
-                (Some(place), whole) => Line { whole, ..Line::from(format!("In {place}")) },
+                (Some(place), whole) => Line::at(place, whole),
                 (None, folder) => folder.unwrap_or("In this pane's folder".into()).into(),
             };
             let gives = "The agent can read it and send it messages.";
@@ -1104,8 +1114,10 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             ("Run this command?".to_owned(), plain(shown), "Run it")
         }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
-        Card::SendToPane { name, line, .. } => {
-            (format!("Send to pane {}?", visible_name(name)), plain(vec![line.clone()]), "Send")
+        Card::SendToPane { name, line, place, .. } => {
+            let mut lines = plain(vec![line.clone()]);
+            lines.extend(place.clone());
+            (format!("Send to pane {}?", visible_name(name)), lines, "Send")
         }
         // What the yes hands over: more than the asking pane.
         Card::WindowPicture => {
@@ -2643,7 +2655,8 @@ impl Workspace {
         // Its own start, and nobody typed into it since: what a setting can let it close, and
         // what closes after a notice (#951).
         let command = self.own_untouched(pane, target).map(|s| s.command.clone());
-        let card = Card::ClosePane { target, name, command };
+        let place = self.place_on_card(pane, target);
+        let card = Card::ClosePane { target, name, command, place };
         self.put_card(pane, card, Some(reply), cx);
     }
 
@@ -3480,7 +3493,8 @@ impl Workspace {
             return self.refuse(pane, &reply, super::helpers::NEEDS_YOU);
         }
         let name = self.name_on_card(target, cx);
-        self.put_card(pane, Card::SendToPane { target, name, line, until }, Some(reply), cx);
+        let place = self.place_on_card(pane, target);
+        self.put_card(pane, Card::SendToPane { target, name, line, place, until }, Some(reply), cx);
     }
 
     /// `window_picture` (#1025): a card first, as a message to a pane the agent did not start
@@ -8839,8 +8853,12 @@ steps"
         });
         let started = Started { by: 10, command: "echo hi".into(), ..Default::default() };
         change(&view, cx, |ws, _, _| _ = ws.started.insert(2, started));
-        let card =
-            Card::ClosePane { target: 2, name: "Two".into(), command: Some("echo hi".into()) };
+        let card = Card::ClosePane {
+            target: 2,
+            name: "Two".into(),
+            command: Some("echo hi".into()),
+            place: None,
+        };
         let (reply, outcome) = std::sync::mpsc::sync_channel(1);
         change(&view, cx, |ws, _, cx| ws.put_card(10, card, Some(reply), cx));
         draw(cx);
@@ -8927,7 +8945,7 @@ steps"
             let started = Started { by, command: command.clone(), ..Default::default() };
             change(&view, cx, |ws, _, _| _ = ws.started.insert(target, started));
             let name = label(&view, target, cx);
-            let card = Card::ClosePane { target, name, command: Some(command) };
+            let card = Card::ClosePane { target, name, command: Some(command), place: None };
             let (reply, outcome) = std::sync::mpsc::sync_channel(1);
             change(&view, cx, |ws, _, cx| ws.put_card(by, card, Some(reply), cx));
             outcome
@@ -9303,7 +9321,8 @@ steps"
         let (title, lines, _) = card_text(&tab(true, 2));
         assert_eq!(title, "Close saved tab Api?");
         assert_eq!(lines, ["This tab has 2 running sessions that will be terminated."]);
-        let pane = |command| Card::ClosePane { target: 2, name: "Build".into(), command };
+        let pane =
+            |command| Card::ClosePane { target: 2, name: "Build".into(), command, place: None };
         assert_eq!(card_text(&pane(None)), ("Close pane Build?".into(), vec![], "Close"));
         let ran = card_text(&pane(Some("npm run dev".to_owned())));
         assert_eq!(ran.1, ["npm run dev"]);
@@ -9359,7 +9378,7 @@ steps"
             assert!(auto(card, &own), "{tool} asked on its own Allow");
         }
         let every = serde_json::json!({ALLOW_ALL: true, ALLOWED: {CLOSE_PANE: true}});
-        let pane = Card::ClosePane { target: 2, name: "Build".into(), command: None };
+        let pane = Card::ClosePane { target: 2, name: "Build".into(), command: None, place: None };
         assert!(!auto(&pane, &every), "a pane it did not start closed without a card");
         // #663: what logs in of run_in_pane and open_workspace needs their seal, the rest not.
         let server = Card::RunOnServer {
