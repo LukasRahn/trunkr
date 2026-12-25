@@ -228,6 +228,10 @@ fn what_is_written_for_a_pull_request_stays(cx: &mut TestAppContext) {
     assert_eq!(said[..4], own);
     assert_eq!(said[4], "HTTP 422: Validation Failed");
     assert_eq!(says(&view, cx)[0], "Problem");
+    hub.lock().unwrap().down = None;
+    click("button:pull-create", cx);
+    assert_eq!(seen(&view, cx)[0], "#7 Open");
+    assert_eq!(says(&view, cx), Vec::<String>::new(), "what went wrong is over");
 }
 
 /// The checks that failed go to the agent with the ends of their logs; one alone opens over the

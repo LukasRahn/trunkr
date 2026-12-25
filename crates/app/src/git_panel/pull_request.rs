@@ -147,6 +147,8 @@ pub(super) enum PullOut {
     Agent,
     /// Into the agent's prompt.
     Tell(PaneId, String),
+    /// A step begins: what went wrong before is over.
+    Begins,
     /// A step worked. `here`: the branch it was for is still the one on screen.
     Worked {
         what: &'static str,
@@ -527,6 +529,7 @@ impl PullRequests {
         done: impl FnOnce(&mut Self, &Key, T, bool, &mut Context<Self>) + 'static,
     ) {
         self.kept.entry(key.clone()).or_default().does = Some(does);
+        cx.emit(PullOut::Begins);
         cx.notify();
         let gh = gh_service(cx);
         let answer = cx.background_executor().spawn(async move { work(&gh) });
@@ -800,6 +803,10 @@ impl GitPanel {
                 let at = self.pulls.read(cx).tell_at();
                 let own = |said: &str| said.to_owned();
                 flash_by(window, cx, at, said.map(own).map_err(own));
+            }
+            PullOut::Begins => {
+                self.problem.clear();
+                cx.notify();
             }
             PullOut::Worked { what, said, began, here } => {
                 self.worked(what, said, *began, *here, window, cx)

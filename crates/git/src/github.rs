@@ -698,7 +698,7 @@ pub fn installed(find: impl Fn() -> Option<PathBuf> + Send + Sync + 'static) -> 
         let known = held(&found).clone();
         let program = known.or_else(&find).ok_or(Failed::Spawn)?;
         let out = run_gh(&program, call);
-        *held(&found) = Some(program).filter(|_| out != Err(Failed::Spawn));
+        *held(&found) = (out != Err(Failed::Spawn)).then_some(program);
         out
     })
 }
