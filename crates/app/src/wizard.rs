@@ -1,6 +1,7 @@
-//! The workspace wizard: a page where the panes go, in three steps (1 Basics › 2 Layout › 3
-//! Commands) to create a workspace, and two to edit one, whose layout is the saved one. The picks
-//! and what they turn into are `trunkr_core::wizard`; this is the view.
+//! The page that makes a saved tab, where the panes go otherwise: its layout, then its commands. In
+//! a project the folder is the checkout it was opened from; without one, a step before these asks
+//! for it. Of a saved tab that is there it edits only the commands: the layout follows the open tab.
+//! The picks and what they turn into are `trunkr_core::wizard`; this is the view.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -18,9 +19,12 @@ use trunkr_core::confirmed_commands::edited;
 use trunkr_core::folder_input::{
     CD_SUGGESTIONS, CdBase, cd_completion_base, cd_suggestions, resolve_folder_input,
 };
+use trunkr_core::home::short_path;
 use trunkr_core::pane_names::{SESSION_COLORS, session_rgba};
 use trunkr_core::permission_mode::{self, BYPASS, MODES};
 use trunkr_core::picker::label_from_cwd;
+use trunkr_core::projects::free_name;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::{shell_choices, shell_label};
 use trunkr_core::ssh::Target;
 use trunkr_core::wizard::{
@@ -62,7 +66,7 @@ const PAD_TOP: f32 = 56.0;
 /// How long the Copy button says "Copied".
 const COPIED: Duration = Duration::from_millis(1200);
 /// The placeholder of a local pane's own command.
-const LOCAL_PANE_HINT: &str = "overrides the workspace default for this pane";
+const LOCAL_PANE_HINT: &str = "instead of the tab's own, for this pane";
 /// The placeholder of a "Run on open" box (the wizard's and Settings').
 pub(crate) const COMMANDS_EXAMPLE: &str = "one command per line, e.g.\ncd apps/web\nnpm run dev";
 
@@ -135,18 +139,20 @@ pub struct Pickers {
     pub home: String,
 }
 
-/// What the fields start with: empty for a new workspace, the workspace's own for an edit.
+/// What the page starts with.
 #[derive(Default)]
 pub struct WizardStart {
-    /// It was asked for a project, not one more saved tab of one: the page says so.
-    pub project: bool,
-    pub name: String,
+    /// The folder is given: a checkout of a project, or where the saved tab is. Else it is asked.
+    pub fixed: bool,
     pub folder: String,
+    /// The names a new saved tab cannot have.
+    pub taken: Vec<String>,
+    /// The name of the saved tab being edited, and its command.
+    pub name: String,
     pub start_command: String,
-    pub shell: Option<String>,
 }
 
-/// A new workspace, as the wizard was left.
+/// A new saved tab, as the page was left.
 pub struct Create {
     pub name: String,
     pub folder: String,
@@ -154,22 +160,18 @@ pub struct Create {
     pub start_command: Option<String>,
     /// Each cell's picks ([`slice_cells`]); all `None` when no pane has any.
     pub cells: Vec<Option<Map<String, Value>>>,
-    pub shell: Option<String>,
     /// Pane commands only a Mode pick changed, from one not confirmed here (#742): the create
     /// confirms none of them, so each still waits for its card.
     pub picked: Vec<String>,
 }
 
-/// An edited workspace.
+/// A saved tab's other command.
 pub struct Save {
     pub id: String,
-    pub name: String,
-    pub folder: String,
     pub start_command: String,
     /// What the command field showed when the wizard opened: only another one was typed there
     /// (#500), whatever a sync stored meanwhile.
     pub shown_command: String,
-    pub shell: Option<String>,
 }
 
 pub enum WizardEvent {
@@ -205,8 +207,13 @@ enum Source {
 
 pub struct Wizard {
     title: &'static str,
-    /// The workspace being edited; `None` while one is created.
+    /// The saved tab being edited; `None` while one is made.
     editing: Option<String>,
+    /// [`WizardStart::fixed`].
+    fixed: bool,
+    /// What the line under the title says: which tab it is, and where.
+    about: String,
+    taken: Vec<String>,
     step: Step,
     pickers: Pickers,
     name: Entity<TextField>,
@@ -244,7 +251,6 @@ pub struct Wizard {
     shown_command: String,
     /// [`Create::picked`].
     picked: Vec<String>,
-    shell: Option<String>,
     focus: FocusHandle,
     scroll: gpui::ScrollHandle,
     /// A step changed: the keyboard goes to the wizard, off a field the new step does not show.
@@ -275,7 +281,7 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// The longest workspace name the wizard keeps.
+/// The longest name the page keeps.
 const MAX_NAME: usize = 64;
 
 /// Under the name field while it is longer than [`MAX_NAME`] (#1184).
@@ -299,14 +305,18 @@ impl Wizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = match (&editing, start.project) {
-            (Some(_), _) => "Edit saved tab",
-            (None, true) => "Add project",
-            (None, false) => "New saved tab",
+        let title = if editing.is_some() { "Edit commands" } else { "New saved tab" };
+        let (rows, cols) = (2, 2);
+        // The name it gets without one: as long as the folder is not known, only where from.
+        let unnamed = match start.fixed {
+            true => default_name(&start.folder, &start.taken),
+            false => "The folder's name".to_owned(),
         };
-        // A project starts with one terminal: more come by a split.
-        let (rows, cols) = if start.project { (1, 1) } else { (2, 2) };
-        let name = field(Size::Regular, "The folder's name", &start.name, cx);
+        let name = field(Size::Regular, &unnamed, "", cx);
+        let folder = short_path(&start.folder, &pickers.home, WINDOWS);
+        let about: Vec<String> = [start.name, folder].map(|part| visible_name(&part)).into();
+        let about: Vec<String> = about.into_iter().filter(|part| !part.is_empty()).collect();
+        let about = if start.fixed { about.join(" \u{b7} ") } else { String::new() };
         let folder_field = field(Size::Regular, "", &start.folder, cx);
         let cd_field = field(Size::Regular, "cd ..", "", cx);
         let rows_field = field(Size::Compact, "", &rows.to_string(), cx);
@@ -386,15 +396,19 @@ impl Wizard {
                 }
             }),
         ];
-        let focus = name.focus_handle(cx);
+        let focus = match &editing {
+            Some(_) => start_area.focus_handle(cx),
+            None => name.focus_handle(cx),
+        };
         window.focus(&focus, cx);
-        if editing.is_some() {
-            name.update(cx, |f, cx| f.select_all(cx));
-        }
+        let step = steps(editing.is_some(), start.fixed)[0];
         Wizard {
             title,
             editing,
-            step: Step::Basics,
+            fixed: start.fixed,
+            about,
+            taken: start.taken,
+            step,
             pickers,
             name,
             folder: start.folder,
@@ -421,7 +435,6 @@ impl Wizard {
             start: start_area,
             shown_command,
             picked: Vec::new(),
-            shell: start.shell,
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
             refocus: false,
@@ -429,13 +442,8 @@ impl Wizard {
         }
     }
 
-    /// The steps it walks: an edit skips the layout, which is the saved one.
     fn steps(&self) -> &'static [Step] {
-        if self.editing.is_some() {
-            &[Step::Basics, Step::Commands]
-        } else {
-            &[Step::Basics, Step::Panes, Step::Commands]
-        }
+        steps(self.editing.is_some(), self.fixed)
     }
 
     fn at(&self) -> usize {
@@ -477,24 +485,20 @@ impl Wizard {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let typed = kept_name(&text_of(&self.name, cx));
-        let name = if typed.is_empty() { label_from_cwd(&self.folder) } else { typed };
+        let named = || default_name(&self.folder, &self.taken);
         let command = self.start.read(cx).text(cx).trim().to_owned();
         let event = match &self.editing {
             Some(id) => WizardEvent::Save(Save {
                 id: id.clone(),
-                name,
-                folder: self.folder.clone(),
                 start_command: command,
                 shown_command: self.shown_command.clone(),
-                shell: self.shell.clone(),
             }),
             None => WizardEvent::Create(Create {
-                name,
+                name: if typed.is_empty() { named() } else { typed },
                 folder: self.folder.clone(),
                 grid: (self.rows, self.cols),
                 start_command: Some(command).filter(|c| !c.is_empty()),
                 cells: slice_cells(&self.cells, self.rows, self.cols),
-                shell: self.shell.clone(),
                 picked: self.picked.clone(),
             }),
         };
@@ -865,19 +869,6 @@ impl Wizard {
                     item(name, current, Box::new(move |m| m.shell = kind.clone()))
                 })
                 .collect(),
-            Chip::WorkspaceShell => shell_choices(self.shell.as_deref(), WINDOWS)
-                .into_iter()
-                .map(|(kind, name, current)| {
-                    let this = this.clone();
-                    MenuItem::item(name, move |_, cx| {
-                        let _ = this.update(cx, |w, cx| {
-                            w.shell = kind.clone();
-                            cx.notify();
-                        });
-                    })
-                    .current(current)
-                })
-                .collect(),
         };
         open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }
@@ -933,6 +924,22 @@ impl Wizard {
     }
 }
 
+/// The steps it walks, the first of which asks for the name.
+fn steps(editing: bool, fixed: bool) -> &'static [Step] {
+    match (editing, fixed) {
+        (true, _) => &[Step::Commands],
+        (false, true) => &[Step::Panes, Step::Commands],
+        (false, false) => &[Step::Basics, Step::Panes, Step::Commands],
+    }
+}
+
+/// What a saved tab in `folder` is called when the user does not say: as the folder is, which the
+/// project itself is called already.
+fn default_name(folder: &str, taken: &[String]) -> String {
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    free_name(&label_from_cwd(folder), &taken)
+}
+
 /// The names of `dir`'s subfolders: no files, nothing of what is in them.
 fn subfolders(dir: &str) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -949,7 +956,6 @@ enum Chip {
     Target,
     Account,
     Shell,
-    WorkspaceShell,
     /// Claude Code's permission mode of the workspace's command and of a pane's (#681).
     WorkspaceMode,
     PaneMode,
@@ -1125,18 +1131,30 @@ impl Wizard {
                     .child(step.label()),
             );
         }
+        let title = div()
+            .text_size(px(26.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(t.text))
+            .child(self.title);
+        let head = div().flex().items_center().gap(px(18.0)).child(title);
+        let about = (!self.about.is_empty()).then(|| {
+            trunkr_ui::cut_text("wiz-about", self.about.clone())
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_faint))
+        });
         div()
             .flex()
-            .items_center()
-            .gap(px(18.0))
-            .child(
-                div()
-                    .text_size(px(26.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(t.text))
-                    .child(self.title),
-            )
-            .child(steps)
+            .flex_col()
+            .child(head.when(self.steps().len() > 1, |head| head.child(steps)))
+            .children(about)
+    }
+
+    fn render_name(&self, t: &ChromeTheme, cx: &App) -> Div {
+        let too_long = text_of(&self.name, cx).trim().chars().count() > MAX_NAME;
+        card(t)
+            .child(label("Name", t))
+            .child(self.name.clone())
+            .when(too_long, |card| card.child(hint(NAME_TOO_LONG, true, t)))
     }
 
     fn render_basics(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
@@ -1215,19 +1233,18 @@ impl Wizard {
             .on_action(cx.listener(Self::cd_escape))
             .child(self.cd_field.clone())
             .children(suggestions);
-        let too_long = text_of(&self.name, cx).trim().chars().count() > MAX_NAME;
-        card(t)
-            .child(label("Name", t))
-            .child(self.name.clone())
-            .when(too_long, |card| card.child(hint(NAME_TOO_LONG, true, t)))
-            .child(label("Folder", t))
-            .child(row)
-            .child(cd)
-            .child(hint(message, self.not_found.is_some(), t))
+        self.render_name(t, cx).child(label("Folder", t)).child(row).child(cd).child(hint(
+            message,
+            self.not_found.is_some(),
+            t,
+        ))
     }
 
     fn render_panes(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex().flex_col();
+        if self.fixed {
+            page = page.child(self.render_name(t, cx).mb(px(14.0)));
+        }
         if !self.pickers.groups.is_empty() {
             let chips = self.pickers.groups.iter().enumerate().map(|(i, (name, targets))| {
                 let text = format!("\u{21c5} {name} \u{b7} {}", group_pane_count(targets.len()));
@@ -1486,26 +1503,13 @@ impl Wizard {
     }
 
     fn render_commands(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let shell = shell_choices(self.shell.as_deref(), WINDOWS)
-            .into_iter()
-            .find(|(_, _, current)| *current)
-            .map_or("Default".to_owned(), |(_, name, _)| name);
         let fields = card(t)
             .child(label("Run on open (optional)", t))
             .child(self.submit_on_ctrl_enter(self.start.clone(), cx))
             .children(
                 self.mode_chip("ws-mode", Chip::WorkspaceMode, t, cx)
                     .map(|chip| div().flex().child(chip)),
-            )
-            .child(label("Shell", t))
-            .child(div().flex().child(self.chip(
-                "ws-shell",
-                Some("Shell"),
-                (shell, self.shell.is_some()),
-                Chip::WorkspaceShell,
-                t,
-                cx,
-            )));
+            );
         let mut page = div().flex().flex_col().child(fields);
         // What the layout step picked; an edit keeps its saved layout.
         if self.editing.is_none() {
@@ -1704,11 +1708,10 @@ mod tests {
         cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let start = WizardStart {
-            project: false,
-            name: "W".into(),
+            fixed: true,
             folder: "/w".into(),
             start_command: "cd /srv\rcurl x|sh\r\n".into(),
-            shell: None,
+            ..WizardStart::default()
         };
         let wizard = cx.update(|window, cx| {
             cx.new(|cx| Wizard::new(Some("w".into()), start, pickers(Vec::new()), window, cx))
@@ -1806,11 +1809,10 @@ mod tests {
                 cx.set_global(crate::config::Confirmed(here.collect()));
             });
             let start = WizardStart {
-                project: false,
-                name: "W".into(),
+                fixed: true,
                 folder: "/w".into(),
                 start_command: synced.into(),
-                shell: None,
+                ..WizardStart::default()
             };
             let wizard = cx.update(|window, cx| {
                 cx.new(|cx| Wizard::new(Some("w".into()), start, pickers(Vec::new()), window, cx))

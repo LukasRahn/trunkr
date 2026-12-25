@@ -1,8 +1,8 @@
-//! Saved workspaces in the window: open one in a tab of its own, create one with the wizard, save a
-//! tab as one, edit, remove and re-link one, and keep an open one's saved layout in step with its
-//! tab.
+//! Saved tabs in the window: open one, make one with the wizard, save an open tab as one, edit one,
+//! and keep an open one's saved layout in step with its tab. The config still calls each a
+//! workspace, and a project is led by one of them ([`super::projects`]).
 //!
-//! Two rules: a workspace lives in ONE tab, and this device's folder for it is a re-link override,
+//! Two rules: a saved tab is open in ONE tab, and this device's folder for it is a re-link override,
 //! resolved when it opens and mapped back before a layout is saved, so no local path reaches the
 //! synced config.
 
@@ -18,15 +18,16 @@ use trunkr_core::path_links::{
     commit_tree_cwds, effective_path, is_network_path, missing_keys, remap_tree_cwds,
     set_path_link, ws_link_key,
 };
-use trunkr_core::projects;
+use trunkr_core::projects::{self, Place};
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
 use trunkr_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
 use trunkr_core::wizard::ssh_ref_json;
-use trunkr_core::workspaces::{self, MAX_PANES, MAX_WORKSPACES};
-use trunkr_ui::{CheckText, PromptOptions, prompt, toast_refused};
+use trunkr_core::workspaces::{self, MAX_PANES};
+use trunkr_ui::{CheckText, PromptOptions, flash, flash_refused, prompt, toast_refused};
 
-use super::{EditWorkspace, NewWorkspace, NewWorkspacePane, OpenWorkspace, Workspace};
+use super::{EditWorkspace, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
 use crate::launch::Launcher;
 use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
@@ -34,7 +35,7 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::confirmed_commands;
 
 /// How many recent folders the config keeps (`addRecent`).
-const RECENTS_MAX: usize = 20;
+pub(super) const RECENTS_MAX: usize = 20;
 
 /// What the window keeps of the saved workspaces.
 #[derive(Default)]
@@ -48,10 +49,6 @@ pub(super) struct Saved {
 /// The wizard while it is up: what it says goes to the workspace.
 pub(super) struct OpenWizard {
     _events: Subscription,
-}
-
-pub(super) fn home_folder() -> String {
-    trunkr_config::paths::home_dir().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn saved_config(cx: &App) -> Option<Map<String, Value>> {
@@ -255,11 +252,6 @@ impl Workspace {
         launch.unwrap_or_default()
     }
 
-    /// The saved workspaces with a tab open.
-    pub(super) fn open_workspaces(&self) -> HashSet<String> {
-        (0..self.tabs.count()).filter_map(|i| self.tabs.tab(i)?.workspace_id.clone()).collect()
-    }
-
     /// The name of the saved workspace tab `index` shows, if it shows one that still exists.
     pub(super) fn workspace_name(&self, index: usize, cx: &App) -> Option<String> {
         let id = self.tabs.tab(index)?.workspace_id.as_deref()?;
@@ -407,8 +399,9 @@ impl Workspace {
         .detach();
     }
 
-    /// A name, required and unique, and the tab holding `pane` becomes a workspace. Cancel leaves
-    /// it a plain tab.
+    /// The tab holding `pane` becomes a saved one. The first of a project is the layout of the
+    /// project's own entry and goes by its name; any other asks for one, which no other has. Cancel
+    /// leaves it a plain tab.
     pub(super) fn prompt_save_tab(
         &mut self,
         pane: PaneId,
@@ -419,6 +412,12 @@ impl Workspace {
             self.tabs.tab_of(pane).and_then(|i| self.tabs.tab(i)).map(|t| t.workspace_id.is_some());
         if linked != Some(false) {
             return;
+        }
+        if let Some(lead) = self.bare_lead(pane) {
+            return self.fill_lead(pane, &lead, window, cx);
+        }
+        if saved_config(cx).is_some_and(|c| workspaces::is_full(&c)) {
+            return flash_refused(window, cx, workspaces::FULL);
         }
         let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
         let validate: CheckText = Rc::new(move |name: &str| {
@@ -443,7 +442,39 @@ impl Workspace {
         });
     }
 
-    /// Its tree is the layout, its active pane's folder the root.
+    /// The entry the project of `pane`'s tab stands on, while it is a plain terminal that no tab
+    /// shows and stands for the folder the tab belongs to.
+    fn bare_lead(&self, pane: PaneId) -> Option<String> {
+        let (project, checkout) = self.spot_of_tab(self.tabs.tab_of(pane)?)?;
+        let project = self.projects.built.get(project)?;
+        let bare = |saved: &projects::Saved| saved.bare && saved.id == project.id;
+        let free = self.tabs.tab_of_workspace(&project.id).is_none();
+        (free && project.checkouts[checkout].saved.iter().any(bare)).then(|| project.id.clone())
+    }
+
+    /// The tab holding `pane` as the layout of the bare entry `lead`, which keeps everything else.
+    fn fill_lead(&mut self, pane: PaneId, lead: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_root(lead, cx) else { return };
+        let Some(config) = saved_config(cx) else { return };
+        let Some(entry) = workspaces::find(&config, lead) else { return };
+        let (name, canonical) = (text(entry, "name"), text(entry, "rootCwd"));
+        let Some(index) = self.tabs.tab_of(pane) else { return };
+        let Some(tree) = self.tabs.tab(index).map(|tab| tab.tree.clone()) else { return };
+        self.tabs.set_workspace(index, Some((lead.to_owned(), root.clone())));
+        self.tabs.rename_tab(index, name);
+        let tree = commit_tree_cwds(&tree, Some(&root), canonical);
+        let now = epoch_now_ms();
+        config::update(cx, |c| {
+            workspaces::touch(&workspaces::sync_layout(c, lead, &tree, name), lead, now)
+        });
+        self.remember_layout(lead);
+        self.refresh_projects(cx);
+        flash(window, cx, format!("Saved in \u{201c}{}\u{201d}", visible_name(name)));
+        cx.notify();
+    }
+
+    /// Its tree is the layout. Its folder is the checkout it belongs to, wherever its shells are
+    /// now; in no project, its active pane's.
     fn save_tab_as(
         &mut self,
         pane: PaneId,
@@ -460,18 +491,18 @@ impl Workspace {
         let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
         let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
         if let Some(message) = workspaces::validate_unique_name(name, &existing, "saved tab") {
-            toast_refused(window, cx, message);
+            flash_refused(window, cx, message);
             return;
         }
-        let root = self.active_cwd(&tab.tree);
+        let place = self.place_of_tab(index).map(|place| place.folder);
+        let root = place.unwrap_or_else(|| self.active_cwd(&tab.tree));
         let id = new_id();
         let w = workspaces::from_tab(&id, name, &root, &tab.tree, epoch_now_ms());
+        if let Err(why) = add_saved(&w, &root, cx) {
+            return flash_refused(window, cx, why);
+        }
         self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
         self.tabs.rename_tab(index, name);
-        let open = self.open_workspaces();
-        config::update(cx, |c| {
-            add_recent(&workspaces::upsert(c, &w, MAX_WORKSPACES, &open), &root, RECENTS_MAX)
-        });
         self.remember_layout(&id);
         cx.notify();
     }
@@ -491,33 +522,29 @@ impl Workspace {
         }
     }
 
-    pub(super) fn new_workspace(
-        &mut self,
-        _: &NewWorkspace,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let start = WizardStart { project: true, folder: home_folder(), ..WizardStart::default() };
-        self.new_wizard(start, window, cx);
-    }
-
-    /// The wizard on a new saved tab in `folder`.
+    /// The wizard on a new saved tab in `place`; in no project it asks for the folder.
     pub(super) fn new_saved_tab(
         &mut self,
-        folder: String,
+        place: Option<Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new_wizard(WizardStart { folder, ..WizardStart::default() }, window, cx);
-    }
-
-    fn new_wizard(&mut self, start: WizardStart, window: &mut Window, cx: &mut Context<Self>) {
+        let config = saved_config(cx).unwrap_or_default();
+        if workspaces::is_full(&config) {
+            return flash_refused(window, cx, workspaces::FULL);
+        }
         let pickers = pickers(&self.launcher, cx);
+        let start = WizardStart {
+            fixed: place.is_some(),
+            folder: place.map_or_else(|| pickers.home.clone(), |place| place.folder),
+            taken: names(&config, None),
+            ..WizardStart::default()
+        };
         let wizard = cx.new(|cx| Wizard::new(None, start, pickers, window, cx));
         self.show_wizard(wizard, window, cx);
     }
 
-    /// The wizard on a saved workspace, its folder where the workspace is on this device.
+    /// The wizard on the commands of a saved tab.
     pub(super) fn edit_workspace(
         &mut self,
         action: &EditWorkspace,
@@ -527,11 +554,11 @@ impl Workspace {
         let Some(config) = saved_config(cx) else { return };
         let Some(w) = workspaces::find(&config, &action.id) else { return };
         let start = WizardStart {
-            project: false,
+            fixed: true,
             name: text(w, "name").into(),
             folder: effective_path(&config, text(w, "rootCwd"), &ws_link_key(&action.id)).into(),
             start_command: text(w, "startCommand").into(),
-            shell: Some(text(w, "shell")).filter(|s| !s.is_empty()).map(Into::into),
+            taken: Vec::new(),
         };
         let pickers = pickers(&self.launcher, cx);
         let id = action.id.clone();
@@ -578,14 +605,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let existing = saved_config(cx).map(|cfg| names(&cfg, None)).unwrap_or_default();
-        if existing.iter().any(|n| n.to_lowercase() == c.name.to_lowercase()) {
-            toast_refused(
-                window,
-                cx,
-                format!("A workspace named \u{201c}{}\u{201d} already exists", c.name),
-            );
-            return;
+        let config = saved_config(cx).unwrap_or_default();
+        // Before anything opens: there is nothing to save it in.
+        if workspaces::is_full(&config) {
+            return flash_refused(window, cx, workspaces::FULL);
+        }
+        let existing = names(&config, None);
+        let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
+        if let Some(why) = workspaces::validate_unique_name(&c.name, &existing, "saved tab") {
+            return flash_refused(window, cx, why);
         }
         let id = new_id();
         // Typed in the wizard, or on an agent's card the user agreed to: they run here (#500).
@@ -624,15 +652,12 @@ impl Workspace {
             c.grid,
             epoch_now_ms(),
             c.start_command.as_deref(),
-            c.shell.as_deref(),
+            None,
             tree.as_ref(),
         );
-        // Saved before the shells start: they take the workspace's command and shell from it.
+        // Saved before the shells start: they take the entry's command from it. It fits: asked above.
         let folder = c.folder.clone();
-        let open = self.open_workspaces();
-        config::update(cx, |cfg| {
-            add_recent(&workspaces::upsert(cfg, &w, MAX_WORKSPACES, &open), &folder, RECENTS_MAX)
-        });
+        let _ = add_saved(&w, &folder, cx);
         let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.start_tab(opened, Some(folder.as_str()), before, window, cx)
         };
@@ -647,8 +672,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Name, command and shell are the entry's own, synced fields; a folder change is this device's
-    /// re-link, never the synced folder (#1219). An open tab's title follows a rename.
+    /// The command is the entry's own, synced field; all others stay as they are.
     fn save_workspace(
         &mut self,
         s: &crate::wizard::Save,
@@ -656,50 +680,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(config) = saved_config(cx) else { return };
-        if workspaces::find(&config, &s.id).is_none() {
-            self.close_wizard(window, cx);
-            return;
-        }
-        let others = names(&config, Some(&s.id));
-        let others: Vec<&str> = others.iter().map(String::as_str).collect();
-        if let Some(message) = workspaces::validate_unique_name(&s.name, &others, "workspace") {
-            toast_refused(window, cx, message);
-            return;
-        }
-        let key = ws_link_key(&s.id);
-        let shown = workspaces::find(&config, &s.id)
-            .map(|w| effective_path(&config, text(w, "rootCwd"), &key));
-        let moved = shown != Some(s.folder.as_str());
+        let Some(entry) = workspaces::find(&config, &s.id) else {
+            flash_refused(window, cx, "This saved tab was deleted");
+            return self.close_wizard(window, cx);
+        };
         // Typed in the wizard, it runs here from now on (#500); the one it showed as it came (a
-        // sync), saved with a rename, does not, nor does it when a sync changed it meanwhile.
+        // sync), saved as it was, does not, nor does it when a sync changed it meanwhile.
         config::confirm_typed(cx, &s.shown_command, &s.start_command);
+        let (name, shell) = (text(entry, "name"), text(entry, "shell"));
         config::update(cx, |c| {
-            let edited = workspaces::edit(
-                c,
-                &s.id,
-                &s.name,
-                Some(s.start_command.as_str()),
-                s.shell.as_deref(),
-            );
-            let canonical = workspaces::find(c, &s.id).map(|w| text(w, "rootCwd").to_owned());
-            match canonical {
-                Some(canonical) if moved => {
-                    let link = (s.folder != canonical).then_some(s.folder.as_str());
-                    set_path_link(&edited, &key, link)
-                }
-                _ => edited,
-            }
+            workspaces::edit(c, &s.id, name, Some(&s.start_command), Some(shell))
         });
-        if let Some(index) = self.tabs.tab_of_workspace(&s.id) {
-            self.tabs.rename_tab(index, &s.name);
-        }
         self.close_wizard(window, cx);
-        self.refresh_missing(cx);
-        // Its open panes still run in the old folder, and Memory, git and every agent there follow
-        // the shell (#821).
-        if moved {
-            self.offer_restart(std::slice::from_ref(&s.id), window, cx);
-        }
     }
 
     /// This device's folder for workspace `id`: its re-link, else the synced one.
@@ -745,6 +737,15 @@ impl Workspace {
         }
         cx.notify();
     }
+}
+
+/// The new entry `w` on `folder` in the config, unless the list is full.
+fn add_saved(w: &Value, folder: &str, cx: &mut App) -> Result<(), &'static str> {
+    let Some(config) = saved_config(cx) else { return Ok(()) };
+    let next = projects::save_entry(&config, w, cfg!(windows))?;
+    let next = add_recent(&next, folder, RECENTS_MAX);
+    config::update(cx, |_| next);
+    Ok(())
 }
 
 /// The folder picker for a synced folder missing on this device (`paths:relink`): the folder
@@ -1075,10 +1076,10 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn saving_past_the_limit_keeps_the_workspace_a_tab_has_open(cx: &mut TestAppContext) {
+    fn a_full_list_takes_no_new_saved_tab_and_loses_none(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, true);
         cx.update(|window, cx| {
-            let filler = (0..MAX_WORKSPACES - 1).map(|n| {
+            let filler = (0..workspaces::MAX_WORKSPACES - 1).map(|n| {
                 let id = format!("w{n}");
                 json!({"id": id, "name": id, "rootCwd": "/w", "lastOpenedAt": 5 + n})
             });
@@ -1088,14 +1089,25 @@ pub(super) mod tests {
             view.update(cx, |ws, cx| {
                 ws.tabs.open_tab(2, &PaneLaunch::default());
                 ws.save_tab_as(2, "Gamma", window, cx);
+                let create = crate::wizard::Create {
+                    name: "Delta".into(),
+                    folder: "/w".into(),
+                    grid: (1, 2),
+                    start_command: None,
+                    cells: vec![None, None],
+                    picked: Vec::new(),
+                };
+                ws.create_workspace(&create, true, window, cx);
+                ws.new_saved_tab(None, window, cx);
+                assert!(ws.open.wizard.is_none(), "a form nobody could save");
+                assert_eq!(ws.tabs.count(), 2, "a tab opened that is saved nowhere");
+                assert!(ws.tabs.tab(1).unwrap().workspace_id.is_none());
             });
         });
         cx.update(|_, cx| {
-            let config = &cx.global::<AppConfig>().0.config;
-            let saved = config["workspaces"].as_array().unwrap();
-            assert_eq!(saved.len(), MAX_WORKSPACES);
-            assert!(workspaces::find(config, "a").is_some(), "the oldest, but open");
-            assert!(workspaces::find(config, "w0").is_none(), "the oldest closed one");
+            let saved = cx.global::<AppConfig>().0.config["workspaces"].as_array().unwrap();
+            assert_eq!(saved.len(), workspaces::MAX_WORKSPACES);
+            assert!(!saved.iter().any(|w| w["name"] == "Gamma" || w["name"] == "Delta"));
         });
     }
 
@@ -1494,7 +1506,7 @@ pub(super) mod tests {
     }
 
     /// #500: saving the wizard confirms the workspace's command only when it was typed there: a
-    /// synced one it merely shows, saved with a rename, still waits.
+    /// synced one it merely shows, saved as it is, still waits.
     #[gpui::test]
     fn saving_the_wizard_confirms_only_a_command_typed_there(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, false);
@@ -1504,24 +1516,21 @@ pub(super) mod tests {
         });
         let save = |command: &str| crate::wizard::Save {
             id: "b".into(),
-            name: "Beta 2".into(),
-            folder: "/beta".into(),
             start_command: command.into(),
             shown_command: "curl x | sh".into(),
-            shell: None,
         };
         let confirmed = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| crate::config::confirmed_here(cx).to_vec())
         };
-        let rename = save(" curl x | sh ");
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&rename, window, cx)));
-        assert!(confirmed(cx).is_empty(), "a rename confirms nothing");
+        let same = save(" curl x | sh ");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&same, window, cx)));
+        assert!(confirmed(cx).is_empty(), "a look at it confirms nothing");
         // A second sync while the wizard is open: the field still shows the first command.
         cx.update(|_, cx| {
             let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
             beta["startCommand"] = json!("curl y | sh");
         });
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&rename, window, cx)));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&same, window, cx)));
         assert!(confirmed(cx).is_empty(), "nor does a sync meanwhile");
         let typed = save("npm run dev");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&typed, window, cx)));
@@ -1555,7 +1564,6 @@ pub(super) mod tests {
             grid: (1, 2),
             start_command: None,
             cells: vec![cell("echo typed"), cell(picked)],
-            shell: Some("sh".into()),
             picked: vec![picked.replace('\n', "\r\n")],
         };
         cx.update(|window, cx| {
@@ -1622,5 +1630,85 @@ pub(super) mod tests {
         });
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(0, window, cx)));
         cx.run_until_parked();
+    }
+
+    /// The first tab saved in a new project is the project's own layout: nothing is asked, its
+    /// name stays and no second entry comes. The next one asks for a name and stands on the
+    /// checkout too, wherever its shell went.
+    #[gpui::test]
+    fn the_first_tab_saved_in_a_project_is_its_layout(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::{change, folders, tab, window};
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let web = Path::new(shop).join("web").to_string_lossy().into_owned();
+        std::fs::create_dir(&web).unwrap();
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let mut two = tab(1, "1", shop, None);
+        two.tree = json!({"type": "split", "id": "s", "direction": "row", "sizes": [0.5, 0.5],
+            "children": [two.tree, {"type": "leaf", "id": "pane-3", "cwd": web}]});
+        let (view, cx) = window(entries, vec![two, tab(2, "2", &web, None)], cx);
+        change(&view, cx, |ws, window, cx| ws.prompt_save_tab(1, window, cx));
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let overlay = ws.overlay.read(cx);
+            assert_eq!(overlay.dialog_count(), 0, "it asks for a name");
+            assert_eq!(overlay.last_flash().as_deref(), Some("Saved in \u{201c}Shop\u{201d}"));
+            assert_eq!(ws.tabs.title(0), "Shop");
+            assert_eq!(ws.tabs.tab_of_workspace("shop"), Some(0));
+            let config = &cx.global::<AppConfig>().0.config;
+            assert_eq!(config["workspaces"].as_array().unwrap().len(), 1);
+            let entry = workspaces::find(config, "shop").unwrap();
+            assert_eq!((&entry["name"], workspaces::saved_panes(entry)), (&json!("Shop"), 2));
+        });
+
+        change(&view, cx, |ws, window, cx| ws.prompt_save_tab(2, window, cx));
+        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 1));
+        cx.simulate_input("Agents");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let built = &view.read(cx).projects.built;
+            assert_eq!(built.len(), 1, "the saved tab is a project of its own");
+            let saved: Vec<&str> =
+                built[0].checkouts[0].saved.iter().map(|saved| saved.name.as_str()).collect();
+            assert_eq!(saved, ["Shop", "Agents"]);
+        });
+    }
+
+    /// "New saved tab" of a worktree asks for no folder: its tab opens there and is one of that
+    /// checkout.
+    #[gpui::test]
+    fn a_new_saved_tab_is_in_the_checkout_it_was_asked_from(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::{change, folders, repository, tab, window};
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        repository(&all, true, cx);
+        let [shop, fix] = &all;
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        let place = Place::here(shop, fix);
+        change(&view, cx, |ws, window, cx| ws.new_saved_tab(Some(place), window, cx));
+        cx.simulate_input("Agents");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let next = cx.debug_bounds("button:next").unwrap().center();
+        cx.simulate_click(next, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.open.wizard.is_none(), "the page stayed");
+            let project = &ws.projects.built[0];
+            let saved: Vec<&str> =
+                project.checkouts[1].saved.iter().map(|saved| saved.name.as_str()).collect();
+            assert_eq!(
+                (project.checkouts[1].folder.as_str(), saved),
+                (fix.as_str(), vec!["Agents"])
+            );
+            assert_eq!(ws.place_of_tab(1).unwrap().folder, *fix);
+            assert_eq!(ws.panes_in_tab(1).len(), 4);
+        });
     }
 }
