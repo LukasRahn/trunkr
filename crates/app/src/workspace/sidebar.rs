@@ -470,7 +470,7 @@ impl Workspace {
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.unwrap_or(t.bg);
-        let label = self.pane_label(id, cx);
+        let (label, whole) = self.row_label(id, cx);
         let word = self.state_in_words(id, cx);
         let own_window = detached.then(|| {
             icon(icons::WINDOW, 14.0)
@@ -526,7 +526,8 @@ impl Workspace {
             .child(name(label.clone(), &cut, false, t))
             .children(own_window)
             .child(tail);
-        let says = [Said::cut(label, &cut)].into_iter().chain(word.map(Said::always));
+        let name = whole.map_or_else(|| Said::cut(label, &cut), Said::always);
+        let says = [name].into_iter().chain(word.map(Said::always));
         rail.tip(("pane-row-tip", id), says.collect(), row).into_any_element()
     }
 

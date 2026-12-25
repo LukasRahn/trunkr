@@ -130,7 +130,7 @@ fn with_ui(config: &Config, key: &str, value: &str) -> Config {
 }
 
 /// Whether `tab` shows a saved entry the config still has.
-fn is_linked(tab: &Tab, config: &Config) -> bool {
+pub(super) fn is_linked(tab: &Tab, config: &Config) -> bool {
     tab.workspace_id.as_deref().is_some_and(|id| workspaces::find(config, id).is_some())
 }
 
@@ -301,6 +301,12 @@ impl Workspace {
             return seen.spot;
         }
         place_of(&tab, &self.projects.built, &self.projects.home, WINDOWS)
+    }
+
+    /// The checkout around `folder` in `built`: the deepest one.
+    pub(super) fn spot_of_folder(&self, folder: &str) -> Option<(usize, usize)> {
+        let at = TabFacts { entry: None, place: None, folder: Some(folder) };
+        place_of(&at, &self.projects.built, &self.projects.home, WINDOWS)
     }
 
     /// `place` in `built`; `None`: its checkout is no more.
@@ -581,7 +587,7 @@ pub(super) mod tests {
     }
 
     /// git in `folder` as a user's shell runs it, without the app's guard.
-    pub(super) fn plain(folder: &str, args: &[&str]) -> String {
+    pub(in crate::workspace) fn plain(folder: &str, args: &[&str]) -> String {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
         let mut git = std::process::Command::new("git");
         let out = git.args(identity).args(args).current_dir(folder).output().unwrap();
@@ -590,7 +596,11 @@ pub(super) mod tests {
 
     /// A repository in `folder` with one commit on `main`, or none. The app runs the real git, and
     /// trusts it.
-    pub(super) fn real_repository(folder: &str, commit: bool, cx: &mut TestAppContext) {
+    pub(in crate::workspace) fn real_repository(
+        folder: &str,
+        commit: bool,
+        cx: &mut TestAppContext,
+    ) {
         plain(folder, &["-c", "init.defaultBranch=main", "init", "-q"]);
         plain(folder, &["config", "core.autocrlf", "false"]);
         if commit {

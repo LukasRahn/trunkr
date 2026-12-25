@@ -7,6 +7,7 @@ mod accounts;
 mod agent;
 mod agent_asks;
 mod agent_folder;
+mod agent_place;
 mod apply;
 mod areas;
 mod block_pane;
@@ -1872,6 +1873,7 @@ impl Workspace {
         self.ssh_panes.remove(&id);
         self.end_rename_of(id);
         self.former_names.remove(&id);
+        self.forget_starter(id);
         self.activated.forget(id);
         self.maximized.remove(&id);
         self.forget_messages(id);

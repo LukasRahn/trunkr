@@ -77,6 +77,8 @@ impl Workspace {
         }
         if changed {
             self.keep(|_, _| {}, cx);
+            // The app may end before the next autosave, and the conversation is not asked again.
+            self.save_session(|_, _| {}, cx);
         }
         self.name_branches(cx);
     }

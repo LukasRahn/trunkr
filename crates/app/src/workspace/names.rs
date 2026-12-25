@@ -56,7 +56,7 @@ impl Workspace {
     }
 
     /// Every pane of the window but `pane`, by its leaf.
-    fn leaves_but(&self, pane: PaneId) -> impl Iterator<Item = (PaneId, &Node)> {
+    pub(super) fn leaves_but(&self, pane: PaneId) -> impl Iterator<Item = (PaneId, &Node)> {
         let torn_off = self.detached.panes.values().map(|d| &d.leaf);
         let leaves = self.tabs.iter().flat_map(all_leaves).chain(torn_off);
         let id = |leaf: &Node| layout::pane_of(id_of(leaf));
@@ -128,6 +128,33 @@ impl Workspace {
         match leaf.and_then(number_of).filter(|_| self.tab_index_of_pane(pane).is_some_and(twin)) {
             Some(number) => format!("{label} {number}").into(),
             None => label,
+        }
+    }
+
+    /// What pane `pane`'s row in the sidebar says, and all of it where that is less. The rows of a
+    /// worktree stand below what is worked on there: a pane of that name says who works on it.
+    /// Another one that would read the same has its number, here only, so nobody's name moves.
+    pub(super) fn row_label(&self, pane: PaneId, cx: &App) -> (SharedString, Option<SharedString>) {
+        let label = self.pane_label(pane, cx);
+        let says_so = |pane: PaneId| {
+            let given = self.leaf(pane).and_then(given_name)?;
+            let spot = self.spot_of_tab(self.tab_index_of_pane(pane)?).filter(|spot| spot.1 > 0)?;
+            let checkout = &self.projects.built.get(spot.0)?.checkouts[spot.1];
+            checkout.name.as_deref().filter(|name| same(name, given)).map(|_| spot)
+        };
+        if says_so(pane).is_some() {
+            return (self.by_itself(pane, self.leaf(pane), cx), Some(label));
+        }
+        let spot = self.tab_index_of_pane(pane).and_then(|index| self.spot_of_tab(index));
+        let reads_the_same = |other: PaneId, leaf: &Node| {
+            says_so(other) == spot && same(&self.by_itself(other, Some(leaf), cx), &label)
+        };
+        let number = self.leaf(pane).filter(|leaf| given_name(leaf).is_none()).and_then(number_of);
+        match number.filter(|_| spot.is_some_and(|spot| spot.1 > 0)) {
+            Some(number) if self.leaves_but(pane).any(|(id, leaf)| reads_the_same(id, leaf)) => {
+                (format!("{label} {number}").into(), None)
+            }
+            _ => (label, None),
         }
     }
 

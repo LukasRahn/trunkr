@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::Context;
+use async_channel::{Receiver, Sender};
+use gpui::{AppContext as _, Context};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
@@ -40,11 +41,19 @@ pub(super) struct Watch {
     running: usize,
     /// The worktrees whose own files are looked at before they take their repository's trust.
     adopting: HashSet<String>,
+    /// Who waits for the next listing of a project: told by the end of the channel.
+    waiting: Vec<(String, Sender<()>)>,
 }
 
 impl Watch {
     pub(super) fn is_adopting(&self, folder: &str) -> bool {
         self.adopting.contains(&listing_key(folder, WINDOWS))
+    }
+
+    /// Whether a look at project `key` is under way or waits for its turn.
+    fn is_busy(&self, key: &str) -> bool {
+        self.by.get(key).is_some_and(|watched| watched.running)
+            || self.queue.iter().any(|queued| queued == key)
     }
 }
 
@@ -249,6 +258,29 @@ impl Workspace {
         self.start_looks(cx);
     }
 
+    /// Git lists the worktrees of the project on `folder` now. The channel closes once their rows
+    /// are there, or `limit` is over.
+    pub(in crate::workspace) fn list_now(
+        &mut self,
+        folder: &str,
+        limit: Duration,
+        cx: &mut Context<Self>,
+    ) -> Receiver<()> {
+        self.look_at_project(folder, true, cx);
+        let (told, listed) = async_channel::bounded(1);
+        let key = listing_key(folder, WINDOWS);
+        if self.projects.watch.is_busy(&key) {
+            self.projects.watch.waiting.push((key, told.clone()));
+            let timer = cx.background_executor().timer(limit);
+            cx.background_spawn(async move {
+                timer.await;
+                told.close();
+            })
+            .detach();
+        }
+        listed
+    }
+
     /// The app itself changed the repository on `folder` (its trust, a worktree): what git was
     /// asked before that does not count any more, and it lists again.
     pub(in crate::workspace) fn project_changed(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -337,6 +369,16 @@ impl Workspace {
             }
         }
         self.start_looks(cx);
+        let watch = &mut self.projects.watch;
+        let mut waiting = std::mem::take(&mut watch.waiting);
+        waiting.retain(|(key, told)| {
+            let waits = watch.is_busy(key) && !told.is_closed();
+            if !waits {
+                told.close();
+            }
+            waits
+        });
+        watch.waiting = waiting;
     }
 
     fn take_listing(
@@ -354,6 +396,7 @@ impl Workspace {
         if self.projects.listings.get(key) != Some(&listing) {
             let was = self.projects.listings.insert(key.to_owned(), listing);
             self.refresh_projects(cx);
+            self.leave_gone(cx);
             self.forget_removed(key, was);
             self.tell_git_panel(cx);
             cx.notify();

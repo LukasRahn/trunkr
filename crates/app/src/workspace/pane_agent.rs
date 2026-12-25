@@ -116,6 +116,7 @@ impl Workspace {
         }
         p.by_line = None;
         p.view.update(cx, |view, cx| view.agent_ended(cx));
+        self.agent_left(pane, cx);
         cx.notify();
     }
 

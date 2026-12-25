@@ -669,6 +669,7 @@ impl Workspace {
         if let (Some(pane), Some(line)) = (pane, line) {
             self.arm_brief(pane, name.clone(), line, None, window, cx);
         }
+        self.save_session(|_, _| {}, cx);
         if let Some(note) = new.note {
             self.say(Message::failed(name.clone(), note), cx);
         }

@@ -94,10 +94,11 @@ pub fn strip_agent_sessions(tree: &Node) -> Node {
 }
 
 /// `tree` as a workspace keeps it: without its panes' conversations ([`strip_agent_sessions`]), the
-/// names those gave and the numbers the panes have in this window.
+/// names those gave, the numbers the panes have in this window and which pane's agent started them.
 pub fn kept_tree(tree: &Node) -> Node {
     map_leaves(&strip_agent_sessions(tree), &|leaf| {
         leaf.shift_remove("number");
+        leaf.shift_remove(crate::layout::STARTED_BY);
         let note = leaf.get("nameBy").filter(|note| note.get("name") == leaf.get("name"));
         if note.is_some_and(|note| note["by"] == "title" || note["sid"].is_string()) {
             leaf.shift_remove("name");
@@ -467,7 +468,8 @@ mod tests {
     fn a_saved_tab_keeps_only_the_names_of_its_own() {
         let leaf = |by: &str, sid: Value| {
             let note = json!({"by": by, "name": "Fix login", "sid": sid});
-            json!({"type": "leaf", "id": "p", "name": "Fix login", "nameBy": note, "number": 3})
+            json!({"type": "leaf", "id": "p", "name": "Fix login", "nameBy": note, "number": 3,
+                "startedBy": "pane-1"})
         };
         let name = |leaf: Value| kept_tree(&leaf).get("name").is_some();
         assert!(!name(leaf("title", json!(SID))) && !name(leaf("agent", json!(SID))));

@@ -13,6 +13,7 @@ use trunkr_core::agents;
 use trunkr_core::layout::PaneId;
 use trunkr_core::session::Conversation;
 use trunkr_core::shell::PaneLaunch;
+use trunkr_git::agent_folder::checkout_of;
 use trunkr_pulse::agent_session::{
     Say, Thread, TranscriptCheck, resume_lines, resume_sessions_on, session_transcript_exists,
 };
@@ -89,7 +90,8 @@ impl Resumes {
     }
 
     /// Whether Claude Code would find session `sid`; it looks for it by the folder `launch`'s shell
-    /// starts in.
+    /// starts in, in a linked worktree by its main checkout too: a session that went into the
+    /// worktree may be kept there.
     fn claude_finds(&self, sid: &str, pane: &PaneLaunch, launch: &Launch) -> bool {
         let Some(cwd) = launch.spec.cwd.to_str() else { return false };
         let check = TranscriptCheck {
@@ -99,7 +101,10 @@ impl Resumes {
             home: &self.home,
             now: SystemTime::now(),
         };
-        session_transcript_exists(sid, pane.account.as_deref(), cwd, &check)
+        let there =
+            |cwd: &str| session_transcript_exists(sid, pane.account.as_deref(), cwd, &check);
+        let main = || checkout_of(cwd).is_some_and(|main| main.to_str().is_some_and(there));
+        there(cwd) || main()
     }
 }
 

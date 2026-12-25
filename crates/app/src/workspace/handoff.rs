@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window, WindowHandle};
-use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::layout::{self, PaneId};
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::handoff::{
     HANDOFFS_DIR, TICK_MS, Turn, Wait, brief_request_line, brief_written, follow_up_line, look,
@@ -20,6 +20,7 @@ use trunkr_pulse::send::{Route, agent_line};
 use trunkr_ui::{MenuItem, flash_refused, mono_ms};
 use uuid::Uuid;
 
+use super::agent_place::Opened;
 use super::send::{Sent, send_line};
 use super::{Message, Workspace};
 
@@ -136,10 +137,11 @@ impl Workspace {
         .detach();
     }
 
-    /// The new pane beside `pane`, wherever that is now, in `cwd` (the agent's own folder, when it
-    /// is known and there) or else `pane`'s, and `follow` for its agent once it is ready. It takes
-    /// neither the tab on screen nor the keyboard: a handoff can end long after the click. Why it
-    /// did not open, for the caller to say.
+    /// The new pane beside `pane`, wherever that is now, or in a tab of its own
+    /// ([`Workspace::open_for`]), in `cwd` (the agent's own folder, when it is known and there) or else
+    /// `pane`'s, and `follow` for its agent once it is ready. It takes neither the tab on screen nor
+    /// the keyboard: a handoff can end long after the click. Why it did not open, for the caller to
+    /// say.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_successor(
         &mut self,
@@ -150,17 +152,14 @@ impl Workspace {
         follow: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<PaneId, &'static str> {
+    ) -> Result<(PaneId, Opened), &'static str> {
         let Some(line) = agent_line(follow) else { return Err("the brief cannot be typed") };
         let source = self.panes.get(&pane).filter(|_| self.tabs.tab_of(pane).is_some());
         let Some(source) = source else { return Err(NOT_IN_TAB) };
         let (leaf, start) = successor(&source.launch, account, cwd);
         let name = pane_name(&self.pane_label(pane, cx));
         let id = self.tabs.next_pane_id();
-        if !self.tabs.split_beside(pane, Dir::Row, id, &leaf) {
-            // It is in a tab (above): a pane beside it would be too small to use (#1187).
-            return Err("there is no room beside it");
-        }
+        let opened = self.open_for(pane, id, &leaf, cx);
         // Trunkr's name for it, which its own session's title may replace (#553).
         self.tabs.rename_by(id, &name, "title", None);
         // Asked for here (#500).
@@ -170,10 +169,9 @@ impl Workspace {
         if let Some(new) = self.panes.get_mut(&id) {
             new.launch.start_command = None;
         }
-        self.unmaximize_tab_of(pane);
         self.arm_brief(id, name, line, Some(format!("Handed off to {who}")), window, cx);
         cx.notify();
-        Ok(id)
+        Ok((id, opened))
     }
 
     /// No pane of `pane`'s tab stays maximized: that would hide the pane that just opened there.

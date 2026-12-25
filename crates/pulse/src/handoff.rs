@@ -39,12 +39,15 @@ pub fn follow_up_line(path: &Path) -> String {
 }
 
 /// The line the new pane's agent gets when another agent asked for it (#443): it continues beside
-/// that agent, in the same folder. A worktree is made by the user's click alone.
-pub fn continue_line(path: &Path) -> String {
+/// that agent in the same folder, or `apart` from it in another checkout of the project.
+pub fn continue_line(path: &Path, apart: bool) -> String {
+    let brief = follow_up_line(path);
+    if apart {
+        return format!("{brief} You work in this folder, the agent who wrote it in another one.");
+    }
     format!(
-        "Read the handoff brief at {} and continue the work. The agent who wrote it works on in \
-         this folder too: keep to your part, and leave its changes as they are.",
-        named(path)
+        "{brief} The agent who wrote it works on in this folder too: keep to your part, and leave \
+         its changes as they are."
     )
 }
 

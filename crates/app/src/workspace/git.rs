@@ -39,13 +39,15 @@ actions!(workspace, [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, Switch
 /// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
 
-/// What git's answers say about one pane, whose folder decides the repository: the one its shell
-/// reported last, else its start folder.
+/// What git's answers say about one pane, whose folder decides the repository: the checkout its
+/// agent went to, else the folder its shell reported last, else its start folder.
 #[derive(Default)]
 pub(super) struct PaneGit {
     /// The folder the shell reported (OSC 7), unless that is the start folder: then `None`, so a
     /// shell that reports at every prompt does not make the folder the user opened a reported one.
     reported: Option<PathBuf>,
+    /// The checkout its agent works in, where the shell under it stayed in another one.
+    agent: Option<PathBuf>,
     /// The root the start folder resolved to: a report that leads back into it needs no confirm to
     /// trust it.
     spawn_root: Option<String>,
@@ -75,9 +77,14 @@ impl PaneGit {
         self.reported.as_deref()
     }
 
-    /// Where git asks for this pane, and whether that folder came from the shell's output.
+    /// The folder the pane that started in `start` works in.
+    pub(super) fn works_in<'a>(&'a self, start: &'a Path) -> &'a Path {
+        self.agent.as_deref().or(self.reported()).unwrap_or(start)
+    }
+
+    /// Where git asks for this pane, and whether that folder came from the pane's output.
     fn folder(&self, start: &Path) -> (String, bool) {
-        match &self.reported {
+        match self.agent.as_ref().or(self.reported.as_ref()) {
             Some(dir) => (dir.to_string_lossy().into_owned(), true),
             None => (start.to_string_lossy().into_owned(), false),
         }
@@ -88,7 +95,8 @@ impl PaneGit {
     /// until that answered (or when it timed out), any reported root counts as reported: one word
     /// too many in the question, never one too few.
     fn only_reported(&self, root: &str) -> bool {
-        self.reported.is_some() && self.spawn_root.as_deref() != Some(root)
+        let moved = self.reported.is_some() || self.agent.is_some();
+        moved && self.spawn_root.as_deref() != Some(root)
     }
 }
 
@@ -295,11 +303,20 @@ impl Workspace {
         })
     }
 
-    /// The folder terminal pane `pane` is in: the one its shell last reported, else where it
-    /// started.
+    /// The folder terminal pane `pane` works in: the checkout its agent went to, else the one its
+    /// shell last reported, else where it started.
     pub(super) fn pane_folder(&self, pane: PaneId) -> Option<PathBuf> {
         let p = self.panes.get(&pane)?;
-        Some(p.git.reported.clone().unwrap_or_else(|| p.cwd.clone()))
+        Some(p.git.works_in(&p.cwd).to_path_buf())
+    }
+
+    /// The agent of `pane` works in the checkout on `to` now; `None`: where the shell is. Git is
+    /// asked there.
+    pub(super) fn agent_went(&mut self, pane: PaneId, to: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.git.agent != to) else { return };
+        p.git.agent = to;
+        p.git.root = None;
+        self.refresh_panes(Some(pane), cx).detach();
     }
 
     /// The shell of `pane` reported folder `dir`: git is asked there now. The pane's menu offers nothing
@@ -1904,6 +1921,7 @@ mod tests {
         let at = |reported: Option<&str>, spawn_root: Option<&str>, root: &str| {
             let git = PaneGit {
                 reported: reported.map(PathBuf::from),
+                agent: None,
                 spawn_root: spawn_root.map(String::from),
                 root: Some(Ok(root.into())),
                 status: None,

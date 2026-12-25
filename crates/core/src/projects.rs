@@ -111,11 +111,14 @@ pub struct Listing {
 pub struct Place {
     pub project: String,
     pub folder: String,
+    /// The checkout the tab came from, where its agent's session took it along into this one: it
+    /// goes back there with that session, or once that is over.
+    pub from: Option<String>,
 }
 
 impl Place {
     pub fn here(project: &str, folder: &str) -> Place {
-        Place { project: project.to_owned(), folder: folder.to_owned() }
+        Place { project: project.to_owned(), folder: folder.to_owned(), from: None }
     }
 
     pub fn same(&self, other: &Place, windows: bool) -> bool {
@@ -127,11 +130,16 @@ impl Place {
     pub fn from_json(v: &Value) -> Option<Place> {
         let field = |key: &str| v.get(key).and_then(Value::as_str);
         let project = field("project").filter(|p| !p.is_empty())?;
-        Some(Place::here(project, field("folder")?))
+        let from = field("from").filter(|from| !from.is_empty()).map(str::to_owned);
+        Some(Place { from, ..Place::here(project, field("folder")?) })
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"project": self.project, "folder": self.folder})
+        let mut json = json!({"project": self.project, "folder": self.folder});
+        if let Some(from) = &self.from {
+            json["from"] = from.as_str().into();
+        }
+        json
     }
 }
 
@@ -1052,6 +1060,9 @@ mod tests {
         let second = place_at(&all, (1, 0), false).unwrap();
         let back = Place::from_json(&second.to_json()).unwrap();
         assert_eq!(at(&all, None, Some(&back), HOME), Some((1, 0)));
+        assert_eq!(back.from, None);
+        let taken = Place { from: Some("/code/shop".into()), ..second.clone() };
+        assert_eq!(Place::from_json(&taken.to_json()).unwrap().from, taken.from);
         assert!(!second.same(&place_at(&all, (0, 0), false).unwrap(), false));
     }
 

@@ -26,7 +26,7 @@ use trunkr_core::agent_tools::{
     Outcome, PLUGIN_DIR, PaneAsk, READ_OUTPUT, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD,
     STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE,
     WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg, close_tab_arg,
-    create_workspace_args, forward_name_arg, hand_off_brief, is_tool, open_file_args,
+    create_workspace_args, forward_name_arg, hand_off_args, is_tool, open_file_args,
     open_folder_path, open_url_arg, pane_name_arg, plugin_files, read_output_lines, replace_arg,
     run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args, ssh_test_args,
     wait_for_pane_args, with_earlier, workspace_name_arg,
@@ -184,7 +184,7 @@ pub enum ToolRequest {
     /// (#690); `until` as for [`ToolRequest::PortForward`].
     AddForward { pane: PaneId, ask: ForwardAsk, until: Instant, reply: Reply },
     /// Offer to start an agent beside `pane` that continues from `brief`, once it is written.
-    HandOff { pane: PaneId, brief: String, reply: Reply },
+    HandOff { pane: PaneId, brief: String, folder: Option<PathBuf>, reply: Reply },
     /// Offer to create workspace `name` on `folder` with `panes`, once their profiles are found.
     CreateWorkspace {
         pane: PaneId,
@@ -901,7 +901,13 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
                 }))
             }
             HAND_OFF => {
-                card(hand_off_brief(args).map(|brief| ToolRequest::HandOff { pane, brief, reply }))
+                let args = hand_off_args(args, Path::is_dir);
+                card(args.map(|(brief, folder)| ToolRequest::HandOff {
+                    pane,
+                    brief,
+                    folder,
+                    reply,
+                }))
             }
             CREATE_WORKSPACE => {
                 card(create_workspace_args(args, Path::is_dir).map(|(name, folder, panes)| {

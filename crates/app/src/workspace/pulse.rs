@@ -302,6 +302,7 @@ impl Workspace {
     ) {
         self.limit_status(id, info, window, cx);
         self.agent_status(id, info, cx);
+        self.follow_place(id, info, cx);
         self.follow_agent(id, info, window, cx);
         if info.agent == trunkr_pulse::Agent::Codex {
             self.offer_codex_tools(id, cx);

@@ -19,6 +19,7 @@ use trunkr_pulse::{Agent, PulseInfo, Status, queue};
 use trunkr_ui::{CheckText, MenuItem, PromptOptions, flash_refused, flash_result, mono_ms, prompt};
 
 use super::Workspace;
+use super::agent_place::AgentPlace;
 use super::conversation::CodexTurn;
 use super::projects::shown_folder;
 
@@ -56,6 +57,8 @@ pub(super) struct PaneAgent {
     pub(super) codex_turn: Option<CodexTurn>,
     /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
     pub(super) end_watched: bool,
+    /// Where it works, for its tab ([`super::agent_place`]).
+    pub(super) place: AgentPlace,
 }
 
 impl PaneAgent {
@@ -94,7 +97,7 @@ impl Workspace {
             facts.connection = Some(p.ssh_label.clone().unwrap_or_else(|| "ssh".into()));
         } else {
             // The program in the pane says it, so it may hold what would draw lines of its own.
-            let folder = p.git.reported().unwrap_or(&p.cwd).to_string_lossy();
+            let folder = p.git.works_in(&p.cwd).to_string_lossy();
             facts.folder = Some(shown_folder(&folder));
         }
         let Some(agent) = self.agent_of(pane, cx) else { return tip(&facts) };

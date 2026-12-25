@@ -508,13 +508,12 @@ impl Workspace {
         header_named(id, title, row.child(name), cx.weak_entity()).into_any_element()
     }
 
-    /// Where pane `id` is, by name (`labelFromCwd`): the folder its shell reported after a `cd`,
-    /// else the one it started in; an SSH pane's target.
+    /// Where pane `id` is, by name (`labelFromCwd`): the folder it works in; an SSH pane's target.
     pub(super) fn folder_label(&self, id: PaneId) -> Option<String> {
         let p = self.panes.get(&id)?;
         Some(match &p.ssh_label {
             Some(target) => target.clone(),
-            None => label_from_cwd(&p.git.reported().unwrap_or(&p.cwd).to_string_lossy()),
+            None => label_from_cwd(&p.git.works_in(&p.cwd).to_string_lossy()),
         })
     }
 

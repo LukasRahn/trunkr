@@ -491,7 +491,7 @@ impl Workspace {
 
     /// The worktree is gone: its row too, before git lists again.
     fn worktree_removed(&mut self, target: &Target, removed: Removed, cx: &mut Context<Self>) {
-        let Place { project, folder } = &target.place;
+        let Place { project, folder, .. } = &target.place;
         if let Some(listing) = self.projects.listings.get_mut(&listing_key(project, WINDOWS)) {
             listing.rows.retain(|row| !same_path(&row.folder, folder, WINDOWS));
         }

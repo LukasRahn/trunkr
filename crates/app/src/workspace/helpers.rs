@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Window};
 use trunkr_core::agent_tools::Outcome;
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_core::layout::PaneId;
+use trunkr_core::layout::{PaneId, starter_of};
 use trunkr_pulse::wait::{WaitKind, wait_kind_of};
 use trunkr_pulse::{Key, PulseInfo, Status};
 
@@ -29,7 +29,8 @@ const NO_BRIEF_YET: &str = "Not sent: the pane's agent has not got its brief yet
     waits for it.";
 const USER_TYPING: &str = "Not sent: the user is typing in that pane, or text waits unsent in its \
     prompt. The user sends or clears it first.";
-const NOT_YOURS: &str = "is not one you started with hand_off or run_in_pane";
+const NOT_YOURS: &str =
+    "is not one you started with hand_off or run_in_pane, or it is the user's by now";
 pub(super) const NO_AGENT: &str = "Not sent: no Claude Code agent of this computer runs in that \
     pane (an SSH pane, a shell or another agent is not typed into).";
 const AGAIN: &str = "Not sent: a pane started again meanwhile, or is no longer yours.";
@@ -62,10 +63,13 @@ fn helper_state(info: Option<&PulseInfo>, status_at: u64, sent: u64) -> Option<E
     (info.status == Status::Done).then_some(Ended::Done)
 }
 
-/// The wait's answer about pane `name`.
-fn state_text(name: &str, state: Ended) -> String {
+/// The wait's answer about pane `name`; `reads`: `read_output` shows the asking agent that pane.
+fn state_text(name: &str, state: Ended, reads: bool) -> String {
     match state {
-        Ended::Done => format!("Pane \"{name}\" is done. read_output shows what it wrote."),
+        Ended::Done if reads => {
+            format!("Pane \"{name}\" is done. read_output shows what it wrote.")
+        }
+        Ended::Done => format!("Pane \"{name}\" is done."),
         Ended::NeedsYou(WaitKind::Approval) => {
             format!("Pane \"{name}\" waits for the user to allow something. That is theirs.")
         }
@@ -200,22 +204,23 @@ impl Workspace {
             Ok(found) => found,
             Err(why) => return self.refuse(pane, &reply, why),
         };
-        if !self.started_by_pane(pane, target) {
+        if !self.waits_for(pane, target) {
             let why = format!("Pane \"{name}\" {NOT_YOURS}: it is not waited for.");
             return self.refuse(pane, &reply, why);
         }
         self.launcher.tool_answered(pane);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = loop {
-                let Ok((state, heard)) = this.update(cx, |ws, cx| {
+                let Ok((state, heard, reads)) = this.update(cx, |ws, cx| {
                     let heard =
                         ws.panes.get(&target).is_some_and(|p| p.view.read(cx).pulse().is_some());
-                    (ws.helper_state_of(pane, target, cx), heard)
+                    let reads = ws.started_by_pane(pane, target);
+                    (ws.helper_state_of(pane, target, cx), heard, reads)
                 }) else {
                     return;
                 };
                 match state {
-                    Some(state) => break Outcome::ok(state_text(&name, state)),
+                    Some(state) => break Outcome::ok(state_text(&name, state, reads)),
                     // A plain command reports nothing: no wait can tell its end.
                     None if Instant::now() >= until && !heard => {
                         let read = "read_output shows where it is.";
@@ -238,7 +243,7 @@ impl Workspace {
     /// Where pane `target`, which pane `pane` started, is now: gone once it closed, or is no
     /// longer its (either pane started again, the user took it over).
     fn helper_state_of(&self, pane: PaneId, target: PaneId, cx: &gpui::App) -> Option<Ended> {
-        let Some(p) = self.panes.get(&target).filter(|_| self.started_by_pane(pane, target)) else {
+        let Some(p) = self.panes.get(&target).filter(|_| self.waits_for(pane, target)) else {
             return Some(Ended::Gone);
         };
         if p.limit.is_met() && !self.failover.contains_key(&target) {
@@ -252,6 +257,16 @@ impl Workspace {
     /// Whether pane `pane`'s agent started pane `target` and it is still its.
     pub(super) fn started_by_pane(&self, pane: PaneId, target: PaneId) -> bool {
         self.started.get(&target).is_some_and(|s| s.by == pane)
+    }
+
+    /// Whether pane `pane`'s agent may wait for pane `target`: it started it, in this run of the app or
+    /// in one before, which the saved tab says ([`Self::in_reach`]), and the user did not take it over.
+    /// The saved tab is a line of the config, which any program can write: no more than a wait comes of
+    /// it. A message asks on a card, and what the pane wrote is not read.
+    pub(super) fn waits_for(&self, pane: PaneId, target: PaneId) -> bool {
+        let taken = self.started.contains_key(&target) || self.typed_at.contains_key(&target);
+        let before = || !taken && self.leaf(target).and_then(starter_of) == Some(pane);
+        self.started_by_pane(pane, target) || before()
     }
 
     /// Pane `pane`'s agent just sent pane `target` a message: a wait counts what came after it,
@@ -293,7 +308,7 @@ mod tests {
         assert_eq!(helper_state(None, 0, 0), None);
         assert_eq!(helper_state(Some(&info(Status::Idle, Key::Ready)), 200, 100), None);
         for state in [Ended::Done, Ended::NeedsYou(WaitKind::Input), Ended::AtLimit, Ended::Gone] {
-            assert!(state_text("Review", state).contains("\"Review\""));
+            assert!(state_text("Review", state, true).contains("\"Review\""));
         }
     }
 

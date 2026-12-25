@@ -28,6 +28,18 @@ pub fn offer(cwd: &str, root: Option<&str>) -> bool {
     !is_under(&slashed(&common), &slashed(&tab))
 }
 
+/// The linked worktree of the repository on `root` that `folder` lies in: git may not have listed it
+/// yet, an agent made it a second ago. `None` for anything else.
+pub fn worktree_of(folder: &str, root: &str) -> Option<PathBuf> {
+    let dir = Path::new(folder);
+    if is_network_path(folder) || !dir.is_absolute() {
+        return None;
+    }
+    let top = dir.ancestors().find(|a| fs::symlink_metadata(a.join(".git")).is_ok())?;
+    let (common, linked) = repository_at(top)?;
+    (linked && repository_of(root)? == common).then(|| top.to_path_buf())
+}
+
 /// The common git folder of the repository `root` lies in: that of the nearest folder at or
 /// above it with a `.git` entry, as git's own search stops there.
 fn repository_of(root: &str) -> Option<PathBuf> {
@@ -199,6 +211,27 @@ mod tests {
         assert!(!offer(&format!("{r}/"), Some(&r)), "spelt with a trailing separator");
         // A tab in no folder of its own: any repository.
         assert!(offer(&text(&beside), None));
+    }
+
+    #[test]
+    fn a_worktree_is_told_from_the_repositorys_own_folder_and_from_another_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = real(&tmp);
+        let root = repo(&base.join("app"));
+        let gitdir = |root: &Path| text(&root.join(".git").join("worktrees").join("fix"));
+        let inside = linked(&root.join(".claude").join("worktrees").join("fix"), &gitdir(&root));
+        let beside = linked(&base.join("fix"), &gitdir(&root));
+        let below = beside.join("src");
+        fs::create_dir_all(&below).unwrap();
+        let of = |folder: &Path| worktree_of(&text(folder), &text(&root));
+        assert_eq!(of(&inside), Some(inside.clone()));
+        assert_eq!(of(&beside), Some(beside.clone()));
+        assert_eq!(of(&below), Some(beside));
+        fs::create_dir_all(root.join("src")).unwrap();
+        assert_eq!(of(&root.join("src")), None, "the main checkout");
+        assert_eq!(of(&base), None, "no repository");
+        let other = repo(&base.join("other"));
+        assert_eq!(of(&linked(&base.join("theirs"), &gitdir(&other))), None);
     }
 
     #[test]

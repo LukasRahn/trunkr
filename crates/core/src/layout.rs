@@ -226,6 +226,13 @@ pub fn number_of(leaf: &Node) -> Option<u64> {
     leaf.get(NUMBER)?.as_u64().filter(|&n| n > 0)
 }
 
+/// The pane whose agent started a leaf's one, which may be in another tab.
+pub(crate) const STARTED_BY: &str = "startedBy";
+
+pub fn starter_of(leaf: &Node) -> Option<PaneId> {
+    pane_of(leaf.get(STARTED_BY)?.as_str()?)
+}
+
 /// The name somebody gave the pane of `leaf`: its user, its agent, its session's title, the server
 /// it is on. `None` while it goes by what it is.
 pub fn given_name(leaf: &Node) -> Option<&str> {
@@ -661,6 +668,41 @@ impl Tabs {
         let leaf = tree::create_leaf(&leaf_id(pane), cwd_of(launch).as_deref());
         let leaf = tree::set_leaf_meta(&leaf, &leaf_id(pane), &launch.leaf_meta());
         self.open_tab_as(plain_tab(new_title(self.tabs.len()), leaf));
+    }
+
+    /// [`Tabs::open_tab`], but the active tab stays the one it was, unless there was none. The new
+    /// one's index.
+    pub fn add_tab(&mut self, pane: PaneId, launch: &PaneLaunch) -> usize {
+        let shown = (!self.tabs.is_empty()).then_some(self.active);
+        self.open_tab(pane, launch);
+        let index = self.active;
+        self.active = shown.unwrap_or(index);
+        index
+    }
+
+    /// `pane` starts in `folder` when it is opened again. What runs in it stays where it is.
+    pub fn set_folder(&mut self, pane: PaneId, folder: &str) {
+        self.set_field(pane, "cwd", Some(folder.into()));
+    }
+
+    /// The agent in pane `by` started `pane` ([`starter_of`]); `None`: that one is no more.
+    pub fn set_starter(&mut self, pane: PaneId, by: Option<PaneId>) {
+        self.set_field(pane, STARTED_BY, by.map(|by| leaf_id(by).into()));
+    }
+
+    fn set_field(&mut self, pane: PaneId, key: &str, value: Option<Value>) {
+        let Some(index) = self.tab_of(pane) else { return };
+        let id = leaf_id(pane);
+        let tab = &mut self.tabs[index];
+        tab.tree = tree::map_leaves(&tab.tree, &|leaf| {
+            if leaf.get("id").and_then(Value::as_str) != Some(&id) {
+                return;
+            }
+            match &value {
+                Some(value) => _ = leaf.insert(key.into(), value.clone()),
+                None => _ = leaf.shift_remove(key),
+            }
+        });
     }
 
     /// Fills the active tab after its last pane was detached. False when it is not empty.
@@ -1434,6 +1476,24 @@ mod tests {
         assert_eq!(tabs.count(), 2);
         // A tab that went with its last shell is not one to reopen.
         assert!(!tabs.has_closed());
+    }
+
+    /// A helper's own tab takes nothing from the one on screen, and says whose it is and where it
+    /// starts again after a restart.
+    #[test]
+    fn an_added_tab_leaves_the_one_in_front() {
+        let at = |cwd: &str| PaneLaunch { cwd: Some(cwd.into()), ..PaneLaunch::default() };
+        let mut tabs = Tabs::new(&[(1, at("/w/shop"))]);
+        tabs.open_tab(2, &at("/w/shop"));
+        assert_eq!((tabs.add_tab(3, &at("/w/fix")), tabs.active_index()), (2, 1));
+        tabs.set_starter(3, Some(2));
+        tabs.set_folder(3, "/w/next");
+        let saved = tabs.session_tabs();
+        let (leaf, other) = (&saved[2].tree, &saved[1].tree);
+        assert_eq!((leaf["cwd"].as_str(), starter_of(leaf)), (Some("/w/next"), Some(2)));
+        assert_eq!((other["cwd"].as_str(), starter_of(other)), (Some("/w/shop"), None));
+        tabs.set_starter(3, None);
+        assert!(tabs.leaf(3).unwrap().get(STARTED_BY).is_none());
     }
 
     /// The keys go through the tabs of one place; a tab keeps its place wherever it moves, and

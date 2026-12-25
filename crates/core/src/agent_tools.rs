@@ -477,7 +477,8 @@ pub fn tools() -> Value {
             watcher, a log tail) in a new Trunkr pane beside this one, where they can watch \
             it. It is typed into a new shell of the same kind as this pane's, or with `ssh` \
             into a new SSH pane on that server (a build or a log tail there, which ssh_run's \
-            time limit ends). With `replace` it runs in a pane you started this way instead, \
+            time limit ends). With a `cwd` in another worktree of the project the pane is in a \
+            tab of its own there. With `replace` it runs in a pane you started this way instead, \
             which starts again in its place (a dev server after a config change). Trunkr \
             asks the user first; this waits for their answer (up to about a minute) and says \
             what came of it. read_output then shows you its output.",
@@ -773,13 +774,15 @@ fn place_tools() -> [Value; 5] {
                 with its name, as the user reads it, its handle, by which the other tools call \
                 it, its kind: terminal, ssh, browser or block, whether its session has ended, \
                 and which one is active; a terminal running an agent \
-                is a terminal, block a part of Trunkr's window such as Files), the panes you started, each with its name and handle, the \
+                is a terminal, block a part of Trunkr's window such as Files), the panes you started, each with its name and handle (and, \
+                where one is in another tab, its worktree), started_by (the handle of the pane \
+                whose agent started this one), the \
                 user's projects and saved tabs (workspaces: name, folder on this computer, whether \
                 one is open in a tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
                 themes folder (its themes, the one in use), and which tools the user \
                  allowed to run without a card here (tools: without_card, ask, note). \
-                 A long list ends with {{\"not_listed\": n}}. No pane of another tab, and no \
-                 pane's output. Done at once, nothing is asked.", if about_on() {
+                 A long list ends with {{\"not_listed\": n}}. No other pane of another tab, and \
+                 no pane's output. Done at once, nothing is asked.", if about_on() {
                      ", the project's About (text, and the version update_workspace_about takes; \
                      null in a tab of no project)"
                  } else {
@@ -808,8 +811,8 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": CLOSE_PANE,
-            "description": "Offer the user to close a pane of this tab, given by its handle or \
-                its name. Use it when the user asks you to close a pane, and close a pane you started \
+            "description": "Offer the user to close a pane of this tab, or one you started, \
+                given by its handle or its name. Use it when the user asks you to close a pane, and close a pane you started \
                 with run_in_pane once you are done with it when its command has ended (an install, \
                 a build, a run that failed) or you are about to start it again. Never close one on \
                 your own that still runs something the user may be using (a dev server, a page in \
@@ -820,7 +823,7 @@ fn place_tools() -> [Value; 5] {
                 Whatever runs in the pane ends, your own session too when it is your pane; only on \
                 an SSH profile that keeps its sessions alive may the command go on running on the \
                 server, and the answer says so. A \
-                name that fits no pane of this tab, or two of them, is refused with the names \
+                name that fits none of those panes, or two of them, is refused with the names \
                 there are. Trunkr asks the user first; this waits for their answer (up to \
                 about a minute) and says what came of it.",
             "inputSchema": {
@@ -972,8 +975,12 @@ fn hand_off_tool() -> Value {
         "description": "Offer the user to start another Claude Code session in a new Trunkr \
             pane beside this one that continues work from a brief you write. Use it when the \
             user wants another agent to take over or to work on part of the task beside you. \
-            The new session reads the brief once it is ready and works in the same folder as you, \
-            on the same branch: say in the brief which part and which files are its own. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
+            The new session reads the brief once it is ready. Without `folder` it works in the \
+            same folder as you, on the same branch: say in the brief which part and which files \
+            are its own. To let it work beside you without touching the same files, make a \
+            worktree for it first (git worktree add) and give that as `folder`: it then starts \
+            in a tab of its own there. Trunkr asks the user first; this waits for their answer \
+            (up to about a minute) and says what came of it and where the new pane is.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -982,6 +989,12 @@ fn hand_off_tool() -> Value {
                     "description": "Markdown for the new session: its goal, the current state, \
                         the open steps, the relevant files and the decisions made. Its first \
                         line is shown to the user."
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "Absolute path of the folder the new session works in: this \
+                        project's own folder or one of its worktrees, as git lists them. Left \
+                        out: your own folder"
                 }
             },
             "required": ["brief"],
@@ -1298,7 +1311,8 @@ pub fn instructions() -> String {
     }
     text.push_str(
         " When the user wants another agent to take over or to work on part of the task beside \
-        you, call hand_off with a brief for it.",
+        you, call hand_off with a brief for it, and with `folder` for one that works in a \
+        worktree of its own.",
     );
     text.push_str(
         " To make or change a Trunkr theme, call get_context for the themes folder and read \
@@ -1823,8 +1837,19 @@ pub(crate) fn invisible(c: char) -> bool {
 /// The longest brief `hand_off` takes, in characters: well inside what the pipe reads of a call.
 pub const MAX_BRIEF_CHARS: usize = 8 * 1024;
 
+/// `hand_off`'s arguments: its brief, and the folder the new session works in. Whether that is one
+/// of the project's is for the app to say.
+pub fn hand_off_args(
+    args: &Value,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Result<(String, Option<PathBuf>), String> {
+    let folder = args.get("folder").filter(|folder| !folder.is_null());
+    let folder = folder.map(|_| local_folder(args, "folder", is_dir)).transpose()?;
+    Ok((hand_off_brief(args)?, folder))
+}
+
 /// `hand_off`'s brief: text with something in it, at most [`MAX_BRIEF_CHARS`].
-pub fn hand_off_brief(args: &Value) -> Result<String, String> {
+fn hand_off_brief(args: &Value) -> Result<String, String> {
     let brief = args.get("brief").and_then(Value::as_str).map(str::trim).unwrap_or_default();
     if brief.is_empty() {
         return Err("`brief` is missing.".into());
@@ -2741,6 +2766,17 @@ mod tests {
         assert!(hand_off_brief(&json!({"brief": "# Add tests\u{202E}rsu\nx"})).is_err());
         assert!(hand_off_brief(&json!({"brief": "# Fine\r\nwith CRLF"})).is_ok());
         assert!(hand_off_brief(&json!({"brief": "x".repeat(MAX_BRIEF_CHARS + 1)})).is_err());
+        // The folder is optional, and like every other one absolute, on this disk and there.
+        let here = if cfg!(windows) { "C:\\code\\shop" } else { "/code/shop" };
+        let args =
+            |folder: Value| hand_off_args(&json!({"brief": "x", "folder": folder}), |_| true);
+        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), Ok(("x".into(), None)));
+        assert_eq!(args(Value::Null), Ok(("x".into(), None)));
+        assert_eq!(args(json!(here)), Ok(("x".into(), Some(here.into()))));
+        for bad in [json!("shop"), json!(""), json!("//server/share"), json!(7)] {
+            assert!(args(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(hand_off_args(&json!({"brief": "x", "folder": here}), |_| false).is_err());
         assert_eq!(is_tool(START_FORWARD), forwards);
         assert_eq!(is_tool(STOP_FORWARD), forwards);
         // #690: no port forwards, no add_port_forward.
