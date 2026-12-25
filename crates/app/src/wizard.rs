@@ -120,7 +120,7 @@ pub(crate) fn ask_bypass(
 ) {
     let body = "Claude Code then skips every permission question: any tool or command runs \
         without asking.";
-    trunkr_ui::confirm(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", answer);
+    trunkr_ui::agree(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", answer);
 }
 
 /// A target as a leaf stores it (`{kind, ...}`), and its name.

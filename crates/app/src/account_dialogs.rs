@@ -1221,7 +1221,7 @@ pub(crate) fn sign_out_other_devices(
 ) {
     let body = "Your other devices are signed out within minutes. This one stays signed in.";
     let title = "Sign out everywhere else?";
-    trunkr_ui::confirm(window, cx, title, body, "Sign out", "Cancel", move |yes, window, cx| {
+    trunkr_ui::agree(window, cx, title, body, "Sign out", "Cancel", move |yes, window, cx| {
         if !yes {
             return done(cx);
         }

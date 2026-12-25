@@ -308,10 +308,10 @@ pub fn window_focused(cx: &mut App) {
     }
 }
 
-/// Log out…, from the account menu and the Trunkr account page (#579, #580): it asks first.
+/// Log out…, from the account menu and the Account page (#579, #580): it asks first.
 pub fn ask_logout(window: &mut Window, cx: &mut App) {
     let body = "Sync pauses on this device.";
-    trunkr_ui::confirm(window, cx, "Log out?", body, "Log out", "Cancel", |yes, window, cx| {
+    trunkr_ui::agree(window, cx, "Log out?", body, "Log out", "Cancel", |yes, window, cx| {
         if yes {
             logout(window, cx);
         }
@@ -327,7 +327,7 @@ pub fn logout(window: &mut Window, cx: &mut App) {
         .spawn(cx, async move |cx| {
             if task.await == Some(false) {
                 cx.update(|window, cx| {
-                    toast_refused(window, cx, "Signed out. The server could not end the session")
+                    toast_refused(window, cx, "Signed out here. The server did not hear of it")
                 })
                 .ok();
             }
