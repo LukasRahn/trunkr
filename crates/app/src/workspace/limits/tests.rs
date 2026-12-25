@@ -259,8 +259,17 @@ fn opencodes_retries_are_one_limit(cx: &mut TestAppContext) {
     assert_eq!(lines(&view, cx), [said]);
     let full = cx.update(|_, cx| agents::full("opencode:system", cx)).expect("a mark");
     assert_eq!(full.until, until + HOUR);
+    // One of its tries went through, in the same turn.
+    std::thread::sleep(Duration::from_millis(5));
     set_info(&view, 2, PulseInfo { limit: false, ..tries(until) }, cx);
     assert_eq!(state(&view, cx), Some(AgentState::Working));
+    assert!(is_full("opencode:system", cx));
+    let done = PulseInfo { limit: false, status: Status::Done, ..tries(until) };
+    set_info(&view, 2, PulseInfo { failed: true, ..done.clone() }, cx);
+    assert!(is_full("opencode:system", cx), "it broke off");
+    set_info(&view, 2, PulseInfo { limit: false, ..tries(until) }, cx);
+    set_info(&view, 2, done, cx);
+    assert!(!is_full("opencode:system", cx), "it works there again");
 }
 
 /// The first character of the title is the state of the agent the pane was started with, and of no

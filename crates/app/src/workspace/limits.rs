@@ -48,6 +48,8 @@ pub(super) struct PaneLimit {
     /// What is told of the turn's end if no limit ended it.
     kept: Option<Notice>,
     met: Option<Met>,
+    /// When (ms) it last went on after a limit, which can be in the middle of a turn.
+    went_on: Option<u64>,
 }
 
 /// The agent stopped at the limit and has not worked since.
@@ -89,22 +91,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quit.under_way || !crate::pulse::enabled(cx) {
+        let moves = self.failover.contains_key(&pane);
+        if moves || self.quit.under_way || !crate::pulse::enabled(cx) {
             return;
         }
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.launch.ssh.is_none()) else { return };
         let gone = info.key == Some(Key::Idle)
             || info.status == Status::Exited && info.agent != Agent::Program;
         let works = info.status == Status::Working && !info.limit;
+        let now = epoch_now_ms();
         if (gone || works) && p.limit.over() {
+            p.limit.went_on = Some(now);
             cx.notify();
         }
-        let now = epoch_now_ms();
-        // When the turn that is over by now began.
+        // When the turn that is over by now began, or went on.
         let began = p.pulse.since.filter(|(state, _)| *state == AgentState::Working);
         let began = began.map(|(_, since)| {
             now.saturating_sub((mono_ms() as i64).saturating_sub(since).max(0) as u64)
         });
+        let began = began.map(|began| began.max(p.limit.went_on.unwrap_or(0)));
         match info.agent {
             Agent::Claude if info.limit => self.look_at_claude(pane, info, began, cx),
             Agent::OpenCode if info.limit => {
@@ -155,7 +160,8 @@ impl Workspace {
         began: SystemTime,
         cx: &mut Context<Self>,
     ) {
-        let Some(started) = self.panes.get(&pane).map(|p| p.started) else { return };
+        let staying = self.panes.get(&pane).filter(|_| !self.failover.contains_key(&pane));
+        let Some(started) = staying.map(|p| p.started) else { return };
         if let Some((home, turn)) = self.codex_look(pane, started, began) {
             self.look_for_end(pane, began, move || turn_end(&home, &turn), cx);
         }
