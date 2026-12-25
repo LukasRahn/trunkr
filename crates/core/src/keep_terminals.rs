@@ -38,17 +38,20 @@ impl KeepTerminals {
 }
 
 /// The body of "Keep terminals running?": the `kept` terminals, then what the quit ends anyway
-/// (`others`: sessions that run in no holder) and loses (`unsaved`), as "Quit Trunkr?" says it.
+/// (`others`: panes that run in no holder) and loses (`unsaved`), as "Quit Trunkr?" says it.
 pub fn keep_question(kept: usize, others: usize, unsaved: &[String]) -> String {
     let running = if kept == 1 {
         "1 terminal is running.".to_owned()
     } else {
         format!("{kept} terminals are running.")
     };
-    match quit_question(others, unsaved) {
-        Some(rest) => format!("{running} {rest}"),
-        None => running,
-    }
+    let others = match others {
+        0 => None,
+        1 => Some("1 more ends either way.".to_owned()),
+        n => Some(format!("{n} more end either way.")),
+    };
+    let lines = [Some(running), others, quit_question(0, unsaved)];
+    lines.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -72,9 +75,10 @@ mod tests {
     fn the_question_names_the_terminals_then_what_goes_anyway() {
         assert_eq!(keep_question(1, 0, &[]), "1 terminal is running.");
         assert_eq!(keep_question(3, 0, &[]), "3 terminals are running.");
+        assert_eq!(keep_question(1, 2, &[]), "1 terminal is running. 2 more end either way.");
         assert_eq!(
             keep_question(2, 1, &["notes.md".into()]),
-            "2 terminals are running. 1 running session will be terminated. \
+            "2 terminals are running. 1 more ends either way. \
              Unsaved changes in \u{201c}notes.md\u{201d} will be lost."
         );
     }

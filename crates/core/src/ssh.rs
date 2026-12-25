@@ -837,14 +837,14 @@ pub fn switch_confirm(target: Option<&str>, own_command: Option<&str>) -> (Strin
         );
     };
     let typed = if own_command.is_some_and(|c| !c.trim().is_empty()) {
-        " Its \u{26a1} Run on open command will be typed on the host after login."
+        " Its \u{26a1} Run on open command will be typed on the server after login."
     } else {
         ""
     };
     (
         "Connect via SSH".into(),
         format!(
-            "This pane restarts as an SSH session to \u{201c}{target}\u{201d}. Running processes in it will end.{typed}"
+            "This pane restarts as a login to \u{201c}{target}\u{201d}. Running processes in it will end.{typed}"
         ),
         "Connect".into(),
     )
@@ -1970,7 +1970,9 @@ mod ref_tests {
         assert_eq!((title.as_str(), ok.as_str()), ("Connect via SSH", "Connect"));
         assert!(body.contains("\u{201c}web\u{201d}") && !body.contains("typed"));
         assert!(
-            switch_confirm(Some("web"), Some("htop")).1.ends_with("typed on the host after login.")
+            switch_confirm(Some("web"), Some("htop"))
+                .1
+                .ends_with("typed on the server after login.")
         );
         assert!(!switch_confirm(Some("web"), Some("  ")).1.contains("typed"));
     }

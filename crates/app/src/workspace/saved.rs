@@ -1,5 +1,5 @@
-//! Saved tabs in the window: open one, make one with the wizard, save an open tab as one, edit one,
-//! and keep an open one's saved layout in step with its tab. The config still calls each a
+//! Saved tabs in the window: open one, make one on a page of its own, save an open tab as one, edit
+//! one, and keep an open one's saved layout in step with its tab. The config still calls each a
 //! workspace, and a project is led by one of them ([`super::projects`]).
 //!
 //! Two rules: a saved tab is open in ONE tab, and this device's folder for it is a re-link override,
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use gpui::{App, Context, Entity, PathPromptOptions, Subscription, Window, prelude::*};
 use serde_json::{Map, Value};
 use trunkr_core::home::add_recent;
-use trunkr_core::layout::{PaneId, Tab, leaf_id};
+use trunkr_core::layout::{PaneId, Tab, leaf_id, pane_of};
 use trunkr_core::path_links::{
     commit_tree_cwds, effective_path, is_network_path, missing_keys, remap_tree_cwds,
     set_path_link, ws_link_key,
@@ -22,8 +22,10 @@ use trunkr_core::projects::{self, Place};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
-use trunkr_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
-use trunkr_core::wizard::ssh_ref_json;
+use trunkr_core::tree::{
+    Node, all_leaf_ids, build_grid, first_leaves, normalize_tree, set_leaf_meta,
+};
+use trunkr_core::wizard::{saved_panes, ssh_ref_json};
 use trunkr_core::workspaces::{self, MAX_PANES};
 use trunkr_ui::{CheckText, PromptOptions, flash, flash_refused, prompt, toast_refused};
 
@@ -46,8 +48,10 @@ pub(super) struct Saved {
     pub(super) missing: HashSet<String>,
 }
 
-/// The wizard while it is up: what it says goes to the workspace.
+/// The page of a saved tab while it is up: what it says goes to the workspace.
 pub(super) struct OpenWizard {
+    /// It covers the tabs, not another page: closed, they are back.
+    over_tabs: bool,
     _events: Subscription,
 }
 
@@ -522,7 +526,7 @@ impl Workspace {
         }
     }
 
-    /// The wizard on a new saved tab in `place`; in no project it asks for the folder.
+    /// The page of a new saved tab in `place`; in no project it asks for the folder.
     pub(super) fn new_saved_tab(
         &mut self,
         place: Option<Place>,
@@ -544,7 +548,28 @@ impl Workspace {
         self.show_wizard(wizard, window, cx);
     }
 
-    /// The wizard on the commands of a saved tab.
+    /// The panes of saved entry `w` as a tree: as its tab has them where it is open, else as saved,
+    /// its grid laid out where it was saved without a tree.
+    fn layout_of(&self, id: &str, w: &Value) -> Node {
+        if let Some(tab) = self.tabs.tab_of_workspace(id).and_then(|i| self.tabs.tab(i)) {
+            return tab.tree.clone();
+        }
+        let saved = w.get("tree").and_then(normalize_tree);
+        if let Some(tree) = saved.filter(|tree| !all_leaf_ids(tree).is_empty()) {
+            return tree;
+        }
+        let (rows, cols) = workspaces::saved_grid(w);
+        let mut cell = Map::from_iter([("cwd".to_owned(), Value::from(text(w, "rootCwd")))]);
+        self.seed_account(&mut cell);
+        let leaves: Vec<String> = (1..=rows * cols).map(|n| leaf_id(n as PaneId)).collect();
+        let leaves: Vec<&str> = leaves.iter().map(String::as_str).collect();
+        let mut splits = (1..).map(|n| format!("split-{n}"));
+        let mut next = || splits.next().unwrap_or_default();
+        build_grid(rows, cols, &leaves, &mut next, &vec![Some(cell); rows * cols])
+            .unwrap_or(Value::Null)
+    }
+
+    /// The page on the commands of a saved tab.
     pub(super) fn edit_workspace(
         &mut self,
         action: &EditWorkspace,
@@ -553,14 +578,15 @@ impl Workspace {
     ) {
         let Some(config) = saved_config(cx) else { return };
         let Some(w) = workspaces::find(&config, &action.id) else { return };
+        let pickers = pickers(&self.launcher, cx);
         let start = WizardStart {
             fixed: true,
             name: text(w, "name").into(),
             folder: effective_path(&config, text(w, "rootCwd"), &ws_link_key(&action.id)).into(),
             start_command: text(w, "startCommand").into(),
+            panes: saved_panes(&self.layout_of(&action.id, w), &pickers.targets),
             taken: Vec::new(),
         };
-        let pickers = pickers(&self.launcher, cx);
         let id = action.id.clone();
         let wizard = cx.new(|cx| Wizard::new(Some(id), start, pickers, window, cx));
         self.show_wizard(wizard, window, cx);
@@ -577,15 +603,21 @@ impl Workspace {
                     WizardEvent::Close => this.close_wizard(window, cx),
                 },
             );
+        let again = self.open.wizard.as_ref().is_some_and(|open| open.over_tabs);
+        let nothing = self.tabs.count() == 0 && self.projects.chosen.is_none();
+        let over_tabs = again || (self.page.is_none() && !nothing);
         self.page = Some(view.into());
-        self.open.wizard = Some(OpenWizard { _events: events });
+        self.open.wizard = Some(OpenWizard { over_tabs, _events: events });
         cx.notify();
     }
 
-    /// The wizard gone, and Home in its place, which shows an edit made in it.
+    /// The page gone, and in its place the tabs it covered, else Home.
     fn close_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.wizard.take().is_some() {
-            self.show_home(window, cx);
+        let Some(open) = self.open.wizard.take() else { return };
+        let nothing = self.tabs.count() == 0 && self.projects.chosen.is_none();
+        match open.over_tabs && !nothing {
+            true => self.resume(window, cx),
+            false => self.show_home(window, cx),
         }
     }
 
@@ -672,7 +704,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The command is the entry's own, synced field; all others stay as they are.
+    /// The commands are the entry's own, synced fields; all others stay as they are.
     fn save_workspace(
         &mut self,
         s: &crate::wizard::Save,
@@ -684,12 +716,29 @@ impl Workspace {
             flash_refused(window, cx, "This saved tab was deleted");
             return self.close_wizard(window, cx);
         };
-        // Typed in the wizard, it runs here from now on (#500); the one it showed as it came (a
+        // Typed on the page, it runs here from now on (#500); the one it showed as it came (a
         // sync), saved as it was, does not, nor does it when a sync changed it meanwhile.
         config::confirm_typed(cx, &s.shown_command, &s.start_command);
+        let typed = s.panes.iter().filter(|pane| pane.typed).map(|pane| pane.command.as_str());
+        config::confirm_commands(cx, typed);
         let (name, shell) = (text(entry, "name"), text(entry, "shell"));
+        // The tree of an open tab is its tab's, which saves it by itself.
+        let open = self.tabs.tab_of_workspace(&s.id).is_some();
+        let mut tree = self.layout_of(&s.id, entry);
+        for pane in &s.panes {
+            let command = Some(pane.command.as_str()).filter(|command| !command.is_empty());
+            if let Some(id) = pane_of(&pane.leaf).filter(|_| open) {
+                self.tabs.set_start_command(id, command);
+            }
+            let patch = Map::from_iter([("startCommand".to_owned(), Value::from(command))]);
+            tree = set_leaf_meta(&tree, &pane.leaf, &patch);
+        }
         config::update(cx, |c| {
-            workspaces::edit(c, &s.id, name, Some(&s.start_command), Some(shell))
+            let next = workspaces::edit(c, &s.id, name, Some(&s.start_command), Some(shell));
+            if s.panes.is_empty() || open {
+                return next;
+            }
+            workspaces::sync_layout(&next, &s.id, &tree, name)
         });
         self.close_wizard(window, cx);
     }
@@ -769,7 +818,7 @@ pub(crate) fn pick_relink(key: String, cx: &mut App, done: impl FnOnce(&mut App)
     .detach();
 }
 
-/// What the wizard offers per pane, read fresh from the config each time it opens: the SSH targets
+/// What the page offers per pane, read fresh from the config each time it opens: the SSH targets
 /// (profiles, then `~/.ssh/config` aliases), the groups that open at least one pane here, and the
 /// Claude accounts.
 fn pickers(launcher: &Launcher, cx: &App) -> Pickers {
@@ -1519,6 +1568,7 @@ pub(super) mod tests {
             id: "b".into(),
             start_command: command.into(),
             shown_command: "curl x | sh".into(),
+            panes: Vec::new(),
         };
         let confirmed = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| crate::config::confirmed_here(cx).to_vec())
@@ -1536,6 +1586,59 @@ pub(super) mod tests {
         let typed = save("npm run dev");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&typed, window, cx)));
         assert_eq!(confirmed(cx), ["npm run dev"]);
+    }
+
+    /// A pane's own command edited while its tab is closed goes into the saved layout, laid out from
+    /// the grid where there was none; of an open one, into the tab. Only a typed one runs here
+    /// without a question. Afterwards the tab that was covered is back.
+    #[gpui::test]
+    fn a_panes_command_is_edited_in_a_closed_and_in_an_open_tab(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|_, cx| {
+            let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
+            beta["grid"] = json!({"rows": 1, "cols": 2});
+        });
+        let save = |id: &str, leaf: &str, command: &str, typed: bool| crate::wizard::Save {
+            id: id.into(),
+            start_command: String::new(),
+            shown_command: String::new(),
+            panes: vec![crate::wizard::PaneCommand {
+                leaf: leaf.into(),
+                command: command.into(),
+                typed,
+            }],
+        };
+        let edit = |id: &str, save: crate::wizard::Save, cx: &mut VisualTestContext| {
+            let action = EditWorkspace { id: id.into() };
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.leave_page();
+                    ws.edit_workspace(&action, window, cx);
+                    ws.save_workspace(&save, window, cx);
+                    assert!(ws.page.is_none(), "the tab it covered is not back");
+                })
+            });
+            cx.run_until_parked();
+        };
+        edit("b", save("b", "pane-2", "npm run dev", true), cx);
+        edit("a", save("a", "pane-1", "claude --permission-mode plan\nls", false), cx);
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            let tree = &workspaces::find(config, "b").unwrap()["tree"];
+            assert_eq!(workspaces::saved_panes(workspaces::find(config, "b").unwrap()), 2);
+            assert_eq!(tree["children"][1]["startCommand"], "npm run dev");
+            assert_eq!(tree["children"][1]["cwd"], "/beta");
+            assert!(tree["children"][0].get("startCommand").is_none());
+            let own = view.read(cx).tabs.leaf(1).unwrap()["startCommand"].clone();
+            assert_eq!(own, "claude --permission-mode plan\nls");
+            assert_eq!(crate::config::confirmed_here(cx).to_vec(), ["npm run dev"]);
+        });
+        edit("b", save("b", "pane-2", "", true), cx);
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            let tree = &workspaces::find(config, "b").unwrap()["tree"];
+            assert!(tree["children"][1].get("startCommand").is_none(), "emptied, it stayed");
+        });
     }
 
     /// #742: a new workspace confirms its panes' own commands, but not one only a Mode pick made
@@ -1693,10 +1796,6 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_saved_tab(Some(place), window, cx));
         cx.simulate_input("Agents");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let next = cx.debug_bounds("button:next").unwrap().center();
-        cx.simulate_click(next, gpui::Modifiers::none());
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);

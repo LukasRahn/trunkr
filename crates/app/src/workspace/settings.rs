@@ -7,8 +7,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
+    Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    FontWeight, KeyBinding, MouseButton, MouseDownEvent, Point, ScrollHandle, SharedString,
     Stateful, Subscription, Task, WeakEntity, WeakFocusHandle, Window, actions, div, prelude::*,
     px, relative,
 };
@@ -230,8 +230,6 @@ pub(super) enum SettingsEvent {
 
 pub(super) struct SettingsPanel {
     focus: FocusHandle,
-    /// Where the categories were drawn last frame, for the tour.
-    nav_spot: Rc<Cell<Bounds<Pixels>>>,
     /// Where the focus was before the panel took it.
     restore: Option<WeakFocusHandle>,
     /// The page shown.
@@ -287,9 +285,7 @@ pub(super) fn config_of(cx: &App) -> Option<&Config> {
 }
 
 impl SettingsPanel {
-    /// `nav_spot` learns where the categories are drawn, for the tour's Settings step.
     pub(super) fn new(
-        nav_spot: Rc<Cell<Bounds<Pixels>>>,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -380,7 +376,6 @@ impl SettingsPanel {
         ];
         SettingsPanel {
             focus,
-            nav_spot,
             restore,
             cat: Cat::Terminal,
             scroll: ScrollHandle::new(),
@@ -568,8 +563,6 @@ impl SettingsPanel {
         let mut nav = div()
             .id("settings-nav")
             .overflow_y_scroll()
-            .relative()
-            .child(super::onboarding::probe(&self.nav_spot))
             .flex()
             .flex_col()
             .flex_none()
@@ -840,12 +833,11 @@ impl Workspace {
             .settings_page
             .filter(|page| SettingsPanel::cats(cx).contains(page))
             .unwrap_or(Cat::Terminal);
-        let spot = self.onboarding.spots.settings_nav.clone();
         let workspace = cx.entity().downgrade();
         let forwards = self.open.forwards.clone();
         // Through `show_cat`, so the page's own setup runs (Admin loads, Discord's line follows).
         let panel = cx.new(|cx| {
-            let mut panel = SettingsPanel::new(spot, workspace, window, cx);
+            let mut panel = SettingsPanel::new(workspace, window, cx);
             panel.forwards = forwards;
             panel.show_cat(page, cx);
             panel
@@ -999,20 +991,6 @@ impl Workspace {
         let index = self.tabs.active_index();
         self.tabs.rename_tab(index, &format!("{} \u{b7} {}", to.def.name, to.name));
         self.activate(pane, window, cx);
-    }
-
-    /// The tour's Settings step shows the real panel; every other step and the tour's end close it.
-    pub(super) fn set_settings_open(
-        &mut self,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match &self.open.settings {
-            None if open => self.open_settings(&OpenSettings, window, cx),
-            Some((panel, _)) if !open => panel.update(cx, |panel, cx| panel.close(cx)),
-            _ => {}
-        }
     }
 
     /// The content, and the panel over it while it is open. Beside the overlay layer, not above

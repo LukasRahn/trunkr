@@ -22,15 +22,18 @@ use super::{CLEAR, Home, section_title};
 
 /// The record in the data folder: device-local, never synced.
 const FILE: &str = "activity-days.json";
+/// A day's square, and as far as it grows where a whole year has room to spare.
 const CELL: f32 = 10.0;
+const CELL_MAX: f32 = 14.0;
 const GAP: f32 = 3.0;
 /// A year and the week it began in.
 const MAX_WEEKS: u32 = 53;
+/// The calendar at its widest.
+pub(super) const WIDEST: f32 = MAX_WEEKS as f32 * (CELL_MAX + GAP) - GAP;
 /// How strong the text colour is on a day of each shade, 1 to 4.
 const SHADES: [f32; 4] = [0.3, 0.5, 0.75, 1.0];
 const STREAK_TIP: &str = "Days in a row with Claude Code: now, and the most so far";
 const PICKED_TIP: &str = "Show every project and folder again (Esc)";
-const NOTHING: &str = "No Claude Code sessions on this device yet.";
 /// How long Home opens go without a read after one.
 const READ_AGAIN_MS: u64 = 5 * 60_000;
 
@@ -185,28 +188,24 @@ impl Home {
         cx.notify();
     }
 
-    /// The calendar `width` wide: as many weeks as fit, up to a year, today's last. Nothing before
-    /// the first read on this device has ended.
+    /// The calendar `width` wide: as many weeks as fit, up to a year, today's last. `None` where
+    /// Claude Code never worked; the first read on this device keeps its place until that is known,
+    /// so no list moves under the pointer.
     pub(super) fn render_calendar(
         &self,
         width: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let record = cx.try_global::<Activity>()?.record.clone()?;
-        if record.read_at <= 0.0 && record.days.is_empty() {
+        let activity = cx.try_global::<Activity>()?;
+        let record = activity.record.clone()?;
+        if !activity.reading && !record.days.values().any(Day::active) {
             return None;
         }
         let title = section_title("Activity", None, t);
-        if !record.days.values().any(Day::active) {
-            let note = div()
-                .debug_selector(|| "home-calendar-empty".into())
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_faint));
-            return Some(div().flex_none().mb(px(22.0)).child(title).child(note.child(NOTHING)));
-        }
         let today = Local::now().date_naive();
         let weeks = (((width + GAP) / (CELL + GAP)).floor() as u32).clamp(1, MAX_WEEKS);
+        let size = ((width + GAP) / weeks as f32 - GAP).floor().clamp(CELL, CELL_MAX);
         let first = days::first_monday(today, weeks);
         let steps = days::shade_steps(record.days.range(first..=today).map(|(_, d)| d));
         let (now, best) = days::streaks(&record.days, today);
@@ -222,10 +221,10 @@ impl Home {
                 let date = first + Duration::days(i64::from(week * 7 + weekday));
                 let cell = (date <= today).then(|| {
                     let day = record.days.get(&date);
-                    self.cell(date, day, days::shade(day, steps), t, cx)
+                    self.cell(date, day, days::shade(day, steps), size, t, cx)
                 });
                 column =
-                    column.child(cell.unwrap_or_else(|| div().size(px(CELL)).into_any_element()));
+                    column.child(cell.unwrap_or_else(|| div().size(px(size)).into_any_element()));
             }
             grid = grid.child(column);
         }
@@ -234,7 +233,7 @@ impl Home {
             months = months.child(
                 div()
                     .absolute()
-                    .left(px(week as f32 * (CELL + GAP)))
+                    .left(px(week as f32 * (size + GAP)))
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint))
                     .child(name),
@@ -242,7 +241,7 @@ impl Home {
         }
         let title = title.child(div().flex_1()).child(right);
         // As wide as the grid, so the streak line ends where the weeks do.
-        let block = div().flex_none().w(px(weeks as f32 * (CELL + GAP) - GAP)).mb(px(22.0));
+        let block = div().flex_none().w(px(weeks as f32 * (size + GAP) - GAP)).mb(px(22.0));
         Some(block.child(title).child(months).child(grid))
     }
 
@@ -253,6 +252,7 @@ impl Home {
         date: NaiveDate,
         day: Option<&Day>,
         shade: u8,
+        size: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -262,7 +262,7 @@ impl Home {
         let square = div()
             .id(gpui::ElementId::Name(format!("home-day-{id}").into()))
             .debug_selector(move || format!("home-day-{id}"))
-            .size(px(CELL))
+            .size(px(size))
             .rounded(trunkr_ui::rpx(2.0))
             .border_1()
             .border_color(hsla(if picked { ring } else { CLEAR }))
@@ -450,16 +450,16 @@ mod tests {
         assert_eq!(at(cx), before, "let go");
     }
 
-    /// #677: WHEN there are no transcripts THEN the calendar says so in one line; before the
-    /// first read on this device has ended it shows nothing.
+    /// Where Claude Code never worked there is no calendar of empty squares; its place is kept until
+    /// the first read says so.
     #[gpui::test]
-    fn no_sessions_say_so_in_one_line(cx: &mut TestAppContext) {
+    fn without_a_day_of_work_there_is_no_calendar(cx: &mut TestAppContext) {
         let (_, cx) = home_with(Record { days: BTreeMap::new(), read_at: 1.0 }, cx);
-        assert!(cx.debug_bounds("home-calendar-empty").is_some());
-        assert!(cx.debug_bounds("home-streak").is_none());
-        cx.update(|_, cx| cx.set_global(Activity::default()));
+        assert!(cx.debug_bounds(square(Local::now().date_naive())).is_some());
+        cx.update(|_, cx| cx.global_mut::<Activity>().reading = false);
         draw(cx);
-        assert!(cx.debug_bounds("home-calendar-empty").is_none());
+        assert!(cx.debug_bounds(square(Local::now().date_naive())).is_none());
+        assert!(cx.debug_bounds("home-streak").is_none());
     }
 
     #[test]

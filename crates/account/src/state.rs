@@ -51,14 +51,6 @@ pub struct AuthState {
 /// What Premium unlocks: the server's list, mirrored. More can join later.
 pub const PREMIUM_FEATURES: [&str; 1] = ["sync"];
 
-/// A Premium feature as the app names it.
-pub fn premium_feature_name(feature: &str) -> &str {
-    match feature {
-        "sync" => "Settings Sync",
-        other => other,
-    }
-}
-
 /// An account's Premium (#636): the server decides, the app shows it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Premium {
@@ -155,14 +147,6 @@ mod tests {
         assert_eq!(s.status, AuthStatus::LoggedIn);
         assert_eq!(s.email.as_deref(), Some("a@b.de"));
         assert_eq!(s.id, Some(1), "the ticket's user id");
-    }
-
-    /// #695: the card that names them must not print a wire id.
-    #[test]
-    fn every_premium_feature_has_a_name() {
-        for feature in PREMIUM_FEATURES {
-            assert_ne!(premium_feature_name(feature), feature);
-        }
     }
 
     #[test]

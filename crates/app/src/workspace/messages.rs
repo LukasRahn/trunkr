@@ -314,12 +314,11 @@ impl Workspace {
     }
 
     /// No message's time passes unseen: it stands while the window is behind another or something
-    /// lies over them (Settings, a dialog, the welcome card, the boot screen).
+    /// lies over them (Settings, a dialog, the boot screen).
     fn hold_messages(&mut self, window: &Window, cx: &mut Context<Self>) {
         let held = !window.is_window_active()
             || self.open.settings.is_some()
             || self.overlay.read(cx).dialog_count() > 0
-            || self.onboarding.covers()
             || self.boot == super::Boot::Showing;
         self.messages.stack.hold(held, mono_ms());
         let next = self.messages.stack.next_deadline();
@@ -616,7 +615,7 @@ impl Workspace {
         let cards = panes.iter().filter_map(|id| self.drags.pane_bounds.get(id));
         let cards = cards.map(|spot| spot.bounds.get()).filter(|b| !b.is_empty());
         let headers = cards.map(|b| Bounds::new(b.origin, gpui::size(b.size.width, high)));
-        headers.chain([self.onboarding.spots.strip.get()]).collect()
+        headers.chain([self.strip_at.get()]).collect()
     }
 
     /// The panes whose agent needs the user, the one that has waited longest first.
@@ -775,6 +774,7 @@ mod tests {
         activate, activate_window, ask_approval, click_on, draw, set_info, set_status, setup,
     };
     use super::*;
+    use crate::workspace::settings::{OpenSettings, SettingsEvent};
     use gpui::{Entity, TestAppContext, VisualTestContext, point};
     use trunkr_core::shell::PaneLaunch;
     use trunkr_pulse::{PulseInfo, Status};
@@ -1080,7 +1080,12 @@ mod tests {
         };
         let settings = |open: bool, cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
-                view.update(cx, |ws, cx| ws.set_settings_open(open, window, cx));
+                view.update(cx, |ws, cx| match &ws.open.settings {
+                    Some((panel, _)) if !open => {
+                        panel.update(cx, |_, cx| cx.emit(SettingsEvent::Closed))
+                    }
+                    _ => ws.open_settings(&OpenSettings, window, cx),
+                });
             });
             draw(cx);
             cx.update(|_, cx| assert_eq!(view.read(cx).open.settings.is_some(), open));

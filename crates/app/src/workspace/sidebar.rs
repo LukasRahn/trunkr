@@ -70,6 +70,8 @@ pub(super) struct SidebarState {
     pub(super) dragged: Option<f32>,
     /// Its own width in the window as it is.
     own_width: f32,
+    /// Where it was drawn last.
+    at: Rc<Cell<Bounds<Pixels>>>,
     /// Where the list is scrolled to.
     scroll: gpui::ScrollHandle,
     /// Where the row of what the user is in was drawn last, what the list last brought into view,
@@ -100,6 +102,7 @@ impl SidebarState {
             wide: None,
             dragged: chosen_sidebar_width(width),
             own_width: trunkr_core::sidebar::SIDEBAR_WIDTH,
+            at: Rc::default(),
             scroll: gpui::ScrollHandle::new(),
             active_row: Rc::default(),
             in_view: Cell::new(None),
@@ -225,7 +228,7 @@ impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
-        let rail = Rail { t, column: self.onboarding.spots.sidebar.clone() };
+        let rail = Rail { t, column: self.sidebar.at.clone() };
         let rows = rail_list()
             .children(self.project_rows(&tabs, &rail, cx))
             .children(self.other_tabs(&tabs, &rail, cx))
@@ -239,14 +242,10 @@ impl Workspace {
         let end = goes_on.then(|| fade_out(&t));
         let library =
             Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
-        let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(
-            div()
-                .relative()
-                .child(super::onboarding::probe(&self.onboarding.spots.account))
-                .child(account_button(&rail, cx)),
-        );
+        let account = account_button(&rail, cx);
+        let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(account);
         takes_folders(rail_card(&t, cx), &t, cx)
-            .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
+            .child(super::onboarding::probe(&rail.column))
             .child(div().relative().flex_1().min_h(px(0.0)).child(list).children(end))
             .child(foot)
     }

@@ -432,7 +432,6 @@ fn bind_all_keys(cx: &mut App) {
     cx.bind_keys(workspace::memory_bindings());
     cx.bind_keys(workspace::project_bindings());
     cx.bind_keys(settings);
-    cx.bind_keys(workspace::onboarding::bindings());
     // The chords that work from any pane, a browser pane's page with the keyboard included.
     let actions = trunkr_core::keybindings::ACTIONS.iter().map(|def| def.action);
     let anywhere = actions.filter(|a| key_action(*a).is_some_and(|(_, at)| at == "Workspace"));
@@ -644,11 +643,15 @@ fn main() {
             resume::Resumes::plan(&config.config, s.sessions.clone(), left.unwrap_or_default())
         });
         let start = (&launcher, profiles.as_slice(), resumes.as_ref(), &config.config);
-        start_panes(saved, options.panes as PaneId, &own, start, palette)
+        // The user's own window opens on Home where there is nothing to come back to; a run that
+        // measures or tests has panes to look at.
+        let fresh = if own_session { 0 } else { options.panes as PaneId };
+        start_panes(saved, fresh, &own, start, palette)
     });
-    if start.as_ref().is_some_and(|(tabs, _)| tabs.iter().all(|t| layout::panes(t).is_empty())) {
-        // Nothing to show: no shell started and no browser pane is left, and a window of none
-        // is no use.
+    let paneless =
+        |(tabs, _): &(Tabs, _)| tabs.iter().all(|t| layout::panes(t).is_empty()) && !own_session;
+    if start.as_ref().is_some_and(paneless) {
+        // Such a run without a pane has nothing to look at.
         std::process::exit(1);
     }
     timing::mark("shells-started");
@@ -785,7 +788,8 @@ type Start<'a> =
     (&'a launch::Launcher, &'a [serde_json::Value], Option<&'a resume::Resumes>, &'a Config);
 
 /// The tabs to open and a shell for each of their panes: the saved session, or else one tab of
-/// `count` panes with the picks `own`. A pane whose shell does not start says why in its place.
+/// `count` panes with the picks `own`, none for 0. A pane whose shell does not start says why in
+/// its place.
 fn start_panes(
     saved: Option<session::Restored>,
     count: PaneId,
@@ -799,9 +803,11 @@ fn start_panes(
         if started.0.iter().any(|tab| !layout::panes(tab).is_empty()) {
             return started;
         }
-        // Not one pane of the session could even say why it did not start (no pty): a fresh
-        // pane, or the app would never start again.
-        log::error!("no pane of the saved session could start; opening a new one");
+        // Not one pane of the session could even say why it did not start (no pty).
+        log::error!("no pane of the saved session could start");
+    }
+    if count == 0 {
+        return (Tabs::empty(), Vec::new());
     }
     let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
     // Fresh panes resume nothing.

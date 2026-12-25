@@ -85,7 +85,7 @@ pub(super) fn add_to_codex(window: &mut Window, cx: &mut App) {
     let said = crate::agent_tools::add_tools_to_codex().map(|written| {
         let file = written.file.display();
         match written.changed {
-            true => format!("Added to {file}: new Codex sessions get the tools"),
+            true => format!("Added to {file}: Codex has the tools from its next start"),
             false => format!("{file} has Trunkr's tools already"),
         }
     });
@@ -1630,7 +1630,7 @@ impl Workspace {
         true
     }
 
-    /// Whether something of the app lies over the questions (#951): a dialog, a menu, the tour or
+    /// Whether something of the app lies over the questions (#951): a dialog, a menu or
     /// the boot screen takes the click meant for them, and the picker and the prompt list may
     /// cover the stack.
     fn asks_covered(&self, cx: &App) -> bool {
@@ -1639,7 +1639,6 @@ impl Workspace {
             || overlay.menu_open()
             || self.open.picker.is_some()
             || self.open.prompts.is_some()
-            || self.onboarding.focus().is_some()
             || self.boot != super::Boot::Gone
     }
 
@@ -2204,7 +2203,7 @@ impl Workspace {
             Card::HandOff { path, cwd, title, .. } => {
                 // Without Pulse nothing would see the new agent ready, and it would never hear.
                 if !crate::pulse::enabled(cx) {
-                    return Err("Not started: Pulse is off".into());
+                    return Err("Not started: Agent status is off".into());
                 }
                 // Gone since the ask: it would start beside the asking agent, in that one's files.
                 if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
@@ -2837,7 +2836,7 @@ impl Workspace {
     ) {
         use trunkr_pulse::handoff::HANDOFFS_DIR;
         if !crate::pulse::enabled(cx) {
-            let why = "Trunkr's Pulse is off: it could not tell when a new agent is ready.";
+            let why = "Trunkr's Agent status is off: it could not tell when a new agent is ready.";
             return self.refuse(pane, &reply, why);
         }
         if !self.panes.contains_key(&pane) || self.tabs.tab_of(pane).is_none() {
@@ -7759,7 +7758,7 @@ pub(super) mod tests {
         };
         cx.update(|_, cx| view.read(cx).launcher.agent_tools().unwrap().mark_asking(1));
         let off = done(&view, hand("# Fix login"), cx);
-        assert!(off.is_error && off.text.contains("Pulse is off"), "{off:?}");
+        assert!(off.is_error && off.text.contains("Agent status is off"), "{off:?}");
         assert!(!asking(&view, 1, cx), "refused: the question is free");
         cx.update(|_, cx| {
             let config = data.path().join(trunkr_core::names::CONFIG_FILE);
@@ -9400,7 +9399,7 @@ steps"
         send(&view, ToolRequest::RunInPane { pane: beside, command, cwd, reply: noreply() }, cx);
         click_of(beside, "Run", cx);
         let stale = asked(&view, close(1, Some("tab 2")), cx);
-        let two = "This tab has 2 running sessions that will be terminated.".to_owned();
+        let two = "2 terminals will end.".to_owned();
         let asks = format!("Close tab {}?", shown(cx));
         assert_eq!(card_up(&view, cx), (asks, plain(vec![two]), "Close"));
         // Gone before the click: nothing else closes.
@@ -9554,7 +9553,7 @@ steps"
         assert_eq!(after, before, "the Files pane lost its terminal's folder");
     }
 
-    /// #627: a tab's card says how many running sessions end with it, and whether it is a saved
+    /// #627: a tab's card says how many terminals end with it, and whether it is a saved
     /// one; a pane's, what the agent started there.
     #[test]
     fn a_close_card_says_what_ends() {
@@ -9564,7 +9563,7 @@ steps"
         assert_eq!((title.as_str(), lines.len(), act), ("Close tab Api?", 0, "Close"));
         let (title, lines, _) = card_text(&tab(true, 2));
         assert_eq!(title, "Close saved tab Api?");
-        assert_eq!(lines, ["This tab has 2 running sessions that will be terminated."]);
+        assert_eq!(lines, ["2 terminals will end."]);
         let pane =
             |command| Card::ClosePane { target: 2, name: "Build".into(), command, place: None };
         assert_eq!(card_text(&pane(None)), ("Close pane Build?".into(), vec![], "Close"));

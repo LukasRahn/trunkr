@@ -1,9 +1,7 @@
 //! The Home page's lists, search and keyboard. Two columns side by side, Projects and Recent
 //! folders; a selection is a column and an index into what that column shows right now.
 
-use crate::layout::Rect;
 use crate::projects::Project;
-use crate::tree;
 use crate::workspaces;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -174,17 +172,9 @@ pub fn age(at_ms: u64, now_ms: u64) -> Option<String> {
     })
 }
 
-/// What Resume brings back, on its row: "3 tabs", and the Claude sessions it continues (#1224).
-pub fn resume_hint(tabs: usize, sessions: usize) -> String {
-    if tabs == 0 {
-        return "previous tabs & folders".into();
-    }
-    let plural = |n: usize| if n == 1 { "" } else { "s" };
-    let tabs_text = format!("{tabs} tab{}", plural(tabs));
-    match sessions {
-        0 => tabs_text,
-        n => format!("{tabs_text} · {n} Claude session{}", plural(n)),
-    }
+/// What Resume brings back, on its row: "3 tabs".
+pub fn resume_hint(tabs: usize) -> String {
+    format!("{tabs} tab{}", if tabs == 1 { "" } else { "s" })
 }
 
 /// `config` with `path` at the front of its recents, once, at most `max`.
@@ -195,64 +185,6 @@ pub fn add_recent(config: &Map<String, Value>, path: &str, max: usize) -> Map<St
     let mut next = config.clone();
     next.insert("recents".into(), Value::Array(list));
     next
-}
-
-/// One cell of a saved tab's layout preview, in fractions of the preview.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Thumb {
-    pub rect: Rect,
-    /// An SSH pane, drawn in the accent.
-    pub ssh: bool,
-}
-
-/// The most cells a preview draws: an absurd grid stays a preview.
-pub const THUMB_CELLS: usize = 24;
-
-/// The preview of saved tab `w`: its saved tree (normalized first, as every stored tree is), or for
-/// an entry from before trees its `rows × cols` grid, row by row. Only `direction: "row"` lays
-/// children side by side.
-pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
-    fn walk(node: &Value, area: Rect, out: &mut Vec<Thumb>) {
-        if tree::is_leaf(node) {
-            out.push(Thumb { rect: area, ssh: node.get("ssh").is_some() });
-            return;
-        }
-        let row = node.get("direction").and_then(Value::as_str) == Some("row");
-        let mut at = 0.0;
-        for (child, part) in tree::children(node).iter().zip(tree::sizes(node)) {
-            let part = part as f32;
-            let rect = if row {
-                Rect { x: area.x + at * area.w, w: part * area.w, ..area }
-            } else {
-                Rect { y: area.y + at * area.h, h: part * area.h, ..area }
-            };
-            walk(child, rect, out);
-            at += part;
-        }
-    }
-    let mut out = Vec::new();
-    match w.get("tree").filter(|t| t.is_object()).and_then(tree::normalize_tree) {
-        Some(tree) => walk(&tree, Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, &mut out),
-        None => {
-            // Capped: rows past it with no column would still be counted out one by one.
-            let n =
-                |key: &str| w["grid"][key].as_u64().unwrap_or(0).min(THUMB_CELLS as u64) as usize;
-            let (rows, cols) = (n("rows"), n("cols"));
-            let cell = |r: usize, c: usize| Thumb {
-                rect: Rect {
-                    x: c as f32 / cols as f32,
-                    y: r as f32 / rows as f32,
-                    w: 1.0 / cols as f32,
-                    h: 1.0 / rows as f32,
-                },
-                ssh: false,
-            };
-            let cells = (0..rows).flat_map(|r| (0..cols).map(move |c| cell(r, c)));
-            out.extend(cells.take(THUMB_CELLS));
-        }
-    }
-    out.truncate(THUMB_CELLS);
-    out
 }
 
 /// Lowercase and one kind of separator, so `c:/users` finds `C:\Users`.
@@ -628,12 +560,9 @@ mod tests {
     }
 
     #[test]
-    fn the_resume_hint_counts_tabs_and_claude_sessions() {
-        assert_eq!(resume_hint(1, 0), "1 tab");
-        assert_eq!(resume_hint(3, 0), "3 tabs");
-        assert_eq!(resume_hint(0, 2), "previous tabs & folders");
-        assert_eq!(resume_hint(2, 1), "2 tabs · 1 Claude session");
-        assert_eq!(resume_hint(1, 3), "1 tab · 3 Claude sessions");
+    fn the_resume_hint_counts_tabs() {
+        assert_eq!(resume_hint(1), "1 tab");
+        assert_eq!(resume_hint(3), "3 tabs");
     }
 
     #[test]
@@ -777,69 +706,6 @@ mod tests {
         assert!(!types(&TypingKey { alt: true, ctrl: true, ..key("@") }, true));
         assert!(types(&key("Process"), false) && types(&key("Dead"), false));
         assert!(types(&TypingKey { composing: true, ..key("a") }, true));
-    }
-
-    fn cell(x: f32, y: f32, w: f32, h: f32, ssh: bool) -> Thumb {
-        Thumb { rect: Rect { x, y, w, h }, ssh }
-    }
-
-    // The preview.
-    #[test]
-    fn a_preview_divides_the_square_by_the_saved_sizes() {
-        let one = json!({"tree": {"type": "leaf", "id": "a"}});
-        assert_eq!(thumb_rects(&one), [cell(0.0, 0.0, 1.0, 1.0, false)]);
-        let row = json!({"tree": {"type": "split", "id": "s1", "direction": "row",
-            "sizes": [0.25, 0.75], "children": [
-                {"type": "leaf", "id": "a"},
-                {"type": "leaf", "id": "b", "ssh": {"kind": "profile", "id": "p"}}]}});
-        assert_eq!(
-            thumb_rects(&row),
-            [cell(0.0, 0.0, 0.25, 1.0, false), cell(0.25, 0.0, 0.75, 1.0, true)]
-        );
-        let nested = json!({"tree": {"type": "split", "id": "c", "direction": "column",
-            "sizes": [0.5, 0.5], "children": [
-                {"type": "split", "id": "r1", "direction": "row", "sizes": [0.5, 0.5],
-                    "children": [{"type": "leaf", "id": "a"}, {"type": "leaf", "id": "b"}]},
-                {"type": "leaf", "id": "d"}]}});
-        let rects = thumb_rects(&nested);
-        assert_eq!(rects[0], cell(0.0, 0.0, 0.5, 0.5, false));
-        assert_eq!(rects[1], cell(0.5, 0.0, 0.5, 0.5, false));
-        assert_eq!(rects[2], cell(0.0, 0.5, 1.0, 0.5, false));
-        let area: f32 = rects.iter().map(|c| c.rect.w * c.rect.h).sum();
-        assert!((area - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn a_preview_repairs_short_sizes_and_reads_a_legacy_ratio() {
-        let short = json!({"tree": {"type": "split", "id": "s1", "direction": "row", "sizes": [1],
-            "children": [{"type": "leaf", "id": "a"}, {"type": "leaf", "id": "b"}]}});
-        let rects = thumb_rects(&short);
-        assert_eq!(rects.len(), 2);
-        assert!(rects.iter().all(|c| c.rect.x.is_finite() && c.rect.w.is_finite()));
-        let ratio = json!({"tree": {"type": "split", "id": "s2", "direction": "row", "ratio": 0.3,
-            "children": [{"type": "leaf", "id": "a"}, {"type": "leaf", "id": "b"}]}});
-        let rects = thumb_rects(&ratio);
-        assert!((rects[0].rect.w - 0.3).abs() < 1e-6 && (rects[1].rect.x - 0.3).abs() < 1e-6);
-        assert!((rects[1].rect.w - 0.7).abs() < 1e-6);
-    }
-
-    #[test]
-    fn an_entry_from_before_trees_previews_its_grid_capped() {
-        let grid = json!({"grid": {"rows": 2, "cols": 3}});
-        let rects = thumb_rects(&grid);
-        assert_eq!(rects.len(), 6);
-        assert_eq!(rects[0], cell(0.0, 0.0, 1.0 / 3.0, 0.5, false));
-        assert_eq!(rects[5], cell(2.0 / 3.0, 0.5, 1.0 / 3.0, 0.5, false));
-        let huge = json!({"grid": {"rows": 1000000, "cols": 1000000}});
-        assert_eq!(thumb_rects(&huge).len(), THUMB_CELLS);
-        assert!(thumb_rects(&json!({})).is_empty());
-        // Rows without a column draw nothing, and at once (it counted out every row).
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(thumb_rects(&json!({"grid": {"rows": u64::MAX, "cols": 0}})));
-        });
-        let rects = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("still counting");
-        assert!(rects.is_empty());
     }
 }
 

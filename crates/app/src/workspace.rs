@@ -336,8 +336,6 @@ pub struct Workspace {
     detached: tearoff::Detached,
     /// The window that owns this workspace, used when a detached pane comes home.
     main_window: AnyWindowHandle,
-    /// The welcome card, the tour, and where the tour's targets were drawn.
-    onboarding: onboarding::Onboarding,
     /// Panes shown alone over their tab (Alt+Enter); at most one per tab, so a tab comes back
     /// the way it was left.
     maximized: HashSet<PaneId>,
@@ -347,6 +345,8 @@ pub struct Workspace {
     sidebar: sidebar::SidebarState,
     /// The strip over the panes: where no chip of it lies, as drawn last.
     strip_free: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the whole strip was drawn last.
+    strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// What the window's own title says now.
     window_title: String,
     /// The prompt library's column a pane shows (#940).
@@ -744,13 +744,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let body = "This pane has a running session that will be terminated.";
+        let body = "1 terminal will end.";
         trunkr_ui::confirm(window, cx, "Close pane?", body, "Close pane", "Cancel", |_, _, _| {});
     }
 
     /// A window showing `tabs` (a fresh grid, or the session restored), each of its panes with
-    /// the shell started for it in `shells`. `shells` must not be empty, and every pane of `tabs`
-    /// must have one. `autosave`: the session goes into the config; off for a measurement or a
+    /// the shell started for it in `shells`; without a tab, Home. Every pane of `tabs` must have
+    /// one. `autosave`: the session goes into the config; off for a measurement or a
     /// scripted test, whose panes are not the user's session.
     pub fn new(
         tabs: Tabs,
@@ -775,11 +775,11 @@ impl Workspace {
             drags: Drags::default(),
             detached: tearoff::Detached::default(),
             main_window: window.window_handle(),
-            onboarding: onboarding::Onboarding::new(),
             maximized: HashSet::new(),
             side: side_panel::SidePanel::load(cx),
             sidebar: sidebar::SidebarState::load(cx),
             strip_free: Rc::default(),
+            strip_at: Rc::default(),
             window_title: String::new(),
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
@@ -867,6 +867,9 @@ impl Workspace {
         this.observe_workspace_layouts(cx);
         this.refresh_projects(cx);
         this.show_last_chosen(window, cx);
+        if this.tabs.count() == 0 && this.projects.chosen.is_none() {
+            this.show_home(window, cx);
+        }
         // Only now is it known which project's start command each pane got.
         let of_pane = |(id, p): (&PaneId, &Pane)| (*id, this.agent_by_line(*id, &p.launch, cx));
         for (id, def) in this.panes.iter().map(of_pane).collect::<Vec<_>>() {
@@ -890,7 +893,7 @@ impl Workspace {
         if this.autosave.saver.is_some() {
             this.note_loaded_state(cx);
             this.start_autosave(cx);
-            this.onboard(window, cx);
+            this.tell_whats_new(cx);
             if let Some(warning) = crate::config::load_warning(cx) {
                 this.say(Message::failed("Settings", warning), cx);
             }
@@ -904,7 +907,7 @@ impl Workspace {
         });
         // #765: holders no tab shows, once the window is up.
         if this.launcher.holders().is_some() {
-            cx.defer_in(window, |ws, window, cx| ws.ask_lost(window, cx));
+            cx.defer_in(window, |ws, window, cx| ws.reopen_lost(window, cx));
         }
         this
     }
@@ -949,9 +952,6 @@ impl Workspace {
         if let Some(overlay) = OverlayHost::for_window(window, cx) {
             // A pane's menu that closes takes its header's buttons along.
             cx.observe(&overlay, |this, _, cx| this.header_menu_closed(cx)).detach();
-            // A dialog that closes may be what "You're Premium now" waited for (#695).
-            cx.observe_in(&overlay, window, |this, _, window, cx| this.welcome_premium(window, cx))
-                .detach();
         }
         // Its line also says how sync stands.
         cx.observe_global::<crate::sync::SettingsSync>(|_, cx| cx.notify()).detach();
@@ -1030,9 +1030,10 @@ impl Workspace {
         file.into_iter().chain(note).chain(sftp).chain(placed).collect()
     }
 
-    /// The window's × or Alt+F4: with running sessions or an unsaved document
-    /// ([`Self::unsaved_docs`]) "Quit Trunkr?" first, the window staying until the answer; then, or
-    /// with neither, the session is saved and the window goes.
+    /// The window's × or Alt+F4: where it ends something that runs, or loses an unsaved document
+    /// ([`Self::unsaved_docs`]), "Quit Trunkr?" first, the window staying until the answer; then, or
+    /// with neither, the session is saved and the window goes. Terminals run on in their holders
+    /// without a word, unless the user chose otherwise.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.close_as(None, window, cx)
     }
@@ -1047,13 +1048,17 @@ impl Workspace {
     ) -> bool {
         let live: Vec<PaneId> = self.panes.keys().copied().filter(|&p| self.is_live(p)).collect();
         let unsaved = self.unsaved_docs(cx);
-        let (kept, running) = self.quit_counts(&live, cx);
+        let (kept, _) = self.quit_counts(&live, cx);
+        // Of what ends, only a terminal that runs something is worth a question.
+        let busy: Vec<PaneId> =
+            live.iter().copied().filter(|&p| self.runs_something(p, cx)).collect();
+        let (busy_kept, busy) = self.quit_counts(&busy, cx);
         let keep = choice.unwrap_or_else(|| KeepTerminals::of(crate::config::settings(cx)));
         if kept > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
             window.activate_window();
             if !self.quit.asking {
                 self.quit.asking = true;
-                self.ask_keep(kept, running - kept, &unsaved, window, cx);
+                self.ask_keep(kept, busy - busy_kept, &unsaved, window, cx);
                 self.quit.named = unsaved;
             }
             return false;
@@ -1061,7 +1066,7 @@ impl Workspace {
         // Ending them (the setting, macOS's menu) ends every holder, those no tab shows too
         // (#809).
         let end = keep == KeepTerminals::Never;
-        let ending = if end { running } else { running - kept };
+        let ending = if end { busy } else { busy - busy_kept };
         let body = self.with_pending(quit_question(ending, &unsaved));
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
@@ -1087,9 +1092,20 @@ impl Workspace {
         false
     }
 
-    /// What a quit counts of the `live` panes (#765): the terminals in their holders, which run
-    /// on as the user says once or for good, and all that runs. The terminals no tab shows (the
-    /// start's "Later") are kept or end with the others (#809), so they count among both (#837).
+    /// Whether ending pane `pane` ends more than a shell at its prompt: a program its shell
+    /// started, a connection, an agent of its own.
+    fn runs_something(&self, pane: PaneId, cx: &gpui::App) -> bool {
+        // Where nothing can say so, yes (WSL's programs run where no list of processes shows
+        // them): a question too many ends nothing.
+        let Some(p) = self.panes.get(&pane) else { return false };
+        let kind = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
+        let tells = p.launch.ssh.is_none() && kind != ShellKind::Wsl;
+        !tells || p.view.read(cx).runs_program(0).unwrap_or(true)
+    }
+
+    /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
+    /// the user says otherwise, and all of them. The terminals no tab shows (one that could not
+    /// be attached to) are kept or end with the others (#809), so they count among both (#837).
     pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
         let on_holder = |p: &PaneId| self.panes.get(p).is_some_and(|p| p.view.read(cx).on_holder());
         let leaves: Vec<String> =
@@ -1200,9 +1216,6 @@ impl Workspace {
     /// what to write, or `None` when nothing changed since the last time. Without a tab (the last
     /// one closing) the saved session stays, for the next start.
     fn persist(&mut self, cx: &mut Context<Self>) -> Option<SaveJob> {
-        if self.onboarding.welcoming() {
-            return None;
-        }
         let saver = self.autosave.saver.clone()?;
         let (snap, ui) = self.session_state();
         let key = format!("{snap}{ui}");
@@ -1543,14 +1556,11 @@ impl Workspace {
             self.pulse_seen(id, cx);
         }
         self.activated.touch(id);
-        // The welcome card and the tour keep the keys: a pane activated under them (a notification,
-        // a pane that ended) gets them when they go.
-        let handle = match (self.onboarding.focus(), &view) {
-            (Some(overlay), _) => overlay.clone(),
-            (None, Some(view)) => view.read(cx).focus_handle().clone(),
-            (None, None) => self.browser_focus(id, cx),
+        let handle = match &view {
+            Some(view) => view.read(cx).focus_handle().clone(),
+            None => self.browser_focus(id, cx),
         };
-        // An open dialog keeps them too (a notification's click under it, #891): the pane gets
+        // An open dialog keeps the keys (a notification's click under it, #891): the pane gets
         // them once it is answered.
         if !self.overlay.update(cx, |o, cx| o.focus_after_dialogs(&handle, cx)) {
             window.focus(&handle, cx);
@@ -1687,12 +1697,6 @@ impl Workspace {
             None => self.activate_in_tab(window, cx),
         }
         cx.notify();
-    }
-
-    /// Whether Home is the page that shows.
-    #[cfg(test)]
-    fn on_home(&self) -> bool {
-        self.page.as_ref().is_some_and(|page| page.entity_id() == self.home.entity_id())
     }
 
     /// The two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame and
@@ -1920,23 +1924,12 @@ impl Workspace {
         self.signed_in = Some(signed_in);
         if signed_in {
             self.unsay("signed-out", cx);
-            self.signed_in_under_welcome(window, cx);
             crate::account_dialogs::ensure_username(window, cx);
-            self.welcome_premium(window, cx);
+            self.tell_premium(cx);
         } else {
             crate::account_dialogs::drop_username_prompt(window, cx);
         }
         cx.notify();
-    }
-
-    /// "You're Premium now" (#695), once nothing else holds the window: it waits for the sign-in
-    /// card, the welcome card, the tour and any other dialog ("What's new", the username prompt)
-    /// to close. Not in a scripted run, which does not own the session.
-    fn welcome_premium(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let held = self.onboarding.covers() || self.overlay.read(cx).dialog_count() > 0;
-        if self.autosave.saver.is_some() && !held {
-            crate::account_dialogs::welcome_premium(window, cx);
-        }
     }
 
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2783,7 +2776,6 @@ impl Workspace {
             .on_action(cx.listener(Self::prev_pane))
             .on_action(cx.listener(Self::toggle_maximize))
             .on_action(cx.listener(Self::even_panes))
-            .on_action(cx.listener(Self::start_tour_action))
             .on_action(cx.listener(Self::show_whats_new_action))
             .on_action(cx.listener(Self::swap_left))
             .on_action(cx.listener(Self::swap_right))
@@ -2820,8 +2812,7 @@ impl Workspace {
                     .on_action(cx.listener(Self::open_sftp_test))
                     .on_action(cx.listener(Self::open_port_forwards_test))
                     .on_action(cx.listener(Self::add_forward_card_test))
-                    .on_action(cx.listener(Self::add_ssh_card_test))
-                    .on_action(cx.listener(Self::onboard_action));
+                    .on_action(cx.listener(Self::add_ssh_card_test));
                 d
             })
     }
@@ -2990,7 +2981,6 @@ impl Render for Workspace {
             .children(self.render_update_notice(&t, window, cx))
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))
-            .children(self.render_onboarding(&t, window, cx))
             .children(self.render_hud(cx))
             .when(self.boot != Boot::Gone, |d| {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))

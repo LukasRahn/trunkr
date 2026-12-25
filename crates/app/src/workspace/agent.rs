@@ -167,7 +167,7 @@ impl Workspace {
             MenuItem::item(choice.label, pick).current(current)
         };
         let mut items: Vec<MenuItem> = MODEL_CHOICES.iter().map(choice).collect();
-        items.extend([MenuItem::Separator, MenuItem::Note("For new sessions too".into())]);
+        items.extend([MenuItem::Separator, MenuItem::Note("For new chats too".into())]);
         let row = MenuItem::submenu("Model", items);
         Some(match &p.agent.model {
             Some(model) => row.right(model.clone()),

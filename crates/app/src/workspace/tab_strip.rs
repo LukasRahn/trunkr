@@ -123,7 +123,7 @@ impl Workspace {
             .gap(px(GAP))
             .w_full()
             .h(px(HEIGHT))
-            .child(super::onboarding::probe(&self.onboarding.spots.strip))
+            .child(super::onboarding::probe(&self.strip_at))
             .children(shown)
             .children(more)
             .child(free.child(super::onboarding::probe(&self.strip_free)))

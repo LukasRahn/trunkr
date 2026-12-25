@@ -10,7 +10,7 @@ use crate::contract::{
 use crate::contract::{InviteState, admin_invite_state};
 use crate::manager::{AdminInvite, AdminUser, Device, LoginError, Methods};
 use crate::oauth::{PROVIDERS, provider_name};
-use crate::state::{AuthState, AuthStatus, PREMIUM_FEATURES, Premium, premium_feature_name};
+use crate::state::{AuthState, AuthStatus, Premium};
 
 /// A server code as the card says it. Deliberately as vague as the server: it never tells whether
 /// the email, the password or the code was wrong.
@@ -123,29 +123,14 @@ fn premium_tip(p: &Premium, date: impl Fn(i64) -> String) -> String {
     }
 }
 
-/// The one-time card of an account that has Premium (#695).
-pub const PREMIUM_WELCOME_TITLE: &str = "You're Premium now";
-
-/// That card's lines: the upgrade with its term, what Premium unlocks, and for an alpha account
-/// whose address is not confirmed, what keeps it.
-pub fn premium_welcome(p: &Premium, date: impl Fn(i64) -> String) -> Vec<String> {
-    let term = match p.until {
-        Some(t) => format!("until {}", date(t)),
-        None => "with no end date".to_owned(),
-    };
-    let unlocks: Vec<&str> = PREMIUM_FEATURES.iter().map(|f| premium_feature_name(f)).collect();
-    let mut lines = vec![
-        format!("Your account was upgraded to Premium, {term}."),
-        format!("It unlocks {}.", unlocks.join(", ")),
-    ];
-    if p.confirm_to_keep {
-        lines.push("Confirm your address to keep Premium.".to_owned());
-    }
-    lines
+/// The line of the one-time message "Premium" (#695): for an alpha account whose address is not
+/// confirmed, what keeps it.
+pub fn premium_welcome(p: &Premium) -> &'static str {
+    if p.confirm_to_keep { "Confirm your address to keep it" } else { "Active on this account" }
 }
 
-/// The account that card is due for, by its id (#695): one with Premium that is not among
-/// `welcomed`, the accounts this device showed it to. Unknown Premium (offline, an older server)
+/// The account that message is due for, by its id (#695): one with Premium that is not among
+/// `welcomed`, the accounts this device told. Unknown Premium (offline, an older server)
 /// is due nothing.
 pub fn premium_welcome_due(auth: &AuthState, welcomed: &[i64]) -> Option<i64> {
     auth.premium.as_ref().filter(|p| p.active)?;
@@ -968,36 +953,18 @@ mod tests {
         assert_eq!(model(&out).premium, None);
     }
 
-    /// #695: what the one-time card says.
+    /// #695: what the one-time message says.
     #[test]
-    fn the_premium_card_says_the_term_what_it_unlocks_and_what_keeps_it() {
-        const DAY: i64 = 86_400_000;
-        let day = |ms: i64| format!("day {}", ms / DAY);
+    fn the_premium_message_says_what_keeps_it_where_something_must() {
         let alpha = premium(true, Some("alpha"), None);
-        assert_eq!(
-            premium_welcome(&alpha, day),
-            [
-                "Your account was upgraded to Premium, with no end date.",
-                "It unlocks Settings Sync."
-            ]
-        );
-        let code = premium(true, Some("code"), Some(DAY * 400));
-        assert_eq!(
-            premium_welcome(&code, day)[0],
-            "Your account was upgraded to Premium, until day 400."
-        );
-        // An alpha account whose address is not confirmed: confirming it keeps Premium.
+        assert_eq!(premium_welcome(&alpha), "Active on this account");
         let keep = Premium { confirm_to_keep: true, ..alpha };
-        assert_eq!(
-            premium_welcome(&keep, day).last().map(String::as_str),
-            Some("Confirm your address to keep Premium.")
-        );
-        assert_eq!(PREMIUM_WELCOME_TITLE, "You're Premium now");
+        assert_eq!(premium_welcome(&keep), "Confirm your address to keep it");
     }
 
-    /// #695: the card is due once per account on a device, and only with Premium.
+    /// #695: the message is due once per account on a device, and only with Premium.
     #[test]
-    fn the_premium_card_is_due_for_an_account_with_premium_this_device_has_not_told() {
+    fn the_premium_message_is_due_for_an_account_with_premium_this_device_has_not_told() {
         let with = |p: Option<Premium>| AuthState {
             id: Some(7),
             premium: p,

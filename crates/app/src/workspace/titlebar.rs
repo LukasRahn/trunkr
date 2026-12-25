@@ -55,7 +55,7 @@ const NOTICE_GAP: f32 = 8.0;
 const ARROW_HALF: f32 = 9.0;
 const ARROW_H: f32 = 9.0;
 /// What the restart does, under the card's title.
-const NOTICE_BODY: &str = "Trunkr will close every running session, install it, and reopen.";
+const NOTICE_BODY: &str = "Trunkr ends every terminal, installs it and reopens.";
 /// The same while terminals run in their holders (#765): an update leaves them running.
 const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Terminals run on.";
 
@@ -420,11 +420,7 @@ impl Workspace {
                     this.toggle_sidebar(&ToggleSidebar, window, cx)
                 }
             }))
-            .child(glyph)
-            // The tour's steps about the right sidebar point here.
-            .when(panel, |d| {
-                d.relative().child(super::onboarding::probe(&self.onboarding.spots.panel))
-            });
+            .child(glyph);
         let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
         Tip::new(SharedString::from(format!("{id}-tip")), tip, button)
             .flex_none()

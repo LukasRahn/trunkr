@@ -1,22 +1,12 @@
-//! The workspace wizard's folder field: what the user typed or pasted, as ONE absolute candidate
-//! path. Pure string work: whether that folder exists is asked afterwards. A plain path or a
-//! shell-style `cd <target>`; a relative target resolves against the CURRENT folder, the way a
-//! shell would.
+//! A folder field: what the user typed or pasted, as ONE absolute candidate path, and the folders
+//! that complete it. Pure string work: whether that folder exists is asked afterwards. A relative
+//! path resolves against the current folder.
 
 /// The folder `raw` names, or `None` when there is nothing to resolve (empty input, a half-typed
 /// `\\server`, or a relative target with no absolute folder to resolve it against).
 pub fn resolve_folder_input(raw: &str, current: &str, home: &str, windows: bool) -> Option<String> {
-    let mut s = raw.trim().to_string();
-    if let Some(rest) = strip_cd(&s) {
-        let mut rest = rest.trim();
-        if windows {
-            rest = strip_slash_d(rest);
-        }
-        // A bare `cd` goes home, as in pwsh and POSIX shells.
-        s = if rest.is_empty() { "~".to_string() } else { rest.to_string() };
-    }
     // Windows' "Copy as path" wraps the path in quotes.
-    let s = unquote(&s);
+    let s = unquote(raw.trim());
     if s.is_empty() {
         return None;
     }
@@ -34,7 +24,7 @@ pub fn resolve_folder_input(raw: &str, current: &str, home: &str, windows: bool)
         Some(t) => t,
         None => {
             let base = split_absolute(current, windows)?;
-            // `\x` or `/` on Windows is the root of the CURRENT drive (or share), as in cmd.exe.
+            // `\x` or `/` on Windows is the root of the CURRENT drive (or share).
             let parts = if windows && s.starts_with(is_sep) {
                 split_parts(&s, windows)
             } else {
@@ -57,37 +47,37 @@ pub fn resolve_folder_input(raw: &str, current: &str, home: &str, windows: bool)
     Some(target.root + &parts.join(if windows { "\\" } else { "/" }))
 }
 
-/// Where the cd line's suggestions come from: `dir`, the folder whose subfolders can complete what
+/// Where a folder field's suggestions come from: `dir`, the folder whose subfolders can complete what
 /// is typed; `lead`, the typed text up to the half-typed name, verbatim (every suggestion is `lead`
 /// + a name); `prefix`, the half-typed name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CdBase {
+pub struct Completion {
     pub dir: String,
     pub lead: String,
     pub prefix: String,
 }
 
-/// The cd line's [`CdBase`], or `None` for nothing to list. Never a network share on Windows
-/// (#818): the line lists on every keystroke, and a pasted `\\host\share` (any pane can set the
-/// clipboard through OSC 52) would make Windows connect to that host, offering the user's NTLM
+/// The [`Completion`] of what is typed, or `None` for nothing to list. Never a network share on
+/// Windows (#818): the field lists on every keystroke, and a pasted `\\host\share` (any pane can set
+/// the clipboard through OSC 52) would make Windows connect to that host, offering the user's NTLM
 /// hash, before Enter.
-pub fn cd_completion_base(raw: &str, current: &str, home: &str, windows: bool) -> Option<CdBase> {
+pub fn completion(raw: &str, current: &str, home: &str, windows: bool) -> Option<Completion> {
     let back = if windows { raw.rfind('\\') } else { None };
     let (lead, from) = match raw.rfind('/').max(back) {
         Some(cut) => (&raw[..=cut], &raw[..=cut]),
-        None => (cd_lead(raw), "."),
+        None => (&raw[..raw.len() - raw.trim_start().len()], "."),
     };
     let dir = resolve_folder_input(from, current, home, windows)?;
     if windows && dir.starts_with("\\\\") {
         return None;
     }
     let prefix = raw[lead.len()..].to_string();
-    Some(CdBase { dir, lead: lead.to_string(), prefix })
+    Some(Completion { dir, lead: lead.to_string(), prefix })
 }
 
-/// Subfolder names as the cd line's suggestions: none until a letter is typed, then the names that
-/// start with it ignoring case, alphabetical, at most `limit`. A dot-folder only matches a typed dot.
-pub fn cd_suggestions(prefix: &str, names: &[String], limit: usize) -> Vec<String> {
+/// The names that begin with `prefix` ignoring case, alphabetical, at most `limit`; none without a
+/// letter. A dot-folder only matches a typed dot.
+pub fn completing(prefix: &str, names: &[String], limit: usize) -> Vec<String> {
     if prefix.is_empty() {
         return Vec::new();
     }
@@ -97,52 +87,6 @@ pub fn cd_suggestions(prefix: &str, names: &[String], limit: usize) -> Vec<Strin
     out.sort_by_key(|n| n.to_lowercase());
     out.truncate(limit);
     out
-}
-
-/// How many suggestions the cd line shows.
-pub const CD_SUGGESTIONS: usize = 8;
-
-/// `cd x`, and the space-less `cd..` / `cd\` / `cd~` cmd.exe takes: what follows the `cd`. A
-/// folder named `cdrom` is no cd.
-fn strip_cd(s: &str) -> Option<&str> {
-    if !s.get(..2)?.eq_ignore_ascii_case("cd") {
-        return None;
-    }
-    let rest = &s[2..];
-    match rest.chars().next() {
-        None | Some('.' | '\\' | '/' | '~') => Some(rest),
-        Some(c) if c.is_whitespace() => Some(rest.trim_start()),
-        _ => None,
-    }
-}
-
-/// cmd.exe's drive-switching `cd /d D:\x`: the `/d` dropped.
-fn strip_slash_d(s: &str) -> &str {
-    match s.get(..2) {
-        Some(head) if head.eq_ignore_ascii_case("/d") => {
-            let rest = &s[2..];
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                rest.trim_start()
-            } else {
-                s
-            }
-        }
-        _ => s,
-    }
-}
-
-/// The leading blanks and an optional `cd ` of a cd line without a separator.
-fn cd_lead(raw: &str) -> &str {
-    let blanks = raw.len() - raw.trim_start().len();
-    let rest = &raw[blanks..];
-    let cd = rest.get(..2).is_some_and(|h| h.eq_ignore_ascii_case("cd"))
-        && rest[2..].starts_with(char::is_whitespace);
-    if !cd {
-        return &raw[..blanks];
-    }
-    let after = &rest[2..];
-    let spaces = after.len() - after.trim_start().len();
-    &raw[..blanks + 2 + spaces]
 }
 
 fn unquote(s: &str) -> &str {
@@ -219,47 +163,41 @@ mod tests {
         resolve_folder_input(raw, CUR, HOME, true)
     }
 
-    fn base(dir: &str, lead: &str, prefix: &str) -> Option<CdBase> {
-        Some(CdBase { dir: dir.into(), lead: lead.into(), prefix: prefix.into() })
+    fn base(dir: &str, lead: &str, prefix: &str) -> Option<Completion> {
+        Some(Completion { dir: dir.into(), lead: lead.into(), prefix: prefix.into() })
     }
 
     #[test]
-    fn windows_paths_cd_and_quotes() {
+    fn windows_paths_and_quotes() {
         let cases = [
             ("D:\\Projects\\app", "D:\\Projects\\app"),
             ("d:/Projects/app/", "D:\\Projects\\app"),
             ("\"C:\\My Folder\\x\"", "C:\\My Folder\\x"),
             ("  \"C:\\x\"  \r\n", "C:\\x"),
-            ("cd ..", "C:\\Users\\me"),
-            ("cd..", "C:\\Users\\me"),
-            ("CD ..\\..", "C:\\Users"),
-            ("cd /", "C:\\"),
-            ("cd \\", "C:\\"),
-            ("cd ~", HOME),
-            ("cd", HOME),
-            ("cd ~\\Desktop", "C:\\Users\\me\\Desktop"),
+            ("..", "C:\\Users\\me"),
+            ("..\\..", "C:\\Users"),
+            ("/", "C:\\"),
+            ("\\", "C:\\"),
+            ("~", HOME),
             ("~/Desktop", "C:\\Users\\me\\Desktop"),
-            ("cd src", "C:\\Users\\me\\code\\src"),
-            ("cd \"My Folder\"", "C:\\Users\\me\\code\\My Folder"),
+            ("src", "C:\\Users\\me\\code\\src"),
+            ("\"My Folder\"", "C:\\Users\\me\\code\\My Folder"),
             ("src\\lib", "C:\\Users\\me\\code\\src\\lib"),
             (".\\a\\.\\b\\..\\c", "C:\\Users\\me\\code\\a\\c"),
             ("cdrom", "C:\\Users\\me\\code\\cdrom"),
-            ("cd D:\\x", "D:\\x"),
-            ("cd /d D:\\x", "D:\\x"),
-            ("cd E:", "E:\\"),
-            ("cd /d", HOME),
+            ("E:", "E:\\"),
             ("\\\\srv\\share\\a\\..", "\\\\srv\\share\\"),
         ];
         for (raw, want) in cases {
             assert_eq!(w(raw).as_deref(), Some(want), "{raw:?}");
         }
-        assert_eq!(resolve_folder_input("cd ..", "C:\\", HOME, true).as_deref(), Some("C:\\"));
-        let d = resolve_folder_input("cd \\Windows", "D:\\x", HOME, true);
+        assert_eq!(resolve_folder_input("..", "C:\\", HOME, true).as_deref(), Some("C:\\"));
+        let d = resolve_folder_input("\\Windows", "D:\\x", HOME, true);
         assert_eq!(d.as_deref(), Some("D:\\Windows"));
         let share = "\\\\srv\\share";
-        let up = resolve_folder_input("cd ..", share, HOME, true);
+        let up = resolve_folder_input("..", share, HOME, true);
         assert_eq!(up.as_deref(), Some("\\\\srv\\share\\"));
-        for nothing in ["\\\\srv", "\\\\srv\\", "cd //srv", "", "   ", "\"\""] {
+        for nothing in ["\\\\srv", "\\\\srv\\", "//srv", "", "   ", "\"\""] {
             assert_eq!(w(nothing), None, "{nothing:?}");
         }
         assert_eq!(resolve_folder_input("src", "", HOME, true), None);
@@ -271,39 +209,37 @@ mod tests {
         let r = |raw: &str, cur: &str| resolve_folder_input(raw, cur, "/Users/me", false);
         let cur = "/Users/me/code";
         assert_eq!(r("/opt//app/", cur).as_deref(), Some("/opt/app"));
-        assert_eq!(r("cd ..", cur).as_deref(), Some("/Users/me"));
-        assert_eq!(r("cd..", cur).as_deref(), Some("/Users/me"));
-        assert_eq!(r("cd ..", "/").as_deref(), Some("/"));
-        assert_eq!(r("cd ~/Desktop", cur).as_deref(), Some("/Users/me/Desktop"));
-        assert_eq!(r("cd src/lib", cur).as_deref(), Some("/Users/me/code/src/lib"));
-        assert_eq!(r("cd 'My Folder'", cur).as_deref(), Some("/Users/me/code/My Folder"));
+        assert_eq!(r("..", cur).as_deref(), Some("/Users/me"));
+        assert_eq!(r("..", "/").as_deref(), Some("/"));
+        assert_eq!(r("~/Desktop", cur).as_deref(), Some("/Users/me/Desktop"));
+        assert_eq!(r("src/lib", cur).as_deref(), Some("/Users/me/code/src/lib"));
+        assert_eq!(r("'My Folder'", cur).as_deref(), Some("/Users/me/code/My Folder"));
         assert_eq!(r("a\\b", cur).as_deref(), Some("/Users/me/code/a\\b"));
     }
 
     #[test]
-    fn completion_base_and_suggestions() {
-        let c = |raw: &str| cd_completion_base(raw, CUR, HOME, true);
-        assert_eq!(c("cd Des"), base(CUR, "cd ", "Des"));
-        assert_eq!(c("cd "), base(CUR, "cd ", ""));
+    fn a_half_typed_path_is_completed_in_its_folder() {
+        let c = |raw: &str| completion(raw, CUR, HOME, true);
         assert_eq!(c("Des"), base(CUR, "", "Des"));
-        assert_eq!(c("cd src\\li"), base("C:\\Users\\me\\code\\src", "cd src\\", "li"));
-        assert_eq!(c("cd ../Pro"), base(HOME, "cd ../", "Pro"));
-        assert_eq!(c("cd ~/De"), base(HOME, "cd ~/", "De"));
-        assert_eq!(c("cd D:\\"), base("D:\\", "cd D:\\", ""));
-        for share in ["cd \\\\srv\\", "cd \\\\srv\\share\\", "cd //srv/share/x"] {
+        assert_eq!(c(" Des"), base(CUR, " ", "Des"));
+        assert_eq!(c("src\\li"), base("C:\\Users\\me\\code\\src", "src\\", "li"));
+        assert_eq!(c("../Pro"), base(HOME, "../", "Pro"));
+        assert_eq!(c("~/De"), base(HOME, "~/", "De"));
+        assert_eq!(c("D:\\"), base("D:\\", "D:\\", ""));
+        for share in ["\\\\srv\\", "\\\\srv\\share\\", "//srv/share/x"] {
             assert_eq!(c(share), None, "{share}");
         }
-        assert_eq!(cd_completion_base("cd sr", "\\\\srv\\share", HOME, true), None);
-        assert_eq!(cd_completion_base("cd Des", "", HOME, true), None);
-        let posix = cd_completion_base("cd //srv/share/x", "/u/me", "/u/me", false);
-        assert_eq!(posix, base("/srv/share", "cd //srv/share/", "x"));
+        assert_eq!(completion("sr", "\\\\srv\\share", HOME, true), None);
+        assert_eq!(completion("Des", "", HOME, true), None);
+        let posix = completion("//srv/share/x", "/u/me", "/u/me", false);
+        assert_eq!(posix, base("/srv/share", "//srv/share/", "x"));
         let names: Vec<String> = ["Documents", "Desktop", "downloads", ".git", ".claude", "src"]
             .map(String::from)
             .to_vec();
-        assert!(cd_suggestions("", &names, 8).is_empty());
-        assert_eq!(cd_suggestions("d", &names, 8), ["Desktop", "Documents", "downloads"]);
-        assert_eq!(cd_suggestions(".", &names, 8), [".claude", ".git"]);
+        assert!(completing("", &names, 8).is_empty());
+        assert_eq!(completing("d", &names, 8), ["Desktop", "Documents", "downloads"]);
+        assert_eq!(completing(".", &names, 8), [".claude", ".git"]);
         let many: Vec<String> = (0..80).map(|i| format!("d{i:02}")).collect();
-        assert_eq!(cd_suggestions("d", &many, 3), ["d00", "d01", "d02"]);
+        assert_eq!(completing("d", &many, 3), ["d00", "d01", "d02"]);
     }
 }

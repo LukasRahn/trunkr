@@ -37,7 +37,6 @@ actions!(
         OpenVanishing,
         OpenFormSelect,
         OpenFormInfo,
-        OpenPremiumCard,
     ]
 );
 
@@ -312,7 +311,7 @@ impl Gallery {
             window,
             cx,
             "Close pane?",
-            "This pane has a running session that will be terminated.",
+            "1 terminal will end.",
             "Close pane",
             "Cancel",
             move |yes, _, cx| report(format!("Confirm: {yes}"), cx),
@@ -418,25 +417,6 @@ impl Gallery {
 
     fn open_form_info(&mut self, _: &OpenFormInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.open_form(true, window, cx);
-    }
-
-    /// `--gallery --actions gallery::OpenPremiumCard`: "You're Premium now" (#695), as an alpha
-    /// account whose address is not confirmed gets it.
-    fn open_premium_card(
-        &mut self,
-        _: &OpenPremiumCard,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let premium = trunkr_account::state::Premium {
-            active: true,
-            until: None,
-            source: Some("alpha".into()),
-            confirm_to_keep: true,
-            read_only_until: None,
-            vault_removed: false,
-        };
-        crate::account_dialogs::premium_card(&premium, window, cx);
     }
 
     /// The account's avatar (#695): plain, with the Premium ring in the sidebar's size and in
@@ -780,7 +760,6 @@ impl Render for Gallery {
             .on_action(cx.listener(Self::open_vanishing))
             .on_action(cx.listener(Self::open_form_select))
             .on_action(cx.listener(Self::open_form_info))
-            .on_action(cx.listener(Self::open_premium_card))
             .on_action(cx.listener(Self::set_theme))
             .size_full()
             .overflow_y_scroll()

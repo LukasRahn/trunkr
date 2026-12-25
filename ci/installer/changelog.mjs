@@ -1,5 +1,5 @@
 // The bundled release notes, read out of the Rust source they live in (`CHANGELOG` in
-// crates/core/src/onboarding.rs): the same entries the app's "What's new" card shows become the
+// crates/core/src/onboarding.rs): the same entries the app's "What's new" shows become the
 // public release page (publish-github-release.mjs), and a tag without its entry is refused before
 // anything is built (check-release-tag.mjs). One list, so the card and the page cannot disagree.
 //

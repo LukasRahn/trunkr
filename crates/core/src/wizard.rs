@@ -1,32 +1,34 @@
-//! The new-workspace wizard's state, UI-free: each grid cell's picks, an SSH group laid over the
-//! grid, and what the picks turn into for the grid and the review line.
+//! The page that makes a saved tab, UI-free: each pane's picks, a group of servers laid over the
+//! grid, what the picks turn into, and a saved tab's panes as its commands are edited.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::shell::start_command_lines;
-use crate::ssh::SshRef;
+use crate::layout::{Rect, leaves_in};
+use crate::ssh::{self, SshRef, Target};
+use crate::tree::{Node, id_of};
+use crate::window_layout::{is_block_leaf, pane_block};
 
 /// The largest grid per dimension.
 pub const MAX_GRID: usize = 12;
 
-/// The grid presets of the layout step, `(rows, cols)`. Bigger grids go through rows × cols.
-pub const PRESETS: [(usize, usize); 6] = [(1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (4, 3)];
+/// The grids one click away, `(rows, cols)`: 1, 2, 4 and 6 panes. Any other goes through its rows and
+/// columns.
+pub const PRESETS: [(usize, usize); 4] = [(1, 1), (1, 2), (2, 2), (2, 3)];
 
-/// One cell's picks while the wizard is open. Every field unset is "as the workspace or the
-/// settings say".
+/// The whole tab, in fractions: what [`grid_rects`] and [`saved_panes`] divide.
+const TAB: Rect = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+
+/// One pane's picks while the page is open. Every field unset is "as the tab or the settings say".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaneMeta {
     pub name: Option<String>,
-    /// A session colour, `#rrggbb`.
-    pub color: Option<String>,
     /// `None`: Default. `Some(None)`: System. `Some(Some(id))`: that Claude account.
     pub account: Option<Option<String>>,
     /// The target as a leaf stores it (`{kind, …}`), and its name.
     pub ssh: Option<(Value, String)>,
     pub start_command: Option<String>,
-    pub shell: Option<String>,
 }
 
 impl PaneMeta {
@@ -103,9 +105,6 @@ pub fn slice_cells(cells: &Cells, rows: usize, cols: usize) -> Vec<Option<Map<St
             if let Some(name) = trimmed(&m.name) {
                 out.insert("name".into(), name.into());
             }
-            if let Some(color) = m.color.as_deref().filter(|c| !c.is_empty()) {
-                out.insert("color".into(), color.into());
-            }
             if let Some(account) = &m.account {
                 out.insert("accountId".into(), account.clone().map_or(Value::Null, Value::from));
             }
@@ -114,9 +113,6 @@ pub fn slice_cells(cells: &Cells, rows: usize, cols: usize) -> Vec<Option<Map<St
             }
             if let Some(cmd) = trimmed(&m.start_command) {
                 out.insert("startCommand".into(), cmd.into());
-            }
-            if let Some(shell) = m.shell.as_deref().filter(|s| !s.is_empty()) {
-                out.insert("shell".into(), shell.into());
             }
             (!out.is_empty()).then_some(out)
         })
@@ -128,53 +124,51 @@ fn trimmed(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The review line of the last step: `2×2 · 1 named · 1× SSH · 2× account · own commands: 1`.
-pub fn summary_line(rows: usize, cols: usize, cells: &[Option<Map<String, Value>>]) -> String {
-    let count = |key: &str| cells.iter().flatten().filter(|c| c.contains_key(key)).count();
-    let mut parts = vec![format!("{rows}×{cols}")];
-    let named = count("name");
-    if named > 0 {
-        parts.push(format!("{named} named"));
-    }
-    for (n, text) in [(count("ssh"), "× SSH"), (count("accountId"), "× account")] {
-        if n > 0 {
-            parts.push(format!("{n}{text}"));
-        }
-    }
-    let commands = count("startCommand");
-    if commands > 0 {
-        parts.push(format!("own commands: {commands}"));
-    }
-    parts.join(" · ")
+/// Where each pane of a `rows` × `cols` grid stands in the tab, row by row, in fractions of it.
+pub fn grid_rects(rows: usize, cols: usize) -> Vec<Rect> {
+    let (w, h) = (TAB.w / cols as f32, TAB.h / rows as f32);
+    let cell = |i: usize| Rect { x: (i % cols) as f32 * w, y: (i / cols) as f32 * h, w, h };
+    (0..rows * cols).map(cell).collect()
 }
 
-/// An SSH pane of the grid as the last step lists it: who, and what it runs after login (its own
-/// command, else its profile's "On connect, run").
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SshPane {
-    pub who: String,
-    pub cmd: Option<String>,
+/// A pane of a saved tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedPane {
+    /// Its leaf's id.
+    pub leaf: String,
+    /// Where it stands in the tab, in fractions of it.
+    pub at: Rect,
+    /// What it shows where it is no terminal: no command runs there.
+    pub shows: Option<&'static str>,
+    pub meta: PaneMeta,
 }
 
-/// The grid's SSH panes. The workspace's command is never typed into one: it is written for the
-/// local folder.
-pub fn ssh_panes(
-    cells: &Cells,
-    rows: usize,
-    cols: usize,
-    init_command_of: impl Fn(&Value) -> Option<String>,
-) -> Vec<SshPane> {
-    let mut out = Vec::new();
-    for i in 0..rows * cols {
-        let Some(m) = cells.get(&i) else { continue };
-        let Some((reference, label)) = &m.ssh else { continue };
-        let own = start_command_lines(m.start_command.as_deref());
-        let cmd = if own.is_empty() { init_command_of(reference) } else { Some(own.join(" ⏎ ")) };
-        let name = m.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-        let name = name.map_or_else(|| format!("Pane {}", i + 1), Into::into);
-        out.push(SshPane { who: format!("{name} (⇅ {label})"), cmd });
-    }
-    out
+/// The panes of a saved `tree`, as they stand in the tab.
+pub fn saved_panes(tree: &Node, targets: &[Target]) -> Vec<SavedPane> {
+    let pane = |(leaf, at): (&Node, Rect)| {
+        let text = |key: &str| {
+            leaf.get(key).and_then(Value::as_str).filter(|v| !v.trim().is_empty()).map(String::from)
+        };
+        let page = leaf.get("browser").is_some_and(|v| !v.is_null());
+        let shows = match pane_block(leaf) {
+            Some(block) => Some(block.name()),
+            None if page => Some("Browser"),
+            None => is_block_leaf(leaf).then_some("Panel"),
+        };
+        let ssh = leaf.get("ssh").filter(|v| !v.is_null()).map(|reference| {
+            let read = SshRef::from_json(reference);
+            let name = read.map_or_else(|| "ssh".into(), |r| ssh::label(&r, targets));
+            (reference.clone(), name)
+        });
+        let meta = PaneMeta {
+            name: text("name"),
+            account: text("accountId").map(Some),
+            ssh,
+            start_command: text("startCommand"),
+        };
+        SavedPane { leaf: id_of(leaf).to_owned(), at, shows, meta }
+    };
+    leaves_in(tree, TAB).into_iter().map(pane).collect()
 }
 
 /// A target as a leaf's `ssh` stores it.
@@ -195,28 +189,16 @@ pub fn ssh_ref_json(reference: &SshRef) -> Value {
     }
 }
 
-/// The Target chip's value, and whether it is set: `Local terminal` or `⇅ <name>`.
-pub fn target_value(meta: &PaneMeta) -> (String, bool) {
-    match &meta.ssh {
-        Some((_, label)) => (format!("⇅ {label}"), true),
-        None => ("Local terminal".into(), false),
-    }
-}
-
-/// The Account chip's value, and whether it is set. A deleted account reads as its id.
-pub fn account_value(
-    meta: &PaneMeta,
-    accounts: &[(String, String)],
-    default: &str,
-) -> (String, bool) {
-    match &meta.account {
-        None => (format!("Default ({default})"), false),
-        Some(None) => ("System".into(), true),
-        Some(Some(id)) => {
-            let name = accounts.iter().find(|(a, _)| a == id).map_or(id, |(_, n)| n);
-            (name.clone(), true)
-        }
-    }
+/// Where a pane runs, for a line under its name: its server and its account, as far as it has any of
+/// its own. A deleted account reads as its id.
+pub fn runs_on(meta: &PaneMeta, accounts: &[(String, String)]) -> String {
+    let server = meta.ssh.as_ref().map(|(_, label)| label.as_str());
+    let account = meta.account.as_ref().map(|account| match account {
+        None => "System",
+        Some(id) => accounts.iter().find(|(a, _)| a == id).map_or(id, |(_, name)| name),
+    });
+    let parts: Vec<&str> = [server, account].into_iter().flatten().collect();
+    parts.join(" \u{b7} ")
 }
 
 #[cfg(test)]
@@ -286,7 +268,6 @@ mod tests {
         cells.insert(2, meta(|m| m.account = Some(None)));
         cells.insert(3, meta(|m| m.ssh = Some(web())));
         cells.insert(4, meta(|m| m.name = Some("   ".into())));
-        cells.insert(5, meta(|m| m.color = Some("#5fa3a3".into())));
         let out = slice_cells(&cells, 2, 3);
         assert_eq!(out.len(), 6);
         assert_eq!(out[0], None);
@@ -297,43 +278,49 @@ mod tests {
         assert_eq!(Value::Object(out[2].clone().unwrap()), json!({"accountId": null}));
         assert_eq!(Value::Object(out[3].clone().unwrap()), json!({"ssh": web().0}));
         assert_eq!(out[4], None);
-        let line = summary_line(2, 3, &out);
-        assert_eq!(line, "2×3 · 1 named · 1× SSH · 1× account · own commands: 1");
-        assert_eq!(summary_line(2, 2, &[None, None, None, None]), "2×2");
     }
 
+    /// The picture of a grid fills the tab, row by row.
     #[test]
-    fn ssh_panes_say_what_each_runs_after_login() {
-        let mut cells = Cells::new();
-        cells.insert(0, meta(|m| (m.name, m.ssh) = (Some("api".into()), Some(web()))));
-        let box_ = (json!({"kind": "config-host", "host": "box"}), "box".to_string());
-        cells.insert(2, meta(|m| m.ssh = Some(box_.clone())));
-        cells.insert(
-            3,
-            meta(|m| (m.ssh, m.start_command) = (Some(box_), Some("cd logs\n htop".into()))),
-        );
-        let init = |r: &Value| (r["kind"] == "profile").then(|| "cd /srv".to_string());
-        let got = ssh_panes(&cells, 2, 2, init);
-        let want = [
-            SshPane { who: "api (⇅ web)".into(), cmd: Some("cd /srv".into()) },
-            SshPane { who: "Pane 3 (⇅ box)".into(), cmd: None },
-            SshPane { who: "Pane 4 (⇅ box)".into(), cmd: Some("cd logs ⏎ htop".into()) },
-        ];
-        assert_eq!(got, want);
+    fn a_grid_divides_the_tab_evenly() {
+        assert_eq!(grid_rects(1, 1), [TAB]);
+        let six = grid_rects(2, 3);
+        assert_eq!(six.len(), 6);
+        assert_eq!((six[1].x, six[1].y, six[1].w, six[1].h), (1.0 / 3.0, 0.0, 1.0 / 3.0, 0.5));
+        assert_eq!((six[3].x, six[3].y), (0.0, 0.5));
     }
 
+    /// A saved tab's panes stand where its splits put them, each with what it has of its own; one
+    /// that is no terminal says what it shows.
     #[test]
-    fn chips_name_their_value() {
-        assert_eq!(target_value(&PaneMeta::default()), ("Local terminal".into(), false));
-        assert_eq!(target_value(&meta(|m| m.ssh = Some(web()))), ("⇅ web".into(), true));
-        let accounts = [("a1".to_string(), "work".to_string())];
-        let account = |a: Option<Option<&str>>| {
-            account_value(&meta(|m| m.account = a.map(|a| a.map(Into::into))), &accounts, "Work")
+    fn a_saved_tabs_panes_are_read_from_its_tree() {
+        let tree = json!({"type": "split", "id": "s1", "direction": "row", "sizes": [0.25, 0.75],
+            "children": [
+                {"type": "leaf", "id": "pane-1", "name": "api", "startCommand": "npm run dev"},
+                {"type": "split", "id": "s2", "direction": "column", "sizes": [0.5, 0.5], "children": [
+                    {"type": "leaf", "id": "pane-2", "ssh": {"kind": "profile", "id": "p1"},
+                        "accountId": "a1"},
+                    {"type": "leaf", "id": "pane-3", "browser": {"url": "http://localhost:3000"}}]}]});
+        let target = Target {
+            reference: SshRef::Profile { id: "p1".into() },
+            name: "web".into(),
+            init_command: None,
         };
-        assert_eq!(account(None), ("Default (Work)".into(), false));
-        assert_eq!(account(Some(None)), ("System".into(), true));
-        assert_eq!(account(Some(Some("a1"))), ("work".into(), true));
-        assert_eq!(account(Some(Some("gone"))), ("gone".into(), true));
+        let panes = saved_panes(&tree, &[target]);
+        assert_eq!(panes[0].leaf, "pane-1");
+        assert_eq!(panes[0].at, Rect { w: 0.25, ..TAB });
+        assert_eq!(panes[0].meta.start_command.as_deref(), Some("npm run dev"));
+        assert_eq!(panes[1].at, Rect { x: 0.25, y: 0.0, w: 0.75, h: 0.5 });
+        assert_eq!(panes[1].meta.ssh, Some(web()));
+        assert_eq!((panes[0].shows, panes[1].shows, panes[2].shows), (None, None, Some("Browser")));
+        let accounts = [("a1".to_string(), "Work".to_string())];
+        assert_eq!(runs_on(&panes[1].meta, &accounts), "web \u{b7} Work");
+        assert_eq!(runs_on(&panes[0].meta, &accounts), "");
+        assert_eq!(runs_on(&meta(|m| m.account = Some(None)), &accounts), "System");
+    }
+
+    #[test]
+    fn a_typed_destination_is_stored_with_what_it_has() {
         let adhoc = SshRef::Adhoc(crate::ssh::Destination {
             host: "h".into(),
             user: Some("u".into()),

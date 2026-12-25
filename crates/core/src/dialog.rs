@@ -70,26 +70,26 @@ pub fn enter_target(focused_choice: Option<usize>, focus: usize) -> usize {
     focused_choice.unwrap_or(focus)
 }
 
-/// What is asked before the user closes a tab that runs sessions (`requestCloseTab`): its title
+/// What is asked before the user closes a tab that runs something (`requestCloseTab`): its title
 /// and body; `None` when nothing runs there and it simply closes.
 pub fn close_tab_question(title: &str, live: usize) -> Option<(String, String)> {
-    let body = match live {
-        0 => return None,
-        1 => "This tab has a running session that will be terminated.".to_owned(),
-        n => format!("This tab has {n} running sessions that will be terminated."),
-    };
-    Some((format!("Close \u{201c}{title}\u{201d}?"), body))
+    Some((format!("Close \u{201c}{title}\u{201d}?"), ends(live)?))
 }
 
-/// The body of "Quit Trunkr?" (`onConfirmQuit`): the running sessions, and each open document
-/// with unsaved changes (`unsaved`, their names); `None` with neither, and the window simply
-/// closes.
-pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
+/// "2 terminals will end."; `None` for none.
+fn ends(live: usize) -> Option<String> {
     let plural = if live == 1 { "" } else { "s" };
-    let sessions =
-        (live > 0).then(|| format!("{live} running session{plural} will be terminated."));
-    let lines: Vec<String> =
-        sessions.into_iter().chain(unsaved.iter().map(String::as_str).map(unsaved_line)).collect();
+    (live > 0).then(|| format!("{live} terminal{plural} will end."))
+}
+
+/// The body of "Quit Trunkr?" (`onConfirmQuit`): how many panes end while something runs in them
+/// (`live`), and each open document with unsaved changes (`unsaved`, their names); `None` with
+/// neither, and the window simply closes.
+pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
+    let lines: Vec<String> = ends(live)
+        .into_iter()
+        .chain(unsaved.iter().map(String::as_str).map(unsaved_line))
+        .collect();
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
@@ -137,21 +137,18 @@ mod tests {
         assert_eq!(close_tab_question("Web", 0), None);
         let (title, body) = close_tab_question("Web", 1).unwrap();
         assert_eq!(title, "Close \u{201c}Web\u{201d}?");
-        assert_eq!(body, "This tab has a running session that will be terminated.");
+        assert_eq!(body, "1 terminal will end.");
         let (_, body) = close_tab_question("Web", 3).unwrap();
-        assert_eq!(body, "This tab has 3 running sessions that will be terminated.");
+        assert_eq!(body, "3 terminals will end.");
         assert_eq!(quit_question(0, &[]), None);
-        assert_eq!(quit_question(1, &[]).as_deref(), Some("1 running session will be terminated."));
-        assert_eq!(
-            quit_question(2, &[]).as_deref(),
-            Some("2 running sessions will be terminated.")
-        );
-        // An unsaved file is asked about too, with or without a session running.
+        assert_eq!(quit_question(1, &[]).as_deref(), Some("1 terminal will end."));
+        assert_eq!(quit_question(2, &[]).as_deref(), Some("2 terminals will end."));
+        // An unsaved file is asked about too, with or without something running.
         let lost = "Unsaved changes in \u{201c}a.md\u{201d} will be lost.";
         let file = ["a.md".to_owned()];
         assert_eq!(quit_question(0, &file).as_deref(), Some(lost));
         let both = quit_question(1, &file).unwrap();
-        assert_eq!(both, format!("1 running session will be terminated. {lost}"));
+        assert_eq!(both, format!("1 terminal will end. {lost}"));
         // A file in Files and a note in Memory: each is named.
         let two = quit_question(0, &["a.md".to_owned(), "auth".to_owned()]).unwrap();
         assert_eq!(two, format!("{lost} Unsaved changes in \u{201c}auth\u{201d} will be lost."));

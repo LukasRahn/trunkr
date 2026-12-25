@@ -23,7 +23,7 @@ use super::hints::HintKind;
 use super::pulse::mark_room;
 use super::{
     CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, Renamed, SplitBrowser, Workspace,
-    failover, onboarding, ssh_exit,
+    failover, ssh_exit,
 };
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
@@ -97,9 +97,7 @@ impl Workspace {
             .border(trunkr_ui::line())
             .border_color(hsla(look.border))
             .rounded(trunkr_ui::rpx(CARD_RADIUS))
-            .child(spot)
-            // Where the tour frames "the pane".
-            .when(look.active, |d| d.child(onboarding::probe(&self.onboarding.spots.pane)));
+            .child(spot);
         Self::card_drops(card, id, &t, cx)
             .child(header)
             .child(

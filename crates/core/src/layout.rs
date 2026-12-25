@@ -86,12 +86,15 @@ pub fn find_split<'a>(tree: &'a Node, id: &str) -> Option<&'a Node> {
 
 /// Each pane's rectangle inside `area`, every split dividing its space by its [`shares`].
 pub fn rects(tree: &Node, area: Rect) -> Vec<(PaneId, Rect)> {
-    fn walk(node: &Node, area: Rect, out: &mut Vec<(PaneId, Rect)>) {
+    let leaves = leaves_in(tree, area).into_iter();
+    leaves.filter_map(|(leaf, rect)| Some((pane_of(tree::id_of(leaf))?, rect))).collect()
+}
+
+/// [`rects`] of the leaves themselves, whatever their ids: a saved tree's too.
+pub fn leaves_in(tree: &Node, area: Rect) -> Vec<(&Node, Rect)> {
+    fn walk<'a>(node: &'a Node, area: Rect, out: &mut Vec<(&'a Node, Rect)>) {
         if tree::is_leaf(node) {
-            if let Some(id) = pane_of(tree::id_of(node)) {
-                out.push((id, area));
-            }
-            return;
+            return out.push((node, area));
         }
         let row = axis(node) == Dir::Row;
         let mut at = 0.0;
@@ -337,6 +340,19 @@ pub fn and_more(first: &str, panes: usize) -> Cow<'_, str> {
 }
 
 impl Tabs {
+    /// No tab: a start with nothing to come back to, whose window shows Home.
+    pub fn empty() -> Tabs {
+        Tabs {
+            tabs: Vec::new(),
+            keys: Vec::new(),
+            next_key: 1,
+            active: 0,
+            ids: Ids::default(),
+            closed: Vec::new(),
+            torn_off: Vec::new(),
+        }
+    }
+
     /// One tab holding `panes` (ids the app already handed out, each with its picks) in an even
     /// grid; the counter goes on after them. `panes` must not be empty.
     pub fn new(panes: &[(PaneId, PaneLaunch)]) -> Tabs {
@@ -413,6 +429,12 @@ impl Tabs {
         let patch = [("nameBy".to_owned(), note), ("name".to_owned(), Value::from(name))];
         self.set_meta(pane, Map::from_iter(patch));
         true
+    }
+
+    /// What `pane` runs when it opens from now on (`None`: what its tab does).
+    pub fn set_start_command(&mut self, pane: PaneId, command: Option<&str>) {
+        let command = command.map_or(Value::Null, Value::from);
+        self.set_meta(pane, Map::from_iter([("startCommand".to_owned(), command)]));
     }
 
     /// Takes `pane`'s name away, whoever gave it: it goes by what it is. True if it had one.
@@ -569,15 +591,7 @@ impl Tabs {
         if tabs.is_empty() {
             return None;
         }
-        let mut out = Tabs {
-            tabs: Vec::new(),
-            keys: Vec::new(),
-            next_key: 1,
-            active: 0,
-            ids: Ids::default(),
-            closed: Vec::new(),
-            torn_off: Vec::new(),
-        };
+        let mut out = Tabs::empty();
         for tab in &tabs {
             out.ids.seed(tree::all_node_ids(&tab.tree));
         }

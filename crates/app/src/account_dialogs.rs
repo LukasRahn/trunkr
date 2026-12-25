@@ -19,8 +19,8 @@ use trunkr_account::contract::{
     normalize_invite_code,
 };
 use trunkr_account::copy::{
-    PREMIUM_WELCOME_TITLE, SYNC_NEEDS_PREMIUM, premium_had_text, premium_welcome,
-    premium_welcome_due, redeem_error_text, redeemed_text,
+    SYNC_NEEDS_PREMIUM, premium_had_text, premium_welcome, premium_welcome_due, redeem_error_text,
+    redeemed_text,
 };
 use trunkr_account::copy::{
     UsernameSave, any_code, delete_error_text, error_text, methods_error_text, password_problem,
@@ -28,7 +28,6 @@ use trunkr_account::copy::{
     username_problem, username_save,
 };
 use trunkr_account::oauth::provider_name;
-use trunkr_account::state::Premium;
 use trunkr_account::{AuthStatus, LoginOk};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::ChoiceKind;
@@ -657,8 +656,8 @@ fn enroll(secret: String, uri: String, window: &mut Window, cx: &mut App) {
 
 // Premium (#636).
 
-/// `settings.premiumWelcomed` (#695): the ids of the accounts this device showed "You're Premium
-/// now". Device-local: never synced.
+/// `settings.premiumWelcomed` (#695): the ids of the accounts this device said "Premium" to.
+/// Device-local: never synced.
 const WELCOMED: &str = "premiumWelcomed";
 
 fn welcomed(cx: &App) -> Vec<i64> {
@@ -675,37 +674,25 @@ fn premium_told(id: i64, cx: &mut App) {
     }
 }
 
-/// A code is being redeemed: its toast says what "You're Premium now" would, so that card stays
-/// down for the Premium that is about to arrive (#695).
+/// A code is being redeemed: its toast says what the message would, so the Premium that is about to
+/// arrive has none (#695).
 struct Redeeming(bool);
 
 impl gpui::Global for Redeeming {}
 
-/// "You're Premium now" (#695): once per account on this device, the first time the app sees it
-/// with Premium. The caller keeps it off other cards.
-pub fn welcome_premium(window: &mut Window, cx: &mut App) {
+/// The line of the message that this account has Premium (#695): once per account on this device,
+/// the first time the app sees it. `None`: nothing to tell.
+pub fn premium_news(cx: &mut App) -> Option<&'static str> {
     if cx.try_global::<Redeeming>().is_some_and(|r| r.0) {
-        return;
+        return None;
     }
     let state = account::state(cx);
-    let Some(id) = premium_welcome_due(&state, &welcomed(cx)) else { return };
-    let Some(premium) = state.premium else { return };
-    // Told as the card goes up, not when it closes: a crash under it does not bring it back at
-    // every start. With no config at all it is not told, or the card would come back at every
-    // look; a config that cannot be saved keeps the mark for this run only.
+    let id = premium_welcome_due(&state, &welcomed(cx))?;
+    let premium = state.premium?;
+    // Told as it is said. With no config at all it is not told, or it would come at every look; a
+    // config that cannot be saved keeps the mark for this run only.
     premium_told(id, cx);
-    if welcomed(cx).contains(&id) {
-        premium_card(&premium, window, cx);
-    }
-}
-
-/// The card itself: the upgrade with its term, what it unlocks, and what keeps it.
-pub fn premium_card(premium: &Premium, window: &mut Window, cx: &mut App) {
-    let lines = premium_welcome(premium, account::date_label);
-    let got_it = Choice::new("Got it", ChoiceKind::Primary, ());
-    let mut opts = DialogOptions::new(PREMIUM_WELCOME_TITLE, vec![got_it]);
-    opts.body = Some(lines.join("\n\n").into());
-    open_dialog(window, cx, opts, |_, _, _| {});
+    welcomed(cx).contains(&id).then(|| premium_welcome(&premium))
 }
 
 /// Redeem code…: a code for Premium, for an account that has none (#695: the account settings
@@ -1599,11 +1586,10 @@ mod tests {
         assert_eq!(until, Some(86_400_000), "the account settings show Premium with its end");
     }
 
-    /// #695: an account with Premium is told once on this device. The card is recorded in the
-    /// config by the account's id as it goes up, so closing it (or a restart) never brings it
-    /// back; while a code is being redeemed it stays down.
+    /// #695: an account with Premium is told once on this device, which the config keeps by the
+    /// account's id; while a code is being redeemed nothing is said.
     #[gpui::test]
-    fn the_premium_card_shows_once_per_account_on_this_device(cx: &mut TestAppContext) {
+    fn premium_is_told_once_per_account_on_this_device(cx: &mut TestAppContext) {
         let (_, _dir, cx) = setup(cx, |path, _| match path {
             "/v1/login" => {
                 session_with_premium(json!({ "active": true, "until": null, "source": "alpha" }))
@@ -1611,26 +1597,21 @@ mod tests {
             _ => resp(404, json!({})),
         });
         with_config(cx);
-        cx.update(welcome_premium);
-        assert_eq!(dialogs(cx), 0, "signed out: nobody to tell");
+        let news = |cx: &mut VisualTestContext| cx.update(|_, cx| premium_news(cx));
+        assert_eq!(news(cx), None, "signed out: nobody to tell");
         sign_in(cx);
         cx.update(|_, cx| cx.set_global(Redeeming(true)));
-        cx.update(welcome_premium);
-        assert_eq!(dialogs(cx), 0, "a code on its way: its toast will say it");
+        assert_eq!(news(cx), None, "a code on its way: its toast will say it");
         cx.update(|_, cx| cx.set_global(Redeeming(false)));
-        cx.update(welcome_premium);
-        assert_eq!(dialogs(cx), 1, "You're Premium now");
+        assert_eq!(news(cx), Some("Active on this account"));
         let kept = cx.update(|_, cx| crate::config::setting_value(cx, WELCOMED).cloned());
         assert_eq!(kept, Some(json!([1])), "kept on this device, by the account's id");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(dialogs(cx), 0, "Got it closes it");
-        cx.update(welcome_premium);
-        assert_eq!(dialogs(cx), 0, "closed once: not again for this account");
+        assert_eq!(news(cx), None, "not again for this account");
     }
 
-    /// #695: no Premium, no card, and nothing kept: the day it gets Premium it is told.
+    /// #695: no Premium, no message, and nothing kept: the day it gets Premium it is told.
     #[gpui::test]
-    fn an_account_without_premium_gets_no_premium_card(cx: &mut TestAppContext) {
+    fn an_account_without_premium_is_told_nothing(cx: &mut TestAppContext) {
         let (_, _dir, cx) = setup(cx, |path, _| match path {
             "/v1/login" => {
                 session_with_premium(json!({ "active": false, "until": null, "source": null }))
@@ -1639,14 +1620,13 @@ mod tests {
         });
         with_config(cx);
         sign_in(cx);
-        cx.update(welcome_premium);
-        assert_eq!(dialogs(cx), 0);
+        assert_eq!(cx.update(|_, cx| premium_news(cx)), None);
         assert_eq!(cx.update(|_, cx| welcomed(cx)), Vec::<i64>::new());
     }
 
     /// #695: a code redeemed in the app is its own news (the toast): the account counts as told.
     #[gpui::test]
-    fn a_redeemed_code_brings_no_premium_card(cx: &mut TestAppContext) {
+    fn a_redeemed_code_brings_no_premium_message(cx: &mut TestAppContext) {
         let (_, _dir, cx) = setup(cx, |path, _| match path {
             "/v1/login" => {
                 session_with_premium(json!({ "active": false, "until": null, "source": null }))
@@ -1666,13 +1646,12 @@ mod tests {
         let active = cx.update(|_, cx| account::state(cx).premium.is_some_and(|p| p.active));
         assert!(active, "the code gave Premium");
         assert_eq!(dialogs(cx), 0);
-        cx.update(welcome_premium);
-        assert_eq!(dialogs(cx), 0, "the toast said it already");
+        assert_eq!(cx.update(|_, cx| premium_news(cx)), None, "the toast said it already");
         assert_eq!(cx.update(|_, cx| welcomed(cx)), vec![1_i64]);
     }
 
     /// #695: while a code is on its way, "Redeem code…" starts no second one, whose answer could
-    /// let the card up before the first one's toast.
+    /// let the message come before the first one's toast.
     #[gpui::test]
     fn no_second_code_while_one_is_on_its_way(cx: &mut TestAppContext) {
         let (_, _dir, cx) = setup(cx, |path, _| match path {

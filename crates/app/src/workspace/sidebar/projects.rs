@@ -177,7 +177,8 @@ impl Workspace {
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
             .child("No projects yet")
-            .child(add)
+            // Home has it, large.
+            .children((!self.on_first_step(cx)).then_some(add))
     }
 
     /// The hidden projects, under a heading that folds them and has their most urgent state
