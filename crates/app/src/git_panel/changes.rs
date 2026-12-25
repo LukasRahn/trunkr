@@ -405,11 +405,13 @@ impl GitPanel {
             (Some(_), How::Amend) => "Amending\u{2026}".into(),
             (Some(_), _) => "Committing\u{2026}".into(),
         };
+        let ready = watch.is_none() && next.why_not.is_none();
         let button = Button::new("git-commit", label)
-            .variant(ButtonVariant::Primary)
+            // The accent only once it can be pressed: a faded one can not be read in the dark.
+            .variant(if ready { ButtonVariant::Primary } else { ButtonVariant::Standard })
             .size(Size::Compact)
             .busy(watch.is_some())
-            .disabled(watch.is_some() || next.why_not.is_some())
+            .disabled(!ready)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.commit(window, cx)));
         // An amend may change the message alone, which is not to come as a surprise.
         let staged = open.changes.status.staged > 0;
