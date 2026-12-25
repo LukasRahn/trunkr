@@ -119,7 +119,7 @@ impl Workspace {
         facts.agent = Some(agent.name.to_owned());
         if p.launch.ssh.is_none() {
             facts.account = self.account_value(pane, cx);
-            facts.trouble = self.account_trouble(pane);
+            facts.trouble = self.account_trouble(pane, cx);
         }
         // The rest is Claude Code's, on this machine: only that says it.
         if agent.id == Agent::Claude.name() && p.launch.ssh.is_none() {

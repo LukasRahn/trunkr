@@ -549,7 +549,9 @@ impl Launcher {
         });
         env.extend(self.home_env.iter().cloned());
         env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
-        let account = pane.account.as_deref().and_then(|id| self.account(id));
+        // Windows' environment does not reach WSL's programs: nothing there runs on an account.
+        let account_id = pane.account.as_deref().filter(|_| kind != ShellKind::Wsl);
+        let account = account_id.and_then(|id| self.account(id));
         let homes = self.home.join(home_name());
         let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
         let (vars, account_error) = match account_env(account, &homes, &self.system, decrypt) {
@@ -595,7 +597,7 @@ impl Launcher {
             guards: None,
             ssh_label: None,
             held,
-            keep: self.keep(id, pane.account.as_deref()),
+            keep: self.keep(id, account_id),
         }
     }
 
@@ -1759,6 +1761,18 @@ mod tests {
             assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
             assert_eq!(launch.account_error, None);
             assert_eq!(launch.lines, ["claude"]);
+        }
+    }
+
+    /// What is set for a pane's shell does not get into WSL.
+    #[cfg(windows)]
+    #[test]
+    fn a_wsl_pane_runs_on_no_account() {
+        let wsl = |id| PaneLaunch { shell: Some("wsl".into()), ..on(id) };
+        for id in ["work", "api", "old"] {
+            let launch = with_accounts(false).launch(1, &wsl(id));
+            assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
+            assert_eq!((launch.account_error, &*launch.lines), (None, &["claude".into()][..]));
         }
     }
 
