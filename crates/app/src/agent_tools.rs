@@ -742,7 +742,8 @@ fn handler(
             let told = mcp_library::spawn_reply(&servers, &project, args, |sealed| {
                 open(sealed).map(|key| key.as_str().to_owned())
             });
-            let runs = matches!(mcp_library::parse_spawn(&told.text), Some(Spawn::Program { .. }));
+            let spawn = mcp_library::parse_spawn(&told.text);
+            let runs = matches!(spawn, Some(Spawn::Program { .. } | Spawn::Http { .. }));
             if let Some(id) = args.get("id").and_then(|id| id.as_str()).filter(|_| runs) {
                 let _ = library.starts.0.try_send((id.to_owned(), None));
             }

@@ -13,7 +13,9 @@
 //!   agent as the helper with [`RUN_ARG`] and its id. The helper asks the app ([`SPAWN`]) over the
 //!   tools' pipe, with the pane's token, for the command and the keys (sealed in the config, opened
 //!   by the app), and runs it on its own stdio. So a removed or switched-off server stops starting
-//!   at once, and only a process of the pane gets a key (#503).
+//!   at once, and only a process of the pane gets a key (#503). A server at an address with a key
+//!   stored here, and any in an agent's own file, is named so too: the helper speaks to the address
+//!   for the agent (`trunkr_mcp`).
 //! - **The catalog is read fail-closed** ([`parse_catalog`]): a runner other than [`RUNNERS`], an
 //!   address that is neither https nor on this computer, or anything out of shape drops the entry.
 
@@ -96,8 +98,9 @@ pub enum Run {
         env: Vec<(String, String)>,
         secrets: Vec<(String, String)>,
     },
-    /// A server at an address; signing in is the agent's own.
-    Url(String),
+    /// A server at an address, and the headers each message to it carries: name and sealed value.
+    /// Without one the agent goes there itself, and signs in itself where it must.
+    Url { url: String, secrets: Vec<(String, String)> },
 }
 
 /// A server installed on this device.
@@ -292,8 +295,55 @@ pub fn url_ok(url: &str) -> bool {
         && parsed.password().is_none()
 }
 
+/// Whether both are at one place: the same scheme, host and port.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    let origin = |url: &str| Url::parse(url).ok().map(|url| url.origin());
+    origin(a).is_some_and(|a| a.is_tuple() && origin(b) == Some(a))
+}
+
+/// Whether `name` is a header's name as HTTP spells one: a token of RFC 9110.
+pub fn header_token(name: &str) -> bool {
+    let sign = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    !name.is_empty() && name.len() <= 64 && name.chars().all(sign)
+}
+
+/// Whether the messages have header `name` already, or it is the connection's own: not the user's
+/// to set.
+fn own_header(name: &str) -> bool {
+    const OWN: [&str; 16] = [
+        "accept",
+        "accept-encoding",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "cookie",
+        "expect",
+        "host",
+        "keep-alive",
+        "last-event-id",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    let name = name.to_ascii_lowercase();
+    name.starts_with("mcp-") || OWN.contains(&name.as_str())
+}
+
+/// Whether header `name` can be stored for a server.
+pub(crate) fn header_name_ok(name: &str) -> bool {
+    header_token(name) && !own_header(name)
+}
+
+/// What a header can hold: plain letters, digits and signs.
+pub(crate) fn header_value_ok(value: &str) -> bool {
+    value_ok(value) && value.chars().all(|c| (' '..='~').contains(&c))
+}
+
 /// Whether `url` speaks the older SSE transport: by the convention of its path, `…/sse`.
-pub(crate) fn is_sse(url: &str) -> bool {
+pub fn is_sse(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| u.path().trim_end_matches('/').ends_with("/sse"))
 }
 
@@ -331,7 +381,14 @@ impl Server {
         let id = Some(id_beside_own(text(v, "id")?, list)).filter(|id| valid_id(id))?;
         let name = text(v, "name").filter(|n| plain(n, MAX_NAME)).unwrap_or(&id).trim().to_owned();
         let run = match text(v, "url") {
-            Some(url) => Run::Url(Some(url).filter(|u| url_ok(u))?.to_owned()),
+            Some(url) => {
+                let url = Some(url).filter(|u| url_ok(u))?.to_owned();
+                let secrets = pairs(v, HEADERS)?;
+                let shaped = secrets.len() <= MAX_INPUTS
+                    && secrets.iter().all(|(name, _)| header_name_ok(name))
+                    && (secrets.is_empty() || !is_sse(&url));
+                shaped.then_some(Run::Url { url, secrets })?
+            }
             None => {
                 let command = text(v, "command").filter(|c| plain(c, MAX_ARG))?.to_owned();
                 let args = strings(v, "args")?;
@@ -352,17 +409,20 @@ impl Server {
 
     /// The server for the config.
     pub fn to_json(&self) -> Value {
+        let object = |pairs: &[(String, String)]| {
+            Value::Object(pairs.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+        };
         let mut out = Map::new();
         out.insert("id".into(), json!(self.id));
         out.insert("name".into(), json!(self.name));
         match &self.run {
-            Run::Url(url) => {
+            Run::Url { url, secrets } => {
                 out.insert("url".into(), json!(url));
+                if !secrets.is_empty() {
+                    out.insert(HEADERS.into(), object(secrets));
+                }
             }
             Run::Program { command, args, env, secrets } => {
-                let object = |pairs: &[(String, String)]| {
-                    Value::Object(pairs.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
-                };
                 out.insert("command".into(), json!(command));
                 out.insert("args".into(), json!(args));
                 if !env.is_empty() {
@@ -387,9 +447,34 @@ impl Server {
     /// What the row shows under the name: the command line, or the address. Never a key.
     pub fn line(&self) -> String {
         match &self.run {
-            Run::Url(url) => url.clone(),
+            Run::Url { url, .. } => url.clone(),
             Run::Program { command, args, .. } => command_line(command, args),
         }
+    }
+
+    /// Its keys as they are stored: a program's variables, an address's headers.
+    pub fn secrets(&self) -> &[(String, String)] {
+        match &self.run {
+            Run::Program { secrets, .. } | Run::Url { secrets, .. } => secrets,
+        }
+    }
+
+    /// Whether it is at an address, not a program on this computer.
+    pub fn is_online(&self) -> bool {
+        matches!(self.run, Run::Url { .. })
+    }
+
+    /// Whether Trunkr's helper can stand for it in an agent's config: it runs a program, and speaks
+    /// to an address, but not to one of the older kind ([`is_sse`]).
+    pub fn has_launcher(&self) -> bool {
+        !matches!(&self.run, Run::Url { url, .. } if is_sse(url))
+    }
+
+    /// Whether every agent gets it as the helper: a program, or an address with a key stored here,
+    /// which no config of an agent's may hold.
+    fn by_launcher(&self) -> bool {
+        self.has_launcher()
+            && (matches!(self.run, Run::Program { .. }) || !self.secrets().is_empty())
     }
 
     /// All it runs, for a dialog: each variable as `KEY=value` in front of the command, a key as
@@ -406,10 +491,13 @@ impl Server {
     pub fn needs(&self) -> Option<&'static str> {
         match &self.run {
             Run::Program { command, .. } => needs(command),
-            Run::Url(_) => None,
+            Run::Url { .. } => None,
         }
     }
 }
+
+/// Where a stored server at an address keeps its headers, each value sealed.
+const HEADERS: &str = "secretHeaders";
 
 /// What a dialog shows for a key.
 const HIDDEN_KEY: &str = "\u{2022}\u{2022}\u{2022}";
@@ -718,14 +806,17 @@ pub enum Planned {
         env: Vec<(String, String)>,
         secrets: Vec<(String, String)>,
     },
-    Url(String),
+    Url {
+        url: String,
+        secrets: Vec<(String, String)>,
+    },
 }
 
 impl Planned {
     /// What it runs, as a row shows it: the command line, or the address. Never a key.
     pub fn line(&self) -> String {
         match self {
-            Planned::Url(url) => url.clone(),
+            Planned::Url { url, .. } => url.clone(),
             Planned::Program { command, args, .. } => command_line(command, args),
         }
     }
@@ -738,14 +829,14 @@ impl Planned {
         catalog: Option<String>,
         seal: impl Fn(&str) -> Result<String, String>,
     ) -> Result<Server, String> {
+        let sealed = |secrets: Vec<(String, String)>| {
+            let secrets = secrets.into_iter().map(|(k, v)| seal(&v).map(|sealed| (k, sealed)));
+            secrets.collect::<Result<Vec<_>, _>>()
+        };
         let run = match self {
-            Planned::Url(url) => Run::Url(url),
+            Planned::Url { url, secrets } => Run::Url { url, secrets: sealed(secrets)? },
             Planned::Program { command, args, env, secrets } => {
-                let secrets = secrets
-                    .into_iter()
-                    .map(|(k, v)| seal(&v).map(|sealed| (k, sealed)))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Run::Program { command, args, env, secrets }
+                Run::Program { command, args, env, secrets: sealed(secrets)? }
             }
         };
         let scope = Scope::default();
@@ -767,7 +858,7 @@ fn plan_keeping(
     kept: &[&str],
 ) -> Result<Planned, String> {
     let (command, args) = match &entry.run {
-        EntryRun::Url(url) => return Ok(Planned::Url(url.clone())),
+        EntryRun::Url(url) => return Ok(Planned::Url { url: url.clone(), secrets: Vec::new() }),
         EntryRun::Program { command, args } => (command.clone(), args.clone()),
     };
     let typed = |key: &str| values.iter().find(|(k, _)| k == key).map(|(_, v)| v.trim());
@@ -921,7 +1012,7 @@ pub fn update_of<'a>(catalog: &'a Catalog, server: &Server) -> Option<&'a Entry>
     let id = server.catalog.as_deref()?;
     let entry = catalog.entries.iter().find(|e| e.id == id)?;
     let same = match (&entry.run, &server.run) {
-        (EntryRun::Url(new), Run::Url(url)) => new == url,
+        (EntryRun::Url(new), Run::Url { url, .. }) => new == url,
         (EntryRun::Program { command: new, .. }, Run::Program { command, args, .. }) => {
             // Keys and variables are no part of it: one that is missing is no reason.
             let mut plain = entry.clone();
@@ -964,9 +1055,9 @@ pub fn edited(
     server: &Server,
     seal: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Server, String> {
-    let stored: &[(String, String)] = match &server.run {
-        Run::Program { secrets, .. } => secrets,
-        Run::Url(_) => &[],
+    let stored = match &server.run {
+        Run::Program { secrets, .. } => secrets.as_slice(),
+        Run::Url { .. } => &[],
     };
     let kept: Vec<&str> = stored.iter().map(|(k, _)| k.as_str()).collect();
     let planned = plan_keeping(entry, values, &kept)?;
@@ -1003,7 +1094,7 @@ fn quoted(word: &str) -> String {
 /// line in a form [`split_command`] reads back word for word.
 pub fn edit_target(server: &Server) -> String {
     match &server.run {
-        Run::Url(url) => url.clone(),
+        Run::Url { url, .. } => url.clone(),
         Run::Program { command, args, .. } => {
             let words = std::iter::once(command).chain(args);
             words.map(|w| quoted(w)).collect::<Vec<_>>().join(" ")
@@ -1012,7 +1103,9 @@ pub fn edit_target(server: &Server) -> String {
 }
 
 /// `server` as an edit in the custom dialog leaves it ([`custom`]'s fields): its id, switch and
-/// scope stay, and with no variable entered the stored ones do too. It is no longer the catalog's.
+/// scope stay, and with no variable or header entered the stored ones do too, headers only while
+/// the address is at the same place: a key never goes anywhere else by itself. It is no longer the
+/// catalog's.
 pub fn custom_edited(
     server: &Server,
     name: &str,
@@ -1023,22 +1116,38 @@ pub fn custom_edited(
     let (name, planned) = custom(name, target, env)?;
     let mut next = planned.server(server.id.clone(), name, None, seal)?;
     (next.on, next.at, next.scope) = (server.on, server.at, server.scope.clone());
-    if let (true, Run::Program { env, secrets, .. }, Run::Program { env: had, secrets: kept, .. }) =
-        (env.trim().is_empty(), &mut next.run, &server.run)
-    {
-        (*env, *secrets) = (had.clone(), kept.clone());
+    if !env.trim().is_empty() {
+        return Ok(next);
+    }
+    match (&mut next.run, &server.run) {
+        (Run::Program { env, secrets, .. }, Run::Program { env: had, secrets: kept, .. }) => {
+            (*env, *secrets) = (had.clone(), kept.clone())
+        }
+        (Run::Url { url, secrets }, Run::Url { url: was, secrets: kept }) => {
+            if let Some((name, _)) = kept.first() {
+                if !same_origin(url, was) {
+                    let none = format!("or {name}= for none");
+                    return Err(format!("Another address: enter its headers again, {none}."));
+                }
+                if is_sse(url) {
+                    return Err(NO_HEADERS.into());
+                }
+            }
+            *secrets = kept.clone();
+        }
+        _ => {}
     }
     Ok(next)
 }
 
-/// The names of the variables stored for `server`, for the dialog that edits it. Never a value.
+/// The names of the variables or headers stored for `server`, for the dialog that edits it. Never a
+/// value.
 pub fn stored_variables(server: &Server) -> Vec<String> {
-    match &server.run {
-        Run::Program { env, secrets, .. } => {
-            env.iter().chain(secrets).map(|(k, _)| k.clone()).collect()
-        }
-        Run::Url(_) => Vec::new(),
-    }
+    let env = match &server.run {
+        Run::Program { env, .. } => env.as_slice(),
+        Run::Url { .. } => &[],
+    };
+    env.iter().chain(server.secrets()).map(|(k, _)| k.clone()).collect()
 }
 
 /// A command line in its words: blanks part them, `"…"` and `'…'` keep theirs. A backslash is
@@ -1088,9 +1197,43 @@ pub fn slug(name: &str) -> String {
     if valid_id(&out) { out } else { "server".into() }
 }
 
+/// Whether what the custom dialog's field holds is an address, not a command line.
+pub fn is_address(target: &str) -> bool {
+    let target = target.trim_start().to_ascii_lowercase();
+    target.starts_with("http://") || target.starts_with("https://")
+}
+
+/// Why an address of the older kind ([`is_sse`]) has no key: the helper does not speak to it.
+const NO_HEADERS: &str = "An address that ends in /sse takes no headers here.";
+
+/// The headers of the custom dialog's lines, `Name=value` or as documents have them, `Name: value`;
+/// one without a value is none.
+fn header_lines(lines: &str) -> Result<Vec<(String, String)>, String> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for line in lines.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        // Neither sign can be in a name.
+        let pair = line.split_once(['=', ':']).map(|(k, v)| (k.trim(), v.trim()));
+        let pair = pair.filter(|(name, value)| header_token(name) && header_value_ok(value));
+        let (name, value) = pair.ok_or("Headers are Name=value, one per line.")?;
+        if own_header(name) {
+            return Err(format!("{name} is set by the connection itself."));
+        }
+        if headers.iter().any(|(had, _)| had.eq_ignore_ascii_case(name)) {
+            return Err(format!("{name} is there twice."));
+        }
+        if !value.is_empty() {
+            headers.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    match headers.len() > MAX_INPUTS {
+        true => Err(format!("At most {MAX_INPUTS} headers.")),
+        false => Ok(headers),
+    }
+}
+
 /// A server of the user's own: `name`, `target` (a command line, or an address) and `env`
-/// (`NAME=value` lines, each stored sealed: any of them may be a key). The name and what it runs,
-/// or the line the dialog shows.
+/// (`NAME=value` lines, a program's variables or an address's headers, each stored sealed: any of
+/// them may be a key). The name and what it runs, or the line the dialog shows.
 pub fn custom(name: &str, target: &str, env: &str) -> Result<(String, Planned), String> {
     let name = name.trim();
     if !plain(name, MAX_NAME) {
@@ -1100,15 +1243,15 @@ pub fn custom(name: &str, target: &str, env: &str) -> Result<(String, Planned), 
     if target.is_empty() {
         return Err("Enter a command or an address.".into());
     }
-    let lower = target.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        if !env.trim().is_empty() {
-            return Err("A server at an address takes no variables.".into());
+    if is_address(target) {
+        if !url_ok(target) {
+            return Err("An address is https, or http on this computer.".into());
         }
-        return match url_ok(target) {
-            true => Ok((name.to_owned(), Planned::Url(target.to_owned()))),
-            false => Err("An address is https, or http on this computer.".into()),
-        };
+        let secrets = header_lines(env)?;
+        if is_sse(target) && !secrets.is_empty() {
+            return Err(NO_HEADERS.into());
+        }
+        return Ok((name.to_owned(), Planned::Url { url: target.to_owned(), secrets }));
     }
     if target.chars().any(char::is_control) {
         return Err("Enter the command on one line.".into());
@@ -1149,8 +1292,8 @@ fn live(servers: &[Server]) -> impl Iterator<Item = &Server> {
 
 /// The plugin's `.mcp.json` for Claude Code: Trunkr's own server when `own` (the agent
 /// tools are on) and each server switched on. A program is the helper with the server's id,
-/// which finds the app through the pane's variables as Trunkr's server does; an address is
-/// named as it is. No key is in the file. Beside Trunkr's own, the workspace's About server
+/// which finds the app through the pane's variables as Trunkr's server does, and so is an address
+/// with a key stored here; any other is named as it is. No key is in the file. Beside Trunkr's own, the workspace's About server
 /// (#1091) where this build has it. With neither that nor a server it is
 /// [`crate::agent_tools::mcp_json`], byte for byte.
 pub fn mcp_json(own: bool, servers: &[Server]) -> String {
@@ -1173,10 +1316,10 @@ pub fn mcp_json(own: bool, servers: &[Server]) -> String {
     }
     for server in live(servers) {
         let entry = match &server.run {
-            Run::Program { .. } => {
-                json!({"command": var(HELPER_VAR), "args": run_args(&server.id), "env": way()})
+            Run::Url { url, .. } if !server.by_launcher() => {
+                json!({"type": if is_sse(url) { "sse" } else { "http" }, "url": url})
             }
-            Run::Url(url) => json!({"type": if is_sse(url) { "sse" } else { "http" }, "url": url}),
+            _ => json!({"command": var(HELPER_VAR), "args": run_args(&server.id), "env": way()}),
         };
         list.insert(server.id.clone(), entry);
     }
@@ -1208,10 +1351,10 @@ pub fn opencode_config(helper: &str, own: bool, servers: &[Server]) -> Option<St
     }
     for server in live(servers) {
         let entry = match &server.run {
-            Run::Program { .. } => {
-                json!({"type": "local", "command": [helper, RUN_ARG, server.id]})
+            Run::Url { url, .. } if !server.by_launcher() => {
+                json!({"type": "remote", "url": url})
             }
-            Run::Url(url) => json!({"type": "remote", "url": url}),
+            _ => json!({"type": "local", "command": [helper, RUN_ARG, server.id]}),
         };
         list.insert(server.id.clone(), entry);
     }
@@ -1248,16 +1391,41 @@ pub fn failed_start(
 pub enum Spawn {
     /// Become this program.
     Program { command: String, args: Vec<String>, env: Vec<(String, String)> },
+    /// Speak to the server at this address for the agent, each message with these headers. `until`:
+    /// from then on (in ms since the epoch) they are to be asked for anew.
+    Http { url: String, headers: Vec<(String, String)>, until: Option<u64> },
     /// Serve no tools: the server is not for this pane's project, switched off, or gone from the
     /// Library. An agent's own file names it all the same, as that file is every project's, and
     /// one that fails to start there would be an error at each of the agent's starts.
     Nothing,
+    /// Refuse the agent with this line: the server wants a sign-in, which happens in the Library.
+    SignIn(String),
+}
+
+impl Spawn {
+    /// The answer to the helper's question ([`parse_spawn`] reads it).
+    pub fn reply(&self) -> Outcome {
+        let object = |pairs: &[(String, String)]| {
+            Value::Object(pairs.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+        };
+        let told = match self {
+            Spawn::Program { command, args, env } => {
+                json!({"command": command, "args": args, "env": object(env)})
+            }
+            Spawn::Http { url, headers, until } => {
+                json!({"url": url, "headers": object(headers), "until": until})
+            }
+            Spawn::Nothing => json!({ NOTHING: true }),
+            Spawn::SignIn(line) => json!({ SIGN_IN: line }),
+        };
+        Outcome::ok(told.to_string())
+    }
 }
 
 /// What a helper asking for a server is told ([`SPAWN`]), as JSON ([`parse_spawn`]): the command,
-/// its arguments and its variables with the keys opened by `open`, or that there is nothing to
-/// run here; or, as an error, why it does not start (a key that cannot be read). `args`:
-/// [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
+/// its arguments and its variables, or the address and its headers, with the keys opened by `open`,
+/// or that there is nothing to run here; or, as an error, why it does not start (a key that cannot
+/// be read). `args`: [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
 pub fn spawn_reply(
     servers: &[Server],
     project: &[String],
@@ -1265,18 +1433,10 @@ pub fn spawn_reply(
     open: impl Fn(&str) -> Option<String>,
 ) -> Outcome {
     let id = text(args, "id").unwrap_or_default();
-    let gets = |s: &&Server| s.id == id && s.on && s.scope.in_project(project);
-    let Some(server) = servers.iter().find(gets) else {
-        return Outcome::ok(json!({ NOTHING: true }).to_string());
-    };
-    let Run::Program { command, args, env, secrets } = &server.run else {
-        return Outcome::error(format!("{} is not a program.", server.name));
-    };
-    let mut vars = Map::new();
-    for (key, value) in env {
-        vars.insert(key.clone(), json!(value));
-    }
-    for (key, sealed) in secrets {
+    let gets = |s: &&Server| s.id == id && s.on && s.scope.in_project(project) && s.has_launcher();
+    let Some(server) = servers.iter().find(gets) else { return Spawn::Nothing.reply() };
+    let mut keys = Vec::new();
+    for (key, sealed) in server.secrets() {
         let opened = open(sealed).and_then(|v| v.strip_prefix(SEAL_TAG).map(str::to_owned));
         let Some(value) = opened else {
             return Outcome::error(format!(
@@ -1284,19 +1444,36 @@ pub fn spawn_reply(
                 server.name
             ));
         };
-        vars.insert(key.clone(), json!(value));
+        keys.push((key.clone(), value));
     }
-    Outcome::ok(json!({"command": command, "args": args, "env": vars}).to_string())
+    let spawn = match &server.run {
+        Run::Program { command, args, env, .. } => Spawn::Program {
+            command: command.clone(),
+            args: args.clone(),
+            env: env.iter().cloned().chain(keys).collect(),
+        },
+        Run::Url { url, .. } => Spawn::Http { url: url.clone(), headers: keys, until: None },
+    };
+    spawn.reply()
 }
 
 /// The key of an answer that there is nothing to run ([`Spawn::Nothing`]).
 const NOTHING: &str = "nothing";
+/// The key of an answer that a sign-in is missing ([`Spawn::SignIn`]).
+const SIGN_IN: &str = "signIn";
 
-/// [`spawn_reply`]'s text as the helper reads it; `None` for anything else.
+/// [`Spawn::reply`]'s text as the helper reads it; `None` for anything else.
 pub fn parse_spawn(reply: &str) -> Option<Spawn> {
     let doc: Value = serde_json::from_str(reply).ok()?;
     if doc.get(NOTHING) == Some(&Value::Bool(true)) {
         return Some(Spawn::Nothing);
+    }
+    if let Some(line) = text(&doc, SIGN_IN) {
+        return Some(Spawn::SignIn(line.to_owned()));
+    }
+    if let Some(url) = text(&doc, "url").filter(|url| url_ok(url)) {
+        let (url, headers) = (url.to_owned(), pairs(&doc, "headers")?);
+        return Some(Spawn::Http { url, headers, until: doc.get("until").and_then(Value::as_u64) });
     }
     let command = text(&doc, "command").filter(|c| !c.is_empty())?.to_owned();
     Some(Spawn::Program { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")? })
@@ -1338,7 +1515,7 @@ mod tests {
         Server {
             id: id.into(),
             name: id.into(),
-            run: Run::Url(url.into()),
+            run: Run::Url { url: url.into(), secrets: Vec::new() },
             on: true,
             catalog: None,
             at: None,
@@ -1850,13 +2027,19 @@ mod tests {
         );
         assert!(env.is_empty());
         let (_, run) = custom("Team", "https://mcp.example.com/mcp", "").unwrap();
-        assert_eq!(run, Planned::Url("https://mcp.example.com/mcp".into()));
+        let url = "https://mcp.example.com/mcp".to_owned();
+        assert_eq!(run, Planned::Url { url, secrets: Vec::new() });
         for (name, target, env) in [
             ("", "npx x", ""),
             ("Mine", "", ""),
             ("Mine", "npx \"open", ""),
             ("Mine", "http://example.com/mcp", ""),
-            ("Mine", "https://example.com/mcp", "A=b"),
+            ("Mine", "https://example.com/mcp", "no sign"),
+            ("Mine", "https://example.com/mcp", "Mcp-Session-Id=1"),
+            ("Mine", "https://example.com/mcp", "host=x"),
+            ("Mine", "https://example.com/mcp", "X-Key=1\nx-key: 2"),
+            ("Mine", "https://example.com/mcp", "X-Key=caf\u{e9}"),
+            ("Mine", "https://example.com/sse", "X-Key=1"),
             ("Mine", "npx x", "no equals"),
             ("Mine", "npx x", "A=1\nA=2"),
             ("Mine", "npx x", &format!("{TOKEN_VAR}=x")),
@@ -1867,6 +2050,51 @@ mod tests {
         assert_eq!(split_command("  a   b  "), Some(vec!["a".into(), "b".into()]));
         assert_eq!(split_command("a \"\" b"), Some(vec!["a".into(), String::new(), "b".into()]));
         assert_eq!(split_command("a 'b"), None);
+    }
+
+    /// 1.3.2: an address keeps its headers sealed, and an agent gets it as the helper then, no key
+    /// in its config. They stay with the place they were entered for.
+    #[test]
+    fn an_address_keeps_its_headers_and_only_the_helper_gets_them() {
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let address = "https://mcp.example.com/mcp";
+        let lines = "Authorization: Bearer a=b:c\n\nX-Team = shop\nX-None=";
+        let (name, planned) = custom("Team", address, lines).unwrap();
+        let server = planned.server("team".into(), name, None, seal).unwrap();
+        let secret = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let sealed =
+            [secret("Authorization", "sealed:Bearer a=b:c"), secret("X-Team", "sealed:shop")];
+        assert_eq!(server.secrets(), sealed);
+        assert_eq!(
+            servers(Some(&settings(std::slice::from_ref(&server)))),
+            std::slice::from_ref(&server)
+        );
+        assert_eq!(stored_variables(&server), ["Authorization", "X-Team"]);
+        assert_eq!(server.line(), address);
+
+        let list = [server.clone(), at("open", address), at("old", "https://mcp.example.com/sse")];
+        let configs = [mcp_json(false, &list), opencode_config("/h", false, &list).unwrap()];
+        for (config, block) in configs.iter().zip(["mcpServers", "mcp"]) {
+            assert!(!config.contains("sealed") && !config.contains("Bearer"), "{config}");
+            let doc: Value = serde_json::from_str(config).unwrap();
+            assert!(doc[block]["team"].get("url").is_none() && config.contains(RUN_ARG));
+            assert_eq!(doc[block]["open"]["url"], address);
+            assert_eq!(doc[block]["old"]["url"], "https://mcp.example.com/sse");
+        }
+
+        let edit = |target: &str, lines: &str| custom_edited(&server, "Team", target, lines, seal);
+        assert_eq!(edit("https://mcp.example.com/v2", "").unwrap().secrets(), sealed);
+        let why = edit("https://mcp.example.org/mcp", "").unwrap_err();
+        assert_eq!(why, "Another address: enter its headers again, or Authorization= for none.");
+        assert_eq!(edit("https://mcp.example.org/mcp", "Authorization=").unwrap().secrets(), []);
+        assert!(edit("https://mcp.example.com/sse", "").is_err());
+
+        // Out of shape, or another's to set: it is not a server.
+        for bad in [json!({"Host": "s"}), json!({"a b": "s"}), json!({"X": 1}), json!([])] {
+            let mut stored = server.to_json();
+            stored["secretHeaders"] = bad.clone();
+            assert_eq!(servers(Some(&json!({KEY: [stored]}))), [], "{bad}");
+        }
     }
 
     /// Claude Code's plugin: a program is the helper with the server's id, an address is itself,
@@ -1972,9 +2200,22 @@ mod tests {
             env: env.map(|(key, value)| (key.to_owned(), value.to_owned())).to_vec(),
         };
         assert_eq!(parse_spawn(&told.text), Some(runs));
-        let told = spawn_reply(&list, &[], &spawn_args("linear"), open);
-        assert!(told.is_error && told.text.contains("not a program"), "{}", told.text);
-        assert_eq!(parse_spawn(&told.text), None);
+        // An address, for an agent that gets it through the helper; one of the older kind is not.
+        let url = "https://mcp.linear.app/mcp".to_owned();
+        let mut keyed = at("linear", &url);
+        keyed.run =
+            Run::Url { url: url.clone(), secrets: vec![("X-Key".into(), "sealed:k".into())] };
+        let list_of = [keyed, at("old", "https://mcp.example.com/sse")];
+        let told = spawn_reply(&list_of, &[], &spawn_args("linear"), open);
+        let headers = vec![("X-Key".to_owned(), "opened-k".to_owned())];
+        assert_eq!(parse_spawn(&told.text), Some(Spawn::Http { url, headers, until: None }));
+        assert!(spawn_reply(&list_of, &[], &spawn_args("linear"), |_| None).is_error);
+        let old = spawn_reply(&list_of, &[], &spawn_args("old"), open);
+        assert_eq!(parse_spawn(&old.text), Some(Spawn::Nothing));
+        let signed = Spawn::Http { url: "https://a.b/c".into(), headers: vec![], until: Some(9) };
+        for spawn in [Spawn::SignIn("Sign in to Linear in Trunkr's Library.".into()), signed] {
+            assert_eq!(parse_spawn(&spawn.reply().text), Some(spawn));
+        }
         // An agent's own file is every project's: what is not for this one serves nothing there,
         // and says nothing of what it would run.
         let nothing = |id: &str, project: &[String]| {
@@ -2325,7 +2566,7 @@ mod tests {
         assert_eq!(next.catalog, None, "edited by hand, it is no longer the catalog's");
         let moved =
             custom_edited(&server, "Mine", "https://mcp.example.com/mcp", "", seal).unwrap();
-        assert_eq!(moved.run, Run::Url("https://mcp.example.com/mcp".into()));
+        assert_eq!(moved.run, at("mine", "https://mcp.example.com/mcp").run);
         assert_eq!(edit_target(&moved), "https://mcp.example.com/mcp");
         assert!(custom_edited(&server, "", "uvx other", "", seal).is_err());
     }

@@ -41,8 +41,8 @@ struct Shown {
     scope: Scope,
     /// A server's switch.
     on: Option<bool>,
-    /// A server at an address, which an agent's own file does not take.
-    online: bool,
+    /// A server that the helper cannot stand for, which so is in no agent's own file.
+    bare: bool,
     /// A skill with a copy for the agents that read the shared folder.
     shared: bool,
     rows: Vec<AnyElement>,
@@ -226,13 +226,13 @@ impl LibraryPage {
         };
         let own = self.health.own.contains(&(server.to_owned(), id));
         let gets = shown.scope.for_agent(id);
-        let says = agent_says(server, file, shown.online, shown.on != Some(false), gets, own);
+        let says = agent_says(server, file, shown.bare, shown.on != Some(false), gets, own);
         let button = file.filter(|_| says.asks).map(|file| {
             let then = (!file.allowed).then(|| (mine.clone(), shown.scope.clone()));
             self.file_button(file, then, format!("lib-agent-file-{id}"), cx)
         });
         // Trunkr's entries go from the agent's file, and the yes to it with them.
-        let more = file.filter(|file| file.allowed && !shown.online).map(|_| {
+        let more = file.filter(|file| file.allowed && !shown.bare).map(|_| {
             nav_button(SharedString::from(format!("lib-agent-more-{id}")), icons::MORE, t)
                 .debug_selector(move || format!("lib-agent-more-{id}"))
                 .child(menu_anchor(Align::Right))
@@ -243,7 +243,7 @@ impl LibraryPage {
         });
         let switch = says.switch.map(|usable| {
             let switch = Switch::new(SharedString::from(format!("lib-agent-{id}")), {
-                gets && !(shown.online && file.is_some())
+                gets && !(shown.bare && file.is_some())
             });
             let ask = file.filter(|file| !file.allowed).cloned();
             let (mine, was) = (mine.clone(), shown.scope.clone());
@@ -360,7 +360,7 @@ impl LibraryPage {
         let page = entry.and_then(|entry| entry.homepage.clone());
         let about = entry.map(|entry| entry.description.clone());
         let (label, program) = match &server.run {
-            Run::Url(_) => ("Address", false),
+            Run::Url { .. } => ("Address", false),
             Run::Program { .. } => ("Runs", true),
         };
         let edited = Mine::Server(server.id.clone());
@@ -394,7 +394,7 @@ impl LibraryPage {
         Shown {
             state: self.state_of(&server, cx),
             newer: newer(&server, cx).is_some(),
-            online: !program,
+            bare: !server.has_launcher(),
             shared: false,
             at: server.at,
             about,
@@ -435,7 +435,7 @@ impl LibraryPage {
             newer: state.wants == Some(Wants::Update),
             state,
             on: None,
-            online: false,
+            bare: false,
             shared: item.shared.is_some(),
             at: item.at,
             rows: brings.into_iter().collect(),
@@ -522,13 +522,13 @@ struct Says {
     switch: Option<bool>,
 }
 
-/// What agent `file.name` has of `server`. `file`: its own file, where it reads one; `online`: the
-/// server is at an address; `on`: it is switched on; `gets`: it is for this agent; `own`: the agent
-/// has the same server in its own settings.
+/// What agent `file.name` has of `server`. `file`: its own file, where it reads one; `bare`: the
+/// helper cannot stand for the server; `on`: it is switched on; `gets`: it is for this agent; `own`:
+/// the agent has the same server in its own settings.
 fn agent_says(
     server: &str,
     file: Option<&Seen>,
-    online: bool,
+    bare: bool,
     on: bool,
     gets: bool,
     own: bool,
@@ -539,9 +539,9 @@ fn agent_says(
     });
     let plain = |note: Option<String>| Says { note, switch: Some(on), ..Says::default() };
     let Some(file) = file else { return plain(twice) };
-    if online {
+    if bare {
         // Nothing in the file would say later that it is Trunkr's.
-        let note = Some("Not for a server at an address".to_owned());
+        let note = Some("Not for an address that ends in /sse".to_owned());
         return Says { note, switch: Some(false), ..Says::default() };
     }
     if !on || !file.allowed && !gets {
@@ -705,9 +705,9 @@ mod tests {
         let unread = file(true, Holds::Unread(why.into()));
         let short = "config.toml could not be read: left as it is";
         assert_eq!(says(&unread, false, false), row(short, true, true, Some(true)));
-        // At an address, and switched off: nothing to do at the row.
-        let online = agent_says("git", Some(&good), true, true, true, false);
-        assert_eq!((online.asks, online.switch), (false, Some(false)));
+        // One the helper does not speak to, and one switched off: nothing to do at the row.
+        let bare = agent_says("git", Some(&good), true, true, true, false);
+        assert_eq!((bare.asks, bare.switch), (false, Some(false)));
         let off = agent_says("git", Some(&new), false, false, true, false);
         assert_eq!(off, Says { switch: Some(false), ..Says::default() });
         let claude = agent_says("git", None, false, true, true, true);

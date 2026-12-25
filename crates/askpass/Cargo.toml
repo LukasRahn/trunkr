@@ -15,6 +15,8 @@ path = "src/bin/trunkr-askpass.rs"
 [dependencies]
 # The decisions (`should_answer`, `parse_request`, `relay_reply`): the broker only carries them out.
 trunkr_core = { path = "../core" }
+# A Library server at an address: the helper speaks to it for the agent.
+trunkr_mcp = { path = "../mcp" }
 serde_json = "1"
 # The lease token. Already built for the OS random source of aes-gcm.
 getrandom = "0.2"
@@ -43,4 +45,5 @@ libc = "0.2"
 [dev-dependencies]
 # The end-to-end test runs the real ssh in a real pty, as a pane does.
 portable-pty = "0.9"
+trunkr_mcp = { path = "../mcp", features = ["test-support"] }
 tempfile = "3"
