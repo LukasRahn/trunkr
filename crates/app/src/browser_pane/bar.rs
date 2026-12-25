@@ -1,5 +1,6 @@
 //! A browser pane's bar: one quiet row. Back, Forward, Reload, the address with its tag, the
-//! preview's size and More. Over a pop-up whose page it is, and its close. What the row has no room for goes into More, in [`bar_fit`]'s order.
+//! preview's size and More. What the row has no room for goes into More, in [`bar_fit`]'s order.
+//! Over a pop-up it says whose page that is, and closes it.
 
 use gpui::{Animation, AnimationExt, KeyBinding, actions};
 use trunkr_core::browser_pane::{BarFit, Tag, ZOOM_KEY, bar_fit, with_zoom, zoom_of, zoom_step};
