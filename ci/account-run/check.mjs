@@ -41,14 +41,15 @@ check('account: sign up, sign out, sign in, reset the password with the mailed c
   !passed('account') ? `the scenario ended with ${starts.account ?? 'nothing'} (account/script.txt)`
     : flow ?? 'no reset code in the mail sink')
 
-// 2. A's setting and theme file reach B.
+// 2. A's setting, project and theme file reach B.
 const setupOk = ['a-setup', 'b-join', 'a-round-1', 'b-round-1'].filter((s) => !passed(s))
 const b1 = json('b-config-1.json')
 const theme1 = read('b-theme-1.json')
-check('sync: a setting and a theme file changed on A are on B after its round',
-  !setupOk.length && b1?.settings?.fontSize === 17 && theme1 !== '' && theme1 === read('theme-one.json'),
+const projects = (b1?.workspaces ?? []).map((w) => w.name)
+check('sync: a setting, a project and a theme file changed on A are on B after its round',
+  !setupOk.length && b1?.settings?.fontSize === 17 && projects.includes('Runner') && theme1 !== '' && theme1 === read('theme-one.json'),
   setupOk.length ? `start ${setupOk.join(', ')} failed (its script.txt)`
-    : `B has fontSize ${b1?.settings?.fontSize} and ${theme1 ? 'another' : 'no'} runner.json`)
+    : `B has fontSize ${b1?.settings?.fontSize}, the projects ${JSON.stringify(projects)} and ${theme1 ? 'another' : 'no'} runner.json`)
 
 // 3. With "Theme files" off on B, A's next theme change stays off B (and the setting still comes,
 // so the round ran).

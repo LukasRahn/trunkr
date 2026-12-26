@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The account run (#1006), for CI under a virtual display (ci.yml, a dispatch with `account_run`).
-# Not for a desktop: the app would open on its screen, and its keystore would be the user's.
+# The account run (#1006) under a virtual display (docs/development.md: how to play it). Not for a
+# desktop: its keystore would be the user's.
 #
 #   xvfb-run -a -s "-screen 0 1280x800x24" bash ci/account-run/run.sh <app binary>
 #
@@ -10,7 +10,7 @@
 # scripts/keyring-test.sh runs one:
 #   - account: sign up, sign out, sign in, a new password with the mailed code, delete the account;
 #   - two devices, A and B, on one account (made and confirmed here, as its mail's link would):
-#     A sets sync up, B joins; A changes a synced setting and a theme file, both reach B; B
+#     A sets sync up, B joins; A changes a synced setting, a project and a theme file, all reach B; B
 #     switches "Theme files" off, and A's next change to its theme file does not reach B.
 # Every request to another host goes to a proxy that refuses and logs it (ci/agent-run/proxy.mjs).
 #
@@ -29,7 +29,7 @@ mkdir -p "$out"
 
 for tool in dbus-run-session gnome-keyring-daemon curl; do
   command -v "$tool" >/dev/null || {
-    echo "::error::$tool missing: install it first"
+    echo "$tool is missing"
     exit 1
   }
 done
@@ -39,15 +39,15 @@ done
 . "$here/../names.sh"
 config=$(stored CONFIG_FILE)
 for v in $(compgen -e | grep -E "^(CLAUDE|ANTHROPIC|$(stored PANE_VAR)|$(stored OLD_PANE_VAR)|OPENAI|DBUS_|GNOME_KEYRING|KDE_)"); do unset "$v"; done
-unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DESKTOP_SESSION
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DESKTOP_SESSION WAYLAND_DISPLAY
 root=$(mktemp -d)
 
-node "$here/api.mjs" 8791 "$out" > "$out/api.log" 2>&1 &
+node "$here/api.mjs" 8793 "$out" > "$out/api.log" 2>&1 &
 api=$!
-node "$here/../agent-run/proxy.mjs" 8792 "$out" > "$out/proxy.log" 2>&1 &
+node "$here/../agent-run/proxy.mjs" 8794 "$out" > "$out/proxy.log" 2>&1 &
 proxy=$!
 for _ in $(seq 1 50); do [ -s "$out/pubkey.b64" ] && break; sleep 0.2; done
-base=http://127.0.0.1:8791
+base=http://127.0.0.1:8793
 
 # The value `$2` of the last mail to `$1` (mailbox.mjs), up to 10 s after it was asked for.
 mail_value() {
@@ -59,7 +59,7 @@ mail_value() {
 }
 
 export TRUNKR_API_URL=$base TRUNKR_AUTH_PUBKEY=$(cat "$out/pubkey.b64") TRUNKR_DISCORD_OFF=1 CI=1
-for v in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; do export "$v=http://127.0.0.1:8792"; done
+for v in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; do export "$v=http://127.0.0.1:8794"; done
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 
 # One start of the app on device `$1` (a home, a data folder and a keyring of its own) with the
@@ -118,8 +118,8 @@ curl -sf -X POST "$base/v1/email/confirm" --data-urlencode "t=${link#*t=}" \
 
 a=$root/a/data
 b=$root/b/data
-# A change on device A while its app is closed, as an edit in Settings would leave it: the synced
-# setting `fontSize` and the theme file `runner.json`.
+# A change on device A while its app is closed, as the app would leave it: the synced setting
+# `fontSize`, the project "Runner" and the theme file `runner.json`.
 change_a() {
   node -e '
     const fs = require("fs")
@@ -127,6 +127,7 @@ change_a() {
     const file = dir + "/" + name
     const config = JSON.parse(fs.readFileSync(file, "utf8"))
     config.settings = { ...config.settings, fontSize: Number(size) }
+    config.workspaces = [{ id: "runner", name: "Runner", rootCwd: "/tmp" }]
     fs.writeFileSync(file, JSON.stringify(config))
     fs.mkdirSync(dir + "/themes", { recursive: true })
     fs.writeFileSync(dir + "/themes/runner.json",
