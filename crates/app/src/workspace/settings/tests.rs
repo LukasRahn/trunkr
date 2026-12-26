@@ -273,9 +273,10 @@ fn settings_lists_theme_files_after_the_built_in_ones(cx: &mut gpui::TestAppCont
     // The dark ones, those the app ships after its own; the light ones; the user's by name.
     let all = [of(false), vec!["Soft (dark)"], of(true), vec!["Forest", "Zed"]].concat();
     assert_eq!(labels, all, "one that is broken is not among them");
-    // It is not left out in silence: its folder's row says so.
+    // It is not left out in silence: it has a row of its own under the folder's.
     draw_now(cx);
-    assert!(cx.debug_bounds("wrong-Theme files").is_some(), "nothing says that a file is broken");
+    assert!(cx.debug_bounds("wrong-broken.json").is_some(), "nothing says that a file is broken");
+    assert!(cx.debug_bounds("button:set-theme-broken-0").is_some(), "no way to the file");
     assert_eq!(at, 0, "the config's Graphite");
     cx.update(|_, cx| assert_eq!(panel.read(cx).theme.read(cx).selected(), 0));
 }
@@ -1471,6 +1472,38 @@ fn a_search_goes_to_its_row_and_esc_empties_it_first(cx: &mut gpui::TestAppConte
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!open(cx), "the second Esc did not close Settings");
+}
+
+/// The row itself comes before the pages that only mention it: "font" and Enter go to Font size.
+/// The arrows go on to the next find, and with nothing found the page beside is empty.
+#[gpui::test]
+fn enter_goes_to_the_marked_find(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let panel = appearance(&view, cx);
+    let search = cx.update(|_, cx| panel.read(cx).search.clone());
+    let type_and = |text: &str, keys: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.focus(&search.focus_handle(cx), cx);
+            search.update(cx, |f, cx| f.set_text(text, cx));
+        });
+        cx.run_until_parked();
+        draw_now(cx);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+    type_and("font", "enter", cx);
+    draw_now(cx);
+    let at = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| (panel.read(cx).cat, cx.global::<Spots>().lit.get()))
+    };
+    assert_eq!(at(cx), (Cat::Terminal, Some("set-font-size")));
+    type_and("size", "down", cx);
+    let second = cx.update(|_, cx| hits("size", cx)).swap_remove(1);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).marked_hit(cx)), Some(second));
+    type_and("qqqq", "down", cx);
+    draw_now(cx);
+    assert!(cx.update(|_, cx| panel.read(cx).finds_nothing(cx)));
+    assert!(cx.debug_bounds("ctrl-Font size").is_none(), "a page shows beside No results");
 }
 
 /// The Library is a page of the window: the search finds it, and leads there out of Settings.

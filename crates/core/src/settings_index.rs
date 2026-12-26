@@ -344,7 +344,7 @@ pub const ROWS: &[Row] = &[
         "Agents",
         "set-codex",
         "Codex",
-        Some("Added once, to its config."),
+        Some("Adds an entry to its config.toml"),
         Some(
             "This adds one entry to Codex's config.toml, with which Codex can ask Trunkr for \
              things. Outside Trunkr's panes the entry offers nothing.",
@@ -565,7 +565,7 @@ pub const ROWS: &[Row] = &[
 /// Plain words a row is looked for by and does not say itself. The Theme row is found by every
 /// built-in theme's name too.
 const WORDS: &[(&str, &str)] = &[
-    ("set-theme", "dark light colour colours color colors look skin"),
+    ("set-theme", "dark mode light mode colour colours color colors look skin"),
     ("set-theme-folder", "colour colours color colors own custom"),
     ("set-font-size", "text letters bigger smaller"),
     ("set-zoom", "text size bigger smaller"),
@@ -581,22 +581,38 @@ const WORDS: &[(&str, &str)] = &[
     ("set-account-add-opencode", "login log in sign in"),
     ("set-pulse-1", "popup notify"),
     ("set-sounds", "noise chime mute volume"),
-    ("set-ssh-add", "host ssh login key"),
-    ("set-account-signedout", "login log in sign in register password"),
+    ("set-ssh-add", "host ssh login key password"),
+    ("set-account-signedout", "login log in sign in register"),
     ("set-account-methods", "login log in"),
+    ("set-account-logout", "logout sign out"),
     ("set-totp", "login 2fa"),
     ("set-update", "upgrade new version"),
 ];
+
+/// Plain words a page is looked for by and does not say itself.
+pub fn page_words(page: &str) -> &'static str {
+    match page {
+        "Keyboard" => "hotkeys keybindings keyboard shortcuts",
+        "Account" => "login log in sign in logout log out sign out",
+        "Updates & help" => "about",
+        _ => "",
+    }
+}
 
 /// Row `id` of the table; a page asking for one it lacks is a bug.
 pub fn row_of(id: &str) -> &'static Row {
     ROWS.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no Settings row {id}"))
 }
 
-/// Whether `query` is in any of `texts`, ignoring case; never for a blank query.
+/// Whether a word in any of `texts` begins with `query`, ignoring case: "port" is in "Port
+/// forwards" and not in "Report". Never for a blank query.
 pub fn matches(query: &str, texts: &[&str]) -> bool {
     let query = query.trim().to_lowercase();
-    !query.is_empty() && texts.iter().any(|t| t.to_lowercase().contains(&query))
+    let begins = |text: &str| {
+        let starts = |at: usize| !text[..at].ends_with(char::is_alphanumeric);
+        text.match_indices(&query).any(|(at, _)| starts(at))
+    };
+    !query.is_empty() && texts.iter().any(|t| begins(&t.to_lowercase()))
 }
 
 /// The rows `query` finds, the surest first: those whose label holds it, then the line under it,
@@ -657,6 +673,10 @@ mod tests {
         assert!(ids("no such words anywhere").is_empty());
         assert_eq!(ids("codex add")[0], "set-account-add-codex", "a section and a label");
         assert_eq!(ids("claude accounts")[0], "set-new-panes-claude", "a phrase first");
+        // Only from a word's start.
+        assert!(ids("port").contains(&"set-pf-restore"));
+        assert!(!ids("port").contains(&"set-bug-report"), "Report a bug");
+        assert!(ids("eport").is_empty());
     }
 
     /// The words people type for a thing, whatever the app calls it, find it first.
@@ -672,7 +692,12 @@ mod tests {
             ("size", "set-font-size"),
             ("text", "set-font-size"),
             ("sound", "set-sounds"),
+            ("dark mode", "set-theme"),
             ("login", "set-account-add-claude"),
+            ("log out", "set-account-logout"),
+            ("logout", "set-account-logout"),
+            ("sign out", "set-account-logout"),
+            ("hotkey", "set-keys-reset"),
             ("password", "set-account-methods"),
             ("keyboard", "set-panemod"),
             ("key", "set-panemod"),
@@ -681,6 +706,8 @@ mod tests {
         ] {
             assert_eq!(search(word).first().map(|r| r.id), Some(row), "{word}");
         }
+        let password = search("password");
+        assert!(password.iter().all(|r| r.id != "set-account-signedout"), "it has no password");
         for (id, _) in WORDS {
             row_of(id);
         }
