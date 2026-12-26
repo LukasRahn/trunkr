@@ -60,7 +60,8 @@ use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
 pub(crate) use pull_request::use_gh;
 use pull_request::{PullOut, PullRequests};
-use read::{Found, Help, Off, look, off_line};
+use read::{Found, look};
+pub(crate) use read::{Help, Off, off_line};
 
 actions!(git_panel, [Commit]);
 
@@ -80,7 +81,7 @@ pub fn bindings() -> Vec<KeyBinding> {
 const MESSAGE: &str = "GitMessage";
 
 /// How long nothing is said while the first read of a folder runs.
-const PATIENCE: Duration = Duration::from_millis(300);
+pub(crate) const PATIENCE: Duration = Duration::from_millis(300);
 
 /// How many checkouts keep what was read of them, so that going back to one shows it at once.
 const KEPT: usize = 12;
@@ -1232,7 +1233,7 @@ fn keeps_keys(d: Div) -> Div {
 }
 
 /// The middle of the tab, for a line and what stands under it.
-fn middle() -> Div {
+pub(crate) fn middle() -> Div {
     keeps_keys(div())
         .flex_1()
         .min_h(px(0.0))
@@ -1245,7 +1246,7 @@ fn middle() -> Div {
 }
 
 /// What runs, said with a spinner.
-fn running(
+pub(crate) fn running(
     id: &'static str,
     text: impl Into<SharedString>,
     t: &ChromeTheme,

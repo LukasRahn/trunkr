@@ -731,8 +731,7 @@ impl DiffDoc {
                 .disabled(!on)
                 .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
         };
-        let there =
-            place.listed && why_not_open(&subject.entry, subject.group, &subject.at).is_none();
+        let there = place.listed && why_not_open(&subject.entry, subject.group).is_none();
         let open = fits(ROOM_FOR_OPEN)
             .then(|| press("diff-open-file", "Open file", there, || DiffOut::OpenFile));
         let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };

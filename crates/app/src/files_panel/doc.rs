@@ -5,7 +5,6 @@
 //! dialog then asks. Saves and reloads run off the UI thread.
 
 use std::ops::Range;
-use std::path::PathBuf;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
@@ -15,12 +14,14 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
 use trunkr_core::find_text;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::syntax::{Kind, Lang, highlight};
 use trunkr_core::terminal_paths::text_position;
 use trunkr_core::text_edit::utf16_to_byte;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::theme_file::Palette;
-use trunkr_core::workspace_files::{BOM, FileError, FileText, read_file, write_file};
+use trunkr_core::workspace_files::{BOM, FileError, FileText};
+use trunkr_sftp::Files;
 use trunkr_ui::{
     FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField, TextFieldEvent,
     TextFieldOptions, TextInput, Tip, chrome, hsla,
@@ -74,7 +75,7 @@ pub enum DocOut {
 /// The file in the editor.
 struct Open {
     /// The folder it was opened from and its path in it, `/` between the parts.
-    root: PathBuf,
+    files: Files,
     path: String,
     lang: Lang,
     /// The terminator a save puts back.
@@ -156,14 +157,6 @@ impl FileDoc {
         self.open.as_ref().map(|o| o.path.as_str())
     }
 
-    /// Whether the open file lies in `folder`, or below it.
-    pub fn is_in(&self, folder: &str) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            let file = open.root.join(&open.path);
-            trunkr_core::home::inside(&file.to_string_lossy(), folder, cfg!(windows))
-        })
-    }
-
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -173,13 +166,19 @@ impl FileDoc {
     }
 
     /// What the watcher compares: the open file and the version shown, while nothing is unsaved.
-    pub fn clean_file(&self) -> Option<(PathBuf, String, FileStamp)> {
+    pub fn clean_file(&self) -> Option<(String, FileStamp)> {
         let open = self.open.as_ref().filter(|_| !self.dirty)?;
-        Some((open.root.clone(), open.path.clone(), open.stamp))
+        Some((open.path.clone(), open.stamp))
     }
 
-    /// Shows `file`, read from `path` under `root`, with the caret at its start.
-    pub fn show(&mut self, root: PathBuf, path: String, file: FileText, cx: &mut Context<Self>) {
+    /// Shows `file`, read from `path` in the folder of `files`, with the caret at its start.
+    pub fn show(
+        &mut self,
+        files: impl Into<Files>,
+        path: String,
+        file: FileText,
+        cx: &mut Context<Self>,
+    ) {
         let (text, bom) = file.without_bom();
         self.input.update(cx, |input, cx| {
             input.set_text(text, cx);
@@ -191,11 +190,19 @@ impl FileDoc {
         let saved = self.input.read(cx).text();
         let lang = Lang::for_path(&path);
         let FileText { eol, stamp, mixed_eol, .. } = file;
-        self.open = Some(Open { root, path, lang, eol, mixed_eol, bom, stamp, saved });
+        let files = files.into();
+        self.open = Some(Open { files, path, lang, eol, mixed_eol, bom, stamp, saved });
         self.problem.clear();
         self.opened += 1;
         self.dirty = false;
         self.colour(cx);
+    }
+
+    /// The open file's folder is reached over `files` now: its server was connected again.
+    pub fn go_over(&mut self, files: Files) {
+        if let Some(open) = &mut self.open {
+            open.files = files;
+        }
     }
 
     /// Types `text` at the caret, as a key press would.
@@ -229,6 +236,13 @@ impl FileDoc {
         let (unit, _) = text_position(text, line, col.unwrap_or(1));
         let byte = utf16_to_byte(text, unit);
         self.input.update(cx, |input, cx| input.select_into_view(byte..byte, cx));
+    }
+
+    /// The caret to the first mark a conflict left, or to the start.
+    pub fn go_to_mark(&mut self, cx: &mut Context<Self>) {
+        let mark = |line: &str| line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> ");
+        let line = self.input.read(cx).content().split('\n').position(mark);
+        self.go_to(line.map_or(1, |line| line as u32 + 1), None, cx);
     }
 
     /// Nothing open any more; unsaved text goes with it (the panel asked first).
@@ -319,7 +333,7 @@ impl FileDoc {
         }
         let Some(open) = &self.open else { return };
         let text = self.input.read(cx).text();
-        let (root, path, eol) = (open.root.clone(), open.path.clone(), open.eol);
+        let (files, path, eol) = (open.files.clone(), open.path.clone(), open.eol);
         let expect = expect.unwrap_or(SaveExpect::Stamp(open.stamp));
         let content = if open.bom { format!("{BOM}{text}") } else { text.to_string() };
         let opened = self.opened;
@@ -328,7 +342,7 @@ impl FileDoc {
         cx.notify();
         let written = cx
             .background_executor()
-            .spawn(async move { write_file(&root, &path, &content, eol, expect) });
+            .spawn(async move { files.write(&path, &content, eol, expect) });
         cx.spawn_in(window, async move |this, cx| {
             let written = written.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -383,8 +397,9 @@ impl FileDoc {
         }
     }
 
-    fn failed(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.problem.set(why);
+    /// `why` may hold what a server said.
+    fn failed(&mut self, why: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.problem.set(visible_name(why.as_ref()));
         cx.notify();
     }
 
@@ -424,7 +439,7 @@ impl FileDoc {
     fn ask_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path().unwrap_or_default().to_owned();
         let this = cx.weak_entity();
-        ask_conflict(&path.clone(), window, cx, move |choice, window, cx| {
+        ask_conflict(&visible_name(&path), window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |doc, cx| doc.resolve(choice, &path, window, cx));
         });
     }
@@ -464,9 +479,9 @@ impl FileDoc {
     /// The version on disk in place of the text, read off the UI thread.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let (root, path, opened) = (open.root.clone(), open.path.clone(), self.opened);
+        let (files, path, opened) = (open.files.clone(), open.path.clone(), self.opened);
         self.problem.clear();
-        let read = cx.background_executor().spawn(async move { read_file(&root, &path) });
+        let read = cx.background_executor().spawn(async move { files.read(&path) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -683,7 +698,7 @@ pub(crate) fn mixed_eol_line(eol: Eol, t: &ChromeTheme) -> Div {
 impl Render for FileDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let path: SharedString = self.path().unwrap_or_default().to_owned().into();
+        let path: SharedString = visible_name(self.path().unwrap_or_default()).into();
         let dirty = self.dirty;
         let this = cx.weak_entity();
         let rename = IconButton::new("file-rename", IconKind::Header, "✎").on_press({
@@ -773,6 +788,7 @@ mod doc_tests {
     use gpui::{TestAppContext, VisualTestContext};
     use std::cell::Cell;
     use std::rc::Rc;
+    use trunkr_core::workspace_files::read_file;
 
     /// A document showing `text` as `a.txt`, in a window of its own with the app's keys, its own
     /// focus taken.
