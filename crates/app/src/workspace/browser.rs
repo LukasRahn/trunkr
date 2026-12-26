@@ -373,16 +373,6 @@ impl Workspace {
         }
     }
 
-    /// A page that has the keyboard gives it back (a click on the app never reaches it, so it
-    /// would keep it): on any click on the app, and whenever another pane becomes the active one.
-    pub(super) fn browser_keys_back(&self, except: Option<PaneId>, cx: &App) {
-        for (id, b) in &self.browsers.panes {
-            if Some(*id) != except {
-                b.view.read(cx).release_keys();
-            }
-        }
-    }
-
     /// "Browser pane": a browser pane beside the active pane, asking for nothing; its address bar
     /// has the keys. Refused without the flag and without a pane.
     pub(super) fn split_browser(
