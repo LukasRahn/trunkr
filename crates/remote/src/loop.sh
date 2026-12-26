@@ -72,7 +72,11 @@ job() {
     shift
     k=$((k-1))
     if [ "$e" -gt 0 ]; then
-      export "$v"
+      # The ssh that the server's administrator chose for git stays.
+      case $v in
+        GIT_SSH_COMMAND=*) [ -n "${GIT_SSH_COMMAND-}${GIT_SSH-}" ] || export "$v" ;;
+        *) export "$v" ;;
+      esac
       e=$((e-1))
     else
       set -- "$@" "$v"

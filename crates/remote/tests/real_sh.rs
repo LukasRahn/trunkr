@@ -239,6 +239,24 @@ fn a_folder_that_is_not_its_own_any_more_ends_the_connection() {
     }
 }
 
+/// The app has git's ssh ask nothing, but what the server sets for git itself holds.
+#[test]
+fn the_ssh_the_server_chose_for_git_stays() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let show = ["-c", "alias.s=!echo \"[$GIT_SSH][$GIT_SSH_COMMAND][$OTHER]\"", "s"];
+    let env = [("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"), ("OTHER", "x")];
+    for (before, says) in [
+        ("", "[][ssh -oBatchMode=yes][x]\n"),
+        ("export GIT_SSH=own-ssh", "[own-ssh][][x]\n"),
+        ("export GIT_SSH_COMMAND='ssh -i /k'", "[][ssh -i /k][x]\n"),
+    ] {
+        let ssh = shell("sh", &tools, tmp.path(), before);
+        let run = Runner::start(ssh, &AtomicBool::new(false)).unwrap();
+        assert_eq!(said(run.run(&Request { env: &env, ..ask(&show, "/") })), says, "{before}");
+    }
+}
+
 #[test]
 fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     let Some(tools) = tools() else { return };
