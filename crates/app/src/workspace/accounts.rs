@@ -5,6 +5,7 @@
 use gpui::{App, Context, Window};
 use trunkr_core::agents::{find, of_line};
 use trunkr_core::layout::PaneId;
+use trunkr_core::own_login::{self, OWN_LOGIN};
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_pulse::accounts::account_key;
 use trunkr_ui::{MenuItem, confirm};
@@ -116,7 +117,7 @@ impl Workspace {
         self.launcher.home_settings_win(id, folder).then(|| HOME_SETTINGS.to_owned())
     }
 
-    /// The pane's account to pick, the menu's Account: System and every account of its agent, the
+    /// The pane's account to pick, the menu's Account: its own login and every account of its agent, the
     /// pane's own with ✓, and the way to the accounts in Settings. A pick
     /// restarts the pane, after a question.
     pub(super) fn account_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
@@ -127,16 +128,17 @@ impl Workspace {
         };
         let current = self.running_account(p, agent).map(str::to_owned);
         let this = cx.entity().downgrade();
-        let choices = std::iter::once((None, "System".to_owned()))
+        let choices = std::iter::once((None, OWN_LOGIN.to_owned()))
             .chain(accounts.into_iter().map(|(id, name)| (Some(id), name)));
         let now = trunkr_core::clock::epoch_now_ms();
+        let name_of = trunkr_core::agents::find(agent).map_or("the agent", |def| def.name);
         let mut items = Vec::new();
         for (id, name) in choices {
             let is = id == current;
             // A full one can be picked all the same.
             let mark = crate::agents::full(&account_key(agent, id.as_deref()), cx);
             let full = mark.map(|mark| mark.until_label(now).unwrap_or_else(|| "full".into()));
-            let label = name.clone();
+            let (label, own) = (name, id.is_none());
             let this = this.clone();
             let pick = move |window: &mut Window, cx: &mut gpui::App| {
                 if !is {
@@ -145,7 +147,8 @@ impl Workspace {
                 }
             };
             // A name too long for the menu ends in "\u{2026}": the tip carries it whole.
-            let item = MenuItem::item(label.clone(), pick).current(is).tip(label);
+            let tip = if own { own_login::which(name_of) } else { label.clone() };
+            let item = MenuItem::item(label, pick).current(is).tip(tip);
             items.push(match full {
                 Some(full) => item.right(full),
                 None => item,

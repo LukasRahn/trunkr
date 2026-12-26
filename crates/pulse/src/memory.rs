@@ -47,8 +47,8 @@ pub struct Profile {
 /// refuses an inherited `CLAUDE_CONFIG_DIR` inside `claude-profiles/`. An account whose id cannot
 /// be a folder is left out, and so is one called `default`: that ref is System's.
 pub fn memory_profiles(accounts: &[Value], system_dir: &Path, trunkr_home: &Path) -> Vec<Profile> {
-    let system =
-        Profile { id: "default".into(), label: "System".into(), root: system_dir.to_path_buf() };
+    let label = trunkr_core::own_login::OWN_LOGIN.into();
+    let system = Profile { id: "default".into(), label, root: system_dir.to_path_buf() };
     let account = |a: &Value| {
         let id = a.get("id").and_then(Value::as_str).filter(|id| *id != "default")?;
         let label = a.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -564,7 +564,10 @@ mod tests {
         let profiles = memory_profiles(&accounts, sys, home);
         let ids: Vec<(&str, &str)> =
             profiles.iter().map(|p| (p.id.as_str(), p.label.as_str())).collect();
-        assert_eq!(ids, [("default", "System"), ("acc-2", "Work"), ("acc-1", "Key")]);
+        assert_eq!(
+            ids,
+            [("default", trunkr_core::own_login::OWN_LOGIN), ("acc-2", "Work"), ("acc-1", "Key")]
+        );
         assert_eq!(profiles[1].root, home.join("claude-profiles").join("acc-2"));
     }
 

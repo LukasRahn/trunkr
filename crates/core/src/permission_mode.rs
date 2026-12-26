@@ -18,6 +18,19 @@ pub const MODES: [(&str, &str); 7] = [
 /// The mode that skips every permission question: picked only after a warning.
 pub const BYPASS: &str = "bypassPermissions";
 
+/// What the agent may do in `mode`, one of [`MODES`], in a few words.
+pub fn about(mode: &str) -> &'static str {
+    match mode {
+        "manual" => "Asks before every edit and command",
+        "acceptEdits" => "Edits files without asking",
+        "plan" => "Looks and plans, changes nothing",
+        "auto" => "Works alone; only risky steps are checked",
+        "dontAsk" => "Does only what you allowed before",
+        BYPASS => "Runs everything and never asks",
+        _ => "As Claude Code's own settings say",
+    }
+}
+
 /// What [`mode_of`] says when no one mode is true of the whole command (#727). None of [`MODES`],
 /// so it ticks none and shows as it is.
 pub const MIXED: &str = "Mixed";

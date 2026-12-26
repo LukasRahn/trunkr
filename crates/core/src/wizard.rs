@@ -194,7 +194,7 @@ pub fn ssh_ref_json(reference: &SshRef) -> Value {
 pub fn runs_on(meta: &PaneMeta, accounts: &[(String, String)]) -> String {
     let server = meta.ssh.as_ref().map(|(_, label)| label.as_str());
     let account = meta.account.as_ref().map(|account| match account {
-        None => "System",
+        None => crate::own_login::OWN_LOGIN,
         Some(id) => accounts.iter().find(|(a, _)| a == id).map_or(id, |(_, name)| name),
     });
     let parts: Vec<&str> = [server, account].into_iter().flatten().collect();
@@ -316,7 +316,10 @@ mod tests {
         let accounts = [("a1".to_string(), "Work".to_string())];
         assert_eq!(runs_on(&panes[1].meta, &accounts), "web \u{b7} Work");
         assert_eq!(runs_on(&panes[0].meta, &accounts), "");
-        assert_eq!(runs_on(&meta(|m| m.account = Some(None)), &accounts), "System");
+        assert_eq!(
+            runs_on(&meta(|m| m.account = Some(None)), &accounts),
+            crate::own_login::OWN_LOGIN
+        );
     }
 
     #[test]
