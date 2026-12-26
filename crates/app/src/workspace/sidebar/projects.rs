@@ -16,15 +16,6 @@ use super::*;
 use crate::workspace::projects::{Pending, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
-/// The buttons of a project's or a checkout's row: ＋ and "…".
-const BUTTONS: f32 = 2.0 * BUTTON + 2.0;
-
-/// How much of a row's end they come over: of one with a word that can be clicked ("Find folder…"),
-/// what is before that.
-fn covered(trouble: Option<Trouble>) -> f32 {
-    if trouble.is_some_and(can_be_clicked) { BUTTONS + 80.0 } else { BUTTONS }
-}
-
 fn can_be_clicked(trouble: Trouble) -> bool {
     trouble.text().ends_with('\u{2026}')
 }
@@ -56,13 +47,8 @@ impl Workspace {
         open
     }
 
-    /// The projects under their heading, without the hidden ones.
-    pub(super) fn project_rows(
-        &self,
-        tabs: &[Vec<PaneId>],
-        rail: &Rail,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// The heading over the list, which stays while that scrolls.
+    pub(super) fn projects_heading(&self, rail: &Rail, cx: &mut Context<Self>) -> Div {
         let t = &rail.t;
         let add = nav_button("add-project", icons::PLUS, t)
             .debug_selector(|| "add-project".into())
@@ -71,13 +57,23 @@ impl Workspace {
             }));
         let add = rail.hint("add-project-tip", "Add project", add);
         let heading = section("Projects", t).child(div().flex_1()).child(add);
-        let mut rows = vec![heading.into_any_element()];
+        div().flex_none().px(px(LIST_PAD)).child(heading)
+    }
+
+    /// The projects, without the hidden ones.
+    pub(super) fn project_rows(
+        &self,
+        tabs: &[Vec<PaneId>],
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
         if self.projects.built.is_empty() && self.projects.pending.is_empty() {
-            rows.push(self.no_projects(t, cx).into_any_element());
+            rows.push(self.no_projects(&rail.t, cx).into_any_element());
         }
         let open = self.open_panes_by_checkout(tabs);
         for (at, _) in self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden) {
-            let gap = if rows.len() > 1 { BETWEEN } else { 0.0 };
+            let gap = if rows.is_empty() { 0.0 } else { BETWEEN };
             self.push_project(at, gap, &open, &mut rows, rail, cx);
         }
         // Those of a project are among its rows, as long as it has some.
@@ -87,7 +83,7 @@ impl Workspace {
         };
         let pending = self.projects.pending.iter().filter(|pending| !listed(pending));
         for pending in pending {
-            let gap = if rows.len() > 1 { BETWEEN } else { 0.0 };
+            let gap = if rows.is_empty() { 0.0 } else { BETWEEN };
             let row = self.pending_row(pending, Place::Project, rail, cx);
             rows.push(div().flex_none().mt(px(gap)).child(row).into_any_element());
         }
@@ -121,7 +117,7 @@ impl Workspace {
             .text_color(hsla(t.text_faint))
             .child(pending.says());
         let line = pending.failed.as_ref().unwrap_or(&pending.line);
-        let cut = rail.cut(BUTTON);
+        let cut = Cut::default();
         let mut tip = vec![
             Said::cut(title.clone(), &cut),
             Said::always(self.shown_folder(&pending.begun.folder)),
@@ -133,9 +129,16 @@ impl Workspace {
             Place::Beside => glyph(icons::BRANCH).into_any_element(),
             Place::Node { .. } => node(false, t).into_any_element(),
         };
-        let label = name(title, &cut, false, t);
-        let label = if place == Place::Project { heads(label) } else { label };
-        let row = place_ground(row(id("pending"), place.inset(), None, t), place, None, t)
+        let label = |_| {
+            let label = name(title.clone(), &cut, false, t).text_color(hsla(t.text_dim));
+            if place == Place::Project { heads(label) } else { label }
+        };
+        let more = rail.hint(id("pending-menu-tip"), "More", more);
+        let body = body(label, false, Some(says.into_any_element()), Some(more), None);
+        let row_key = id("pending");
+        let lit = self.has_row_menu(&row_key, cx);
+        let row = place_ground(row(id("pending"), place.inset(rail), None, t), place, None, t)
+            .when(lit, |d| d.bg(hsla(hover_on(None, t))))
             .debug_selector(move || format!("pending-{key}"))
             .when(failed, |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -147,17 +150,11 @@ impl Workspace {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let items = menu(this, cx);
-                    trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
+                    this.open_row_menu(row_key.clone(), e.position, items, window, cx);
                 }),
             )
             .child(mark)
-            .child(label.text_color(hsla(t.text_dim)))
-            .child(over_end(
-                BUTTON,
-                at_rest().child(says),
-                rail.hint(id("pending-menu-tip"), "More", more),
-                hover_on(None, t),
-            ));
+            .child(body);
         rail.tip(id("pending-tip"), tip, row).into_any_element()
     }
 
@@ -217,8 +214,13 @@ impl Workspace {
                 cx.notify();
             }))
             .child(twisty("hidden-fold".into(), folded, chevron, t))
-            .child(name(title, &Cut::default(), false, t))
-            .child(at_rest().flex_none().children(mark));
+            .child(body(
+                |_| name(title.clone(), &Cut::default(), false, t),
+                false,
+                None,
+                None::<Div>,
+                mark,
+            ));
         let mut rows = vec![heading.into_any_element()];
         if !folded {
             for at in hidden {
@@ -272,7 +274,7 @@ impl Workspace {
         let mut push = |row: Tip| rows.push(row.mt(px(gap)).into_any_element());
         if project.checkouts.len() == 1 {
             let mut below = Vec::new();
-            self.push_checkout(project, 0, panes_in(0), Inset::in_by(1), &mut below, rail, cx);
+            self.push_checkout(project, 0, panes_in(0), rail.in_by(1), &mut below, rail, cx);
             let pending = pending.into_iter();
             below.extend(pending.map(|p| self.pending_row(p, Place::Beside, rail, cx)));
             // The row of the active pane is the one to bring into view, while it is listed.
@@ -309,7 +311,7 @@ impl Workspace {
             let folded = self.projects.kept.is_checkout_folded(&checkout.folder, cfg!(windows));
             let last = n + 1 == nodes;
             let mut below = Vec::new();
-            let inset = Inset::in_by(2).by_trunk(!last);
+            let inset = rail.in_by(2).by_trunk(!last);
             self.push_checkout(project, c, panes_in(c), inset, &mut below, rail, cx);
             let line = Line {
                 place: Place::Node { last },
@@ -332,7 +334,7 @@ impl Workspace {
         if more > 0 {
             let t = &rail.t;
             let id = project.id.clone();
-            let more = row(SharedString::from(format!("more-{id}")), Inset::in_by(1), None, t)
+            let more = row(SharedString::from(format!("more-{id}")), rail.in_by(1), None, t)
                 .cursor_pointer()
                 .text_color(hsla(t.text_faint))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -431,7 +433,7 @@ impl Workspace {
         let text = there.map(There::says).or(branch.map(|branch| visible_name(&branch)));
         let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
         let end = End { trouble, text, cut: Cut::default() };
-        let cut = rail.cut(covered(trouble));
+        let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
         if alone {
@@ -443,9 +445,9 @@ impl Workspace {
         let menu = RowMenu::Project(id.clone());
         let (drag, onto) = (DraggedProject { id: id.clone(), title: title.clone() }, id.clone());
         let hover = hover_on(self.place_fill(&line, t, cx), t);
-        let folded = line.folds == Some(true);
+        let label = |folded| heads(name(title.clone(), &cut, folded, t));
         let row = self
-            .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), t, cx)
+            .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), rail, cx)
             .when(stem, |d| d.child(trunk(STEM, tokens::SIDE_HEAD_H, None, t)))
             .on_drag(drag, |project, grab, _, cx| trunkr_ui::drag_chip(project.clone(), grab, cx))
             .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
@@ -457,8 +459,7 @@ impl Workspace {
                 },
             )
             .child(slot)
-            .child(heads(name(title, &cut, folded, t)))
-            .child(self.row_end((at, 0), menu, end, &line, rail, cx));
+            .children(self.row_body((at, 0), label, menu, end, &line, rail, cx));
         rail.tip(SharedString::from(format!("project-tip-{}", project.id)), tip, row)
     }
 
@@ -490,7 +491,7 @@ impl Workspace {
                 .into_any_element(),
             None => node.into_any_element(),
         };
-        let cut = rail.cut(covered(trouble));
+        let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&checkout.folder, trouble, spot));
         tip.extend(checkout_says(checkout, Some((&title, None))));
@@ -501,15 +502,15 @@ impl Workspace {
         };
         let end = End { trouble, text, cut: Cut::default() };
         let faint = self.trouble(spot) == Some(Trouble::Gone) || self.projects.is_old(project);
-        let folded = line.folds == Some(true);
-        let label = name(title, &cut, folded, t);
-        let label = if here { label.font_weight(FontWeight::SEMIBOLD) } else { label };
+        let label = |folded| {
+            let label = name(title.clone(), &cut, folded, t);
+            if here { label.font_weight(FontWeight::SEMIBOLD) } else { label }
+        };
         let row = self
-            .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), t, cx)
+            .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), rail, cx)
             .when(faint, |d| d.text_color(hsla(t.text_faint)))
             .child(slot)
-            .child(label)
-            .child(self.row_end(spot, menu, end, &line, rail, cx));
+            .children(self.row_body(spot, label, menu, end, &line, rail, cx));
         rail.tip(SharedString::from(format!("checkout-tip-{key}")), tip, row).into_any_element()
     }
 
@@ -522,14 +523,18 @@ impl Workspace {
         spot: (usize, usize),
         line: &Line,
         menu: RowMenu,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let t = &rail.t;
         let fill = self.place_fill(line, t, cx);
         let place = self.place_at(spot);
         let key = SharedString::from(key);
-        place_ground(row(key.clone(), line.place.inset(), fill, t), line.place, fill, t)
+        let lit = self.has_row_menu(&key, cx);
+        let of_menu = key.clone();
+        place_ground(row(key.clone(), line.place.inset(rail), fill, t), line.place, fill, t)
             .debug_selector(move || key.to_string())
+            .when(lit, |d| d.bg(hsla(hover_on(fill, t))))
             .cursor_pointer()
             .when(line.probed, |d| d.child(onboarding::probe(&self.sidebar.active_row)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -542,7 +547,7 @@ impl Workspace {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let items = this.place_menu(&menu, cx);
-                    trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
+                    this.open_row_menu(of_menu.clone(), e.position, items, window, cx);
                 }),
             )
     }
@@ -551,18 +556,20 @@ impl Workspace {
         (line.probed && self.page.is_none()).then(|| tab_fill(true, t, cx)).flatten()
     }
 
-    /// What stands at the end of a checkout's row: the state of the panes folded in it, and its
-    /// branch, how far it is from its upstream, or what is up with it. While the mouse is on the row
-    /// its buttons are there instead; beside a word that can be clicked, before it.
-    fn row_end(
+    /// What stands behind the icon of a checkout's row ([`body`]): its name by `label`, the state of
+    /// the panes folded in it, and its branch, how far it is from its upstream, or what is up with
+    /// it. A word that can be clicked stands apart: it stays while the pointer is on its way there.
+    #[allow(clippy::too_many_arguments)]
+    fn row_body(
         &self,
         spot: (usize, usize),
+        label: impl Fn(bool) -> Div,
         menu: RowMenu,
         end: End,
         line: &Line,
         rail: &Rail,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Vec<Div> {
         let t = &rail.t;
         let key = match &menu {
             RowMenu::Project(id) => id.clone(),
@@ -594,24 +601,25 @@ impl Workspace {
                 let items = this.place_menu(&menu, cx);
                 open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
-        // Nothing can start in a folder that is not there.
+        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
+        // Nothing can start in a folder that is not there; and a name needs its room beside a word.
         let away = self.trouble(spot).is_some_and(Trouble::has_no_folder);
-        let plus = (!away).then(|| rail.hint(id("new-tab-tip"), "New tab", plus));
+        let plus = (!away && act.is_none()).then(|| rail.hint(id("new-tab-tip"), "New tab", plus));
         let more = rail.hint(id("row-menu-tip"), "More", more);
         let buttons = div().flex().gap(px(2.0)).children(plus).child(more);
         let fill = self.place_fill(line, t, cx);
         let mark = self.rolled_up(line.panes, fill.unwrap_or(t.bg), t, cx);
-        let mark = mark.map(|mark| div().debug_selector(|| "row-mark".into()).child(mark));
+        let mark = mark
+            .map(|mark| div().debug_selector(|| "row-mark".into()).child(mark).into_any_element());
+        let folded = line.folds == Some(true);
         let says = |text: SharedString| {
             end.cut.text(text).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_faint))
         };
-        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
         let Some(act) = act else {
             let trouble = end.trouble.map(|trouble| trouble.text().into());
             let text = trouble.or_else(|| end.text.clone());
-            let rest = at_rest().children(text.map(says)).children(mark);
-            let ground = hover_on(fill, t);
-            return over_end(BUTTONS, rest, buttons, ground).max_w(gpui::relative(0.55));
+            let text = text.map(|text| says(text).into_any_element());
+            return vec![body(label, folded, text, Some(buttons), mark)];
         };
         let project = self.projects.built[spot.0].id.clone();
         let word = div()
@@ -635,23 +643,8 @@ impl Workspace {
                 }
             }))
             .child(act.text());
-        // As `over_end` has them, before the word.
-        let ground = hover_on(fill, t);
-        let beside = match ground.a >= 1.0 {
-            true => on_ground(buttons, ground).right(gpui::relative(1.0)),
-            false => div().h_full().flex().items_center().child(buttons),
-        };
-        let beside = beside.invisible().group_hover(ROW, |s| s.visible());
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(tokens::SPACE_XS))
-            .h_full()
-            .child(beside)
-            .children(mark)
-            .child(word)
+        let word = div().flex_none().h_full().flex().items_center().child(word);
+        vec![body(label, folded, None, Some(buttons), mark), word]
     }
 
     /// How far checkout `spot` is ahead of its upstream and behind it, while a pane is open there:
@@ -703,6 +696,7 @@ impl Workspace {
             n => format!("{n} panes"),
         };
         let key = SharedString::from(format!("saved-{}", saved.id));
+        let (lit, of_menu) = (self.has_row_menu(&key, cx), key.clone());
         let (open, menu) = (saved.id.clone(), saved.id.clone());
         let row = row(key.clone(), inset, None, t)
             .debug_selector({
@@ -710,6 +704,7 @@ impl Workspace {
                 move || key.to_string()
             })
             .cursor_pointer()
+            .when(lit, |d| d.bg(hsla(hover_on(None, t))))
             .text_color(hsla(t.text_faint))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_or_focus(&open, window, cx)
@@ -719,7 +714,7 @@ impl Workspace {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let items = this.saved_menu(&menu, cx);
-                    trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
+                    this.open_row_menu(of_menu.clone(), e.position, items, window, cx);
                 }),
             )
             .child(icon(icons::SAVED, tokens::ICON).text_color(hsla(t.text_faint)))
@@ -742,9 +737,9 @@ enum Place {
 }
 
 impl Place {
-    fn inset(self) -> Inset {
+    fn inset(self, rail: &Rail) -> Inset {
         match self {
-            Place::Beside => Inset::in_by(1),
+            Place::Beside => rail.in_by(1),
             Place::Project | Place::Node { .. } => Inset::TOP,
         }
     }

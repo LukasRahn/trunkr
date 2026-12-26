@@ -500,7 +500,8 @@ mod tests {
             ws.agent_items(Some(&Place::here(&place, &place)), cx)
         });
         let agents: Vec<_> = agents.iter().filter_map(read).collect();
-        assert_eq!(agents, [("Codex".to_owned(), false)], "what it lacks is no row");
+        let rows = [("Codex".to_owned(), false), ("Others\u{2026}".to_owned(), false)];
+        assert_eq!(agents, rows, "what it lacks is behind one row");
     }
 
     /// The label of a menu's row, and whether it is greyed out.

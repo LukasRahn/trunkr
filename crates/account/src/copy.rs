@@ -206,9 +206,9 @@ pub fn button_model(
     if auth.status == AuthStatus::LoggedOut {
         return ButtonModel {
             initial: None,
-            name: "No account".into(),
-            sub: "Not signed in".into(),
-            hint: None,
+            name: "Sign in".into(),
+            sub: "Optional".into(),
+            hint: Some("An account syncs your settings to your other devices"),
             premium: None,
         };
     }

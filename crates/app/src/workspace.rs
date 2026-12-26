@@ -62,8 +62,8 @@ pub(crate) use git::{
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
-pub(crate) use settings::page_failed;
 pub use settings::{OpenSettings, bindings as settings_bindings};
+pub(crate) use settings::{found_settings, page_failed};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
@@ -121,7 +121,7 @@ use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font}
 use crate::config::AppConfig;
 use crate::launch::Launcher;
 use crate::pane::{Find, PaneEvent, Shell, TerminalView};
-use crate::picker::{Picker, PickerEvent};
+use crate::picker::{For, Picker, PickerEvent};
 
 actions!(
     workspace,
@@ -171,12 +171,20 @@ pub struct SetFrameSize {
 
 // Home, the projects and the Ctrl+K picker reach each other through these actions, so none calls
 // into another's module.
-actions!(workspace, [OpenHome, AddProject, CloneRepository]);
+actions!(workspace, [OpenHome, AddProject, CloneRepository, ConnectServer, AddServer]);
 
 // What Ctrl+K and the keys do where the user is: in the chosen project, and from its row to the next.
 actions!(workspace, [NewWorktree, NextWorktree, PrevWorktree, NewSavedTab, HideProject]);
 
-/// Opens the Ctrl+K picker (#16), its field filled with `query` (Home's SSH action passes `@`).
+/// Settings on the page called `page`, at its row `row`: what Ctrl+K found there.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ShowSetting {
+    pub page: &'static str,
+    pub row: Option<&'static str>,
+}
+
+/// Opens the Ctrl+K picker (#16), its field filled with `query`.
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct OpenPicker {
@@ -416,6 +424,9 @@ pub struct Workspace {
     renaming: Option<Rename>,
     /// The names panes had before the one they have now, the last one last ([`names`]).
     former_names: HashMap<PaneId, Vec<String>>,
+    /// What tells panes apart that nobody named and that read the same ([`names`]). In memory only:
+    /// at the next start they count from one again.
+    numbers: std::cell::RefCell<names::Numbers>,
     /// The pages, windows and dialogs that are open.
     open: Open,
     autosave: Autosave,
@@ -625,6 +636,17 @@ pub(crate) enum Renamed {
     Tab(PaneId),
 }
 
+/// Where an inline name field is drawn: one is only ever in one place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenameAt {
+    /// A pane's header.
+    Header,
+    /// The sidebar's row.
+    Row,
+    /// A tab's chip.
+    Strip,
+}
+
 /// An inline name field that is up.
 pub(crate) struct Rename {
     pub(crate) what: Renamed,
@@ -632,8 +654,7 @@ pub(crate) struct Rename {
     /// The name a field started with that nobody typed (a pane's own, or for a tab its first
     /// pane's, #976): committed unchanged, it claims nothing.
     borrowed: Option<String>,
-    /// It is drawn in the tab's chip, not in its sidebar row: one field is only ever in one place.
-    in_strip: bool,
+    at: RenameAt,
     _done: Subscription,
 }
 
@@ -851,6 +872,7 @@ impl Workspace {
             library: None,
             renaming: None,
             former_names: HashMap::new(),
+            numbers: Default::default(),
             open: Open::default(),
             autosave: Autosave { saver, ..Default::default() },
             quit: Quit::default(),
@@ -992,7 +1014,11 @@ impl Workspace {
         cx.observe_global_in::<crate::account::Account>(window, Self::account_changed).detach();
         if let Some(overlay) = OverlayHost::for_window(window, cx) {
             // A pane's menu that closes takes its header's buttons along.
-            cx.observe(&overlay, |this, _, cx| this.header_menu_closed(cx)).detach();
+            cx.observe(&overlay, |this, _, cx| {
+                this.header_menu_closed(cx);
+                this.row_menu_closed(cx);
+            })
+            .detach();
         }
         // Its line also says how sync stands.
         cx.observe_global::<crate::sync::SettingsSync>(|_, cx| cx.notify()).detach();
@@ -1389,6 +1415,8 @@ impl Workspace {
         let started = std::time::Instant::now();
         let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
         let named = match &ssh_label {
+            // Its project says which server that is.
+            Some(_) if launch.ssh_folder.is_some() => "Terminal".into(),
             Some(server) => server.clone().into(),
             None => names::shell_name(kind, || self.launcher.shell_spec(kind).file),
         };
@@ -1762,8 +1790,32 @@ impl Workspace {
     }
 
     /// The two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame and
-    /// "Press again to close"), a second press on it within [`CLOSE_ARM`] closes it.
+    /// "Press again to close"), a second press on it within [`CLOSE_ARM`] closes it. An agent at work
+    /// or waiting for the user ends only with their yes.
     fn close_press(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = match self.pane_state(id, cx) {
+            Some(AgentState::Working) => "is at work.",
+            Some(AgentState::NeedsYou) => "waits for you.",
+            _ => "",
+        };
+        if !busy.is_empty() {
+            let text = format!("{} {busy} Closing ends it.", self.pane_label(id, cx));
+            let this = cx.entity().downgrade();
+            let answer = move |close: bool, window: &mut Window, cx: &mut gpui::App| {
+                if close {
+                    let _ = this.update(cx, |ws, cx| ws.close_pane(id, window, cx));
+                }
+            };
+            return trunkr_ui::confirm(
+                window,
+                cx,
+                "Close pane?",
+                text,
+                "Close pane",
+                "Cancel",
+                answer,
+            );
+        }
         if self.close_arm.pane == Some(id) {
             self.close_pane(id, window, cx);
             return;
@@ -1894,6 +1946,8 @@ impl Workspace {
         // It belongs where the user is; its folder is the server's.
         let place = self.chosen_place();
         let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
+        // The pane goes by its server, and the tab by its pane.
+        self.tabs.untitle(self.tabs.active_index());
         self.tabs.set_place(self.tabs.active_index(), place);
         self.start_tab(ids, None, before, window, cx);
     }
@@ -2062,7 +2116,7 @@ impl Workspace {
     }
 
     /// The user closes the tab holding `pane` (Ctrl+W, a chip's or a row's × or menu): with running
-    /// sessions "Close “title”?" first (`requestCloseTab`). Named by a pane in it, as clicks
+    /// sessions "Close tab?" first (`requestCloseTab`). Named by a pane in it, as clicks
     /// name a tab: its index can shift while the question is up.
     fn close_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
@@ -2070,7 +2124,7 @@ impl Workspace {
         let live = self.running_in_tab(index);
         // As the sidebar names it.
         let shown = self.tab_label(index, cx);
-        let Some((title, body)) = close_tab_question(&shown, live) else {
+        let Some(body) = close_tab_question(&shown, live) else {
             self.close_tab_at(index, window, cx);
             return;
         };
@@ -2086,7 +2140,7 @@ impl Workspace {
                 }
             });
         };
-        trunkr_ui::confirm(window, cx, title, body, "Close tab", "Cancel", answer);
+        trunkr_ui::confirm(window, cx, "Close tab?", body, "Close tab", "Cancel", answer);
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -2352,14 +2406,45 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle_picker(&action.query, None, window, cx);
+        self.toggle_picker(&action.query, For::Everything, window, cx);
     }
 
-    /// The picker as `open_picker` opens it; `switch`: for that pane's "All SSH targets…" (#606).
+    /// "Connect to a server": the picker with the servers alone, and where there is none yet the
+    /// dialog that adds one.
+    pub(super) fn connect_server(
+        &mut self,
+        _: &ConnectServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
+        if crate::config::ssh_profiles(cx).is_empty()
+            && crate::launch::config_hosts(&home).is_empty()
+        {
+            return self.add_server(&AddServer, window, cx);
+        }
+        self.toggle_picker("", For::Servers, window, cx);
+    }
+
+    /// The dialog of a new server, which a terminal then connects to.
+    fn add_server(&mut self, _: &AddServer, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        settings::add_profile(window, cx, move |id, window, cx| {
+            let Some(id) = id else { return };
+            let named = |p: &Value| p["id"] == id.as_str();
+            let profile = crate::config::ssh_profiles(cx).into_iter().find(named);
+            let name = profile.and_then(|p| Some(p["name"].as_str()?.to_owned()));
+            let target = serde_json::json!({"kind": "profile", "id": id});
+            let open = OpenSsh { target, name: name.unwrap_or_default() };
+            let _ = this.update(cx, |ws, cx| ws.open_ssh(&open, window, cx));
+        });
+    }
+
+    /// The picker as `open_picker` opens it, up for `what`.
     fn toggle_picker(
         &mut self,
         query: &str,
-        switch: Option<PaneId>,
+        what: For,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2390,7 +2475,7 @@ impl Workspace {
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
-        let picker = cx.new(|cx| Picker::new(query, &state, projects, &panes, switch, window, cx));
+        let picker = cx.new(|cx| Picker::new(query, &state, projects, &panes, what, window, cx));
         let marks = panes
             .iter()
             .map(|p| {
@@ -2689,6 +2774,14 @@ impl Workspace {
         self.begin_inline_edit(Renamed::Pane(pane), &value, Some(value.clone()), window, cx);
     }
 
+    /// [`Self::begin_rename`], in the pane's row of the sidebar: what the user is in stays in front.
+    fn rename_in_row(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_none() {
+            self.begin_rename(pane, window, cx);
+            self.renaming.iter_mut().for_each(|rename| rename.at = RenameAt::Row);
+        }
+    }
+
     /// The inline field over the title of the tab holding `pane` in its sidebar row (a double click
     /// there, `renameTab`): saved trimmed; a blank title changes nothing.
     pub(super) fn begin_rename_tab(
@@ -2748,18 +2841,26 @@ impl Workspace {
                     }
                 }
             }
-            this.renaming = None;
-            // After Enter or Esc the keyboard goes back to a pane (the renamed one, or the active
-            // one for a tab). A click elsewhere already gave it to what was clicked, which keeps it.
+            let at = this.renaming.take().map(|rename| rename.at);
+            // After Enter or Esc the keyboard goes back to a pane (the one renamed in its header,
+            // else the active one). A click elsewhere already gave it to what was clicked, which
+            // keeps it.
             let kept = field.read(cx).focus_handle(cx).is_focused(window);
             if kept || window.focused(cx).is_none() {
-                let back = if let Renamed::Pane(pane) = what { pane } else { this.active };
+                let back = match what {
+                    Renamed::Pane(pane) if at == Some(RenameAt::Header) => pane,
+                    _ => this.active,
+                };
                 this.activate(back, window, cx);
             } else {
                 cx.notify();
             }
         });
-        self.renaming = Some(Rename { what, field, borrowed, in_strip: false, _done: done });
+        let at = match what {
+            Renamed::Pane(_) => RenameAt::Header,
+            Renamed::Tab(_) => RenameAt::Row,
+        };
+        self.renaming = Some(Rename { what, field, borrowed, at, _done: done });
         cx.notify();
     }
 
@@ -2842,6 +2943,9 @@ impl Workspace {
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::clone_repository))
+            .on_action(cx.listener(Self::connect_server))
+            .on_action(cx.listener(Self::add_server))
+            .on_action(cx.listener(Self::show_setting))
             .on_action(cx.listener(Self::show_project))
             .on_action(cx.listener(Self::show_worktree))
             .on_action(cx.listener(Self::next_worktree))

@@ -278,6 +278,9 @@ pub const LAYOUT: &[u8] = line_icon!(
     r#"<path d="M3 9h18"/>"#,
     r#"<path d="M9 21V9"/>"#
 );
+/// Two panes side by side: a tab of several.
+pub const SPLIT: &[u8] =
+    line_icon!(r#"<rect x="3" y="4" width="18" height="16" rx="2"/>"#, r#"<path d="M12 4v16"/>"#);
 /// Four corners pushing outwards.
 pub const MAXIMIZE: &[u8] = line_icon!(
     r#"<path d="M4 9V5a1 1 0 0 1 1-1h4"/>"#,
@@ -334,6 +337,11 @@ pub const NAV_KEYS: &[u8] = nav_icon!(
 /// Two opposed arrows: the port forwards.
 pub const NAV_FORWARDS: &[u8] =
     nav_icon!(r#"<path d="M2 5.5h11M10.5 3 13 5.5 10.5 8M14 10.5H3M5.5 8 3 10.5 5.5 13"/>"#);
+/// A gear: Settings.
+pub const GEAR: &[u8] = nav_icon!(
+    r#"<circle cx="8" cy="8" r="2.1"/>"#,
+    r#"<path d="M6.67 3.18L6.9 1.59L9.1 1.59L9.33 3.18L10.46 3.65L11.75 2.69L13.31 4.25L12.35 5.54L12.82 6.67L14.41 6.9L14.41 9.1L12.82 9.33L12.35 10.46L13.31 11.75L11.75 13.31L10.46 12.35L9.33 12.82L9.1 14.41L6.9 14.41L6.67 12.82L5.54 12.35L4.25 13.31L2.69 11.75L3.65 10.46L3.18 9.33L1.59 9.1L1.59 6.9L3.18 6.67L3.65 5.54L2.69 4.25L4.25 2.69L5.54 3.65z"/>"#
+);
 /// A question in a circle: Settings' Updates & help.
 pub const NAV_HELP: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="6"/>"#,
