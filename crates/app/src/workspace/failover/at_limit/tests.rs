@@ -1,13 +1,14 @@
 use std::path::Path;
 
-use gpui::{Entity, TestAppContext};
+use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use trunkr_pulse::Key;
 use trunkr_pulse::limits::claude_hit;
 use trunkr_pulse::state::AgentState;
 
 use super::super::super::limits::tests::{append, begin, claude_row, end, is_full, reset};
-use super::super::super::pulse::tests::{click_on, set_info};
+use super::super::super::pulse::tests::{click_on, draw, set_info};
+use super::super::super::tearoff::tests::tear_off;
 use super::super::tests::{Cx, SID, Two, leaf_account, news, runs, setup, until, write};
 use super::*;
 use crate::pulse::PulseSettings;
@@ -52,9 +53,18 @@ fn pass(time: Duration, cx: &mut Cx) {
     cx.run_until_parked();
 }
 
-/// Where the card over `pane` says it goes, and the seconds it shows.
-fn card(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> Option<(String, u64)> {
-    cx.update(|_, cx| view.read(cx).count_look(pane).map(|look| (look.to, look.left)))
+/// Where the countdown under `pane` says it goes, and the seconds it shows.
+fn count(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> Option<(String, u64)> {
+    cx.update(|_, cx| match view.read(cx).failover.get(&pane)? {
+        Phase::Counting(count) => Some((count.name.clone(), count.left)),
+        _ => None,
+    })
+}
+
+/// Where the window has `what`.
+fn place(what: &'static str, cx: &mut Cx) -> Option<Bounds<Pixels>> {
+    draw(cx);
+    cx.debug_bounds(what)
 }
 
 fn state(view: &Entity<Workspace>, cx: &mut Cx) -> Option<AgentState> {
@@ -70,16 +80,16 @@ fn announced(cx: &mut Cx) -> usize {
     cx.update(|_, cx| agents::announced_switches(cx).len())
 }
 
-/// The pane is as it was: no card, nothing started, and a card that is gone stays gone.
+/// The pane is as it was: no countdown, nothing started, and one that is gone stays gone.
 fn left_alone(view: &Entity<Workspace>, two: &Two, cx: &mut Cx) {
-    assert_eq!((card(view, 1, cx), announced(cx)), (None, 0));
+    assert_eq!((count(view, 1, cx), announced(cx)), (None, 0));
     pass(COUNT * 2, cx);
     assert_eq!(leaf_account(view, 1, cx), Value::Null);
     assert!(two.starts.lock().unwrap().is_empty());
     assert!(cx.update(|_, cx| view.read(cx).failover.is_empty()));
 }
 
-/// The whole way: the card counts 10 s and says nothing yet, the pane goes on under the next
+/// The whole way: the line counts 10 s and says nothing yet, the pane goes on under the next
 /// account with its conversation, which hears a word, and the message comes once it works there.
 /// Both accounts full, it stays: a message says so once, and nothing goes back and forth.
 #[gpui::test]
@@ -91,13 +101,13 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let (first, resets) = reset(3);
     let from = two.log(&view, None, cx);
     meet(&view, &from, "row-1", first, cx);
-    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 10)));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
-    assert_eq!((lines(&view, cx), announced(cx)), (vec![], 1), "the card says it");
+    assert_eq!((lines(&view, cx), announced(cx)), (vec![], 1), "the line says it");
     let tip = cx.update(|_, cx| view.read(cx).pane_doing(1, cx));
     assert_eq!(tip.as_deref(), Some("limit reached \u{b7} switching to Work"));
     pass(SECOND * 9, cx);
-    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 1)));
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 1)));
     assert!(two.starts.lock().unwrap().is_empty(), "before its time");
     pass(SECOND, cx);
     until(cx, "the pane under Work", |cx| runs(&view, 1, cx));
@@ -107,7 +117,7 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     assert!(to.starts_with(start.profile.unwrap()), "not under Work's folder");
     assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(&from).unwrap());
     assert_eq!(leaf_account(&view, 1, cx), "w");
-    assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0));
+    assert_eq!((count(&view, 1, cx), announced(cx)), (None, 0));
 
     // It is there, and that is not yet that it goes on. The user is in another pane by now.
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
@@ -126,7 +136,7 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
 
     // Work is full too, and the agent's own login still is.
     meet(&view, &to, "row-2", first + 3_600_000, cx);
-    assert_eq!(card(&view, 1, cx), None);
+    assert_eq!(count(&view, 1, cx), None);
     let at = &resets["Resets at".len()..];
     let line = format!("All Claude Code accounts are full. The first has room at{at}");
     assert_eq!(news(&view, cx)[0], ("fix".to_owned(), line.clone()));
@@ -158,10 +168,42 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     assert_eq!(lines(&view, cx).len(), before);
 }
 
-/// Cancel, a key typed into the pane and an agent that works again take the card away, and the
+/// The countdown covers nothing of what the agent shows: it has a line of its own under the terminal,
+/// and what the agent waits for then takes that line. The terminal's new height is no word of the
+/// user's nor of the agent's.
+#[gpui::test]
+fn the_countdown_stands_under_the_terminal(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let file = two.log(&view, None, cx);
+    let whole = place("pane-terminal-1", cx).unwrap();
+    meet(&view, &file, "row-1", reset(3).0, cx);
+    let (screen, line) = (place("pane-terminal-1", cx).unwrap(), place("switch-1", cx).unwrap());
+    assert_eq!((screen.top(), line.bottom()), (whole.top(), whole.bottom()));
+    assert_eq!((screen.bottom(), line.size.height), (line.top(), px(BAR)));
+    pass(SECOND * 3, cx);
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 7)), "it counts on");
+
+    click_on("switch-cancel-1", cx);
+    assert_eq!(place("switch-1", cx), None);
+    assert_eq!(place("waits-1", cx), Some(line), "nothing jumps");
+    assert_eq!(place("pane-terminal-1", cx), Some(screen));
+
+    // The same in a window of the pane's own.
+    meet(&view, &file, "row-2", reset(3).0, cx);
+    tear_off(&view, 1, cx);
+    let own = cx.update(|_, cx| view.read(cx).detached.panes[&1].window);
+    let own = &mut VisualTestContext::from_window(own.into(), &cx.cx);
+    let line = place("switch-1", own).unwrap();
+    assert_eq!(line.size.height, px(BAR));
+    click_on("switch-cancel-1", own);
+    assert_eq!((place("switch-1", own), place("waits-1", own)), (None, Some(line)));
+}
+
+/// Cancel, a key typed into the pane and an agent that works again take the countdown away, and the
 /// same limit said once more does not bring it back.
 #[gpui::test]
-fn the_card_goes_for_good(cx: &mut TestAppContext) {
+fn the_countdown_goes_for_good(cx: &mut TestAppContext) {
     let (view, cx, two) = window(cx);
     sign_in(&view, "w", cx);
     let file = two.log(&view, None, cx);
@@ -179,18 +221,18 @@ fn the_card_goes_for_good(cx: &mut TestAppContext) {
     assert!(focused, "the keys went with the button");
 
     meet(&view, &file, "row-2", until, cx);
-    assert!(card(&view, 1, cx).is_some(), "another limit");
+    assert!(count(&view, 1, cx).is_some(), "another limit");
     cx.simulate_keystrokes("a");
     left_alone(&view, &two, cx);
 
     meet(&view, &file, "row-3", until, cx);
-    assert!(card(&view, 1, cx).is_some());
+    assert!(count(&view, 1, cx).is_some());
     set_info(&view, 1, claude(Status::Working, false), cx);
     left_alone(&view, &two, cx);
     assert_eq!(state(&view, cx), Some(AgentState::Working));
 
     meet(&view, &file, "row-4", until, cx);
-    assert!(card(&view, 1, cx).is_some());
+    assert!(count(&view, 1, cx).is_some());
     set_info(&view, 1, PulseInfo { key: Some(Key::Idle), ..claude(Status::Idle, false) }, cx);
     left_alone(&view, &two, cx);
     assert_eq!(lines(&view, cx), [""; 0], "nothing went wrong");
@@ -215,7 +257,7 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     let meet = |hours: u64, cx: &mut Cx| {
         let (until, resets) = reset(hours);
         meet(&view, &file, &format!("row-{hours}"), until, cx);
-        (card(&view, 1, cx).is_some(), format!("Limit reached. {resets}"))
+        (count(&view, 1, cx).is_some(), format!("Limit reached. {resets}"))
     };
     let (counts, said) = meet(1, cx);
     assert_eq!((counts, &lines(&view, cx)[0]), (false, &said), "nobody signed in");
@@ -226,7 +268,7 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     let (counts, said) = meet(2, cx);
     assert_eq!((counts, &lines(&view, cx)[0]), (false, &said));
 
-    // Switched off while the card counts.
+    // Switched off while it counts.
     switch(true, cx);
     let (counts, said) = meet(3, cx);
     assert!(counts && lines(&view, cx)[0] != said);
@@ -236,7 +278,7 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     left_alone(&view, &two, cx);
 }
 
-/// The account that was announced fills up while the card counts: the card names the next one, and
+/// The account that was announced fills up while the line counts: it names the next one, and
 /// counts anew.
 #[gpui::test]
 fn an_account_that_fills_up_meanwhile_is_passed_over(cx: &mut TestAppContext) {
@@ -245,7 +287,7 @@ fn an_account_that_fills_up_meanwhile_is_passed_over(cx: &mut TestAppContext) {
     sign_in(&view, "p", cx);
     let (until_, _) = reset(3);
     meet(&view, &two.log(&view, None, cx), "row-1", until_, cx);
-    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 10)));
     let other = Hit {
         agent: Agent::Claude,
         sid: "other".into(),
@@ -256,7 +298,7 @@ fn an_account_that_fills_up_meanwhile_is_passed_over(cx: &mut TestAppContext) {
     };
     cx.update(|_, cx| agents::met_limit("w", &other, cx));
     pass(COUNT, cx);
-    assert_eq!(card(&view, 1, cx), Some(("Play".into(), 10)));
+    assert_eq!(count(&view, 1, cx), Some(("Play".into(), 10)));
     pass(COUNT, cx);
     until(cx, "the pane under Play", |cx| runs(&view, 1, cx));
     assert_eq!(leaf_account(&view, 1, cx), "p");
@@ -308,7 +350,7 @@ fn a_switch_that_fails_says_why(cx: &mut TestAppContext) {
     assert_eq!((state(&view, cx), lines(&view, cx)[0].as_str()), (Some(AgentState::Working), line));
 }
 
-/// The app comes back while a switch was announced: its card counts again from the start, for the
+/// The app comes back while a switch was announced: its line counts again from the start, for the
 /// pane that has the conversation now. One whose limit is over or whose pane is gone is not.
 #[gpui::test]
 fn an_announced_switch_is_announced_again_after_a_restart(cx: &mut TestAppContext) {
@@ -327,7 +369,7 @@ fn an_announced_switch_is_announced_again_after_a_restart(cx: &mut TestAppContex
     };
     announce("claude:system", SID, cx);
     start(cx);
-    assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0), "that account is not full");
+    assert_eq!((count(&view, 1, cx), announced(cx)), (None, 0), "that account is not full");
 
     let hit = Hit {
         agent: Agent::Claude,
@@ -341,17 +383,17 @@ fn an_announced_switch_is_announced_again_after_a_restart(cx: &mut TestAppContex
     announce("claude:system", "gone", cx);
     announce("w", SID, cx);
     start(cx);
-    assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0), "no such pane");
+    assert_eq!((count(&view, 1, cx), announced(cx)), (None, 0), "no such pane");
     announce("claude:system", SID, cx);
     start(cx);
-    assert_eq!((card(&view, 1, cx), announced(cx)), (Some(("Work".into(), 10)), 1));
+    assert_eq!((count(&view, 1, cx), announced(cx)), (Some(("Work".into(), 10)), 1));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     // Its agent comes up again under the full account, and what a kept one shows is no news.
     append(&two.log(&view, None, cx), &[claude_row(SID, Some(until_), 0)]);
     let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
     set_info(&view, 1, ready, cx);
     set_info(&view, 1, claude(Status::Done, true), cx);
-    assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 10)));
     pass(COUNT, cx);
     until(cx, "the pane under Work", |cx| runs(&view, 1, cx));
     assert_eq!((leaf_account(&view, 1, cx), announced(cx)), (json!("w"), 0));

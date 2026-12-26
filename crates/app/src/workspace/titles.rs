@@ -1,9 +1,10 @@
 //! What a pane's conversation is about, in its agent's own words: the title each agent keeps of it.
 //! Claude Code writes it into the transcript, Codex into its own records
 //! (`trunkr_pulse::codex::title_of`); both are looked at while the conversation has none yet, so the
-//! name is there early in a long first turn. OpenCode's comes with its status. On a server nobody reads
-//! records: there it is the title Claude Code gives its terminal, which tmux hands on. It names the
-//! pane ([`Workspace::name_from_title`]) and the worktree its agent works in
+//! name is there early in a long first turn, and at once when Claude Code's terminal says a topic.
+//! OpenCode's comes with its status. On a server nobody reads records: there it is the title Claude
+//! Code gives its terminal, which tmux hands on. It names the pane
+//! ([`Workspace::name_from_title`]) and the worktree its agent works in
 //! ([`Workspace::follow_topics`]).
 //!
 //! A title is text from outside. shortcut: any program of the user's can write those records (or, on
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context};
+use gpui::{App, AppContext as _, AsyncApp, Context, WeakEntity};
 use trunkr_core::layout::PaneId;
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex::title_of;
@@ -27,6 +28,9 @@ use super::{Workspace, context};
 /// How long, in seconds, until each look at a conversation's records for its title; the last one
 /// for as long as its agent works on without one.
 const LOOKS: [u64; 6] = [2, 3, 5, 10, 20, 30];
+/// How long after the terminal's title said a topic that is not in the records yet they are looked at
+/// once more.
+const AGAIN: Duration = Duration::from_secs(1);
 
 /// Where a conversation's title is.
 enum Records {
@@ -138,6 +142,30 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The terminal's title of pane `pane` says something else, perhaps a topic. On a server that is
+    /// all there is of it; here it only says when to look: the title is the records', as the terminal
+    /// may still show the one of the conversation before.
+    pub(super) fn topic_said(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.title_there(pane, cx);
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.launch.ssh.is_none()) else { return };
+        let claude = p.agent.remembered.as_ref().is_some_and(|on| on.agent == Agent::Claude);
+        let says = p.view.read(cx).may_say_topic();
+        if !claude || !says || p.agent.title.is_some() {
+            return;
+        }
+        let started = p.started;
+        p.agent.topic_look = Some(cx.spawn(async move |this, cx| {
+            Self::look_at_records(&this, pane, started, cx).await;
+            cx.background_executor().timer(AGAIN).await;
+            let nameless = this.read_with(cx, |ws, _| {
+                ws.panes.get(&pane).is_some_and(|p| p.agent.title.is_none())
+            });
+            if nameless.unwrap_or(false) {
+                Self::look_at_records(&this, pane, started, cx).await;
+            }
+        }));
+    }
+
     /// The terminal's title of pane `pane` says another topic, or may be read from now on. The one of
     /// the conversation before stands there until the next one has its own.
     pub(super) fn title_there(&mut self, pane: PaneId, cx: &mut Context<Self>) {
@@ -166,16 +194,8 @@ impl Workspace {
             for look in 0.. {
                 let wait = LOOKS[usize::min(look, LOOKS.len() - 1)];
                 cx.background_executor().timer(Duration::from_secs(wait)).await;
-                let records = this.update(cx, |ws, cx| ws.records_of(pane, started, cx));
-                let Ok(Some((thread, records))) = records else { return };
-                let id = thread.id.clone();
-                let title = cx.background_spawn(async move { records.title(&id) }).await;
-                let more = this.update(cx, |ws, cx| {
-                    if let Some(title) = title {
-                        ws.title_known(pane, &thread, title, cx);
-                    }
-                    ws.looks_on(pane, started, &thread, cx)
-                });
+                let looked = Self::look_at_records(&this, pane, started, cx).await;
+                let more = this.update(cx, |ws, cx| ws.looks_on(pane, started, looked, cx));
                 if !more.unwrap_or(false) {
                     return;
                 }
@@ -184,36 +204,57 @@ impl Workspace {
         .detach();
     }
 
-    /// The conversation pane `pane` is in and where its title would be; `None` ends the look.
+    /// One look at the records of the conversation pane `pane` is in, whose title they may have by
+    /// now: which conversation that was, or `None` where there are none to look at.
+    async fn look_at_records(
+        this: &WeakEntity<Self>,
+        pane: PaneId,
+        started: Instant,
+        cx: &mut AsyncApp,
+    ) -> Option<Thread> {
+        let records = this.update(cx, |ws, cx| ws.records_of(pane, started, cx));
+        let (thread, records) = records.ok()??;
+        let id = thread.id.clone();
+        let title = cx.background_spawn(async move { records.title(&id) }).await;
+        if let Some(title) = title {
+            this.update(cx, |ws, cx| ws.title_known(pane, &thread, title, cx)).ok()?;
+        }
+        Some(thread)
+    }
+
+    /// The conversation pane `pane` is in and where its title would be.
     fn records_of(
-        &mut self,
+        &self,
         pane: PaneId,
         started: Instant,
         cx: &mut App,
     ) -> Option<(Thread, Records)> {
-        let p = self.panes.get_mut(&pane).filter(|p| p.started == started)?;
-        let account = p.launch.account.clone().filter(|_| p.account_error.is_none());
-        let found = p.agent.remembered.clone().and_then(|thread| {
-            let records = match thread.agent {
-                Agent::Claude => Records::Transcript(context::reader(cx)),
-                Agent::Codex => Records::Codex(self.launcher.codex_home(account.as_deref())?),
-                Agent::OpenCode | Agent::Program => return None,
-            };
-            Some((thread, records))
-        });
-        p.agent.title_watched = found.is_some();
-        found
+        let p = self.panes.get(&pane).filter(|p| p.started == started)?;
+        let account = p.launch.account.as_deref().filter(|_| p.account_error.is_none());
+        let thread = p.agent.remembered.clone()?;
+        let records = match thread.agent {
+            Agent::Claude => Records::Transcript(context::reader(cx)),
+            Agent::Codex => Records::Codex(self.launcher.codex_home(account)?),
+            Agent::OpenCode | Agent::Program => return None,
+        };
+        Some((thread, records))
     }
 
-    /// Whether the look for a title goes on: its agent works and has not named it, or pane `pane`
-    /// is on another conversation than `thread` by now.
-    fn looks_on(&mut self, pane: PaneId, started: Instant, thread: &Thread, cx: &App) -> bool {
+    /// Whether the look for a title goes on after the one at the records of `looked`: its agent works
+    /// and has not named it, or pane `pane` is on another conversation by now.
+    fn looks_on(
+        &mut self,
+        pane: PaneId,
+        started: Instant,
+        looked: Option<Thread>,
+        cx: &App,
+    ) -> bool {
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else {
             return false;
         };
-        let other = p.agent.remembered.as_ref() != Some(thread);
+        let other = p.agent.remembered != looked;
         let works = p.view.read(cx).pulse().is_some_and(|info| info.status == Status::Working);
-        p.agent.title_watched = other || p.agent.title.is_none() && works;
+        p.agent.title_watched = looked.is_some() && (other || p.agent.title.is_none() && works);
         p.agent.title_watched
     }
 }
@@ -233,5 +274,70 @@ impl Workspace {
         if let Some(title) = title {
             self.title_known(pane, &thread, title.to_owned(), cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    use super::super::failover::tests::{Cx, setup, write};
+    use super::super::limits::tests::append;
+    use super::super::pulse::tests::set_info;
+    use super::*;
+
+    /// A topic in the terminal's title has the records looked at there and then, and once more a
+    /// second later. The name is theirs: what the terminal still says of the conversation before
+    /// names nothing.
+    #[gpui::test]
+    fn a_topic_in_the_terminals_title_is_looked_up_at_once(cx: &mut TestAppContext) {
+        let (view, cx, two) = setup(cx);
+        let root = two.tmp.path().join("home").join(".claude");
+        cx.update(|_, cx| context::read_from(root.clone(), cx));
+        let begin = |sid: &str, cx: &mut Cx| {
+            let file = root.join("projects").join("p").join(format!("{sid}.jsonl"));
+            write(&file, "{\"type\":\"user\"}\n");
+            let info = PulseInfo { sid: Some(sid.into()), ..PulseInfo::default() };
+            set_info(&view, 2, PulseInfo { status: Status::Working, ..info }, cx);
+            file
+        };
+        let titled = |title: Option<&str>, cx: &mut Cx| {
+            let (pane, title) = (cx.update(|_, cx| view.read(cx).panes[&2].view.clone()), title);
+            cx.update(|_, cx| pane.update(cx, |p, cx| p.titled(title.map(str::to_owned), cx)));
+            cx.run_until_parked();
+        };
+        let named = |cx: &mut Cx| {
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).panes[&2].agent.title.clone())
+        };
+        let pass = |time: Duration, cx: &mut Cx| cx.executor().advance_clock(time);
+        let row = |title: &str| json!({"type": "ai-title", "aiTitle": title});
+
+        let first = begin("a", cx);
+        append(&first, &[row("Fix the login")]);
+        assert_eq!(named(cx), None, "nobody looked yet");
+        titled(Some("\u{2733} Claude Code"), cx);
+        assert_eq!(named(cx), None, "that is no topic");
+        // On Windows without its mark while it works.
+        titled(Some("Fix the login"), cx);
+        assert_eq!(named(cx).as_deref(), Some("Fix the login"));
+        let label = cx.update(|_, cx| view.read(cx).pane_label(2, cx).to_string());
+        assert_eq!(label, "Fix the login");
+
+        let next = begin("b", cx);
+        titled(None, cx);
+        titled(Some("\u{2733} Fix the login"), cx);
+        // Two of the looks that come by themselves are over then, and the next one is far off.
+        pass(Duration::from_secs(LOOKS[0]), cx);
+        assert_eq!(named(cx), None);
+        pass(Duration::from_secs(LOOKS[1]), cx);
+        assert_eq!(named(cx), None, "the conversation before is not this one");
+
+        titled(Some("\u{2802} Write the tests"), cx);
+        assert_eq!(named(cx), None);
+        append(&next, &[row("Write the tests")]);
+        pass(AGAIN, cx);
+        assert_eq!(named(cx).as_deref(), Some("Write the tests"));
     }
 }

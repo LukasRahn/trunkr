@@ -40,7 +40,9 @@ use trunkr_pulse::agent_session::{LeftState, Thread};
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
-use trunkr_pulse::title::{claude_topic, rule_status, spinner_title, title_status};
+use trunkr_pulse::title::{
+    claude_topic, may_say_topic, rule_status, spinner_title, title_status, unmarked,
+};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
@@ -404,7 +406,8 @@ pub enum PaneEvent {
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
     Status(PulseInfo),
-    /// Its title says another topic ([`TerminalView::claude_topic`]), or none any more.
+    /// Its title says something else, whatever mark stands before it: another topic, perhaps
+    /// ([`TerminalView::claude_topic`]).
     Topic,
     /// Another program runs in its shell, or none any more ([`TerminalView::command`],
     /// [`TerminalView::ran_program`]).
@@ -1579,7 +1582,7 @@ impl TerminalView {
         if title == self.title {
             return;
         }
-        if title.as_deref().and_then(claude_topic) != self.title.as_deref().and_then(claude_topic) {
+        if title.as_deref().map(unmarked) != self.title.as_deref().map(unmarked) {
             cx.emit(PaneEvent::Topic);
         }
         let spins = title.as_deref().is_some_and(spinner_title);
@@ -1609,6 +1612,11 @@ impl TerminalView {
     /// What a Claude Code in this pane works on, by the title it gave the terminal.
     pub fn claude_topic(&self) -> Option<&str> {
         self.title.as_deref().and_then(claude_topic)
+    }
+
+    /// Whether the title of a Claude Code in this pane may say what it works on.
+    pub fn may_say_topic(&self) -> bool {
+        self.title.as_deref().is_some_and(may_say_topic)
     }
 
     /// Whether the program in this pane is Codex by its title, whoever reports the status: since

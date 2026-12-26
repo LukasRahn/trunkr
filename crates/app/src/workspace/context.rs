@@ -43,6 +43,13 @@ pub(super) fn reader(cx: &mut App) -> Arc<ContextReader> {
     reader
 }
 
+/// Transcripts are looked for in the Claude Code folder `root` alone.
+#[cfg(test)]
+pub(super) fn read_from(root: PathBuf, cx: &mut App) {
+    let reader = ContextReader::new(move || vec![root.clone()]);
+    cx.set_global(Transcripts(Arc::new(reader)));
+}
+
 /// What of a pane's status the schedule gets: nothing on an SSH pane (its transcript is on the far
 /// side; this also takes down a reading from before the pane went to SSH), nothing from
 /// another agent than Claude (#283: no Claude transcript, and it takes down Claude's reading),
@@ -147,9 +154,7 @@ mod tests {
             r#"{"type":"ai-title","aiTitle":"Fix the login"}"#.to_owned(),
         ];
         std::fs::write(project.join("a.jsonl"), lines.join("\n")).unwrap();
-        let roots = root.path().to_path_buf();
-        let reader = ContextReader::new(move || vec![roots.clone()]);
-        cx.update(|_, cx| cx.set_global(Transcripts(Arc::new(reader))));
+        cx.update(|_, cx| read_from(root.path().to_path_buf(), cx));
         // A local pane, its terminal silent: it has a thread of its own, and its end would end
         // the conversation at any moment.
         cx.executor().allow_parking();
