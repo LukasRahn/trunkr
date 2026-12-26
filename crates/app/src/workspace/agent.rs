@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
-use gpui::{App, Context, Pixels, Point, Window};
+use gpui::{App, Context, Pixels, Point, Task, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
@@ -66,6 +66,8 @@ pub(super) struct PaneAgent {
     pub(super) title: Option<String>,
     /// Somebody looks for that title.
     pub(super) title_watched: bool,
+    /// So does this, since its terminal said a topic ([`Workspace::topic_said`]).
+    pub(super) topic_look: Option<Task<()>>,
     /// It named the pane while nobody knew its conversation: the name is about the next one that
     /// is known.
     pub(super) named_itself: bool,

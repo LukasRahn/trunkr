@@ -18,7 +18,7 @@
 //! ([`rule_status`]): the characters are common ones, and another program's title says nothing.
 //!
 //! Claude Code writes what it works on into its title ([`claude_topic`]). From a server, where nobody
-//! reads its records, that is the only word of it.
+//! reads its records, that is the only word of it; here it says when to read them ([`may_say_topic`]).
 
 use trunkr_core::agents::TitleRule;
 
@@ -32,15 +32,29 @@ pub fn spinner_title(title: &str) -> bool {
     matches!(chars.next(), Some('\u{2801}'..='\u{28ff}')) && chars.next() == Some(' ')
 }
 
+/// `title` without the mark in front of it, which turns while its program works.
+pub fn unmarked(title: &str) -> &str {
+    let title = title.trim();
+    let is_mark = |mark: &str| mark.chars().all(|c| !c.is_ascii() && !c.is_alphanumeric());
+    match title.split_once(' ') {
+        Some((mark, words)) if is_mark(mark) => words.trim_start(),
+        _ => title,
+    }
+}
+
 /// What a Claude Code works on by its `title`: a mark, which turns while it works, then the topic.
 /// Its own name stands there until it has one. Another program's title can look like that: only for
 /// a terminal whose status says that Claude Code is in it.
 pub fn claude_topic(title: &str) -> Option<&str> {
-    let (mark, topic) = title.trim_start().split_once(' ')?;
-    let topic = topic.trim();
-    let marked = !mark.is_empty() && mark.chars().all(|c| !c.is_ascii() && !c.is_alphanumeric());
-    let own = topic.eq_ignore_ascii_case("Claude Code");
-    (marked && !topic.is_empty() && !own).then_some(topic)
+    let topic = unmarked(title);
+    (topic != title.trim() && may_say_topic(title)).then_some(topic)
+}
+
+/// Whether the `title` of a terminal with Claude Code in it may say a topic. On Windows there is no
+/// mark while it works (2.1.358), so it may as well be the shell's: good for a sign, not for a name.
+pub fn may_say_topic(title: &str) -> bool {
+    let words = unmarked(title);
+    !words.is_empty() && !words.eq_ignore_ascii_case("Claude Code")
 }
 
 /// The pane's new status after its title became `title` (`None`: no title), with `current` the
@@ -103,7 +117,7 @@ fn status(status: Status, key: Key, label: &str) -> PulseInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{claude_topic, rule_status, spinner_title, title_status};
+    use super::{claude_topic, may_say_topic, rule_status, spinner_title, title_status};
     use crate::{Agent, Key, PulseInfo, Status};
     use trunkr_core::agents::{StateFrom, TitleRule, find};
 
@@ -139,6 +153,11 @@ mod tests {
         ] {
             assert_eq!(claude_topic(none), None, "{none}");
         }
+        // What it shows on Windows while it works, and before it has a topic.
+        for (title, may) in [("Fix the login", true), ("Claude Code", false), ("", false)] {
+            assert_eq!((claude_topic(title), may_say_topic(title)), (None, may), "{title}");
+        }
+        assert!(may_say_topic("\u{2733} Fix the login") && !may_say_topic("\u{2733} Claude Code"));
     }
 
     #[test]
