@@ -4,14 +4,23 @@
 //!
 //! The app under its former name has a hook of its own in the same file, in a folder of its own
 //! ([`OLD_MARKER`]). While that app is here, its hook is a foreign one like any other: both are
-//! registered, and `hook.cjs` sees to it that one of them answers in a pane. Once it is gone, its
-//! registration goes too ([`retire_former`]).
+//! registered, and [`crate::hook`] sees to it that one of them answers in a pane. Once it is gone,
+//! its registration goes too ([`retire_former`]).
+//!
+//! # The program
+//!
+//! What Claude Code runs is a copy of the app's helper in its own folder ([`hook_path`]). That path
+//! stays right wherever the app is moved or updated to, and a hook that runs just then holds up
+//! neither an update nor the uninstall: the app's own files are not in use by it. An older version
+//! put a script for Node.js there; its registrations are replaced where they are, and the script
+//! stays, as a Claude Code that has been running since still calls it.
 
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use trunkr_config::atomic::write_atomic;
+use std::{env, fmt};
+use trunkr_config::atomic::{sweep_orphan_tmps, write_atomic, write_program};
 use trunkr_config::format::{parse, to_pretty};
 use trunkr_core::names;
 
@@ -22,11 +31,13 @@ pub const MARKER: &str = names::PULSE_DIR;
 /// Every command of the former app's hook contains it.
 pub const OLD_MARKER: &str = names::OLD_PULSE_DIR;
 
-/// The hook. Subagents' calls repeat the main agent's line (#457).
-pub const HOOK_JS: &str = include_str!("../hook.cjs");
+/// What the helper is run with to be the hook; one of [`EVENTS`]' words follows, or [`USAGE_ARG`].
+pub const PULSE_ARG: &str = "--pulse";
+/// The hook's worker, which asks for the plan's usage ([`crate::hook::Hook::refresh_usage`]).
+pub const USAGE_ARG: &str = "usage-refresh";
 
-/// Claude Code's event, the argument `hook.cjs` gets, and the matcher Claude Code requires on the
-/// tool events.
+/// Claude Code's event, the hook's word for it, and the matcher Claude Code requires on the tool
+/// events.
 const EVENTS: [(&str, &str, Option<&str>); 11] = [
     ("PreToolUse", "pre", Some("*")),
     ("PostToolUse", "post", Some("*")),
@@ -41,18 +52,39 @@ const EVENTS: [(&str, &str, Option<&str>); 11] = [
     ("StopFailure", "stop-failure", None),
 ];
 
+/// The event a hook was run for: `word`, its argument, if that is one of [`EVENTS`]. Without an
+/// argument the one the payload names, `claudes` ([`handler`] says when).
+pub(crate) fn event_arg(word: Option<&str>, claudes: &str) -> Option<&'static str> {
+    let is = |(event, arg, _): &&(&str, &'static str, _)| match word {
+        Some(word) => word == *arg,
+        None => claudes == *event,
+    };
+    EVENTS.iter().find(is).map(|&(_, arg, _)| arg)
+}
+
 type Settings = Map<String, Value>;
 
 /// The settings.json as it was before our first edit, beside it ([`write_settings`]). The former
 /// app's own copy is older still: beside that one, none is made.
 pub const SETTINGS_BACKUP: &str = names::CLAUDE_SETTINGS_BACKUP;
 
-/// Where Claude Code runs the hook from: `<claude dir>/<MARKER>/hook.cjs`, spelled as Node's
-/// `path.join` spells it: one spelling, whatever `CLAUDE_CONFIG_DIR` says, so the registration is
-/// not written again at every start.
+/// The program Claude Code runs: `<claude dir>/<MARKER>/<MARKER>` (`.exe` on Windows), spelled as
+/// Node's `path.join` spells it: one spelling, whatever `CLAUDE_CONFIG_DIR` says, so the registration
+/// is not written again at every start.
 pub fn hook_path(claude_dir: &Path) -> PathBuf {
     let dir = node_normalize(&claude_dir.to_string_lossy(), cfg!(windows));
-    PathBuf::from(dir).join(MARKER).join("hook.cjs")
+    PathBuf::from(dir).join(MARKER).join(format!("{MARKER}{}", env::consts::EXE_SUFFIX))
+}
+
+/// Whether this process is the copy at a [`hook_path`], whatever it was called with. Linux adds a word
+/// to the name of a program that was replaced since it started.
+pub fn is_hook(program: &Path) -> bool {
+    program.file_name().is_some_and(|name| name.to_string_lossy().starts_with(MARKER))
+}
+
+/// What only a command that runs the program contains; an older version's names a script.
+fn program_marker() -> String {
+    format!("{MARKER}/{MARKER}")
 }
 
 /// `p` as Node's `path.normalize` writes it: one kind of separator (`\` on Windows), no empty or
@@ -132,9 +164,42 @@ fn without(all: &[Value], marker: &str) -> Option<Value> {
     (!kept.is_empty() || all.is_empty()).then_some(Value::Array(kept))
 }
 
+/// Whether every shell reads `c` in a path as it is.
+fn plain(c: char) -> bool {
+    c.is_alphanumeric() || "_-.:/~".contains(c)
+}
+
+/// `hook` as a command writes it: with `/` on Windows too, which every shell there reads as it is.
+fn slashed(hook: &str) -> String {
+    if cfg!(windows) { hook.replace('\\', "/") } else { hook.to_owned() }
+}
+
+/// The entry that runs the program at `hook` for the event `arg`.
+///
+/// Since 2.1.139 Claude Code starts `command` with `args` itself, no shell between them, which takes
+/// a third of the time Git Bash does and a tenth of PowerShell's. An older version knows no `args` and
+/// gives `command` to a shell: a bare path starts the program there too, which then takes the event
+/// from its payload ([`event_arg`]). So a path that every shell reads as it is stands there bare.
+///
+/// Any other (a space in the user's name) would break in the older ones, down to a prompt that is held
+/// back, and goes to the shell in all of them. On Windows without quotes: that shell is Git Bash,
+/// but PowerShell where there is none, which takes a quoted path for a text and not for a program.
+/// Both find the file by `?` in place of what they would read otherwise.
+fn handler(hook: &str, arg: &str) -> Value {
+    let hook = slashed(hook);
+    if hook.chars().all(plain) {
+        return json!({"type": "command", "command": hook, "args": [PULSE_ARG, arg]});
+    }
+    let named = if cfg!(windows) {
+        hook.replace(|c| !plain(c), "?")
+    } else {
+        format!("'{}'", hook.replace('\'', r"'\''"))
+    };
+    json!({"type": "command", "command": format!("{named} {PULSE_ARG} {arg}")})
+}
+
 fn group(hook: &str, arg: &str, matcher: Option<&str>) -> Value {
-    let command = format!("node \"{hook}\" {arg}");
-    let mut g = json!({"hooks": [{"type": "command", "command": command}]});
+    let mut g = json!({"hooks": [handler(hook, arg)]});
     if let Some(m) = matcher {
         g["matcher"] = json!(m);
     }
@@ -278,11 +343,13 @@ pub fn install_into(dir: &Path, hook: &Path) -> io::Result<()> {
     update(dir, |s| add(s, &hook.to_string_lossy()))
 }
 
-/// Refuses a hook path the command (`node "<hook>" <event>`, which a shell runs at every event)
-/// would not name as it is (#510): a `"`, `$`, backtick or `%` in it changes the command, and a
-/// relative one names a file wherever Claude Code happens to run.
+/// Refuses a hook path no command can name (#510): a relative one is another file wherever Claude
+/// Code happens to run, and the `?` of [`handler`] finds folders on Windows, but no server and none
+/// of its shares.
 fn command_safe(hook: &Path) -> io::Result<()> {
-    if hook.is_relative() || hook.to_string_lossy().contains(['"', '$', '`', '%']) {
+    let path = slashed(&hook.to_string_lossy());
+    let share = path.strip_prefix("//").filter(|_| cfg!(windows)).unwrap_or_default();
+    if hook.is_relative() || !share.split('/').take(2).all(|name| name.chars().all(plain)) {
         let why = format!("{hook:?}: no path for the hook command");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
@@ -298,7 +365,7 @@ pub fn unregister(dir: &Path) -> io::Result<()> {
 
 /// Takes the former app's hook, and no other, out of the settings.json of `claude_dir` and of every
 /// login profile of `profiles`: only where that app is gone, as its hook then only costs a start of
-/// Node at every event. The hook's file stays: a Claude Code that has been running since still
+/// Node.js at every event. The hook's file stays: a Claude Code that has been running since still
 /// calls it. Best effort, as [`refresh`].
 pub fn retire_former(claude_dir: &Path, profiles: &[PathBuf]) {
     for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
@@ -306,36 +373,82 @@ pub fn retire_former(claude_dir: &Path, profiles: &[PathBuf]) {
     }
 }
 
-/// Puts the bundled hook at `hook`, unless it is there byte for byte. Atomic, so Claude Code never
-/// runs half a file. Nothing where no command could run it.
-fn place_hook(hook: &Path) -> io::Result<()> {
-    command_safe(hook)?;
-    if fs::read(hook).is_ok_and(|b| b == HOOK_JS.as_bytes()) {
-        return Ok(());
+/// The program the hook is a copy of.
+pub struct Program<'a> {
+    /// The app's helper.
+    pub helper: &'a Path,
+    /// Whether a program runs here and answers as the hook does: a policy or a virus scanner may
+    /// keep a new one from starting.
+    pub runs: &'a dyn Fn(&Path) -> io::Result<()>,
+}
+
+/// Why the hook is not on.
+#[derive(Debug)]
+pub enum Failure {
+    /// Its program is not in Claude Code's folder, or does not run there.
+    Program(io::Error),
+    /// Claude Code's settings.json was not changed.
+    Settings(io::Error),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Program(e) => write!(f, "its program does not run: {e}"),
+            Failure::Settings(e) => write!(f, "settings.json: {e}"),
+        }
     }
-    if let Some(dir) = hook.parent() {
-        fs::create_dir_all(dir)?;
+}
+
+/// Copies `helper` to `hook`, unless it is there byte for byte.
+fn copy_program(helper: &Path, hook: &Path) -> io::Result<()> {
+    // What an update moved out of the way while it ran.
+    sweep_orphan_tmps(hook);
+    let bytes = fs::read(helper)?;
+    if !fs::read(hook).is_ok_and(|there| there == bytes) {
+        hook.parent().map_or(Ok(()), fs::create_dir_all)?;
+        write_program(hook, &bytes)?;
     }
-    write_atomic(hook, HOOK_JS.as_bytes())
+    Ok(())
+}
+
+/// The hook of `claude_dir`, in place and found to run. Where it does not, no settings.json names it
+/// any more: Claude Code would report a failure at every event, or hold back a tool for it. An
+/// older version's registration stays then, which may well work.
+fn ready(claude_dir: &Path, profiles: &[PathBuf], program: &Program) -> Result<PathBuf, Failure> {
+    let hook = hook_path(claude_dir);
+    let placed = command_safe(&hook).and_then(|()| {
+        let copied = copy_program(program.helper, &hook);
+        if let Err(e) = &copied {
+            log::warn!("pulse: the hook's program was not copied: {e}");
+        }
+        // The one from before does as well where it cannot be replaced.
+        (program.runs)(&hook).map_err(|e| copied.err().unwrap_or(e))
+    });
+    placed.map(|()| hook).map_err(|e| {
+        for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
+            let _ = update(dir, |settings| remove_marked(settings, &program_marker()));
+        }
+        Failure::Program(e)
+    })
 }
 
 /// Pulse switched on: the hook in place and registered in `claude_dir` and in every login
 /// profile of `profiles`. An error of the main registration is returned (the switch goes back
 /// off); a profile that cannot be written is skipped.
-pub fn enable(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
-    let hook = hook_path(claude_dir);
-    place_hook(&hook)?;
-    install_into(claude_dir, &hook)?;
+pub fn enable(claude_dir: &Path, profiles: &[PathBuf], program: &Program) -> Result<(), Failure> {
+    let hook = ready(claude_dir, profiles, program)?;
+    install_into(claude_dir, &hook).map_err(Failure::Settings)?;
     for dir in profiles {
         let _ = install_into(dir, &hook);
     }
     Ok(())
 }
 
-/// Pulse switched off: our groups out of every settings.json, and the hook copy deleted. Besides
+/// Pulse switched off: our groups out of every settings.json, and the program deleted. Besides
 /// `profiles`, every folder in `profiles_root` (`claude-profiles`) is unregistered, as the
 /// uninstall does: a removed account keeps its folder, and a pane may still run in it (#419). A
-/// profile that cannot be written keeps the hook copy: it may still name it, and Claude Code would
+/// profile that cannot be written keeps the program: it may still name it, and Claude Code would
 /// fail on every event there without it.
 pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) -> io::Result<()> {
     update(claude_dir, remove)?;
@@ -345,21 +458,21 @@ pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) ->
         all_out &= update(dir, remove).is_ok();
     }
     if all_out {
-        let _ = fs::remove_file(hook_path(claude_dir));
+        let hook = hook_path(claude_dir);
+        let _ = fs::remove_file(&hook);
+        // What an update moved out of the way while it ran.
+        sweep_orphan_tmps(&hook);
     }
     Ok(())
 }
 
-/// The start-up self-heal of an enabled Pulse: the hook copy can lag an update, and the
+/// The start-up self-heal of an enabled Pulse: the program can lag an update, and the
 /// registration can vanish (the file is shared; `enabled` can arrive by sync from a device where it
-/// was never installed). Best effort: nothing here may stop the start. `Err` only for a Claude
-/// folder no hook command could name (#510), for the log.
-pub fn refresh(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
-    let hook = hook_path(claude_dir);
-    command_safe(&hook)?;
-    let _ = place_hook(&hook);
-    let _ = install_into(claude_dir, &hook);
-    for dir in profiles {
+/// was never installed). Best effort: a settings.json that cannot be written is left as it is, and
+/// only a hook that cannot run here is an error.
+pub fn refresh(claude_dir: &Path, profiles: &[PathBuf], program: &Program) -> Result<(), Failure> {
+    let hook = ready(claude_dir, profiles, program)?;
+    for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
         let _ = install_into(dir, &hook);
     }
     Ok(())
@@ -368,38 +481,21 @@ pub fn refresh(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOOK_JS, OLD_MARKER, Settings, add, disable, enable, groups, hook_path, install_into,
-        is_ours, node_normalize, read_settings, refresh, remove, retire_former, unregister,
-        write_settings,
+        Failure, MARKER, OLD_MARKER, Program, Settings, add, command_safe, disable, groups,
+        handler, hook_path, install_into, is_hook, is_ours, node_normalize, read_settings, remove,
+        retire_former, unregister, write_settings,
     };
     use serde_json::{Map, Value, json};
-    use std::fs;
     use std::path::{Path, PathBuf};
+    use std::{fs, io};
     use trunkr_core::names;
 
-    /// The hook and OpenCode's plugin run in the agents and write the stored names out: the same
-    /// ones as `names.rs`, or a pane goes silent.
+    /// OpenCode's plugin runs in the agent and writes the stored names out: the same ones as
+    /// `names.rs`, or a pane goes silent.
     #[test]
-    fn the_scripts_say_the_names_of_names_rs() {
+    fn the_plugin_says_the_names_of_names_rs() {
         let osc = |name: &str| format!("'\\x1b]777;{name}'");
         let var = |name: &str| format!("env.{name}");
-        let hook = [
-            osc(names::PULSE_OSC),
-            osc(names::OLD_PULSE_OSC),
-            format!("path.join(BASE, '{}')", names::PULSE_DIR),
-            format!("OLD_DIR = '{}'", names::OLD_PULSE_DIR),
-            var(names::PANE_ID_VAR),
-            var(names::USAGE_VAR),
-            var(names::QUEUE_DIR_VAR),
-            var(names::FILE_MENTIONS_VAR),
-            var(names::OLD_PANE_ID_VAR),
-            var(names::OLD_USAGE_VAR),
-            var(names::OLD_QUEUE_DIR_VAR),
-            var(names::OLD_FILE_MENTIONS_VAR),
-        ];
-        for word in &hook {
-            assert!(HOOK_JS.contains(word), "hook.cjs has no {word}");
-        }
         let plugin = [
             osc(names::PULSE_OSC),
             osc(names::OLD_PULSE_OSC),
@@ -414,7 +510,27 @@ mod tests {
 
     /// Where the hook is in these tests.
     fn hook() -> String {
-        format!("/x/{}/hook.cjs", names::PULSE_DIR)
+        format!("/x/{MARKER}/{MARKER}")
+    }
+
+    /// A helper `text` that runs (or not) wherever it is copied to.
+    fn with<T>(text: &str, runs: bool, change: impl FnOnce(&Program) -> T) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("helper");
+        fs::write(&helper, text).unwrap();
+        let answers = |program: &Path| match runs && program.is_file() {
+            true => Ok(()),
+            false => Err(io::Error::other("refused")),
+        };
+        change(&Program { helper: &helper, runs: &answers })
+    }
+
+    fn enable(claude: &Path, profiles: &[PathBuf]) -> Result<(), Failure> {
+        with("program", true, |program| super::enable(claude, profiles, program))
+    }
+
+    fn refresh(claude: &Path, profiles: &[PathBuf]) -> Result<(), Failure> {
+        with("program", true, |program| super::refresh(claude, profiles, program))
     }
 
     /// Whether any group of ours is registered.
@@ -433,15 +549,16 @@ mod tests {
     }
 
     fn ours(arg: &str) -> Value {
-        group(format!("node \"{}\" {arg}", hook()))
+        json!({"hooks": [{"type": "command", "command": hook(), "args": ["--pulse", arg]}]})
     }
 
     fn foreign(name: &str) -> Value {
         group(format!("node \"/other/{name}.cjs\" run"))
     }
 
+    /// Ours as an older version registered it.
     fn stale(arg: &str) -> Value {
-        group(format!("node \"/old/{}/hook.cjs\" {arg}", names::PULSE_DIR))
+        group(format!("node \"/old/{MARKER}/hook.cjs\" {arg}"))
     }
 
     /// The former app's hook, as that app registers it.
@@ -522,7 +639,9 @@ mod tests {
         ];
         for (event, arg) in events {
             let group = &next["hooks"][event][0];
-            assert_eq!(group["hooks"][0]["command"], format!("node \"{}\" {arg}", hook()));
+            assert_eq!(group["hooks"], ours(arg)["hooks"]);
+            assert_eq!(super::event_arg(None, event), Some(arg));
+            assert_eq!(super::event_arg(Some(arg), ""), Some(arg));
             let tool = event.ends_with("ToolUse");
             assert_eq!(group.get("matcher").is_some(), tool, "{event}");
         }
@@ -541,7 +660,7 @@ mod tests {
         let pre = next["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2);
         assert_eq!(pre[0], other);
-        assert_eq!(pre[1]["hooks"][0]["command"], format!("node \"{}\" pre", hook()));
+        assert_eq!(pre[1]["hooks"], ours("pre")["hooks"]);
     }
 
     /// The text JavaScript's `JSON.stringify(settings, null, 2)` writes, key order included, as
@@ -558,7 +677,11 @@ mod tests {
             "        \"hooks\": [",
             "          {",
             "            \"type\": \"command\",",
-            "            \"command\": \"node \\\"<hook>\\\" pre\"",
+            "            \"command\": \"<hook>\",",
+            "            \"args\": [",
+            "              \"--pulse\",",
+            "              \"pre\"",
+            "            ]",
             "          }",
             "        ],",
             "        \"matcher\": \"*\"",
@@ -588,8 +711,7 @@ mod tests {
         let next = add(&s, &hook());
         assert!(has(&next));
         assert_eq!(next["hooks"]["SessionStart"][0], junk);
-        let command = format!("node \"{}\" start", hook());
-        let mixed = json!({"hooks": [null, {"type": "command", "command": command}]});
+        let mixed = json!({"hooks": [null, ours("start")["hooks"][0]]});
         assert!(has(&obj(json!({"hooks": {"SessionStart": [mixed]}}))));
     }
 
@@ -598,7 +720,7 @@ mod tests {
     #[test]
     fn another_hook_in_our_group_stays() {
         let both = json!({"matcher": "*", "hooks": [
-            {"type": "command", "command": format!("node \"{}\" pre", hook())},
+            stale("pre")["hooks"][0],
             {"type": "command", "command": "node o.js"},
         ]});
         let other = json!({"matcher": "*", "hooks": [{"type": "command", "command": "node o.js"}]});
@@ -632,7 +754,7 @@ mod tests {
         assert_eq!(stop[..2], [formers("stop"), foreign("a")]);
         assert!(stop.len() == 3 && is_ours(&stop[2]));
         assert_eq!(settings["hooks"]["PreToolUse"][0], formers("pre"));
-        assert!(!OLD_MARKER.contains(super::MARKER) && !super::MARKER.contains(OLD_MARKER));
+        assert!(!OLD_MARKER.contains(MARKER) && !MARKER.contains(OLD_MARKER));
 
         disable(&claude, &[], &dir.path().join("claude-profiles")).unwrap();
         assert_eq!(Value::Object(read_settings(&claude).unwrap()), theirs);
@@ -722,11 +844,11 @@ mod tests {
         let claude = dir.path().join(".claude");
         enable(&claude, &[]).unwrap();
         let hook = hook_path(&claude);
-        assert_eq!(fs::read_to_string(&hook).unwrap(), HOOK_JS);
+        assert_eq!(fs::read_to_string(&hook).unwrap(), "program");
         let settings = read_settings(&claude).unwrap();
         assert!(has(&settings));
-        let command = format!("node \"{}\" stop", hook.display());
-        assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], command);
+        let entry = handler(&hook.to_string_lossy(), "stop");
+        assert_eq!(settings["hooks"]["Stop"][0]["hooks"], json!([entry]));
         // There was no file before, so there is nothing to keep.
         assert!(!claude.join(names::CLAUDE_SETTINGS_BACKUP).exists());
 
@@ -826,10 +948,13 @@ mod tests {
         let root = dir.path().join("claude-profiles");
         let removed = root.join("gone");
         enable(&claude, std::slice::from_ref(&removed)).unwrap();
+        // The one an update moved out of the way while it ran.
+        let old = format!("{MARKER}{}.{}.1.tmp", std::env::consts::EXE_SUFFIX, std::process::id());
+        fs::write(claude.join(MARKER).join(old), "older").unwrap();
         // Out of the config: only its folder on disk still names the hook.
         disable(&claude, &[], &root).unwrap();
         assert!(!has(&read_settings(&removed).unwrap()));
-        assert!(!hook_path(&claude).exists());
+        assert_eq!(fs::read_dir(claude.join(MARKER)).unwrap().count(), 0);
         // One on disk that cannot be read may still name it: the copy stays.
         enable(&claude, std::slice::from_ref(&removed)).unwrap();
         fs::write(settings_file(&removed), "{nope").unwrap();
@@ -837,19 +962,23 @@ mod tests {
         assert!(hook_path(&claude).is_file());
     }
 
-    /// #510: a Claude folder the hook's command could not name as it is gets nothing: the switch
-    /// fails, and neither the start's self-heal nor an account registers it.
+    /// #510: a Claude folder no command can name gets nothing: the switch fails, and neither the
+    /// start's self-heal nor an account registers it.
     #[test]
-    fn a_folder_the_command_cannot_name_is_refused() {
+    fn a_folder_no_command_can_name_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let relative = Path::new("no-such-folder-510").join(".claude");
-        let named = ["a\"b", "a$b", "a`b", "a%b"].map(|n| dir.path().join(n).join(".claude"));
-        for claude in named.iter().chain([&relative]) {
-            assert!(enable(claude, &[]).is_err(), "{claude:?}");
-            assert!(refresh(claude, &[]).is_err(), "{claude:?}");
-            let account = dir.path().join("account");
-            assert!(install_into(&account, &hook_path(claude)).is_err(), "{claude:?}");
-            assert!(!claude.exists() && !settings_file(&account).exists(), "{claude:?}");
+        let claude = Path::new("no-such-folder-510").join(".claude");
+        assert!(enable(&claude, &[]).is_err());
+        assert!(refresh(&claude, &[]).is_err());
+        let account = dir.path().join("account");
+        assert!(install_into(&account, &hook_path(&claude)).is_err());
+        assert!(!claude.exists() && !settings_file(&account).exists());
+        let named = |folder: &str| command_safe(&hook_path(Path::new(folder))).is_ok();
+        if cfg!(windows) {
+            assert!(named(r"C:\Ca$h 100%\.claude") && named(r"\\server\homes\a b\.claude"));
+            assert!(!named(r"\\server\home$\me\.claude") && !named(r"\\server\my homes\.claude"));
+        } else {
+            assert!(named("/home/ca$h \"100%\"/.claude") && named("//home/a b/.claude"));
         }
     }
 
@@ -862,17 +991,101 @@ mod tests {
         assert_eq!(fs::read_to_string(settings_file(dir.path())).unwrap(), "[1]");
     }
 
-    /// The file as shipped: no line ending converted.
-    #[test]
-    fn the_hook_is_shipped_with_its_own_line_endings() {
-        assert!(!HOOK_JS.contains('\r'));
-        assert!(HOOK_JS.starts_with("#!/usr/bin/env node\n"));
-    }
-
     #[test]
     fn the_hook_lives_in_the_claude_folder() {
-        let want = Path::new("h").join(names::PULSE_DIR).join("hook.cjs");
-        assert_eq!(hook_path(Path::new("h")), want);
+        let name = if cfg!(windows) { "trunkr-pulse.exe" } else { "trunkr-pulse" };
+        let hook = hook_path(Path::new("h"));
+        assert_eq!(hook, Path::new("h").join(names::PULSE_DIR).join(name));
+        assert!(is_hook(&hook) && !is_hook(Path::new("/app/trunkr-askpass")));
+        assert!(is_hook(Path::new("/h/trunkr-pulse/trunkr-pulse (deleted)")));
+    }
+
+    /// A path every shell reads as it is starts without one, or bare in a Claude Code that knows no
+    /// `args`; any other is spelled for the shell that gets it.
+    #[test]
+    fn a_path_a_shell_would_read_otherwise_is_spelled_for_it() {
+        let bare =
+            |path: &str| json!({"type": "command", "command": path, "args": ["--pulse", "pre"]});
+        let in_shell = |command: &str| json!({"type": "command", "command": command});
+        if cfg!(windows) {
+            let plain = "C:/Users/Müller-1/.claude_x/MAX~1/trunkr-pulse.exe";
+            assert_eq!(handler(&plain.replace('/', "\\"), "pre"), bare(plain));
+            let odd = r"C:\Users\Max Müller (x) & [y]'s\.claude\trunkr-pulse.exe";
+            let found = "C:/Users/Max?Müller??x?????y??s/.claude/trunkr-pulse.exe --pulse pre";
+            assert_eq!(handler(odd, "pre"), in_shell(found));
+        } else {
+            let plain = "/home/müller-1/.claude_x/trunkr-pulse";
+            assert_eq!(handler(plain, "pre"), bare(plain));
+            let found = r"'/home/max müller'\''s/a\b/trunkr-pulse' --pulse pre";
+            assert_eq!(handler("/home/max müller's/a\\b/trunkr-pulse", "pre"), in_shell(found));
+        }
+    }
+
+    /// An older version's registration, which needs Node.js, is replaced where it is. Its script
+    /// stays: a Claude Code that has been running since still calls it.
+    #[test]
+    fn an_older_versions_registration_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join(MARKER).join("hook.cjs");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "// older").unwrap();
+        let list = json!({"hooks": {"Stop": [foreign("a"), stale("stop"), foreign("b")]}});
+        write_settings(dir.path(), &obj(list)).unwrap();
+        refresh(dir.path(), &[]).unwrap();
+        let entry = handler(&hook_path(dir.path()).to_string_lossy(), "stop");
+        let stop = read_settings(dir.path()).unwrap()["hooks"]["Stop"].clone();
+        assert_eq!(stop, json!([foreign("a"), {"hooks": [entry]}, foreign("b")]));
+        disable(dir.path(), &[], &dir.path().join("claude-profiles")).unwrap();
+        assert_eq!(fs::read_to_string(&script).unwrap(), "// older");
+        assert!(!hook_path(dir.path()).exists());
+    }
+
+    /// A program that does not run here is named by no settings file, neither at the switch nor at a
+    /// start: Claude Code would report it at every event. An older version's hook may still work.
+    #[test]
+    fn a_program_that_does_not_run_is_not_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, account) = (dir.path().join("claude"), dir.path().join("account"));
+        let accounts = std::slice::from_ref(&account);
+        let registered = || [&claude, &account].map(|dir| has(&read_settings(dir).unwrap()));
+        enable(&claude, accounts).unwrap();
+        assert_eq!(registered(), [true; 2]);
+        let refused = with("program", false, |program| super::refresh(&claude, accounts, program));
+        assert!(matches!(refused, Err(Failure::Program(_))));
+        assert_eq!(registered(), [false; 2]);
+        let refused = with("program", false, |program| super::enable(&claude, accounts, program));
+        assert!(matches!(refused, Err(Failure::Program(_))));
+        assert_eq!(registered(), [false; 2]);
+
+        let older = obj(json!({"hooks": {"Stop": [stale("stop"), foreign("a")]}}));
+        write_settings(&claude, &older).unwrap();
+        let _ = with("program", false, |program| super::refresh(&claude, accounts, program));
+        assert_eq!(read_settings(&claude).unwrap(), older);
+
+        // No helper beside the app: the copy from before goes on.
+        enable(&claude, accounts).unwrap();
+        with("program", true, |program| {
+            let gone = Program { helper: Path::new("no-such-helper"), runs: program.runs };
+            super::refresh(&claude, accounts, &gone).unwrap();
+        });
+        assert_eq!(registered(), [true; 2]);
+    }
+
+    /// An update's program takes the place of the one before, and is the user's alone to run.
+    #[test]
+    fn an_update_replaces_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        for text in ["one", "two"] {
+            with(text, true, |program| super::refresh(dir.path(), &[], program)).unwrap();
+            assert_eq!(fs::read_to_string(hook_path(dir.path())).unwrap(), text);
+        }
+        assert_eq!(fs::read_dir(dir.path().join(MARKER)).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(hook_path(dir.path())).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     /// Node's `path.join` spelling, string for string: `Path` equality would ignore separators.
@@ -895,7 +1108,8 @@ mod tests {
         }
         let hook = hook_path(Path::new("x/./y/../.claude")).to_string_lossy().into_owned();
         let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(hook, format!("x{sep}.claude{sep}{}{sep}hook.cjs", names::PULSE_DIR));
+        let program = format!("{MARKER}{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(hook, format!("x{sep}.claude{sep}{MARKER}{sep}{program}"));
     }
 
     /// `hooks: null` in the middle of a file reads as absent, so the registration goes last.
@@ -903,8 +1117,7 @@ mod tests {
     fn a_null_hooks_key_moves_to_the_end() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(settings_file(dir.path()), r#"{"a": 1, "hooks": null, "b": 2}"#).unwrap();
-        let hook = dir.path().join(names::PULSE_DIR).join("hook.cjs");
-        install_into(dir.path(), &hook).unwrap();
+        install_into(dir.path(), &hook_path(dir.path())).unwrap();
         let text = fs::read_to_string(settings_file(dir.path())).unwrap();
         let head = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"hooks\": {\n    \"PreToolUse\": [";
         assert!(text.starts_with(head), "{text}");

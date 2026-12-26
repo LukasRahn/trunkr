@@ -32,7 +32,7 @@ use trunkr_ui::{
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
-use super::needs_you::needs_node;
+use super::needs_you::hook_fails;
 use super::rows::{add_row, hash};
 use super::{
     SettingsEvent, SettingsPanel, card, cards, check, config_of, fold_box, heading, irow, more,
@@ -640,7 +640,7 @@ impl AgentsPage {
         let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
         let tip = if status { r.tip } else { Some("Needs agent status") };
         let ws = self.panel.upgrade().map(|panel| panel.read(cx).workspace.clone());
-        let desc = ws.and_then(|ws| needs_node(&ws, cx)).or(r.desc);
+        let desc = ws.and_then(|ws| hook_fails(&ws, cx)).or(r.desc);
         check(r.id, setting(cx, FAILOVER, true), r.label, desc, tip, |on, _, cx| {
             set_setting(cx, FAILOVER, json!(on))
         })

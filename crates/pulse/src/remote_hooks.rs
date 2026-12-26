@@ -18,7 +18,7 @@ use trunkr_core::names;
 /// `AskUserQuestion` waits for the user, so the pattern of the other tools leaves it out: Claude
 /// Code runs every hook that matches, in no order. A session that starts again after a compaction
 /// goes on with its turn: it is not ready. The notifications are the ones somebody has to
-/// answer (`isSilentNotification` in `hook.cjs`).
+/// answer ([`crate::hook`] has the same list).
 const EVENTS: [(&str, Option<&str>, &str); 10] = [
     ("SessionStart", Some("^(?!compact$)"), r#"{"k":"ready","label":"Ready"}"#),
     ("UserPromptSubmit", None, WORKING),

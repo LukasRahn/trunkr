@@ -1316,7 +1316,7 @@ fn an_install_says_which_agents_file_it_writes(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| {
         let found =
             ["claude", "codex"].map(|id| (trunkr_core::agents::find(id).unwrap(), "x")).to_vec();
-        cx.set_global(crate::agents::Agents { found, looked_at: Some(0), lacks_node: false });
+        cx.set_global(crate::agents::Agents { found, looked_at: Some(0) });
     });
     let codex = home.path().join(".codex").join("config.toml");
     let may = |cx: Cx| cx.update(|_, cx| agent_files::allowed(cx, "codex"));

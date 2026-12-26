@@ -2,7 +2,8 @@
 // Asks Claude's usage endpoint as the Pulse hook does, with a real login (#728): the user runs it
 // by hand before a release, sessions and CI never do. Three requests: the hook's own URL, Claude
 // Code's (`&skip_spend=1`) and the bare one. For each it prints the HTTP status, which blocks the
-// answer has and what the account card would show (read by the hook's own `usageCacheToWrite`).
+// answer has and what the account card would show, counted as the hook does
+// (crates/pulse/src/hook/usage.rs).
 //
 //   node scripts/usage-probe.mjs [<Claude config folder>] [--save <folder>]
 //
@@ -17,31 +18,43 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { stored } from '../ci/names.mjs'
 
-const hook = createRequire(import.meta.url)('../crates/pulse/hook.cjs')
+const HOOK = fs.readFileSync(new URL('../crates/pulse/src/hook/usage.rs', import.meta.url), 'utf8')
+const URL_OF_HOOK = /^pub const URL: &str = "(.*)";/m.exec(HOOK)[1]
 
-const BARE = hook.USAGE_URL.split('?')[0]
 export const VARIANTS = [
-  ['hook', hook.USAGE_URL],
-  ['claude-code', `${hook.USAGE_URL}&skip_spend=1`],
-  ['bare', BARE],
+  ['hook', URL_OF_HOOK],
+  ['claude-code', `${URL_OF_HOOK}&skip_spend=1`],
+  ['bare', URL_OF_HOOK.split('?')[0]],
 ]
+
+// The limits the hook keeps of an answer, by name: whatever has a number.
+const limits = (j) =>
+  Object.keys(j).filter((k) => /^[a-z0-9_]{1,40}$/.test(k) && Number.isFinite(j[k]?.utilization)).slice(0, 12)
+
+// How many limit resets the account can still use.
+function resetsLeft(block, now) {
+  if (block?.eligible !== true || !Array.isArray(block.grants)) return 0
+  const left = block.grants.filter((g) => g && g.paused !== true && !(Date.parse(g.ends_at) <= now))
+  const counts = left.map((g) => g.resets_left).filter((n) => Number.isInteger(n) && n >= 1 && n <= 1000)
+  return counts.slice(0, 8).reduce((sum, n) => sum + n, 0)
+}
 
 // One answer as the card would read it. Pure.
 export function summary(status, body, now) {
   const j = body && typeof body === 'object' && !Array.isArray(body) ? body : null
-  const card = j ? hook.usageCacheToWrite(j, now) : null
+  const bars = j ? limits(j) : []
   return {
     status,
     keys: j ? Object.keys(j).sort() : [],
     // As a bar, not as a block: the card shows it only with a number in it.
-    extraUsage: !!card && card.lim.some((l) => l.k === 'extra_usage'),
+    extraUsage: bars.includes('extra_usage'),
     resetsBlock: !!j && j.cedar_ember != null,
-    bars: card ? card.lim.length : 0,
-    resets: card ? card.rs.reduce((n, r) => n + r.n, 0) : 0,
+    bars: bars.length,
+    // An answer without a limit is none for the hook.
+    resets: bars.length ? resetsLeft(j.cedar_ember, now) : 0,
   }
 }
 

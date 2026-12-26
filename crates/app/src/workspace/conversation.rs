@@ -387,17 +387,16 @@ mod tests {
     }
 
     /// Only the session a pane is in takes the prompts queued for it: the hook is told which one
-    /// that is, also after a `/clear`, and none once it ended. That it spoke at all says that there
-    /// is a Node.js for it.
+    /// that is, also after a `/clear`, and none once it ended. That it spoke at all says that it
+    /// runs here.
     #[gpui::test]
     fn the_hook_hears_which_session_a_pane_is_in(cx: &mut gpui::TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let (view, _, cx) = pane_in(folder.path(), cx);
-        let file = view.update(cx, |ws, cx| {
-            cx.set_global(crate::agents::Agents { lacks_node: true, ..Default::default() });
-            assert!(ws.lacks_node(cx));
+        let file = view.update(cx, |ws, _| {
+            assert!(!ws.claude_spoke());
             ws.launcher.set_queues(folder.path().into(), "key");
-            // As hook.cjs reads it.
+            // As the hook reads it.
             ws.launcher.queue_root().unwrap().join("pane-1").join("session-id")
         });
         let says = |key: Key, sid: &str, cx: &mut gpui::VisualTestContext| {
@@ -413,7 +412,7 @@ mod tests {
         assert_eq!(says(Key::Ready, "one", cx).as_deref(), Some("one"));
         assert_eq!(says(Key::Thinking, "two", cx).as_deref(), Some("two"));
         assert_eq!(says(Key::Idle, "two", cx), None);
-        view.read_with(cx, |ws, cx| assert!(!ws.lacks_node(cx)));
+        view.read_with(cx, |ws, _| assert!(ws.claude_spoke()));
     }
 
     /// An agent started for another one goes on with its account if it is the same agent, System

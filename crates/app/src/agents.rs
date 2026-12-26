@@ -16,7 +16,7 @@ use async_channel::TryRecvError;
 use gpui::{App, Global};
 use trunkr_config::paths::{home_dir, home_env, trunkr_homes};
 use trunkr_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
-use trunkr_core::agents::{AgentDef, Home, installed, usual_folders};
+use trunkr_core::agents::{AgentDef, installed, usual_folders};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::names;
 use trunkr_core::shell::find_in_path;
@@ -40,9 +40,6 @@ pub struct Agents {
     pub found: Vec<(&'static AgentDef, &'static str)>,
     /// When that was ([`mono_ms`]); `None`: the first look still runs.
     pub looked_at: Option<u64>,
-    /// Claude Code is here, and no Node.js for its hook, which says what it does
-    /// (`trunkr_pulse::hooks`).
-    pub lacks_node: bool,
 }
 
 impl Global for Agents {}
@@ -55,14 +52,10 @@ pub fn found(cx: &App) -> &[(&'static AgentDef, &'static str)] {
 /// Looks for the agents again; what it finds takes the place of the last look's.
 pub fn look(cx: &mut App) {
     cx.default_global::<Agents>();
-    let look = cx.background_executor().spawn(async {
-        let found = look_here();
-        let claude = found.iter().any(|(def, _)| def.home == Some(Home::Claude));
-        (found, claude && on_whole_path("node").is_none())
-    });
+    let look = cx.background_executor().spawn(async { look_here() });
     cx.spawn(async move |cx| {
-        let (found, lacks_node) = look.await;
-        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(mono_ms()), lacks_node }));
+        let found = look.await;
+        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(mono_ms()) }));
     })
     .detach();
 }
@@ -364,7 +357,7 @@ mod tests {
             let found = found.map(|def| (def, def.commands[0])).collect();
             cx.update(|cx| {
                 cx.set_global(crate::config::AppConfig(file));
-                cx.set_global(Agents { found, looked_at: Some(0), ..Agents::default() });
+                cx.set_global(Agents { found, looked_at: Some(0) });
                 default_agent(cx).map(|def| def.id)
             })
         };

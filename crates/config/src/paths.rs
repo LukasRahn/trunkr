@@ -99,6 +99,13 @@ pub fn home_dir() -> Option<PathBuf> {
     replaced_home().map(Path::to_path_buf).or_else(dirs::home_dir)
 }
 
+/// The home folder as an agent in this environment finds it, for a program the agent runs: Node.js'
+/// `os.homedir()`, which goes by a variable first, on Windows too.
+pub fn agents_home() -> Option<PathBuf> {
+    let var = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    var.filter(|home| !home.is_empty()).map(PathBuf::from).or_else(home_dir)
+}
+
 /// Where the user's downloads go.
 pub fn download_dir() -> Option<PathBuf> {
     replaced_home().map(|home| home.join("Downloads")).or_else(dirs::download_dir)

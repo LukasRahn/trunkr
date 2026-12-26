@@ -4,18 +4,47 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde_json::Value;
+use trunkr_askpass::service::{HELPER, app_helper};
 use trunkr_config::paths::{config_dir, home_dir, local_data_dir, replaced_home, trunkr_home};
 use trunkr_config::repair::Config;
 use trunkr_core::names;
 use trunkr_pulse::accounts::{exclude_home_instructions, profile_dir};
-use trunkr_pulse::hooks;
+use trunkr_pulse::hooks::{self, Failure, Program};
 
 /// One change of the hook at a time (the switch and the self-heal rewrite the same files), and
 /// the state the switch's last click that ran put in place: a failed click goes back to it.
 static HOOK: Mutex<Option<bool>> = Mutex::new(None);
+
+/// The hook's program did not run here when it was last put in place.
+static NO_START: AtomicBool = AtomicBool::new(false);
+
+/// Whether Claude Code cannot say what it does, as the hook's program does not run here (a policy, a
+/// virus scanner). Its reason is in the log.
+pub fn hook_fails() -> bool {
+    NO_START.load(Ordering::SeqCst)
+}
+
+/// Lets `put` place the hook, whose program is the app's helper. One that does not run here is no error:
+/// the other agents' status needs none, and Settings says what is missing ([`hook_fails`]).
+fn place(put: impl FnOnce(&Program) -> Result<(), Failure>) -> io::Result<()> {
+    // Without one beside the app the hook from before goes on.
+    let helper = app_helper().unwrap_or_else(|| HELPER.into());
+    // A test's binary is one folder below what the workspace's build put there.
+    #[cfg(test)]
+    let helper = std::env::current_exe()?.parent().unwrap().with_file_name(helper);
+    let put = put(&Program { helper: &helper, runs: &trunkr_askpass::pulse::runs });
+    NO_START.store(matches!(put, Err(Failure::Program(_))), Ordering::SeqCst);
+    match put {
+        Err(e @ Failure::Settings(_)) => Err(io::Error::other(e.to_string())),
+        put => {
+            let _ = put.inspect_err(|e| log::warn!("pulse: no status from Claude Code: {e}"));
+            Ok(())
+        }
+    }
+}
 
 /// The Pulse switch's latest click.
 static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -46,7 +75,7 @@ pub fn enabled(cx: &gpui::App) -> bool {
 
 /// What the login accounts' folders need, at the start and when an account comes (Settings, a
 /// sync), on a thread of its own: `~/.claude`'s instructions kept out of them, and under an enabled
-/// Pulse the hook copy and its registration in them and in Claude Code's folder. The former app's
+/// Pulse the hook and its registration in them and in Claude Code's folder. The former app's
 /// registration goes out of all of them once that app is gone. Best effort; nothing here may hold
 /// up or stop the start.
 pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
@@ -69,16 +98,18 @@ pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
 }
 
 fn heal(pulse: bool, former_here: bool, main: &Path, profiles: &[PathBuf], home: &Path) {
-    if pulse && let Err(e) = hooks::refresh(main, profiles) {
-        log::warn!("pulse: the hook was not registered: {e}");
-    }
-    if !former_here {
-        hooks::retire_former(main, profiles);
-    }
+    // First, as an agent may start in one of them any moment: the hook's program is tried out below,
+    // which a virus scanner can make long.
     for dir in profiles {
         if let Err(e) = exclude_home_instructions(dir, main, home) {
             log::warn!("pulse: ~/.claude's instructions reach an account: {e}");
         }
+    }
+    if pulse && let Err(e) = place(|program| hooks::refresh(main, profiles, program)) {
+        log::warn!("pulse: the hook was not registered: {e}");
+    }
+    if !former_here {
+        hooks::retire_former(main, profiles);
     }
 }
 
@@ -133,7 +164,7 @@ pub fn set_hook(config: &Config, on: bool, cx: &gpui::App) -> gpui::Task<Result<
     cx.background_executor().spawn(async move {
         run_click(click, on, || {
             let done = if on {
-                hooks::enable(&main, &profiles)
+                place(|program| hooks::enable(&main, &profiles, program))
             } else {
                 hooks::disable(&main, &profiles, &home.join("claude-profiles"))
             };
@@ -217,12 +248,12 @@ pub(crate) fn memory_profiles(config: &Config) -> Vec<trunkr_pulse::memory::Prof
 
 #[cfg(test)]
 mod tests {
-    use super::{LATEST, Ordering, PulseSettings, heal, run_click};
+    use super::{Failure, LATEST, Ordering, PulseSettings, heal, hook_fails, place, run_click};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
     use trunkr_config::repair::Config;
     use trunkr_pulse::accounts::home_excludes;
-    use trunkr_pulse::hooks::{MARKER, OLD_MARKER, read_settings};
+    use trunkr_pulse::hooks::{MARKER, OLD_MARKER, hook_path, read_settings};
 
     fn config(v: Value) -> Config {
         v.as_object().cloned().unwrap()
@@ -242,9 +273,13 @@ mod tests {
         assert!(!hooked(), "Pulse is off");
         assert!(!main.join(MARKER).exists());
 
+        let refused = || std::io::Error::other("refused");
+        assert!(place(|_| Err(Failure::Program(refused()))).is_ok() && hook_fails());
+        assert!(place(|_| Err(Failure::Settings(refused()))).is_err() && !hook_fails());
         heal(true, true, &main, std::slice::from_ref(&account), home);
         assert!(hooked());
-        assert!(main.join(MARKER).join("hook.cjs").exists());
+        assert!(hook_path(&main).is_file());
+        assert!(!hook_fails(), "the helper of this build runs as the hook");
         assert_eq!(excludes(), json!(home_excludes(home, cfg!(windows))));
     }
 

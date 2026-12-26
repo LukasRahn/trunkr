@@ -299,16 +299,13 @@ impl Workspace {
         .detach();
     }
 
-    /// Claude Code's hook has no Node.js to run with: none was found, and no Claude Code in a pane
-    /// has said anything so far. A version manager's is on the `PATH` of a pane's shell alone; on a
-    /// server the hooks need none.
-    pub(super) fn lacks_node(&self, cx: &App) -> bool {
-        let spoke = |p: &super::Pane| {
+    /// Whether a Claude Code in a pane has said what it does, so there is a hook that runs. One on a
+    /// server has hooks of its own.
+    pub(super) fn claude_spoke(&self) -> bool {
+        self.panes.values().any(|p| {
             p.launch.ssh.is_none()
                 && p.pulse.last.as_ref().is_some_and(|i| i.agent == Agent::Claude)
-        };
-        cx.try_global::<crate::agents::Agents>().is_some_and(|agents| agents.lacks_node)
-            && !self.panes.values().any(spoke)
+        })
     }
 
     fn take_start_reports(&mut self, reports: Vec<(PaneId, u64, String)>, cx: &mut Context<Self>) {

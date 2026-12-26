@@ -7,8 +7,8 @@
 //! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo
 //! or Claude's config, so a queue survives an account switch.
 //!
-//! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
-//! `hook.test.mjs` runs it on files as this module writes them.
+//! The hook's half ([`take`] and what follows it) keeps to the folder it was given: the app resolved
+//! and vouched for it.
 
 use std::borrow::Cow;
 use std::fs;
@@ -19,15 +19,17 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use trunkr_config::paths::{create_private_dir, is_safe_id};
+use trunkr_core::js::js_space;
 
 /// Enough for a paragraph of instructions, too little to fill a disk.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 /// The queue is a short follow-up list, not a backlog.
 pub const MAX_QUEUE_LENGTH: usize = 20;
-/// What the hook writes into a pane's queue folder at SessionStart (the same name in hook.cjs).
+/// What the hook writes into a pane's queue folder at SessionStart. An older hook that still runs
+/// knows this name and the next one.
 pub const SESSION_START_FILE: &str = "session-started.json";
-/// The id of the Claude Code session a pane is in, for the hook (the same name in hook.cjs): a
-/// `claude` that agent starts inherits the folder, and takes nothing out of it.
+/// The id of the Claude Code session a pane is in, for the hook: a `claude` that agent starts
+/// inherits the folder, and takes nothing out of it.
 const SESSION_FILE: &str = "session-id";
 /// A Pulse state is a few hundred bytes; anything far beyond was not written by the hook.
 const MAX_SESSION_START_BYTES: u64 = 4096;
@@ -162,6 +164,64 @@ pub fn note_session(root: &Path, pane_id: &str, session: Option<&str>) {
     }
 }
 
+/// The next prompt out of the pane's folder `dir`, for its agent. Its file goes before the prompt is
+/// handed over: one that stayed would be delivered again at the next Stop, for good, which is worse
+/// than a prompt lost. Of two hooks at the same moment one alone gets it.
+pub(crate) fn take(dir: &Path) -> Option<String> {
+    for name in names_in(dir) {
+        let Some(text) = claim(&dir.join(name))? else { continue };
+        let text = String::from_utf8_lossy(&text);
+        if !text.chars().all(js_space) {
+            return Some(text.into_owned());
+        }
+    }
+    None
+}
+
+/// A prompt's bytes, its file deleted: `Some(None)` for one that cannot be read, `None` for one that
+/// cannot be deleted.
+#[cfg(unix)]
+fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
+    let Ok(text) = fs::read(file) else { return Some(None) };
+    fs::remove_file(file).ok().map(|()| Some(text))
+}
+
+/// The same on Windows, where two that delete a file at once are both told that they did: here only
+/// one can open it to delete it, which happens as it is closed. It can still be read meanwhile. Of a
+/// link the link goes, never the file it names.
+#[cfg(windows)]
+fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    let mut open = fs::OpenOptions::new();
+    open.access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ);
+    match open.custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).open(file) {
+        Ok(_ours) => Some(fs::read(file).ok()),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => None,
+        Err(_) => Some(None),
+    }
+}
+
+/// Whether `session` is the one the pane with the folder `dir` is in ([`note_session`]). While the app
+/// has not heard of one, any is.
+pub(crate) fn is_panes_session(dir: &Path, session: &str) -> bool {
+    let noted = fs::read_to_string(dir.join(SESSION_FILE)).unwrap_or_default();
+    noted.trim().is_empty() || noted.trim() == session
+}
+
+/// Leaves the status `state` of an agent that just started, for [`read_session_start`].
+pub(crate) fn note_start(dir: &Path, state: &str) {
+    let _ = create_private_dir(dir).and_then(|()| fs::write(dir.join(SESSION_START_FILE), state));
+}
+
+/// The session is over: what says that it started goes.
+pub(crate) fn forget_start(dir: &Path) {
+    let _ = fs::remove_file(dir.join(SESSION_START_FILE));
+}
+
 /// Drops every queued prompt of a pane.
 pub fn clear(root: &Path, pane_id: &str) {
     let Some(dir) = pane_dir(root, pane_id) else { return };
@@ -211,6 +271,46 @@ mod tests {
         let long = "a".repeat(65);
         for bad in ["", "..", "a/b", "a\\b", "a.b", long.as_str()] {
             assert_eq!(pane_dir(root, bad), None, "{bad}");
+        }
+    }
+
+    /// A link in the queue goes, the file it names stays.
+    #[test]
+    fn a_link_takes_no_file_along() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        let root = tempfile::tempdir().unwrap();
+        let (dir, notes) = (root.path().join("p1"), root.path().join("notes.txt"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(&notes, "my notes").unwrap();
+        let link = dir.join(next_entry_name(&[], "abcdef"));
+        // Windows lets a user make links only in developer mode.
+        if symlink(&notes, &link).is_err() && cfg!(windows) {
+            return;
+        }
+        assert_eq!(take(&dir).as_deref(), Some("my notes"));
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(&notes).unwrap(), b"my notes");
+    }
+
+    /// Every event has a process of its own, and two can come at the same moment.
+    #[test]
+    fn a_prompt_is_handed_over_once() {
+        let root = tempfile::tempdir().unwrap();
+        for _ in 0..50 {
+            enqueue(root.path(), "p1", "run the tests").unwrap();
+            let (dir, start) = (root.path().join("p1"), std::sync::Barrier::new(4));
+            let took = || {
+                start.wait();
+                take(&dir)
+            };
+            let took: Vec<_> = std::thread::scope(|s| {
+                let hooks = [(); 4].map(|()| s.spawn(took));
+                hooks.into_iter().filter_map(|hook| hook.join().unwrap()).collect()
+            });
+            assert_eq!(took, ["run the tests"]);
         }
     }
 

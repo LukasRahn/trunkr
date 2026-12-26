@@ -6,13 +6,16 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# `format::parse`, JSON.parse's reading: the hook cuts a long command with `slice()`, which can
+# `format::parse`, JSON.parse's reading: an older hook cuts a long command with `slice()`, which can
 # leave half an emoji, and serde_json alone would drop that whole line.
 trunkr_config = { path = "../config" }
 # `js_space` and `collate` (localeCompare's order), for the memory notes.
 trunkr_core = { path = "../core" }
 trunkr_git = { path = "../git" }
-serde_json = "1"
+# `raw_value`: the hook reads a few fields of a payload that can hold a whole file.
+serde_json = { version = "1", features = ["raw_value"] }
+# The host a WebFetch goes to. Already built for ureq.
+url = "2"
 log = "0.4"
 # The claims of a Codex login's token. Already built for trunkr_secrets.
 base64 = "0.22"

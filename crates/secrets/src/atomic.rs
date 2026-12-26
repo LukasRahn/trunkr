@@ -56,6 +56,31 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
     }
 }
 
+/// [`write_atomic`] for a program, which may run at that moment. Windows lets nobody write over one
+/// that does, but its file may be renamed: it is moved out of the way under a tmp's name, for
+/// [`sweep_orphan_tmps`] to delete once it has ended, and there again if the new one cannot take its
+/// place. On Unix the user alone may run it.
+pub fn write_program(target: &Path, data: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    let perms = Some(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    #[cfg(not(unix))]
+    let perms = None;
+    let tmp = tmp_path(target);
+    let put = || match rename_with_retry(&tmp, target) {
+        Err(_) if cfg!(windows) && target.is_file() => {
+            let old = tmp_path(target);
+            fs::rename(target, &old)?;
+            fs::rename(&tmp, target).inspect_err(|_| {
+                let _ = fs::rename(&old, target);
+            })
+        }
+        done => done,
+    };
+    write_synced(&tmp, data, perms).and_then(|()| put()).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
 /// Copies the file `from` to `target` as [`write_atomic`] writes one, piece by piece: it can be
 /// far larger than what is saved here. The copy is the user's alone and as old as `from`. `synced`
 /// waits for the disk, as a file that is needed after a power loss has to.

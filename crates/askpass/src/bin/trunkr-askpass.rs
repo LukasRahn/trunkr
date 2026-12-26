@@ -19,6 +19,10 @@
 //! Its fourth job is a library server's launcher (`trunkr_askpass::library`, flag
 //! `MCP_LIBRARY`): an agent runs it as `--mcp-run <id>` and it becomes that server of the MCP
 //! library, once the app has said what it runs. Two arguments again.
+//!
+//! Its fifth job is Claude Code's hook (`trunkr_askpass::pulse`): run as `--pulse <event>` at every
+//! event of a session, it tells the pane what the agent does. That is a copy of this program in
+//! Claude Code's folder, under the hook's own name.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -45,6 +49,10 @@ const NOTIFY_MAX: Duration = Duration::from_secs(10 * 60);
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
+    // First: it runs at every tool call, and its copy never does anything else.
+    if trunkr_askpass::pulse::run_if_called(&args) {
+        return ExitCode::SUCCESS;
+    }
     if let [_, mode, how] = args.as_slice()
         && Flags::this_build().agent_tools
         && mode.as_os_str() == SERVER_ARGS[0]

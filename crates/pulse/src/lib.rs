@@ -3,7 +3,8 @@
 //! of an untrusted line, and the decisions the UI asks for. [`scan`] finds the lines in a pane's
 //! raw output.
 //!
-//! Beside it, what else ties a pane to its agent: the hook's registration ([`hooks`]), the
+//! Beside it, what else ties a pane to its agent: the hook ([`hook`]) and its registration
+//! ([`hooks`]), the
 //! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]) and a
 //! conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
 //! ([`queue`]), and Claude Code's own memory notes across those accounts ([`memory`], on
@@ -27,6 +28,7 @@ pub mod context;
 pub mod display;
 pub mod failover;
 pub mod handoff;
+pub mod hook;
 pub mod hooks;
 pub mod limits;
 pub mod memory;
@@ -56,7 +58,7 @@ pub const PULSE_PREFIX: &str = names::PULSE_OSC;
 /// one ([`parse_pulse_osc`] takes both).
 pub const OLD_PULSE_PREFIX: &str = names::OLD_PULSE_OSC;
 
-/// The hook's fine-grained state keys (kept in sync with `pulse/hook.cjs`).
+/// The hook's fine-grained state keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Shell,
@@ -76,32 +78,38 @@ pub enum Key {
     Idle,
 }
 
-const KEY_NAMES: [(Key, &str); 15] = [
-    (Key::Shell, "shell"),
-    (Key::Editing, "editing"),
-    (Key::Reading, "reading"),
-    (Key::Subagent, "subagent"),
-    (Key::Web, "web"),
-    (Key::Planning, "planning"),
-    (Key::Skill, "skill"),
-    (Key::Mcp, "mcp"),
-    (Key::Thinking, "thinking"),
-    (Key::Tool, "tool"),
-    (Key::Compacting, "compacting"),
-    (Key::Done, "done"),
-    (Key::Input, "input"),
-    (Key::Ready, "ready"),
-    (Key::Idle, "idle"),
+/// Each key as the line writes it, and as the header names it.
+const KEY_NAMES: [(Key, &str, &str); 15] = [
+    (Key::Shell, "shell", "Shell"),
+    (Key::Editing, "editing", "Editing"),
+    (Key::Reading, "reading", "Reading"),
+    (Key::Subagent, "subagent", "Subagent"),
+    (Key::Web, "web", "Searching"),
+    (Key::Planning, "planning", "Planning"),
+    (Key::Skill, "skill", "Skill"),
+    (Key::Mcp, "mcp", "MCP"),
+    (Key::Thinking, "thinking", "Thinking"),
+    (Key::Tool, "tool", "Working"),
+    (Key::Compacting, "compacting", "Compacting"),
+    (Key::Done, "done", "Done"),
+    (Key::Input, "input", "Needs input"),
+    (Key::Ready, "ready", "Ready"),
+    (Key::Idle, "idle", "Idle"),
 ];
 
 impl Key {
     /// The key as the hook writes it.
     pub fn name(self) -> &'static str {
-        KEY_NAMES.iter().find(|(k, _)| *k == self).map_or("", |&(_, n)| n)
+        KEY_NAMES.iter().find(|(k, ..)| *k == self).map_or("", |&(_, n, _)| n)
+    }
+
+    /// What the hook says of it, for the header.
+    pub(crate) fn label(self) -> &'static str {
+        KEY_NAMES.iter().find(|(k, ..)| *k == self).map_or("", |&(.., l)| l)
     }
 
     fn from_name(name: &str) -> Option<Key> {
-        KEY_NAMES.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
+        KEY_NAMES.iter().find(|(_, n, _)| *n == name).map(|&(k, ..)| k)
     }
 
     /// The coarse status the UI shows for this key.
