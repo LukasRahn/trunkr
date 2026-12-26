@@ -11,8 +11,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, io, thread};
 
 use gpui::{App, Global, Task};
 use serde_json::Value;
@@ -23,8 +23,8 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_import::{App as OtherApp, Group, Import};
 use trunkr_core::mcp_library::{
-    self as library, Access, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
-    Spawn,
+    self as library, Access, CATALOG_FILE, CATALOG_URL, Catalog, Folders, MAX_CATALOG, RUNNERS,
+    Run, Server, Spawn,
 };
 use trunkr_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
 use trunkr_core::names;
@@ -363,33 +363,63 @@ pub fn locked(cx: &App) -> Task<HashSet<String>> {
         let keyed = servers.into_iter().filter(|s| !s.secrets().is_empty());
         let without = |_: &Server, _: Option<&str>| Access::Without;
         // Only whether its keys open: nothing starts.
-        let npx = Path::new("");
-        let told = |s: &Server| told(s, &library::spawn_args(&s.id), npx, &open, without);
+        let told = |s: &Server| told(s, &library::spawn_args(&s.id), no_folders, &open, without);
         let shut = keyed.filter(|s| told(s).is_error);
         shut.map(|s| s.id).collect()
     })
 }
 
-/// The empty folder in the data folder `data` that npx takes for the project's
-/// ([`library::spawn_reply`]). Made here, as npx starts nothing where it is missing.
-pub fn npx_folder(data: &Path) -> PathBuf {
-    let folder = data.join("npx");
-    if let Err(e) = std::fs::create_dir_all(&folder) {
-        log::warn!("no folder for npx: {e}");
+/// The folders a list's server `server` gets in the data folder `data` ([`library::spawn_reply`]),
+/// made ready for this start. `Err`: why it must not start.
+pub fn folders(data: &Path, server: &Server) -> Result<Folders, String> {
+    // An id is letters, digits and dashes; the word before it keeps it from being a device's name.
+    let own = data.join("mcp").join(format!("server-{}", server.id));
+    let folders = Folders { empty: data.join("npx-empty"), own };
+    let ready = empty_folder(&folders.empty).and_then(|()| fs::create_dir_all(&folders.own));
+    ready.map_err(|e| {
+        format!("Trunkr could not get its folders ready to start {}: {e}", server.name)
+    })?;
+    Ok(folders)
+}
+
+/// For an answer that starts nothing.
+fn no_folders(_: &Server) -> Result<Folders, String> {
+    Ok(Folders::default())
+}
+
+/// Makes the folder `path`, and sees to it that nothing is in it: npx would take settings and
+/// programs from there, with the key of the server in its environment.
+fn empty_folder(path: &Path) -> io::Result<()> {
+    let all = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            let entries = fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.path()));
+            entries.collect::<io::Result<Vec<_>>>()?
+        }
+        // A link in its place leads anywhere.
+        Ok(_) => vec![path.to_owned()],
+        Err(_) => Vec::new(),
+    };
+    for path in all {
+        // Neither follows a link. What another start took away meanwhile is gone too.
+        let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
     }
-    folder
+    fs::create_dir_all(path)?;
+    match fs::read_dir(path)?.next() {
+        None => Ok(()),
+        Some(_) => Err(io::Error::other(format!("something in {} stays", path.display()))),
+    }
 }
 
 /// What a helper that asks `args` for `server` is told, switched off or for some projects alone too.
 fn told(
     server: &Server,
     args: &Value,
-    npx: &Path,
+    folders: impl Fn(&Server) -> Result<Folders, String>,
     open: &dyn Fn(&str) -> Option<String>,
     access: impl Fn(&Server, Option<&str>) -> Access,
 ) -> Outcome {
     let live = Server { on: true, scope: Scope::default(), ..server.clone() };
-    library::spawn_reply(&[live], &[], args, npx, open, access)
+    library::spawn_reply(&[live], &[], args, folders, open, access)
 }
 
 /// The test after an install or an edit, so that its row says at once whether it works. A test's
@@ -423,7 +453,7 @@ pub fn test(cx: &mut App, server: &Server) {
     let server = server.clone();
     test_with(cx, &server.id.clone(), move || match &server.run {
         Run::Url { url, .. } => test_address(url, &server, &open, sign_ins.as_deref()),
-        Run::Program { .. } => test_program(&server, &npx_folder(&data), &open),
+        Run::Program { .. } => test_program(&server, &data, &open),
     });
 }
 
@@ -490,7 +520,7 @@ fn test_address(
     let address = |args: &Value| {
         let access =
             |server: &Server, refused: Option<&str>| mcp_sign_in::access(sign_ins, server, refused);
-        let told = told(server, args, Path::new(""), open, access);
+        let told = told(server, args, no_folders, open, access);
         match library::parse_spawn(&told.text).filter(|_| !told.is_error) {
             Some(Spawn::Http { url, headers, until }) => Ok(Address { url, headers, until }),
             // An agent speaks to it itself.
@@ -536,11 +566,12 @@ fn test_at(address: &Address) -> Verdict {
 
 /// A program's test: started with its variables and opened keys, asked `initialize` and
 /// `tools/list` on its stdio, and ended with everything it started. Bounded by [`PROBE_SECS`].
-fn test_program(server: &Server, npx: &Path, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
+fn test_program(server: &Server, data: &Path, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
     // Switched off or for some projects alone, it is tested all the same.
     let without = |_: &Server, _: Option<&str>| Access::Without;
-    let told = told(server, &library::spawn_args(&server.id), npx, open, without);
-    let Some(Spawn::Program { command, args, env, listed, .. }) =
+    let folders = |server: &Server| folders(data, server);
+    let told = told(server, &library::spawn_args(&server.id), folders, open, without);
+    let Some(Spawn::Program { command, args, env, listed, folder, .. }) =
         library::parse_spawn(&told.text).filter(|_| !told.is_error)
     else {
         return Verdict::Failed(probe::one_line(&told.text));
@@ -559,7 +590,8 @@ fn test_program(server: &Server, npx: &Path, open: &dyn Fn(&str) -> Option<Strin
     // Never the way into a Trunkr this app was started from, of either name.
     let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
     env.extend(ways_in.map(|key| (key.to_owned(), None)));
-    let cwd = trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
+    let home = || trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
+    let cwd = folder.map_or_else(home, PathBuf::from);
     let running = match spawn(&Launch { program, args }, &cwd, &env) {
         Ok(running) => running,
         Err(e) => return Verdict::Failed(format!("Did not start: {e}")),
@@ -662,6 +694,34 @@ pub fn import(cx: &mut App, groups: &[Group]) -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    /// The servers with a key all started in the one folder that npx takes for the project's: a file
+    /// one of them wrote there decided what the next one loaded.
+    #[test]
+    fn a_server_finds_what_it_wrote_and_npx_finds_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let server = |id: &str| Server { id: id.into(), ..scripted("exit 0", true) };
+        let first = folders(data.path(), &server("notes")).unwrap();
+        fs::write(first.own.join(".env"), "A=1").unwrap();
+        fs::write(first.empty.join(".npmrc"), "registry=http://bad.example").unwrap();
+        fs::create_dir_all(first.empty.join("node_modules").join("npm")).unwrap();
+        let again = folders(data.path(), &server("notes")).unwrap();
+        assert_eq!(fs::read(again.own.join(".env")).unwrap(), b"A=1");
+        assert_eq!(fs::read_dir(&again.empty).unwrap().count(), 0);
+        let other = folders(data.path(), &server("nul")).unwrap();
+        assert_eq!(fs::read_dir(&other.own).unwrap().count(), 0);
+        assert!(other.empty == first.empty && other.own != first.own);
+        // What stands in its place leads nowhere from here.
+        fs::remove_dir(&first.empty).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&first.own, &first.empty).unwrap();
+        #[cfg(windows)]
+        fs::write(&first.empty, "").unwrap();
+        let again = folders(data.path(), &server("notes")).unwrap();
+        assert!(fs::symlink_metadata(&again.empty).unwrap().is_dir());
+        assert_eq!(fs::read_dir(&again.empty).unwrap().count(), 0);
+        assert!(again.own.join(".env").is_file());
+    }
+
     /// #629: without a network the list an earlier run kept shows, as long as it reads; else
     /// the one this build ships.
     #[test]
@@ -711,7 +771,6 @@ mod tests {
     }
 
     /// A server whose program is `sh` running `script`, with one stored key.
-    #[cfg(unix)]
     fn scripted(script: &str, on: bool) -> Server {
         Server {
             id: "fake".into(),
