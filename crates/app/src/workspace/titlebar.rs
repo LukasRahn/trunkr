@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, PathBuilder, Pixels,
-    SharedString, StyleRefinement, Window, WindowControlArea, actions, canvas, div, point,
-    prelude::*, px, relative,
+    SharedString, StyleRefinement, Window, actions, canvas, div, point, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::dialog::{quit_question, unsaved_line};
@@ -95,12 +94,8 @@ impl Workspace {
     /// control areas on every frame that reuses it (#248).
     pub(super) fn title_bar(&mut self, cx: &mut Context<Self>) -> Div {
         let part = self.cached_part(Part::TitleBar, StyleRefinement::default().size_full(), cx);
-        div()
-            .flex_none()
-            .w_full()
-            .h(px(TITLE_BAR_HEIGHT))
-            .window_control_area(WindowControlArea::Drag)
-            .child(part)
+        let strip = div().flex_none().w_full().h(px(TITLE_BAR_HEIGHT));
+        window_chrome::moves_window(strip).child(part)
     }
 
     pub(super) fn render_title_bar(
@@ -111,7 +106,7 @@ impl Workspace {
     ) -> Div {
         let t = &crate::theme::over_fill(t, crate::theme::style(cx).title_bar.is_some());
         // macOS keeps its traffic lights at the left; Windows gets our buttons at the right.
-        let (left, right) = window_chrome::insets(10.0);
+        let (left, right) = window_chrome::insets(10.0, window);
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         // Ctrl+K's button (#986) is the pill where the free stretch has room for that.
         let items = LEFT.into_iter().chain(RIGHT);
@@ -908,7 +903,7 @@ mod tests {
             assert!(at.right() <= px(640.0), "{id} runs out of the window: {at:?}");
             last = last.max(f32::from(at.right()));
         }
-        let (_, right) = window_chrome::insets(10.0);
+        let (_, right) = cx.update(|window, _| window_chrome::insets(10.0, window));
         assert!(last <= 640.0 - right + 0.5, "under the window's own buttons: {last}");
         let room = cx.update(|_, cx| view.read(cx).cat_room().get());
         assert!(room.size.width >= px(header_fit::SPACE_MIN - 0.5), "no free stretch: {room:?}");

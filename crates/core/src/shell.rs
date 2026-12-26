@@ -109,13 +109,10 @@ fn resolve_unix(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
         let file = (env.which)(kind.as_str()).unwrap_or_else(|| fallback.into());
         return ShellSpec { file, args: login, env: Vec::new() };
     }
-    // `system`, or a Windows shell asked for on Unix: the user's $SHELL, else zsh.
-    let file = env
-        .shell_env
-        .filter(|shell| shell.starts_with('/'))
-        .map(PathBuf::from)
-        .or_else(|| (env.which)("zsh"))
-        .unwrap_or_else(|| "/bin/zsh".into());
+    // `system`, or a Windows shell asked for on Unix: the user's $SHELL, else what there is.
+    let own = env.shell_env.filter(|shell| shell.starts_with('/')).map(PathBuf::from);
+    let found = || ["zsh", "bash"].into_iter().find_map(env.which);
+    let file = own.or_else(found).unwrap_or_else(|| "/bin/sh".into());
     ShellSpec { file, args: login, env: Vec::new() }
 }
 
@@ -754,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn unix_system_is_an_absolute_shell_env_else_zsh() {
+    fn unix_system_is_an_absolute_shell_env_else_a_shell_that_is_there() {
         let found = |cmd: &str| Some(PathBuf::from(format!("/opt/bin/{cmd}")));
         let missing = |_: &str| None;
         for kind in [ShellKind::System, ShellKind::Cmd, ShellKind::Pwsh] {
@@ -765,8 +762,12 @@ mod tests {
         // A relative $SHELL is not taken.
         let e = env(false, &found, None, Some("fish"));
         assert_eq!(resolve_shell(ShellKind::System, &e).file, PathBuf::from("/opt/bin/zsh"));
+        // Many a Linux has no zsh.
+        let bash = |cmd: &str| (cmd == "bash").then(|| PathBuf::from("/usr/bin/bash"));
+        let e = env(false, &bash, None, None);
+        assert_eq!(resolve_shell(ShellKind::System, &e).file, PathBuf::from("/usr/bin/bash"));
         let e = env(false, &missing, None, None);
-        assert_eq!(resolve_shell(ShellKind::System, &e).file, PathBuf::from("/bin/zsh"));
+        assert_eq!(resolve_shell(ShellKind::System, &e).file, PathBuf::from("/bin/sh"));
     }
 
     #[test]

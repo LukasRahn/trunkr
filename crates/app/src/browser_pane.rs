@@ -516,6 +516,9 @@ impl BrowserPane {
         self.made = match () {
             // Where no page can be, `open` says why (#487).
             _ if !cfg!(page) => self.open(window, cx),
+            // A test's pages need neither X11 nor a sandbox.
+            #[cfg(all(test, page))]
+            _ if cx.has_global::<look::TestEngine>() => self.open(window, cx),
             // Behind the ways in, the pane refuses too: without the flag no page is made. Under
             // Wayland the flag is off too, and the page says why.
             _ if !Flags::this_build().browser_pane && !page_session(window) => {
@@ -1203,6 +1206,7 @@ impl BrowserPane {
         self.with_page(|p| p.forward());
     }
 
+    #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_under_error() {
             self.shown.error = None;
@@ -1353,6 +1357,7 @@ impl BrowserPane {
             }
             _ => None,
         };
+        #[cfg_attr(not(page), allow(clippy::single_match))]
         match again.filter(|(url, _)| !url.is_empty()) {
             Some((url, typed)) => self.ask(url, typed, false, window, cx),
             None => {

@@ -3,7 +3,7 @@
 //! meanwhile), then fades out, and the clicks go to what shows through. While nothing may move
 //! (`trunkr_ui::motion`) the bar is full and still and the screen goes at once.
 
-use gpui::{AnimationExt, AnyElement, App, FontWeight, WindowControlArea, div, prelude::*, px};
+use gpui::{AnimationExt, AnyElement, App, FontWeight, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::hsla;
 use trunkr_ui::motion::{self, Curve};
@@ -35,7 +35,7 @@ pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
         slider.left(px(0.0)).w_full().into_any_element()
     };
     let screen = div()
-        .when(!fading, |screen| screen.occlude().window_control_area(WindowControlArea::Drag))
+        .when(!fading, |screen| crate::window_chrome::moves_window(screen.occlude()))
         .absolute()
         .top(px(0.0))
         .left(px(0.0))

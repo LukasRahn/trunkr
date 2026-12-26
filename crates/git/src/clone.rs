@@ -33,7 +33,13 @@ const CAUSES: [(&str, &[&str]); 5] = [
     (UNKNOWN_SERVER, &["Host key verification failed"]),
     (
         NO_REPOSITORY,
-        &["epository not found", "' not found", "not appear to be a git repository", "error: 404"],
+        &[
+            "epository not found",
+            "' not found",
+            "' does not exist",
+            "not appear to be a git repository",
+            "error: 404",
+        ],
     ),
     (
         NO_ACCESS,
