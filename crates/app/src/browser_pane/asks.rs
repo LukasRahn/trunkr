@@ -139,15 +139,27 @@ impl BrowserPane {
         if self.asking.queue.front_id() != was {
             self.next_ask(window, cx);
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(ASK_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                let late = this.asking.queue.expired(Instant::now());
-                this.tell(late, Answer::No);
-                cx.notify();
-            });
+            let _ = this.update_in(cx, |this, window, cx| this.let_go(Instant::now(), window, cx));
         })
         .detach();
+        cx.notify();
+    }
+
+    /// What nobody has answered by `now` is a no.
+    pub(super) fn let_go(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.asking.queue.front_id();
+        let late = self.asking.queue.expired(now);
+        self.tell(late, Answer::No);
+        if self.asking.queue.front_id() != was {
+            // The card goes, and the keys with it.
+            if self.asking.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            self.next_ask(window, cx);
+            self.keys_to_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -474,3 +486,51 @@ mod tests {
         });
     }
 
+    /// The card behind a question that ran out has its own fields, and what was typed into the one
+    /// before goes to nobody.
+    #[gpui::test]
+    fn a_question_that_ran_out_leaves_the_next_its_own_fields(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let local = "http://localhost:5173";
+        let moment = || std::thread::sleep(Duration::from_millis(5));
+        let first_two = |first: Ask, second: Ask, cx: &mut VisualTestContext| {
+            pane.update_in(cx, |p, window, cx| {
+                p.answered.clear();
+                window.focus(&p.focus, cx);
+                p.on_ask(AskId(1), first, false, window, cx);
+                moment();
+                let late = Instant::now() + trunkr_core::page_asks::ASK_FOR;
+                moment();
+                p.on_ask(AskId(2), second, false, window, cx);
+                late
+            })
+        };
+        let login = Ask::Login { origin: local.into(), realm: String::new(), again: false };
+        let late = first_two(camera("https://example.com"), login.clone(), cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.let_go(late, window, cx);
+            assert_eq!(p.answered, [(AskId(1), false)]);
+            assert_eq!(p.asking.fields.len(), 2);
+            assert!(p.asking.fields[0].focus_handle(cx).is_focused(window));
+            p.no_to_all(cx);
+        });
+        let kind = DialogKind::Prompt("Summer".into());
+        let prompt = Ask::Dialog { origin: local.into(), kind, text: "Name".into() };
+        let late = first_two(login, prompt, cx);
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_input("mara");
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.asking.fields[0].read(cx).text(cx), "mara");
+            p.let_go(late, window, cx);
+            let [field] = &p.asking.fields[..] else { panic!("the prompt has one field") };
+            assert_eq!(field.read(cx).text(cx), "Summer");
+            assert!(field.focus_handle(cx).is_focused(window), "the card before had the keys");
+        });
+        drawn_wide(&host, 900.0, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.let_go(late + Duration::from_secs(60), window, cx);
+            assert!(p.asking.fields.is_empty() && p.focus.is_focused(window));
+        });
+    }
+}
