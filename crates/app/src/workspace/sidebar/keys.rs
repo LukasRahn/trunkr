@@ -95,7 +95,9 @@ impl Workspace {
     }
 
     pub(super) fn with_list_keys(&self, list: Div, cx: &mut Context<Self>) -> Div {
-        list.track_focus(&self.sidebar.keys.focus).on_key_down(cx.listener(Self::list_key))
+        list.track_focus(&self.sidebar.keys.focus)
+            .on_key_down(cx.listener(Self::list_key))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sidebar.by_hand.set(true)))
     }
 
     /// The list's ring comes and goes with the keyboard.
@@ -160,6 +162,7 @@ impl Workspace {
             return;
         }
         cx.stop_propagation();
+        self.sidebar.by_hand.set(true);
         if key == RowKey::Leave {
             return self.keys_home(window, cx);
         }

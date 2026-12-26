@@ -64,15 +64,14 @@ pub(super) struct SidebarState {
     at: Rc<Cell<Bounds<Pixels>>>,
     /// Where the list is scrolled to.
     scroll: gpui::ScrollHandle,
-    /// Where the row of what the user is in was drawn last, what the list last brought into view,
-    /// and what is being drawn to be (#1187): a pane made active is scrolled to once.
+    /// Where the last frame drew the row of what the user is in, and what they were in then.
     active_row: Rc<Cell<Bounds<Pixels>>>,
-    in_view: Cell<Option<Spot>>,
-    /// The list's size when it last brought a row into view.
-    in_view_at: Cell<gpui::Size<Pixels>>,
-    to_view: Cell<Option<Spot>>,
-    /// Frames its row was looked for and not drawn: one more is waited for, then none.
-    unseen: Cell<u8>,
+    drawn: Cell<Option<Spot>>,
+    /// As the list was when it last brought that row into view, and where it was scrolled to then.
+    looked: Cell<Option<Looked>>,
+    left_at: Cell<Pixels>,
+    /// The user has had their hand on the list since: scrolled it, or folded something in it.
+    by_hand: Cell<bool>,
     /// The tabs of no project whose pane list the user folded, by key, so a fold stays with its tab through
     /// a reorder or a close (#891). Session-only.
     pub(super) folded: HashSet<TabKey>,
@@ -98,10 +97,10 @@ impl SidebarState {
             at: Rc::default(),
             scroll: gpui::ScrollHandle::new(),
             active_row: Rc::default(),
-            in_view: Cell::new(None),
-            in_view_at: Cell::default(),
-            to_view: Cell::new(None),
-            unseen: Cell::new(0),
+            drawn: Cell::default(),
+            looked: Cell::default(),
+            left_at: Cell::default(),
+            by_hand: Cell::default(),
             folded: HashSet::new(),
             hidden_open: false,
             keys: Keys::new(cx),
@@ -119,13 +118,19 @@ impl SidebarState {
         trunkr_ui::show_row(&self.scroll, row, FADE_OUT, FADE_OUT);
     }
 
+    /// The row of what the user is in is brought into view whatever they did to the list.
+    pub(super) fn look_again(&self) {
+        self.looked.take();
+    }
+
     /// Below the list, which knows its size and its end only once it is laid out: the sidebar is
     /// drawn once more when either is another than its rows were built with.
     fn drawn_again_if_moved(&self) -> impl IntoElement + use<> {
-        let (scroll, size) = (self.scroll.clone(), self.scroll.bounds().size);
-        let went_on = goes_on(&scroll);
+        let laid_out =
+            |list: &gpui::ScrollHandle| (goes_on(list), list.bounds().size, list.max_offset());
+        let (scroll, before) = (self.scroll.clone(), laid_out(&self.scroll));
         let look = move |_: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-            if goes_on(&scroll) != went_on || scroll.bounds().size != size {
+            if laid_out(&scroll) != before {
                 let sidebar = window.current_view();
                 window.on_next_frame(move |_, cx| cx.notify(sidebar));
             }
@@ -159,6 +164,15 @@ fn goes_on(list: &gpui::ScrollHandle) -> (bool, bool) {
 
 /// What the user is in: the active pane, or the checkout chosen without one.
 type Spot = (PaneId, Option<(usize, usize)>);
+
+/// The list when it brought the row of what the user is in into view.
+#[derive(Clone, Copy, PartialEq)]
+struct Looked {
+    active: Spot,
+    size: gpui::Size<Pixels>,
+    /// How far it scrolls.
+    end: Pixels,
+}
 
 /// The group of a row or a tab's chip, whose buttons show while the mouse is on it.
 pub(crate) const ROW: &str = "nav-row";
@@ -196,42 +210,34 @@ fn dragged_row(title: SharedString, cx: &App) -> Div {
 }
 
 impl Workspace {
-    /// A pane made active, or a checkout chosen, out of the list's view is scrolled to (#1187): the
-    /// frame after, once its row was drawn, the list moves just enough to show it whole.
+    /// The row of what the user is in is scrolled to, just enough to show it whole: when they come to
+    /// something else (#1187), when the list has another height, and when it has other rows (at the
+    /// start they come one after the other), until the user has a hand on the list themselves.
     fn keep_active_in_view(&self, cx: &mut Context<Self>) {
         let empty = self.chosen_spot().filter(|_| self.on_empty_place());
         let (active, side) = ((self.active, empty), &self.sidebar);
-        let handle = &side.scroll;
-        // A list that changed size (the window shrank) looks again.
-        let size = handle.bounds().size;
-        if side.in_view.get() == Some(active) && side.in_view_at.get() == size {
+        let list = &side.scroll;
+        let row = side.active_row.take();
+        let drawn = side.drawn.replace(Some(active)) == Some(active);
+        let now = Looked { active, size: list.bounds().size, end: list.max_offset().y };
+        let before = side.looked.get();
+        // A list that got shorter moves by itself.
+        let moved = (list.offset().y - side.left_at.get().max(-now.end)).abs() > px(1.0);
+        let same = before.is_some_and(|b| (b.active, b.size) == (active, now.size));
+        side.by_hand.set(same && (side.by_hand.get() || moved));
+        if before == Some(now) || side.by_hand.get() {
             return;
         }
-        let again = |cx: &mut Context<Self>| {
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
-        };
-        if side.to_view.get() != Some(active) {
+        if !drawn {
             // This frame draws its row; the next one knows where.
-            side.to_view.set(Some(active));
-            side.active_row.set(Bounds::default());
-            side.unseen.set(0);
-            return again(cx);
+            let this = cx.entity();
+            return cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
         }
-        let (row, view) = (side.active_row.get(), handle.bounds());
-        if row.is_empty() || view.is_empty() {
-            // One frame more, then given up (the sidebar hidden, the row in a folded group).
-            if side.unseen.get() == 0 {
-                side.unseen.set(1);
-                return again(cx);
-            }
-            side.in_view.set(Some(active));
-            side.in_view_at.set(size);
-            return;
+        side.looked.set(Some(now));
+        if !row.is_empty() {
+            side.bring_into_view(row);
         }
-        side.in_view.set(Some(active));
-        side.in_view_at.set(size);
-        side.bring_into_view(row);
+        side.left_at.set(list.offset().y);
     }
 
     /// The sidebar: the projects and the other tabs in one list that scrolls, the Library and the
@@ -945,8 +951,7 @@ fn queued_and_age(queued: Option<Div>, age: Option<Stateful<Div>>) -> Option<Any
 /// What stands behind a row's icon, or fills a tab's chip. At rest the name with what else there is to say
 /// (`says`): that goes where there is no room for both, and only then the name is cut. Under the
 /// pointer the name and the buttons `acts`, before which it is cut. The `mark` of a state has a
-/// place of its own behind all of it, which stays free where there is none: whoever clicks the mark
-/// never hits a button.
+/// place of its own behind all of it: whoever clicks the mark never hits a button.
 ///
 /// `name` draws the name, the chevron of a `folded` row behind it until the pointer brings the one
 /// that unfolds it. It is drawn for both, as what is hidden in gpui still has its room.
@@ -981,7 +986,6 @@ pub(super) fn body<E: IntoElement>(
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_XS))
-            .when(!marked, |d| d.pr(px(MARK_ROOM)))
             .invisible()
             .group_hover(ROW, |s| s.visible())
             .child(name(false).h_full())
@@ -1515,8 +1519,9 @@ mod scroll_tests {
     use serde_json::json;
     use trunkr_config::repair::Platform;
     use trunkr_config::store::ConfigFile;
-    use trunkr_core::layout::Tabs;
+    use trunkr_core::layout::{Dir, Tabs};
     use trunkr_core::session::Tab;
+    use trunkr_core::shell::PaneLaunch;
 
     /// #1187: WHEN the active tab is out of the sidebar's view THEN the sidebar
     /// scrolls to it.
@@ -1559,6 +1564,29 @@ mod scroll_tests {
         let row = cx.debug_bounds("tab-row-0").expect("the first row is drawn");
         let list = cx.update(|_, cx| view.read(cx).sidebar.scroll.bounds());
         assert!(row.top() >= list.top(), "{row:?} above {list:?}");
+        // Rows that come above the active one do not take it away, until the user scrolls.
+        let grow = |panes: std::ops::Range<u64>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    for pane in panes {
+                        assert!(ws.tabs.split_beside(1, Dir::Row, pane, &PaneLaunch::default()));
+                    }
+                    cx.notify();
+                });
+            });
+            for _ in 0..4 {
+                draw(cx);
+            }
+            let list = cx.update(|_, cx| view.read(cx).sidebar.scroll.clone());
+            (cx.debug_bounds("tab-row-19").expect("the active row is drawn"), list)
+        };
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.select_tab_of(20, window, cx)));
+        let (row, list) = grow(31..34, cx);
+        assert!(goes_on(&list).1);
+        assert!(row.bottom() <= list.bounds().bottom() - px(FADE_OUT), "{row:?} fades out");
+        list.set_offset(gpui::point(px(0.0), px(0.0)));
+        let (_, list) = grow(34..36, cx);
+        assert_eq!(list.offset().y, px(0.0), "it left where the user put it");
     }
 }
 

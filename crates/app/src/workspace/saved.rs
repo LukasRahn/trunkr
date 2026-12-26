@@ -517,6 +517,8 @@ impl Workspace {
         self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
         self.tabs.rename_tab(index, name);
         self.remember_layout(&id);
+        // Its row went elsewhere.
+        self.sidebar.look_again();
         cx.notify();
     }
 
