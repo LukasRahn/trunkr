@@ -717,6 +717,11 @@ impl Workspace {
                 self.side.send_back();
             }
         }
+        if self.side.front() == Some(DocKind::File)
+            && let Some(files) = &self.files
+        {
+            files.update(cx, |files, _| files.keep_open());
+        }
         let Some(doc) = self.side.mounted_doc(kind) else { return };
         let doc = (doc.focus)(cx);
         if fx.focus.is_some() {
@@ -1391,6 +1396,44 @@ mod tests {
         assert_eq!(in_front(&view, cx).0, None);
         let saved = std::fs::read_to_string(PathBuf::from(shop).join("a.txt")).unwrap();
         assert!(saved.contains("two"), "{saved}");
+    }
+
+    /// The file a click asked for opens, whatever an agent opens behind meanwhile, before or after:
+    /// one clicked in the list and still being read, and the open one clicked in the strip.
+    #[gpui::test(iterations = 10)]
+    fn a_clicked_file_wins_over_one_an_agent_opens(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let (view, cx) = with_a_file(shop, cx);
+        for name in ["b.txt", "c.txt"] {
+            std::fs::write(PathBuf::from(shop).join(name), name).unwrap();
+        }
+        let open = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let doc = view.read(cx).files.clone().unwrap().read(cx).doc_for_test();
+                doc.read(cx).path().map(str::to_owned)
+            })
+        };
+        let at = cx.update(|_, cx| view.read(cx).files_id(1)).unwrap();
+        for (step, wanted) in ["b.txt", "a.txt", "a.txt"].into_iter().enumerate() {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.side.send_back();
+                    if step == 0 {
+                        ws.open_path(1, &at, wanted.into(), None, None, window, cx);
+                    }
+                    ws.open_path_behind(1, &at, "c.txt", None, window, cx);
+                    match step {
+                        0 => {}
+                        1 => ws.open_path(1, &at, wanted.into(), None, None, window, cx),
+                        _ => ws.show_doc(DocKind::File, window, cx),
+                    }
+                })
+            });
+            assert_eq!(open(cx).as_deref(), Some(wanted), "step {step}");
+            assert_eq!(in_front(&view, cx).0, Some(DocKind::File));
+        }
     }
 
     /// A note opened over a file gives way to the file again when it closes, keyboard and all.

@@ -3775,4 +3775,55 @@ mod close_tests {
         press(key(KeyAction::ClosePane), cx);
         assert_eq!(panes(cx), [1], "a held close chord went on to the next pane");
     }
+
+    /// A key that was held stops nothing once it is let go: what is chosen in a menu or clicked in
+    /// the search is done.
+    #[gpui::test]
+    fn a_held_key_let_go_stops_no_click(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_of(cx, true);
+        cx.update(|window, cx| {
+            crate::bind_all_keys(cx);
+            view.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+        });
+        draw(cx);
+        let down = || gpui::Keystroke::parse("down").unwrap();
+        let hold = |cx: &mut gpui::VisualTestContext| {
+            for is_held in [false, true] {
+                let prefer_character_input = false;
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: down(),
+                    is_held,
+                    prefer_character_input,
+                });
+            }
+        };
+        let panes = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (0..ws.tabs.count()).map(|tab| ws.panes_in_tab(tab).len()).sum::<usize>()
+            })
+        };
+        hold(cx);
+        cx.dispatch_action(ClosePane);
+        assert_eq!(panes(cx), 3, "it is still held");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: down() });
+        cx.dispatch_action(ClosePane);
+        assert_eq!(panes(cx), 2, "let go");
+
+        // Under Cmd macOS tells only that Cmd is let go.
+        hold(cx);
+        cx.simulate_modifiers_change(gpui::Modifiers::none());
+        cx.dispatch_action(ClosePane);
+        assert_eq!(panes(cx), 1, "let go with Cmd");
+
+        // Nothing at all is heard of one let go in a web page. The search lies over the window.
+        cx.dispatch_action(OpenPicker { query: "Close pane".into() });
+        draw(cx);
+        hold(cx);
+        draw(cx);
+        // Its heading is the first row.
+        let row = cx.debug_bounds("picker-row-1").expect("the search finds it");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        assert_eq!(panes(cx), 0, "clicked in the search");
+    }
 }

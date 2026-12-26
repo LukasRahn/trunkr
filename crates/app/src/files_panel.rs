@@ -402,10 +402,12 @@ pub struct FilesPanel {
     /// Bumped with every new folder and every change made here: a read started before it is
     /// dropped.
     generation: u64,
-    /// Bumped with every file asked to open and every new folder: an older read is dropped.
+    /// Bumped with every file the user asks for and every new folder: an older read is dropped.
     load_seq: u64,
-    /// The file that is being read to open.
+    /// The file the user asked for, while it is read.
     loading: Option<String>,
+    /// Reads the file that opens behind, beside that one.
+    behind: Option<Task<()>>,
     /// Held by each create, rename and delete while it runs, so a second one (the same big folder
     /// deleted again) meets the disk the first one left.
     // shortcut: one lock for all of them; a rename waits behind a long delete elsewhere.
@@ -477,6 +479,7 @@ impl FilesPanel {
             generation: 0,
             load_seq: 0,
             loading: None,
+            behind: None,
             ops: Arc::default(),
             switch_gen: 0,
             shown: false,
@@ -737,6 +740,7 @@ impl FilesPanel {
         self.generation += 1;
         self.load_seq += 1;
         self.loading = None;
+        self.behind = None;
         self.listings.clear();
         self.expanded.clear();
         self.problem.clear();
@@ -893,7 +897,8 @@ impl FilesPanel {
     }
 
     /// Reads `rel` into the document, which comes to the `front` or stays behind: then no click
-    /// asked for it, so nothing is asked or said, and it gives way to what is typed meanwhile.
+    /// asked for it, so nothing is asked or said, and it gives way to the file a click asks for and
+    /// to what is typed meanwhile.
     fn load(
         &mut self,
         rel: String,
@@ -902,25 +907,34 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(files) = self.files() else { return self.say_off(cx) };
-        self.load_seq += 1;
-        self.loading = Some(rel.clone());
-        self.problem.clear();
-        cx.notify();
+        let Some(files) = self.files() else {
+            if front {
+                self.say_off(cx);
+            }
+            return;
+        };
+        if front {
+            self.load_seq += 1;
+            self.loading = Some(rel.clone());
+            self.problem.clear();
+            cx.notify();
+        }
         let seq = self.load_seq;
         let (from, path) = (files.clone(), rel.clone());
         let read = cx.background_executor().spawn(async move { from.read(&path) });
-        cx.spawn_in(window, async move |this, cx| {
+        let load = cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                // Another file was asked for, or the panel moved on, while this one was read.
-                if this.load_seq != seq {
-                    return;
+                if front {
+                    // Another file was asked for, or the panel moved on, while this one was read.
+                    if this.load_seq != seq {
+                        return;
+                    }
+                    this.loading = None;
                 }
-                this.loading = None;
                 let file = match read {
                     Ok(file) => file,
-                    Err(_) if !front => return cx.notify(),
+                    Err(_) if !front => return,
                     Err(no) => {
                         this.reach_out(false, cx);
                         let why = no.message.unwrap_or_else(|| unreadable(no.why).into());
@@ -929,10 +943,10 @@ impl FilesPanel {
                 };
                 // Typed into the file shown meanwhile: asked about first, and read again.
                 if this.doc.read(cx).is_dirty() {
-                    return match front {
-                        true => this.open_file_at(rel, at, window, cx),
-                        false => cx.notify(),
-                    };
+                    if front {
+                        this.open_file_at(rel, at, window, cx);
+                    }
+                    return;
                 }
                 // The way to a server's files may be another one since.
                 let files = this.files().unwrap_or(files);
@@ -946,8 +960,16 @@ impl FilesPanel {
                 this.watch(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        match front {
+            true => load.detach(),
+            false => self.behind = Some(load),
+        }
+    }
+
+    /// The open file came to the front: it stays, whatever is still to open behind.
+    pub fn keep_open(&mut self) {
+        self.behind = None;
     }
 
     /// [`open_at`](Self::open_at) behind what the user looks at, in the folder shown: only while

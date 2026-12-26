@@ -339,6 +339,7 @@ impl Picker {
         // Both lines are cut off with …: the tooltip has the whole of it.
         let row = div()
             .group(ROW)
+            .debug_selector(move || format!("picker-row-{at}"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
