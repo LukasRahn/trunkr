@@ -633,7 +633,7 @@ impl FileDoc {
 
     fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let bar = self.find.as_ref()?;
-        let count = find_text::count_label(&bar.query, bar.current, bar.matches.len());
+        let count = (bar.current, bar.matches.len());
         let this = cx.weak_entity();
         let pressed = move |press, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -647,7 +647,7 @@ impl FileDoc {
                 this.step_find(press == FindPress::Next, cx);
             });
         };
-        let bar = find_bar("file-find", bar.field.clone(), Some(count), true, t, pressed);
+        let bar = find_bar("file-find", bar.field.clone(), &bar.query, count, true, t, pressed);
         let bar = bar.debug_selector(|| "file-find".into()).key_context(FIND_CONTEXT);
         // The room it has: never past the file's left edge.
         let room = div()

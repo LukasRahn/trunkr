@@ -330,6 +330,7 @@ pub struct IconButton {
     icon: &'static [u8],
     /// A switch that is on: filled, its icon in the text's own colour.
     on: bool,
+    disabled: bool,
     force: ForcedState,
     focus: Option<FocusHandle>,
     on_press: Option<Handler>,
@@ -343,6 +344,7 @@ impl IconButton {
             kind,
             icon,
             on: false,
+            disabled: false,
             force: ForcedState::None,
             focus: None,
             on_press: None,
@@ -358,6 +360,12 @@ impl IconButton {
     /// Whether the switch it stands for is on.
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+
+    /// Faint, and a press does nothing.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -397,9 +405,13 @@ impl RenderOnce for IconButton {
         let radius = tokens::RADIUS_XS;
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let fade = HoverFade::new(&self.id, window, cx);
-        let a = if self.force == ForcedState::Hover { 1.0 } else { fade.amount(window, cx) };
-        let press = self.on_press.clone();
-        let key_press = self.on_press.clone();
+        let a = match self.force {
+            _ if self.disabled => 0.0,
+            ForcedState::Hover => 1.0,
+            _ => fade.amount(window, cx),
+        };
+        let press = self.on_press.filter(|_| !self.disabled);
+        let key_press = press.clone();
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let fg = hsla(between(rest, t.text, a));
         let icon = crate::icons::icon(self.icon, tokens::ICON).text_color(fg);
@@ -413,7 +425,7 @@ impl RenderOnce for IconButton {
             .justify_center()
             .size(px(side))
             .rounded(crate::rpx(radius))
-            .cursor_pointer()
+            .map(|d| if self.disabled { d.opacity(0.45) } else { d.cursor_pointer() })
             .bg(hsla(between(fill, if self.on { t.button_hover() } else { hover_bg }, a)))
             .relative()
             .when(ringed, |d| d.child(focus_ring(radius, 0.0, &t)))

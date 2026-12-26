@@ -1,7 +1,6 @@
 //! Ctrl+F in a pane: plain text, ignoring case, over the scrollback and the screen, rows a line
-//! wrapped across joined into one logical line. The found match becomes the selection (so it shows
-//! in the selection colour, as xterm's does); every other match is marked in the theme's match
-//! colour. A search reads on from the selected match (#863): Enter and typing on read as far as the
+//! wrapped across joined into one logical line. The found match becomes the selection; it shows in the
+//! theme's colour for the hit a search stands on, every other one in its match colour. A search reads on from the selected match (#863): Enter and typing on read as far as the
 //! next match, Shift+Enter back to the one before.
 
 use alacritty_terminal::event::EventListener;
@@ -197,6 +196,43 @@ impl Missed {
     }
 }
 
+/// Where a search stands: the found match's place among them all, from 0, and how many there are.
+pub type Stand = (Option<usize>, usize);
+
+/// Where every match of a text starts, at the terminal's count of changes then: the next Enter on
+/// it counts nothing again.
+pub(crate) struct Counted {
+    needle: String,
+    changes: u64,
+    starts: Vec<Point>,
+}
+
+impl Counted {
+    pub(crate) fn new<T: EventListener>(term: &Term<T>, text: &str, changes: u64) -> Self {
+        let needle = needle(text);
+        let (top, bottom) = whole(term);
+        let (mut starts, mut end) = (Vec::new(), None);
+        each_match(term, top, bottom, (top, bottom), &needle, |m| {
+            // As Enter goes: on behind the match, not to one that begins in it.
+            if end.is_none_or(|end| m.start > end) {
+                starts.push(m.start);
+                end = Some(m.end);
+            }
+            true
+        });
+        Self { needle, changes, starts }
+    }
+
+    pub(crate) fn covers(&self, text: &str, changes: u64) -> bool {
+        changes == self.changes && needle(text) == self.needle
+    }
+
+    pub(crate) fn stand(&self, found: &Match) -> Stand {
+        let upto = self.starts.partition_point(|start| *start <= found.start);
+        (upto.checked_sub(1), self.starts.len())
+    }
+}
+
 /// The matches on the visible rows, to mark, in reading order.
 pub fn visible<T: EventListener>(term: &Term<T>, text: &str) -> Vec<Match> {
     let top = Line(-(term.grid().display_offset() as i32));
@@ -342,8 +378,8 @@ pub fn offset_to_show<T: EventListener>(term: &Term<T>, m: &Match) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        Match, Missed, each_match, needle, next, offset_to_show, previous, rows_read, selected,
-        visible, whole,
+        Counted, Match, Missed, each_match, needle, next, offset_to_show, previous, rows_read,
+        selected, visible, whole,
     };
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Dimensions;
@@ -380,6 +416,20 @@ mod tests {
         assert_eq!(third, m(1, 2, 4));
         assert_eq!(next(&t, "foo", Some(third), true), Some(first), "round past the end");
         assert_eq!(next(&t, "nope", None, false), None);
+    }
+
+    /// Which of how many the found match is; one that begins inside another is none, as Enter
+    /// goes past it.
+    #[test]
+    fn a_search_knows_which_of_how_many_it_stands_on() {
+        let t = term(20, 4, b"foo bar FOO\r\nx foo\r\naaaa");
+        let foo = Counted::new(&t, "foo", 7);
+        assert_eq!(foo.stand(&m(0, 0, 2)), (Some(0), 3));
+        assert_eq!(foo.stand(&m(1, 2, 4)), (Some(2), 3));
+        assert!(foo.covers("Foo", 7) && !foo.covers("fo", 7) && !foo.covers("foo", 8));
+        let aa = Counted::new(&t, "aa", 7);
+        assert_eq!(aa.stand(&next(&t, "aa", None, false).unwrap()), (Some(0), 2));
+        assert_eq!(aa.stand(&previous(&t, "aa", None, false).unwrap()), (Some(1), 2));
     }
 
     #[test]
