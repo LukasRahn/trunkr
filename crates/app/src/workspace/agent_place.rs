@@ -595,9 +595,8 @@ mod tests {
         let (view, cx) = window(shop(shop_folder), vec![tab(1, "1", shop_folder, None)], cx);
         let place = |folder: &str| Place::here(shop_folder, folder);
         change(&view, cx, |ws, window, cx| {
-            let search = cx.focus_handle();
             ws.show_empty(place(fix), window, cx);
-            window.focus(&search, cx);
+            ws.begin_rename_tab(1, window, cx);
         });
         runs(&view, fix, cx);
         change(&view, cx, |ws, window, cx| {
