@@ -14,9 +14,10 @@ use gpui::{
     SharedString, StyleRefinement, Window, actions, canvas, div, point, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::dialog::{quit_question, unsaved_line};
+use trunkr_core::dialog::{Running, quit_question, unsaved_line};
 use trunkr_core::flags::Flags;
 use trunkr_core::header_fit;
+use trunkr_core::layout::PaneId;
 use trunkr_core::keybindings::{Action as KeyAction, ResolvedBindings};
 use trunkr_core::projects;
 use trunkr_ui::motion::{self, Curve, Side};
@@ -31,7 +32,7 @@ actions!(workspace, [RestartToUpdate]);
 
 use super::parts::Part;
 use super::sidebar::item;
-use super::{OpenPrompts, ToggleSidePanel, ToggleSidebar, Workspace};
+use super::{OpenPrompts, Pane, ToggleSidePanel, ToggleSidebar, Workspace};
 use crate::config::AppConfig;
 use crate::icons;
 use crate::window_chrome::{self, TITLE_BAR_HEIGHT};
@@ -476,7 +477,8 @@ impl Workspace {
 
     /// Whether a terminal, typed text or an agent's answer is lost with an update's restart.
     fn restart_ends_something(&self, cx: &App) -> bool {
-        let runs_on = self.launcher.holders().is_some() && self.live_outside_holders(cx) == 0;
+        let runs_on =
+            self.launcher.holders().is_some() && self.live_outside_holders(cx).count() == 0;
         !runs_on || !self.unsaved_docs(cx).is_empty() || self.with_pending(None, cx).is_some()
     }
 
@@ -506,10 +508,11 @@ impl Workspace {
         Some(format!("Update{version} is ready. {body}{ending}{lost} Continue?"))
     }
 
-    /// The running sessions that end with the app: those in no holder (#765).
-    pub(super) fn live_outside_holders(&self, cx: &App) -> usize {
-        let panes = self.panes.iter();
-        panes.filter(|(id, p)| self.is_live(**id) && !p.view.read(cx).on_holder()).count()
+    /// What runs that ends with the app: in no holder (#765).
+    pub(super) fn live_outside_holders(&self, cx: &App) -> Running {
+        let ends = |(id, p): &(&PaneId, &Pane)| self.is_live(**id) && !p.view.read(cx).on_holder();
+        let panes: Vec<PaneId> = self.panes.iter().filter(ends).map(|(id, _)| *id).collect();
+        self.running_in(&panes, cx)
     }
 
     /// The card's title while it is up: not closed this start, with an update staged.

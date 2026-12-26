@@ -70,16 +70,45 @@ pub fn enter_target(focused_choice: Option<usize>, focus: usize) -> usize {
     focused_choice.unwrap_or(focus)
 }
 
-/// "2 agents and 1 terminal"; `None` for none.
-pub fn what_runs(agents: usize, terminals: usize) -> Option<String> {
-    let count = |n: usize, one: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {one}s")),
-    };
-    let all: Vec<String> =
-        [count(agents, "agent"), count(terminals, "terminal")].into_iter().flatten().collect();
-    (!all.is_empty()).then(|| all.join(" and "))
+/// What runs in some panes: agents, and terminals without one.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Running {
+    pub agents: usize,
+    pub terminals: usize,
+}
+
+impl Running {
+    pub fn count(self) -> usize {
+        self.agents + self.terminals
+    }
+
+    /// Of these what is not among `others`.
+    pub fn without(self, others: Running) -> Running {
+        Running {
+            agents: self.agents.saturating_sub(others.agents),
+            terminals: self.terminals.saturating_sub(others.terminals),
+        }
+    }
+
+    /// "2 agents and 1 terminal"; `None` for none.
+    pub fn said(self) -> Option<String> {
+        let count = |n: usize, one: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {one}s")),
+        };
+        let all = [count(self.agents, "agent"), count(self.terminals, "terminal")];
+        let all: Vec<String> = all.into_iter().flatten().collect();
+        (!all.is_empty()).then(|| all.join(" and "))
+    }
+}
+
+impl std::ops::Add for Running {
+    type Output = Running;
+
+    fn add(self, more: Running) -> Running {
+        Running { agents: self.agents + more.agents, terminals: self.terminals + more.terminals }
+    }
 }
 
 /// What closing a tab or a pane ends that does not come back with it.
@@ -134,20 +163,13 @@ pub fn close_question(what: &str, name: &str, ends: Ends) -> Option<(String, Str
     Some((format!("Close {what}?"), format!("\u{201c}{name}\u{201d}\n{}", ends.said()?)))
 }
 
-/// "2 terminals will end."; `None` for none.
-pub fn ends(live: usize) -> Option<String> {
-    let plural = if live == 1 { "" } else { "s" };
-    (live > 0).then(|| format!("{live} terminal{plural} will end."))
-}
-
-/// The body of "Quit Trunkr?" (`onConfirmQuit`): how many panes end while something runs in them
-/// (`live`), and each open document with unsaved changes (`unsaved`, their names); `None` with
-/// neither, and the window simply closes.
-pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
-    let lines: Vec<String> = ends(live)
-        .into_iter()
-        .chain(unsaved.iter().map(String::as_str).map(unsaved_line))
-        .collect();
+/// The body of "Quit Trunkr?" (`onConfirmQuit`): the agents and terminals that end (`live`), and
+/// each open document with unsaved changes (`unsaved`, their names); `None` with neither, and the
+/// window simply closes.
+pub fn quit_question(live: Running, unsaved: &[String]) -> Option<String> {
+    let ends = live.said().map(|what| format!("{what} will end."));
+    let lines: Vec<String> =
+        ends.into_iter().chain(unsaved.iter().map(String::as_str).map(unsaved_line)).collect();
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
@@ -160,7 +182,7 @@ pub fn unsaved_line(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChoiceKind, ChoiceSpec, Ends, UnsafeDialog, check_safe_defaults, close_question,
+        ChoiceKind, ChoiceSpec, Ends, Running, UnsafeDialog, check_safe_defaults, close_question,
         enter_target, quit_question,
     };
 
@@ -200,17 +222,19 @@ mod tests {
         let more = Ends { working: 2, commands: 1, ..Ends::default() };
         let body = "2 agents in it are still working. A command in it is still running.";
         assert_eq!(asked(more).1.lines().last(), Some(body));
-        assert_eq!(quit_question(0, &[]), None);
-        assert_eq!(quit_question(1, &[]).as_deref(), Some("1 terminal will end."));
-        assert_eq!(quit_question(2, &[]).as_deref(), Some("2 terminals will end."));
+        let (none, one) = (Running::default(), Running { agents: 0, terminals: 1 });
+        assert_eq!(quit_question(none, &[]), None);
+        assert_eq!(quit_question(one, &[]).as_deref(), Some("1 terminal will end."));
+        let both = quit_question(Running { agents: 2, ..one }, &[]);
+        assert_eq!(both.as_deref(), Some("2 agents and 1 terminal will end."));
         // An unsaved file is asked about too, with or without something running.
         let lost = "Unsaved changes in \u{201c}a.md\u{201d} will be lost.";
         let file = ["a.md".to_owned()];
-        assert_eq!(quit_question(0, &file).as_deref(), Some(lost));
-        let both = quit_question(1, &file).unwrap();
+        assert_eq!(quit_question(none, &file).as_deref(), Some(lost));
+        let both = quit_question(one, &file).unwrap();
         assert_eq!(both, format!("1 terminal will end. {lost}"));
         // A file in Files and a note in Memory: each is named.
-        let two = quit_question(0, &["a.md".to_owned(), "auth".to_owned()]).unwrap();
+        let two = quit_question(none, &["a.md".to_owned(), "auth".to_owned()]).unwrap();
         assert_eq!(two, format!("{lost} Unsaved changes in \u{201c}auth\u{201d} will be lost."));
     }
 }

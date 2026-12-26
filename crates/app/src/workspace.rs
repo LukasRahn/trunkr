@@ -97,7 +97,7 @@ use trunkr_config::repair::Config;
 use trunkr_config::store::Saver;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::dialog::{Ends, close_question, quit_question};
+use trunkr_core::dialog::{Ends, Running, close_question, quit_question};
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
@@ -1205,16 +1205,17 @@ impl Workspace {
         let asked = live.iter().copied().filter(ends);
         let busy: Vec<PaneId> = asked.filter(|&p| self.runs_something(p, since, cx)).collect();
         let (busy_kept, busy) = self.quit_counts(&busy, cx);
-        if kept > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
+        if kept.count() > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
             window.activate_window();
             if !self.quit.asking {
                 self.quit.asking = true;
-                self.ask_keep(kept, busy - busy_kept, &unsaved, window, cx);
+                let others = busy.count() - busy_kept.count();
+                self.ask_keep(kept, others, &unsaved, window, cx);
                 self.quit.named = unsaved;
             }
             return false;
         }
-        let ending = if end { busy } else { busy - busy_kept };
+        let ending = if end { busy } else { busy.without(busy_kept) };
         let body = self.with_pending(quit_question(ending, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
@@ -1254,12 +1255,21 @@ impl Workspace {
     /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
     /// the user says otherwise, and all of them. The terminals no tab shows (one that could not
     /// be attached to) are kept or end with the others (#809), so they count among both (#837).
-    pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
+    pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (Running, Running) {
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
-        let kept = live.iter().filter(|p| self.on_holder(**p, cx)).count() + untabbed;
-        (kept, live.len() + untabbed)
+        let untabbed = Running { terminals: untabbed, ..Running::default() };
+        let (kept, others): (Vec<PaneId>, Vec<PaneId>) =
+            live.iter().partition(|p| self.on_holder(**p, cx));
+        let kept = self.running_in(&kept, cx) + untabbed;
+        (kept, kept + self.running_in(&others, cx))
+    }
+
+    /// The agents in `panes`, and the terminals without one.
+    pub(crate) fn running_in(&self, panes: &[PaneId], cx: &gpui::App) -> Running {
+        let agents = panes.iter().filter(|&&pane| self.runs_agent(pane, cx)).count();
+        Running { agents, terminals: panes.len() - agents }
     }
 
     fn on_holder(&self, pane: PaneId, cx: &gpui::App) -> bool {
