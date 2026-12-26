@@ -9,7 +9,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
 use crate::text_input::{TextFieldEvent, TextInput};
-use crate::{Size, chrome, hsla, mono_font, ui_font};
+use crate::{Problem, Size, chrome, hsla, mono_font, ui_font};
 
 /// How a new single-line field starts.
 #[derive(Clone, Default)]
@@ -36,6 +36,7 @@ pub struct TextField {
     size: Size,
     look: FieldLook,
     invalid: bool,
+    refused: Refusal,
     /// What it draws in instead of the window's chrome (#815).
     chrome: Option<ChromeTheme>,
     _subscription: Subscription,
@@ -51,7 +52,8 @@ impl TextField {
             input.set_masked(opts.masked, cx);
             input
         });
-        let subscription = cx.subscribe(&input, |_, _, event: &TextFieldEvent, cx| {
+        let subscription = cx.subscribe(&input, |field, _, event: &TextFieldEvent, cx| {
+            field.refused.keep_for(&field.input, cx);
             cx.emit(event.clone());
             cx.notify();
         });
@@ -60,6 +62,7 @@ impl TextField {
             size: opts.size,
             look: FieldLook::Control,
             invalid: false,
+            refused: Refusal::default(),
             chrome: None,
             _subscription: subscription,
         }
@@ -105,6 +108,30 @@ impl TextField {
         cx.notify();
     }
 
+    /// What was typed cannot be taken: the field says `why` under itself, until its text changes,
+    /// and gets the keyboard.
+    pub fn refuse(
+        &mut self,
+        why: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refused = Refusal::of(why, &self.input, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The next try begins.
+    pub fn accept(&mut self, cx: &mut Context<Self>) {
+        self.refused = Refusal::default();
+        cx.notify();
+    }
+
+    /// Why its text was refused, as long as it is still the same.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.why.text()
+    }
+
     /// The IME holds marked (not yet committed) text.
     pub fn is_composing(&self, cx: &App) -> bool {
         self.input.read(cx).is_composing()
@@ -142,6 +169,40 @@ fn field_box(t: &ChromeTheme, radius: f32, invalid: bool, focused: bool) -> gpui
         .when(focused, |d| d.child(crate::keys::keys_are_here()))
 }
 
+/// Why a field's text was refused, for as long as it is that text.
+#[derive(Default)]
+struct Refusal {
+    why: Problem,
+    /// The text's [`TextInput::edits`] then: a change made with the refusal reports later.
+    edits: u64,
+}
+
+impl Refusal {
+    fn of(why: impl Into<SharedString>, input: &Entity<TextInput>, cx: &App) -> Self {
+        let mut refusal = Refusal { why: Problem::default(), edits: input.read(cx).edits() };
+        refusal.why.set(why);
+        refusal
+    }
+
+    fn keep_for(&mut self, input: &Entity<TextInput>, cx: &App) {
+        if input.read(cx).edits() != self.edits {
+            self.why.clear();
+        }
+    }
+}
+
+/// A field's box, with what is wrong with its text under it.
+fn with_refusal(field: gpui::Div, refused: &Refusal, t: &ChromeTheme) -> gpui::AnyElement {
+    match refused.why.is_set() {
+        false => field.into_any_element(),
+        true => {
+            let why = refused.why.line(t).mb(px(0.0)).debug_selector(|| "field-refused".into());
+            let column = div().flex().flex_col().gap(px(tokens::SPACE_XS));
+            column.child(field).child(why).into_any_element()
+        }
+    }
+}
+
 /// The compact field's box round a bare `input`, for a view that keeps the input itself.
 pub fn input_box(input: &Entity<TextInput>, focused: bool, t: &ChromeTheme) -> gpui::Div {
     field_box(t, tokens::CTL_RADIUS_SM, false, focused)
@@ -173,12 +234,13 @@ impl Render for TextField {
             }
         };
         let focused = self.input.read(cx).is_focused(window);
+        let invalid = self.invalid || self.refused.why.is_set();
         if self.look == FieldLook::Find {
             return div()
                 .flex()
                 .bg(hsla(t.bg))
                 .border_1()
-                .border_color(hsla(field_line(&t, self.invalid, focused)))
+                .border_color(hsla(field_line(&t, invalid, focused)))
                 .rounded(crate::rpx(tokens::CTL_RADIUS_SM))
                 .text_color(hsla(t.text))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::padding_down))
@@ -188,9 +250,10 @@ impl Render for TextField {
                 .font_family(ui_font())
                 .text_size(px(tokens::UI_FONT_SM))
                 .line_height(relative(tokens::LINE_HEIGHT))
-                .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()));
+                .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()))
+                .into_any_element();
         }
-        field_box(&t, radius, self.invalid, focused)
+        let field = field_box(&t, radius, invalid, focused)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::padding_down))
             .h(px(h))
             .items_center()
@@ -198,7 +261,8 @@ impl Render for TextField {
             .font_family(ui_font())
             .text_size(px(font))
             .line_height(relative(tokens::LINE_HEIGHT))
-            .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()))
+            .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()));
+        with_refusal(field, &self.refused, &t)
     }
 }
 
@@ -286,6 +350,7 @@ pub struct TextArea {
     /// Set once the user dragged the grip; until then the height follows `rows`.
     height: Option<Pixels>,
     drag: Option<(Pixels, Pixels)>,
+    refused: Refusal,
     _subscription: Subscription,
 }
 
@@ -294,7 +359,8 @@ impl EventEmitter<TextFieldEvent> for TextArea {}
 impl TextArea {
     pub fn new(rows: usize, initial: &str, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new(true, initial, cx));
-        let subscription = cx.subscribe(&input, |_, _, event: &TextFieldEvent, cx| {
+        let subscription = cx.subscribe(&input, |area, _, event: &TextFieldEvent, cx| {
+            area.refused.keep_for(&area.input, cx);
             cx.emit(event.clone());
             cx.notify();
         });
@@ -305,6 +371,7 @@ impl TextArea {
             look: AreaLook::default(),
             height: None,
             drag: None,
+            refused: Refusal::default(),
             _subscription: subscription,
         }
     }
@@ -319,6 +386,22 @@ impl TextArea {
     pub fn grows(mut self, most: usize) -> Self {
         self.most = Some(most);
         self
+    }
+
+    /// As [`TextField::refuse`].
+    pub fn refuse(
+        &mut self,
+        why: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refused = Refusal::of(why, &self.input, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.why.text()
     }
 
     /// The IME holds marked (not yet committed) text.
@@ -414,7 +497,7 @@ impl Render for TextArea {
                     cx.notify();
                 }),
             );
-        field_box(&t, m.radius, false, focused)
+        let field = field_box(&t, m.radius, self.refused.why.is_set(), focused)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::padding_down))
             .h(height)
             .py(px(m.pad_y))
@@ -460,7 +543,8 @@ impl Render for TextArea {
                     .absolute()
                     .size_0(),
                 )
-            })
+            });
+        with_refusal(field, &self.refused, &t)
     }
 }
 
@@ -494,6 +578,35 @@ mod tests {
         assert_eq!(rows("1\n2\n3\n4\n5\n6"), 4);
         assert_eq!(rows(&"a long line of words ".repeat(4)), 4, "it wraps");
         assert_eq!(rows(""), 2);
+    }
+
+    /// What a field was refused for stands under it until its text changes, whoever changes it.
+    #[gpui::test]
+    fn a_refusal_goes_with_the_first_letter(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new(Default::default(), cx));
+        cx.update(|window, cx| field.update(cx, |f, cx| f.refuse("Enter a name", window, cx)));
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let said = field.read_with(cx, |f, _| f.refused().map(str::to_owned));
+            assert_eq!(cx.debug_bounds("field-refused").is_some(), said.is_some());
+            said
+        };
+        assert_eq!(shown(cx).as_deref(), Some("Enter a name"));
+        cx.simulate_input("T");
+        assert_eq!(shown(cx), None, "and the field had the keyboard");
+        // Emptied for the next try and refused in one go: the change reports after the refusal.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.set_text("", cx);
+                f.refuse("That code did not work", window, cx);
+            });
+        });
+        assert_eq!(shown(cx).as_deref(), Some("That code did not work"));
     }
 
     /// #815: a field given a chrome draws in it, its input (caret, selection) too.

@@ -9,9 +9,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
-    ScrollHandle, SharedString, Subscription, Task, WeakEntity, WeakFocusHandle, Window, actions,
-    canvas, div, prelude::*, px, relative,
+    AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, ScrollHandle, SharedString, Subscription, Task, WeakEntity, WeakFocusHandle,
+    Window, actions, canvas, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
@@ -19,8 +19,8 @@ use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_tar
 use crate::motion::{self, Curve, Side};
 use crate::overlay::{OverlayHost, types_for};
 use crate::{
-    Button, ButtonVariant, ForcedState, IconButton, IconKind, Problem, ScrollArea, Size, TextField,
-    TextFieldOptions, chrome, hsla, shadow, ui_font,
+    Button, ButtonVariant, ForcedState, IconButton, IconKind, Problem, RowKey, ScrollArea, Size,
+    TextField, TextFieldOptions, chrome, hsla, read_on, shadow, ui_font,
 };
 
 actions!(dialog, [Dismiss, Confirm, NextStop, PrevStop]);
@@ -70,6 +70,9 @@ pub struct DialogOptions<T> {
     /// What gets the focus on opening instead of a button: a form's first field, so a press beside
     /// the dialog does not close it.
     pub focus_view: Option<FocusHandle>,
+    /// The one field a form of [`open_work`] asks for: it has the focus on opening, and what a try
+    /// failed for is said under it.
+    pub field: Option<Entity<TextField>>,
     pub close_button: bool,
     /// The card's whole width: 440 for a question, up to 560 for a form.
     pub width: f32,
@@ -106,6 +109,7 @@ impl<T> DialogOptions<T> {
             dismiss: 0,
             focus: main.unwrap_or(0),
             focus_view: None,
+            field: None,
             close_button: false,
             width: WIDTH,
             chrome: None,
@@ -163,6 +167,8 @@ pub struct DialogView {
     pub(crate) problem: Problem,
     /// What had the focus on opening: where the next try begins.
     first: FocusHandle,
+    /// The field a failed try is said under ([`DialogOptions::field`]).
+    pub(crate) field: Option<Entity<TextField>>,
     /// Where the focus was before the dialog opened.
     pub(crate) restore: Option<WeakFocusHandle>,
     /// A guarded dialog's ([`DialogOptions::guarded`]): when it or its window last came up.
@@ -224,6 +230,9 @@ impl DialogView {
         if let Some(work) = self.work.clone().filter(|_| !dismissing && index != self.dismiss) {
             self.pressed = index;
             self.problem.clear();
+            if let Some(field) = &self.field {
+                field.update(cx, |field, cx| field.accept(cx));
+            }
             cx.notify();
             let handle = CardHandle(cx.weak_entity());
             return window.defer(cx, move |window, cx| work(index, handle, window, cx));
@@ -360,6 +369,13 @@ impl Render for DialogView {
             .on_action(cx.listener(Self::on_field_enter))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
+            // What a control in it has no use for reads on in the content.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if RowKey::of(&e.keystroke).is_some_and(|key| read_on(&this.scroll, key)) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .relative()
             .flex()
             .flex_col()
@@ -406,10 +422,11 @@ impl Render for DialogView {
             }))
             .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
             // Without content nothing moves when the line comes: the buttons are the card's end.
-            .children(
-                (self.work.is_some() && (self.content.is_some() || self.problem.is_set()))
-                    .then(|| self.problem.line(&t).flex_none()),
-            )
+            .children({
+                let form = self.content.is_some() && self.field.is_none();
+                (self.work.is_some() && (form || self.problem.is_set()))
+                    .then(|| self.problem.line(&t).flex_none())
+            })
             .child(
                 div()
                     .flex()
@@ -504,8 +521,8 @@ pub fn open_dialog_handle<T: Clone + 'static>(
 }
 
 /// A dialog that stays open until what it asks for is done: any choice but the dismissal runs
-/// `work`, which ends in [`CardHandle::close`] or, with the reason on a line over the buttons, in
-/// [`CardHandle::fail`]. It may run again after that. `on_dismiss`: the user gave up.
+/// `work`, which ends in [`CardHandle::close`] or, with the reason said, in [`CardHandle::fail`]. It
+/// may run again after that. `on_dismiss`: the user gave up.
 pub fn open_work<T: Clone + 'static>(
     window: &mut Window,
     cx: &mut App,
@@ -559,8 +576,9 @@ fn open<T: Clone + 'static>(
             focus: cx.focus_handle().tab_stop(true),
         })
         .collect();
-    let form = opts.focus_view.is_some();
-    let first = opts.focus_view.unwrap_or_else(|| choices[opts.focus].focus.clone());
+    let begins = opts.field.as_ref().map(|field| field.focus_handle(cx)).or(opts.focus_view);
+    let form = begins.is_some();
+    let first = begins.unwrap_or_else(|| choices[opts.focus].focus.clone());
     let view = cx.new(|cx| DialogView {
         id,
         title: opts.title,
@@ -583,6 +601,7 @@ fn open<T: Clone + 'static>(
         working: None,
         problem: Problem::default(),
         first: first.clone(),
+        field: opts.field,
         restore,
         guard: guarded.then(Instant::now),
         typing: false,
@@ -676,9 +695,13 @@ impl CardHandle {
         });
     }
 
-    /// Where the next try begins, once that is not where the dialog began.
-    pub fn starts_at(&self, first: &FocusHandle, cx: &mut App) {
-        let _ = self.0.update(cx, |d, _| d.first = first.clone());
+    /// The field the next try begins in, once that is not the one the dialog began with.
+    pub fn starts_in(&self, field: &Entity<TextField>, cx: &mut App) {
+        let first = field.focus_handle(cx);
+        let _ = self.0.update(cx, |d, _| {
+            d.first = first;
+            d.field = Some(field.clone());
+        });
     }
 
     /// The work of [`open_work`] runs: nothing can be pressed, and after a second the button that
@@ -700,17 +723,23 @@ impl CardHandle {
         });
     }
 
-    /// The work of [`open_work`] did not succeed: `why` stands over the buttons until the next try,
-    /// and the focus goes back to where that begins.
+    /// The work of [`open_work`] did not succeed: the focus goes back to where the next try begins,
+    /// and `why` stands under the field that is, until its text changes; without one over the
+    /// buttons, until the next try.
     pub fn fail(&self, why: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-        let first = self.0.update(cx, |d, cx| {
+        let why = why.into();
+        let next = self.0.update(cx, |d, cx| {
             d.working = None;
-            d.problem.set(why);
+            if d.field.is_none() {
+                d.problem.set(why.clone());
+            }
             cx.notify();
-            d.first.clone()
+            (d.first.clone(), d.field.clone())
         });
-        if let Ok(first) = first {
-            window.focus(&first, cx);
+        match next {
+            Ok((_, Some(field))) => field.update(cx, |field, cx| field.refuse(why, window, cx)),
+            Ok((first, None)) => window.focus(&first, cx),
+            Err(_) => {}
         }
     }
 
@@ -762,6 +791,7 @@ pub fn open_card(
         working: None,
         problem: Problem::default(),
         first: opts.focus.clone(),
+        field: None,
         restore,
         guard: None,
         typing: false,
@@ -835,25 +865,19 @@ fn main_and_no(
     opts
 }
 
-/// The field and the error line of a prompt.
-pub struct PromptContent {
-    field: Entity<TextField>,
-    error: Option<SharedString>,
+/// The field of a prompt, or of another dialog with one alone.
+pub struct OneField(pub Entity<TextField>);
+
+impl Render for OneField {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        one_field(&self.0)
+    }
 }
 
-impl Render for PromptContent {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        div().flex().flex_col().child(div().mb(px(8.0)).child(self.field.clone())).child(
-            // One line tall even when empty, so the card does not jump.
-            div()
-                .mb(px(12.0))
-                .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.danger))
-                .children(self.error.clone()),
-        )
-    }
+/// `field` alone over a form's buttons, with room for what it may refuse, so the card does not jump.
+pub fn one_field(field: &Entity<TextField>) -> gpui::Div {
+    let line = tokens::SPACE_XS + tokens::UI_FONT_SM * tokens::LINE_HEIGHT;
+    div().mb(px(tokens::SPACE_MD)).min_h(px(tokens::CTL_H + line)).child(field.clone())
 }
 
 /// Checks a prompt's text: `Err` carries the message shown under the field.
@@ -871,8 +895,8 @@ pub struct PromptOptions {
 }
 
 /// A field (focused, its text selected) and `[cancel][ok]`. `validate` and `on_close` get the text
-/// trimmed; a failing check shows its message under the field (the field itself stays as it is) and
-/// selects the text again.
+/// trimmed; a failing check shows its message under the field until its text changes, and selects
+/// the text again.
 pub fn prompt(
     window: &mut Window,
     cx: &mut App,
@@ -885,8 +909,7 @@ pub fn prompt(
         TextField::new(opts, cx)
     });
     field.update(cx, |f, cx| f.select_all(cx));
-    let content = cx.new(|_| PromptContent { field: field.clone(), error: None });
-    let check_content = content.clone();
+    let content = cx.new(|_| OneField(field.clone()));
     let check_field = field.clone();
     let mut ok = Choice::new(ok_label, ChoiceKind::Primary, true);
     if let Some(validate) = validate {
@@ -895,12 +918,10 @@ pub fn prompt(
             match validate(text.trim()) {
                 Ok(()) => true,
                 Err(message) => {
-                    check_content.update(cx, |c, cx| {
-                        c.error = Some(message);
-                        cx.notify();
+                    check_field.update(cx, |f, cx| {
+                        f.select_all(cx);
+                        f.refuse(message, window, cx);
                     });
-                    check_field.update(cx, |f, cx| f.select_all(cx));
-                    window.focus(&check_field.focus_handle(cx), cx);
                     false
                 }
             }

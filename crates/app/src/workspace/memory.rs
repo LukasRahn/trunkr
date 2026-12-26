@@ -869,26 +869,16 @@ impl MemoryPanel {
         if let Some(prefill) = prefill {
             title.update(cx, |f, cx| f.set_text(&prefill, cx));
         }
-        let form = cx.new(|_| NewNoteForm {
-            title: title.clone(),
-            description: description.clone(),
-            error: None,
-        });
+        let form =
+            cx.new(|_| NewNoteForm { title: title.clone(), description: description.clone() });
         let mut create = Choice::new("Create", ChoiceKind::Primary, true);
-        let (check_form, check_title) = (form.clone(), title.clone());
+        let check_title = title.clone();
         let check_slug = forced_slug.clone();
         create.validate = Some(std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
             let text = check_title.read(cx).text(cx).trim().to_owned();
-            let error = title_error(&text, check_slug.as_deref(), &taken);
-            let ok = error.is_none();
-            check_form.update(cx, |f, cx| {
-                f.error = error.map(Into::into);
-                cx.notify();
-            });
-            if !ok {
-                window.focus(&check_title.focus_handle(cx), cx);
-            }
-            ok
+            let Some(why) = title_error(&text, check_slug.as_deref(), &taken) else { return true };
+            check_title.update(cx, |title, cx| title.refuse(why, window, cx));
+            false
         }));
         let mut opts = DialogOptions::new(
             "New note",
@@ -1961,26 +1951,12 @@ fn rich_text(
 struct NewNoteForm {
     title: Entity<TextField>,
     description: Entity<TextField>,
-    error: Option<SharedString>,
 }
 
 impl Render for NewNoteForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::SPACE_SM))
-            .child(self.title.clone())
-            .child(self.description.clone())
-            .child(
-                div()
-                    .mb(px(tokens::SPACE_MD))
-                    .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.danger))
-                    .children(self.error.clone()),
-            )
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let form = div().flex().flex_col().gap(px(tokens::SPACE_SM)).mb(px(tokens::SPACE_LG));
+        form.child(self.title.clone()).child(self.description.clone())
     }
 }
 
