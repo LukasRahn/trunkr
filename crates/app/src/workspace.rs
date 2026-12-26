@@ -112,7 +112,7 @@ use trunkr_core::timers::{EscPair, EscPress};
 use trunkr_core::tree::{self, Node};
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::with_agent_sessions;
+use trunkr_pulse::agent_session::{Thread, with_agent_sessions};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
@@ -561,6 +561,8 @@ struct Open {
     settings_page: Option<settings::Cat>,
     /// The Ctrl+K picker.
     picker: Option<(Entity<Picker>, Subscription)>,
+    /// Where the title bar's search pill was drawn last.
+    picker_pill: Rc<Cell<Bounds<Pixels>>>,
     /// The prompt list (#355), for one pane.
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
     /// The workspace wizard.
@@ -663,18 +665,6 @@ impl Render for PaneDrag {
 }
 
 /// The chip that follows the pointer while a pane's header is dragged.
-/// Where the keys go once what had them is gone: to what is left around it in `view`, else to
-/// `view` itself, while that is on screen. The second is for a click whose press and release came
-/// between two frames: its button took the keys and went before it was ever drawn with them.
-fn keys_back(view: &FocusHandle, window: &mut Window, cx: &mut gpui::App) {
-    let Some(near) = window.focus_lost_restore_target(cx) else { return };
-    if view.contains(&near, window) {
-        window.focus(&near, cx);
-    } else if near.contains(view, window) {
-        window.focus(view, cx);
-    }
-}
-
 fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
     let t = *chrome(cx);
     div()
@@ -928,6 +918,7 @@ impl Workspace {
         this.refresh_missing(cx);
         Self::observe_app(window, cx);
         Self::watch_keys(window, cx);
+        this.watch_focus(window, cx);
         this.serve_agent_tools(window, cx);
         cx.default_global::<agent_asks::SshLog>();
         cx.spawn(async move |this, cx| {
@@ -1063,6 +1054,61 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Nothing typed goes nowhere. What had the keyboard can go while it has it (a message's
+    /// button, a field of the right panel, a control of a page): then what is left around it has
+    /// it, or else what the user looks at ([`Self::keys_home`]). The window itself does nothing
+    /// with a letter, so what comes to it (a dialog closed, its opener gone) goes on there too.
+    fn watch_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_focus_lost(window, |this, window, cx| {
+            let lost = window.focused(cx);
+            let near = window.focus_lost_restore_target(cx).filter(|near| *near != this.focus);
+            // After this frame: one that is being drawn takes no change of the focus into the next.
+            cx.defer_in(window, move |this, window, cx| {
+                if window.focused(cx) != lost {
+                    return;
+                }
+                match near {
+                    Some(near) => window.focus(&near, cx),
+                    None => this.keys_home(window, cx),
+                }
+            });
+        })
+        .detach();
+        cx.on_focus(&self.focus, window, |_, window, cx| {
+            cx.defer_in(window, |this, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.keys_home(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The keyboard to what the user looks at: Settings, the page that shows, else the middle. A
+    /// dialog and a card over the window keep it.
+    fn keys_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self.open.picker.is_some() || self.open.prompts.is_some();
+        if card || self.overlay.read(cx).dialog_count() > 0 {
+            return;
+        }
+        let settings = self.open.settings.as_ref().map(|(panel, _)| panel.focus_handle(cx));
+        match settings.or_else(|| self.page_focus(cx)) {
+            Some(focus) => window.focus(&focus, cx),
+            None => self.keys_to_panes(window, cx),
+        }
+    }
+
+    /// What of the page that shows takes the keyboard.
+    fn page_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        let page = self.page.clone()?;
+        let library = self.library.as_ref().filter(|_| self.on_library());
+        match library {
+            Some(library) => Some(library.focus_handle(cx)),
+            None if self.on_home() => Some(self.home.focus_handle(cx)),
+            None => Some(page.downcast::<crate::wizard::Wizard>().ok()?.focus_handle(cx)),
+        }
     }
 
     /// The documents with unsaved changes a quit would lose: the file in Files, the note being
@@ -1415,6 +1461,9 @@ impl Workspace {
         let profiles = ssh.map(|_| crate::config::ssh_profiles(cx)).unwrap_or_default();
         let ssh_connection = host_paste::profile_connection(ssh, &profiles);
         let by_line = self.agent_by_line(id, &launch, cx);
+        if let Some((at, session)) = launch.server_place().zip(launch.ssh_session.as_deref()) {
+            crate::servers::take_back(&at.profile, session, cx);
+        }
         let pane = Pane {
             view,
             launch,
@@ -1826,8 +1875,7 @@ impl Workspace {
 
     /// Starts the shell of pane `id` (or its ssh) on a thread of its own ([`start`]): the pane is
     /// there at once and its program comes when it runs. One that does not start or connect says
-    /// why in its place; one that cannot even do that (no pty) closes (logged). A browser pane
-    /// needs no shell, in any build.
+    /// why in its place. A browser pane needs no shell, in any build.
     fn start_pane(
         &mut self,
         id: PaneId,
@@ -1835,25 +1883,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_pane_on(id, launch, None, window, cx);
+        let waits = self.panes.get(&id).and_then(|pane| pane.agent.waits.clone());
+        self.start_pane_on(id, launch, None, waits, window, cx);
     }
 
-    /// [`Self::start_pane`]; with `on` its agent goes on with a conversation.
+    /// [`Self::start_pane`]; with `on` its agent goes on with a conversation, else with the one that
+    /// `waits`: whoever takes the old pane out first hands on what waited there.
     fn start_pane_on(
         &mut self,
         id: PaneId,
         mut launch: PaneLaunch,
         on: Option<failover::Continue>,
+        waits: Option<Thread>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.no_shell(id) {
             return;
         }
-        // A conversation that waited in the pane, or the one it is to go on with.
         let waited = match &on {
             Some(on) => on.waits(),
-            None => self.panes.get(&id).and_then(|pane| pane.agent.waits.clone()),
+            None => waits,
         };
         let again = on.is_none();
         // Whatever starts here, no other start is waited for any more.
@@ -2021,11 +2071,12 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The torn-off ones too, while they are still there.
+        self.end_there(&self.panes_in_tab(index), cx);
         self.take_back_detached(index, cx);
         let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
-        self.end_there(&closed, cx);
         for &id in &closed {
             self.forget_pane(id, cx);
         }
@@ -2380,9 +2431,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.open.picker.take().is_some() {
-            cx.notify();
-            return;
+        if let Some((picker, _)) = self.open.picker.as_ref() {
+            let picker = picker.clone();
+            return self.picker_closed(&picker, &PickerEvent::Closed(None), window, cx);
         }
         // One card over the window at a time; the keyboard goes back where the prompt list took
         // it from, so the picker gives it back there too.
@@ -2415,7 +2466,11 @@ impl Workspace {
                 (p.id, (mark, self.pane_state(p.id, cx)))
             })
             .collect();
-        picker.update(cx, |picker, cx| picker.set_marks(marks, cx));
+        let pill = self.open.picker_pill.clone();
+        picker.update(cx, |picker, cx| {
+            picker.set_marks(marks, cx);
+            picker.set_button(pill);
+        });
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);
         self.open.picker = Some((picker, events));
         cx.notify();
@@ -2766,15 +2821,16 @@ impl Workspace {
                 }
             }
             this.renaming = None;
-            // After Enter or Esc the keyboard goes back to a pane (the renamed one, or the active
-            // one for a tab). A click elsewhere already gave it to what was clicked, which keeps it.
+            // The keyboard goes back to a pane: the renamed one, or for a tab to where the user
+            // looks. Not from a click into what takes it, which keeps it.
             let kept = field.read(cx).focus_handle(cx).is_focused(window);
             if kept || window.focused(cx).is_none() {
-                let back = if let Renamed::Pane(pane) = what { pane } else { this.active };
-                this.activate(back, window, cx);
-            } else {
-                cx.notify();
+                match what {
+                    Renamed::Pane(pane) if this.page.is_none() => this.activate(pane, window, cx),
+                    _ => this.keys_home(window, cx),
+                }
             }
+            cx.notify();
         });
         self.renaming = Some(Rename { what, field, borrowed, in_strip: false, _done: done });
         cx.notify();
@@ -3048,6 +3104,9 @@ impl Render for Workspace {
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.browser_keys_back(None, cx);
             }))
+            // A press nothing took leaves the keyboard where it is: a look at a row, a folder or an
+            // empty place takes it from no terminal.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .relative()
             .size_full()
             .flex()

@@ -35,17 +35,34 @@ pub fn ask_conflict(
     cx: &mut App,
     then: impl FnOnce(Conflict, &mut Window, &mut App) + 'static,
 ) {
-    let mut opts = DialogOptions::new(
-        "File changed on disk",
-        vec![
-            Choice::new("Reload", ChoiceKind::Normal, Conflict::Reload),
-            Choice::new("Cancel", ChoiceKind::Normal, Conflict::Cancel),
-            Choice::new("Overwrite", ChoiceKind::Danger, Conflict::Overwrite),
-        ],
-    );
-    opts.body = Some(format!("“{name}” changed on disk since you opened it.").into());
-    opts.dismiss = 1;
-    opts.focus = 1;
+    ask_over(name, false, window, cx, then);
+}
+
+/// [`ask_conflict`]. `cut_off`: the user's own last save broke off, so the text in the editor may be
+/// the only whole one, and nothing is loaded over it.
+pub fn ask_over(
+    name: &str,
+    cut_off: bool,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(Conflict, &mut Window, &mut App) + 'static,
+) {
+    let mut choices = vec![
+        Choice::new("Reload", ChoiceKind::Normal, Conflict::Reload),
+        Choice::new("Cancel", ChoiceKind::Normal, Conflict::Cancel),
+        Choice::new("Overwrite", ChoiceKind::Danger, Conflict::Overwrite),
+    ];
+    let (title, body) = if cut_off {
+        choices.remove(0);
+        ("Your last save was cut off", format!("“{name}” has other text on the server now."))
+    } else {
+        ("File changed on disk", format!("“{name}” changed on disk since you opened it."))
+    };
+    let cancel = choices.len() - 2;
+    let mut opts = DialogOptions::new(title, choices);
+    opts.body = Some(body.into());
+    opts.dismiss = cancel;
+    opts.focus = cancel;
     opts.width = 500.0;
     open_dialog(window, cx, opts, then);
 }

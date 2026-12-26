@@ -224,15 +224,13 @@ impl BrowserPane {
         cx.notify();
     }
 
-    /// Takes over the pop-up's address, once it is of the page it shows: the engine names one
-    /// that is still on its way there too, over what the opener has written.
+    /// Takes over the pop-up's address, once it is of the page it shows, not of what the opener
+    /// has written.
     #[cfg(page)]
     fn read_popup(&mut self) {
         let Some(popup) = self.popup.as_ref().filter(|popup| popup.settled) else { return };
-        let Some(page) = &popup.page else { return };
-        let (Some(state), committed) = (page.state(), page.committed()) else { return };
-        let same = |url: &&str| host_of(url) == host_of(&committed);
-        let url = Some(state.url.as_str()).filter(same).and_then(|url| self.address_of(url));
+        let Some(state) = popup.page.as_ref().and_then(|page| page.state()) else { return };
+        let url = state.own_url().and_then(|url| self.address_of(url));
         if let (Some(url), Some(popup)) = (url, &mut self.popup) {
             popup.shown.url = url;
         }

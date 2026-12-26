@@ -133,7 +133,8 @@ impl Git {
 
         let mut look = Look::new(Path::new(&path), Path::new(&rows[0].entry.path));
         self.look_at_index(&at, &mut look, &mut check)?;
-        check.submodules |= self.is_there(&format!("{}/modules", at.git_dir.display()));
+        let modules = format!("{}/modules", at.git_dir.display());
+        check.submodules |= self.is_there(&modules, None).unwrap_or(true);
         check.force |= check.submodules;
         for name in self.ignored(&path, &mut look)? {
             match at.disk {

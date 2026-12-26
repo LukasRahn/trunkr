@@ -157,6 +157,8 @@ impl Workspace {
             .id(id)
             .debug_selector(move || id.into())
             .occlude()
+            .relative()
+            .child(pill_probe(&self.open.picker_pill))
             .flex()
             .flex_none()
             .items_center()
@@ -666,8 +668,8 @@ fn notice_place(pill: Bounds<Pixels>, width: f32) -> (f32, f32, f32) {
     (left, f32::from(pill.bottom()) + NOTICE_GAP, arrow)
 }
 
-/// Where the update pill lies, for its card: a new place draws the window again, so the card,
-/// built before the title bar is laid out, follows in the next frame.
+/// Where a pill lies: the update's for its card, the search's for the picker. A new place draws the
+/// window again, so the card, built before the title bar is laid out, follows in the next frame.
 fn pill_probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> gpui::Canvas<()> {
     let cell = cell.clone();
     canvas(
@@ -868,8 +870,8 @@ mod tests {
         assert_eq!(tip(cx), None, "a press leaves the tooltip over what it opens");
     }
 
-    /// #986: the title bar's search pill opens Ctrl+K; in a narrow window it is the icon, which
-    /// opens it too.
+    /// #986: the title bar's search pill opens Ctrl+K and a second click closes it; in a narrow
+    /// window it is the icon, which does the same.
     #[gpui::test]
     fn the_search_pill_opens_ctrl_k_and_shrinks_to_an_icon(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
@@ -882,9 +884,10 @@ mod tests {
             cx.simulate_click(at.center(), gpui::Modifiers::none());
             cx.run_until_parked();
             cx.update(|_, cx| assert!(view.read(cx).open.picker.is_some(), "no Ctrl+K at {width}"));
-            cx.update(|window, cx| {
-                view.update(cx, |ws, cx| ws.open_picker(&Default::default(), window, cx))
-            });
+            draw(cx);
+            cx.simulate_click(at.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(view.read(cx).open.picker.is_none(), "it stays at {width}"));
         }
         assert_eq!(widths, [header_fit::SEARCH_PILL, header_fit::SEARCH_ICON]);
     }

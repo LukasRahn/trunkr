@@ -392,8 +392,8 @@ impl GitPanel {
         let (this, epoch) = (cx.weak_entity(), self.epoch);
         open_dialog(window, cx, ask, move |say, window, cx| {
             let _ = this.update(cx, |this, cx| match say {
-                _ if this.epoch != epoch => {}
                 Say::Stay => {}
+                _ if this.epoch != epoch => this.tell_moved(window, cx),
                 Say::Keep => this.ask_new_branch(window, cx),
                 Say::Leave => this.switch_now(to, true, window, cx),
             });

@@ -335,19 +335,13 @@ impl Page {
         self.guard().frames_others()
     }
 
-    /// The address of the page shown, by what came: a script never changes its host.
-    pub fn committed(&self) -> String {
-        self.guard().page()
-    }
-
     /// Loads `url`, which the user typed or picked and the caller has judged
     /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.guard().ask(url, zone);
-        let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
-            log::error!("browser pane: no URL in {url:?}");
-            return;
-        };
+        // Of its bytes, as WebKit makes one: before macOS 14 a text with a `|` or `{` gives none.
+        let bytes = NSData::with_bytes(url.as_bytes());
+        let address = NSURL::URLWithDataRepresentation_relativeToURL(&bytes, None);
         unsafe { self.view.loadRequest(&NSURLRequest::requestWithURL(&address)) };
     }
 
@@ -514,6 +508,7 @@ impl Page {
             let url = self.view.URL().and_then(|u| u.absoluteString());
             Some(PageState {
                 url: url.map(|u| u.to_string()).unwrap_or_default(),
+                committed: self.guard().page(),
                 title: self.view.title().map(|t| t.to_string()).unwrap_or_default(),
                 can_back: self.view.canGoBack(),
                 can_forward: self.view.canGoForward(),
@@ -693,7 +688,7 @@ fn rule_then_ready(
     unsafe {
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
             Some(&NSString::from_str(RULES)),
-            Some(&NSString::from_str(&webkit_rules())),
+            Some(&NSString::from_str(&webkit_rules(false))),
             Some(&done),
         );
     }
@@ -1012,7 +1007,7 @@ impl DelegateIvars {
     /// The load ended with `error`.
     fn failed(&self, error: &NSError) {
         match load_error(error) {
-            Some(error) => self.guard.send(PageEvent::Loaded(Err(error))),
+            Some(error) => self.guard.failed(error),
             None if self.is_file.take() => self.guard.was_file(),
             None => self.guard.stopped(),
         }
@@ -1286,7 +1281,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn crashed(&self, _view: &WKWebView) {
             self.ivars().load.set(null());
-            self.ivars().guard.send(PageEvent::Loaded(Err(LoadError::Crashed)));
+            self.ivars().guard.failed(LoadError::Crashed);
         }
     }
 

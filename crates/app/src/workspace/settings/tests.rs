@@ -1507,6 +1507,11 @@ fn a_search_scrolls_a_row_below_the_fold_into_view(cx: &mut gpui::TestAppContext
     let spot = |cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| cx.global::<Spots>().at.borrow().get("set-keys-reset").copied())
     };
+    // The way back is there while a shortcut is the user's own.
+    cx.update(|_, cx| {
+        assert!(hits("reset all", cx).is_empty());
+        set_setting(cx, "keybindings", json!({"new-tab": "Alt+N"}));
+    });
     cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
     draw(cx);
     let view_box = cx.update(|_, cx| panel.read(cx).scroll.bounds());

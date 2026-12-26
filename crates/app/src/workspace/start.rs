@@ -114,7 +114,8 @@ impl Workspace {
 
     /// The start of pane `id` came back (`None`: its thread ended without a word, a panic): its
     /// shell goes into the pane if that still shows `view`, else it ends here with its program,
-    /// its holder too unless the app quits. One that could not even say why closes the pane.
+    /// its holder too unless the app quits. One that could not even say why stays with Retry: closed,
+    /// what runs on for it on a server could not be reached any more.
     fn shell_started(
         &mut self,
         id: PaneId,
@@ -138,9 +139,13 @@ impl Workspace {
             Ok(shell) => shell,
             Err(e) => {
                 log::error!("pane {id} did not start: {e}");
-                // Its askpass lease and its relay capture go with it.
-                self.close_pane(id, window, cx);
-                return;
+                let Some(pane) = self.panes.get_mut(&id) else { return };
+                pane.refusal = Some("Could not start".into());
+                pane.agent.not_started();
+                return match pane.launch.ssh {
+                    Some(_) => self.ssh_exited(id, cx),
+                    None => self.shell_exited(id, cx),
+                };
             }
         };
         if let Some(pid) = shell.pid() {
@@ -529,6 +534,40 @@ mod tests {
             cx.update(|_, cx| view.read(cx).starts.under_way.is_empty())
         });
         assert!(cx.update(|_, cx| !view.read(cx).is_live(1)), "running once its start is back");
+    }
+
+    /// Not even a terminal to be had here: the pane stays and says so, with Retry. Closed, it would
+    /// take the agent along that runs on for it on a server.
+    #[gpui::test]
+    fn a_pane_that_cannot_start_at_all_stays(cx: &mut TestAppContext) {
+        let (view, cx, _dir, _held) = setup(cx, None);
+        let there = trunkr_core::server_place::ServerPlace::new("a", "/srv/api").unwrap();
+        let there =
+            PaneLaunch { ssh_session: Some("abcd1234".into()), ..PaneLaunch::on_server(&there) };
+        cx.update(|_, cx| {
+            let config = &mut cx.global_mut::<AppConfig>().0.config;
+            let profile = json!([{"id": "a", "name": "Box", "host": "box.example"}]);
+            config.insert("sshProfiles".into(), profile);
+            view.update(cx, |ws, _| {
+                ws.starts.on_thread = Some(Arc::new(|_, _, _| Err("no pty".into())))
+            });
+        });
+        for launch in [there, PaneLaunch::default()] {
+            let session = launch.ssh_session.clone();
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| ws.start_pane(1, launch, window, cx));
+            });
+            until(cx, "its start is back", |cx| {
+                cx.update(|_, cx| view.read(cx).starts.under_way.is_empty())
+            });
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                assert_eq!(ws.panes[&1].launch.ssh_session, session);
+                assert!(!ws.is_live(1));
+                assert_eq!(ws.panes[&1].refusal.as_deref(), Some("Could not start"));
+                assert!(ws.ssh_ended_look(1).is_some(), "there is no Retry");
+            });
+        }
     }
 
     /// Waits, without running the window, until `entry` is in the log: what a start's thread

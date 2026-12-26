@@ -73,7 +73,7 @@ fn head(here: &Checkout) -> String {
 }
 
 fn open(here: &Checkout) -> Option<Operation> {
-    here.git.operation(&here.at)
+    here.git.operation(&here.at).unwrap()
 }
 
 fn row(here: &Checkout, path: &str) -> Entry {

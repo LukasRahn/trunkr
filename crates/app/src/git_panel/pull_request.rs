@@ -129,6 +129,10 @@ pub(super) struct Here {
 /// A branch of a checkout, by [`RepoAt::key`] and its name.
 pub(super) type Key = (String, String);
 
+/// A branch something is done for, and the disk its checkout is on: that one's gh does it, whatever
+/// is on screen by then.
+pub(super) type Target = (Key, Disk);
+
 impl Here {
     fn key(&self) -> Option<Key> {
         Some((self.at.key(), self.branch.clone()?))
@@ -152,7 +156,7 @@ pub(super) enum PullOut {
     /// Publish the branch, or push what is new on it.
     Push,
     /// The same, and then go on with a new pull request ([`PullRequests::pushed`]).
-    PushFirst(Key),
+    PushFirst(Target),
     /// The log of a check, over the panes.
     Log(Box<PullRequest>, Check),
     /// Which agent is meant? Then [`PullRequests::gather`].
@@ -559,18 +563,24 @@ impl PullRequests {
         .detach();
     }
 
+    /// The branch on screen.
+    fn target(&self) -> Option<Target> {
+        let here = self.here.as_ref()?;
+        Some((here.key()?, here.at.disk.clone()))
+    }
+
     /// Runs `work` at GitHub for the branch `key`, one step at a time for each. `done` gets what it
     /// brought, and whether that branch is still the one on screen.
     fn start<T: Send + 'static>(
         &mut self,
-        key: Key,
+        (key, disk): Target,
         does: Does,
         what: &'static str,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Gh) -> Result<T, Trouble> + Send + 'static,
         done: impl FnOnce(&mut Self, &Key, T, bool, &mut Context<Self>) + 'static,
     ) {
-        let Some(gh) = self.here.as_ref().map(|here| gh_on(&here.at.disk, cx)) else { return };
+        let gh = gh_on(&disk, cx);
         self.kept.entry(key.clone()).or_default().does = Some(does);
         cx.emit(PullOut::Begins);
         cx.notify();
@@ -604,9 +614,11 @@ impl PullRequests {
 
     /// "Create pull request": what is not pushed yet goes first.
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(here), Some(key), None) = (&self.here, self.key(), self.does()) else { return };
+        let (Some(here), Some(target), None) = (&self.here, self.target(), self.does()) else {
+            return;
+        };
         let to_push = here.to_push();
-        let Some(kept) = self.kept.get_mut(&key).filter(|kept| kept.blank().is_some()) else {
+        let Some(kept) = self.kept.get_mut(&target.0).filter(|kept| kept.blank().is_some()) else {
             return;
         };
         let Some(form) = &kept.form else { return };
@@ -616,33 +628,34 @@ impl PullRequests {
             return;
         }
         if to_push == 0 {
-            return self.make(key, cx);
+            return self.make(target, cx);
         }
         kept.does = Some(Does::Push);
         cx.notify();
-        cx.emit(PullOut::PushFirst(key));
+        cx.emit(PullOut::PushFirst(target));
     }
 
     /// The push for a new pull request is over.
-    pub(super) fn pushed(&mut self, key: Key, worked: bool, cx: &mut Context<Self>) {
-        if let Some(kept) = self.kept.get_mut(&key).filter(|kept| kept.does == Some(Does::Push)) {
+    pub(super) fn pushed(&mut self, target: Target, worked: bool, cx: &mut Context<Self>) {
+        let kept = self.kept.get_mut(&target.0);
+        if let Some(kept) = kept.filter(|kept| kept.does == Some(Does::Push)) {
             kept.does = None;
             if worked {
-                self.make(key, cx);
+                self.make(target, cx);
             }
         }
         cx.notify();
     }
 
-    fn make(&mut self, key: Key, cx: &mut Context<Self>) {
-        let Some(kept) = self.kept.get(&key) else { return };
+    fn make(&mut self, target: Target, cx: &mut Context<Self>) {
+        let Some(kept) = self.kept.get(&target.0) else { return };
         let (Some(blank), Some(form)) = (kept.blank().cloned(), kept.form.clone()) else { return };
         let New { title, text, base, draft } = form.new;
         let new = New { title: title.trim().to_owned(), text, base, draft };
         let (rules, began) = (blank.rules.clone(), mono_ms());
         let work = move |gh: &Gh| gh.create(&blank, &new, &Watch::default());
         self.start(
-            key,
+            target,
             Does::Create,
             "Pull request",
             cx,
@@ -677,7 +690,7 @@ impl PullRequests {
 
     /// Asks about the pull request as it is on screen, and merges that one.
     fn ask_merge(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(key), None) = (self.key(), self.does()) else { return };
+        let (Some(target), None) = (self.target(), self.does()) else { return };
         let Some(pull) = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone()) else {
             return;
         };
@@ -691,18 +704,18 @@ impl PullRequests {
         let this = cx.weak_entity();
         agree(window, cx, title, body, name, "Cancel", move |yes, _, cx| {
             if yes {
-                let _ = this.update(cx, |this, cx| this.merge(key, pull, way, cx));
+                let _ = this.update(cx, |this, cx| this.merge(target, pull, way, cx));
             }
         });
     }
 
-    fn merge(&mut self, key: Key, pull: PullRequest, way: Way, cx: &mut Context<Self>) {
-        if self.kept.get(&key).is_none_or(|kept| kept.does.is_some()) {
+    fn merge(&mut self, target: Target, pull: PullRequest, way: Way, cx: &mut Context<Self>) {
+        if self.kept.get(&target.0).is_none_or(|kept| kept.does.is_some()) {
             return;
         }
         let (number, began) = (pull.number, mono_ms());
         let work = move |gh: &Gh| gh.merge(&pull, way);
-        self.start(key, Does::Merge, "Merge", cx, work, move |_, _, taken, here, cx| {
+        self.start(target, Does::Merge, "Merge", cx, work, move |_, _, taken, here, cx| {
             let said = match taken {
                 Taken::Merged => format!("Merged #{number}"),
                 Taken::Queued => format!("Sent #{number} to the merge queue"),
@@ -714,11 +727,11 @@ impl PullRequests {
 
     /// "Ready for review".
     fn finish(&mut self, cx: &mut Context<Self>) {
-        let (Some(key), None) = (self.key(), self.does()) else { return };
+        let (Some(target), None) = (self.target(), self.does()) else { return };
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
         let (pull, began) = (shown.pull.clone(), mono_ms());
         let work = move |gh: &Gh| gh.finish_draft(&pull);
-        self.start(key, Does::Finish, "Pull request", cx, work, move |_, _, (), here, cx| {
+        self.start(target, Does::Finish, "Pull request", cx, work, move |_, _, (), here, cx| {
             let said = "Ready for review".to_owned();
             cx.emit(PullOut::Worked { what: "Pull request", said, began, here })
         });
@@ -726,10 +739,10 @@ impl PullRequests {
 
     /// Runs again what failed in the run of `job`.
     pub(super) fn again(&mut self, pull: &PullRequest, job: Job, cx: &mut Context<Self>) {
-        let (Some(key), None) = (self.key(), self.does()) else { return };
+        let (Some(target), None) = (self.target(), self.does()) else { return };
         let (repository, began) = (pull.repository.clone(), mono_ms());
         let work = move |gh: &Gh| gh.run_again(&repository, job);
-        self.start(key, Does::Again(job.run), "Checks", cx, work, move |_, _, (), here, cx| {
+        self.start(target, Does::Again(job.run), "Checks", cx, work, move |_, _, (), here, cx| {
             let said = "Runs again".to_owned();
             cx.emit(PullOut::Worked { what: "Checks", said, began, here })
         });
@@ -737,7 +750,7 @@ impl PullRequests {
 
     /// Fetches the logs of the checks that failed, for the agent in `pane`.
     pub(super) fn gather(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        let (Some(key), None) = (self.key(), self.does()) else { return };
+        let (Some(target), None) = (self.target(), self.does()) else { return };
         let Some(pull) = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone()) else {
             return;
         };
@@ -757,7 +770,7 @@ impl PullRequests {
             }
             Ok(failures(pull.number, &pull.branch, &failed, &logs))
         };
-        self.start(key, Does::Logs, "Send failures", cx, work, move |_, _, text, _, cx| {
+        self.start(target, Does::Logs, "Send failures", cx, work, move |_, _, text, _, cx| {
             cx.emit(PullOut::Tell(pane, text))
         });
     }
@@ -848,7 +861,7 @@ impl GitPanel {
     pub(super) fn hear_pull(&mut self, out: &PullOut, window: &mut Window, cx: &mut Context<Self>) {
         match out {
             PullOut::Push => self.push(Shows::Line, window, cx),
-            PullOut::PushFirst(key) => self.push_first(key.clone(), window, cx),
+            PullOut::PushFirst(target) => self.push_first(target.clone(), window, cx),
             PullOut::Log(pull, check) => self.show_log((**pull).clone(), check.clone(), cx),
             PullOut::Agent => self.with_agent(open_dropdown, window, cx, |this, pane, _, cx| {
                 this.pulls.update(cx, |pulls, cx| pulls.gather(pane, cx))
@@ -880,17 +893,17 @@ impl GitPanel {
     }
 
     /// Pushes the branch for a new pull request, which is made once that worked.
-    fn push_first(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.may_change(window, cx).filter(|at| at.key() == key.0);
+    fn push_first(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.may_change(window, cx).filter(|at| at.key() == target.0.0);
         let standing = self.open().map(|open| open.standing.clone()).unwrap_or_default();
         let (Some(at), Some(to), Some(branch)) = (at, standing.target, standing.branch) else {
-            return self.pulls.update(cx, |pulls, cx| pulls.pushed(key, false, cx));
+            return self.pulls.update(cx, |pulls, cx| pulls.pushed(target, false, cx));
         };
         let (watch, set_upstream) = (Watch::default(), standing.set_upstream);
         let job = Step::watched(Shows::Line, "Pushing\u{2026}", &watch);
         let work = move |git: &Git, at: &RepoAt| git.push(at, &branch, &to, set_upstream, &watch);
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            this.pulls.update(cx, |pulls, cx| pulls.pushed(key, done.is_ok(), cx));
+            this.pulls.update(cx, |pulls, cx| pulls.pushed(target, done.is_ok(), cx));
             if let Err(why) = done {
                 this.failed("Push", why, here, window, cx);
             }

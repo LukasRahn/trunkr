@@ -191,10 +191,18 @@ pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many files [`open`] was asked for on this thread.
+    pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Opens a file without following a link and without waiting, and only when the handle shows a plain
 /// one: it may have been swapped since it was looked at (a FIFO would hold the open, and with it every
 /// pane's git).
 pub(crate) fn open(path: &Path) -> Result<fs::File, Unsafe> {
+    #[cfg(test)]
+    OPENED.set(OPENED.get() + 1);
     let mut open = fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]

@@ -122,17 +122,17 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     plain(&dir, &["switch", "-q", "main"]);
     fs::write(dir.join("a.txt"), "mine\n").unwrap();
     plain(&dir, &["commit", "-qam", "mine"]);
-    assert_eq!(git.operation(&at), None);
+    assert_eq!(git.operation(&at), Ok(None));
     let merge = || git.merge(&at, "main", "refs/heads/other");
     assert_eq!(merge(), Ok(Ended::Stopped(None)));
-    let open = git.operation(&at).unwrap();
+    let open = git.operation(&at).unwrap().unwrap();
     assert_eq!(open.kind, Kind::Merge);
     let row = changes(&git, &at).entries.remove(0);
     let resolve = |choice| git.resolve(&at, &row, choice, false);
     assert_eq!(resolve(Choice::Ours), Err("Does not work on a server yet".into()));
     assert_eq!(resolve(Choice::AsItIs), Ok(Resolved::MarksLeft));
     assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));
-    assert_eq!(git.operation(&at), None);
+    assert_eq!(git.operation(&at), Ok(None));
     merge().unwrap();
     fs::write(dir.join("a.txt"), "mine\n").unwrap();
     assert_eq!(resolve(Choice::AsItIs), Ok(Resolved::Done));
@@ -158,7 +158,7 @@ fn what_git_is_in_the_middle_of_is_read_from_its_own_words() {
     plain(&dir, &["add", "."]);
     plain(&dir, &["commit", "-qm", "more"]);
     plain(&dir, &["rebase", "main"]);
-    let rebase = git.operation(&at).unwrap();
+    let rebase = git.operation(&at).unwrap().unwrap();
     assert_eq!((rebase.kind, rebase.branch.as_deref()), (Kind::Rebase, Some("it's")));
     assert_eq!(rebase.step, Some((1, 2)));
     fs::write(dir.join("a.txt"), "both\n").unwrap();
@@ -166,7 +166,7 @@ fn what_git_is_in_the_middle_of_is_read_from_its_own_words() {
     assert_eq!(git.go(&at, &rebase, Go::On), Ok(Ended::Done));
     for (step, kind) in [("cherry-pick", Kind::CherryPick), ("revert", Kind::Revert)] {
         plain(&dir, &[step, "main~"]);
-        let open = git.operation(&at).unwrap();
+        let open = git.operation(&at).unwrap().unwrap();
         assert_eq!(open.kind, kind);
         assert!(plain(&dir, &["rev-parse", "main~"]).starts_with(&open.id) && !open.id.is_empty());
         assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));

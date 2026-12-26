@@ -786,7 +786,16 @@ impl GitPanel {
                 return None;
             }
         };
-        let merging = found.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
+        let was = match &mut self.state {
+            State::Open(open) if open.at == found.at => {
+                Some((open.operation.take(), open.stale.is_some()))
+            }
+            _ => None,
+        };
+        let (operation, back) = was.unwrap_or_default();
+        // git did not say: what it said last.
+        let operation = found.operation.unwrap_or(operation);
+        let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
         let draft = self.drafts.entry(found.at.key()).or_default();
         if let Some(why) = draft.follow(&found.changes.status.oid, merging, found.merge_message) {
             self.problem.set(why);
@@ -806,7 +815,7 @@ impl GitPanel {
             at: found.at,
             changes: found.changes,
             counts,
-            operation: found.operation,
+            operation,
             standing,
             fetched: found.fetched,
             stale: None,
@@ -819,7 +828,11 @@ impl GitPanel {
         self.follow_diff(cx);
         self.follow_parts(cx);
         // A step of the panel's own may have moved a ref the status says nothing of.
-        self.history.update(cx, |history, cx| history.check(cx));
+        self.history.update(cx, |history, cx| history.follow_status(cx));
+        if back {
+            // What it asked meanwhile got no answer either.
+            self.pulls.update(cx, |pulls, cx| pulls.hint(cx));
+        }
         self.clean_discarded(&ask.0, cx);
         cx.notify();
         Some(ask)
@@ -1056,13 +1069,18 @@ impl GitPanel {
         true
     }
 
-    /// Whether a row of a menu still counts: it is about the checkout that was on screen when it
-    /// opened, and the tab goes along with an agent that moves to another one.
+    /// Whether a row of a menu or the yes to a question still counts: it is about the checkout that
+    /// was on screen when that came up, and the tab goes along with an agent that moves to another
+    /// one.
     fn still_at(&self, at: &RepoAt, window: &Window, cx: &mut App) -> bool {
         if !self.is_at(at) {
-            self.tell(Err("Another folder shows by now"), window, cx);
+            self.tell_moved(window, cx);
         }
         self.is_at(at)
+    }
+
+    fn tell_moved(&self, window: &Window, cx: &mut App) {
+        self.tell(Err("Another folder shows by now"), window, cx);
     }
 
     /// Runs `go` in the checkout `at`, after a question while an agent works in it. `what`: what it
@@ -1084,7 +1102,7 @@ impl GitPanel {
         confirm(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
-                    if this.is_at(&at) {
+                    if this.still_at(&at, window, cx) {
                         go(this, window, cx);
                     }
                 });

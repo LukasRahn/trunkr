@@ -480,7 +480,7 @@ const ADDRESSES_AT_ONCE: usize = 4;
 
 /// An address's test: asked for its tools with its opened keys and its sign-in's token, as the helper
 /// would send them. A token it refuses is renewed once, as the helper does it too; after that the
-/// user has to sign in.
+/// user has to sign in, unless the server says that it knows the token and refuses all the same.
 fn test_address(
     url: &str,
     server: &Server,
@@ -507,14 +507,18 @@ fn test_address(
     };
     let verdict = test_at(&first);
     let signed = server.signs_in() && sign_ins.is_some_and(|all| all.has(&server.id));
-    if !signed || verdict != Verdict::Refused {
+    let Verdict::Refused(why) = &verdict else { return verdict };
+    if !signed {
         return verdict;
     }
+    let refused = |why: &Option<String>| why.clone().map_or(Verdict::SignIn, Verdict::Failed);
     match address(&library::spawn_args_refused(&server.id, &first.headers)) {
         Ok(next) => match test_at(&next) {
-            Verdict::Refused => Verdict::SignIn,
+            Verdict::Refused(why) => refused(&why),
             verdict => verdict,
         },
+        // A token that was renewed a moment ago is not renewed again: the sign-in is still there.
+        Err(Verdict::SignIn) if address(&library::spawn_args(&server.id)).is_ok() => refused(why),
         Err(verdict) => verdict,
     }
 }
@@ -536,7 +540,7 @@ fn test_program(server: &Server, npx: &Path, open: &dyn Fn(&str) -> Option<Strin
     // Switched off or for some projects alone, it is tested all the same.
     let without = |_: &Server, _: Option<&str>| Access::Without;
     let told = told(server, &library::spawn_args(&server.id), npx, open, without);
-    let Some(Spawn::Program { command, args, env, listed }) =
+    let Some(Spawn::Program { command, args, env, listed, .. }) =
         library::parse_spawn(&told.text).filter(|_| !told.is_error)
     else {
         return Verdict::Failed(probe::one_line(&told.text));

@@ -149,6 +149,7 @@ pub struct Watch(Arc<Watched>);
 struct Watched {
     cancel: AtomicBool,
     line: Mutex<String>,
+    began: Mutex<Option<Instant>>,
 }
 
 impl Watch {
@@ -165,6 +166,16 @@ impl Watch {
     /// ([`one_line`]). Empty before the first, and for a call on a server.
     pub fn line(&self) -> String {
         self.0.line.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// A call on a server, which waited for its turn, runs from now on.
+    pub fn begins(&self) {
+        *self.0.began.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// When the last call that had to wait for its turn began.
+    pub(crate) fn began(&self) -> Option<Instant> {
+        *self.0.began.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn said(&self, line: &[u8]) {

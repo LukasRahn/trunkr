@@ -191,6 +191,43 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("button:pull-merge").is_none());
 }
 
+/// The push that goes first takes a while, and the user looks at something else by then: the pull
+/// request is made all the same, by the gh of the disk its branch is on.
+#[gpui::test]
+fn a_pull_request_is_made_for_the_branch_it_was_asked_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let [plain] = &folders(&dir, ["plain"]);
+    let hub = at_github(all, cx);
+    let [shop, far, _] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    commit(shop, "b.txt", "c\n", "More");
+    let (view, cx) = tabs_in(&[shop, plain], cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    click("git-part-pull", cx);
+    click("pull-title", cx);
+    asked(&hub);
+    let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(enter).unwrap(), cx);
+    });
+    // The push has begun, and nothing of it has run yet.
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            ws.select_tab_of(2, window, cx);
+            let context = ws.side_context(SideTab::Git);
+            let panel = ws.git_panel.clone().unwrap();
+            panel.update(cx, |panel, cx| panel.set_context(&context, window, cx));
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(says(&view, cx), ["Not a git repository"]);
+    assert_eq!(git(far, &["rev-parse", "login"]), head(shop), "it was pushed");
+    assert_eq!(asked(&hub)[..1], ["pr create"]);
+}
+
 /// What the user wrote is not lost: not to what is committed, not to a branch looked at meanwhile,
 /// not to a step that fails.
 #[gpui::test]

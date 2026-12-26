@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::js::{js_space, js_truthy};
 use crate::names::{OLD_TMUX_PREFIX, TMUX_PREFIX};
-use crate::ssh::{self, is_valid_session_id};
+use crate::ssh::{self, PROGRAM_FOLDERS, is_valid_session_id};
 use crate::ssh_guard::{last_visible_line, strip_terminal_noise};
 
 /// One-off calls have no terminal: BatchMode makes ssh fail instead of asking (a profile that logs
@@ -93,12 +93,13 @@ fn exec_args(
 /// ("no server running" is no error), so a failed ssh always means the connection failed, never
 /// the query.
 pub fn list_args(p: &Value, key_exists: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
-    let remote = concat!(
-        "sh -c 'command -v tmux >/dev/null 2>&1 || { echo trunkr:no-tmux; exit 0; }; ",
-        "tmux ls -F \"#{session_name} #{session_created} #{session_attached}\" 2>/dev/null; ",
-        "exit 0'"
+    let remote = format!(
+        "sh -c 'PATH=$PATH:{PROGRAM_FOLDERS}; \
+         command -v tmux >/dev/null 2>&1 || {{ echo {NO_TMUX_MARKER}; exit 0; }}; \
+         tmux ls -F \"#{{session_name}} #{{session_created}} #{{session_attached}}\" \
+         2>/dev/null; exit 0'"
     );
-    exec_args(p, remote, key_exists)
+    exec_args(p, &remote, key_exists)
 }
 
 /// A session of ours on a host.
@@ -184,7 +185,9 @@ pub fn kill_args(
         return Err("A pane still uses this terminal".into());
     }
     let name = session_name(id, former);
-    let remote = format!("sh -c 'tmux kill-session -t {name} 2>/dev/null; exit 0'");
+    let remote = format!(
+        "sh -c 'PATH=$PATH:{PROGRAM_FOLDERS}; tmux kill-session -t {name} 2>/dev/null; exit 0'"
+    );
     exec_args(p, &remote, key_exists)
 }
 
@@ -294,7 +297,9 @@ mod tests {
         assert_eq!(
             args[n - 1],
             concat!(
-                "sh -c 'command -v tmux >/dev/null 2>&1 || { echo trunkr:no-tmux; exit 0; }; ",
+                "sh -c 'PATH=$PATH:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:",
+                "/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin; ",
+                "command -v tmux >/dev/null 2>&1 || { echo trunkr:no-tmux; exit 0; }; ",
                 "tmux ls -F \"#{session_name} #{session_created} #{session_attached}\" ",
                 "2>/dev/null; exit 0'"
             )
@@ -378,7 +383,10 @@ mod tests {
             assert_eq!(args[..EXEC_ARGS.len()], EXEC_ARGS);
             assert_eq!(
                 args.last().unwrap(),
-                &format!("sh -c 'tmux kill-session -t {prefix}gone1234 2>/dev/null; exit 0'")
+                &format!(
+                    "sh -c 'PATH=$PATH:{PROGRAM_FOLDERS}; \
+                     tmux kill-session -t {prefix}gone1234 2>/dev/null; exit 0'"
+                )
             );
         }
     }

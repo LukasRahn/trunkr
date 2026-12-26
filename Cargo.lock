@@ -6512,6 +6512,7 @@ name = "trunkr_account"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "log",
  "ring",
  "serde_json",
  "tempfile",
@@ -6618,10 +6619,12 @@ name = "trunkr_mcp"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "serde_json",
  "trunkr_core",
  "ureq",
  "url",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

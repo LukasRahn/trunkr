@@ -426,57 +426,87 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let place = target.place.clone();
-        if self.is_removing(&place.folder) || self.is_used_from_outside(&target, cx) {
+        let folder = target.place.folder.clone();
+        if self.is_removing(&folder) || self.is_used_from_outside(&target, cx) {
             return;
         }
-        // An agent opened a pane there while the question was up, or a file was typed into.
-        let now = self.shown_now(&target, shown.check.clone(), cx);
-        let new = now.panes.iter().any(|pane| !shown.panes.contains(pane));
-        if new || (now.unsaved.is_some() && now.unsaved != shown.unsaved) {
-            return self.ask_removal(target, now.check, window, cx);
+        // The question may have been up for long.
+        if !self.is_reachable(&folder) {
+            return flash_refused(window, cx, NOT_CONNECTED);
         }
-        self.mark_removing(&place.folder, Some("Removing\u{2026}"), true, cx);
-        if let Some(files) = self.files.clone() {
-            files.update(cx, |files, cx| files.forget_in(&place.folder, cx));
+        if let Some(check) = self.found_more(&target, &shown, cx) {
+            return self.ask_removal(target, check, window, cx);
         }
-        let programs =
-            shown.panes.iter().filter_map(|pane| self.panes.get(pane)?.view.read(cx).pid());
-        let programs: Vec<(u32, u64)> = programs.filter_map(peer::root).collect();
-        // On a server they end with their terminals there, not with the ssh of their panes.
+        self.mark_removing(&folder, Some("Removing\u{2026}"), true, cx);
+        // On a server they end with their terminals there, not with the ssh of their panes. Their
+        // tabs know those, so they stay until each has ended: git would remove the folder under an
+        // agent at work.
         let there = shown.panes.iter().filter_map(|pane| {
             let launch = &self.panes.get(pane)?.launch;
             Some((launch.server_place()?.profile, launch.ssh_session.clone()?))
         });
         let there: Vec<(String, String)> = there.collect();
-        let ends: Vec<Task<bool>> = there
-            .into_iter()
-            .map(|(profile, session)| servers::end_terminal(&profile, &session, cx))
-            .collect();
-        self.close_place(&target.place, window, cx);
-        if ends.is_empty() {
-            return self.remove_now(target, shown, programs, window, cx);
+        if there.is_empty() {
+            return self.close_and_remove(target, shown, window, cx);
         }
+        let ends = there.iter().map(|(profile, id)| servers::end_terminal(profile, id, cx));
+        let ends: Vec<Task<bool>> = ends.collect();
         cx.spawn_in(window, async move |this, cx| {
+            let mut all = true;
             for end in ends {
-                end.await;
+                all &= end.await;
             }
             let _ = this.update_in(cx, |ws, window, cx| {
-                ws.remove_now(target, shown, programs, window, cx);
+                if all {
+                    if let Some(check) = ws.found_more(&target, &shown, cx) {
+                        ws.unmark_removing(&folder, cx);
+                        return ws.ask_removal(target, check, window, cx);
+                    }
+                    return ws.close_and_remove(target, shown, window, cx);
+                }
+                for (profile, session) in &there {
+                    servers::take_back(profile, session, cx);
+                }
+                ws.unmark_removing(&folder, cx);
+                let why = "A terminal in it did not end";
+                ws.say_again(why.into(), target, shown, cx);
             });
         })
         .detach();
     }
 
-    /// git removes the worktree, once `programs` ended.
-    fn remove_now(
+    /// Says `why` the worktree stays, with a button that tries again what the user agreed to.
+    fn say_again(&mut self, why: String, target: Target, shown: Shown, cx: &mut Context<Self>) {
+        let said = Message::failed(target.name.clone(), why);
+        let again = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.remove_worktree(target.clone(), shown.clone(), window, cx)
+        };
+        self.say(said.action("Try again", again), cx);
+    }
+
+    /// What there is to lose by now, if it is more than the user agreed to: an agent opened a pane
+    /// there meanwhile, or a file was typed into.
+    fn found_more(&self, target: &Target, shown: &Shown, cx: &App) -> Option<RemovalCheck> {
+        let now = self.shown_now(target, shown.check.clone(), cx);
+        let new = now.panes.iter().any(|pane| !shown.panes.contains(pane));
+        (new || (now.unsaved.is_some() && now.unsaved != shown.unsaved)).then_some(now.check)
+    }
+
+    /// The tabs close, and git removes the worktree once their programs here ended.
+    fn close_and_remove(
         &mut self,
         target: Target,
         shown: Shown,
-        programs: Vec<(u32, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(files) = self.files.clone() {
+            files.update(cx, |files, cx| files.forget_in(&target.place.folder, cx));
+        }
+        let programs =
+            shown.panes.iter().filter_map(|pane| self.panes.get(pane)?.view.read(cx).pid());
+        let programs: Vec<(u32, u64)> = programs.filter_map(peer::root).collect();
+        self.close_place(&target.place, window, cx);
         let root = target.root.clone();
         let (disk, folder) = on_disk(&target.place.folder);
         let panes = self.panes_in(&target.place.folder).into_iter();
@@ -493,12 +523,7 @@ impl Workspace {
                 End::More(check) => ws.ask_removal(target, check, window, cx),
                 End::Removed(removed) => ws.worktree_removed(&target, removed, cx),
                 End::Failed(failed) if failed.in_use => {
-                    let said = Message::failed(target.name.clone(), failed.error);
-                    let again =
-                        move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                            ws.remove_worktree(target.clone(), shown.clone(), window, cx)
-                        };
-                    ws.say(said.action("Try again", again), cx);
+                    ws.say_again(failed.error, target, shown, cx)
                 }
                 End::Failed(failed) => ws.not_removed(&target, &failed.error, cx),
             }
