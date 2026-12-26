@@ -1668,8 +1668,8 @@ pub(super) mod tests {
         });
     }
 
-    /// #510: "Send to pane…" (and Handoff's request: the same send) types
-    /// into a pane Pulse calls Claude at its prompt only while its screen shows Claude's composer.
+    /// #510: "Send to pane…" types into a pane Pulse calls Claude at its prompt only while its
+    /// screen shows Claude's composer.
     /// A shell that printed a Pulse line gets nothing, its Enter least of all.
     #[gpui::test]
     fn a_line_is_typed_only_into_claudes_composer(cx: &mut TestAppContext) {
@@ -1702,7 +1702,11 @@ pub(super) mod tests {
         assert_eq!(send(&shell, cx), refused, "typed into a shell");
         let rule = "─".repeat(30);
         let claude = format!("● ok\r\n\r\n{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts");
-        assert_eq!(send(&claude, cx), ("fix it\r".to_owned(), "Sent to the agent".to_owned()));
+        assert_eq!(send(&claude, cx), ("fix it\r".to_owned(), "Sent".to_owned()));
+        // The user's own words wait there: it goes in beside them, and the Enter stays theirs.
+        cx.update(|_, cx| pane.read(cx).set_draft(true));
+        assert_eq!(send(&claude, cx), ("fix it".to_owned(), "Inserted".to_owned()));
+        cx.update(|_, cx| pane.read(cx).set_draft(false));
         // #571: Claude ended without its SessionEnd hook (Pulse still says ready), and the shell
         // took the pane back under its last frame.
         let crashed = format!("{claude}\r\nuser@box:~$ ");

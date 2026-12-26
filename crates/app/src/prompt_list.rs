@@ -331,8 +331,8 @@ impl PromptList {
         };
         // One line, cut: a gap's name can be long.
         let line = div()
-            .px(px(10.0))
-            .py(px(7.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text_faint))
             .overflow_hidden()

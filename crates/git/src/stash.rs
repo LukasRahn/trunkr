@@ -72,12 +72,14 @@ impl Git {
     /// Runs `git stash <args> stash@{n}` for `stash`, if that is still the one there.
     fn on_stash(&self, at: &RepoAt, args: &[&str], stash: &Stash) -> Result<Output, String> {
         self.gate(&at.root)?;
-        if self.stash_at(at, stash.place).as_deref() != Some(&stash.id) {
-            return Err(MOVED.into());
-        }
+        let still = || match self.stash_at(at, stash.place) {
+            Some(id) if id == stash.id => Ok(()),
+            _ => Err(MOVED.to_owned()),
+        };
+        still()?;
         let name = format!("stash@{{{}}}", stash.place);
         let args = [&["stash"], args, &[&name]].concat();
-        self.write(&Call::new(&args, &at.root, &HOOKS)).map_err(not_run)
+        self.write_while(&Call::new(&args, &at.root, &HOOKS), still)?.map_err(not_run)
     }
 
     /// Brings a stash back, what was staged staged again, and takes it off the list. Where something

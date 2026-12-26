@@ -6,7 +6,7 @@
 //! never from the remote's default branch.
 
 use crate::changes::BRANCH_MOVED;
-use crate::run::{Call, Failed, HOOKS, LOCAL, Opts, Output, SCAN, Watch, one_line};
+use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
 
 /// The branch itself, what it follows and where git would push it, each with how far apart they are.
@@ -268,6 +268,8 @@ pub enum Pushed {
 /// What a forced push takes away.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overwrites {
+    /// The commit the branch here is at: what goes there.
+    pub ours: String,
     /// The commit the branch there is at, as far as this repository knows. The push goes through
     /// only while it still is.
     pub id: String,
@@ -371,11 +373,35 @@ impl Git {
     /// Whether this is the branch everybody's work goes to: what the remote names as its default,
     /// as far as known, else one of the usual two.
     fn is_default(&self, at: &RepoAt, there: &There) -> bool {
+        let usual = DEFAULTS.contains(&there.name.as_str());
+        self.known_default(at, there).unwrap_or(usual)
+    }
+
+    /// The same as far as this repository knows: a clone keeps what the remote names. `None`: it does
+    /// not.
+    fn known_default(&self, at: &RepoAt, there: &There) -> Option<bool> {
         let head = format!("refs/remotes/{}/HEAD", there.remote.as_deref().unwrap_or_default());
-        match self.ask(at, &["symbolic-ref", "-q", &head]) {
-            Ok(default) => default.trim() == there.full,
-            Err(_) => DEFAULTS.contains(&there.name.as_str()),
+        let default = self.ask(at, &["symbolic-ref", "-q", &head]).ok()?;
+        Some(default.trim() == there.full)
+    }
+
+    /// The same from the remote itself: one that was added by hand never said. One that names none has
+    /// one of the usual two.
+    fn ask_default(&self, at: &RepoAt, there: &There, watch: &Watch) -> Result<bool, String> {
+        let remote = there.remote.as_deref().ok_or("It goes to no remote")?;
+        let (args, opts) = (["ls-remote", "--symref", "--", remote, "HEAD"], self.net(&at.root));
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
+        let out = self.run(&call).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(why(&out.stderr, "git ls-remote failed"));
         }
+        let name = |line: &str| {
+            Some(line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD")?.to_owned())
+        };
+        Ok(match out.stdout.lines().find_map(name) {
+            Some(default) => default == there.name,
+            None => DEFAULTS.contains(&there.name.as_str()),
+        })
     }
 
     /// Asks `remote`, or all of them, what is new. Branches gone there go here too, not the local
@@ -383,18 +409,9 @@ impl Git {
     pub fn fetch(&self, at: &RepoAt, remote: Option<&str>, watch: &Watch) -> Result<(), String> {
         self.gate(&at.root)?;
         let from = remote.map_or(vec!["--all"], |remote| vec!["--", remote]);
-        let opts = self.net(&at.root);
-        self.over(at, &[&["fetch", "--prune"], &from[..]].concat(), &opts, watch)
-    }
-
-    /// One call that has nothing to answer but that it worked.
-    fn over(&self, at: &RepoAt, args: &[&str], opts: &Opts, watch: &Watch) -> Result<(), String> {
-        let call = Call { watch: Some(watch), ..Call::new(args, &at.root, opts) };
-        let out = self.write(&call).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(why(&out.stderr, &format!("git {} failed", args[0])));
-        }
-        Ok(())
+        let (args, opts) = ([&["fetch", "--prune"], &from[..]].concat(), self.net(&at.root));
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
+        worked("fetch", self.write(&call))
     }
 
     /// Whether `branch` is still the one checked out: a fetch or a question may take a while, and an
@@ -419,7 +436,9 @@ impl Git {
             (_, 0) => Ok(Pulled::UpToDate),
             (0, new) => {
                 let args = ["merge", "--ff-only", from];
-                self.over(at, &args, &HOOKS, &Watch::default()).map(|()| Pulled::New(new))
+                let call = Call::new(&args, &at.root, &HOOKS);
+                let ran = self.write_while(&call, || self.still_on(at, branch))?;
+                worked("merge", ran).map(|()| Pulled::New(new))
             }
             _ => Ok(Pulled::Apart(apart)),
         }
@@ -437,11 +456,12 @@ impl Git {
 
     fn join(&self, at: &RepoAt, branch: &str, args: &[&str]) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        if let Some(open) = self.operation(at) {
-            return Err(open.kind.finish_first().into());
-        }
-        self.still_on(at, branch)?;
-        let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
+        let still = || match self.operation(at) {
+            Some(open) => Err(open.kind.finish_first().into()),
+            None => self.still_on(at, branch),
+        };
+        still()?;
+        let out = self.write_while(&Call::new(args, &at.root, &HOOKS), still)?.map_err(not_run)?;
         if out.code == 0 {
             return Ok(Ended::Done);
         }
@@ -477,26 +497,39 @@ impl Git {
         self.send(at, branch, to, set_upstream, None, watch)
     }
 
-    /// What a forced push of `branch` would take away at `to`. `Err` where there will be none.
-    pub fn overwrites(&self, at: &RepoAt, branch: &str, to: &There) -> Result<Overwrites, String> {
+    /// What a forced push of `branch` would take away at `to`. `Err` where there will be none. Over the
+    /// network only where nothing here says which branch is the remote's default.
+    pub fn overwrites(
+        &self,
+        at: &RepoAt,
+        branch: &str,
+        to: &There,
+        watch: &Watch,
+    ) -> Result<Overwrites, String> {
         self.gate(&at.root)?;
-        if self.is_default(at, to) {
+        if self.known_default(at, to).map_or_else(|| self.ask_default(at, to, watch), Ok)? {
             return Err(NOT_ON_DEFAULT.into());
         }
-        let id = self.ask(at, &["rev-parse", "--verify", "-q", &format!("{}^{{commit}}", to.full)]);
-        let Ok(id) = id.map(|id| id.trim().to_owned()) else {
+        let Some(id) = self.tip_of(at, &to.full) else {
             return Err("There is nothing to overwrite".into());
         };
-        let lost = format!("refs/heads/{branch}..{id}");
+        let ours = self.tip_of(at, &format!("refs/heads/{branch}")).ok_or(BRANCH_MOVED)?;
+        let lost = format!("{ours}..{id}");
         let commits = self.ask(at, &["rev-list", "--count", &lost, "--"])?;
         let count = format!("--max-count={SUBJECTS}");
         let args =
             ["log", "--no-show-signature", "--encoding=UTF-8", "--format=%s", &count, &lost, "--"];
         let subjects = self.ask(at, &args)?.lines().map(one_line).collect();
-        Ok(Overwrites { id, commits: commits.trim().parse().unwrap_or(0), subjects })
+        Ok(Overwrites { ours, id, commits: commits.trim().parse().unwrap_or(0), subjects })
     }
 
-    /// Pushes `branch` over what is at `to`, if that is still the commit `shown` was about.
+    /// The commit the ref `name` is at. `None`: there is no such ref.
+    fn tip_of(&self, at: &RepoAt, name: &str) -> Option<String> {
+        let args = ["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")];
+        self.ask(at, &args).ok().map(|id| id.trim().to_owned())
+    }
+
+    /// Pushes `branch` over what is at `to`, if both are still at the commits `shown` was about.
     pub fn force_push(
         &self,
         at: &RepoAt,
@@ -506,8 +539,13 @@ impl Git {
         shown: &Overwrites,
         watch: &Watch,
     ) -> Result<Pushed, String> {
-        if self.is_trusted(&at.root) && self.is_default(at, to) {
+        self.gate(&at.root)?;
+        if self.known_default(at, to) == Some(true) {
             return Err(NOT_ON_DEFAULT.into());
+        }
+        // An agent may have committed, or thrown commits away, while the question was open.
+        if self.tip_of(at, &format!("refs/heads/{branch}")).as_ref() != Some(&shown.ours) {
+            return Err(BRANCH_MOVED.into());
         }
         self.send(at, branch, to, set_upstream, Some(&shown.id), watch)
     }
@@ -554,6 +592,12 @@ impl Git {
             let _ = self.fetch(at, Some(remote), &Watch::default());
         }
     }
+}
+
+/// What came of the call `git <verb>`, which has nothing to answer but that it worked.
+fn worked(verb: &str, ran: Result<Output, Failed>) -> Result<(), String> {
+    let out = ran.map_err(not_run)?;
+    if out.code == 0 { Ok(()) } else { Err(why(&out.stderr, &format!("git {verb} failed"))) }
 }
 
 /// What `git push --porcelain` says about the one ref it was given: a flag, the ref at both ends and

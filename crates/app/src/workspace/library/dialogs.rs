@@ -22,12 +22,13 @@ use super::{Mine, dim, error_line, field_label, lacking, set_scope, shown_comman
 use crate::agent_files::{self, Seen};
 use crate::mcp_library::{self as app, McpCatalog};
 
-pub(super) fn ask_remove(id: String, name: String, window: &mut Window, cx: &mut App) {
-    let title = format!("Remove {name}?");
-    let body = "Agents started from now on no longer have it. A key stored for it is deleted.";
+pub(super) fn ask_remove(server: Server, window: &mut Window, cx: &mut App) {
+    let title = format!("Remove {}?", server.name);
+    let gone = if server.signed_in { "Its sign-in" } else { "A key stored for it" };
+    let body = format!("Agents started from now on no longer have it. {gone} is deleted.");
     confirm(window, cx, title, body, "Remove", "Cancel", move |remove, _, cx| {
         if remove {
-            app::remove(cx, &id);
+            app::remove(cx, &server.id);
         }
     });
 }
@@ -221,6 +222,7 @@ impl Render for InstallForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let address = matches!(self.entry.run, EntryRun::Url(_));
+        let older = matches!(&self.entry.run, EntryRun::Url(url) if library::is_sse(url));
         let caption = if address { "Connects to" } else { "Runs on this computer" };
         let keys = self.entry.inputs.iter().any(|i| i.secret);
         let was = match &self.job {
@@ -230,7 +232,8 @@ impl Render for InstallForm {
         let notes: Vec<&str> = match (&was, address) {
             (Some(_), true) => vec![KEPT],
             (Some(_), false) => vec![KEPT, STARTED_ONCE],
-            (None, true) => vec!["Your agent asks you to sign in when it first uses it."],
+            (None, true) if older => vec!["Your agent asks you to sign in when it first uses it."],
+            (None, true) => vec!["If it wants a sign-in, its row says so."],
             (None, false) => keys
                 .then_some("Keys are stored encrypted, on this device only.")
                 .into_iter()

@@ -860,7 +860,13 @@ mod tests {
         real_repository(shop, true, cx);
         // Not the installed one: this test starts no agent.
         let found = vec![(trunkr_core::agents::find("claude").unwrap(), "echo claude")];
-        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
+        cx.update(|cx| {
+            cx.set_global(Agents {
+                found,
+                looked_at: Some(trunkr_ui::mono_ms()),
+                ..Agents::default()
+            })
+        });
         let (view, cx) = on(shop, TERMINAL, cx);
         cx.update(|_, cx| config::update(cx, |c| with_ui(c, LAST, "claude")));
         ask(&view, "fix", cx);
@@ -894,7 +900,13 @@ mod tests {
         let [shop] = &folders(&root, ["shop"]);
         real_repository(shop, true, cx);
         let found = vec![(trunkr_core::agents::find("claude").unwrap(), "echo claude")];
-        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
+        cx.update(|cx| {
+            cx.set_global(Agents {
+                found,
+                looked_at: Some(trunkr_ui::mono_ms()),
+                ..Agents::default()
+            })
+        });
         let (view, cx) = on(shop, "claude", cx);
         ask(&view, "", cx);
         assert!(has(BY_AGENT, cx) && has("Folder shop.worktrees/work-1", cx), "{:?}", shown(cx));

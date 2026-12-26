@@ -51,9 +51,10 @@ const END_LIMIT: Duration = Duration::from_secs(2);
 
 /// The app, as the bridge asks it.
 pub trait App: Send + Sync {
-    /// The address and its headers as they are now. `None`: the app cannot be asked; an error is
-    /// the line that says why the server is not the agent's any more.
-    fn ask(&self) -> Result<Option<Address>, String>;
+    /// The address and its headers as they are now, other ones where the server has `refused`
+    /// these. `None`: the app cannot be asked; an error is the line that says why the server is not
+    /// the agent's any more.
+    fn ask(&self, refused: Option<&Address>) -> Result<Option<Address>, String>;
     /// The server could not be reached, or opened no session: for its row in the Library.
     fn failed(&self, why: &str);
 }
@@ -548,11 +549,11 @@ impl Bridge {
                 if !flight.pause(PAUSE) {
                     return Err(fault);
                 }
-                self.renew(place.changes, held)?;
+                self.renew(place.changes, held, None)?;
                 Ok(())
             }
             Fault::Unauthorized { .. } if !std::mem::replace(&mut tried.asked, true) => {
-                match self.renew(place.changes, held)? {
+                match self.renew(place.changes, held, Some(&place.address))? {
                     true => Ok(()),
                     false => Err(fault),
                 }
@@ -571,7 +572,7 @@ impl Bridge {
             (state.address.until.is_some_and(|until| until <= now()), state.changes)
         };
         if over {
-            self.renew(changes, held)?;
+            self.renew(changes, held, None)?;
         }
         if sent.kind == Kind::OfSession && !held {
             let state = lock(&self.state);
@@ -595,13 +596,18 @@ impl Bridge {
     }
 
     /// Asks the app for the address and its headers, unless another call did since `changes`.
-    /// Whether they are others than then.
-    fn renew(self: &Arc<Self>, changes: u64, held: bool) -> Result<bool, Fault> {
+    /// Whether they are others than then. `refused`: the ones the server did not take.
+    fn renew(
+        self: &Arc<Self>,
+        changes: u64,
+        held: bool,
+        refused: Option<&Address>,
+    ) -> Result<bool, Fault> {
         let _renewing = (!held).then(|| lock(&self.renewing));
         if lock(&self.state).changes != changes {
             return Ok(true);
         }
-        let Some(new) = self.app.ask().map_err(Fault::Said)? else { return Ok(false) };
+        let Some(new) = self.app.ask(refused).map_err(Fault::Said)? else { return Ok(false) };
         let mut state = lock(&self.state);
         let old = std::mem::replace(&mut state.address, new);
         let moved = old.url != state.address.url;
@@ -752,10 +758,14 @@ mod tests {
     struct Told {
         next: Mutex<VecDeque<Result<Option<Address>, String>>>,
         failed: Sender<String>,
+        /// The keys it heard were refused, "" where none was.
+        refused: Arc<Mutex<Vec<String>>>,
     }
 
     impl App for Told {
-        fn ask(&self) -> Result<Option<Address>, String> {
+        fn ask(&self, refused: Option<&Address>) -> Result<Option<Address>, String> {
+            let key = refused.map(|address| address.headers[0].1.clone());
+            lock(&self.refused).push(key.unwrap_or_default());
             lock(&self.next).pop_front().expect("the app was asked once too often")
         }
 
@@ -786,16 +796,19 @@ mod tests {
         to: Option<PipeWriter>,
         hears: Receiver<String>,
         failed: Receiver<String>,
+        refused: Arc<Mutex<Vec<String>>>,
         bridge: Option<thread::JoinHandle<()>>,
     }
 
     impl Agent {
         fn new(address: Address, app: Vec<Result<Option<Address>, String>>) -> Agent {
             let ((read, to), (said, hears), (tx, failed)) = (pipe().unwrap(), channel(), channel());
-            let app = Told { next: Mutex::new(app.into()), failed: tx };
+            let refused = Arc::default();
+            let app =
+                Told { next: Mutex::new(app.into()), failed: tx, refused: Arc::clone(&refused) };
             let output = Lines(said, Vec::new());
             let bridge = thread::spawn(move || run(address, BufReader::new(read), output, app));
-            Agent { to: Some(to), hears, failed, bridge: Some(bridge) }
+            Agent { to: Some(to), hears, failed, refused, bridge: Some(bridge) }
         }
 
         fn say(&mut self, line: &str) {
@@ -931,6 +944,8 @@ mod tests {
         agent.hello();
         assert_eq!(agent.ask(CALL)["id"], "c");
         agent.go();
+        // The app hears which one, so that it hands out no other than that once more.
+        assert_eq!(*lock(&agent.refused), ["old"]);
         let app = vec![Ok(Some(at(server.url(), "old"))), Err("Switched off".into())];
         let mut agent = Agent::new(at(server.url(), "old"), app);
         let refused = agent.ask(HELLO);

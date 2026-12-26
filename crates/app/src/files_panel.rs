@@ -989,8 +989,8 @@ impl FilesPanel {
             Row::Note { text, depth } => {
                 return div()
                     .pl(px(EDGE + *depth as f32 * IN + 8.0))
-                    .pr(px(10.0))
-                    .py(px(5.0))
+                    .pr(px(12.0))
+                    .py(px(4.0))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_faint))
                     .child(*text)
@@ -1140,8 +1140,9 @@ impl SideTabView for FilesPanel {
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        // The tab over it says Files: this names whose.
         let title = match &self.name {
-            Some(name) if self.workspace.is_some() => format!("Files · {name}"),
+            Some(name) if self.workspace.is_some() => name.clone(),
             _ => "Files".to_owned(),
         };
         let this = cx.weak_entity();
@@ -1179,8 +1180,8 @@ impl Render for FilesPanel {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.0))
-                    .pl(px(8.0))
+                    .gap(px(tokens::SPACE_XS))
+                    .pl(px(tokens::SPACE_SM))
                     .when(self.root.is_some(), |d| {
                         d.child(Tip::new("files-new-tip", "New file", new_file))
                     })
@@ -1189,17 +1190,8 @@ impl Render for FilesPanel {
         let picked = self.root.is_some() && self.root != self.home;
         let pathbar = self.root.as_ref().map(|root| {
             let path = root.display().to_string();
-            let home = div()
-                .id("files-home")
-                .flex_none()
-                .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.text_color(hsla(t.text)))
-                .child("⌂")
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.reset_root(window, cx)),
-                );
+            let home = IconButton::svg("files-home", IconKind::Nav, icons::HOME)
+                .on_press(cx.listener(|this, _: &Pressed, window, cx| this.reset_root(window, cx)));
             let tip = format!("{path}\nClick to change folder");
             let folder = div()
                 .id("files-root")
@@ -1220,9 +1212,10 @@ impl Render for FilesPanel {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(6.0))
-                .px(px(tokens::SPACE_MD))
-                .py(px(3.0))
+                .gap(px(tokens::SPACE_XS))
+                .min_h(px(tokens::SPACE_XL))
+                .pl(px(tokens::SPACE_MD))
+                .pr(px(if picked { tokens::SPACE_XS } else { tokens::SPACE_MD }))
                 .child(Tip::new("files-root-tip", tip, folder).flex_1().min_w(px(0.0)))
                 .when(picked, |d| {
                     d.child(Tip::new("files-home-tip", "Back to the project's folder", home))

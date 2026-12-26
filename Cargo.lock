@@ -6517,8 +6517,10 @@ dependencies = [
  "tempfile",
  "trunkr_config",
  "trunkr_core",
+ "trunkr_mcp",
  "trunkr_secrets",
  "ureq",
+ "url",
 ]
 
 [[package]]

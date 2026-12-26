@@ -197,6 +197,8 @@ pub struct TextInput {
     reveal: bool,
     /// ... even without the focus: a find's match, while the keys stay in the find field.
     reveal_unfocused: bool,
+    /// Without the focus the view stands at the text's end.
+    end_shown: bool,
     layout: Option<Layout>,
     /// The widest row drawn since the text last changed: how far the view scrolls sideways.
     widest: Pixels,
@@ -227,6 +229,7 @@ impl TextInput {
             scroll: Point::default(),
             reveal: true,
             reveal_unfocused: false,
+            end_shown: false,
             layout: None,
             widest: px(0.0),
             selecting: false,
@@ -287,6 +290,13 @@ impl TextInput {
 
     pub fn set_placeholder(&mut self, text: SharedString, cx: &mut Context<Self>) {
         self.placeholder = text;
+        cx.notify();
+    }
+
+    /// For a path: while nobody types in the field it shows the end of a text that does not fit,
+    /// as the end says where one is.
+    pub fn set_end_shown(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.end_shown = on;
         cx.notify();
     }
 
@@ -1268,7 +1278,7 @@ impl Element for TextElement {
         }
 
         let mut scroll = input.scroll;
-        // An unfocused field shows its start, wherever its caret is.
+        // An unfocused field shows its start, wherever its caret is, or its end (`end_shown`).
         let out = caret_y < scroll.y || caret_y + line_height > scroll.y + view.height;
         if input.reveal && input.reveal_unfocused && input.multiline && out {
             // Come to from elsewhere: what follows it shows too.
@@ -1287,6 +1297,10 @@ impl Element for TextElement {
             if caret_y < scroll.y {
                 scroll.y = caret_y;
             }
+        }
+        if input.end_shown && !input.focus.is_focused(window) {
+            // As far as the text goes: held to that below.
+            scroll.x = Pixels::MAX;
         }
         scroll.y = scroll.y.min((content_h - view.height).max(px(0.0))).max(px(0.0));
 
@@ -1670,6 +1684,24 @@ mod window_tests {
         let first = input
             .update_in(cx, |i, window, cx| i.bounds_for_range(0..1, Bounds::default(), window, cx));
         assert_eq!(first.map(|b| b.top()), Some(-scroll));
+    }
+
+    /// A path that does not fit shows its end, also after its field got narrower; whoever types in
+    /// it sees the caret.
+    #[gpui::test]
+    fn a_path_nobody_types_in_shows_its_end(cx: &mut TestAppContext) {
+        let (input, cx) = area(&"folder/".repeat(12), cx);
+        input.update(cx, |i, cx| i.set_end_shown(true, cx));
+        frame(cx);
+        let x = |cx: &mut VisualTestContext| input.read_with(cx, |i, _| i.scroll.x);
+        assert_eq!(x(cx), px(0.0), "moved away from the caret");
+        cx.update(|window, cx| window.blur(cx));
+        frame(cx);
+        let wide = x(cx);
+        assert!(wide > px(0.0), "shows its start");
+        cx.simulate_resize(size(px(250.0), px(300.0)));
+        frame(cx);
+        assert_eq!(x(cx), wide + px(150.0), "the end left the narrower field");
     }
 
     #[gpui::test]

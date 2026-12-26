@@ -1360,7 +1360,10 @@ fn a_provider_sign_in_redeems_with_the_verifier_and_remembers_the_provider() {
     assert!(browser.join().unwrap().contains("Go back to Trunkr"));
     let call = &h.calls()[0];
     assert_eq!(call.path, "/v1/oauth/redeem");
-    assert_eq!(call.body, Some(json!({ "code": "one-time", "verifier": flow.verifier.as_str() })));
+    assert_eq!(
+        call.body,
+        Some(json!({ "code": "one-time", "verifier": flow.verifier().as_str() }))
+    );
     assert_eq!(h.m.state().provider.as_deref(), Some("google"));
     // A refresh keeps it, the next start reads it, a password sign-in replaces it.
     h.m.refresh_now();
@@ -1424,7 +1427,7 @@ fn a_password_account_links_the_provider_with_its_password_and_may_retry_a_wrong
     let link = h.calls().into_iter().rfind(|c| c.path == "/v1/oauth/link").unwrap();
     assert_eq!(
         link.body,
-        Some(json!({ "code": "c1", "verifier": flow.verifier.as_str(), "password": "right" }))
+        Some(json!({ "code": "c1", "verifier": flow.verifier().as_str(), "password": "right" }))
     );
     assert!(!h.m.has_pending_link());
     assert_eq!(h.m.state().provider.as_deref(), Some("google"));
@@ -1662,7 +1665,7 @@ fn an_added_provider_is_linked_with_the_browsers_code() {
     browser.join().unwrap();
     let call = h.calls().into_iter().find(|c| c.path == "/v1/oauth/link-current").unwrap();
     assert_eq!(call.token.as_deref(), Some("tok"));
-    assert_eq!(call.body, Some(json!({ "code": "c1", "verifier": flow.verifier.as_str() })));
+    assert_eq!(call.body, Some(json!({ "code": "c1", "verifier": flow.verifier().as_str() })));
     // Linked to another account already: refused, and said so.
     let flow = crate::oauth::Flow::begin("http://test", "github").unwrap();
     let browser = flow.come_back("code=taken");

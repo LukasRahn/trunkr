@@ -487,7 +487,7 @@ pub(super) mod tests {
     use std::fs;
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -503,6 +503,8 @@ pub(super) mod tests {
     const ADDRESS: &str = "https://example.test/acme/shop.git";
     /// More looks than any of these clones needs.
     const LOOKS: usize = 200;
+    /// More time than anything [`until`] waits for needs, a real git on a busy machine too.
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     /// A git whose clones write a file, then wait to be cancelled or to be told how they end:
     /// `None` well, else with that line.
@@ -548,7 +550,8 @@ pub(super) mod tests {
         cx: &mut VisualTestContext,
         done: impl Fn(&Workspace) -> bool,
     ) {
-        for _ in 0..LOOKS {
+        let start = Instant::now();
+        while start.elapsed() < PATIENCE {
             if cx.update(|_, cx| done(view.read(cx))) {
                 return;
             }

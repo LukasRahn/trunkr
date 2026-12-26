@@ -15,7 +15,7 @@
       "scrollHover": "#4d4d4d",
       "accent": "#ff5a36",
       "accentContrast": "#1c1210",
-      "danger": "#e0607a",
+      "danger": "#e96882",
       "warning": "#d9b06c",
       "added": "#6fb36f"
     },
@@ -84,7 +84,7 @@
       "accent": "#d92a12",
       "accentContrast": "#fff6f1",
       "danger": "#a8324f",
-      "warning": "#8a6410",
+      "warning": "#7e5900",
       "added": "#6fb36f"
     },
     "terminal": {
@@ -151,7 +151,7 @@
       "scrollHover": "#43526a",
       "accent": "#5aa0d8",
       "accentContrast": "#0d1420",
-      "danger": "#c96e6e",
+      "danger": "#d57979",
       "warning": "#d9a55f",
       "added": "#6fb36f"
     },
@@ -219,7 +219,7 @@
       "scrollHover": "#524940",
       "accent": "#d9a05f",
       "accentContrast": "#201409",
-      "danger": "#c96e6e",
+      "danger": "#d77a7a",
       "warning": "#d9b06c",
       "added": "#6fb36f"
     },
@@ -287,7 +287,7 @@
       "scrollHover": "#4c566a",
       "accent": "#88c0d0",
       "accentContrast": "#0e161c",
-      "danger": "#bf616a",
+      "danger": "#fc989f",
       "warning": "#ebcb8b",
       "added": "#6fb36f"
     },
@@ -355,7 +355,7 @@
       "scrollHover": "#565b74",
       "accent": "#bd93f9",
       "accentContrast": "#1a1425",
-      "danger": "#ff5555",
+      "danger": "#ff8a84",
       "warning": "#f1fa8c",
       "added": "#6fb36f"
     },
@@ -423,7 +423,7 @@
       "scrollHover": "#504945",
       "accent": "#d79921",
       "accentContrast": "#1d2021",
-      "danger": "#fb4934",
+      "danger": "#ff7d69",
       "warning": "#fabd2f",
       "added": "#6fb36f"
     },
@@ -627,8 +627,8 @@
       "scrollHover": "#c0b8a0",
       "accent": "#1d7a73",
       "accentContrast": "#f4fbfa",
-      "danger": "#dc322f",
-      "warning": "#8a6708",
+      "danger": "#c30c17",
+      "warning": "#7c5c01",
       "added": "#6fb36f"
     },
     "terminal": {

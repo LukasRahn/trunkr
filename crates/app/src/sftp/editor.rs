@@ -4,8 +4,8 @@
 //! / Overwrite. It looks like the Files editor: the same head, Save and syntax colours.
 
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Render,
-    SharedString, Subscription, Task, Window, actions, div, prelude::*, px, relative,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Render, SharedString,
+    Subscription, Task, Window, actions, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
@@ -14,11 +14,14 @@ use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::workspace_files::BOM;
 use trunkr_sftp::text::{Saved, read_text, write_text};
-use trunkr_ui::{Pressed, Problem, TextFieldEvent, TextInput, Tip, chrome, hsla};
+use trunkr_ui::{
+    IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, chrome, hsla,
+};
 
 use super::Place;
+use crate::doc_head::{DocHead, EDGE, save_button};
 use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard, unreadable};
-use crate::files_panel::doc::{highlights, mixed_eol_line, save_button};
+use crate::files_panel::doc::{highlights, mixed_eol_line};
 use crate::theme::ActiveTheme;
 
 actions!(sftp_editor, [SaveFile, CloseFile]);
@@ -249,48 +252,31 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(trunkr_ui::rpx(5.0))
-                .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .child(label)
+        let save = save_button("sftp-save", self.dirty).on_press(cx.listener(
+            |e, _: &Pressed, window, cx| {
+                // The keyboard stays with the text.
+                window.focus(&e.input.focus_handle(cx), cx);
+                e.save(None, window, cx);
+            },
+        ));
+        let close = IconButton::close("sftp-close-editor", IconKind::Header)
+            .on_press(cx.listener(|e, _: &Pressed, window, cx| e.close(window, cx)));
+        let folder = visible_name(&self.place.fs.parent(&self.path));
+        let head = DocHead {
+            id: "sftp-editor-path",
+            name: self.name().into(),
+            place: Some(format!("{} \u{b7} {folder}", self.place.label).into()),
+            dirty: self.dirty,
         };
-        let save = save_button("sftp-save", self.dirty, &t)
-            .on_click(cx.listener(|e, _: &ClickEvent, window, cx| e.save(None, window, cx)));
-        let close = button("sftp-close-editor", "\u{2715}")
-            .on_click(cx.listener(|e, _: &ClickEvent, window, cx| e.close(window, cx)));
-        let name = trunkr_core::sftp::visible_name(&self.path);
-        let place = format!("{} \u{b7} {}", self.place.label, name);
-        let bar = div()
-            .debug_selector(|| "sftp-editor-head".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .child(
-                div()
-                    .size(px(7.0))
-                    .rounded_full()
-                    .bg(hsla(t.text_dim))
-                    .when(!self.dirty, |d| d.invisible()),
+        let bar = head
+            .draw(
+                &t,
+                [
+                    Tip::new("sftp-save-tip", "Save (Ctrl+S)", save).into_any_element(),
+                    Tip::new("sftp-close-tip", "Close (Esc)", close).into_any_element(),
+                ],
             )
-            .child(
-                trunkr_ui::cut_text("sftp-editor-path", place)
-                    .flex_1()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim)),
-            )
-            .child(Tip::new("sftp-save-tip", "Save (Ctrl+S)", save))
-            .child(Tip::new("sftp-close-tip", "Close file", close));
+            .debug_selector(|| "sftp-editor-head".into());
         let clear = cx.listener(|e, _: &Pressed, _, cx| {
             e.problem.clear();
             cx.notify();
@@ -300,7 +286,6 @@ impl Render for Editor {
             .key_context(CONTEXT)
             .on_action(cx.listener(|e, _: &SaveFile, window, cx| e.save(None, window, cx)))
             .on_action(cx.listener(|e, _: &CloseFile, window, cx| e.close(window, cx)))
-            // Flush with the columns it covers.
             .size_full()
             .flex()
             .flex_col()
@@ -311,8 +296,8 @@ impl Render for Editor {
                 div()
                     .flex_1()
                     .min_h(px(0.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .px(px(EDGE))
+                    .py(px(tokens::SPACE_SM))
                     .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .line_height(relative(1.5))

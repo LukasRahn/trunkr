@@ -547,6 +547,16 @@ impl PullRequest {
     }
 }
 
+/// What came of a merge GitHub was asked for ([`Gh::merge`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    Merged,
+    /// It is open still: the branch it goes into has a merge queue.
+    Queued,
+    /// GitHub took it, and could not be asked what became of it.
+    Sent,
+}
+
 const VIEW: &str = "number,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,\
                     mergeStateStatus,reviewDecision,statusCheckRollup";
 
@@ -927,18 +937,21 @@ impl Gh {
     }
 
     /// Merges it as it was shown: GitHub refuses when the branch moved since. When gh fails, or
-    /// gives no answer, it may be merged all the same.
-    pub fn merge(&self, pull: &PullRequest, way: Way) -> Result<(), Trouble> {
+    /// gives no answer, it may be merged all the same; and when it does not, it may only stand in the
+    /// line where the branch has a merge queue. So GitHub says what came of it.
+    pub fn merge(&self, pull: &PullRequest, way: Way) -> Result<Taken, Trouble> {
         let (number, head) =
             (pull.number.to_string(), format!("--match-head-commit={}", pull.head));
         let done = self.over(&pull.repository, &["pr", "merge", &number, way.flag(), &head]);
-        let Err(why) = done else { return Ok(()) };
-        if matches!(why, Trouble::NoGh | Trouble::SignedOut(_) | Trouble::Limited(_)) {
-            return Err(why);
+        if let Err(Trouble::NoGh | Trouble::SignedOut(_) | Trouble::Limited(_)) = done {
+            return done.map(|()| Taken::Sent);
         }
-        match self.view(&pull.repository, pull.number, &Watch::default()) {
-            Ok(now) if now.stage == Stage::Merged => Ok(()),
-            _ => Err(why),
+        let now = self.view(&pull.repository, pull.number, &Watch::default());
+        match (now.map(|now| now.stage), done) {
+            (Ok(Stage::Merged), _) => Ok(Taken::Merged),
+            (_, Err(why)) => Err(why),
+            (Ok(_), Ok(())) => Ok(Taken::Queued),
+            (Err(_), Ok(())) => Ok(Taken::Sent),
         }
     }
 

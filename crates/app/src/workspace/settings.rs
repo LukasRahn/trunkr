@@ -372,6 +372,8 @@ impl SettingsPanel {
             // Every sync state, and the section's own toggles.
             cx.observe_global::<crate::sync::SettingsSync>(|_, cx| cx.notify()),
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify()),
+            // Agent status says when Node.js is not here.
+            cx.observe_global::<crate::agents::Agents>(|_, cx| cx.notify()),
             // A command an agent ran over SSH (#555), while Agent tools is open.
             cx.observe_global::<super::agent_asks::SshLog>(|_, cx| cx.notify()),
         ];

@@ -46,11 +46,9 @@ impl SettingsPanel {
     pub(super) fn render_help(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let report = Button::new("set-bug-report", "Open Discord")
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .on_press(|_, _, cx| cx.open_url(COMMUNITY_DISCORD_URL));
         let show = Button::new("set-whats-new", "Show")
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::WhatsNew, cx)));
         let mut help = Vec::new();
         // No notes bundled: no button that shows nothing.
@@ -62,7 +60,6 @@ impl SettingsPanel {
         if let Some(file) = notices_file() {
             let open = Button::new("set-notices", "Open")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
                 .on_press(move |_, _, cx| cx.open_with_system(&file));
             help.push(irow("set-notices", open, t));
         }
@@ -88,7 +85,6 @@ impl SettingsPanel {
         } else {
             let check = Button::new("set-update-check", "Check now")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
                 .on_press(|_, _, cx| crate::updates::check_now(cx));
             s.unavailable.is_none().then_some(check)
         };
