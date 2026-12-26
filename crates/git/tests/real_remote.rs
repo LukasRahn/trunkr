@@ -97,14 +97,14 @@ fn a_new_branch_is_published_under_its_own_name_and_then_only_pushed() {
     let at = stands(here);
     let to = at.target.clone().unwrap();
     assert_eq!(
-        (at.next_step(), to.shown(), at.set_upstream),
-        (Some(Step::Publish), "origin/feat/x", true)
+        (at.next_step(), to.shown(), at.set_upstream, at.unpublished),
+        (Some(Step::Publish), "origin/feat/x", true, 1)
     );
     let main = pair.at_server("main");
     assert_eq!(push(here), Ok(Pushed::Sent));
     assert_eq!((pair.at_server("feat/x"), pair.at_server("main")), (mine, main));
     let at = stands(here);
-    assert_eq!((at.next_step(), at.removed), (None, false));
+    assert_eq!((at.next_step(), at.removed, at.unpublished), (None, false, 0));
     assert_eq!(at.upstream.as_ref().unwrap().shown(), "origin/feat/x");
     assert_eq!(push(here), Ok(Pushed::UpToDate));
     here.write("a.txt", "more\n");

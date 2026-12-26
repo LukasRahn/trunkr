@@ -90,6 +90,16 @@ pub fn rects(tree: &Node, area: Rect) -> Vec<(PaneId, Rect)> {
     leaves.filter_map(|(leaf, rect)| Some((pane_of(tree::id_of(leaf))?, rect))).collect()
 }
 
+/// How many panes of `tree` stand side by side where they are the most.
+pub fn across(tree: &Node) -> usize {
+    let children = tree::children(tree).iter().map(across);
+    match tree::is_leaf(tree) {
+        true => 1,
+        false if axis(tree) == Dir::Row => children.sum(),
+        false => children.max().unwrap_or(1),
+    }
+}
+
 /// [`rects`] of the leaves themselves, whatever their ids: a saved tree's too.
 pub fn leaves_in(tree: &Node, area: Rect) -> Vec<(&Node, Rect)> {
     fn walk<'a>(node: &'a Node, area: Rect, out: &mut Vec<(&'a Node, Rect)>) {
@@ -1384,6 +1394,8 @@ mod tests {
         assert_eq!(neighbor(&r, 3, Toward::Up), Some(2));
         assert_eq!(neighbor(&r, 1, Toward::Left), None);
         assert_eq!(neighbor(&r, 9, Toward::Up), None);
+        assert_eq!(across(&tree), 2);
+        assert_eq!(across(&tree::children(&tree)[1]), 1, "one above the other");
     }
 
     #[test]

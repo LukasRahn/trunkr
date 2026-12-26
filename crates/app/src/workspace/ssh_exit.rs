@@ -5,7 +5,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, Task, WeakEntity, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Entity, FontWeight, StyleRefinement, Task, WeakEntity, Window, div,
+    prelude::*, px, relative,
 };
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -13,15 +14,21 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
 use trunkr_core::ssh_guard::{last_visible_line, left_tmux};
-use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
+use trunkr_core::ssh_reconnect::{
+    Decision, Evidence, Reconnect, Stopped, ended_message, exit_reason_from_log,
+};
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Button, ButtonVariant, hsla};
 
 use super::pulse::PanePulse;
 use super::{Message, Workspace};
+use crate::pane::TerminalView;
 
 /// An SSH pane's status once no reconnect follows.
 const DISCONNECTED: &str = "Disconnected";
+/// How often a new connection is looked at for its first lines, and how long at most.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+const LOOKS: usize = 240;
 
 /// What an ended pane shows over its screen.
 pub(super) struct Ended {
@@ -51,6 +58,9 @@ pub(super) struct SshPaneState {
     /// What the user has seen and heard of its agent, whose session runs on on the server: the
     /// state it still has after the reconnect is no news.
     known: Option<PanePulse>,
+    /// The pane's last screen from before the connection was lost: it lies over the attempts to
+    /// connect again until one of them has painted its own.
+    before: Option<(Entity<TerminalView>, Task<()>)>,
 }
 
 impl Workspace {
@@ -187,8 +197,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(launch) = self.panes.get(&id).map(|p| p.launch.clone()) else { return };
+        let Some(pane) = self.panes.get(&id) else { return };
+        let (launch, last) = (pane.launch.clone(), pane.view.clone());
+        // One that never connected has nothing to show.
+        let last = (launch.ssh.is_some() && pane.refusal.is_none()).then_some(last);
         let entry = self.ssh_panes.entry(id).or_default();
+        let last = entry.before.take().map(|(view, _)| view).or(last);
+        entry.before = last.map(|view| (view, Self::until_connected(id, cx)));
         if !auto {
             entry.ladder = Reconnect::default();
         }
@@ -209,22 +224,71 @@ impl Workspace {
         cx.notify();
     }
 
-    /// "Stop" on a pending attempt: the pane waits for the button.
-    fn stop_reconnect(&mut self, id: PaneId, cx: &mut Context<Self>) {
+    /// Takes pane `id`'s old screen away once the connection being made has lines of its own that
+    /// stay for a moment.
+    fn until_connected(id: PaneId, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut lines = 0;
+            for _ in 0..LOOKS {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let there = this.update(cx, |ws, cx| {
+                    let ended = ws.ssh_panes.get(&id).is_none_or(|s| s.ended.is_some());
+                    let tail = ws.panes.get(&id).and_then(|p| p.view.read(cx).output_tail());
+                    (!ended).then_some(tail.is_some_and(|tail| connected(&tail)))
+                });
+                match there {
+                    Ok(Some(true)) => lines += 1,
+                    Ok(Some(false)) => {}
+                    // It ended: the old screen stays, under what is said about that.
+                    Ok(None) | Err(_) => return,
+                }
+                if lines > 1 {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |ws, cx| {
+                // Its task is this one, which is over.
+                if let Some((_, task)) = ws.ssh_panes.get_mut(&id).and_then(|s| s.before.take()) {
+                    task.detach();
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    /// "Stop" on a pending attempt: the pane waits for the button, and has the keyboard, which the
+    /// pressed one took with it.
+    fn stop_reconnect(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ended) = self.ssh_panes.get_mut(&id).and_then(|s| s.ended.as_mut()) {
             ended.state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
             self.mark_ended(id, DISCONNECTED, cx);
-            cx.notify();
         }
+        // `window` is the pane's own where it has one.
+        match self.panes.get(&id).filter(|_| self.detached.panes.contains_key(&id)) {
+            Some(pane) => window.focus(&pane.view.read(cx).focus_handle().clone(), cx),
+            None => self.activate(id, window, cx),
+        }
+        cx.notify();
     }
 
     /// What the overlay over pane `id` shows, if its shell or ssh ended, or it is on its way to
     /// another account.
     pub(super) fn ssh_ended_look(&self, id: PaneId) -> Option<EndedLook> {
         if let Some(message) = self.cover_text(id) {
-            return Some(EndedLook { message, detail: None, buttons: Vec::new() });
+            return Some(EndedLook { message, ..EndedLook::default() });
         }
-        Some(look_of(self.ssh_panes.get(&id)?.ended.as_ref()?))
+        let state = self.ssh_panes.get(&id)?;
+        let before = state.before.as_ref().map(|(view, _)| view.clone());
+        let look = match &state.ended {
+            Some(ended) => look_of(ended),
+            None => {
+                before.as_ref()?;
+                let to = self.panes.get(&id)?.ssh_label.clone();
+                let to = to.map(|to| format!(" to {to}")).unwrap_or_default();
+                EndedLook { message: format!("Reconnecting{to}\u{2026}"), ..EndedLook::default() }
+            }
+        };
+        Some(EndedLook { before, ..look })
     }
 
     /// A button of pane `id`'s overlay, pressed in whichever window shows the pane.
@@ -237,10 +301,15 @@ impl Workspace {
     ) {
         match press {
             Press::Now => self.restart_ended(id, true, window, cx),
-            Press::Stop => self.stop_reconnect(id, cx),
+            Press::Stop => self.stop_reconnect(id, window, cx),
             Press::Again => self.restart_ended(id, false, window, cx),
         }
     }
+}
+
+/// Whether a pane's output is that of a connection: ssh saying why there is none is not.
+fn connected(tail: &str) -> bool {
+    last_visible_line(tail).is_some_and(|line| exit_reason_from_log(&line).is_none())
 }
 
 /// The status of a pane whose shell exited with `code`: "Ended" without one, which is no crash.
@@ -266,16 +335,18 @@ fn look_of(ended: &Ended) -> EndedLook {
         }
         EndedState::Exited { code: None } => ("Ended".into(), vec![(Press::Again, "Restart")]),
     };
-    EndedLook { message, detail: ended.detail.clone(), buttons }
+    EndedLook { message, detail: ended.detail.clone(), buttons, before: None }
 }
 
 /// What the overlay over an ended pane says and offers. A value, so the pane's own window
 /// (`tearoff`) can keep it: that one cannot read the workspace while it draws.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct EndedLook {
     message: String,
     detail: Option<String>,
     buttons: Vec<(Press, &'static str)>,
+    /// The screen it lies over instead of the pane's own, which is new and still empty.
+    before: Option<Entity<TerminalView>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -297,6 +368,7 @@ pub(super) fn render_ssh_ended(
     cx: &App,
 ) -> AnyElement {
     let any = !look.buttons.is_empty();
+    let screen = any || look.before.is_some();
     let buttons = look.buttons.into_iter().map(|(press, label)| {
         let key = match press {
             Press::Now => "ssh-now",
@@ -339,7 +411,7 @@ pub(super) fn render_ssh_ended(
         .items_center()
         .justify_center()
         // What the pane showed last stays readable round a question, an empty one's cursor not.
-        .bg(hsla(if any { t.bg.with_alpha(0.4) } else { t.bg }))
+        .bg(hsla(if screen { t.bg.with_alpha(0.4) } else { t.bg }))
         .text_size(px(tokens::UI_FONT_MD))
         // The screen under it takes no clicks while it shows.
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -364,7 +436,11 @@ pub(super) fn render_ssh_ended(
                     )
                 }),
         );
-    trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
+    let overlay = trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx);
+    let Some(before) = look.before else { return overlay.into_any_element() };
+    let before = before.cached(StyleRefinement::default().size_full());
+    let screen = div().absolute().inset_0().bg(hsla(t.bg)).child(before);
+    div().absolute().inset_0().child(screen).child(overlay).into_any_element()
 }
 
 /// For the window tests: a pane whose shell never started ends from a thread of its own
@@ -669,6 +745,67 @@ mod tests {
             assert!(ws.blink_color_of(1, cx).is_none(), "a dead pane does not blink");
             assert!(ws.send_route(1, cx).is_none(), "nobody reads a reply");
         });
+    }
+
+    /// The button that was pressed leaves with its overlay: what is typed next goes to the pane.
+    #[gpui::test]
+    fn stop_on_a_lost_connection_hands_the_pane_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use super::{Ended, EndedState, Press, SshPaneState};
+        let (view, cx) = setup(cx);
+        cx.update(|window, cx| {
+            window.blur(cx);
+            view.update(cx, |ws, cx| {
+                let at = std::time::Instant::now();
+                let _timer = gpui::Task::ready(());
+                let state = EndedState::Waiting { at, attempt: 1, max: 5, _timer };
+                let ended = Some(Ended { detail: None, state });
+                ws.ssh_panes.insert(1, SshPaneState { ended, ..SshPaneState::default() });
+                ws.press_ended(1, Press::Stop, window, cx);
+                assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));
+            })
+        });
+        cx.update(|_, cx| {
+            let look = view.read(cx).ssh_ended_look(1).expect("no overlay");
+            assert_eq!(look.message, "Connection ended");
+        });
+    }
+
+    /// What the pane showed before stays over the new, empty one while it connects, for a minute
+    /// at most.
+    #[gpui::test]
+    fn the_old_screen_stays_while_a_pane_connects_again(cx: &mut gpui::TestAppContext) {
+        use super::{LOOK_EVERY, LOOKS, SshPaneState, Workspace};
+        let (view, cx) = setup(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let old = ws.panes[&1].view.clone();
+                let before = Some((old, Workspace::until_connected(1, cx)));
+                ws.ssh_panes.insert(1, SshPaneState { before, ..SshPaneState::default() });
+            })
+        });
+        cx.update(|_, cx| {
+            let look = view.read(cx).ssh_ended_look(1).expect("the old screen is gone");
+            assert!(look.message.starts_with("Reconnecting"), "{}", look.message);
+            assert!(look.before.is_some() && look.buttons.is_empty());
+        });
+        for _ in 0..=LOOKS {
+            cx.executor().advance_clock(LOOK_EVERY);
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| assert!(view.read(cx).ssh_ended_look(1).is_none(), "it stays for good"));
+    }
+
+    /// An attempt that fails leaves the old screen where it is, however long its ssh takes to end.
+    #[test]
+    fn an_ssh_that_says_why_it_failed_is_no_connection() {
+        use super::connected;
+        assert!(!connected("\u{1b}[?25h\r\n"));
+        assert!(!connected("ssh: connect to host build.example port 22: Connection refused\r\n"));
+        assert!(!connected(
+            "ssh: Could not resolve hostname build.example: No such host is known."
+        ));
+        assert!(connected("Welcome to Ubuntu\r\n"));
+        assert!(connected("me@build.example's password: "));
     }
 
     /// #424: a local pane (its launch has no target) whose shell never started says why, with

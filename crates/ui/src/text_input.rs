@@ -294,7 +294,7 @@ impl TextInput {
     }
 
     /// For a path: while nobody types in the field it shows the end of a text that does not fit,
-    /// as the end says where one is.
+    /// as the end says where one is, from a whole folder on: "…\\src\\lib".
     pub fn set_end_shown(&mut self, on: bool, cx: &mut Context<Self>) {
         self.end_shown = on;
         cx.notify();
@@ -1164,6 +1164,16 @@ struct TextElement {
     input: Entity<TextInput>,
 }
 
+/// Where a path whose start does not fit begins to show: at the first separator from `x` on, which
+/// is no use as its last character, or wherever `x` is in a long last name. `x_of`: where a byte of
+/// it is drawn.
+fn path_from(text: &str, x: Pixels, x_of: impl Fn(usize) -> Pixels) -> usize {
+    let fits = |i: &usize| x_of(*i) >= x;
+    let inside = text.char_indices().filter(|(i, c)| matches!(c, '/' | '\\') && i + 1 < text.len());
+    let all = || text.char_indices().map(|(i, _)| i).find(fits);
+    inside.map(|(i, _)| i).find(fits).or_else(all).unwrap_or(text.len())
+}
+
 struct Prepaint {
     /// The rows in view, shaped, from row `first` on (an empty field's placeholder from row 0).
     lines: Vec<ShapedLine>,
@@ -1174,8 +1184,10 @@ struct Prepaint {
     caret_row: Bounds<Pixels>,
     scroll: Point<Pixels>,
     widest: Pixels,
-    /// Where the text shows: the bounds less the scrollbar's gutter.
+    /// Where the text shows: the bounds less the scrollbar's gutter, and less `cut`.
     mask: Bounds<Pixels>,
+    /// The "…" in front of a path whose start does not fit.
+    cut: Option<ShapedLine>,
     thumb: Option<PaintQuad>,
     layout: Option<Layout>,
 }
@@ -1343,6 +1355,22 @@ impl Element for TextElement {
         if input.wrap {
             scroll.x = px(0.0);
         }
+        let mut cut = None;
+        if input.end_shown && !input.focus.is_focused(window) && scroll.x > px(0.0) && !empty {
+            let run = TextRun {
+                len: "…".len(),
+                font: font.clone(),
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let dots = window.text_system().shape_line("…".into(), font_size, &[run], None);
+            let (text, line, all) = (input.buffer.text(), &lines[0], &ranges[0]);
+            let x_of = |i: usize| line.x_for_index(input.text_to_display(all, i));
+            scroll.x = x_of(path_from(text, scroll.x + dots.width, x_of)) - dots.width;
+            cut = Some(dots);
+        }
         let origin = bounds.origin - scroll;
 
         let sel = input.buffer.selection();
@@ -1386,7 +1414,11 @@ impl Element for TextElement {
             )
             .corner_radii(crate::rpx(3.0))
         });
-        let mask = Bounds::new(bounds.origin, view);
+        let dots = cut.as_ref().map_or(px(0.0), |dots| dots.width);
+        let mask = Bounds::from_corners(
+            bounds.origin + point(dots, px(0.0)),
+            bounds.origin + point(view.width, view.height),
+        );
         let bar = bar.then(|| Bar {
             gutter: Bounds::new(
                 point(bounds.right() - px(GUTTER), bounds.top()),
@@ -1414,6 +1446,7 @@ impl Element for TextElement {
             scroll,
             widest,
             mask,
+            cut,
             thumb,
             layout: Some(layout),
         }
@@ -1452,6 +1485,9 @@ impl Element for TextElement {
                 window.paint_quad(caret);
             }
         });
+        if let Some(dots) = prepaint.cut.take() {
+            let _ = dots.paint(bounds.origin, line_height, TextAlign::Left, None, window, cx);
+        }
         if let Some(thumb) = prepaint.thumb.take() {
             window.paint_quad(thumb);
         }
@@ -1481,6 +1517,21 @@ mod tests {
     fn enter_that_ends_an_ime_composition_does_not_submit() {
         assert!(submit_on_enter(false));
         assert!(!submit_on_enter(true));
+    }
+
+    #[test]
+    fn a_path_cut_at_its_start_begins_with_a_whole_folder() {
+        use super::{path_from, px};
+        // Ten wide per character, as a line that fits only from character `n` on asks it.
+        let from = |text: &'static str, n: f32| {
+            &text[path_from(text, px(n * 10.0), |i| px(i as f32 * 10.0))..]
+        };
+        assert_eq!(from(r"C:\work\shop\src", 1.0), r"\work\shop\src");
+        assert_eq!(from(r"C:\work\shop\src", 3.0), r"\shop\src");
+        assert_eq!(from("/srv/shop/", 2.0), "/shop/");
+        // A last name longer than the field shows what fits of it.
+        assert_eq!(from("/srv/a-long-name", 6.0), "-long-name");
+        assert_eq!(from("/srv/shop/", 6.0), "hop/");
     }
 
     #[test]
@@ -1701,7 +1752,7 @@ mod window_tests {
         assert!(wide > px(0.0), "shows its start");
         cx.simulate_resize(size(px(250.0), px(300.0)));
         frame(cx);
-        assert_eq!(x(cx), wide + px(150.0), "the end left the narrower field");
+        assert!(x(cx) > wide, "the end left the narrower field");
     }
 
     #[gpui::test]

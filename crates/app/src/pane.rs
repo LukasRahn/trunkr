@@ -62,6 +62,8 @@ actions!(terminal, [Copy, Paste, Find]);
 struct FindBar {
     field: Entity<TextField>,
     searched: String,
+    /// Which of how many matches it stands on.
+    count: trunkr_term::search::Stand,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2155,6 +2157,7 @@ impl TerminalView {
             self.find = Some(FindBar {
                 field,
                 searched: String::new(),
+                count: (None, 0),
                 _subscriptions: vec![typed, blurred],
             });
         }
@@ -2174,7 +2177,7 @@ impl TerminalView {
     fn find_step(&mut self, text: &str, backwards: bool, cx: &mut Context<Self>) {
         let Some(bar) = &mut self.find else { return };
         let same = bar.searched == text;
-        self.terminal.search(text, backwards, same);
+        bar.count = self.terminal.search(text, backwards, same);
         bar.searched = text.to_owned();
         cx.notify();
     }
@@ -2228,7 +2231,8 @@ impl TerminalView {
                 this.find_step(&text, press == FindPress::Previous, cx);
             });
         };
-        let bar_ui = find_bar("find", bar.field.clone(), None, wide, &t, pressed)
+        let field = bar.field.clone();
+        let bar_ui = find_bar("find", field, &bar.searched, bar.count, wide, &t, pressed)
             .debug_selector(|| "find-bar".into())
             .absolute()
             .top(px(tokens::SPACE_SM))
@@ -2243,13 +2247,14 @@ impl TerminalView {
         self.copy_selection(cx);
     }
 
-    /// The selection to the clipboard, which the pane's header confirms; whether there was one. Not
-    /// gated on `autoCopyPaste`: Ctrl+Shift+C is an explicit copy.
-    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.terminal.selection_text() else { return false };
+    /// The selection to the clipboard, which the pane's header confirms. One of nothing but blanks,
+    /// as a drag over an empty part leaves it, keeps what is there. Not gated on `autoCopyPaste`:
+    /// Ctrl+Shift+C is an explicit copy.
+    fn copy_selection(&self, cx: &mut Context<Self>) {
+        let text = self.terminal.selection_text().filter(|text| !text.trim().is_empty());
+        let Some(text) = text else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
-        true
     }
 
     /// Ctrl+Shift+V and the right-click: the clipboard's text, or, when it has none, its image
@@ -3941,6 +3946,27 @@ mod window_tests {
         assert!(cx.update(|_, cx| pane.read(cx).drag_scroll.is_none()));
         let copied = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(copied.as_deref(), Some(stopped.1.as_str()), "not copied as before");
+    }
+
+    /// A drag over an empty part of the screen marks nothing and leaves the clipboard as it is.
+    #[gpui::test]
+    fn a_drag_over_nothing_copies_nothing(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (origin, cell, rows) = scrolled_output(&pane, cx);
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[2J\x1b[Hword"));
+        draw(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("mine".into()));
+        let copied = |from: f32, to: f32, cx: &mut VisualTestContext| {
+            let at = |row| point(origin.x + cell.width * 0.2, origin.y + cell.height * row);
+            let to = point(at(to).x + cell.width * 6.0, at(to).y);
+            cx.simulate_mouse_down(at(from), MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::none());
+            draw(cx);
+            cx.read_from_clipboard().and_then(|c| c.text())
+        };
+        assert_eq!(copied(1.5, rows as f32 - 1.5, cx).as_deref(), Some("mine"));
+        assert_eq!(copied(0.5, 0.5, cx).as_deref(), Some("word"));
     }
 
     /// #893: a drag past the top whose release never comes here (Alt+Tab with

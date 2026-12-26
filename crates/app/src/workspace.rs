@@ -611,6 +611,8 @@ struct Quit {
 struct CloseArm {
     pane: Option<PaneId>,
     epoch: u64,
+    /// The press took the state's mark away: its room stays free, so the × stays under the pointer.
+    kept: bool,
 }
 
 /// What was known of a tab before something in it closed ([`Workspace::after_close`]).
@@ -1839,6 +1841,7 @@ impl Workspace {
         }
         self.close_arm.pane = Some(id);
         self.close_arm.epoch += 1;
+        self.close_arm.kept = false;
         let epoch = self.close_arm.epoch;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLOSE_ARM).await;
@@ -2262,11 +2265,19 @@ impl Workspace {
         if self.on_empty_place() {
             return;
         }
-        // The panes it moves between are hidden while one is maximized: they come back first.
-        self.restore();
         let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
         if let Some(id) = neighbor(&rects, self.active, toward) {
-            self.activate(id, window, cx);
+            self.go_to_pane(id, window, cx);
+        }
+    }
+
+    /// Pane `id` of the active tab becomes the active one, and takes the place of one that is
+    /// maximized.
+    fn go_to_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let maximized = self.restore();
+        self.activate(id, window, cx);
+        if maximized {
+            self.maximized.insert(id);
         }
     }
 
@@ -2290,13 +2301,12 @@ impl Workspace {
         if self.on_empty_place() {
             return;
         }
-        self.restore();
         let panes = layout::panes(self.tabs.active());
         let Some(at) = panes.iter().position(|id| *id == self.active) else {
             return;
         };
         let next = (at as isize + step).rem_euclid(panes.len() as isize) as usize;
-        self.activate(panes[next], window, cx);
+        self.go_to_pane(panes[next], window, cx);
     }
 
     fn next_pane(&mut self, _: &NextPane, window: &mut Window, cx: &mut Context<Self>) {
@@ -2569,7 +2579,7 @@ impl Workspace {
                 }
             }
             Drag::Sidebar(drag) => {
-                let (x, panel) = (event.position.x.into(), self.side.shown_width());
+                let (x, panel) = (event.position.x.into(), self.side.beside());
                 let width = drag.width_at(x, Self::row_width(window), panel, GUTTER);
                 // A press on the grip alone chooses no width.
                 if width != self.sidebar.width() {
@@ -3096,6 +3106,10 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .when(self.renaming.is_none(), |d| self.with_actions(d, cx))
             .map(|d| self.guard_docs(d, cx))
+            .capture_key_down(
+                cx.listener(|this, e, window, cx| this.escape_over(e, true, window, cx)),
+            )
+            .on_key_down(cx.listener(|this, e, window, cx| this.escape_over(e, false, window, cx)))
             .capture_key_down(cx.listener(Self::escape_maximized))
             // Keep the tear-off position current even while the pointer is between panes or over
             // the sidebar. Pane-level drag handlers additionally decide whether a drop is taken.
@@ -3300,6 +3314,30 @@ mod close_tests {
         cx.dispatch_action(EvenPanes);
         cx.run_until_parked();
         assert_ne!(tree(cx), before, "EvenPanes did not reach the tab");
+    }
+
+    /// From a maximized pane the chords go to its neighbour, which is maximized in its place;
+    /// where there is none, nothing changes.
+    #[gpui::test]
+    fn a_maximized_pane_hands_its_place_to_its_neighbour(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_of(cx, false);
+        let now = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (ws.active, ws.maximized_in_tab())
+            })
+        };
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(3, window, cx)));
+        draw(cx);
+        cx.dispatch_action(ToggleMaximize);
+        assert_eq!(now(cx), (3, Some(3)));
+        cx.dispatch_action(FocusRight);
+        assert_eq!(now(cx), (3, Some(3)), "nothing is on its right");
+        cx.dispatch_action(FocusLeft);
+        assert_eq!(now(cx), (2, Some(2)));
+        cx.dispatch_action(NextPane);
+        assert_eq!(now(cx), (3, Some(3)));
     }
 
     /// Acceptance (#891): a tab's folded pane list stays folded when a tab before it closes.

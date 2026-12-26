@@ -1,7 +1,9 @@
 //! The head of a text open over a view: a file of Files, one of the SFTP browser, a memory note. Its
 //! name and, faint after it, where it lies; a dot while it is not saved; its buttons at the end.
 
-use gpui::{AnyElement, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, FontWeight, SharedString, Window, div, prelude::*, px,
+};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::{Button, ButtonVariant, Size, cut_text, hsla};
 
@@ -15,7 +17,12 @@ pub(crate) struct DocHead {
     /// The folder, the server: cut at its start, whole on hover.
     pub place: Option<SharedString>,
     pub dirty: bool,
+    /// What a double-click on the name does: a file is renamed.
+    pub on_name_twice: Option<OnPress>,
 }
+
+/// What a press does.
+pub(crate) type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
 
 impl DocHead {
     pub fn draw(self, t: &ChromeTheme, buttons: impl IntoIterator<Item = AnyElement>) -> Div {
@@ -38,11 +45,23 @@ impl DocHead {
             .pl(px(EDGE))
             .pr(px(tokens::SPACE_SM))
             .child(
-                cut_text((self.id, 0usize), self.name)
+                div()
+                    .id((self.id, 2usize))
                     .flex_initial()
-                    .text_size(px(tokens::UI_FONT_MD))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(t.text)),
+                    .min_w(px(0.0))
+                    .child(
+                        cut_text((self.id, 0usize), self.name)
+                            .text_size(px(tokens::UI_FONT_MD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(t.text)),
+                    )
+                    .when_some(self.on_name_twice, |d, twice| {
+                        d.on_click(move |e: &ClickEvent, window, cx| {
+                            if e.click_count() == 2 {
+                                twice(window, cx);
+                            }
+                        })
+                    }),
             )
             .children(unsaved)
             .when(place.is_none(), |d| d.child(div().flex_1()))

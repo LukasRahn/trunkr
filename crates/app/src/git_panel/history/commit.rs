@@ -45,6 +45,8 @@ impl History {
             .on_click(move |_, window, cx| copy(id.to_string(), window, cx));
         let hash = Tip::new("git-history-copy-tip", format!("{id}\nCopy"), hash).flex_none();
         let parents = self.render_parents(commit, t, cx);
+        let names = self.listed.read.as_ref().and_then(|read| read.names(id));
+        let names = names.map(|names| small().flex().child(cut_text("git-history-names", names)));
         let about = small()
             .flex()
             .flex_none()
@@ -61,6 +63,7 @@ impl History {
             .pb(px(tokens::SPACE_XS))
             .child(head)
             .children(rest)
+            .children(names)
             .child(about);
         let files = match (&pick.found, &pick.failed) {
             (Some(found), _) => self.render_files(pick, found, t, cx),
@@ -172,13 +175,14 @@ impl History {
             .is_some_and(|(id, path)| *id == picked.id && *path == file.entry.path);
         let id = SharedString::from(format!("git-commit-file-{}", file.entry.path));
         let tip = SharedString::from(format!("{id}-name"));
+        let letter = SharedString::from(format!("{id}-letter"));
         let counts = lines(file.lines, t).flex_none().text_size(px(tokens::UI_FONT_XS));
         let picked = picked.clone();
         side(
             row_box(id, open, t)
                 .pl(px(tokens::SPACE_SM))
                 .gap(px(tokens::SPACE_SM))
-                .child(letter_mark(&file.entry, Group::Staged, t))
+                .child(letter_mark(letter, &file.entry, Group::Staged, t))
                 .child(name(tip, &file.entry, t))
                 .child(counts.whitespace_nowrap())
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
