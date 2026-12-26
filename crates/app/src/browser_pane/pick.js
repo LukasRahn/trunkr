@@ -217,7 +217,7 @@
     const style = (el, styles, weight = "") => {
       for (const [name, value] of Object.entries(styles)) el.style.setProperty(name, value, weight);
     };
-    const whole = { position: "fixed", inset: "0", width: "100vw", height: "100vh" };
+    const whole = { position: "fixed", top: "0", left: "0", width: "100vw", height: "100vh" };
     // The host is the page's to see and to style, so nothing of the page's counts there.
     const bare = {
       all: "initial", display: "block", margin: "0", padding: "0", border: "0",
@@ -247,10 +247,11 @@
     let over = false;
 
     // Behind a dialog that keeps the rest of the page from being clicked, the layer would be too.
+    // An older WebKit knows neither, and has the layer over all but such a dialog.
     const put = () => {
-      const dialogs = document.querySelectorAll("dialog:modal");
+      const dialogs = host.showPopover ? document.querySelectorAll("dialog:modal") : [];
       (dialogs[dialogs.length - 1] ?? document.documentElement).append(host);
-      host.showPopover();
+      host.showPopover?.();
     };
     const gone = () => {
       if (over) return;

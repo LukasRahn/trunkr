@@ -1,21 +1,23 @@
 //! A browser pane: a pane that shows a web page or a local HTML file instead of a terminal. This
 //! is its state and its stage, where the page goes; what the stage shows besides one is `start`.
 //! Its toolbar is `bar`, the strips under it `strips`, what a page asks `asks`, and the menu of a
-//! right-click `page_menu`. A page's own window is `popup`, what it downloads `downloads`.
+//! right-click `page_menu`. A page's own window is `popup`, what it downloads `downloads`, and the
+//! certificates the user went past are `trust`. What the pages of macOS and Linux share is `webkit`.
 //!
 //! On Windows the page is a native window UNDER the app's drawing (`page.rs`): it shows only where
 //! the window paints nothing. So the stage paints its ground around the page and hands the page's
 //! rectangle to the workspace ([`Holes`]), which paints its own ground around it too. What else
 //! of the app lies over the pane (a menu, a dialog, the picker) draws over the page, which only
-//! stops taking the mouse. On macOS it is a WKWebView OVER gpui's view (`page_mac.rs`), placed in
-//! the same rectangle, and hides then, as under the address field's rows. Everywhere it hides
-//! while its tab is not shown.
+//! stops taking the mouse. On macOS it is a WKWebView OVER gpui's view (`page_mac.rs`), on Linux
+//! under X11 a WebKitGTK window over gpui's (`page_linux.rs`), placed in the same rectangle, and
+//! hides then, as under the address field's rows: so the menu of a right-click is the engine's own
+//! there. Everywhere it hides while its tab is not shown.
 //!
 //! A pane has no page before it is shown, and one hidden long loses it to another
 //! ([`BrowserPane::sleep`]): the workspace says when. Whose cookies and logins a page has, and how
 //! they go, is `data`.
 //!
-//! Where there is no page (no flag, Linux, no WebView2) the stage says why, and the pane never
+//! Where there is no page (no flag, Wayland, no WebView2) the stage says why, and the pane never
 //! becomes a terminal either.
 
 // Where a build has no page, what takes in a page's word is there without one.
@@ -45,6 +47,10 @@ mod pick;
 mod popup;
 mod start;
 mod strips;
+#[cfg(page)]
+mod trust;
+#[cfg(all(page, any(not(windows), test)))]
+mod webkit;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -87,7 +93,7 @@ use strips::Found;
 #[cfg(page)]
 use guard::{NO_RULES, PageEvent, PageState};
 #[cfg(page)]
-use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, PICKS};
+use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, picks};
 #[cfg(not(page))]
 const DEV_TOOLS: bool = false;
 #[cfg(not(page))]
@@ -97,7 +103,9 @@ const LIES_UNDER: bool = false;
 #[cfg(not(page))]
 const MAY_TRUST: bool = false;
 #[cfg(not(page))]
-const PICKS: bool = false;
+fn picks() -> bool {
+    false
+}
 
 /// The browser panes' folder in the data folder: WebView2's profile, macOS' stores' ids.
 pub const FOLDER: &str = "browser-panes";
@@ -716,6 +724,7 @@ impl BrowserPane {
                 self.navigate(&url, window, cx);
             }
             PageEvent::NewTab { url, background } => self.open_in_tab(&url, background, cx),
+            PageEvent::Outside(url) => crate::pane::open_link(&url, cx),
             PageEvent::Popup(page, events) => self.open_popup(Some(*page), events, window, cx),
             PageEvent::PopupBlocked(url) => self.popup_blocked(&url),
             // The pane is the user's to close.
@@ -726,6 +735,7 @@ impl BrowserPane {
             }
             PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
             PageEvent::Found { at, of } => self.set_found(Some(Found { at, of }), cx),
+            PageEvent::Finds => self.set_found(None, cx),
             PageEvent::Key(stroke) => self.key_from_page(&stroke, window, cx),
             PageEvent::Menu(menu) => self.open_page_menu(menu, window, cx),
             PageEvent::Focus(true) => cx.emit(BrowserEvent::Activate),
@@ -1716,7 +1726,7 @@ impl Render for BrowserPane {
 
 /// "Find on page" for an engine that counts no matches: the page's own `window.find`. The text
 /// goes in as a JSON string, which is a JavaScript one.
-#[cfg(page)]
+#[cfg(any(windows, target_os = "macos"))]
 fn find_script(text: &str, forward: bool) -> String {
     format!("window.find({}, false, {}, true)", Value::from(text), !forward)
 }
@@ -1992,7 +2002,7 @@ mod tests {
             MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => label.to_string(),
             _ => "-".into(),
         };
-        let fit = bar_fit(width - 12.0, 28.0, 2.0, 90.0, PICKS);
+        let fit = bar_fit(width - 12.0, 28.0, 2.0, 90.0, picks());
         pane.update(cx, |p, cx| p.more_items(fit, cx).iter().map(label).collect())
     }
 
@@ -2010,7 +2020,7 @@ mod tests {
             ("bp-reload", "Reload"),
             ("bp-device", "Preview size"),
         ];
-        gone.extend(PICKS.then_some(("bp-pick", "Pick an element")));
+        gone.extend(picks().then_some(("bp-pick", "Pick an element")));
         for width in NARROWEST..=700 {
             drawn_wide(&host, width.into(), cx);
             let mut end = px(0.0);
@@ -2408,7 +2418,7 @@ mod tests {
                 MenuItem::Item { label, .. } => label.as_ref() == "Open in your browser",
                 _ => false,
             };
-            p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0, PICKS), cx).iter().any(named)
+            p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0, picks()), cx).iter().any(named)
         };
         pane.update_in(cx, |p, window, cx| {
             // The page came, and the user clicked on to b.html: the leaf stays on the file the

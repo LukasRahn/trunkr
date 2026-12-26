@@ -200,10 +200,14 @@ impl BrowserPane {
                 self.lose_downloads(cx);
                 self.close_popup(window, cx);
             }
-            PageEvent::Ready | PageEvent::Found { .. } | PageEvent::Popup(..) => {}
+            PageEvent::Ready
+            | PageEvent::Found { .. }
+            | PageEvent::Finds
+            | PageEvent::Popup(..) => {}
             // What it is told of as a page in front.
             PageEvent::Blocked(..)
             | PageEvent::NewTab { .. }
+            | PageEvent::Outside(_)
             | PageEvent::PopupBlocked(_)
             | PageEvent::Key(_)
             | PageEvent::Menu(_)
