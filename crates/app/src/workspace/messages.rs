@@ -587,11 +587,14 @@ impl Workspace {
         }
         // One that was in the title bar stands here with the others now, and stays when they go.
         self.messages.lined.set(None);
-        let mut shown = self.messages.stack.visible().into_iter().enumerate().peekable();
+        // Each in its own place: an older one that comes back stands last while the pointer is over
+        // them.
+        let shown = self.messages.stack.visible();
         let mut cards: Vec<AnyElement> = Vec::new();
         for spot in self.messages.column.borrow().spots() {
-            cards.push(match shown.next_if(|_| !spot.gone) {
-                Some((i, card)) => self.message_card(i, card, t, cx),
+            let at = shown.iter().position(|card| card.id == spot.id);
+            cards.push(match at {
+                Some(at) => self.message_card(at, shown[at], t, cx),
                 None => div().h(px(spot.high)).into_any_element(),
             });
         }
@@ -1924,6 +1927,47 @@ mod tests {
         assert_eq!(*pressed.borrow(), ["three"], "and presses no button");
         click(cx);
         assert_eq!(*pressed.borrow(), ["three", "one"]);
+    }
+
+    /// WHEN an Undo's time ends while the pointer is on a question's line, and an older question that
+    /// had given way comes back THEN the line under the pointer is still the same, and a click there
+    /// goes to its pane. The older one stands first again once the pointer left.
+    #[gpui::test]
+    fn a_message_that_comes_back_moves_none_under_the_pointer(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        for id in [2, 3, 4] {
+            behind(&view, id, cx);
+            let (target, title) = (Target::Pane(layout::leaf_id(id)), format!("Pane {id}"));
+            let mut card = Card::new(Kind::NeedsYou, target, &title, "Asks");
+            card.key = Some(format!("asks-{id}"));
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.show_message(card, mono_ms())));
+        }
+        tell(&view, Message::news("shop", "Removed").action("Undo", |_, _, _| {}), cx);
+        let titles = |cx: &mut VisualTestContext| -> Vec<String> {
+            let shown = cx.update(|_, cx| view.read(cx).messages());
+            shown.into_iter().map(|(title, _)| title).collect()
+        };
+        assert_eq!(titles(cx), ["Pane 3", "Pane 4", "shop"], "the Undo has no place");
+        let first = at("message-0", cx).expect("three messages");
+        cx.simulate_mouse_move(first.center(), None, gpui::Modifiers::none());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        draw(cx);
+        assert_eq!(titles(cx), ["Pane 2", "Pane 3", "Pane 4"], "it did not come back");
+        assert_eq!(at("message-1", cx), Some(first), "another one stands there");
+        assert!(at("message-0", cx).expect("the older one").top() > first.bottom());
+        cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(at("message-0", cx).expect("the older one").top(), first.top());
+        // The same again, and a click.
+        tell(&view, Message::news("shop", "Removed").action("Undo", |_, _, _| {}), cx);
+        cx.simulate_mouse_move(first.center(), None, gpui::Modifiers::none());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        draw(cx);
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        draw(cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).active, 3, "it went elsewhere"));
     }
 
     /// The messages and the agents' questions stand beside the side panel, so its
