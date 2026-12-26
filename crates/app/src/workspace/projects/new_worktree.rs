@@ -152,6 +152,12 @@ fn beside(disk: &Disk, main: &str, branch: &str) -> String {
     }
 }
 
+/// Whether the agent that starts in the new worktree of `project` gives it its name. Nobody hears what
+/// one on a server works on: there its branch stays the name.
+fn is_named_later(form: &Form, project: &str) -> bool {
+    form.branch.is_empty() && on_disk(project).0 == Disk::Here
+}
+
 /// The last part of path `folder`.
 fn last_part(folder: &str) -> String {
     folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or_default().to_owned()
@@ -336,7 +342,7 @@ impl NewDialog {
     }
 
     fn show_placeholder(&self, cx: &mut Context<Self>) {
-        let agent = matches!(self.started(cx), Start::Agent(_));
+        let agent = matches!(self.started(cx), Start::Agent(_)) && self.disk == Disk::Here;
         let says = if agent { BY_AGENT } else { BRANCH };
         self.branch.update(cx, |field, cx| field.set_placeholder(says.into(), cx));
     }
@@ -636,7 +642,7 @@ impl Workspace {
             self.fold_project(&id, cx);
         }
         let again = form.clone();
-        let unnamed = form.branch.is_empty();
+        let unnamed = is_named_later(&form, &project.folder);
         let begin = Begin {
             name: if unnamed { NEW_WORK.to_owned() } else { branch.clone() },
             folder,
@@ -677,7 +683,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let unnamed = form.branch.is_empty();
+        let unnamed = is_named_later(form, project);
         let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
         if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
             return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
