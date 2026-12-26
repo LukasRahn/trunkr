@@ -121,7 +121,8 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
         _ => None,
     };
     let full: Vec<String> = list.iter().filter_map(right).collect();
-    assert_eq!(full, [format!("{OWN_LOGIN}: until{}", resets.trim_start_matches("Resets at"))]);
+    let until = resets.trim_start_matches("Resets at");
+    assert_eq!(full, [format!("{OWN_LOGIN}: full until{until}")]);
 
     // A kept terminal paints the same line again: nothing new.
     set_info(&view, 2, claude(Status::Done, true), cx);
