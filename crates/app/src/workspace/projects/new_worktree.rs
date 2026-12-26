@@ -114,6 +114,8 @@ enum Make {
 /// What git said of the repository as the dialog opened.
 struct Repo {
     branches: Branches,
+    /// Whether two of them cannot differ only in case.
+    folds: bool,
     entries: Vec<Entry>,
 }
 
@@ -121,7 +123,7 @@ fn look(git: &Git, root: &str) -> Result<Repo, String> {
     // First: it clears away the branch of one that a lost connection left half made.
     let entries = git.list_worktrees(root, &[])?.into_iter().map(|row| row.entry).collect();
     let branches = git.branches(root)?;
-    Ok(Repo { branches, entries })
+    Ok(Repo { branches, folds: git.folds_case(root), entries })
 }
 
 /// `refs/remotes/origin/x` as `origin/x`.
@@ -390,7 +392,7 @@ impl NewDialog {
     fn leads_to(&self, cx: &Context<Self>) -> Option<Named<'_>> {
         let name = self.name(cx);
         let repo = self.repo.as_ref().filter(|_| validate_branch_name(&name).is_none())?;
-        Some(named(&repo.branches, &name))
+        Some(named(&repo.branches, &name, repo.folds))
     }
 
     fn refuse(

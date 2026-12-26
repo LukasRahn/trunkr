@@ -12,6 +12,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
+use trunkr_core::ssh_guard::{last_visible_line, left_tmux};
 use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Button, ButtonVariant, hsla};
@@ -45,7 +46,7 @@ enum EndedState {
 pub(super) struct SshPaneState {
     ladder: Reconnect,
     pub(super) ended: Option<Ended>,
-    /// Its shell on the server ended, or the user left it: no connection was lost.
+    /// Its shell on the server ended: nothing of it runs on there.
     pub(super) over: bool,
     /// What the user has seen and heard of its agent, whose session runs on on the server: the
     /// state it still has after the reconnect is no news.
@@ -88,25 +89,23 @@ impl Workspace {
         // out the boot screen's watchdog.
         self.end_boot(cx);
         let Some(pane) = self.panes.get(&id) else { return };
-        let (code, last_line) = {
-            let view = pane.view.read(cx);
-            (view.exit_code().map(i64::from), view.last_line())
-        };
-        self.ssh_ended_with(id, code, last_line, cx);
+        let view = pane.view.read(cx);
+        let (code, tail) = (view.exit_code().map(i64::from), view.output_tail());
+        self.ssh_ended_with(id, code, tail.unwrap_or_default(), cx);
     }
 
     /// [`Self::ssh_exited`] with what pane `id`'s ssh left: its `code` (`None`: it ended without
-    /// one) and the screen's last line.
+    /// one) and its last output.
     fn ssh_ended_with(
         &mut self,
         id: PaneId,
         code: Option<i64>,
-        last_line: Option<String>,
+        tail: String,
         cx: &mut Context<Self>,
     ) {
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let connected_ms = pane.started.elapsed().as_millis() as u64;
-        let reason = last_line.filter(|_| code != Some(0));
+        let reason = last_visible_line(&tail).filter(|_| code != Some(0));
         let keep_alive = keeps_alive(&pane.launch, &crate::config::list(cx, "sshProfiles"));
         let known = keep_alive.then(|| std::mem::take(&mut pane.pulse));
         // ssh's own stderr when the relay captured it, else the screen. The screen's line stays
@@ -118,7 +117,7 @@ impl Workspace {
         let refusal = pane.refusal.clone();
         let entry = self.ssh_panes.entry(id).or_default();
         entry.known = known;
-        entry.over = code == Some(0);
+        entry.over = code == Some(0) && !left_tmux(&tail);
         // It never connected: it says why and waits for the button.
         if let Some(message) = refusal {
             let state = EndedState::Stopped { message, retry: true };
@@ -442,7 +441,7 @@ mod tests {
                 pane.refusal = None;
                 pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
                 // With a code, it is a keep-alive pane that reconnects by itself.
-                ws.ssh_ended_with(1, Some(255), None, cx);
+                ws.ssh_ended_with(1, Some(255), String::new(), cx);
             });
         });
         cx.run_until_parked();
@@ -453,7 +452,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.ssh_panes.get_mut(&1).unwrap().ladder = Default::default();
-                ws.ssh_ended_with(1, None, None, cx);
+                ws.ssh_ended_with(1, None, String::new(), cx);
             })
         });
         cx.run_until_parked();
@@ -483,7 +482,7 @@ mod tests {
                     pane.refusal = None;
                     pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
                     ws.ssh_panes.get_mut(&1).unwrap().ladder = Default::default();
-                    ws.ssh_ended_with(1, Some(code), None, cx);
+                    ws.ssh_ended_with(1, Some(code), String::new(), cx);
                     let said: Vec<_> = ws.messages().into_iter().map(|(_, line)| line).collect();
                     ws.messages = Default::default();
                     said
@@ -560,7 +559,7 @@ mod tests {
                 view.update(cx, |ws, cx| {
                     if ws.ssh_panes[&1].known.is_none() {
                         ws.panes.get_mut(&1).unwrap().refusal = None;
-                        ws.ssh_ended_with(1, Some(255), None, cx);
+                        ws.ssh_ended_with(1, Some(255), String::new(), cx);
                     }
                     ws.restart_ended(1, true, window, cx);
                     let pane = ws.panes[&1].view.clone();

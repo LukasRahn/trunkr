@@ -510,10 +510,16 @@ impl Git {
         let real = real.to_str().ok_or(NoRoot::Unsafe)?;
         let out = self.run(&Call::new(&ROOT_PROBE, real, &LOCAL)).map_err(no_answer)?;
         match out.stdout.split('\n').collect::<Vec<_>>().as_slice() {
-            [root, "true", ""] if out.code == 0 && !root.is_empty() => Ok((*root).to_owned()),
+            [root, "true", ""] if out.code == 0 && self.may_say(root) => Ok((*root).to_owned()),
             _ if out.code != 0 && out.stderr.contains("dubious ownership") => Err(NoRoot::Owner),
             _ => Err(NoRoot::NotRepo),
         }
+    }
+
+    /// Whether git may answer with the folder `path`. A server that calls one a share says so to have
+    /// it opened here: Windows would log in there.
+    fn may_say(&self, path: &str) -> bool {
+        !path.is_empty() && (self.is_here() || !is_network_path(path))
     }
 
     /// The checkout `path` is in, when git may be asked about it. This hands out no trust: a
@@ -537,7 +543,9 @@ impl Git {
             return Err(NoRepo::No(NoRoot::NotRepo));
         }
         // A fake's `/repo` is no absolute path to Windows.
-        let whole = |path: &str| path.starts_with('/') || Path::new(path).is_absolute();
+        let whole = |path: &str| {
+            self.may_say(path) && (path.starts_with('/') || Path::new(path).is_absolute())
+        };
         match out.stdout.split('\n').collect::<Vec<_>>().as_slice() {
             [own, common, ""] if whole(own) && whole(common) => {
                 Ok(((*own).to_owned(), (*common).to_owned()))
@@ -1788,6 +1796,24 @@ mod tests {
         assert_eq!(lost.switch(&at, &branch("x")), Err("Connection lost".into()));
     }
 
+    /// Its git may call its folder a share (`git init --separate-git-dir`): Windows would log in
+    /// there with the user's name at the first look.
+    #[test]
+    fn a_share_is_no_answer_of_a_server_s_git() {
+        for share in ["//evil.example/s", "\\\\evil.example\\s", "/??/UNC/evil.example/s"] {
+            let says = share.to_owned();
+            let run: Run = Box::new(move |call: &Call| match call.args[2..].last() {
+                Some(&"--is-inside-work-tree") if call.cwd == "/repo" => ok(REV_PARSE_OK),
+                Some(&"--is-inside-work-tree") => ok(&format!("{says}\ntrue\n")),
+                _ => ok(&format!("/repo/.git\n{says}\n")),
+            });
+            let git = Git::on_server(run, ServerTrust::open(None).on("me@box"), "p1");
+            assert_eq!(git.resolve_root("/x"), Err(NoRoot::NotRepo), "{share}");
+            git.trust_root("/repo");
+            assert_eq!(git.repo_at("/repo"), Err(NoRepo::OldGit), "{share}");
+        }
+    }
+
     #[test]
     fn a_bad_branch_name_never_reaches_git() {
         let (git, calls) = make(&["/repo"], repo);
@@ -2208,6 +2234,19 @@ mod tests {
         only(&["run_git", "("], "run.rs", "run_git is called past the guard");
         // gh starts by itself too, and only for the one that asks in no repository.
         only(&["(self", ".start)("], "github.rs", "gh is asked around its queue");
+    }
+
+    #[test]
+    fn git_says_whether_case_tells_two_branches_apart() {
+        let says = |answer: fn() -> Result<Output, Failed>| {
+            let (git, calls) = make(&["/repo"], move |_, _| answer());
+            assert!(!git.folds_case("/untrusted"));
+            let folds = git.folds_case("/repo");
+            assert_eq!(lines(&calls), ["config --type=bool --get core.ignorecase"]);
+            folds
+        };
+        assert!(says(|| ok("true\n")));
+        assert!(!says(|| ok("false\n")) && !says(|| fail(1, "")));
     }
 
     #[test]
