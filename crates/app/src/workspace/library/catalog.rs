@@ -3,26 +3,27 @@
 //! categories. Under the servers' own list a search shows what the MCP Registry has (#637).
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, App, ClickEvent, Context, Div, Focusable, FontWeight, SharedString, Window, div,
+    prelude::*, px,
 };
+use trunkr_core::browser_pane::is_local_url;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Item, Kind, github_page, rank};
 use trunkr_core::mcp_library::{Entry, EntryRun};
 use trunkr_core::mcp_registry;
 use trunkr_ui::{
-    Button, HoverLook, MenuFamily, MenuItem, Size, Tip, cut_text, hovering, hsla, info_tip,
+    Button, ButtonVariant, MenuFamily, MenuItem, Size, Tip, cut_text, hovering, hsla, info_tip,
     open_dropdown,
 };
 
+use super::marked::{card_tag, drawn, look};
 use super::{
-    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, lacking, page_link, quiet_icon,
+    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, lacking, page_link, quiet_icon, server_of,
     shown_page, tagged, tile,
 };
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
-use crate::mcp_library::{self as app, McpCatalog};
-use crate::workspace::sidebar::hover_on;
+use crate::mcp_library::{self as app, McpCatalog, McpTests};
 
 /// Between two cards, and the least width of one.
 const GAP: f32 = tokens::SPACE_MD;
@@ -110,20 +111,18 @@ impl Offer {
         }
     }
 
-    fn category(&self) -> &str {
-        match self {
-            Offer::Server(entry) => &entry.category,
-            Offer::Item(item) => &item.category,
-        }
+    /// One of the MCP Registry's, which nobody here has looked at.
+    fn unreviewed(&self) -> bool {
+        matches!(self, Offer::Server(entry) if entry.category == mcp_registry::CATEGORY)
     }
 
     /// What it needs, before anybody clicks: only a server says so.
     fn needs(&self) -> Option<String> {
         let Offer::Server(entry) = self else { return None };
-        let place = match entry.run {
-            EntryRun::Url(_) => "Online",
-            EntryRun::Program { .. } => "Runs on this computer",
-        };
+        let place = whereabouts(match &entry.run {
+            EntryRun::Url(url) => Some(url),
+            EntryRun::Program { .. } => None,
+        });
         let key = entry.inputs.iter().any(|input| input.secret && input.required);
         Some(if key { format!("{place} \u{b7} needs a key") } else { place.to_owned() })
     }
@@ -143,6 +142,15 @@ impl Offer {
                 (item.repo.clone(), github_page(&item.repo, &item.sha, &item.path))
             }
         }
+    }
+}
+
+/// Where an MCP server is: at `url`, or a program of this computer.
+pub(super) fn whereabouts(url: Option<&str>) -> &'static str {
+    match url {
+        None => "Runs on this computer",
+        Some(url) if is_local_url(url) => "In an app on this computer",
+        Some(_) => "On the internet",
     }
 }
 
@@ -170,7 +178,7 @@ pub(super) fn everything(part: Part) -> &'static str {
 }
 
 /// How many cards stand side by side in a page `width` wide.
-fn columns(width: f32) -> u16 {
+pub(super) fn columns(width: f32) -> u16 {
     ((width + GAP) / (CARD_MIN + GAP)).floor().clamp(1.0, 3.0) as u16
 }
 
@@ -215,11 +223,7 @@ impl LibraryPage {
     pub(super) fn offers(&self, most: usize, cx: &App) -> Vec<Offer> {
         if self.part != Part::Installed {
             let listed = self.matching(self.part, cx).into_iter().take(most);
-            let mut offers: Vec<Offer> = listed.map(|e| e.offer()).collect();
-            if offers.is_empty() {
-                offers = self.registry_offers(cx).into_iter().take(most).collect();
-            }
-            return offers;
+            return listed.map(|e| e.offer()).collect();
         }
         // From all three lists, the best by name first.
         let query = self.query(cx);
@@ -231,8 +235,22 @@ impl LibraryPage {
         new.take(most).collect()
     }
 
+    /// What of the part's list shows, under its categories, or, found by a search, the best first.
+    pub(super) fn groups(&self, cx: &App) -> Vec<(Option<String>, Vec<Offer>)> {
+        let searching = !self.query(cx).is_empty();
+        let mut groups: Vec<(Option<String>, Vec<Offer>)> = Vec::new();
+        for entry in self.matching(self.part, cx).iter().take(self.limit) {
+            let of = (!searching).then(|| entry.category().to_owned());
+            match groups.last_mut() {
+                Some((last, offers)) if *last == of => offers.push(entry.offer()),
+                _ => groups.push((of, vec![entry.offer()])),
+            }
+        }
+        groups
+    }
+
     /// What the MCP Registry has for the search, without what the list has already.
-    fn registry_offers(&self, cx: &App) -> Vec<Offer> {
+    pub(super) fn registry_offers(&self, cx: &App) -> Vec<Offer> {
         let listed = Self::all_of(Part::Servers, cx);
         let has = |id: &str| listed.iter().any(|e| matches!(e, Listed::Server(s) if s.id == id));
         let theirs = self.registry.found.iter().filter(|e| !has(&e.id));
@@ -283,23 +301,25 @@ impl LibraryPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let searching = !self.query(cx).is_empty();
-        let matching = self.matching(self.part, cx);
-        let total = matching.len();
-        let shown: Vec<Offer> = matching.iter().take(self.limit).map(|e| e.offer()).collect();
-        let (one, about, tip) = match self.part {
+        let total = self.matching(self.part, cx).len();
+        let (one, none, about, tip) = match self.part {
             Part::Skills => (
                 "skill",
+                "No skill matches",
                 "A skill teaches Claude Code to do one kind of work well: a PDF, a web page, a review.",
                 SKILLS,
             ),
             Part::Plugins => (
                 "plugin",
-                "A plugin gives Claude Code several things at once: commands, skills and servers.",
+                "No plugin matches",
+                "A plugin gives Claude Code several things at once: commands, skills, MCP servers.",
                 PLUGINS,
             ),
             Part::Installed | Part::Servers => (
                 "server",
-                "A server connects your agents to an app or to data: GitHub, a browser, a database.",
+                // The registry's stand under this.
+                "None in Trunkr's own list",
+                "An MCP server connects your agents to an app or to data: GitHub, a browser, a database.",
                 SERVERS,
             ),
         };
@@ -313,16 +333,8 @@ impl LibraryPage {
                 .child(cut_text("library-part-about", about))
                 .child(info_tip("library-part-tip", tip))
         });
-        // Under their categories, or, found by a search, the best first.
-        let mut groups: Vec<(Option<String>, Vec<Offer>)> = Vec::new();
-        for offer in shown {
-            let of = (!searching).then(|| offer.category().to_owned());
-            match groups.last_mut() {
-                Some((last, offers)) if *last == of => offers.push(offer),
-                _ => groups.push((of, vec![offer])),
-            }
-        }
-        let groups: Vec<Div> = groups
+        let groups: Vec<Div> = self
+            .groups(cx)
             .into_iter()
             .map(|(category, offers)| {
                 let title = category.map(|category| match self.part {
@@ -335,7 +347,7 @@ impl LibraryPage {
             .collect();
         let none = (total == 0).then(|| {
             let tag = format!("library-none-{one}");
-            faint(format!("No {one} matches"), t).debug_selector(move || tag.clone())
+            faint(none, t).debug_selector(move || tag.clone())
         });
         let more = total.saturating_sub(self.limit);
         let more = (more > 0).then(|| {
@@ -363,25 +375,42 @@ impl LibraryPage {
             .children(self.render_registry(width, t, cx))
     }
 
-    /// What the MCP Registry has for the search (#637), under the list's own. Its entries are
-    /// their publishers': the heading says so, and the install dialog again.
+    /// What the MCP Registry has for the search (#637), under the list's own and folded away until
+    /// the user asks for it. Its entries are their publishers': each card says so, and the install
+    /// dialog again.
     fn render_registry(&self, width: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         mcp_registry::search_url(&self.query(cx)).filter(|_| self.part == Part::Servers)?;
         let offers = self.registry_offers(cx);
         let state = match (self.registry.asking, self.registry.failed, offers.is_empty()) {
-            (true, ..) => Some(("asking", "Searching the registry\u{2026}")),
-            (false, true, _) => Some(("failed", "The registry did not answer")),
-            (false, false, true) => Some(("none", "Nothing in the registry")),
+            (true, ..) => Some(("asking", "Searching the MCP Registry\u{2026}")),
+            (false, true, _) => Some(("failed", "The MCP Registry did not answer")),
+            (false, false, true) => Some(("none", "Nothing in the MCP Registry")),
             (false, false, false) => None,
         };
-        let state = state.map(|(tag, text)| {
-            faint(text, t).debug_selector(move || format!("library-registry-{tag}"))
-        });
-        let title = heading("From the MCP Registry \u{b7} not reviewed", t)
-            .debug_selector(|| "library-registry".into())
-            .child(info_tip("library-registry-tip", REGISTRY));
-        let cards = state.is_none().then(|| self.cards(offers, width, t, cx));
-        Some(div().child(title).children(state).children(cards))
+        let page = div().debug_selector(|| "library-registry".into());
+        let line = || div().flex().items_center().gap(px(6.0)).pt(px(tokens::SPACE_LG));
+        let tip = info_tip("library-registry-tip", REGISTRY);
+        if let Some((tag, text)) = state {
+            let text = faint(text, t).debug_selector(move || format!("library-registry-{tag}"));
+            return Some(page.child(line().child(text)));
+        }
+        if self.registry_open {
+            let title = heading("From the MCP Registry \u{b7} not reviewed", t).child(tip);
+            return Some(page.child(title).child(self.cards(offers, width, t, cx)));
+        }
+        let label = format!("Show {} from the MCP Registry", offers.len());
+        let show = Button::new("library-registry-open", label)
+            .size(Size::Compact)
+            .variant(ButtonVariant::Text)
+            .fold(false)
+            .on_press(cx.listener(|page, _, window, cx| {
+                page.registry_open = true;
+                // The button goes, and the keyboard is not to go with it.
+                window.focus(&page.search.focus_handle(cx), cx);
+                cx.notify();
+            }));
+        let show = tagged("library-registry-open", show).ml(px(-8.0));
+        Some(page.child(line().child(show).child(tip)))
     }
 
     /// `offers` as cards, as many side by side as `width` holds.
@@ -399,11 +428,21 @@ impl LibraryPage {
         div().grid().grid_cols(columns).gap(px(GAP)).children(cards)
     }
 
+    /// What an installed server's card says of its test in this run: that it runs, or what came of
+    /// it, and whether that is bad.
+    pub(super) fn tested(&self, mine: Option<&Mine>, cx: &App) -> Option<(String, bool)> {
+        let Mine::Server(id) = mine? else { return None };
+        cx.try_global::<McpTests>()?.of(id)?;
+        let state = self.state_of(&server_of(id, cx)?, cx);
+        Some((state.line, state.bad))
+    }
+
     /// An entry's card: its name and whom it is from, Install or how that goes, and what it does
     /// in two lines (`room` wide), all of it on hover.
     fn card(&self, offer: Offer, room: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let key = offer.key();
-        let installed = offer.mine(cx).is_some();
+        let mine = offer.mine(cx);
+        let (installed, unreviewed) = (mine.is_some(), offer.unreviewed());
         let (name, about, whole) = match &offer {
             Offer::Server(entry) => {
                 (entry.name.clone(), entry.description.clone(), entry.description.clone())
@@ -432,8 +471,13 @@ impl LibraryPage {
                 .into_any_element(),
             _ => {
                 let taken = offer.clone();
-                Button::new(SharedString::from(format!("lib-install-{key}")), "Install")
+                let (label, variant) = match unreviewed {
+                    true => ("Look\u{2026}", ButtonVariant::Ghost),
+                    false => ("Install", ButtonVariant::Standard),
+                };
+                Button::new(SharedString::from(format!("lib-install-{key}")), label)
                     .size(Size::Compact)
+                    .variant(variant)
                     .on_press(cx.listener(move |page, _, window, cx| {
                         cx.stop_propagation();
                         page.take(&taken, window, cx);
@@ -443,12 +487,21 @@ impl LibraryPage {
         };
         let action = tagged(format!("lib-install-{key}"), action);
         let (from, page) = offer.from();
-        let from = div()
-            .flex()
-            .min_w(px(0.0))
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
-            .child(page_link(format!("lib-from-{key}"), from, page, t));
+        let small = || {
+            let line = div().flex().min_w(px(0.0)).text_size(px(tokens::UI_FONT_XS));
+            line.text_color(hsla(t.text_faint))
+        };
+        let from = page_link(format!("lib-from-{key}"), from, page, t);
+        // Whose an unreviewed one is has a line of its own under the rest, so that it shows whole.
+        let (from, whose) = match unreviewed {
+            false => (from, None),
+            true => {
+                let needs = SharedString::from(format!("lib-needs-{key}"));
+                let needs = cut_text(needs, offer.needs().unwrap_or_default()).into_any_element();
+                (needs, Some(from))
+            }
+        };
+        let from = small().child(from);
         let title = div()
             .flex_1()
             .min_w(px(0.0))
@@ -466,12 +519,17 @@ impl LibraryPage {
             Offer::Server(entry) => lacking(entry.needs(), &missing.unwrap_or_default()),
             Offer::Item(_) => None,
         };
-        let warning = install.flatten().or(lacks.filter(|_| !installed));
-        let note = warning.map(|w| (w, t.warning)).or(offer.needs().map(|n| (n, t.text_faint)));
-        let note = note.map(|(text, colour)| {
+        let warning = install.flatten().or(lacks.filter(|_| !installed)).map(|why| (why, true));
+        let needs = offer.needs().filter(|_| !unreviewed).map(|needs| (needs, false));
+        let note = self.tested(mine.as_ref(), cx).or(warning).or(needs);
+        let note = note.map(|(text, bad)| {
             cut_text(SharedString::from(format!("lib-note-{key}")), text)
                 .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(colour))
+                .text_color(hsla(if bad { t.warning } else { t.text_faint }))
+        });
+        let whose = whose.map(|whose| {
+            let not = div().flex_none().text_color(hsla(t.warning)).child("Not reviewed");
+            small().gap(px(4.0)).child(not).child("\u{b7}").child(whose)
         });
         // Two lines hold about this many letters: with more, the tooltip has all of them.
         let cut = about != whole || about.chars().count() as f32 * 6.0 > 2.0 * room;
@@ -481,13 +539,15 @@ impl LibraryPage {
                 .into_any_element(),
             false => about.into_any_element(),
         };
-        let (tag, clicked) = (format!("lib-card-{key}"), offer);
+        let (tag, clicked) = (card_tag(&offer), offer);
+        let lit = self.is_lit(&tag);
         let card = div()
             .id(SharedString::from(tag.clone()))
             .debug_selector({
                 let tag = tag.clone();
                 move || tag.clone()
             })
+            .relative()
             .min_w(px(0.0))
             .flex()
             .flex_col()
@@ -508,8 +568,10 @@ impl LibraryPage {
                     .child(action),
             )
             .child(div().flex_1().child(about))
-            .children(note);
-        let look = HoverLook::bg(t.bg_elev, hover_on(Some(t.bg_elev), t));
-        hovering(SharedString::from(tag), card, look).into_any_element()
+            .children(note)
+            .children(whose)
+            .children(self.show_mark(&tag, cx));
+        let card = drawn(card, lit, t);
+        hovering(SharedString::from(tag), card, look(lit, t).2).into_any_element()
     }
 }

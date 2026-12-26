@@ -17,8 +17,11 @@ use trunkr_askpass::service::app_helper;
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::paths::home_dir;
 use trunkr_core::home::short_path;
+use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_library::Server;
 use trunkr_core::mcp_targets::{ALLOWED_KEY, AgentFile, FILES, file_of, named, written};
+
+use crate::helpers::Program;
 
 /// Where the files are, and the helper they name.
 #[derive(Clone)]
@@ -60,9 +63,14 @@ impl Places {
         folder.join(file.file)
     }
 
+    /// `file` as a line names it: `~/.codex/config.toml`.
+    fn shown(&self, file: &AgentFile) -> String {
+        short_path(&self.of(file).to_string_lossy(), &self.home.to_string_lossy(), cfg!(windows))
+    }
+
     fn helper(&self) -> Result<&str, String> {
         let helper = self.helper.as_deref().and_then(Path::to_str);
-        helper.ok_or_else(|| "Trunkr's helper is not beside the app".into())
+        helper.ok_or_else(|| crate::helpers::missing(Program::Tools.file()))
     }
 }
 
@@ -147,7 +155,6 @@ impl Seen {
 /// The files as they are, against what `servers` say they should hold.
 pub fn look(cx: &App, servers: &[Server]) -> Vec<Seen> {
     let Some(places) = places(cx) else { return Vec::new() };
-    let home = places.home.to_string_lossy().into_owned();
     let seen = |file: &AgentFile| {
         let (path, ids) = (places.of(file), named(servers, file.agent));
         let change =
@@ -155,7 +162,7 @@ pub fn look(cx: &App, servers: &[Server]) -> Vec<Seen> {
         Seen {
             agent: file.agent,
             name: file.name,
-            shown: short_path(&path.to_string_lossy(), &home, cfg!(windows)),
+            shown: places.shown(file),
             allowed: allowed(cx, file.agent),
             wanted: !ids.is_empty(),
             holds: match change {
@@ -166,6 +173,17 @@ pub fn look(cx: &App, servers: &[Server]) -> Vec<Seen> {
         }
     };
     FILES.iter().map(seen).collect()
+}
+
+/// The agents here that get `scope`'s server only through a file of their own the user has not said
+/// yes to yet: each with its name and that file, as a line names it.
+pub fn unasked(cx: &App, scope: &Scope) -> Vec<(&'static AgentFile, String)> {
+    let Some(places) = places(cx) else { return Vec::new() };
+    let here =
+        |file: &&AgentFile| crate::agents::found(cx).iter().any(|(def, _)| def.id == file.agent);
+    let new = |file: &&AgentFile| scope.for_agent(file.agent) && !allowed(cx, file.agent);
+    let files = FILES.iter().filter(here).filter(new);
+    files.map(|file| (file, places.shown(file))).collect()
 }
 
 /// The user's yes: `agent`'s file may be written from now on, and is at once.

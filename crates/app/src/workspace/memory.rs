@@ -1254,7 +1254,7 @@ impl MemoryPanel {
         items
     }
 
-    /// "System · Trunkr · this pane": a bucket the way the note menu names it.
+    /// "Work · Trunkr · this pane": a bucket the way the note menu names it.
     fn place_of(&self, r: &BucketRef) -> String {
         for group in group_buckets(&self.buckets, self.home.as_deref()) {
             if let Some(row) = group.rows.iter().find(|row| row.id == *r) {
@@ -1922,6 +1922,7 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use std::fs;
+    use trunkr_core::own_login::OWN_LOGIN;
 
     /// The profiles a test's panel looks across, instead of the user's Claude folders.
     pub(super) struct FixedProfiles(pub Vec<Profile>);
@@ -1953,7 +1954,7 @@ mod tests {
             fs::write(dir.join(name), text).unwrap();
         }
         let profile =
-            Profile { id: "default".into(), label: "System".into(), root: root.path().into() };
+            Profile { id: "default".into(), label: OWN_LOGIN.into(), root: root.path().into() };
         cx.update(|cx| {
             trunkr_ui::init(cx);
             cx.set_global(FixedProfiles(vec![profile]));
@@ -2285,7 +2286,7 @@ B
         let root = notes.ancestors().nth(3).unwrap().to_path_buf();
         let project = notes.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         let at = BucketRef { profile: "default".into(), project };
-        let system = Profile { id: "default".into(), label: "System".into(), root };
+        let system = Profile { id: "default".into(), label: OWN_LOGIN.into(), root };
         cx.update(|_, cx| cx.set_global(FixedProfiles(vec![system])));
         let (panel, cx) =
             cx.cx.add_window_view(|_, cx| MemoryPanel::new(WeakEntity::new_invalid(), cx));

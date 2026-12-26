@@ -25,8 +25,8 @@ const ID_MAX: usize = 64;
 const NAME_MAX: usize = 80;
 
 const PORT_RANGE: &str = "Port must be 1\u{2013}65535";
-const NO_SERVER: &str = "Pick an SSH server";
-const NO_PROFILE: &str = "SSH profile not found";
+const NO_SERVER: &str = "Pick a server";
+const NO_PROFILE: &str = "Its server is no longer in Settings";
 
 /// What every forward's ssh gets first (ssh keeps the first value it sees, so a profile's own
 /// `RequestTTY=yes` or `LogLevel=QUIET` cannot win): no command, no terminal, no X11 or agent, and
@@ -266,6 +266,28 @@ pub fn full_text() -> String {
     format!("At most {MAX_FORWARDS} forwards")
 }
 
+/// The name of another forward of `list` that takes the same port as `f` (as they are stored): here,
+/// or for one from a server on that server. Only one of the two can be on at a time.
+pub fn same_port<'a>(list: &'a [Value], f: &Value) -> Option<&'a str> {
+    let remote = |f: &Value| f.get("kind").and_then(Value::as_str) == Some("remote");
+    let port = |f: &Value| f.get("port").and_then(Value::as_u64);
+    let taken = port(f)?;
+    let twin = list.iter().find(|other| {
+        other.get("id") != f.get("id")
+            && port(other) == Some(taken)
+            && remote(other) == remote(f)
+            && (!remote(f) || other.get("ssh") == f.get("ssh"))
+    })?;
+    Some(twin.get("name").and_then(Value::as_str).unwrap_or("Another forward"))
+}
+
+/// The first port from `from` on that no forward of `list` has.
+pub fn free_port(list: &[Value], from: u16) -> u16 {
+    let taken =
+        |port: u16| list.iter().any(|f| f.get("port").and_then(Value::as_u64) == Some(port.into()));
+    (from..=u16::MAX).find(|port| !taken(*port)).unwrap_or(from)
+}
+
 /// `settings.portForwards` without forward `id`.
 pub fn deleted(settings: &Map<String, Value>, id: &str) -> Vec<Value> {
     let mut all = stored(settings);
@@ -329,7 +351,7 @@ pub fn spawn(
         SshRef::Adhoc(_) => Err(NO_SERVER.into()),
         SshRef::ConfigHost { host } => {
             if host.starts_with('-') || host.trim().is_empty() || shell_host(host) {
-                return Err("Not a usable SSH host".into());
+                return Err("Its server's address is not valid".into());
             }
             args.extend(defaults.iter().map(|a| a.to_string()));
             args.push(host.clone());
@@ -694,6 +716,24 @@ fn forward_failed(stderr: &str, by_hand: bool) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two forwards on one port are said, not found out: here whatever their kind, on a server
+    /// only where it is the same one. A new one is offered a port nobody has.
+    #[test]
+    fn a_port_another_forward_has_is_named() {
+        let f = |id: &str, kind: &str, port: u16, server: &str| {
+            json!({"id": id, "name": format!("F {id}"), "kind": kind, "port": port,
+                "ssh": {"kind": "profile", "id": server}})
+        };
+        let list = [f("a", "local", 5433, "p1"), f("b", "remote", 5434, "p1")];
+        let twin = |new: &Value| same_port(&list, new).map(str::to_owned);
+        assert_eq!(twin(&f("new", "socks", 5433, "p2")).as_deref(), Some("F a"));
+        assert_eq!(twin(&f("a", "local", 5433, "p1")), None, "it is no twin of its own");
+        assert_eq!(twin(&f("new", "local", 5434, "p1")), None, "that one is taken there, not here");
+        assert_eq!(twin(&f("new", "remote", 5434, "p1")).as_deref(), Some("F b"));
+        assert_eq!(twin(&f("new", "remote", 5434, "p2")), None, "another server");
+        assert_eq!((free_port(&list, 5433), free_port(&list, 8080)), (5435, 8080));
+    }
 
     /// Id "a1", name "DB", port 8080, ssh = profile p1; `host` and `hostPort: 5432` only with a
     /// host.

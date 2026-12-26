@@ -587,6 +587,7 @@ pub(crate) mod tests {
     use std::sync::Mutex as StdMutex;
     use trunkr_account::manager::NO_NOTES;
     use trunkr_account::transport::Response;
+    use trunkr_core::own_login::OWN_LOGIN;
     use trunkr_pulse::memory::{Profile, mangle_project_dir};
     use trunkr_sync::manager::{MemoryBucket, MemoryState, Moved, Profiles, memory_keys};
 
@@ -767,7 +768,8 @@ pub(crate) mod tests {
             cx.set_global(AppConfig(file));
             let (auth, hook) = crate::account::manager(cx).unwrap();
             let disk = memory.is_some().then(|| {
-                let system = Profile { id: "default".into(), label: "System".into(), root: claude };
+                let system =
+                    Profile { id: "default".into(), label: OWN_LOGIN.into(), root: claude };
                 let profiles: Profiles = Arc::new(move |_| vec![system.clone()]);
                 Arc::new(FileMemory { profiles, home: String::new() }) as Arc<dyn MemoryDisk>
             });

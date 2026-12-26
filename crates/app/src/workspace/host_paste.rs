@@ -31,7 +31,7 @@ fn host_of(ssh: Option<&SshRef>) -> Result<SshRef, PathPasteRefusal> {
 }
 
 const LOGIN_FAILED: &str = "Couldn\u{2019}t log in to copy the image";
-const PROFILE_CHANGED: &str = "Its SSH profile changed: reconnect to paste an image";
+const PROFILE_CHANGED: &str = "Its server changed in Settings: reconnect to paste an image";
 /// How long the login may take before the copy gives up: as Settings' login test, and some.
 const LOGIN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 

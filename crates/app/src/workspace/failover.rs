@@ -19,6 +19,7 @@ use std::time::Instant;
 use gpui::{App, Context, EntityId, Window};
 use trunkr_core::agents::{self, AgentDef};
 use trunkr_core::layout::PaneId;
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::Prepare;
@@ -314,7 +315,7 @@ impl Workspace {
 
     /// How the user knows account `id`; `None` is System.
     pub(super) fn account_label(&self, id: Option<&str>) -> String {
-        id.and_then(|id| self.launcher.account_name(id)).unwrap_or("System").to_owned()
+        id.and_then(|id| self.launcher.account_name(id)).unwrap_or(OWN_LOGIN).to_owned()
     }
 
     /// Whether pane `pane` is still on that way: with the view `was`, nothing else started in it.

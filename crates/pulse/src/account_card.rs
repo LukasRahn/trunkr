@@ -90,8 +90,10 @@ pub struct CardResets {
 /// What a row says of its account's last reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageLine {
-    /// "5 h 42 % · week 71 %".
+    /// "5 h: 42 % used · week: 71 % used", or the limit that is full and when it is free again.
     pub text: String,
+    /// A limit is used up.
+    pub full: bool,
     /// Every limit with its reset, and "As of 14:12".
     pub tip: String,
     /// Only from a current reading, and only with one not ended by `now`.
@@ -131,25 +133,34 @@ pub fn usage_line(usage: &Usage, now: f64) -> Option<UsageLine> {
         })
         .collect();
     let short = |l: &Limit| match l.key.as_str() {
-        "five_hour" => Some(format!("5 h {} %", l.pct)),
-        "seven_day" => Some(format!("week {} %", l.pct)),
+        "five_hour" => Some(format!("5 h: {} % used", l.pct)),
+        "seven_day" => Some(format!("week: {} % used", l.pct)),
         _ => None,
     };
     let mut text: Vec<String> = limits.iter().filter_map(|(l, _)| short(l)).collect();
     if text.is_empty() {
         let (first, _) = limits.first()?;
-        text.push(format!("{} {} %", limit_label(&first.key), first.pct));
+        text.push(format!("{}: {} % used", limit_label(&first.key), first.pct));
     }
+    // One that is used up is all the line says: the one that is free again last.
+    let free = |l: &Limit| crate::usage::date_parse(l.resets_at.as_deref()?, &chrono::Local);
+    let used_up = || limits.iter().filter(|(l, _)| l.pct >= 100);
+    let last = used_up().filter_map(|(l, _)| Some((short(l)?, free(l)?)));
+    if let Some((said, free)) = last.max_by(|a, b| a.1.total_cmp(&b.1)) {
+        text = vec![format!("{said}, free at {}", time_label(free, now)?)];
+    }
+    let full = used_up().any(|(l, _)| short(l).is_some());
     let mut tip: Vec<String> = limits
         .iter()
         .map(|(l, reset)| {
             let reset = reset.as_ref().map_or_else(String::new, |r| format!(", {r}"));
-            format!("{} {} %{reset}", limit_label(&l.key), l.pct)
+            format!("{}: {} % used{reset}", limit_label(&l.key), l.pct)
         })
         .collect();
     tip.push(format!("As of {}", time_label(usage.at, now)?));
     let resets = card_resets(&usage.resets, now).filter(|_| fresh);
-    Some(UsageLine { text: text.join(" \u{b7} "), tip: tip.join("\n"), resets })
+    let text = text.join(" \u{b7} ");
+    Some(UsageLine { text, full, tip: tip.join("\n"), resets })
 }
 
 /// The day `ms` falls on here, unambiguous in any locale ("10 Dec 2026").
@@ -263,12 +274,12 @@ mod tests {
             limit("five_hour", 42, Some(&iso(90.0))),
         ];
         let line = usage_line(&usage(5.0, limits.clone(), vec![]), NOW).unwrap();
-        assert_eq!(line.text, "5 h 42 % \u{b7} week 71 %");
+        assert_eq!(line.text, "5 h: 42 % used \u{b7} week: 71 % used");
         let tip: Vec<&str> = line.tip.lines().collect();
         let all = [
-            "5-hour 42 %, resets in 1h 30m",
-            "Weekly 71 %, resets in 1d 12h",
-            "Weekly \u{b7} Opus 12 %",
+            "5-hour: 42 % used, resets in 1h 30m",
+            "Weekly: 71 % used, resets in 1d 12h",
+            "Weekly \u{b7} Opus: 12 % used",
         ];
         assert_eq!(tip[..3], all);
         assert!(tip[3].starts_with("As of ") && tip.len() == 4, "{tip:?}");
@@ -277,11 +288,19 @@ mod tests {
         let mut old = usage(300.0, limits, vec![]);
         old.limits[2].resets_at = Some(iso(-1.0));
         let line = usage_line(&old, NOW).unwrap();
-        assert_eq!((line.text.as_str(), line.tip.lines().count()), ("week 71 %", 2));
+        assert_eq!((line.text.as_str(), line.tip.lines().count()), ("week: 71 % used", 2));
         old.limits.remove(1);
         assert_eq!(usage_line(&old, NOW), None);
         let other = usage(1.0, vec![limit("extra_usage", 9, None)], vec![]);
-        assert_eq!(usage_line(&other, NOW).unwrap().text, "Extra usage 9 %");
+        assert_eq!(usage_line(&other, NOW).unwrap().text, "Extra usage: 9 % used");
+        // Used up: the line says that alone, and when there is room again.
+        let limits = vec![
+            limit("five_hour", 100, Some(&iso(90.0))),
+            limit("seven_day", 64, Some(&iso(36.0 * 60.0))),
+        ];
+        let line = usage_line(&usage(1.0, limits, vec![]), NOW).unwrap();
+        let free = time_label(NOW + 90.0 * MIN, NOW).unwrap();
+        assert_eq!((line.text, line.full), (format!("5 h: 100 % used, free at {free}"), true));
     }
 
     #[test]
