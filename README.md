@@ -53,8 +53,9 @@ cargo run --release -p trunkr --features gpui_platform/runtime_shaders,gpui_plat
 ```
 
 The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH
-passwords) and `trunkr-holder` (terminals that outlive the app). Tests, the UI gallery, the
-data folder and measuring: [docs/development.md](docs/development.md).
+passwords) and `trunkr-holder` (terminals that outlive the app). A release build takes a while
+and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
+[docs/development.md](docs/development.md).
 
 <details>
 <summary>Keys</summary>
