@@ -32,6 +32,8 @@ pub(crate) enum Off {
     Elsewhere,
     /// There is no connection to the server of this name.
     Offline(String),
+    /// The same beside a terminal that is logged in there: ssh has a question for this one.
+    NotYet(String),
     Connecting(String),
     /// It dropped and is tried again.
     Reconnecting(String),
@@ -94,6 +96,7 @@ impl Off {
             Off::Nowhere => "No folder open".into(),
             Off::Elsewhere => "This pane is on a server".into(),
             Off::Offline(name) => format!("Not connected to {name}"),
+            Off::NotYet(_) => "Git and files are not connected yet".into(),
             Off::Connecting(name) => format!("Connecting to {name}\u{2026}"),
             Off::Reconnecting(name) => format!("Reconnecting to {name}\u{2026}"),
             // The tooltip has all that ssh said.
@@ -122,6 +125,7 @@ impl Off {
             Off::Offline(name) | Off::Connecting(name) | Off::Reconnecting(name) => {
                 Some(format!("On {name}: {}", shown()))
             }
+            Off::NotYet(name) => Some(format!("Only the terminal is connected to {name}")),
             Off::NoConnection(why) => Some(visible_name(why)),
             Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
@@ -141,7 +145,7 @@ impl Off {
     pub(crate) fn help(&self) -> Option<Help> {
         match self {
             Off::NoAnswer | Off::Failed(_) | Off::NoGitOn(_) => Some(Help::TryAgain),
-            Off::Offline(_) | Off::NoConnection(_) => Some(Help::Connect),
+            Off::Offline(_) | Off::NotYet(_) | Off::NoConnection(_) => Some(Help::Connect),
             Off::Connecting(_) | Off::Reconnecting(_) => Some(Help::Cancel),
             Off::Untrusted { .. } => Some(Help::Trust),
             _ => None,
@@ -152,8 +156,11 @@ impl Off {
 /// Why nothing can be asked on the server of SSH profile `id`. `None`: it is connected.
 pub(crate) fn off_line(id: &str, cx: &App) -> Option<Off> {
     let Some(name) = servers::name(id, cx) else { return Some(Off::NoServer) };
+    let beside = servers::has_login(id, cx);
     match servers::link(id, cx) {
         Link::On => None,
+        Link::Off | Link::Held if beside => Some(Off::NotYet(name)),
+        Link::Failed(why) if beside && why == servers::LOGIN_NEEDED => Some(Off::NotYet(name)),
         Link::Off | Link::Held => Some(Off::Offline(name)),
         Link::Connecting => Some(Off::Connecting(name)),
         Link::Retry { .. } => Some(Off::Reconnecting(name)),

@@ -926,7 +926,12 @@ impl Render for FormError {
 
 /// The dialog of a new server (`None`) or of a saved one; `focus_host`: the caret starts in Host (a
 /// fresh copy, whose host is what changes), else in Name, the first field.
-pub(super) fn open_profile(p: Option<Value>, focus_host: bool, window: &mut Window, cx: &mut App) {
+pub(in crate::workspace) fn open_profile(
+    p: Option<Value>,
+    focus_host: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     profile_dialog(p, focus_host, window, cx, |_, _, _| {});
 }
 

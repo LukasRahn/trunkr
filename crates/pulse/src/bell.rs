@@ -195,6 +195,8 @@ pub struct Card<A> {
     /// What more there is to say, on hover.
     pub why: Option<&'static str>,
     pub action: Option<(String, A)>,
+    /// A second, quieter button beside it.
+    pub or: Option<(String, A)>,
     /// Shows until [`Stack::drop_key`] or its ×: what it says still holds.
     pub key: Option<String>,
     /// Its row in the bell.
@@ -208,9 +210,9 @@ impl<A> Card<A> {
     pub fn new(kind: Kind, target: Target, title: &str, line: &str) -> Self {
         let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
         let clock = HoldClock::default();
-        let (why, action, key, entry) = (None, None, None, None);
-        let by_pane = false;
-        Card { id: 0, kind, target, title, by_pane, line, why, action, key, entry, at: 0, clock }
+        let (why, action, or, key, entry) = (None, None, None, None, None);
+        let (id, at, by_pane) = (0, 0, false);
+        Card { id, kind, target, title, by_pane, line, why, action, or, key, entry, at, clock }
     }
 
     fn said(&self) -> Said<'_> {

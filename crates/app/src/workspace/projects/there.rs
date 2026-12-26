@@ -546,8 +546,49 @@ mod tests {
         );
     }
 
-    /// The git there with one branch, which makes a worktree on `work-1`. It answers nothing while
-    /// the connection is `lost`.
+    /// After a restart the agent's terminal was back on its server, and Git and Files beside it said
+    /// that nothing was connected.
+    #[gpui::test]
+    fn git_and_files_go_along_with_a_terminal_that_logged_in(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![there(1, "p1", API)], cx);
+        crate::workspace::ssh_exit::wait_until_ended(&view, cx);
+        runs(&view, 1, cx);
+        change(&view, cx, |ws, window, cx| {
+            let tab = crate::workspace::ShowSideTab { tab: "git".into() };
+            ws.show_side_tab(&tab, window, cx)
+        });
+        let says = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
+        };
+        let logs_in = |cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| {
+                ws.ssh_panes.remove(&1);
+                ws.panes.get_mut(&1).unwrap().logged_in = false;
+                ws.panes[&1].view.read(cx).feed_output(b"\x1b[?1049l");
+                ws.look_for_logins(cx);
+                assert!(ws.servers_logged_in().is_empty(), "ssh still asks");
+                // tmux takes the screen.
+                ws.panes[&1].view.read(cx).feed_output(b"\x1b[?1049h");
+                ws.look_for_logins(cx);
+                assert_eq!(ws.servers_logged_in().len(), 1);
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| servers::link("p1", cx))
+        };
+        // No ssh starts for the host in these tests: it was tried.
+        assert_eq!(says(cx), ["Not connected to build-box"]);
+        assert!(matches!(logs_in(cx), Link::Failed(_)), "nothing connects");
+        // What needs an answer waits for a click, and does not deny the terminal beside it.
+        let needs = Link::Failed(servers::LOGIN_NEEDED.into());
+        link(needs, None, cx);
+        assert_eq!(says(cx), ["Git and files are not connected yet"]);
+        // The user's own Disconnect stands.
+        link(Link::Held, None, cx);
+        assert_eq!(logs_in(cx), Link::Held);
+    }
+
+    /// The git there with one branch, which makes a worktree in `work-1` and renames its branch. It
+    /// answers nothing while the connection is `lost`.
     fn makes_worktrees(lost: Arc<AtomicBool>) -> Git {
         let made = AtomicBool::new(false);
         let run = move |call: &Call| {

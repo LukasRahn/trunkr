@@ -1211,10 +1211,13 @@ impl GitPanel {
 
     /// The server is connected: that it was not is no longer why nothing shows.
     fn back_on_line(&mut self, cx: &mut Context<Self>) {
-        let State::Off(Off::Offline(_) | Off::Connecting(_) | Off::NoConnection(_)) = self.state
-        else {
+        use Off::{Connecting, NoConnection, NotYet, Offline};
+        if !matches!(
+            &self.state,
+            State::Off(Offline(_) | NotYet(_) | Connecting(_) | NoConnection(_))
+        ) {
             return;
-        };
+        }
         self.state = State::Reading;
         self.slow = true;
         cx.notify();

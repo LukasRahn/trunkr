@@ -319,6 +319,8 @@ struct Pane {
     /// Where its saved SSH profile connected as it started (`ssh::connection_of`): an image is
     /// pasted to that host only while the profile still connects so (#764).
     ssh_connection: Option<serde_json::Value>,
+    /// Its ssh is through the login ([`Workspace::look_for_logins`]).
+    logged_in: bool,
     /// Why this pane did not start, or this SSH pane connect ([`Shell::start_pane`]).
     refusal: Option<String>,
     /// When its shell (its connection) started.
@@ -334,6 +336,14 @@ struct Pane {
 }
 
 impl Pane {
+    /// The SSH profile it is on, if it is on a saved one.
+    fn server(&self) -> Option<String> {
+        match trunkr_core::ssh::SshRef::from_json(self.launch.ssh.as_ref()?)? {
+            trunkr_core::ssh::SshRef::Profile { id } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The server it is called after while nobody named it.
     fn named_after(&self) -> Option<&str> {
         named_after(&self.launch, self.ssh_label.as_deref())
@@ -1537,6 +1547,7 @@ impl Workspace {
             limit: limits::PaneLimit::default(),
             ssh_label,
             ssh_connection,
+            logged_in: false,
             refusal,
             started,
             held: held.clone(),

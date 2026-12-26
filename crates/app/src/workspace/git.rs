@@ -540,7 +540,7 @@ impl Workspace {
             GitWhere::Server(place) => Some(place.profile),
             _ => None,
         };
-        Servers::in_use(open, in_view, cx);
+        Servers::in_use(open, in_view, self.servers_logged_in(), cx);
     }
 
     /// The connection to a server came up, dropped or was given up.

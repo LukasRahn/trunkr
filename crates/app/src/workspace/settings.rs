@@ -45,7 +45,7 @@ mod keystore;
 mod needs_you;
 mod rows;
 mod search;
-mod ssh;
+pub(super) mod ssh;
 mod ssh_sessions;
 mod terminal;
 #[cfg(test)]

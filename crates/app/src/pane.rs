@@ -29,6 +29,7 @@ use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
 use trunkr_core::shell::PaneLaunch;
+use trunkr_core::ssh_guard::logged_in;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::timers::CursorBlink;
@@ -1194,6 +1195,12 @@ impl TerminalView {
     /// leaves its status line at the bottom.
     pub fn output_tail(&self) -> Option<String> {
         self.terminal.output_tail()
+    }
+
+    /// Whether its ssh is through the login: tmux has the whole screen, or a session speaks.
+    pub fn logged_in(&self) -> bool {
+        let said = || self.output_tail().is_some_and(|tail| logged_in(&tail));
+        self.terminal.alt_screen() || said()
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {

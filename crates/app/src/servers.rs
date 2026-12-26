@@ -2,9 +2,10 @@
 //! that go over it. Beside it one for the server's files, once something needs them ([`files`]), and
 //! one for the steps that may take minutes ([`Second`]).
 //!
-//! Only a click connects, and only then ssh's questions come up, as dialogs of the main window. One
-//! that dropped is tried again by itself, while something of that server is in view and ssh has
-//! nothing to ask. What the user disconnected stays so until the user connects it.
+//! Only after a click ssh's questions come up, as dialogs of the main window. Where ssh has nothing to
+//! ask, a connection that dropped is tried again by itself while something of that server is in view,
+//! and one that is off once a terminal there logged in ([`follow`]). What the user disconnected stays
+//! so until the user connects it.
 
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -60,7 +61,8 @@ const LONG: Duration = Duration::from_secs(60);
 /// How long the first such step waits for that one to come up.
 const SECOND_FOR: Duration = Duration::from_secs(10);
 
-const LOGIN_NEEDED: &str = "Login needed";
+/// Why there is no connection where ssh had a question and nobody was asked.
+pub const LOGIN_NEEDED: &str = "Login needed";
 const NOT_CONNECTED: &str = "Not connected";
 
 /// Where the connection to a server is.
@@ -436,8 +438,10 @@ pub struct Servers {
     trust: ServerTrust,
     ends: Ends,
     by_profile: HashMap<String, Server>,
-    /// The servers something open is on, and the one of what the user looks at.
+    /// The servers something open is on, those of them a terminal is logged in to, and the one of
+    /// what the user looks at.
     open: HashSet<String>,
+    logged_in: HashSet<String>,
     in_view: Option<String>,
 }
 
@@ -483,6 +487,11 @@ pub fn agents(id: &str, cx: &App) -> Option<Vec<String>> {
 /// one is called, and its folder.
 pub fn waits_for(id: &str, folder: &str, cx: &App) -> Option<(&'static str, String)> {
     cx.try_global::<Servers>()?.by_profile.get(id)?.steps.waits_for(folder)
+}
+
+/// Whether a terminal here is logged in to server `id`.
+pub fn has_login(id: &str, cx: &App) -> bool {
+    cx.try_global::<Servers>().is_some_and(|this| this.logged_in.contains(id))
 }
 
 /// Whether server `id` is known to have no tmux, so that a terminal there ends with its connection.
@@ -760,6 +769,7 @@ impl Servers {
             ends,
             by_profile: HashMap::new(),
             open: HashSet::new(),
+            logged_in: HashSet::new(),
             in_view: None,
         });
         cx.spawn(async move |cx| {
@@ -794,7 +804,7 @@ impl Servers {
                 by_hand || server.link == Link::On
             });
             if !busy {
-                start(&id, Some(prompter), cx);
+                start(&id, Some(prompter), false, cx);
             }
             on(&id, cx, |server| server.files.clicked = true);
         });
@@ -806,21 +816,48 @@ impl Servers {
         changed(cx);
     }
 
-    /// What is open: the servers it is on, and the one of what the user looks at. A connection nothing
-    /// needs any more ends after a minute, and only the one in view is tried again.
-    pub fn in_use(open: HashSet<String>, in_view: Option<String>, cx: &mut App) {
+    /// What is open: the servers it is on, the one of what the user looks at, and where terminals are
+    /// `logged_in`. A connection nothing needs any more ends after a minute, and only the one in view
+    /// is tried again.
+    pub fn in_use(
+        open: HashSet<String>,
+        in_view: Option<String>,
+        logged_in: HashSet<String>,
+        cx: &mut App,
+    ) {
         let Some(this) = cx.try_global::<Servers>() else { return };
         if (&this.open, &this.in_view) != (&open, &in_view) {
             let this = cx.global_mut::<Servers>();
             (this.open, this.in_view) = (open, in_view);
         }
+        if cx.global::<Servers>().logged_in != logged_in {
+            cx.global_mut::<Servers>().logged_in = logged_in;
+            // Git and Files say another thing beside a terminal that works.
+            changed(cx);
+        }
     }
 }
 
-/// Starts the ssh of server `id`. `by_hand`: what the user is asked with; `None` for a try by itself.
-fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
+/// A terminal on server `id` got through the login: Git and Files go along with it, if ssh has
+/// nothing to ask for them. What the user disconnected stays so.
+pub fn follow(id: &str, cx: &mut App) {
+    if !cx.has_global::<Servers>() {
+        return;
+    }
+    let id = id.to_owned();
+    // The main window is in an update of its own, and its launcher is asked.
+    cx.defer(move |cx| {
+        if matches!(link(&id, cx), Link::Off | Link::Retry { .. } | Link::Failed(_)) {
+            start(&id, None, true, cx);
+        }
+    });
+}
+
+/// Starts the ssh of server `id`. `by_hand`: what the user is asked with; `None` for a try by itself,
+/// `unseen` where nobody looks at that.
+fn start(id: &str, by_hand: Option<Prompter>, unseen: bool, cx: &mut App) {
     let Some(p) = profile(id, cx).filter(|_| cx.has_global::<Servers>()) else { return };
-    let attempt = Arc::new(Attempt { automatic: by_hand.is_none(), ..Attempt::default() });
+    let attempt = Arc::new(Attempt { automatic: by_hand.is_none(), unseen, ..Attempt::default() });
     let prompter = attempt.prompter(by_hand);
     let main = cx.global::<Servers>().main;
     let made = main.update(cx, |ws, _, _| ws.server_start(&p, &loop_command(), prompter));
@@ -847,12 +884,25 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
                 ours
             });
             if ours {
-                changed(cx);
+                settled(&id, cx);
                 find_agents(&id, cx);
             }
         });
     })
     .detach();
+}
+
+/// The window shows what became of the connection to server `id`. One that stands says to the
+/// terminals waiting for their next try that the server answers.
+fn settled(id: &str, cx: &mut App) {
+    changed(cx);
+    if link(id, cx) == Link::On {
+        let id = id.to_owned();
+        cx.defer(move |cx| {
+            let main = cx.global::<Servers>().main;
+            let _ = main.update(cx, |ws, _, cx| ws.server_answers(&id, cx));
+        });
+    }
 }
 
 /// Starts the second ssh of server `id`, which is connected. Nobody clicked, so it may ask nothing.
@@ -927,7 +977,9 @@ fn changed(cx: &mut App) {
 /// profile is gone or says another one now.
 fn tick(cx: &mut App) {
     ssh_ask::ask_next(cx);
-    if cx.try_global::<Servers>().is_none_or(|this| this.by_profile.is_empty()) {
+    let Some(main) = cx.try_global::<Servers>().map(|this| this.main) else { return };
+    let _ = main.update(cx, |ws, _, cx| ws.look_for_logins(cx));
+    if cx.global::<Servers>().by_profile.is_empty() {
         return;
     }
     let profiles = config::ssh_profiles(cx);
@@ -953,11 +1005,10 @@ fn tick(cx: &mut App) {
     if news {
         changed(cx);
     } else if moved {
-        let main = cx.global::<Servers>().main;
         let _ = main.update(cx, |ws, _, cx| ws.steps_moved(cx));
     }
     if let Some(id) = due {
-        start(&id, None, cx);
+        start(&id, None, false, cx);
     }
     for id in wanted {
         start_second(&id, cx);
@@ -974,7 +1025,7 @@ impl Servers {
                 server.git = Arc::new(git);
             }
         });
-        changed(cx);
+        settled(id, cx);
     }
 
     /// The terminals that are to end on server `id`.
