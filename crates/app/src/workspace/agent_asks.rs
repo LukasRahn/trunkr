@@ -1997,12 +1997,13 @@ impl Workspace {
         let away: Vec<bool> = self.asks.iter().map(away).collect();
         let mut at_pane: Vec<bool> =
             self.asks.iter().map(|a| self.ask_fits(a.pane, a.needs)).collect();
-        // The stack lies over the panes at the window's right edge: while it holds a card,
-        // theirs go into it as well, or it would cover them.
+        // The stack lies at the panes' right edge, beside the side panel or the window's: while it
+        // holds a card, those of the panes under it go into it as well, or it would cover them.
         // shortcut: by column alone, so a pane low enough to be clear of a short stack joins it
         // too; compare with the stack's drawn height if that is missed.
         if at_pane.iter().zip(&away).any(|(at, away)| !at && !away) {
-            let column = f32::from(window.viewport_size().width) - STACK_WIDTH;
+            let end = f32::from(window.viewport_size().width) - self.asks_right(window);
+            let column = end - (STACK_WIDTH - GUTTER);
             for (ask, at) in self.asks.iter().zip(&mut at_pane) {
                 let spot = self.drags.pane_bounds.get(&ask.pane);
                 *at &= spot.is_some_and(|s| f32::from(s.bounds.get().right()) <= column);
@@ -6149,6 +6150,24 @@ pub(super) mod tests {
         // Too low for a card under its header.
         cx.simulate_resize(gpui::size(px(900.0), px(260.0)));
         assert!(!at_pane(&view, cx), "too small");
+    }
+
+    /// WHEN the side panel stands beside the panes and a card comes up in the stack THEN the
+    /// question of the pane left of the panel goes into it too, and its yes answers there.
+    #[gpui::test]
+    fn the_stack_beside_the_side_panel_covers_no_panes_question(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        cx.simulate_resize(gpui::size(px(1920.0), px(900.0)));
+        change(&view, cx, |ws, _, _| ws.side.show(super::super::side_panel::SideTab::Git));
+        ask(&view, 2, here.path().to_path_buf(), cx);
+        assert_eq!(placed(&view, 2, cx), Some(true), "nothing lies over it");
+        assert!(cx.update(|_, cx| view.read(cx).side.over_at().is_none()), "over the panes");
+        change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
+        assert_eq!(placed(&view, 9, cx), Some(false), "a pane on no tab");
+        assert_eq!(placed(&view, 2, cx), Some(false), "the stack covers it");
+        click_of(2, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 2), "its yes is dead");
     }
 
     /// #675: while Settings is open, the stack at the top right lies under its header, so its ×
