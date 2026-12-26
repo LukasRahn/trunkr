@@ -157,10 +157,11 @@ enum Card {
     },
     /// A saved tab as the wizard creates it (#435), with what the card says of its panes, and the
     /// SSH profiles it named (id, name), which must still be those at the click. `project`: the
-    /// one its folder belongs to already; without one it starts a project.
+    /// one it is in then, `joins` where that is there already.
     CreateWorkspace {
         create: crate::wizard::Create,
-        project: Option<String>,
+        project: String,
+        joins: bool,
         lines: Vec<Line>,
         profiles: Vec<(String, String)>,
     },
@@ -997,10 +998,13 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             ];
             ("Add Trunkr's tools to Codex?".to_owned(), plain(lines), "Add")
         }
-        Card::CreateWorkspace { create, project: None, lines, .. } => {
-            (format!("Create project {}?", create.name), lines.clone(), "Create")
+        // A new project goes by its folder's name, whatever the tab in it is called.
+        Card::CreateWorkspace { create, project, joins: false, lines, .. } => {
+            let tab = (*project != create.name).then(|| Line::row("Saved tab", &create.name));
+            let all = tab.into_iter().chain(lines.iter().cloned()).collect();
+            (format!("Create project {}?", visible_name(project)), all, "Create")
         }
-        Card::CreateWorkspace { create, project: Some(project), lines, .. } => {
+        Card::CreateWorkspace { create, project, lines, .. } => {
             let mut all = vec![Line::row("Project", &visible_name(project))];
             all.extend(lines.iter().cloned());
             (format!("Add saved tab {}?", create.name), all, "Add")
@@ -2180,15 +2184,11 @@ impl Workspace {
                 self.open_path(pane, workspace, rel.clone(), *line, None, window, cx);
                 Ok("the file is open in Trunkr's Files panel.".into())
             }
-            Card::CreateWorkspace { create, project, profiles, .. } => {
+            Card::CreateWorkspace { create, profiles, .. } => {
                 // Again at the click: a folder gone since would start its commands in the home
                 // folder, and a profile renamed or gone is not the one the card named.
                 if !Path::new(&create.folder).is_dir() {
                     return Err("Not created: its folder is gone".into());
-                }
-                let saved = crate::config::list(cx, "workspaces").len();
-                if saved >= trunkr_core::workspaces::MAX_WORKSPACES {
-                    return Err(format!("Not created: {}", trunkr_core::workspaces::FULL));
                 }
                 let now = crate::config::list(cx, "sshProfiles");
                 let still = |(id, name): &(String, String)| {
@@ -2206,25 +2206,17 @@ impl Workspace {
                 if let Some(taken) = names.find(|n| self.name_in_use(pane, n, cx)) {
                     return Err(format!("Not created: a pane is named \"{taken}\" now"));
                 }
-                let lower = create.name.to_lowercase();
-                let taken = crate::config::list(cx, "workspaces").iter().any(|w| {
-                    w.get("name")
-                        .and_then(|n| n.as_str())
-                        .is_some_and(|n| n.to_lowercase() == lower)
-                });
-                if taken {
-                    return Err(format!(
-                        "Not created: a project or saved tab named \"{}\" exists",
-                        create.name
-                    ));
-                }
-                self.create_workspace(create, clicked, window, cx);
+                // As they are now: a project can have come or gone on that folder since.
+                let (project, joins) = self.project_for(create, cx);
+                self.create_workspace(create, clicked, window, cx)
+                    .map_err(|why| format!("Not created: {why}"))?;
                 let name = &create.name;
-                Ok(match project {
-                    Some(project) => {
-                        format!("saved tab {name} is added to project {project} and open.")
-                    }
-                    None => format!("project {name} is created and open in a tab of its own."),
+                Ok(if joins {
+                    format!("saved tab {name} is added to project {project} and open.")
+                } else if project == *name {
+                    format!("project {name} is created and open in a tab of its own.")
+                } else {
+                    format!("saved tab {name} is created in the new project {project} and open.")
                 })
             }
             Card::OpenWorkspace { id, name, .. } => {
@@ -2560,19 +2552,16 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let lower = name.to_lowercase();
-        let workspaces = crate::config::list(cx, "workspaces");
-        fn named(w: &serde_json::Value) -> Option<&str> {
-            w.get("name").and_then(serde_json::Value::as_str)
-        }
-        if workspaces.iter().any(|w| named(w).is_some_and(|n| n.to_lowercase() == lower)) {
+        let config = super::saved::saved_config(cx).unwrap_or_default();
+        let names = trunkr_core::projects::names(&config, None);
+        if names.iter().any(|taken| taken.to_lowercase() == name.to_lowercase()) {
             let why =
                 format!("A project or saved tab named \"{name}\" exists: open_workspace opens it.");
             return self.refuse(pane, &reply, why);
         }
         let profiles = crate::config::list(cx, "sshProfiles");
         let (rows, cols) = trunkr_core::wizard::grid_for_panes(panes.len());
-        if workspaces.len() >= trunkr_core::workspaces::MAX_WORKSPACES {
+        if trunkr_core::workspaces::is_full(&config) {
             // Something would have to go for it: the user's call, not a card's.
             return self.refuse(pane, &reply, trunkr_core::workspaces::FULL);
         }
@@ -2609,7 +2598,7 @@ impl Workspace {
                     Err(why) => return self.refuse(pane, &reply, why),
                 };
                 let id = profile.get("id").and_then(|i| i.as_str()).unwrap_or_default();
-                let shown = named(profile).unwrap_or(wanted).to_owned();
+                let shown = text(profile, "name").unwrap_or(wanted).to_owned();
                 cell.insert("ssh".into(), serde_json::json!({"kind": "profile", "id": id}));
                 // Where it logs in (#663): a yes lets a setting log in there later. Its rows as
                 // ssh reads them (#740), under the pane's line.
@@ -2640,14 +2629,25 @@ impl Workspace {
             cells,
             picked: Vec::new(),
         };
-        let project = self.project_with(&create.folder).map(|p| p.name.clone());
-        let card = Card::CreateWorkspace { create, project, lines, profiles: chosen };
+        let (project, joins) = self.project_for(&create, cx);
+        let card = Card::CreateWorkspace { create, project, joins, lines, profiles: chosen };
         self.put_card(pane, card, Some(reply), cx);
     }
 
-    /// `open_workspace` (#616): the project or saved tab of that name (any case), then the card with
-    /// its folder on this device. An unknown name hears the saved ones; one open already is left
-    /// as it is, without a card.
+    /// What the project is called that `create`'s saved tab is in, and whether it is there already.
+    fn project_for(&self, create: &crate::wizard::Create, cx: &App) -> (String, bool) {
+        if let Some(there) = self.project_with(&create.folder) {
+            return (there.name.clone(), true);
+        }
+        let config = super::saved::saved_config(cx).unwrap_or_default();
+        let entry = serde_json::json!({"name": create.name});
+        let entry = super::saved::named_by_folder(&config, &entry, &create.folder);
+        (trunkr_core::projects::project_name(&entry).to_owned(), false)
+    }
+
+    /// `open_workspace` (#616): the saved tab of that name (any case), else the one the project of
+    /// that name stands on, then the card with its folder on this device. An unknown name hears
+    /// the saved ones; one open already is left as it is, without a card.
     fn ask_open_workspace(
         &mut self,
         pane: PaneId,
@@ -2658,8 +2658,13 @@ impl Workspace {
         let saved = crate::config::list(cx, "workspaces");
         let name_of = |w: &serde_json::Value| text(w, "name").unwrap_or_default().to_owned();
         let lower = wanted.to_lowercase();
-        let Some(w) = saved.iter().find(|w| name_of(w).to_lowercase() == lower) else {
-            let names: Vec<String> = saved.iter().map(|w| format!("\"{}\"", name_of(w))).collect();
+        let project_of = trunkr_core::projects::project_name;
+        let tab = saved.iter().find(|w| name_of(w).to_lowercase() == lower);
+        let project = || saved.iter().find(|w| project_of(w).to_lowercase() == lower);
+        let Some(w) = tab.or_else(project) else {
+            let config = super::saved::saved_config(cx).unwrap_or_default();
+            let names = trunkr_core::projects::names(&config, None);
+            let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
             let why = if names.is_empty() {
                 "The user has no projects.".to_owned()
             } else {
@@ -3406,7 +3411,14 @@ impl Workspace {
         let workspaces = saved.into_iter().flatten().filter_map(|w| {
             let open = self.tabs.tab_of_workspace(text(w, "id")?).is_some();
             let folder = config.map(|c| plain(&trunkr_core::projects::entry_folder(c, w)));
-            Some(serde_json::json!({"name": text(w, "name"), "folder": folder, "open": open}))
+            let name = text(w, "name");
+            let mut said = serde_json::json!({"name": name, "folder": folder, "open": open});
+            // As the sidebar names it, where that is not the saved tab's own name.
+            let project = Some(trunkr_core::projects::project_name(w));
+            if let Some(project) = project.filter(|project| Some(*project) != name) {
+                said["project"] = project.into();
+            }
+            Some(said)
         });
         let folder = self.pane_folder(pane);
         let mut context = serde_json::json!({
@@ -8125,6 +8137,11 @@ steps"
         assert_eq!(kept(), 1);
     }
 
+    /// The first saved entry's id.
+    fn saved_id(config: &serde_json::Map<String, serde_json::Value>) -> &str {
+        config["workspaces"][0]["id"].as_str().unwrap()
+    }
+
     /// #435: profiles found by name (the agent hears only names), a card that says every server
     /// and command, and Create saves and opens the project as the wizard does.
     #[gpui::test]
@@ -8177,11 +8194,16 @@ steps"
         // #482: pane 2 has a name of its own, which the card says first.
         let named = serde_json::json!({"ssh": "PROD-box", "name": "prod"});
         let four = serde_json::json!([{}, named, {"command": "npm run dev"}, {}]);
-        let asked = done(&view, ask(four.clone()), cx);
-        assert_eq!(asked, Outcome::ok(CARD_UP));
+        let up = done(&view, ask(four.clone()), cx);
+        assert_eq!(up, Outcome::ok(CARD_UP));
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let Card::CreateWorkspace { lines, .. } = &ws.asks[0].card else { panic!("a card") };
+            // The project it makes goes by its folder's name.
+            let (title, rows, yes) = card_text(&ws.asks[0].card);
+            let project = trunkr_core::projects::folder_name(&folder.path().to_string_lossy());
+            assert_eq!((title, yes), (format!("Create project {project}?"), "Create"));
+            assert_eq!(rows[0].as_str(), "Saved tab api");
             let want = [
                 "4 panes, commands at each open",
                 "Pane 2: prod, SSH prod-box",
@@ -8258,6 +8280,29 @@ steps"
         // #616: the agent learns which tool opens it.
         let exists = "A project or saved tab named \"api\" exists: open_workspace opens it.";
         assert_eq!(again, Outcome::error(exists));
+        // So with the name of a project that stands on a saved tab called otherwise.
+        let own = folder.path().to_string_lossy().into_owned();
+        let own = trunkr_core::projects::folder_name(&own);
+        let named = |name: &str| {
+            let (name, folder) = (name.to_owned(), folder.path().to_path_buf());
+            let panes = vec![Default::default()];
+            move |reply| ToolRequest::CreateWorkspace { pane: 1, name, folder, panes, reply }
+        };
+        let again = done(&view, named(&own.to_uppercase()), cx);
+        assert!(again.is_error && again.text.ends_with("open_workspace opens it."), "{again:?}");
+        assert_eq!(cards(&view, cx), 0);
+        // Taken while the card is up: nothing is made, and the agent hears so.
+        let heard = asked(&view, named("Web shop"), cx);
+        let before = tabs(&view, cx);
+        cx.update(|_, cx| {
+            crate::config::update(cx, |cfg| {
+                trunkr_core::projects::rename_project(cfg, saved_id(cfg), "web shop")
+            })
+        });
+        click("Add", cx);
+        let said = heard.try_recv().unwrap();
+        assert!(said.is_error && said.text.contains("Not created: "), "{said:?}");
+        assert_eq!(tabs(&view, cx), before);
         // A full list: a new one would push the oldest out, on every device. Asked at 49, the list
         // full by the click (another card, a sync): nothing is created.
         let fill = |n: usize, cx: &mut VisualTestContext| {
@@ -8692,8 +8737,12 @@ steps"
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, own));
         let before = tabs(&view, cx);
         let heard = asked(&view, create("web"), cx);
-        let said = "Allowed by the user's setting: project web is created and open in a tab of \
-            its own.";
+        // The new project goes by its folder's name, so the answer names both.
+        let project = trunkr_core::projects::folder_name(&folder.to_string_lossy());
+        let said = format!(
+            "Allowed by the user's setting: saved tab web is created in the new project {project} \
+             and open."
+        );
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(said)));
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, before + 1));
         // #933: the setting's yes runs its pane's command at this start and confirms it nowhere;
@@ -8923,7 +8972,7 @@ steps"
         assert_eq!(none, Outcome::error("The user has no projects."));
         let saved = serde_json::json!([
             {"id": "w-api", "name": "Api", "rootCwd": api.path()},
-            {"id": "w-docs", "name": "Docs", "rootCwd": docs.path()},
+            {"id": "w-docs", "name": "Docs", "projectName": "Manual", "rootCwd": docs.path()},
         ]);
         let save = move |cx: &mut VisualTestContext| {
             let saved = saved.clone();
@@ -8937,7 +8986,8 @@ steps"
         };
         save(cx);
         let unknown = done(&view, open("web"), cx);
-        let names = "No project or saved tab is named \"web\". There are: \"Api\", \"Docs\".";
+        let names = "No project or saved tab is named \"web\". There are: \"Api\", \"Docs\", \
+            \"Manual\".";
         assert_eq!(unknown, Outcome::error(names));
         assert_eq!(cards(&view, cx), 0, "nothing asked");
         // Any case; the card names it as saved, with its folder, and nothing opens before a click.
@@ -8973,6 +9023,23 @@ steps"
             let tab = ws.tabs.tab(ws.tabs.active_index()).unwrap();
             assert_eq!(tab.workspace_id.as_deref(), Some("w-api"), "shown, as from Home");
         });
+        // The project that stands on a saved tab has a name of its own: both open it, the saved
+        // tab's first.
+        for name in ["manual", "docs"] {
+            let heard = asked(&view, open(name), cx);
+            let (title, ..) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
+            assert_eq!(title, "Open Docs?");
+            click("No", cx);
+            assert_eq!(heard.try_recv().unwrap(), Outcome::ok("The user declined."));
+        }
+        let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
+        let context: serde_json::Value = serde_json::from_str(&context.text).unwrap();
+        let listed: Vec<_> = [0, 1]
+            .iter()
+            .map(|i| &context["workspaces"][*i])
+            .map(|w| w["project"].as_str())
+            .collect();
+        assert_eq!(listed, [None, Some("Manual")]);
         // Open already: no card, the tabs stay as they are, and the pane may ask again.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.select(0)));
         let again = done(&view, open("Api"), cx);
@@ -9128,7 +9195,8 @@ steps"
                 cells: vec![None],
                 picked: Vec::new(),
             },
-            project: None,
+            project: "api".into(),
+            joins: false,
             lines: vec![],
             profiles,
         };
@@ -9950,7 +10018,13 @@ steps"
             picked: Vec::new(),
         };
         let cards = [
-            Card::CreateWorkspace { create, project: None, lines: vec![], profiles: vec![] },
+            Card::CreateWorkspace {
+                create,
+                project: "api".into(),
+                joins: false,
+                lines: vec![],
+                profiles: vec![],
+            },
             Card::CloseTab { key, title: "Api".into(), workspace: true, ends: Ends::default() },
             Card::PortForward {
                 id: "f1".into(),

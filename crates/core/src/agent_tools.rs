@@ -584,7 +584,8 @@ pub fn tools() -> Value {
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "The project's or saved tab's name, one no other has"
+                    "description": "The saved tab's name, one no project or saved tab has. A new \
+                        project is called as its folder is"
                 },
                 "folder": {
                     "type": "string",
@@ -828,8 +829,8 @@ fn place_tools() -> [Value; 5] {
                 is a terminal, block a part of Trunkr's window such as Files), the panes you started, each with its name and handle (and, \
                 where one is in another tab, its worktree), started_by (the handle of the pane \
                 whose agent started this one), the \
-                user's projects and saved tabs (workspaces: name, folder on this computer, whether \
-                one is open in a tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
+                user's projects and saved tabs (workspaces: name, project where that goes by \
+                another one, folder on this computer, whether one is open in a tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
                 themes folder (its themes, the one in use), and which tools the user \
                  allowed to run without a card here (tools: without_card, ask, note). \
                  A long list ends with {{\"not_listed\": n}}. No other pane of another tab, and \
