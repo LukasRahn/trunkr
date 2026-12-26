@@ -478,7 +478,7 @@ impl Page {
     ) -> Result<Page, String> {
         let notes: Rc<Notes> = Rc::default();
         let focused = Rc::new(Cell::new(false));
-        lock_down(&view, &kit, &guard, &notes);
+        lock_down(&view, &kit, &guard, &notes, open.is_some());
         // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
         view.drag_dest_unset();
 
@@ -1263,7 +1263,7 @@ fn fill_menu(guard: &Rc<Guard>, menu: &ContextMenu, under: &HitTestResult) -> bo
 }
 
 /// The handlers that make the page harmless and tell the pane what it does.
-fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
+fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>, is_popup: bool) {
     let (judge, seen) = (guard.clone(), notes.clone());
     view.connect_decide_policy(move |_, decision, kind| {
         decide(decision, kind, &judge, &seen);
@@ -1351,6 +1351,15 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
                     judge.started();
                 }
             }
+            // A new pop-up's, the one a refused page is replaced with, or one a script sent the
+            // window to: `decide` lets that go, as it may be a frame's. In a pop-up its opener
+            // could write there what it likes, under the name of the page before.
+            LoadEvent::Committed if is_empty => {
+                if is_popup && judge.has_shown() {
+                    judge.send(PageEvent::Closed);
+                }
+            }
+            LoadEvent::Finished if is_empty => judge.stopped(),
             LoadEvent::Committed => {
                 // A commit at an address nobody judged is the guard's backstop: nothing of it
                 // stays shown.

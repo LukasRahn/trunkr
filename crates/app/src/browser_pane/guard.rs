@@ -898,6 +898,7 @@ mod tests {
         popup.committed(true);
         assert_eq!(popup.page(), "https://example.com/");
         all(&of_popup);
+        assert!(!popup.has_shown());
         // Never as if the user had typed it.
         assert!(!popup.top("http://localhost:3000/", Redirect::No, false));
         assert!(!popup.frame("http://localhost:3000/"));
@@ -911,6 +912,7 @@ mod tests {
         shows(&popup, "https://login.example.org/");
         assert_eq!(popup.page(), "https://login.example.org/");
         assert!(!popup.top("about:blank", Redirect::No, false));
+        assert!(popup.has_shown());
         // Back to where the pane has been: a sign-in's way home.
         guard.ask("http://localhost:5173/", Zone::Web);
         assert!(popup.top("http://localhost:5173/callback", Redirect::Yes, false));
