@@ -145,11 +145,9 @@ impl Picker {
         let home = trunkr_config::paths::home_dir().unwrap_or_default();
         let hosts = crate::launch::config_hosts(&home);
         crate::agents::look_if_old(cx);
-        // The default agent first, as Enter on "New agent" takes the first row.
-        let first = crate::agents::default_agent(cx).map(|def| def.id);
-        let found = crate::agents::found(cx).iter().map(|(def, _)| (def.id, def.name));
-        let (mut agents, others): (Vec<_>, Vec<_>) = found.partition(|(id, _)| Some(*id) == first);
-        agents.extend(others);
+        // Enter on "New agent" takes the first row.
+        let agents = crate::agents::to_start(cx).unwrap_or_default();
+        let agents: Vec<_> = agents.into_iter().map(|def| (def.id, def.name)).collect();
         let none = Config::default();
         let config = cx.try_global::<AppConfig>().map_or(&none, |file| &file.0.config);
         let lists = Lists {

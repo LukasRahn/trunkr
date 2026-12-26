@@ -292,6 +292,8 @@ impl Workspace {
             if !waits {
                 self.go_on_elsewhere(pane, hit.clone(), window, cx);
             }
+        } else if !waits {
+            self.learn_room(pane, hit, cx);
         }
         self.keep_blinking(window, cx);
     }

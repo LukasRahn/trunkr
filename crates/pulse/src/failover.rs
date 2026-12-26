@@ -21,10 +21,11 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_config::format::to_pretty;
 
 use crate::account_card::time_label;
-use crate::accounts::Usage;
+use crate::accounts::{Limit, Usage};
 use crate::agent_session::Thread;
 use crate::limits::Hit;
 use crate::usage::date_parse;
+use crate::usage::plan::plan_reading_fresh;
 
 /// The file in the data folder.
 pub const FILE: &str = "failover.json";
@@ -117,26 +118,83 @@ impl Candidate {
         let same = self.identity.is_some() && self.identity == from.identity;
         self.key != from.key && self.signed_in && self.allowed && self.has_provider && !same
     }
+}
 
-    /// Until when the account has no room at `now`, and whether that time is known; `None` when it
-    /// has some. `meter`: the limit that was met elsewhere, which counts here too.
-    fn full_until(&self, marks: &Marks, meter: Option<&str>, now: u64) -> Option<(u64, bool)> {
-        let mark = marks.of(&self.key, now).map(|mark| (mark.until, !mark.guess));
-        let read = self.usage.as_ref().map_or(0, |usage| usage.at as u64);
-        let limits = self.usage.iter().flat_map(|usage| &usage.limits);
-        let counts = limits.filter(|limit| {
-            METERS.contains(&limit.key.as_str()) || meter == Some(limit.key.as_str())
-        });
-        let spent = counts.filter(|limit| limit.pct >= FULL).map(|limit| {
-            let resets = limit.resets_at.as_deref().and_then(|at| date_parse(at, &chrono::Local));
-            resets.map_or((read + UNKNOWN, false), |at| (at as u64, true))
-        });
-        // It has room once the last of them is over. What only guesses says nothing of a time that
-        // is known.
-        let ends = mark.into_iter().chain(spent).filter(|(at, _)| *at > now);
-        let ends: Vec<(u64, bool)> = ends.collect();
-        let known = ends.iter().filter(|(_, known)| *known).max();
-        known.or_else(|| ends.iter().max()).copied()
+/// When the window of `limit` resets (ms), if it says so.
+fn resets_at(limit: &Limit) -> Option<u64> {
+    date_parse(limit.resets_at.as_deref()?, &chrono::Local).map(|at| at as u64)
+}
+
+/// Whether `limit` stands in the way of an agent that met the limit `meter`, or of any.
+fn counts(limit: &Limit, meter: Option<&str>) -> bool {
+    METERS.contains(&limit.key.as_str()) || meter == Some(limit.key.as_str())
+}
+
+/// Until when account `key`, whose plan was read as `usage`, has no room at `now`, and whether that
+/// time is known; `None` when it has some. `meter`: the limit that was met elsewhere, which counts
+/// here too.
+fn full_until(
+    key: &str,
+    usage: Option<&Usage>,
+    marks: &Marks,
+    meter: Option<&str>,
+    now: u64,
+) -> Option<(u64, bool)> {
+    let mark = marks.of(key, now).map(|mark| (mark.until, !mark.guess));
+    let read = usage.map_or(0, |usage| usage.at as u64);
+    let limits = usage.into_iter().flat_map(|usage| &usage.limits);
+    let spent = limits
+        .filter(|limit| counts(limit, meter) && limit.pct >= FULL)
+        .map(|limit| resets_at(limit).map_or((read + UNKNOWN, false), |at| (at, true)));
+    // It has room once the last of them is over. What only guesses says nothing of a time that is
+    // known.
+    let ends = mark.into_iter().chain(spent).filter(|(at, _)| *at > now);
+    let ends: Vec<(u64, bool)> = ends.collect();
+    let known = ends.iter().filter(|(_, known)| *known).max();
+    known.or_else(|| ends.iter().max()).copied()
+}
+
+/// What is left of an account's plan, for a list the user picks an account from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// Nothing, until then (ms) if anybody knows.
+    Full(Option<u64>),
+    /// So much of the limit that is closest, in percent.
+    Left(u8),
+}
+
+impl Room {
+    /// What there is to say at `now` of account `key`, whose plan was read as `usage`; `None`: nobody
+    /// knows. It is full where [`next`] would pass it over; `meter` is as there.
+    pub fn of(
+        key: &str,
+        usage: Option<&Usage>,
+        marks: &Marks,
+        meter: Option<&str>,
+        now: u64,
+    ) -> Option<Room> {
+        if let Some((until, known)) = full_until(key, usage, marks, meter, now) {
+            return Some(Room::Full(known.then_some(until)));
+        }
+        let usage = usage?;
+        let fresh = plan_reading_fresh(usage.at, now as f64);
+        // A window that has begun anew since says nothing any more.
+        let counts = usage
+            .limits
+            .iter()
+            .filter(|limit| counts(limit, meter) && resets_at(limit).map_or(fresh, |at| at > now));
+        Some(Room::Left(100 - counts.map(|limit| limit.pct.min(100)).max()?))
+    }
+
+    /// "full until 21:10", "full" or "40 % left", at `now`.
+    pub fn label(self, now: u64) -> String {
+        match self {
+            Room::Full(until) => {
+                let time = until.and_then(|at| time_label(at as f64, now as f64));
+                time.map_or("full".into(), |time| format!("full until {time}"))
+            }
+            Room::Left(percent) => format!("{percent} % left"),
+        }
     }
 }
 
@@ -149,7 +207,7 @@ pub fn next(all: &[Candidate], from: &str, marks: &Marks, meter: Option<&str>, n
     if others.is_empty() {
         return Next::Alone;
     }
-    let full = |i: usize| all[i].full_until(marks, meter, now);
+    let full = |i: usize| full_until(&all[i].key, all[i].usage.as_ref(), marks, meter, now);
     if let Some(i) = others.iter().copied().find(|&i| full(i).is_none()) {
         return Next::Switch(i);
     }
@@ -329,7 +387,6 @@ impl Mark {
 mod tests {
     use super::*;
     use crate::Agent;
-    use crate::accounts::Limit;
 
     const NOW: u64 = 1_790_000_000_000;
     const HOUR: u64 = 60 * MINUTE;
@@ -366,6 +423,49 @@ mod tests {
         assert!(memory.marks.of("work", NOW).is_some());
         assert!(memory.worked("work", NOW + MINUTE));
         assert_eq!(memory.marks.of("work", NOW), None);
+    }
+
+    /// What a list says of an account beside its name: that it is full, else how much is left of the
+    /// limit that is closest, else nothing.
+    #[test]
+    fn a_list_says_what_an_account_has_left() {
+        let limit = |key: &str, pct: u8, resets: Option<u64>| {
+            let at = resets.map(|at| chrono::DateTime::from_timestamp_millis(at as i64).unwrap());
+            Limit { key: key.into(), pct, resets_at: at.map(|at| at.to_rfc3339()) }
+        };
+        let read = |ago: u64, limits: &[Limit]| Usage {
+            at: (NOW - ago) as f64,
+            limits: limits.to_vec(),
+            resets: Vec::new(),
+        };
+        let none = Marks::default();
+        let room = |usage: &Usage| Room::of("work", Some(usage), &none, None, NOW);
+        let (soon, week) = (NOW + HOUR, NOW + 50 * HOUR);
+        let both =
+            read(0, &[limit("five_hour", 60, Some(soon)), limit("seven_day", 25, Some(week))]);
+        assert_eq!(room(&both), Some(Room::Left(40)));
+        assert_eq!(Room::Left(40).label(NOW), "40 % left");
+        // One model's own limit is the account's only where an agent met it.
+        let model = read(0, &[limit("seven_day_opus", 100, Some(week))]);
+        assert_eq!(room(&model), None);
+        let met = Room::of("work", Some(&model), &none, Some("seven_day_opus"), NOW);
+        assert_eq!(met, Some(Room::Full(Some(week))));
+
+        let full = read(2 * HOUR, &[limit("five_hour", 100, Some(soon))]);
+        assert_eq!(room(&full), Some(Room::Full(Some(soon))));
+        assert!(Room::Full(Some(soon)).label(NOW).starts_with("full until "));
+        assert_eq!(room(&read(0, &[limit("five_hour", 100, None)])), Some(Room::Full(None)));
+        assert_eq!(Room::Full(None).label(NOW), "full");
+
+        // Its window began anew since, or it is old and does not say when.
+        assert_eq!(room(&read(HOUR, &[limit("five_hour", 60, Some(NOW - MINUTE))])), None);
+        assert_eq!(room(&read(HOUR, &[limit("five_hour", 60, None)])), None);
+        assert_eq!(Room::of("work", None, &none, None, NOW), None);
+        // A pane met its limit since it was read.
+        let mut memory = Memory::default();
+        memory.take("work", &hit("e", Some(week)), NOW);
+        let met = Room::of("work", Some(&both), &memory.marks, None, NOW);
+        assert_eq!(met, Some(Room::Full(Some(week))));
     }
 
     #[test]
