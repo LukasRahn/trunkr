@@ -774,6 +774,10 @@ pub enum Trouble {
     Gone,
 }
 
+/// Why the user is asked to trust a folder, and what "Not now" means.
+pub const TRUST_WHY: &str =
+    "Git runs programs that a folder brings along, so it stays off until you trust it";
+
 /// Why nothing of a project shows whose server's profile is not here.
 pub const NO_SERVER: &str = concat!("Its server is not set up on ", crate::here!());
 
@@ -823,7 +827,7 @@ impl Trouble {
             Trouble::Missing => format!("{folder} is not on {}", crate::here!()),
             Trouble::NoServer => NO_SERVER.into(),
             Trouble::NotThere => format!("{folder} is not on the server"),
-            Trouble::Untrusted => "A repository can make git run its own commands.".into(),
+            Trouble::Untrusted => TRUST_WHY.into(),
             Trouble::Unsafe => "This repository's git files point outside it".into(),
             Trouble::Gone if tabs => "Close its tabs to remove this row".into(),
             Trouble::Gone => "git still lists it".into(),

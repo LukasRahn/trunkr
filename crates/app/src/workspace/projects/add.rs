@@ -827,9 +827,8 @@ impl Workspace {
         let projects = ids.iter().filter_map(|id| self.project_of_entry(id));
         let (ids, names): (Vec<(String, String)>, Vec<String>) =
             projects.map(|p| ((p.id.clone(), p.folder.clone()), visible_name(&p.name))).unzip();
-        let title = format!("Trust these {} repositories?", ids.len());
-        let why = projects::Trouble::Untrusted.tip("", false);
-        let body = format!("{}\n{why}", names.join(", "));
+        let title = "Are these folders yours, or from somebody you trust?";
+        let body = format!("{}\n{}", names.join(", "), projects::TRUST_WHY);
         let this = cx.weak_entity();
         agree(window, cx, title, body, "Trust", "Not now", move |yes, window, cx| {
             if yes {

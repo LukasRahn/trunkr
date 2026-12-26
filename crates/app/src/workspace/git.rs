@@ -17,8 +17,7 @@ use trunkr_config::repair::Platform;
 use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::picker::label_from_cwd;
-use trunkr_core::projects::{GitState, Project, Trouble};
+use trunkr_core::projects::{GitState, Project, TRUST_WHY};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::operation::first_mark;
@@ -239,18 +238,16 @@ const NO_FILES: &str = "Files shows no folder here";
 /// Said when the pane went to another folder while the question was up.
 const TRUST_CHANGED: &str = "The folder changed. Try again";
 
-/// Asks whether the user vouches for the repository called `name`, and runs `yes` if so. `which`
-/// says its folder, and the server it is on.
+/// Asks whether the user vouches for the repository `which`, its folder and the server it is on, and
+/// runs `yes` if so.
 pub(super) fn ask_trust(
-    name: &str,
     which: String,
     window: &mut Window,
     cx: &mut App,
     yes: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let title = format!("Trust \u{201c}{}\u{201d}?", visible_name(name));
-    let why = Trouble::Untrusted.tip("", false);
-    let body = format!("{which}\n{why}");
+    let title = "Is this folder yours, or from somebody you trust?";
+    let body = format!("{which}\n{TRUST_WHY}");
     agree(window, cx, title, body, "Trust", "Not now", move |agreed, window, cx| {
         if agreed {
             yes(window, cx);
@@ -674,7 +671,7 @@ impl Workspace {
         let from = if reported { "The program in this pane reported " } else { "" };
         let which = format!("{from}{}", visible_name(&root));
         let this = cx.entity().downgrade();
-        ask_trust(&label_from_cwd(&root), which, window, cx, move |window, cx| {
+        ask_trust(which, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(Disk::Here, root, reported, window, cx));
         });
     }
@@ -696,7 +693,7 @@ impl Workspace {
         let Some(name) = crate::servers::name(profile, cx) else { return };
         let which = format!("On {name}: {}", visible_name(&root));
         let (this, disk) = (cx.weak_entity(), Disk::Server(profile.into()));
-        ask_trust(&label_from_cwd(&root), which, window, cx, move |window, cx| {
+        ask_trust(which, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(disk, root, false, window, cx));
         });
     }
@@ -1072,8 +1069,7 @@ mod tests {
         assert_eq!(says(&view, cx), ["Not connected to build-box"]);
         assert_eq!(link(Link::Connecting, None, cx), ["Connecting to build-box\u{2026}"]);
         let refused = "me@build.example: Permission denied (publickey).";
-        let short = "Permission denied (publickey)";
-        assert_eq!(link(Link::Failed(refused.into()), None, cx), [short]);
+        assert_eq!(link(Link::Failed(refused.into()), None, cx), ["Login failed"]);
 
         let calls = Calls::default();
         let ran = calls.clone();
@@ -1106,7 +1102,7 @@ mod tests {
         assert_eq!(looks(), before + 1);
         click("git-part-changes", cx);
         let at = Link::Retry { at: std::time::Instant::now() };
-        let rows = ["Connecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
+        let rows = ["Reconnecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
         assert_eq!(link(at, None, cx), rows);
         assert_eq!(link(Link::Held, None, cx), ["Not connected to build-box"]);
     }
