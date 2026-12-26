@@ -1,0 +1,54 @@
+# Projects, their worktrees, the tab Git, the search and the Library, as a user walks through them.
+# Its home (projects.sh) has the project Shop, a repository with a worktree and two changes, and
+# Notes, a folder without git.
+
+wait "Notes" 30s
+# Git runs in no repository before the user trusts it.
+click "Trust…"
+wait "Not now" 5s
+picture trust
+click "Trust"
+gone "Trust…" 10s
+wait "fix/header" 10s
+
+# A worktree with nothing open says so; a terminal there works in its folder.
+click "fix/header"
+wait "New agent" 5s
+picture empty-worktree
+click "Terminal"
+gone "New agent" 10s
+pause 2s
+type "pwd | tr a-z A-Z"
+keys enter
+wait "/CODE/SHOP-FIX-HEADER" 10s
+
+# The tab Git follows the chosen checkout: its changes, a diff, a commit, the history.
+click "Shop"
+pause 1s
+keys ctrl-j
+wait "Commit 2 files" 10s
+click "cart.txt"
+wait "two" 5s
+picture diff
+click "What did you change?"
+type "A shorter cart"
+click "Commit 2 files"
+gone "Commit 2 files" 10s
+click "History"
+wait "The first cart" 5s
+see "A shorter cart"
+picture history
+
+# The search finds a project by its name, and Enter goes there.
+keys ctrl-k
+wait "Projects" 5s
+type "Notes"
+pause 500ms
+picture search
+keys enter
+wait "New agent" 5s
+
+# The Library is a page of the window.
+click "Library"
+wait "What you add here, your agents can use." 5s
+picture library

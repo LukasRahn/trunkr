@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The scenarios (#1005): each ci/scenarios/<name>.txt played by the app's `--script`, inside the
-# virtual display xvfb-run gives it, with ci/scenarios/<name>.json as its config when there is one.
-# Not for a desktop: the app would open on the user's screen.
+# virtual display xvfb-run gives it (docs/development.md: how to play it), with
+# ci/scenarios/<name>.json as its config when there is one, or in the home <name>.sh makes.
 #
 #   xvfb-run -a -s "-screen 0 1280x800x24" bash ci/scenarios/run.sh <app binary> [scenario.txt …]
 #
@@ -20,9 +20,10 @@ mkdir -p "$out"
 failed=0
 
 # One run of the app on `$1` into `$out/$2`, with a fresh home (the data folder, the shells'
-# dotfiles) and `$3` as its config. Its exit code.
+# dotfiles) and `$3` as its config; `$4` makes more of the home, given the config's path. Its exit
+# code.
 play() {
-  local file=$1 dir=$out/$2 config=${3:-} home
+  local file=$1 dir=$out/$2 config=${3:-} setup=${4:-} home
   # Empty: a picture an earlier run left must not pass for this one's.
   rm -rf "$dir"
   mkdir -p "$dir"
@@ -31,8 +32,12 @@ play() {
     mkdir -p "$(dirname "$home/$config_file")"
     cp "$config" "$home/$config_file"
   fi
+  if [ -n "$setup" ]; then
+    mkdir -p "$(dirname "$home/$config_file")"
+    HOME=$home bash "$setup" "$home/$config_file" > "$dir/setup.log" 2>&1 || return
+  fi
   # The app's own watchdog ends a run that hangs; `timeout` is the last resort.
-  HOME=$home TRUNKR_TEST_HOME=$home SHELL=/bin/bash TRUNKR_DISCORD_OFF=1 RUST_LOG=info XDG_CONFIG_HOME= \
+  env -u WAYLAND_DISPLAY HOME="$home" TRUNKR_TEST_HOME="$home" SHELL=/bin/bash TRUNKR_DISCORD_OFF=1 RUST_LOG=info XDG_CONFIG_HOME= \
     timeout 900 "$app" --script "$file" --script-out "$dir" 2>"$dir/app.log"
 }
 
@@ -63,8 +68,10 @@ for file in "$@"; do
   name=$(basename "$file" .txt)
   config=${file%.txt}.json
   [ -f "$config" ] || config=
+  setup=${file%.txt}.sh
+  [ -f "$setup" ] || setup=
   echo "== $name"
-  play "$file" "$name" "$config"
+  play "$file" "$name" "$config" "$setup"
   status=$?
   [ $status -eq 0 ] || fail "scenario $name failed (exit $status), see scenarios/$name/script.txt"
 done
