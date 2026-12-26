@@ -194,8 +194,9 @@ impl Workspace {
         let title = format!("Server {} disconnected", visible_name(&server));
         let (name, place) = (self.pane_label(id, cx).to_string(), self.place_label(id, cx));
         let line = if name == place { name } else { format!("{name} in {place}") };
+        // The pane's own button: Git and Files come back with it.
         let again = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            ws.restart_ended(id, false, window, cx)
+            ws.press_ended(id, Press::Again, window, cx)
         };
         self.say(Message::failed(title, line).pane(id).action("Reconnect", again), cx);
     }
