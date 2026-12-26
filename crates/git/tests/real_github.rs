@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use trunkr_git::github::{Ask, Blank, Found, Gh, New, PullRequest, Stage, Trouble, Way};
+use trunkr_git::github::{Ask, Blank, Found, Gh, New, PullRequest, Stage, Taken, Trouble, Way};
 use trunkr_git::run::{Call, Failed, Output, Watch, run_git};
 
 mod common;
@@ -15,6 +15,8 @@ use common::{Checkout, plain};
 struct Hub {
     pulls: Vec<Value>,
     calls: Vec<String>,
+    /// The main branch has a merge queue: a merge only stands in it.
+    queue: bool,
     /// Said once in place of the answer. One that got lost was done all the same.
     fails: Option<Result<(i32, &'static str), Failed>>,
 }
@@ -49,6 +51,7 @@ impl Hub {
                 self.pulls.push(pull(number as u64, head, "OPEN", "none yet"));
                 format!("https://github.com/jane/app/pull/{number}\n")
             }
+            ["pr", "merge"] if self.queue => String::new(),
             ["pr", "merge"] => {
                 self.pulls.iter_mut().find(own).unwrap()["state"] = json!("MERGED");
                 String::new()
@@ -246,7 +249,7 @@ fn it_is_merged_as_it_was_shown() {
     // GitHub merged it, and the answer got lost.
     test.hub.lock().unwrap().calls.clear();
     test.fail(Err(Failed::TimedOut));
-    assert_eq!(test.gh.merge(&shown, Way::Squash), Ok(()));
+    assert_eq!(test.gh.merge(&shown, Way::Squash), Ok(Taken::Merged));
     let first = test.hub.lock().unwrap().calls[0].clone();
     let want = format!("pr merge 1 --squash --match-head-commit={tip} --repo=github.com/jane/app");
     assert_eq!(first, want);
@@ -255,6 +258,11 @@ fn it_is_merged_as_it_was_shown() {
     test.fail(Ok((1, "GraphQL: Head branch was modified. Review and try the merge again.")));
     let no = "Head branch was modified. Review and try the merge again.";
     assert_eq!(test.gh.merge(&shown, Way::Squash), Err(Trouble::Failed(no.into())));
+    // It said yes, and merges it later.
+    test.hub.lock().unwrap().queue = true;
+    assert_eq!(test.gh.merge(&shown, Way::Squash), Ok(Taken::Queued));
+    test.hub.lock().unwrap().queue = false;
+    assert_eq!(test.gh.merge(&shown, Way::Squash), Ok(Taken::Merged));
 }
 
 #[test]

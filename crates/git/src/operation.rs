@@ -4,20 +4,21 @@
 //! then on, over or back.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use crate::changes::{self, BAD_NAME, Conflict, Entry, EntryKind};
 use crate::discard::is_plain_path;
 use crate::preflight;
 use crate::remote::{Ended, why};
-use crate::run::{Call, HOOKS, SCAN};
+use crate::run::{Call, Failed, HOOKS, SCAN, Watch};
 use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 /// The most a file read here may hold: a list of picks has a line for each commit.
 const MAX_FILE: u64 = 1 << 20;
 
-/// Past this a file is not searched for the marks of a conflict.
-const MAX_MARKED: u64 = 16 << 20;
+/// What a line begins with that git put around the two sides of a conflict.
+const MARKS: [[u8; 8]; 2] = [*b"<<<<<<< ", *b">>>>>>> "];
 
 const MOVED_ON: &str = "This moved on. Look again";
 const FILE_MOVED: &str = "This file changed. Look again";
@@ -249,9 +250,11 @@ impl Git {
     /// Takes the operation `shown` one step on, over or back, if it is still where it was.
     pub fn go(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        if self.operation(at).as_ref() != Some(shown) {
-            return Err(MOVED_ON.into());
-        }
+        let still = || match self.operation(at) {
+            Some(now) if now == *shown => Ok(()),
+            _ => Err(MOVED_ON.to_owned()),
+        };
+        still()?;
         let how = match how {
             Go::On if self.has_conflicts(at) => return Err("Resolve the conflicts first".into()),
             Go::On => "--continue",
@@ -259,7 +262,9 @@ impl Git {
             Go::Back => "--abort",
         };
         let command = shown.kind.command();
-        let out = self.write(&Call::new(&[command, how], &at.root, &HOOKS)).map_err(not_run)?;
+        let args = [command, how];
+        let call = Call::new(&args, &at.root, &HOOKS);
+        let out = self.write_while(&call, still)?.map_err(not_run)?;
         match self.operation(at) {
             None => Ok(Ended::Done),
             // At the next commit.
@@ -310,7 +315,7 @@ impl Git {
             (Choice::AsItIs, Conflict::DeletedThere) if !there => Some("--ours"),
             _ => None,
         };
-        let one = |verb: &[&str]| self.over_paths(at, verb, path);
+        let one = |verb: &[&str]| self.over_paths(at, verb, path, &Watch::default());
         let branch = now.status.branch;
         if side.is_some() || choice == Choice::Delete {
             if shown.kind != EntryKind::File {
@@ -320,7 +325,7 @@ impl Git {
                 Some(side) => one(&["checkout", side]),
                 None => one(&["rm", "-q"]),
             })?;
-        } else if !sure && self.has_marks(at, &shown.path) {
+        } else if !sure && self.has_marks(at, &shown.path)? {
             return Ok(Resolved::MarksLeft);
         }
         if choice != Choice::Delete {
@@ -332,27 +337,48 @@ impl Git {
 }
 
 impl Git {
-    /// Whether the file `path` holds a conflict mark ([`first_mark`]).
-    fn has_marks(&self, at: &RepoAt, path: &str) -> bool {
+    /// Whether the file `path` holds a conflict mark ([`first_mark`]). Yes too where a server's git took
+    /// too long to say.
+    fn has_marks(&self, at: &RepoAt, path: &str) -> Result<bool, String> {
         if at.disk == Disk::Here {
-            return first_mark(&at.root, path).is_some();
+            return Ok(first_mark(&at.root, path).is_some());
         }
         let marks = "^(<<<<<<<|>>>>>>>) ";
         let args = ["--literal-pathspecs", "grep", "-q", "-a", "-E", "-e", marks, "--", path];
-        self.run(&Call::new(&args, &at.root, &SCAN)).is_ok_and(|out| out.code == 0)
+        match self.run(&Call::new(&args, &at.root, &SCAN)) {
+            // 1: none.
+            Ok(out) if out.code <= 1 => Ok(out.code == 0),
+            Ok(out) => Err(failure(&out.stderr, "git grep failed")),
+            Err(Failed::TimedOut) => Ok(true),
+            Err(failed) => Err(not_run(failed)),
+        }
     }
 }
 
 /// The line of the first conflict mark in a file of the checkout `root`, from 1. `None` for none, and
-/// for a file that cannot be read or is too long.
+/// for a file that cannot be read. However long that is, it is read piece by piece.
 pub fn first_mark(root: &str, path: &str) -> Option<u32> {
     if !is_plain_path(path) {
         return None;
     }
-    let text = preflight::read(&Path::new(root).join(path), MAX_MARKED).ok()?;
-    let is_mark = |line: &[u8]| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> ");
-    let line = text.split(|byte| *byte == b'\n').position(is_mark)?;
-    u32::try_from(line + 1).ok()
+    let mut file = BufReader::new(preflight::open(&Path::new(root).join(path)).ok()?);
+    // The line it is at, and how that begins.
+    let (mut line, mut start) = (1u32, Vec::<u8>::new());
+    loop {
+        let piece = file.fill_buf().ok().filter(|piece| !piece.is_empty())?;
+        let end = piece.iter().position(|byte| *byte == b'\n');
+        let rest = &piece[..end.unwrap_or(piece.len())];
+        start.extend(rest.iter().take(MARKS[0].len() - start.len()));
+        if MARKS.iter().any(|mark| start == mark) {
+            return Some(line);
+        }
+        let read = end.map_or(piece.len(), |end| end + 1);
+        file.consume(read);
+        if end.is_some() {
+            line = line.checked_add(1)?;
+            start.clear();
+        }
+    }
 }
 
 /// What a file of git's says. Only a plain file, never through a link.
@@ -434,6 +460,25 @@ mod tests {
         assert_eq!(merge_message(&at).as_deref(), Some("Merge branch 'x'\n\nWhy."));
         at.disk = Disk::Server("p1".into());
         assert_eq!(merge_message(&at), None, "a folder of that name here is another one");
+    }
+
+    #[test]
+    fn a_mark_is_found_however_far_down_it_stands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = |text: &[u8]| {
+            fs::write(tmp.path().join("a"), text).unwrap();
+            first_mark(tmp.path().to_str().unwrap(), "a")
+        };
+        assert_eq!(first(b"a\n<<<<<<< ours\nb"), Some(2));
+        assert_eq!(first(b">>>>>>> theirs"), Some(1));
+        assert_eq!(first(b"a <<<<<<< b\n<<<<<<<\n=======\n<<<<<<\n< \n"), None);
+        assert_eq!(first(b""), None);
+        // Past 16 MB, and with the mark where one piece ends and the next begins.
+        for len in [17 << 20, 8 * 1024 - 5] {
+            let mut text = vec![b'x'; len];
+            text.extend(b"\n<<<<<<< ours\n");
+            assert_eq!(first(&text), Some(2), "{len}");
+        }
     }
 
     #[cfg(unix)]

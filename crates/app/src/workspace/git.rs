@@ -1577,6 +1577,56 @@ mod tests {
         assert_eq!(says(&view, cx), Vec::<String>::new());
     }
 
+    /// A menu's rows are about the checkout and the branch it was opened on, whatever an agent does
+    /// while it is open.
+    #[gpui::test]
+    fn an_open_menu_does_nothing_to_another_checkout_or_branch(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, other] = all;
+        commit(other, "a.txt", "a\n", "first");
+        let mut store = TrustStore::open(None, Platform::current());
+        for folder in [shop, other] {
+            store.trust(folder);
+        }
+        cx.update(|cx| use_git(Git::new(Box::new(run_git), store), cx));
+        for folder in [shop, other] {
+            std::fs::write(PathBuf::from(folder).join("a.txt"), "at work\n").unwrap();
+        }
+        let (view, cx) = tabs_in(&[shop, other], cx);
+        let to = |pane, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, window, cx| ws.select_tab_of(pane, window, cx));
+            draw(cx);
+        };
+        let flash = |cx: &mut VisualTestContext| overlay(|host, _| host.last_flash(), cx).unwrap();
+        to(1, cx);
+        // "Stash all changes", as the tab goes along with the agent.
+        let stash = "menu-row-7";
+        click("git-more", cx);
+        to(2, cx);
+        click(stash, cx);
+        assert_eq!(flash(cx), "Another folder shows by now");
+        assert_eq!(git(other, &["stash", "list"]), "");
+        to(1, cx);
+        click("git-more", cx);
+        click(stash, cx);
+        assert_ne!(git(shop, &["stash", "list"]), "");
+
+        // "Publish branch" with two remotes, as the agent goes to another branch.
+        git(shop, &["remote", "rename", "origin", "me"]);
+        git(shop, &["remote", "add", "you", far]);
+        git(shop, &["checkout", "-q", "-b", "login"]);
+        commit(shop, "a.txt", "b\n", "Login");
+        look_again(&view, cx);
+        click("button:git-next", cx);
+        git(shop, &["checkout", "-q", "-b", "other"]);
+        look_again(&view, cx);
+        click("menu-row-0", cx);
+        assert_eq!(flash(cx), "The branch moved on. Look again");
+        assert_eq!(git(far, &["branch"]), "");
+    }
+
     /// Both sides changed the same line: a pull asks, a merge stops at the conflict, and the row's
     /// menu and the commit button end it. Nothing else starts meanwhile.
     #[gpui::test]
@@ -2003,6 +2053,33 @@ mod tests {
         assert_eq!(notes(&view, cx), Vec::<String>::new());
         draw(cx);
         assert!(cx.debug_bounds("button:notes-list").is_none());
+    }
+
+    /// What was typed on a diff's lines stays when the app quits, however long it is.
+    #[gpui::test]
+    fn a_note_that_is_being_written_stays_when_the_app_quits(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "one\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "2\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        wait_until_ended(&view, cx);
+        draw(cx);
+        click("git-row-Changes-a.txt", cx);
+        click("diff-gutter-1", cx);
+        let text = "Why? ".repeat(500) + "End";
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+        assert_eq!(notes(&view, cx), Vec::<String>::new());
+        change(&view, cx, |ws, _, cx| ws.flush(cx));
+        let [note] = &notes(&view, cx)[..] else { panic!("not one note") };
+        assert!(note.ends_with(&text), "{note}");
+        // It is too long to be sent, and says so.
+        claude_waits(&view, cx);
+        click("button:notes-send", cx);
+        assert_eq!(claude_got(&view, cx), "");
+        let flash = overlay(|host, _| host.last_flash(), cx).unwrap();
+        assert_eq!(flash, "Shorten the note that is too long first");
     }
 
     /// The agent is asked to resolve what is in conflict, by name.

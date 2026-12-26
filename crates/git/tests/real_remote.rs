@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use trunkr_git::changes::Entry;
 use trunkr_git::operation::{self, Choice, Go, Kind, Operation, Resolved};
-use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step};
+use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step, There};
 use trunkr_git::run::{Watch, run_git};
 use trunkr_git::stash::Back;
 
@@ -233,7 +233,7 @@ fn a_forced_push_takes_away_what_was_shown_and_nothing_newer() {
         here.git.force_push(&here.at, "x", at.target.as_ref().unwrap(), false, shown, &watch)
     };
     let shown = |here: &Checkout| {
-        here.git.overwrites(&here.at, "x", stands(here).target.as_ref().unwrap()).unwrap()
+        here.git.overwrites(&here.at, "x", stands(here).target.as_ref().unwrap(), &watch).unwrap()
     };
     let first = shown(here);
     assert_eq!((first.commits, &first.subjects[..]), (1, &["one".to_owned()][..]));
@@ -251,14 +251,43 @@ fn a_forced_push_takes_away_what_was_shown_and_nothing_newer() {
     // Asked again, with what it takes away now.
     let now = shown(here);
     assert_eq!((now.commits, &now.subjects[..]), (2, &["theirs".into(), "one".to_owned()][..]));
+    // An agent throws the branch's own work away while the question is open.
+    let mine = head(here);
+    plain(&here.dir, &["reset", "-q", "--hard", "origin/main"]);
+    assert_eq!(force(&now), Err("The branch moved on. Look again".into()));
+    assert_eq!(pair.at_server("x"), theirs);
+    plain(&here.dir, &["reset", "-q", "--hard", &mine]);
     assert_eq!(force(&now), Ok(Pushed::Sent));
     assert_eq!(pair.at_server("x"), head(here));
     // Never on the branch everybody works on.
     plain(&here.dir, &["checkout", "-q", "main"]);
     let main = stands(here).target.unwrap();
-    let no = here.git.overwrites(&here.at, "main", &main).unwrap_err();
+    let no = here.git.overwrites(&here.at, "main", &main, &watch).unwrap_err();
     assert_eq!(no, "Not on the default branch. Use a terminal");
     assert!(here.git.force_push(&here.at, "main", &main, false, &now, &watch).is_err());
+}
+
+/// A remote that was added by hand never said which branch is its default: it is asked.
+#[test]
+fn nothing_is_forced_onto_a_default_branch_of_any_name() {
+    let pair = Pair::new();
+    let here = &pair.here;
+    let watch = Watch::default();
+    for name in ["develop", "main"] {
+        plain(&here.dir, &["branch", "-f", name, "origin/main"]);
+        plain(&here.dir, &["push", "-q", "-u", "origin", name]);
+    }
+    plain(&pair.server, &["symbolic-ref", "HEAD", "refs/heads/develop"]);
+    plain(&here.dir, &["remote", "set-head", "origin", "--delete"]);
+    let ask = |branch: &str| {
+        let there = There { apart: Some(Apart::default()), ..There::new("origin", branch) };
+        here.git.overwrites(&here.at, branch, &there, &watch)
+    };
+    assert_eq!(ask("develop"), Err("Not on the default branch. Use a terminal".into()));
+    assert!(ask("main").is_ok(), "it is a branch like any other here");
+    // Without an answer nothing is taken away.
+    plain(&here.dir, &["remote", "set-url", "origin", "gone.git"]);
+    assert_eq!(ask("main"), Err("The remote was not found".into()));
 }
 
 #[test]
@@ -326,7 +355,7 @@ fn a_merge_is_resolved_side_by_side_and_committed() {
     assert_eq!(here.read("a.txt"), "half resolved by hand\n");
     let again = here.git.resolve(&here.at, &shown, Choice::Ours, true).unwrap_err();
     assert_eq!(again, "This file changed. Look again");
-    here.git.stage(&here.at, &here.rows(&["a.txt"])).unwrap();
+    here.git.stage(&here.at, &here.rows(&["a.txt"]), &Watch::default()).unwrap();
     assert_eq!(resolve(here, "gone.txt", Choice::Delete), Ok(Resolved::Done));
     assert!(!here.has("gone.txt"));
     let commit = |here: &Checkout| {
@@ -549,7 +578,8 @@ fn an_untrusted_repository_runs_none_of_its_commands() {
     let changes = trunkr_git::changes::parse("u UU N... 1 1 1 1 a b c a.txt\0");
     let to = standing.target.unwrap();
     let (git, at, watch) = (service(&[]), &here.at, Watch::default());
-    let over = Overwrites { id: stash.id.clone(), commits: 1, subjects: Vec::new() };
+    let (ours, id) = (stash.id.clone(), stash.id.clone());
+    let over = Overwrites { ours, id, commits: 1, subjects: Vec::new() };
     let merge = Operation { kind: Kind::Merge, id: String::new(), branch: None, step: None };
     let refused = [
         git.standing(at, Some("x")).is_err(),
@@ -558,7 +588,7 @@ fn an_untrusted_repository_runs_none_of_its_commands() {
         git.merge(at, "x", &to.full).is_err(),
         git.rebase(at, "x", &to.full).is_err(),
         git.push(at, "x", &to, true, &watch).is_err(),
-        git.overwrites(at, "x", &to).is_err(),
+        git.overwrites(at, "x", &to, &watch).is_err(),
         git.force_push(at, "x", &to, false, &over, &watch).is_err(),
         git.switch(at, &branches.all[0]).is_err(),
         git.new_branch(at, "y").is_err(),
