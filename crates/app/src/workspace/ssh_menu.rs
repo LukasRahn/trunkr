@@ -178,12 +178,13 @@ impl Workspace {
         }
         let Some(old) = self.panes.remove(&pane) else { return };
         let launch = PaneLaunch { shell: kind, ..old.launch.clone() };
+        let waits = old.agent.waits.clone();
         // Its subscription goes with it, so the old shell's end closes nothing.
         drop(old);
         // The fresh shell is live: an old end would cover it and keep it out of "Close tab?".
         self.ssh_panes.remove(&pane);
         self.edit_leaf(pane, |tabs| tabs.set_shell(pane, launch.shell.as_deref()));
-        self.start_pane(pane, launch, window, cx);
+        self.start_pane_on(pane, launch, None, waits, window, cx);
         self.activate_unless_detached(pane, window, cx);
     }
 
@@ -265,12 +266,13 @@ impl Workspace {
         }
         let Some(old) = self.panes.remove(&pane) else { return };
         give_ssh_session(&mut launch);
+        let waits = old.agent.waits.clone();
         // Its subscription goes with it, so the old session's end shows nothing.
         drop(old);
         self.launcher.ssh_ended(pane);
         self.ssh_panes.remove(&pane);
         self.edit_leaf(pane, |tabs| tabs.set_ssh(pane, &launch));
-        self.start_pane(pane, launch, window, cx);
+        self.start_pane_on(pane, launch, None, waits, window, cx);
         self.activate_unless_detached(pane, window, cx);
     }
 }

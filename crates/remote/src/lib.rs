@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use trunkr_core::git_names::REPO_ENV;
 use trunkr_core::server_place::sh_command;
+use trunkr_core::ssh::PROGRAM_FOLDERS;
 use trunkr_core::ssh_tmux::error_text;
 
 /// Variables that would have gh ask about another repository or host than the one a call names.
@@ -153,7 +154,7 @@ pub fn loop_command() -> String {
         lines.filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
     let script = script.join("\n");
     let script = script.replace("@REPO@", &REPO_ENV.join(" ")).replace("@GH@", &GH_ENV.join(" "));
-    sh_command(&script)
+    sh_command(&script.replace("@FOLDERS@", PROGRAM_FOLDERS))
 }
 
 /// The commands a login shell on the server found, of those [`Program::FindAgents`] asked for. `None`:
@@ -172,7 +173,9 @@ mod tests {
     #[test]
     fn the_loop_is_filled_in_and_fits_a_command_line() {
         let command = loop_command();
-        assert!(!command.contains("\\0100REPO") && !command.contains("\\0100GH"), "{command}");
+        for name in ["REPO", "GH", "FOLDERS"] {
+            assert!(!command.contains(&format!("\\0100{name}")), "{command}");
+        }
         assert!(command.contains("GIT_DIR") && command.contains("GH_REPO"));
         // Windows takes 32767 characters for a whole command line.
         assert!(command.len() < 16 * 1024, "{}", command.len());

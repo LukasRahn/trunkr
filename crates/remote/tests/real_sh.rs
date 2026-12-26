@@ -189,6 +189,91 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     assert!(start.elapsed() < Duration::from_secs(40), "none ran its minute");
 }
 
+/// A hook, or an ssh it waits for, is another process than git: it ends with it. Not with Git's `sh`
+/// on Windows, whose groups end at a program of Windows' own.
+#[cfg(unix)]
+#[test]
+fn what_a_program_started_ends_with_it() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let run = start(&tools, tmp.path());
+    let late = out.path().join("late");
+    let hook = format!("alias.w=!sh -c 'sleep 3; echo x >\"{}\"'; true", there(&late));
+    let began = Instant::now();
+    let limit = Duration::from_millis(500);
+    let w = ["-c", &hook, "w"];
+    assert_eq!(run.run(&Request { limit, ..ask(&w, "/") }), Err(Failed::TimedOut));
+    assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+    thread::sleep(Duration::from_secs(5).saturating_sub(began.elapsed()));
+    assert!(!late.exists(), "it ran on");
+}
+
+/// A server whose `sh` is a zsh: that has words of its own, and ends when it is asked for groups
+/// without a terminal.
+#[cfg(unix)]
+#[test]
+fn a_zsh_runs_it_too() {
+    let zsh = ["/bin/zsh", "/usr/bin/zsh"].into_iter().find(|path| Path::new(path).is_file());
+    let Some(zsh) = zsh else { return };
+    let (tools, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::os::unix::fs::symlink(zsh, tools.path().join("sh")).unwrap();
+    let run = start(tools.path(), tmp.path());
+    assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+}
+
+/// What a program leaves running (`git maintenance`) writes into no answer after its own.
+#[test]
+fn an_answer_has_nothing_of_what_ran_before() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let run = start(&tools, tmp.path());
+    let leaves = ["-c", "alias.w=!(sleep 1; echo late; echo late >&2) & echo now", "w"];
+    assert_eq!(said(run.run(&ask(&leaves, "/"))), "now\n");
+    let next = ["-c", "alias.w=!sleep 2; echo next", "w"];
+    let out = run.run(&ask(&next, "/")).unwrap();
+    assert_eq!((out.stdout, out.stderr), (b"next\n".to_vec(), Vec::new()));
+}
+
+/// Others write to the folder its own is in. One that is gone, or that somebody put there instead,
+/// gets nothing: the next connection makes its own.
+#[test]
+fn a_folder_that_is_not_its_own_any_more_ends_the_connection() {
+    let Some(tools) = tools() else { return };
+    for link in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = start(&tools, tmp.path());
+        assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+        let own = std::fs::read_dir(tmp.path()).unwrap().next().unwrap().unwrap().path();
+        std::fs::remove_dir_all(&own).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        if link {
+            std::os::unix::fs::symlink(other.path(), &own).unwrap();
+        }
+        assert_eq!(run.run(&ask(&["--version"], "/")), Err(Failed::Lost), "a link: {link}");
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+    }
+}
+
+/// The app has git's ssh ask nothing, but what the server sets for git itself holds.
+#[test]
+fn the_ssh_the_server_chose_for_git_stays() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let show = ["-c", "alias.s=!echo \"[$GIT_SSH][$GIT_SSH_COMMAND][$OTHER]\"", "s"];
+    let env = [("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"), ("OTHER", "x")];
+    for (before, says) in [
+        ("", "[][ssh -oBatchMode=yes][x]\n"),
+        ("export GIT_SSH=own-ssh", "[own-ssh][][x]\n"),
+        ("export GIT_SSH_COMMAND='ssh -i /k'", "[][ssh -i /k][x]\n"),
+    ] {
+        let ssh = shell("sh", &tools, tmp.path(), before);
+        let run = Runner::start(ssh, &AtomicBool::new(false)).unwrap();
+        assert_eq!(said(run.run(&Request { env: &env, ..ask(&show, "/") })), says, "{before}");
+    }
+}
+
 #[test]
 fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     let Some(tools) = tools() else { return };

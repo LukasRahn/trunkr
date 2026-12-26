@@ -300,6 +300,14 @@ impl SftpWindow {
                 overlay
             }
         };
+        if !embedded {
+            // A side's button that had the keyboard goes with what it did: the side has it then.
+            cx.on_focus_lost(window, |w, window, cx| {
+                let near = window.focus_lost_restore_target(cx).filter(|near| *near != w.focus);
+                window.focus(&near.unwrap_or_else(|| w.columns[0].focus_handle(cx)), cx);
+            })
+            .detach();
+        }
         let me = cx.weak_entity();
         let (ask_tx, ask_rx) = mpsc::channel();
         let columns = [0, 1].map(|side| {

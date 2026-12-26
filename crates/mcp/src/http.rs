@@ -13,7 +13,10 @@ use trunkr_core::browser_pane::is_local_url;
 use trunkr_core::mcp_library::{header_token, same_origin};
 use trunkr_core::mcp_probe::one_line;
 use ureq::http::{HeaderValue, Request, Response};
+use ureq::unversioned::transport::{ConnectProxyConnector, Connector as _, RustlsConnector};
 use url::Url;
+
+use crate::tcp::{Names, Tcp};
 
 /// More than one message is: a longer line or answer is not read.
 const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -226,7 +229,7 @@ impl Client {
         let tls = ureq::tls::TlsConfig::builder()
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .proxy(if local { None } else { ureq::Proxy::try_from_env() })
             .https_only(!local)
             .http_status_as_error(false)
@@ -238,7 +241,9 @@ impl Client {
             .user_agent("Trunkr")
             .tls_config(tls)
             .build();
-        Client { agent: agent.into() }
+        let ways =
+            ().chain(ConnectProxyConnector::default()).chain(Tcp).chain(RustlsConnector::default());
+        Client { agent: ureq::Agent::with_parts(config, ways, Names::default()) }
     }
 
     /// Ends what is under way on it, at once; it is of no use after that.
@@ -271,17 +276,16 @@ impl Client {
     }
 
     /// Opens the stream of what the server says by itself, or, with `last` the last event of a
-    /// stream that broke off, the rest of that one. `quiet`: how long it may say nothing.
+    /// stream that broke off, the rest of that one.
     pub fn listen(
         &self,
         address: &Address,
         head: &Head,
         last: Option<&str>,
-        quiet: Option<Duration>,
+        wait: Wait,
     ) -> Result<Events, Fault> {
         let mut own = vec![("accept", "text/event-stream")];
         own.extend(last.map(|last| ("last-event-id", last)));
-        let wait = Wait { limit: None, quiet };
         let response = self.send("GET", address, head, &own, None, wait)?;
         match is_stream(&response) {
             true => Ok(Events::new(response.into_body().into_reader())),
@@ -354,10 +358,10 @@ impl Client {
 }
 
 /// How long all of a request may take, and how long the server may say nothing.
-#[derive(Clone, Copy)]
-struct Wait {
-    limit: Option<Duration>,
-    quiet: Option<Duration>,
+#[derive(Clone, Copy, Default)]
+pub struct Wait {
+    pub limit: Option<Duration>,
+    pub quiet: Option<Duration>,
 }
 
 fn header(response: &Response<ureq::Body>, name: &str) -> Option<String> {
@@ -415,20 +419,17 @@ fn refused(address: &Address, head: &Head, status: u16, response: Response<ureq:
 
 /// Why there is no answer at all.
 fn not_answered(address: &Address, error: &ureq::Error) -> Fault {
-    use io::ErrorKind::{AddrNotAvailable, ConnectionRefused, HostUnreachable, NetworkUnreachable};
     use ureq::{Error, Timeout};
     let host = address.host();
-    let unreached = match error {
-        Error::HostNotFound | Error::ConnectionFailed | Error::ConnectProxyFailed(_) => true,
-        Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
-        Error::Io(e) => matches!(
-            e.kind(),
-            ConnectionRefused | HostUnreachable | NetworkUnreachable | AddrNotAvailable
-        ),
-        _ => false,
-    };
     match error {
-        _ if unreached => Fault::Unreached(format!("No connection to {host}")),
+        // An error of the system is one of a connection that was open ([`crate::tcp`]): whatever it
+        // says, the message may have gone out.
+        Error::HostNotFound
+        | Error::ConnectionFailed
+        | Error::ConnectProxyFailed(_)
+        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
+            Fault::Unreached(format!("No connection to {host}"))
+        }
         Error::Timeout(_) => Fault::Broken(format!("{host} did not answer in time")),
         Error::Rustls(_) | Error::Tls(_) => {
             Fault::Broken(format!("No secure connection to {host}: its certificate is not trusted"))
@@ -617,6 +618,21 @@ mod tests {
         ] {
             assert_eq!(in_a_header(text), header);
         }
+    }
+
+    /// The network that goes away under an open connection may have carried the message: it is not
+    /// sent again.
+    #[test]
+    fn only_a_connection_that_never_was_counts_as_not_reached() {
+        use io::ErrorKind::{HostUnreachable, NetworkUnreachable};
+        let url = "https://mcp.example.com/mcp".into();
+        let address = Address { url, headers: Vec::new(), until: None };
+        for kind in [HostUnreachable, NetworkUnreachable] {
+            let fault = not_answered(&address, &ureq::Error::Io(kind.into()));
+            assert_eq!(fault, broke_off(&address), "{kind:?}");
+        }
+        let fault = not_answered(&address, &ureq::Error::ConnectionFailed);
+        assert!(matches!(fault, Fault::Unreached(_)), "{fault:?}");
     }
 
     /// A refusal is the server's own words where it speaks the protocol, and one line where not.

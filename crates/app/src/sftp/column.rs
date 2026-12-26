@@ -1808,6 +1808,19 @@ mod tests {
         cx.update(|_, cx| [0, 1].map(|side| win.read(cx).columns[side].read(cx).draws))
     }
 
+    /// WHEN what had the keyboard goes (a side's button, with what it did) THEN a side has it.
+    #[gpui::test]
+    fn the_keyboard_stays_in_the_window_when_a_control_goes(cx: &mut TestAppContext) {
+        let (win, cx, _dirs) = two_sides(cx);
+        let side = column(&win, 0, cx);
+        cx.update(|window, cx| window.focus(&side.focus_handle(cx), cx));
+        draw(cx);
+        cx.update(|window, cx| window.focus(&cx.focus_handle(), cx));
+        draw(cx);
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| side.focus_handle(cx).contains_focused(window, cx)));
+    }
+
     #[test]
     fn a_narrow_side_shows_the_columns_that_have_room() {
         use Cell::{Mode, Modified, Name, Size};

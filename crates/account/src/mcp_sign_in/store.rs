@@ -1,19 +1,21 @@
 //! The sign-ins to MCP servers on disk, and the one way to a token of theirs: sealed with the
 //! keystore in `mcp-sign-ins.json` in the data folder, each bound to its server's id and address,
-//! never in the config and never synced. Without a keystore nothing is kept.
+//! never in the config and never synced. Without a keystore nothing is kept, and nothing is written
+//! over a file that could not be read.
 //!
 //! A token about to end is renewed by whoever asks for it, one at a time per server: a refresh
 //! token is often good for one use. What a renewal brings is kept only while the sign-in it
 //! started from is still there, so a sign-out during one stays a sign-out.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use trunkr_config::atomic::{sweep_orphan_tmps, write_atomic};
+use trunkr_config::store::backup_path;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::mcp_library::Access;
 use trunkr_core::names::SEAL_MCP_SIGN_IN;
@@ -31,17 +33,21 @@ const FRESH: Duration = Duration::from_secs(60);
 
 const NO_KEYSTORE: &str = "No keystore here: the sign-in can't be kept";
 const NOT_KEPT: &str = "The sign-in could not be saved";
+const NOT_READ: &str = "The stored sign-ins can't be read right now";
 
 /// Brings the keystore: `true` where something new is to be sealed, for which a folder without a
 /// key gets one.
 type Keystore = Arc<dyn Fn(bool) -> Option<Arc<SafeStorage>> + Send + Sync>;
 
+/// Each server's sign-in, sealed.
+type Sealed = BTreeMap<String, String>;
+
 /// The sign-ins of this device.
 pub struct SignIns {
     file: PathBuf,
     keystore: Keystore,
-    /// Each server's, sealed, as the file has them.
-    sealed: Mutex<BTreeMap<String, String>>,
+    /// As the file has them; `None`: it could not be read yet ([`SignIns::all`]).
+    sealed: Mutex<Option<Sealed>>,
     renewals: Mutex<HashMap<String, Arc<Mutex<Renewal>>>>,
 }
 
@@ -49,8 +55,11 @@ pub struct SignIns {
 #[derive(Default)]
 struct Renewal {
     done: Option<Instant>,
-    failed: Option<Instant>,
+    failed: Option<(Instant, No)>,
 }
+
+/// No keystore opens now: whether a sign-in is good cannot be said.
+struct Locked;
 
 /// A sign-in that was taken out of the store.
 pub struct Taken {
@@ -86,6 +95,20 @@ fn seal(keystore: &SafeStorage, id: &str, url: &str, sign_in: &SignIn) -> Option
     keystore.encrypt_string(&Zeroizing::new(text)).ok()
 }
 
+/// The sign-ins `file` has. One that is damaged is moved aside, so that nothing is written over it; an
+/// error: it cannot be read now, or not be moved.
+fn read(file: &Path) -> io::Result<Sealed> {
+    let text = match fs::read(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Sealed::new()),
+        read => read?,
+    };
+    if let Ok(all) = serde_json::from_slice(&text) {
+        return Ok(all);
+    }
+    log::error!("mcp sign-ins: the file is damaged and is moved aside");
+    fs::rename(file, backup_path(file, "")).map(|()| Sealed::new())
+}
+
 impl SignIns {
     /// The ones in `file`. None of them is opened yet.
     pub fn new(
@@ -93,8 +116,7 @@ impl SignIns {
         keystore: impl Fn(bool) -> Option<Arc<SafeStorage>> + Send + Sync + 'static,
     ) -> SignIns {
         sweep_orphan_tmps(&file);
-        let sealed = fs::read_to_string(&file).ok();
-        let sealed = sealed.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let sealed = read(&file).map_err(|e| log::warn!("mcp sign-ins: not read: {e}")).ok();
         SignIns {
             file,
             keystore: Arc::new(keystore),
@@ -103,18 +125,30 @@ impl SignIns {
         }
     }
 
+    /// As the file has them. One that could not be read before is read now; `None`: it still cannot,
+    /// and is not to be written.
+    fn all(&self) -> MutexGuard<'_, Option<Sealed>> {
+        let mut all = lock(&self.sealed);
+        if all.is_none() {
+            *all = read(&self.file).ok();
+        }
+        all
+    }
+
     /// Whether server `id` has one, which may be over by now. Opens nothing.
     pub fn has(&self, id: &str) -> bool {
-        lock(&self.sealed).contains_key(id)
+        self.all().as_ref().is_some_and(|all| all.contains_key(id))
     }
 
     /// Keeps `sign_in` as server `id`'s at `url`; an error is the line that says why it could not.
     pub(super) fn put(&self, id: &str, url: &str, sign_in: &SignIn) -> Result<(), String> {
         let keystore = (self.keystore)(true).filter(|keystore| keystore.is_available());
         let sealed = keystore.and_then(|keystore| seal(&keystore, id, url, sign_in));
-        let mut all = lock(&self.sealed);
-        let before = all.insert(id.to_owned(), sealed.ok_or(NO_KEYSTORE)?);
-        self.write(&all).map_err(|_| {
+        let sealed = sealed.ok_or(NO_KEYSTORE)?;
+        let mut all = self.all();
+        let all = all.as_mut().ok_or(NOT_READ)?;
+        let before = all.insert(id.to_owned(), sealed);
+        self.write(all).map_err(|_| {
             match before {
                 Some(before) => all.insert(id.to_owned(), before),
                 None => all.remove(id),
@@ -125,22 +159,23 @@ impl SignIns {
 
     /// Takes server `id`'s out: from now on it is signed out.
     pub fn take(&self, id: &str) -> Option<Taken> {
-        let mut all = lock(&self.sealed);
-        let sealed = all.remove(id)?;
+        let mut all = self.all();
+        let own = all.as_mut()?;
+        let sealed = own.remove(id)?;
         // A file that cannot be written now is without it at the next change.
-        let _ = self.write(&all);
+        let _ = self.write(own);
         drop(all);
         Some(Taken { id: id.to_owned(), sealed, keystore: self.keystore.clone() })
     }
 
     /// Server `id`'s at `url`, for a sign-in that takes its place.
     pub(super) fn of(&self, id: &str, url: &str) -> Option<SignIn> {
-        self.open(id, url).map(|(_, sign_in)| sign_in)
+        self.open(id, url).ok()?.map(|(_, sign_in)| sign_in)
     }
 
     /// Server `id`'s registration was of no use: the next sign-in gets one of its own.
     fn forget_client(&self, id: &str, url: &str) {
-        if let Some((sealed, sign_in)) = self.open(id, url) {
+        if let Ok(Some((sealed, sign_in))) = self.open(id, url) {
             self.swap(id, url, &sealed, &SignIn { client: None, ..sign_in });
         }
     }
@@ -158,6 +193,9 @@ impl SignIns {
         // Known before the user goes to the browser for nothing.
         if !(self.keystore)(true).is_some_and(|keystore| keystore.is_available()) {
             return Err(NO_KEYSTORE.into());
+        }
+        if self.all().is_none() {
+            return Err(NOT_READ.into());
         }
         let attempt = Attempt::begin(offer, self.of(id, url).as_ref())?;
         open(&attempt.link);
@@ -186,27 +224,36 @@ impl SignIns {
         let renewal = lock(&self.renewals).entry(id.to_owned()).or_default().clone();
         // Whoever waited here finds the token of the one before.
         let mut renewal = lock(&renewal);
-        let Some((sealed, sign_in)) = self.open(id, url) else { return Access::Over };
+        let (sealed, sign_in) = match self.open(id, url) {
+            Ok(Some(own)) => own,
+            Ok(None) => return Access::Over,
+            Err(Locked) => return Access::Locked,
+        };
         let Some(token) = &sign_in.access else { return Access::Over };
         let refused = refused == Some(token.as_str());
         let ended = sign_in.access_until.is_some_and(|until| until <= epoch_now_ms());
         if !refused && !ended {
             return given(&sign_in);
         }
-        let within = |at: Option<Instant>, time| at.is_some_and(|at| at.elapsed() < time);
-        if refused && within(renewal.done, FRESH) {
+        if refused && renewal.done.is_some_and(|at| at.elapsed() < FRESH) {
             return Access::Over;
         }
-        if within(renewal.failed, AGAIN) {
-            return Access::Unreached;
+        let unanswered = |no: No| match no {
+            No::Refused(status) => Access::Refused(status),
+            _ => Access::Unreached,
+        };
+        if let Some((at, no)) = renewal.failed
+            && at.elapsed() < AGAIN
+        {
+            return unanswered(no);
         }
         let next = match sign_in.renewed() {
             Ok(next) => next,
-            Err(No::Answer) => {
-                renewal.failed = Some(Instant::now());
-                return Access::Unreached;
+            Err(no @ (No::Answer | No::Refused(_))) => {
+                renewal.failed = Some((Instant::now(), no));
+                return unanswered(no);
             }
-            Err(no) => sign_in.over(no),
+            Err(no @ (No::Grant | No::Client)) => sign_in.over(no),
         };
         *renewal = Renewal { done: Some(Instant::now()), failed: None };
         if self.swap(id, url, &sealed, &next) {
@@ -221,26 +268,31 @@ impl SignIns {
 
     /// Server `id`'s at `url` as the file has it, and opened. One that is for another address, or
     /// that this device's key does not open, is none.
-    fn open(&self, id: &str, url: &str) -> Option<(String, SignIn)> {
-        let sealed = lock(&self.sealed).get(id)?.clone();
-        let (own, sign_in) = open(&*(self.keystore)(false)?, id, &sealed)?;
-        (own == url).then_some((sealed, sign_in))
+    fn open(&self, id: &str, url: &str) -> Result<Option<(String, SignIn)>, Locked> {
+        let sealed = self.all().as_ref().and_then(|all| all.get(id).cloned());
+        let Some(sealed) = sealed else { return Ok(None) };
+        let keystore = (self.keystore)(false).ok_or(Locked)?;
+        let own = open(&keystore, id, &sealed).filter(|(own, _)| own == url);
+        Ok(own.map(|(_, sign_in)| (sealed, sign_in)))
     }
 
     /// `next` in the place of `sealed`, if that is still server `id`'s.
     fn swap(&self, id: &str, url: &str, sealed: &str, next: &SignIn) -> bool {
         let next = (self.keystore)(false).and_then(|keystore| seal(&keystore, id, url, next));
-        let mut all = lock(&self.sealed);
-        let Some(own) = all.get_mut(id).filter(|own| *own == sealed) else { return false };
+        let mut all = self.all();
+        let Some(all) = all.as_mut().filter(|all| all.get(id).is_some_and(|own| own == sealed))
+        else {
+            return false;
+        };
         if let Some(next) = next {
-            *own = next;
+            all.insert(id.to_owned(), next);
             // Not saved, it is at the next change.
-            let _ = self.write(&all);
+            let _ = self.write(all);
         }
         true
     }
 
-    fn write(&self, all: &BTreeMap<String, String>) -> std::io::Result<()> {
+    fn write(&self, all: &Sealed) -> io::Result<()> {
         write_atomic(&self.file, serde_json::to_string_pretty(all).unwrap_or_default().as_bytes())
     }
 }

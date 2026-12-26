@@ -190,6 +190,14 @@ pub fn last_visible_line(tail: &str) -> Option<String> {
     Some(line[..end].to_owned())
 }
 
+/// Whether the output ends with the user leaving tmux, whose session runs on: tmux says so, and ssh
+/// has a line of its own after it. With no line break before it: tmux clears the screen first.
+pub fn left_tmux(tail: &str) -> bool {
+    let visible = strip_terminal_noise(tail);
+    let lines = visible.split(['\r', '\n']).rev().filter(|line| !line.trim().is_empty());
+    lines.take(2).any(|line| line.contains("[detached (from session "))
+}
+
 /// The stored-password auto-answer of one ssh pane (`SshAutofillState`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Autofill {
@@ -540,6 +548,21 @@ impl SshGuards {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What tmux 3.4 and ssh leave at a detach, and at the end of the shell.
+    #[test]
+    fn a_detach_is_told_from_the_end_of_the_shell() {
+        let after = |said: &str| {
+            format!(
+                "me@box:~# \u{1b}[1;0r\u{1b}[H\u{1b}[2J\u{1b}[?1049l\u{1b}[23;0;0t{said}\r\n\
+                 Connection to box closed.\r\r\n"
+            )
+        };
+        assert!(left_tmux(&after("[detached (from session trunkr-abcd1234)]")));
+        assert!(!left_tmux(&after("[exited]")) && !left_tmux(""));
+        let before = "[detached (from session trunkr-abcd1234)]\r\nme@box:~# exit\r\nlogout\r\n";
+        assert!(!left_tmux(before), "the shell went on after it");
+    }
     use crate::ssh::keep_alive_command;
 
     const E: &str = "\u{1b}";

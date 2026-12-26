@@ -262,7 +262,7 @@ impl Workspace {
     }
 
     /// Where the page that has the keyboard lies, if one has it.
-    pub(super) fn typed_page(&self, cx: &App) -> Option<Bounds<Pixels>> {
+    pub(crate) fn typed_page(&self, cx: &App) -> Option<Bounds<Pixels>> {
         let mut views = self.browsers.panes.values().map(|b| b.view.read(cx));
         let page = views.find(|v| !v.hidden && v.page_has_keys())?.page_at.get();
         (!page.is_empty()).then_some(page)

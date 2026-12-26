@@ -269,7 +269,10 @@ impl Workspace {
         cx: &App,
     ) -> Option<Result<Check, Stays>> {
         let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
-        let thread = p.agent.remembered.clone()?;
+        let (thread, waits) = match (&p.agent.remembered, &p.agent.waits) {
+            (Some(thread), _) => (thread.clone(), false),
+            (None, waits) => (waits.clone()?, true),
+        };
         // An account of another agent's: this one's conversation has no place there. The one the
         // pane has changes nothing for it.
         let theirs =
@@ -287,7 +290,12 @@ impl Workspace {
             Ok(prepare) => prepare,
             Err(why) => return because(&why),
         };
-        let (Some(from), Some(target)) = (side_of(p), self.launcher.side(thread.agent, to)) else {
+        // One that waits stays where the pane's own account keeps it, whether that works or not.
+        let from = match waits {
+            true => self.launcher.side(thread.agent, p.launch.account.as_deref()),
+            false => side_of(p),
+        };
+        let (Some(from), Some(target)) = (from, self.launcher.side(thread.agent, to)) else {
             return Some(Err(Stays::NoConversation));
         };
         let there = self.panes.iter().any(|(id, p)| {
@@ -354,9 +362,9 @@ impl Workspace {
     /// its conversation yet. Who has the keys keeps them.
     fn start_over(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let typing = self.has_keys(pane, window, cx);
-        let Some(thread) = self.panes.get(&pane).and_then(|p| p.agent.remembered.clone()) else {
-            return;
-        };
+        let agent = self.panes.get(&pane).map(|p| &p.agent);
+        let thread = agent.and_then(|a| a.remembered.clone().or_else(|| a.waits.clone()));
+        let Some(thread) = thread else { return };
         // Its subscription goes with it, so the old shell's end closes nothing.
         let Some(old) = self.panes.remove(&pane) else { return };
         let (launch, folder) = (old.launch.clone(), Some(old.cwd.clone()));
@@ -364,7 +372,7 @@ impl Workspace {
         self.launcher.ssh_ended(pane);
         self.ssh_panes.remove(&pane);
         let on = Continue { thread, say: Say::Nothing, folder, by_itself: true, fresh: true };
-        self.start_pane_on(pane, launch, Some(on), window, cx);
+        self.start_pane_on(pane, launch, Some(on), None, window, cx);
         self.keep_keys(pane, typing, window, cx);
         self.hint(pane, "Restarted".to_owned(), false, cx);
         cx.notify();
@@ -380,7 +388,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let typing = self.has_keys(pane, window, cx);
-        self.start_pane_on(pane, launch, Some(on), window, cx);
+        self.start_pane_on(pane, launch, Some(on), None, window, cx);
         self.keep_keys(pane, typing, window, cx);
         cx.notify();
     }

@@ -94,12 +94,15 @@ pub fn ask_next(cx: &mut App) {
     let in_front =
         other.is_some_and(|w| w.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false));
     let question = q.hint != "none";
-    let asking = main.update(cx, |_, window, cx| {
+    let asking = main.update(cx, |ws, window, cx| {
         if question && in_front {
             window.activate_window();
         } else if question && !window.is_window_active() {
             // Out of sight: the taskbar flashes, the Dock bounces.
             window.request_attention();
+        }
+        if ws.typed_page(cx).is_some() {
+            trunkr_ui::typed_now(cx);
         }
         ask(q, window, cx, done)
     });
@@ -185,10 +188,44 @@ pub fn ask(
     opts.chrome = Some(base);
     opts.dismiss = 0;
     opts.focus = 1;
+    // It comes when ssh is that far: the rest of a line meant for a terminal is no answer.
+    opts.guarded = true;
     open_dialog(window, cx, opts, move |ok, _, cx| {
         let typed = ok.then(|| field.read(cx).text(cx).to_string());
         let _ = answer.send(typed);
         done(cx);
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// WHEN ssh asks for a password while the user types in a terminal THEN the rest of the line and
+    /// its Enter are no password.
+    #[gpui::test]
+    fn a_password_question_takes_no_line_meant_for_a_terminal(cx: &mut TestAppContext) {
+        let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let (answer, answered) = mpsc::channel();
+        cx.simulate_keystrokes("l");
+        cx.update(|window, cx| {
+            let (label, prompt) = ("box".into(), "me@box's password: ".into());
+            let q = SshQuestion { label, prompt, hint: String::new(), answer };
+            assert!(ask(q, window, cx, |_| {}));
+        });
+        // Up long enough for a click: only the typing holds it.
+        std::thread::sleep(trunkr_ui::GUARD);
+        cx.simulate_input("s -la");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(answered.try_recv().is_err(), "it went to the server");
+        cx.executor().advance_clock(trunkr_ui::QUIET);
+        cx.run_until_parked();
+        cx.simulate_input("secret");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(answered.try_recv().unwrap().as_deref(), Some("secret"));
+    }
 }

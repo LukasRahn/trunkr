@@ -24,14 +24,16 @@ use serde_json::{Value, json};
 use trunkr_core::mcp_library::same_origin;
 
 use crate::http::{
-    Address, Answer, Body, Client, Events, Fault, Head, Mirrors, messages, mirrors, own_version,
+    Address, Answer, Body, Client, Events, Fault, Head, Mirrors, Wait, messages, mirrors,
+    own_version,
 };
 
 /// How many requests are under way at a time.
 const MAX_CALLS: usize = 32;
 /// How many connections are kept for the next request.
 const MAX_KEPT: usize = 4;
-/// How long the server may take to open a session, and to take a message without an answer.
+/// How long the server may take to open a session, and to take a message without an answer, with
+/// every try and all that belongs to it.
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
 const TELL_LIMIT: Duration = Duration::from_secs(30);
 /// How long to wait before a server that could not be reached is tried once more.
@@ -40,13 +42,15 @@ const PAUSE: Duration = Duration::from_millis(500);
 const RESUME: Duration = Duration::from_secs(1);
 const RESUME_MOST: Duration = Duration::from_secs(30);
 const RESUME_LEAST: Duration = Duration::from_millis(100);
-/// How often in a row that may fail.
+/// How often in a row that may fail, or bring nothing.
 const RESUMES: u32 = 5;
 /// How long the stream of the server's own messages may say nothing before it is opened anew: a
 /// connection may be gone without either side having heard of it.
 const QUIET: Duration = Duration::from_secs(300);
 /// How long what is under way has once the agent is gone, and then the server to hear that.
 const GRACE: Duration = Duration::from_secs(1);
+/// What the agent hears where only the app could get another token, and is not there.
+const CLOSED: &str = "Open Trunkr: the sign-in has to be renewed";
 const END_LIMIT: Duration = Duration::from_secs(2);
 
 /// The app, as the bridge asks it.
@@ -149,7 +153,21 @@ impl Sent {
         self.message.get("method")?;
         self.message.get("id").filter(|id| !id.is_null())
     }
+
+    /// Whether what comes after it is of the session it opens, and waits for that.
+    fn opens(&self) -> bool {
+        self.id().is_some() && self.kind == Kind::Open
+            || self.method() == "notifications/initialized"
+    }
+
+    /// The request it cancels, as its id's text.
+    fn cancels(&self) -> Option<String> {
+        let params = self.message.get("params").filter(|_| self.method() == CANCELLED)?;
+        params.get("requestId").map(Value::to_string)
+    }
 }
+
+const CANCELLED: &str = "notifications/cancelled";
 
 #[derive(Clone, Default)]
 struct Session {
@@ -168,6 +186,8 @@ struct State {
     hello: Option<Arc<Sent>>,
     /// The agent said that it is ready.
     ready: bool,
+    /// While its session is being opened: what the agent says meanwhile, in its order.
+    held: Option<VecDeque<Sent>>,
     /// Hears what the server says by itself.
     ear: Option<Arc<Flight>>,
     mirrors: Mirrors,
@@ -186,6 +206,16 @@ struct Place {
     head: Head,
     changes: u64,
     sessions: u64,
+}
+
+/// What asking the app for the address and its headers came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renewed {
+    /// They are others than before.
+    Others,
+    Same,
+    /// The app cannot be asked.
+    Unasked,
 }
 
 /// What was tried for a message already.
@@ -219,6 +249,12 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How long there is until `until`, which is never no time at all: ureq takes that for no limit.
+fn left(until: Option<Instant>) -> Option<Duration> {
+    let left = |until: Instant| until.saturating_duration_since(Instant::now());
+    until.map(|until| left(until).max(Duration::from_millis(1)))
+}
+
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     since.as_millis().try_into().unwrap_or(u64::MAX)
@@ -239,6 +275,7 @@ pub fn run(
         sessions: 0,
         hello: None,
         ready: false,
+        held: None,
         ear: None,
         mirrors: Mirrors::new(),
         kept: Vec::new(),
@@ -290,17 +327,50 @@ pub fn run(
 }
 
 impl Bridge {
-    /// One message of the agent.
+    /// One message of the agent. Asks the server nothing here: the agent is heard all the time, also
+    /// that it goes.
     fn take(self: &Arc<Self>, sent: Sent, tell: &mpsc::Sender<Sent>) {
+        let mut state = lock(&self.state);
+        // Not held back, as it may be what opens the session that is cancelled.
+        let cuts = sent.cancels().is_some_and(|id| state.flights.contains_key(&id));
+        match &mut state.held {
+            Some(held) if !cuts => return held.push_back(sent),
+            None if sent.opens() => state.held = Some([sent].into()),
+            _ => {
+                drop(state);
+                return self.pass_on(sent, tell);
+            }
+        }
+        drop(state);
+        let (bridge, of) = (self.clone(), tell.clone());
+        let open = move || bridge.open(&of);
+        if thread::Builder::new().name("mcp-open".into()).spawn(open).is_err() {
+            // Late rather than never.
+            self.open(tell);
+        }
+    }
+
+    /// Passes on what is held back, one after another, until nothing is.
+    fn open(self: &Arc<Self>, tell: &mpsc::Sender<Sent>) {
+        loop {
+            let mut state = lock(&self.state);
+            let Some(sent) = state.held.as_mut().and_then(VecDeque::pop_front) else {
+                state.held = None;
+                break;
+            };
+            drop(state);
+            self.pass_on(sent, tell);
+        }
+        self.done.notify_all();
+    }
+
+    fn pass_on(self: &Arc<Self>, sent: Sent, tell: &mpsc::Sender<Sent>) {
         if let Some(id) = sent.id() {
             let (id, flight) = (id.to_string(), Arc::new(Flight::default()));
             lock(&self.state).flights.insert(id, flight.clone());
             if sent.kind == Kind::Open {
-                // Before anything else: what comes after it is of the session it opens.
-                lock(&self.state).calls += 1;
                 self.answer(&sent, &flight);
                 lock(&self.state).hello = Some(Arc::new(sent));
-                lock(&self.state).calls -= 1;
                 return;
             }
             return self.start(sent, flight);
@@ -311,10 +381,9 @@ impl Bridge {
                 lock(&self.state).ready = true;
                 self.hear();
             }
-            "notifications/cancelled" => {
-                let id = sent.message.get("params").and_then(|p| p.get("requestId"));
+            CANCELLED => {
                 let flight =
-                    id.and_then(|id| lock(&self.state).flights.get(&id.to_string()).cloned());
+                    sent.cancels().and_then(|id| lock(&self.state).flights.get(&id).cloned());
                 let Some(flight) = flight else { return };
                 flight.cut();
                 // Without a session the end of its connection says it.
@@ -417,9 +486,8 @@ impl Bridge {
 
     /// Sends a message without an answer. The agent cannot be told that it did not arrive.
     fn tell(self: &Arc<Self>, sent: &Sent, flight: &Flight) {
-        let Ok((client, place, answer)) = self.post(sent, flight, Some(TELL_LIMIT), false) else {
-            return;
-        };
+        let until = Some(Instant::now() + TELL_LIMIT);
+        let Ok((client, place, answer)) = self.post(sent, flight, until, false) else { return };
         if let Body::Json(text) = &answer.body {
             messages(text).iter().for_each(|(line, message)| self.aside(line, message));
         }
@@ -427,7 +495,8 @@ impl Bridge {
         self.keep(client, &place, flight);
     }
 
-    /// Sends a request and reads until its answer. `held`: this thread renews the session.
+    /// Sends a request and reads until its answer; `limit` is for all of that. `held`: this thread
+    /// renews the session.
     fn request(
         self: &Arc<Self>,
         sent: &Sent,
@@ -436,7 +505,8 @@ impl Bridge {
         held: bool,
     ) -> Result<Got, Fault> {
         let id = sent.id().unwrap_or(&Value::Null);
-        let (client, mut place, answer) = self.post(sent, flight, limit, held)?;
+        let until = limit.map(|limit| Instant::now() + limit);
+        let (client, mut place, answer) = self.post(sent, flight, until, held)?;
         let session = answer.session;
         // The answer in what the server said; the rest is passed on.
         let answered = |said: &str| {
@@ -472,39 +542,53 @@ impl Bridge {
         if place.head.session.is_none() {
             place.head.session = session.clone();
         }
+        let mut failed = 0;
         loop {
+            let (began, last) = (Instant::now(), stream.last.clone());
+            let mut heard = false;
             for said in stream.by_ref() {
+                heard = true;
                 if let Some(got) = answered(&said) {
                     return Ok(got);
                 }
             }
-            let rest = self.resume(sent, &stream, &client, &place, flight);
+            // Another place to go on from is something too: the server only wants to be left alone.
+            heard |= stream.last != last;
+            failed = if heard || began.elapsed() >= RESUME_MOST { 0 } else { failed + 1 };
+            let rest = match sent.kind {
+                Kind::Alone => None,
+                _ => self.resume(&stream, &client, &place, flight, &mut failed, until),
+            };
             stream = rest.ok_or_else(|| Fault::Broken("The server's answer broke off".into()))?;
         }
     }
 
-    /// The rest of a stream that ended before its answer; `None`: the server does not keep it.
+    /// The rest of a stream that ended before its answer; `None`: the server does not keep it, or
+    /// has `failed` too often in a row.
     fn resume(
         &self,
-        sent: &Sent,
         ended: &Events,
         client: &Client,
         place: &Place,
         flight: &Flight,
+        failed: &mut u32,
+        until: Option<Instant>,
     ) -> Option<Events> {
-        let last = ended.last.clone().filter(|_| sent.kind != Kind::Alone)?;
+        let last = ended.last.clone()?;
         let wait = ended.retry.unwrap_or(RESUME).clamp(RESUME_LEAST, RESUME_MOST);
-        for _ in 0..RESUMES {
-            if !flight.pause(wait) {
+        while *failed < RESUMES {
+            let over = until.is_some_and(|until| until <= Instant::now() + wait);
+            if over || !flight.pause(wait) {
                 return None;
             }
-            match client.listen(&place.address, &place.head, Some(&last), None) {
+            let time = Wait { limit: left(until), quiet: None };
+            match client.listen(&place.address, &place.head, Some(&last), time) {
                 Ok(mut rest) => {
                     // Until it says others.
                     (rest.last, rest.retry) = (Some(last), ended.retry);
                     return Some(rest);
                 }
-                Err(Fault::Unreached(_) | Fault::Broken(_)) => {}
+                Err(Fault::Unreached(_) | Fault::Broken(_)) => *failed += 1,
                 Err(_) => return None,
             }
         }
@@ -516,7 +600,7 @@ impl Bridge {
         self: &Arc<Self>,
         sent: &Sent,
         flight: &Flight,
-        limit: Option<Duration>,
+        until: Option<Instant>,
         held: bool,
     ) -> Result<(Client, Place, Answer), Fault> {
         let mut tried = Tried::default();
@@ -525,7 +609,7 @@ impl Bridge {
             let client = lock(&self.state).kept.pop();
             let client = client.unwrap_or_else(|| Client::new(&place.address.url));
             flight.on(&client)?;
-            match client.post(&place.address, &place.head, &sent.line, limit) {
+            match client.post(&place.address, &place.head, &sent.line, left(until)) {
                 Ok(answer) => return Ok((client, place, answer)),
                 Err(fault) => {
                     self.keep(client, &place, flight);
@@ -554,8 +638,12 @@ impl Bridge {
             }
             Fault::Unauthorized { .. } if !std::mem::replace(&mut tried.asked, true) => {
                 match self.renew(place.changes, held, Some(&place.address))? {
-                    true => Ok(()),
-                    false => Err(fault),
+                    Renewed::Others => Ok(()),
+                    // The sign-in may be as good as ever.
+                    Renewed::Unasked if place.address.until.is_some() => {
+                        Err(Fault::Said(CLOSED.into()))
+                    }
+                    _ => Err(fault),
                 }
             }
             Fault::NoSession if !held && !std::mem::replace(&mut tried.opened, true) => {
@@ -596,23 +684,25 @@ impl Bridge {
     }
 
     /// Asks the app for the address and its headers, unless another call did since `changes`.
-    /// Whether they are others than then. `refused`: the ones the server did not take.
+    /// `refused`: the ones the server did not take.
     fn renew(
         self: &Arc<Self>,
         changes: u64,
         held: bool,
         refused: Option<&Address>,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Renewed, Fault> {
         let _renewing = (!held).then(|| lock(&self.renewing));
         if lock(&self.state).changes != changes {
-            return Ok(true);
+            return Ok(Renewed::Others);
         }
-        let Some(new) = self.app.ask(refused).map_err(Fault::Said)? else { return Ok(false) };
+        let Some(new) = self.app.ask(refused).map_err(Fault::Said)? else {
+            return Ok(Renewed::Unasked);
+        };
         let mut state = lock(&self.state);
         let old = std::mem::replace(&mut state.address, new);
         let moved = old.url != state.address.url;
         if !moved && old.headers == state.address.headers {
-            return Ok(false);
+            return Ok(Renewed::Same);
         }
         state.changes += 1;
         if moved {
@@ -625,7 +715,7 @@ impl Bridge {
         if deaf {
             self.hear();
         }
-        Ok(true)
+        Ok(Renewed::Others)
     }
 
     /// Opens a session anew with the agent's own words, unless there is another than number `gone`
@@ -648,7 +738,7 @@ impl Bridge {
             let line = trunkr_core::mcp_probe::INITIALIZED;
             let message = serde_json::from_str(line).unwrap_or_default();
             let sent = Sent::new(line.into(), message);
-            self.post(&sent, flight, Some(TELL_LIMIT), true)?;
+            self.post(&sent, flight, Some(Instant::now() + TELL_LIMIT), true)?;
             self.hear();
         }
         Ok(())
@@ -701,7 +791,8 @@ impl Bridge {
         while failed < RESUMES && flight.on(&client).is_ok() {
             let began = Instant::now();
             let mut heard = false;
-            match client.listen(address, head, last.as_deref(), Some(QUIET)) {
+            let wait = Wait { limit: None, quiet: Some(QUIET) };
+            match client.listen(address, head, last.as_deref(), wait) {
                 Ok(mut events) => {
                     for said in events.by_ref() {
                         heard = true;
@@ -723,10 +814,16 @@ impl Bridge {
 
     /// The agent is gone: what is under way has a moment, then the session ends.
     fn end(&self, teller: &Flight) {
-        let state = lock(&self.state);
-        let busy = |state: &mut State| state.calls + state.telling > 0;
-        let waited = self.done.wait_timeout_while(state, GRACE, busy);
-        let mut state = waited.unwrap_or_else(PoisonError::into_inner).0;
+        let mut state = lock(&self.state);
+        let opening = |state: &mut State| state.held.is_some();
+        let calling = |state: &mut State| state.calls + state.telling > 0;
+        for busy in [opening as fn(&mut State) -> bool, calling] {
+            let waited = self.done.wait_timeout_while(state, GRACE, busy);
+            state = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        if let Some(held) = &mut state.held {
+            held.clear();
+        }
         let flights = std::mem::take(&mut state.flights);
         let ear = state.ear.take();
         let (address, session) = (state.address.clone(), state.session.take());
@@ -1030,6 +1127,96 @@ mod tests {
         assert_eq!(broken["error"]["message"], "The server's answer broke off");
         agent.go();
         assert_eq!(calls(&server).len(), 2, "each once");
+    }
+
+    /// A server that takes a broken stream up again and says nothing on it, time after time, is given
+    /// up as one that does not answer is; one that has more to say each time is heard to the end.
+    #[test]
+    fn a_stream_that_is_taken_up_in_vain_ends_the_call() {
+        let server = Server::start(|asked, reply| {
+            let event = |id: &str| format!("id: {id}\nretry: 100\ndata:");
+            match asked.header("last-event-id") {
+                // The server names another place to go on from, and only then the answer.
+                Some("c8") => {
+                    reply.stream();
+                    reply.event("data: {\"jsonrpc\":\"2.0\",\"id\":\"c\",\"result\":{}}");
+                }
+                Some(last) if last.starts_with('c') => {
+                    let next = last[1..].parse::<u32>().unwrap() + 1;
+                    reply.stream();
+                    reply.event(&event(&format!("c{next}")));
+                }
+                Some(_) => reply.stream(),
+                None if opens(asked, reply, "s1") => return,
+                None => {
+                    reply.stream();
+                    reply.event(&event(if asked.id() == "\"c\"" { "c1" } else { "e1" }));
+                }
+            }
+            reply.end();
+        });
+        let mut agent = Agent::new(at(server.url(), "k"), Vec::new());
+        agent.hello();
+        assert_eq!(agent.ask(CALL), json!({"jsonrpc": "2.0", "id": "c", "result": {}}));
+        let broken = agent.ask(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call"}"#);
+        assert_eq!(broken["error"]["message"], "The server's answer broke off");
+        agent.go();
+        let resumed = |id: &str| {
+            let of = |asked: &Asked| asked.header("last-event-id") == Some(id);
+            server.asked().iter().filter(|asked| of(asked)).count()
+        };
+        assert_eq!(resumed("e1"), RESUMES as usize);
+        assert_eq!(calls(&server).len(), 2, "each once");
+    }
+
+    /// While the server takes its time with the first message the agent is heard: what it says next
+    /// waits, that it cancels or goes does not.
+    #[test]
+    fn an_agent_is_heard_while_its_session_is_being_opened() {
+        let server = Server::start(|asked, reply| {
+            if asked.says() == "initialize" && asked.id() == "0" {
+                reply.until_gone();
+            } else if !opens(asked, reply, "s1") {
+                reply.result("", &asked.id(), "{}");
+            }
+        });
+        let began = Instant::now();
+        let mut agent = Agent::new(at(server.url(), "k"), Vec::new());
+        agent.say(HELLO);
+        agent.say(CALL);
+        assert!(agent.go().is_empty());
+        assert!(calls(&server).is_empty(), "a call without its session");
+        let said = || server.asked().iter().filter(|asked| asked.id() == "0").count();
+        let before = said();
+        let mut agent = Agent::new(at(server.url(), "k"), Vec::new());
+        agent.say(HELLO);
+        while said() == before {
+            assert!(began.elapsed() < WAIT, "it was not asked");
+            thread::sleep(Duration::from_millis(5));
+        }
+        agent.say(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}"#,
+        );
+        assert_eq!(agent.ask(&HELLO.replace(r#""id":0"#, r#""id":1"#))["id"], 1);
+        assert_eq!(agent.ask(CALL)["id"], "c");
+        agent.go();
+        assert!(began.elapsed() < WAIT, "it waited for the server");
+    }
+
+    /// Terminals run on while the app is closed: a token that ends then is no refused sign-in.
+    #[test]
+    fn a_token_that_ends_while_the_app_is_closed_says_so() {
+        let server = Server::start(|_, reply| reply.status(401));
+        let ended = Address { until: Some(now() - 1), ..at(server.url(), "old") };
+        let mut agent = Agent::new(ended, vec![Ok(None), Ok(None)]);
+        assert_eq!(agent.ask(HELLO)["error"]["message"], CLOSED);
+        agent.go();
+        assert!(agent.failed.try_recv().is_err(), "nothing is wrong with the server");
+        // A key of the user's own is refused whoever is asked.
+        let mut agent = Agent::new(at(server.url(), "old"), vec![Ok(None)]);
+        let refused = Fault::Unauthorized { keyed: true }.line();
+        assert_eq!(agent.ask(HELLO)["error"]["message"], refused);
+        agent.go();
     }
 
     /// Nothing was sent where no connection came about: the app may know the address by now.

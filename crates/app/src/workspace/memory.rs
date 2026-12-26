@@ -89,6 +89,13 @@ struct OpenNote {
     problem: Problem,
 }
 
+/// A way to another bucket that waits for a note to be saved, asked for at context `generation`.
+struct Move {
+    generation: u64,
+    next: Option<BucketRef>,
+    cwd: Option<String>,
+}
+
 pub struct MemoryPanel {
     /// Who runs the panes a note can be sent to.
     workspace: WeakEntity<Workspace>,
@@ -121,6 +128,9 @@ pub struct MemoryPanel {
     /// Counts the contexts followed: an answer about unsaved changes from before the last one is
     /// out of date (#890).
     follow_gen: u64,
+    /// The bucket the user did not want to go to over an unsaved edit: not asked again until the
+    /// panel stands elsewhere, or the pane does.
+    declined: Option<Option<BucketRef>>,
     watching: Option<PathBuf>,
     _watch: Option<Task<()>>,
     _load: Option<Task<()>>,
@@ -182,6 +192,7 @@ impl MemoryPanel {
             doc,
             shown: false,
             follow_gen: 0,
+            declined: None,
             watching: None,
             _watch: None,
             _load: None,
@@ -241,6 +252,7 @@ impl MemoryPanel {
         let profile = context.account.clone().unwrap_or_else(|| "default".into());
         let next = project.map(|project| BucketRef { profile, project });
         if next == self.bucket {
+            self.declined = None;
             self.pane_cwd = cwd;
             self.pane_bucket = next;
             self.reload_buckets(cx);
@@ -250,6 +262,9 @@ impl MemoryPanel {
         }
         if !self.dirty(cx) {
             self.switch_to(next, cwd, cx);
+            return;
+        }
+        if self.declined.as_ref() == Some(&next) {
             return;
         }
         let slug = self.open.as_ref().map(|o| o.slug.clone()).unwrap_or_default();
@@ -278,10 +293,17 @@ impl MemoryPanel {
         }
         let stay = match choice {
             // Cancel abandons the switch, not the note.
-            Leave::Stay => true,
+            Leave::Stay => {
+                self.declined = Some(next.clone());
+                true
+            }
             Leave::DontSave => false,
-            // A save that fails keeps the edit, and the panel where it was.
-            Leave::Save => !self.save(window, cx),
+            // A save that fails keeps the edit, and the panel where it was. One that asks first, as
+            // the note changed on disk, goes on by that answer.
+            Leave::Save => {
+                let then = Move { generation, next: next.clone(), cwd: cwd.clone() };
+                !self.save(Some(then), window, cx)
+            }
         };
         if !stay {
             self.switch_to(next, cwd, cx);
@@ -292,6 +314,13 @@ impl MemoryPanel {
         self.pane_bucket = next;
         self.pane_cwd = cwd;
         self.changed(cx);
+    }
+
+    /// The switch that waited for a note to be saved, unless another context came since.
+    fn go_on(&mut self, then: Option<Move>, cx: &mut Context<Self>) {
+        if let Some(to) = then.filter(|to| to.generation == self.follow_gen) {
+            self.switch_to(to.next, to.cwd, cx);
+        }
     }
 
     fn switch_to(&mut self, next: Option<BucketRef>, cwd: Option<String>, cx: &mut Context<Self>) {
@@ -310,6 +339,7 @@ impl MemoryPanel {
     fn show_bucket(&mut self, r: Option<BucketRef>, cx: &mut Context<Self>) {
         self.all = None;
         self.bucket = r;
+        self.declined = None;
         self.close_now(cx);
         self.problem.clear();
         self.graph = Graph::default();
@@ -339,7 +369,8 @@ impl MemoryPanel {
         }));
     }
 
-    /// The All view: one list merged from every bucket on disk, each row naming its project. The view Claude Code cannot produce for itself. A snapshot: nothing is watched.
+    /// The All view: one list merged from every bucket on disk, each row naming its project. The
+    /// view Claude Code cannot produce for itself. A snapshot: nothing is watched.
     fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.after_question(window, cx, |p, _, cx| {
             p.close_now(cx);
@@ -640,8 +671,9 @@ impl MemoryPanel {
     }
 
     /// Writes the editor's text over the note, but only over the version it was opened as. True
-    /// when it was written. Another version on disk asks what to do.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// when it was written. Another version on disk asks what to do, and `then` follows once the
+    /// answer left nothing unsaved.
+    fn save(&mut self, then: Option<Move>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Nothing unsaved: nothing to write (Save is greyed out then).
         if !self.dirty(cx) {
             return true;
@@ -660,7 +692,7 @@ impl MemoryPanel {
                 true
             }
             Err(NoteError::Conflict) => {
-                self.conflict(dir, slug, text, window, cx);
+                self.conflict(dir, slug, text, then, window, cx);
                 false
             }
             Err(NoteError::Failed(e)) => {
@@ -701,6 +733,7 @@ impl MemoryPanel {
         dir: PathBuf,
         slug: String,
         text: String,
+        then: Option<Move>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -711,7 +744,10 @@ impl MemoryPanel {
                 // The one place a save writes regardless, and only once asked for by name.
                 Conflict::Overwrite => {
                     match write_note_in_dir(&dir, &slug, &text, Expect::Overwrite) {
-                        Ok(stamp) => p.saved(text, stamp, cx),
+                        Ok(stamp) => {
+                            p.saved(text, stamp, cx);
+                            p.go_on(then, cx);
+                        }
                         Err(e) => p.note_failed(error_text(e), cx),
                     }
                 }
@@ -724,6 +760,7 @@ impl MemoryPanel {
                             open.problem.clear();
                         }
                         p.changed(cx);
+                        p.go_on(then, cx);
                     }
                     None => p.note_failed("Couldn’t reload the note", cx),
                 },
@@ -748,12 +785,12 @@ impl MemoryPanel {
         ask_save(&name, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |p, cx| {
                 let goes = match choice {
-                    Leave::Save => p.save(window, cx),
+                    Leave::Save => p.save(None, window, cx),
                     choice => choice == Leave::DontSave,
                 };
                 if goes {
                     then(p, window, cx);
-                } else {
+                } else if choice == Leave::Stay {
                     window.focus(&p.editor.focus_handle(cx), cx);
                 }
             });
@@ -1628,7 +1665,7 @@ impl Render for NoteDoc {
             let save = save_button("note-save", dirty).on_press(self.act(|p, window, cx| {
                 // The keyboard stays with the text.
                 window.focus(&p.editor.focus_handle(cx), cx);
-                p.save(window, cx);
+                p.save(None, window, cx);
             }));
             buttons.push(cancel.into_any_element());
             buttons.push(Tip::new("note-save-tip", "Save (Ctrl+S)", save).into_any_element());
@@ -1693,7 +1730,7 @@ impl Render for NoteDoc {
             let _ = this.panel.update(cx, |p, cx| p.close(window, cx));
         }))
         .on_action(cx.listener(|this, _: &SaveNote, window, cx| {
-            let _ = this.panel.update(cx, |p, cx| p.save(window, cx));
+            let _ = this.panel.update(cx, |p, cx| p.save(None, window, cx));
         }))
         .child(bar)
         .children(problem)
@@ -1942,6 +1979,18 @@ mod tests {
     pub(super) struct FixedProfiles(pub Vec<Profile>);
     impl gpui::Global for FixedProfiles {}
 
+    /// A window with the panel and its dialogs.
+    struct Host {
+        panel: Entity<MemoryPanel>,
+        overlay: Entity<trunkr_ui::OverlayHost>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            trunkr_ui::window_root(self.panel.clone(), &self.overlay)
+        }
+    }
+
     /// A panel over one System profile in a temp folder, following a pane in `cwd`; `notes` are
     /// written into that pane's bucket first.
     fn setup<'a>(
@@ -1961,8 +2010,11 @@ mod tests {
             trunkr_ui::init(cx);
             cx.set_global(FixedProfiles(vec![profile]));
         });
-        let (panel, cx) =
-            cx.add_window_view(|_, cx| MemoryPanel::new(WeakEntity::new_invalid(), cx));
+        let (host, cx) = cx.add_window_view(|window, cx| Host {
+            panel: cx.new(|cx| MemoryPanel::new(WeakEntity::new_invalid(), cx)),
+            overlay: trunkr_ui::OverlayHost::install(window, cx),
+        });
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
         let context = SideContext { shown: true, folder: Some(cwd.into()), ..Default::default() };
         cx.update(|window, cx| panel.update(cx, |p, cx| p.follow(&context, window, cx)));
         cx.run_until_parked();
@@ -2119,6 +2171,79 @@ Body
             assert_eq!(p.bucket, Some(bucket(c)), "the older answer moved the panel");
             assert_eq!(p.pane_bucket, Some(bucket(c)));
         });
+    }
+
+    /// The pane goes to the folder `cwd` while the note `kept` is being edited: how many dialogs
+    /// are up then.
+    fn goes_to(
+        cwd: &str,
+        panel: &Entity<MemoryPanel>,
+        context: &SideContext,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        let to = SideContext { folder: Some(cwd.into()), ..context.clone() };
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| p.follow(&to, window, cx));
+            trunkr_ui::OverlayHost::for_window(window, cx).unwrap().read(cx).dialog_count()
+        })
+    }
+
+    fn edited(panel: &Entity<MemoryPanel>, cx: &mut VisualTestContext) {
+        let at = here(cx, panel);
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.select("kept".into(), at, window, cx);
+                p.edit(window, cx);
+                p.editor.update(cx, |e, cx| e.insert_text("x", cx));
+                assert!(p.dirty(cx));
+            })
+        });
+    }
+
+    /// A click on the open dialog's button number `choice`.
+    fn choose(choice: usize, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let button = format!("button:dialog-choice-{choice}").leak();
+        let at = cx.debug_bounds(button).expect("no dialog");
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// WHEN the user answers "Unsaved changes" with Cancel THEN the panel does not ask again until
+    /// the pane is in yet another project.
+    #[gpui::test]
+    fn a_switch_said_no_to_is_not_asked_about_again(cx: &mut TestAppContext) {
+        let (panel, cx, context, _root) = setup(cx, &[("kept.md", "Body\n")]);
+        edited(&panel, cx);
+        assert_eq!(goes_to("C:/work/b", &panel, &context, cx), 1);
+        choose(1, cx); // Cancel
+        assert_eq!(goes_to("C:/work/b", &panel, &context, cx), 0, "asked again");
+        assert_eq!(goes_to("C:/work/c", &panel, &context, cx), 1, "not asked about another one");
+        choose(1, cx);
+        // Back where the note is, the next way out is a new one.
+        assert_eq!(goes_to("C:/work/proj", &panel, &context, cx), 0);
+        assert_eq!(goes_to("C:/work/c", &panel, &context, cx), 1, "never asked again");
+    }
+
+    /// WHEN "Save" before a switch meets a note that changed on disk THEN Overwrite saves the edit
+    /// and the panel goes where the pane is.
+    #[gpui::test]
+    fn a_switch_goes_on_once_a_conflict_is_answered(cx: &mut TestAppContext) {
+        let (panel, cx, context, root) = setup(cx, &[("kept.md", "Body\n")]);
+        edited(&panel, cx);
+        let project = root.path().join("projects").join(mangle_project_dir("C:/work/proj"));
+        let note = project.join("memory").join("kept.md");
+        fs::write(&note, "An agent's, and longer\n").unwrap();
+        assert_eq!(goes_to("C:/work/b", &panel, &context, cx), 1);
+        choose(2, cx); // Save
+        choose(2, cx); // Overwrite
+        let saved = fs::read_to_string(&note).unwrap();
+        assert!(saved.contains("Body") && saved.contains('x'), "not saved: {saved}");
+        let b = BucketRef { profile: "default".into(), project: mangle_project_dir("C:/work/b") };
+        assert_eq!(here(cx, &panel), b, "the panel stayed");
     }
 
     /// The note's own keys reach the panel from inside the note's update: the panel updating the

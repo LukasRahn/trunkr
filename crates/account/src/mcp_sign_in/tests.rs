@@ -113,6 +113,44 @@ fn a_sign_in_that_does_not_fit_is_refused() {
         });
         assert_eq!(discover(&server.url()), Err(LATER.into()), "{what} {status}");
     }
+    // An error at one address says nothing of the next one.
+    for what in ["about", "doors"] {
+        let server = with_sign_in(move |asked, place, said| {
+            if asked == what {
+                *said = json!({"status": 500});
+            } else if asked == "other" && what == "about" {
+                let auth = format!("{place}/auth");
+                *said = json!({"resource": place, "authorization_servers": [auth]});
+            } else if asked == "other" {
+                let auth = format!("{place}/auth");
+                *said = json!({"issuer": auth, "authorization_endpoint": format!("{auth}/page"),
+                    "token_endpoint": format!("{auth}/token"),
+                    "registration_endpoint": format!("{auth}/register"),
+                    "code_challenge_methods_supported": ["S256"]});
+            }
+        });
+        assert_eq!(offer(&server).host(), "127.0.0.1", "{what}");
+    }
+    // Nor does one for every path it does not know hide the sign-in a server has at itself.
+    let old = |auth: u16| {
+        let own = Server::start(move |asked, reply| {
+            let place = format!("http://{}", asked.header("host").unwrap());
+            let doors = json!({"issuer": place, "authorization_endpoint": format!("{place}/page"),
+                "token_endpoint": format!("{place}/token"),
+                "registration_endpoint": format!("{place}/register"),
+                "code_challenge_methods_supported": ["S256"]});
+            match &*asked.path {
+                "/mcp" => reply.status(401),
+                "/.well-known/oauth-authorization-server" => {
+                    reply.whole(auth, "application/json", "", &doors.to_string());
+                }
+                _ => reply.status(500),
+            }
+        });
+        discover(&own.url()).map(|offer| offer.map(|offer| offer.host()))
+    };
+    assert_eq!(old(200), Ok(Some("127.0.0.1".into())));
+    assert_eq!(old(404), Err(LATER.into()), "it may have the document in a while");
     assert_eq!(said("mcp", "status", |_| json!(200)), Ok(false), "it wants none");
     // One that greets everybody and still names a sign-in wants it for its tools.
     let later = with_sign_in(|asked, place, said| match asked {
@@ -320,11 +358,61 @@ fn a_refused_renewal_ends_the_sign_in_and_no_answer_ends_nothing() {
     let (access, left, _) = after(json!({"status": 401, "error": "invalid_client"}));
     assert_eq!(access, Access::Over);
     assert!(left.client.is_none(), "it is another app next time");
-    for no_answer in [json!({"status": 503, "error": "invalid_grant"}), json!({"status": 403})] {
+    let unreached = json!({"status": 503, "error": "invalid_grant"});
+    // It says no and not why, as a page on the way there does, or an address that is gone.
+    let refused = json!({"status": 404, "detail": "Not Found"});
+    for (no_answer, said) in [(unreached, Access::Unreached), (refused, Access::Refused(404))] {
         let (access, left, _) = after(no_answer);
-        assert_eq!(access, Access::Unreached);
+        assert_eq!(access, said);
         assert!(left.access.is_some() && left.refresh.is_some() && left.client.is_some());
     }
+}
+
+/// A keystore that does not open now, as a keyring that is still locked, ends no sign-in.
+#[test]
+fn a_locked_keystore_ends_no_sign_in() {
+    let server = with_sign_in(|_, _, _| {});
+    let kept = Kept::ended(&server);
+    let (shut, key) = (Arc::new(AtomicBool::new(true)), kept.key.clone());
+    let locked = shut.clone();
+    let ins = SignIns::new(kept.dir.path().join(FILE), move |_| {
+        (!locked.load(Ordering::SeqCst)).then(|| key.clone())
+    });
+    assert_eq!(ins.access("s1", &kept.url, None), Access::Locked);
+    assert_eq!(ins.access("s2", &kept.url, None), Access::Without);
+    shut.store(false, Ordering::SeqCst);
+    assert_eq!(token(&ins.access("s1", &kept.url, None)), "access-1");
+}
+
+/// A file that cannot be read for a moment is read at the next use, and not written before that; one
+/// that is damaged is kept beside. Either way no sign-in is written over.
+#[test]
+fn a_file_that_does_not_read_is_not_written_over() {
+    let server = with_sign_in(|_, _, _| {});
+    let kept = Kept::ended(&server);
+    let (file, aside) = (kept.dir.path().join(FILE), kept.dir.path().join("aside"));
+    let signed = kept.ins.of("s1", &kept.url).unwrap();
+    // A folder in its place reads like a file that somebody holds.
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let ins = read_anew(&kept);
+    assert!(!ins.has("s1") && ins.take("s1").is_none());
+    let why = ins.put("s2", &kept.url, &signed).unwrap_err();
+    assert_eq!(why, "The stored sign-ins can't be read right now");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    ins.put("s2", &kept.url, &signed).unwrap();
+    let both = read_anew(&kept);
+    assert!(both.has("s1") && both.has("s2"), "the sign-in from before is gone");
+
+    let damaged = std::fs::read_to_string(&file).unwrap().replace('}', "");
+    std::fs::write(&file, &damaged).unwrap();
+    let ins = read_anew(&kept);
+    assert!(!ins.has("s1"));
+    ins.put("s3", &kept.url, &signed).unwrap();
+    assert!(read_anew(&kept).has("s3"));
+    let bak = kept.dir.path().join(format!("{FILE}.bak"));
+    assert_eq!(std::fs::read_to_string(bak).unwrap(), damaged);
 }
 
 /// The user signs out while a renewal is on its way: signed out it stays, and what the renewal

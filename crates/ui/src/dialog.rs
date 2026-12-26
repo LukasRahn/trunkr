@@ -16,7 +16,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
 
 use crate::motion::{self, Curve, Side};
-use crate::overlay::OverlayHost;
+use crate::overlay::{OverlayHost, types_for};
 use crate::{
     Button, ButtonVariant, IconButton, IconKind, Problem, ScrollArea, Size, TextField,
     TextFieldOptions, chrome, hsla, shadow, ui_font,
@@ -76,7 +76,9 @@ pub struct DialogOptions<T> {
     /// A question that comes unbidden (ssh's yes/no, an agent's, #926): no choice counts while
     /// the window is not in front, nor within [`GUARD`] of the dialog or the window coming up,
     /// as the click that brings the window forward reaches the button under it; nor does a click
-    /// on the backdrop then. Esc and the ✕ still close it.
+    /// on the backdrop then. Esc and the ✕ still close it. While the user types, what they type is
+    /// meant for something else: it gets the keyboard once they paused ([`crate::QUIET`]), or by a
+    /// click into it.
     pub guarded: bool,
 }
 
@@ -161,6 +163,8 @@ pub struct DialogView {
     pub(crate) restore: Option<WeakFocusHandle>,
     /// A guarded dialog's ([`DialogOptions::guarded`]): when it or its window last came up.
     guard: Option<Instant>,
+    /// It came up while the user typed, and they did not pause since.
+    typing: bool,
 }
 
 impl DialogView {
@@ -175,6 +179,9 @@ impl DialogView {
     /// Tab walks every control in the card in its order (the content's, the buttons left to right,
     /// the ✕) and comes round from the last to the first; it never reaches the window behind.
     fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waits(window) {
+            return;
+        }
         if backwards {
             window.focus_prev(cx);
         } else {
@@ -249,6 +256,31 @@ impl DialogView {
         self.guard.is_some_and(|since| !window.is_window_active() || since.elapsed() < GUARD)
     }
 
+    /// Whether what is typed is still meant for something else: the card has the keyboard, and does
+    /// nothing with it.
+    fn waits(&self, window: &Window) -> bool {
+        self.typing && self.card_focus.is_focused(window)
+    }
+
+    /// Gives the keyboard to what gets it on opening, once the user paused.
+    fn wait_for_pause(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.typing = true;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some(left)) = cx.update(|_, cx| types_for(cx)) {
+                cx.background_executor().timer(left).await;
+            }
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |d, cx| {
+                    if d.waits(window) {
+                        window.focus(&d.first, cx);
+                    }
+                    d.typing = false;
+                })
+            });
+        })
+        .detach();
+    }
+
     /// Removes the dialog and gives the focus back.
     fn take_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.id;
@@ -280,6 +312,9 @@ impl DialogView {
     /// Enter where nothing focused takes it itself: a focused button (a choice, the ✕, one in
     /// the content) presses itself through its own binding and never gets here.
     fn on_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waits(window) {
+            return;
+        }
         let focused = self.choices.iter().position(|c| c.focus.is_focused(window));
         self.choose(enter_target(focused, self.focus), false, window, cx);
     }
@@ -558,7 +593,13 @@ fn open<T: Clone + 'static>(
         first: first.clone(),
         restore,
         guard: guarded.then(Instant::now),
+        typing: false,
     });
+    let typing = guarded && types_for(cx).is_some();
+    if typing {
+        view.update(cx, |d, cx| d.wait_for_pause(window, cx));
+    }
+    let keys = if typing { view.read(cx).card_focus.clone() } else { first };
     if guarded {
         // The window came forward: the dialog waits as one that just came up.
         view.update(cx, |_, cx| {
@@ -572,7 +613,7 @@ fn open<T: Clone + 'static>(
     }
     let handle = CardHandle(view.downgrade());
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));
-    window.focus(&first, cx);
+    window.focus(&keys, cx);
     Some(handle)
 }
 
@@ -695,6 +736,7 @@ pub fn open_card(
         first: opts.focus.clone(),
         restore,
         guard: None,
+        typing: false,
     });
     let handle = CardHandle(view.downgrade());
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));

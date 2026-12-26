@@ -11,5 +11,6 @@
 pub mod bridge;
 pub mod http;
 pub mod probe;
+mod tcp;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
