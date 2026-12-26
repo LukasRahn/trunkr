@@ -535,10 +535,13 @@ impl Focusable for LibraryPage {
 }
 
 impl Render for LibraryPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let (narrow, inner) = (self.width < NARROW, self.inner());
-        (self.lit, self.lost) = (self.mark(cx), Program::Tools.not_working(cx));
+        // Enter is the search's: with the keyboard on a button nothing else is marked.
+        let typing = self.search.focus_handle(cx).is_focused(window);
+        self.lit = self.mark(cx).filter(|_| typing);
+        self.lost = Program::Tools.not_working(cx);
         if self.project.is_some() && self.project_place(cx).is_none() {
             self.project = None;
         }
