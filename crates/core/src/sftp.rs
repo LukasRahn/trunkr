@@ -663,8 +663,8 @@ const CONFIG_SECTION: &str = "~/.ssh/config";
 ///
 /// `query` (trimmed, any case) keeps what is a substring of a profile's name, host or user, or of an
 /// alias. A section left empty is dropped, as is one empty to begin with: a heading with nothing
-/// under it is nothing to pick. The ungrouped section is `Other profiles` beside a group section and
-/// `Profiles` without one, decided on the unfiltered data, so typing never renames a heading.
+/// under it is nothing to pick. The ungrouped section is `Other servers` beside a group section and
+/// `Servers` without one, decided on the unfiltered data, so typing never renames a heading.
 ///
 /// Keys are `g:<group>:<profile>`, `p:<profile>` and `c:<alias>`. Hand-edited or synced data can
 /// repeat a member, a group id or an alias, so a member repeated within one section is listed once
@@ -731,7 +731,7 @@ pub fn host_sections(
         }
     }
     if !items.is_empty() {
-        let title = if any_group { "Other profiles" } else { "Profiles" };
+        let title = if any_group { "Other servers" } else { "Servers" };
         sections.push(HostSection { title: title.into(), items });
     }
 
@@ -1431,18 +1431,15 @@ mod tests {
             [
                 ("Site B", vec!["wan-rtr", "core-sw"]),
                 ("Site A", vec!["edge-fw"]),
-                ("Other profiles", vec!["nas"]),
+                ("Other servers", vec!["nas"]),
                 ("~/.ssh/config", vec!["bastion", "build"]),
             ]
         );
         let all = vec!["core-sw", "edge-fw", "wan-rtr", "nas"];
-        // "Profiles" without groups, or when no group has a member that resolves.
-        assert_eq!(shape(&host_sections(&profiles(), &[], &[], "")), [("Profiles", all.clone())]);
+        // "Servers" without groups, or when no group has a member that resolves.
+        assert_eq!(shape(&host_sections(&profiles(), &[], &[], "")), [("Servers", all.clone())]);
         let stale = [group("g1", "Empty", &[]), group("g2", "Stale", &["gone"])];
-        assert_eq!(
-            shape(&host_sections(&profiles(), &stale, &[], "")),
-            [("Profiles", all.clone())]
-        );
+        assert_eq!(shape(&host_sections(&profiles(), &stale, &[], "")), [("Servers", all.clone())]);
         // Sections empty to begin with are dropped.
         let full = [group("g1", "All", &["p1", "p2", "p3", "p4"]), group("g2", "Nothing", &[])];
         assert_eq!(shape(&host_sections(&profiles(), &full, &[], "")), [("All", all)]);
@@ -1460,7 +1457,7 @@ mod tests {
             [
                 ("Site A", vec!["core-sw", "edge-fw"]),
                 ("Core", vec!["core-sw"]),
-                ("Other profiles", vec!["wan-rtr", "nas"]),
+                ("Other servers", vec!["wan-rtr", "nas"]),
             ]
         );
         assert_ne!(sections[0].items[0].key, sections[1].items[0].key);
@@ -1468,7 +1465,7 @@ mod tests {
         let gap = [group("g1", "Site A", &["p2", "deleted-profile", "p3"])];
         assert_eq!(
             shape(&host_sections(&profiles(), &gap, &[], "")),
-            [("Site A", vec!["edge-fw", "wan-rtr"]), ("Other profiles", vec!["core-sw", "nas"])]
+            [("Site A", vec!["edge-fw", "wan-rtr"]), ("Other servers", vec!["core-sw", "nas"])]
         );
     }
 
@@ -1517,7 +1514,7 @@ mod tests {
             [
                 ("A", vec!["core-sw"]),
                 ("A again", vec!["core-sw"]),
-                ("Other profiles", vec!["edge-fw", "wan-rtr", "nas"]),
+                ("Other servers", vec!["edge-fw", "wan-rtr", "nas"]),
                 ("~/.ssh/config", vec!["bastion"]),
             ]
         );
@@ -1532,21 +1529,21 @@ mod tests {
         let find =
             |aliases: &[&str], q: &str| host_sections(&profiles(), &groups, &hosts(aliases), q);
         assert_eq!(shape(&find(&[], "  CORE ")), [("Site A", vec!["core-sw"])]);
-        assert_eq!(shape(&find(&[], "10.0.0")), [("Other profiles", vec!["nas"])]);
+        assert_eq!(shape(&find(&[], "10.0.0")), [("Other servers", vec!["nas"])]);
         assert_eq!(shape(&find(&[], "ROOT")), [("Site A", vec!["edge-fw"])]);
         assert_eq!(
             shape(&find(&["bastion", "build"], "bas")),
             [("~/.ssh/config", vec!["bastion"])]
         );
-        // The query empties sections but never renames "Other profiles" to "Profiles".
-        assert_eq!(shape(&find(&["bastion"], "wan")), [("Other profiles", vec!["wan-rtr"])]);
+        // The query empties sections but never renames "Other servers" to "Servers".
+        assert_eq!(shape(&find(&["bastion"], "wan")), [("Other servers", vec!["wan-rtr"])]);
         // A group's name is not searched.
         assert!(find(&[], "site").is_empty());
         // Blank is everything.
         let full = find(&["bastion"], "");
         assert_eq!(keys(&full).len(), 5);
         assert_eq!(find(&["bastion"], "   "), full);
-        // A match stays under every group it is in, and out of "Other profiles".
+        // A match stays under every group it is in, and out of "Other servers".
         let two = [group("g1", "Site A", &["p2", "p1"]), group("g2", "Core", &["p1"])];
         assert_eq!(
             shape(&host_sections(&profiles(), &two, &[], "core")),

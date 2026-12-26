@@ -568,7 +568,7 @@ impl LibraryPage {
             .child(div().flex_1().child(about))
             .children(note)
             .children(whose)
-            .children(self.into_view(&tag, cx));
+            .children(self.show_mark(&tag, cx));
         let card = drawn(card, lit, t);
         hovering(SharedString::from(tag), card, look(lit, t).2).into_any_element()
     }

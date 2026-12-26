@@ -402,7 +402,7 @@ impl LibraryPage {
             .child(swap(room, rest, acts))
             .children(wants)
             .children(switch)
-            .children(self.into_view(&tag, cx));
+            .children(self.show_mark(&tag, cx));
         let lit = self.is_lit(&tag);
         hovering(SharedString::from(tag), drawn(line, lit, t), look(lit, t).2).into_any_element()
     }

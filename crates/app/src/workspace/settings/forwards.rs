@@ -1280,7 +1280,7 @@ mod tests {
         assert_eq!(status("a1", cx), Status::Off, "the click did not switch it off");
         click_forwards(cx);
         click("menu-row-2", cx);
-        let refused = Status::Failed("Not a usable SSH host".into());
+        let refused = Status::Failed("Its server's address is not valid".into());
         assert_eq!(status("b2", cx), refused, "the click did not switch it on");
     }
 
@@ -2066,7 +2066,7 @@ mod tests {
         cx.update(|_, cx| PortForwards::fake_state("a1", connecting, cx));
         assert!(cx.debug_bounds("pf-dot-0-connecting").is_some(), "the pane shows an old state");
         click("pf-switch-1", cx);
-        let refused = Status::Failed("Not a usable SSH host".into());
+        let refused = Status::Failed("Its server's address is not valid".into());
         assert_eq!(status("b2", cx), refused, "the switch did not switch it on");
         assert_eq!(settings_page(&view, cx), None, "the switch opened Settings");
     }

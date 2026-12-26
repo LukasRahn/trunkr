@@ -740,27 +740,18 @@ impl Render for ProfileForm {
             })
         };
         let count = self.advanced_count(cx);
-        let fold = div()
-            .id("ssh-prof-more")
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .mb(px(12.0))
-            .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(t.text_faint))
-            .on_click(cx.listener(|this, _, _, cx| {
+        let label = match count {
+            0 => "More options".to_owned(),
+            count => format!("More options \u{b7} {count} set"),
+        };
+        let fold = Button::new("ssh-prof-more", label)
+            .variant(ButtonVariant::Text)
+            .fold(self.more)
+            .on_press(cx.listener(|this, _: &Pressed, _, cx| {
                 this.more = !this.more;
                 cx.notify();
-            }))
-            .hover(|s| s.text_color(hsla(t.text)))
-            .child(
-                icon(if self.more { icons::CHEVRON } else { icons::RIGHT }, 14.0)
-                    .text_color(hsla(t.text_faint)),
-            )
-            .child("More options")
-            .when(count > 0, |d| d.child(format!("\u{b7} {count} set")));
+            }));
+        let fold = div().flex().ml(px(-8.0)).mb(px(12.0)).child(fold);
         let key = self.identity_file.clone();
         let key_name = key.as_deref().map(|k| k.rsplit(['\\', '/']).next().unwrap_or(k).to_owned());
         let key_row = div()

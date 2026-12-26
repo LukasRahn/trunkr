@@ -17,7 +17,7 @@ enum Stop {
     /// A row of what is installed.
     Mine(Mine),
     /// A card.
-    Offer(Offer),
+    Offer(Box<Offer>),
 }
 
 impl Stop {
@@ -45,7 +45,7 @@ impl LibraryPage {
         let lines = |offers: Vec<Offer>| -> Vec<Vec<Stop>> {
             offers
                 .chunks(side)
-                .map(|line| line.iter().cloned().map(Stop::Offer).collect())
+                .map(|line| line.iter().cloned().map(|o| Stop::Offer(Box::new(o))).collect())
                 .collect()
         };
         let searching = !self.query(cx).is_empty();
@@ -138,7 +138,7 @@ impl LibraryPage {
     }
 
     /// In the marked box: once it is drawn, the page scrolls to it, where an arrow moved the mark.
-    pub(super) fn into_view(&self, tag: &str, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn show_mark(&self, tag: &str, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let page = (self.reveal && self.is_lit(tag)).then(|| cx.weak_entity())?;
         let seen = canvas(
             move |bounds: Bounds<Pixels>, window, cx| {

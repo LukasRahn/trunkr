@@ -413,7 +413,7 @@ pub fn command_args(
         return Err(problem);
     }
     if field(p, "host").is_none_or(|h| h.trim().is_empty()) {
-        return Err("The profile has no host".into());
+        return Err("This server has no host. Edit it in Settings".into());
     }
     let mut args: Vec<String> = COMMAND_OPTIONS.iter().map(|a| a.to_string()).collect();
     let keys = match unknown {

@@ -99,12 +99,12 @@ impl Render for InstallItem {
         let files = dim(checked, &t).debug_selector(|| "lib-files".into());
         let brings = item.brings().into_iter().enumerate();
         let brings = brings.map(|(at, line)| bullet(None, said(at, line, false), &t)).collect();
-        let more = if self.open { "Fewer details" } else { "Details" };
-        let more = Button::new("lib-details-open", more).variant(ButtonVariant::Text);
-        let more = more.on_press(cx.listener(|form, _: &trunkr_ui::Pressed, _, cx| {
-            form.open = !form.open;
-            cx.notify();
-        }));
+        let more = Button::new("lib-details-open", "Details").variant(ButtonVariant::Text);
+        let more =
+            more.fold(self.open).on_press(cx.listener(|form, _: &trunkr_ui::Pressed, _, cx| {
+                form.open = !form.open;
+                cx.notify();
+            }));
         // The button stays where it is: gone, the keyboard would go with it.
         let more = div().flex().ml(px(-8.0)).child(tagged("lib-details-open", more));
         div()

@@ -351,7 +351,7 @@ pub fn spawn(
         SshRef::Adhoc(_) => Err(NO_SERVER.into()),
         SshRef::ConfigHost { host } => {
             if host.starts_with('-') || host.trim().is_empty() || shell_host(host) {
-                return Err("Not a usable SSH host".into());
+                return Err("Its server's address is not valid".into());
             }
             args.extend(defaults.iter().map(|a| a.to_string()));
             args.push(host.clone());

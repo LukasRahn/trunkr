@@ -7249,14 +7249,14 @@ pub(super) mod tests {
         click("Switch on", cx);
         let status =
             cx.update(|_, cx| cx.global::<crate::port_forward::PortForwards>().status("f1"));
-        let refused = crate::port_forward::Status::Failed("Not a usable SSH host".into());
+        let refused =
+            crate::port_forward::Status::Failed("Its server's address is not valid".into());
         assert_eq!(status, refused, "switched on after the card's update, not inside it");
         // #667: switched on on this agent's card, it is this agent's to switch off.
         let by = cx.update(|_, cx| cx.global::<crate::port_forward::PortForwards>().agent_of("f1"));
         assert_eq!(by, Some(1));
         // #639: the call hears what came of it at once, the reason too.
-        let failed =
-            "The user agreed, but it did not happen: DB prod failed: Not a usable SSH host";
+        let failed = "The user agreed, but it did not happen: DB prod failed: Its server's address is not valid";
         assert_eq!(heard.try_recv(), Ok(Outcome::error(failed)));
         // Failed, it is off: nothing to switch off, no card.
         let stop = |reply| ToolRequest::StopForward { pane: 1, name: "DB prod".into(), reply };
