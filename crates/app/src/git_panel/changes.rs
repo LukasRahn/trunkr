@@ -2,6 +2,8 @@
 //! press stands for is worked out apart from the drawing: the rows, the letters, the button. A row's
 //! file shows as a diff ([`super::diff`]) or, with Ctrl, in Files.
 
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, KeyDownEvent,
     MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Window, div,
@@ -197,6 +199,15 @@ pub(super) enum Later {
     Do(Do),
 }
 
+/// What Commit was pressed on. That is what goes into the commit, whatever an agent does before it is
+/// made: git gets it to compare.
+#[derive(Clone)]
+pub(super) struct ToCommit {
+    how: How,
+    shown: Arc<Changes>,
+    text: String,
+}
+
 /// Any other step, for the checkout it was pressed in.
 type Do = Box<dyn FnOnce(&mut GitPanel, RepoAt, &mut Window, &mut Context<GitPanel>)>;
 
@@ -335,22 +346,38 @@ impl GitPanel {
         let (at, shown) = (open.at.clone(), open.changes.clone());
         let Some(text) = self.draft().map(|draft| draft.text.clone()) else { return };
         self.problem.clear();
+        self.run_commit(at, ToCommit { how: next.how, shown, text }, window, cx);
+    }
+
+    /// Commits `what` in the checkout `at`. Where git knows nobody it asks who that is, and comes
+    /// back with the same.
+    pub(super) fn run_commit(
+        &mut self,
+        at: RepoAt,
+        what: ToCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let watch = Watch::default();
-        let (key, asked, message, how) = (at.key(), at.clone(), text.clone(), next.how);
+        let (key, asked, how) = (at.key(), at.clone(), what.how);
         let says = if how == How::Amend { "Amending\u{2026}" } else { "Committing\u{2026}" };
         let job = Job::watched(Shows::Commit, says, &watch);
-        let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match how {
-            How::All => git.commit_all(at, &message, &shown, &watch).map(|done| done.left),
-            How::Staged | How::Merge | How::Amend => {
-                let amend = how == How::Amend;
-                git.commit(at, &message, &shown, amend, &watch).map(|_| Vec::new())
+        let pressed = what.clone();
+        let work = move |git: &trunkr_git::service::Git, at: &RepoAt| {
+            let ToCommit { how, shown, text } = &pressed;
+            match how {
+                How::All => git.commit_all(at, text, shown, &watch).map(|done| done.left),
+                How::Staged | How::Merge | How::Amend => {
+                    let amend = *how == How::Amend;
+                    git.commit(at, text, shown, amend, &watch).map(|_| Vec::new())
+                }
             }
         };
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let left = match done {
                 Ok(left) => left,
                 Err(why) if here && why == NO_IDENTITY => {
-                    return this.ask_identity(asked, window, cx);
+                    return this.ask_identity(asked, what, window, cx);
                 }
                 Err(why) => return this.failed("Commit", why, here, window, cx),
             };
@@ -358,7 +385,7 @@ impl GitPanel {
             let draft = this.drafts.entry(key).or_default();
             draft.amend = None;
             draft.filled = None;
-            if draft.text == text {
+            if draft.text == what.text {
                 draft.text.clear();
             }
             if here {

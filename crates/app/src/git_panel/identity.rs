@@ -1,5 +1,5 @@
 //! Who commits, asked when git knows nobody: a name and an email, which git then keeps for every
-//! project on that computer. The commit that asked is made right after.
+//! project on that computer. The commit that asked is made right after, of what it was pressed on.
 
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ use trunkr_ui::{
 };
 
 use super::GitPanel;
+use super::changes::{Later, ToCommit};
 use crate::servers;
 use crate::workspace::git_on;
 
@@ -36,8 +37,14 @@ impl Render for Form {
 }
 
 impl GitPanel {
-    /// Asks who commits in the checkout `at`, and makes the commit once it is known.
-    pub(super) fn ask_identity(&self, at: RepoAt, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks who commits in the checkout `at`, and commits `what` once it is known.
+    pub(super) fn ask_identity(
+        &self,
+        at: RepoAt,
+        what: ToCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let field = |placeholder: &'static str, cx: &mut Context<Self>| {
             let opts = TextFieldOptions { placeholder: placeholder.into(), ..Default::default() };
             cx.new(|cx| TextField::new(opts, cx))
@@ -97,10 +104,16 @@ impl GitPanel {
             let _ = this.update(cx, |_, cx| {
                 cx.spawn_in(window, async move |this, cx| {
                     let kept = kept.await;
-                    let _ = this.update_in(cx, |this, window, cx| match (kept, this.is_at(&at)) {
-                        (Ok(()), true) => this.commit(window, cx),
-                        (Ok(()), false) => {}
-                        (Err(why), here) => this.failed("Commit", why, here, window, cx),
+                    let _ = this.update_in(cx, |this, window, cx| match kept {
+                        Ok(()) => {
+                            let commit = Later::Do(Box::new(move |this, at, window, cx| {
+                                this.run_commit(at, what, window, cx)
+                            }));
+                            this.start(at, commit, window, cx);
+                        }
+                        Err(why) => {
+                            this.failed("Commit", why, this.is_at(&at), window, cx);
+                        }
                     });
                 })
                 .detach();

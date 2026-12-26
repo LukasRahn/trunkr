@@ -1497,11 +1497,13 @@ mod tests {
         assert!(cx.debug_bounds("menu-row-0").is_some(), "the menu beside the refresh");
     }
 
-    /// git, with `file` as the settings of its user, never this PC's.
+    /// git, with `file` as the settings of its user, never this PC's. It finds an address by itself, as
+    /// on a computer whose name has a domain.
     fn with_global(file: &Path) -> trunkr_git::run::Run {
         let file: &'static str = Box::leak(file.to_str().unwrap().to_owned().into_boxed_str());
         Box::new(move |call| {
-            let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1")];
+            let found = ("EMAIL", "root@srv1.example.net");
+            let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1"), found];
             let env: Vec<_> = call.opts.env.iter().copied().chain(own).collect();
             let opts = trunkr_git::run::Opts { env: env.leak(), ..*call.opts };
             run_git(&Call { opts: &opts, ..*call })
@@ -1509,22 +1511,22 @@ mod tests {
     }
 
     /// A commit by somebody git does not know asks who that is, and is made once that is said. Until
-    /// then nothing is staged for it.
+    /// then nothing is staged for it, and then it is of what was there at the press, whatever an agent
+    /// made since and whichever folder shows by now.
     #[gpui::test]
     fn a_commit_asks_who_commits_where_git_does_not_know(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let [shop] = &folders(&dir, ["shop"]);
+        let [shop, plain] = &folders(&dir, ["shop", "plain"]);
         real_repository(shop, &[("a.txt", "a\n")], cx);
         for key in ["user.name", "user.email"] {
             git(shop, &["config", "--unset", key]);
         }
         let theirs = dir.path().join("gitconfig");
-        std::fs::write(&theirs, "[user]\n\tuseConfigOnly = true\n").unwrap();
         let mut store = TrustStore::open(None, Platform::current());
         store.trust(shop);
         cx.update(|cx| use_git(Git::new(with_global(&theirs), store), cx));
         std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
-        let (view, cx) = tabs_in(&[shop], cx);
+        let (view, cx) = tabs_in(&[shop, plain], cx);
         assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
         click("git-message", cx);
         cx.simulate_input("Fix the cart");
@@ -1544,6 +1546,15 @@ mod tests {
         cx.simulate_keystrokes("enter");
         draw(cx);
         assert!(question(cx).is_some(), "an email is missing");
+        std::fs::write(PathBuf::from(shop).join(".env"), "KEY=1\n").unwrap();
+        look_again(&view, cx);
+        assert_eq!(says(&view, cx), ["Changes 2", ".env", "a.txt"]);
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(2, window, cx);
+            let context = ws.side_context(SideTab::Git);
+            let panel = ws.git_panel.clone().unwrap();
+            panel.update(cx, |panel, cx| panel.set_context(&context, window, cx));
+        });
         // The keyboard is in the field that is wrong.
         cx.simulate_input("ada@example.org");
         cx.simulate_keystrokes("enter");
