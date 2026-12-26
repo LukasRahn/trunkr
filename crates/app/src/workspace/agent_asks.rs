@@ -7820,6 +7820,7 @@ pub(super) mod tests {
         let said = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card).1);
         assert_eq!(said.last().unwrap(), &"and push it");
         assert!(unread(&view, 1, cx), "Start would count unread");
+        std::thread::sleep(ASK_GUARD);
         change(&view, cx, |ws, window, cx| ws.press(1, false, window, cx));
         assert_eq!((cards(&view, cx), kept()), (0, 0));
         // A card whose pane closes takes its brief along.

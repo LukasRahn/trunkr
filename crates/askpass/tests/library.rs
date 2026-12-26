@@ -193,7 +193,6 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let said = |id: &str| -> (String, String, String, String) {
         let out = launch_in(&below, id, &env, "");
         let line = text(&out.stdout);
-        // A folder without a set variable is `%NAME%` to cmd.
         let mut parts = line.split('|').map(|part| part.trim().to_owned());
         let mut next = || parts.next().unwrap_or_default();
         (next(), next(), next(), text(&out.stderr))
@@ -203,10 +202,9 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     };
     let empty = npx_folder(dir.path());
     let whole = format!("--prefix {} -y ok-mcp@1.2.3", empty.display());
-    let none = if cfg!(windows) { format!("%{ACCOUNT_KEY}%") } else { String::new() };
     let (folder, args, key, why) = said("listed");
     assert!(is(&folder, &below), "{folder}");
-    assert_eq!((args.replace('"', "").as_str(), key.as_str(), why.as_str()), (&*whole, &*none, ""));
+    assert_eq!((args.replace('"', "").as_str(), key.as_str(), why.as_str()), (&*whole, "", ""));
     assert_eq!(said("keyed").2, "mine");
     let (folder, args, key, _) = said("own");
     assert!(is(&folder, &below), "{folder}");
