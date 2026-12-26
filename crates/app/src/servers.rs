@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Global, Task, WindowHandle};
-use serde_json::Value;
+use serde_json::{Value, json};
 use trunkr_askpass::{Prompter, tether};
 use trunkr_config::paths::SERVER_TRUST_FILE;
+use trunkr_core::agent_tools::ssh_login;
 use trunkr_core::agents::AGENTS;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::{SshRef, connection_of, hidden_command, profile_destination};
@@ -180,11 +181,18 @@ struct Server {
     files: Files,
 }
 
+/// Where ssh logs in with `profile`, whichever way that spells it (`ssh://…`): the server's name in the
+/// list of repositories trusted there. The first `/` of a key begins the folder, so none is in it.
+fn login_of(profile: &Value) -> String {
+    let (host, user, port) = ssh_login(profile);
+    profile_destination(&json!({"host": host, "user": user, "port": port})).replace('/', "%2F")
+}
+
 impl Server {
     fn new(profile: &Value, trust: &ServerTrust) -> Server {
         let line = Line::default();
         let id = id_of(profile).unwrap_or_default();
-        let trust = trust.on(&profile_destination(profile));
+        let trust = trust.on(&login_of(profile));
         let git = Git::on_server(run_over(&line, Program::Git), trust, id);
         Server {
             link: Link::Off,
@@ -547,7 +555,7 @@ fn on<T>(id: &str, cx: &mut App, of: impl FnOnce(&mut Server) -> T) -> T {
             let Servers { by_profile, trust, .. } = cx.global_mut::<Servers>();
             of(by_profile.entry(id.to_owned()).or_insert_with(|| Server::new(&p, trust)))
         }
-        None => of(&mut Server::new(&serde_json::json!({"id": id}), &ServerTrust::open(None))),
+        None => of(&mut Server::new(&json!({"id": id}), &ServerTrust::open(None))),
     }
 }
 
@@ -750,7 +758,6 @@ impl Servers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn server() -> Server {
         let profile = json!({"id": "p1", "name": "build-box", "host": "build.example"});
@@ -876,6 +883,24 @@ mod tests {
         // A line that says why there is none stays.
         server.link = Link::Failed("No".into());
         assert!(!server.look(false, at(9_000)));
+    }
+
+    /// However a profile spells where it leads: also as an address, whose `//` no key can have.
+    #[test]
+    fn a_repository_is_trusted_where_ssh_logs_in() {
+        let list = ServerTrust::open(None);
+        let on = |profile: Value| list.on(&login_of(&profile));
+        let plain = json!({"host": "build.example", "user": "me", "port": 2222});
+        assert_eq!(
+            login_of(&plain),
+            profile_destination(&plain),
+            "what is trusted already stays so"
+        );
+        assert!(on(json!({"host": "ssh://me@build.example:2222"})).trust("/srv/app"));
+        assert!(on(plain).is_trusted("/srv/app"));
+        assert!(!on(json!({"host": "ssh://me@other.example:2222"})).is_trusted("/srv/app"));
+        let odd = json!({"host": "ssh://a%2Fb@build.example"});
+        assert!(on(odd.clone()).trust("/srv/app") && on(odd).is_trusted("/srv/app"));
     }
 
     #[test]
