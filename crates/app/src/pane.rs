@@ -29,6 +29,7 @@ use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
 use trunkr_core::shell::PaneLaunch;
+use trunkr_core::ssh_guard::logged_in;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::timers::CursorBlink;
@@ -39,7 +40,7 @@ use trunkr_pulse::agent_session::{LeftState, Thread};
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
-use trunkr_pulse::title::{rule_status, spinner_title, title_status};
+use trunkr_pulse::title::{claude_topic, rule_status, spinner_title, title_status};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
@@ -399,6 +400,8 @@ pub enum PaneEvent {
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
     Status(PulseInfo),
+    /// Its title says another topic ([`TerminalView::claude_topic`]), or none any more.
+    Topic,
     /// Another program runs in its shell, or none any more ([`TerminalView::command`],
     /// [`TerminalView::ran_program`]).
     Command,
@@ -1205,6 +1208,12 @@ impl TerminalView {
         Some(Bounds::new(at, size(grid.width, cell.size.height)))
     }
 
+    /// Whether its ssh is through the login: tmux has the whole screen, or a session speaks.
+    pub fn logged_in(&self) -> bool {
+        let said = || self.output_tail().is_some_and(|tail| logged_in(&tail));
+        self.terminal.alt_screen() || said()
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
@@ -1548,9 +1557,15 @@ impl TerminalView {
         if !crate::pulse::enabled(cx) {
             return;
         }
-        let title = self.terminal.title();
+        self.titled(self.terminal.title(), cx);
+    }
+
+    pub(crate) fn titled(&mut self, title: Option<String>, cx: &mut Context<Self>) {
         if title == self.title {
             return;
+        }
+        if title.as_deref().and_then(claude_topic) != self.title.as_deref().and_then(claude_topic) {
+            cx.emit(PaneEvent::Topic);
         }
         let spins = title.as_deref().is_some_and(spinner_title);
         // Codex, typed into the pane later, is none of them.
@@ -1574,6 +1589,11 @@ impl TerminalView {
             cx.emit(PaneEvent::Status(info));
             cx.emit(PaneEvent::Command);
         }
+    }
+
+    /// What a Claude Code in this pane works on, by the title it gave the terminal.
+    pub fn claude_topic(&self) -> Option<&str> {
+        self.title.as_deref().and_then(claude_topic)
     }
 
     /// Whether the program in this pane is Codex by its title, whoever reports the status: since

@@ -30,8 +30,8 @@ use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    Button, HoverLook, MarkShape, MenuFamily, MenuItem, Pressed, Size, Tip, cut_text, hovering,
-    hsla, mono_ms, open_dropdown, shadow, ui_font,
+    Button, ButtonVariant, HoverLook, MarkShape, MenuFamily, MenuItem, Pressed, Size, Tip,
+    cut_text, hovering, hsla, mono_ms, open_dropdown, shadow, ui_font,
 };
 
 use super::{ReopenTab, Workspace};
@@ -92,14 +92,15 @@ pub struct Message {
     brief: bool,
     target: Target,
     action: Option<(&'static str, Run)>,
+    or: Option<(&'static str, Run)>,
     key: Option<&'static str>,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
-        let (why, target, action, key) = (None, Target::None, None, None);
-        Message { kind, title, line, why, brief: false, target, action, key }
+        let (why, target, action, or, key) = (None, Target::None, None, None, None);
+        Message { kind, title, line, why, brief: false, target, action, or, key }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -148,6 +149,15 @@ impl Message {
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         Message { action: Some((label, Rc::new(run))), ..self }
+    }
+
+    /// A second button beside [`Self::action`]'s, the quieter of the two.
+    pub(super) fn or(
+        self,
+        label: &'static str,
+        run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Self {
+        Message { or: Some((label, Rc::new(run))), ..self }
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
@@ -278,6 +288,7 @@ impl Workspace {
         card.by_pane = by_pane;
         (card.why, card.brief) = (m.why, m.brief);
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
+        card.or = m.or.map(|(label, run)| (label.to_owned(), run));
         card.key = m.key.map(str::to_owned);
         card.entry = entry;
         cx.notify();
@@ -749,14 +760,14 @@ impl Workspace {
             }))
             .child(div().flex_none().child(mark))
             .child(words)
-            .children(self.message_button(card, cx))
+            .children(self.message_button(card, false, cx))
             .child(self.message_close(card, 0, t, cx))
     }
 
-    /// The button of message `card`.
-    fn message_button(&self, card: &Card<Run>, cx: &mut Context<Self>) -> Option<Button> {
+    /// The button of message `card`, or the quieter one beside it (`or`).
+    fn message_button(&self, card: &Card<Run>, or: bool, cx: &mut Context<Self>) -> Option<Button> {
         let id = card.id;
-        let (label, run) = card.action.as_ref()?;
+        let (label, run) = if or { &card.or } else { &card.action }.as_ref()?;
         let run = run.clone();
         let press = cx.listener(move |ws, _: &Pressed, window, cx| {
             // Not a click on the message too.
@@ -765,8 +776,9 @@ impl Workspace {
                 run(ws, window, cx);
             }
         });
-        let button = Button::new(("message-action", id), label.clone());
-        Some(button.size(Size::Compact).on_press(press))
+        let key = if or { "message-or" } else { "message-action" };
+        let button = Button::new((key, id), label.clone()).size(Size::Compact).on_press(press);
+        Some(if or { button.variant(ButtonVariant::Ghost) } else { button })
     }
 
     /// The × of message `card`.
@@ -880,7 +892,8 @@ impl Workspace {
             .when(!card.stays(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()));
         let line = div().line_clamp(2).text_ellipsis().child(said.clone());
         let line = self.read_whole(card, &said, 2.0, line);
-        let fits = if card.action.is_some() { LINE_FITS_BESIDE } else { LINE_FITS };
+        let fits =
+            if card.action.is_some() && card.or.is_none() { LINE_FITS_BESIDE } else { LINE_FITS };
         let long = said.chars().count() > fits;
         let more: Vec<&str> =
             long.then_some(&*said).into_iter().chain(card.why.as_deref()).collect();
@@ -890,9 +903,15 @@ impl Workspace {
         } else {
             line.flex_1().min_w(px(0.0)).into_any_element()
         };
-        let action = self.message_button(card, cx);
+        let action = self.message_button(card, false, cx);
+        let or = self.message_button(card, true, cx);
         let empty = said.is_empty() && action.is_none();
         let row = || div().flex().items_center().gap(px(8.0));
+        // Two buttons stand under the line, which would have no room beside them.
+        let (beside, under) = match or {
+            Some(or) => (None, Some(row().justify_end().pt(px(4.0)).child(or).children(action))),
+            None => (action, None),
+        };
         let column = self.messages.column.clone();
         let high = gpui::canvas(
             move |area, _, _| column.borrow_mut().drawn(id, area.size.height.into()),
@@ -929,11 +948,13 @@ impl Workspace {
             .child(div().flex().flex_col().flex_1().min_w(px(0.0)).map(|d| {
                 if untitled {
                     let row = row().min_h(px(20.0)).text_color(hsla(t.text));
-                    return d.child(row.child(line).children(action).child(close));
+                    return d.child(row.child(line).children(beside).child(close)).children(under);
                 }
-                d.child(row().h(px(20.0)).child(title).child(close)).when(!empty, |d| {
-                    d.child(row().text_color(hsla(t.text_dim)).child(line).children(action))
-                })
+                d.child(row().h(px(20.0)).child(title).child(close))
+                    .when(!empty, |d| {
+                        d.child(row().text_color(hsla(t.text_dim)).child(line).children(beside))
+                    })
+                    .children(under)
             }));
         // Each message comes in once; a new one about the same pane comes in anew.
         let entrance = SharedString::from(format!("message-in-{id}-{}", card.at));

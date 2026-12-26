@@ -351,11 +351,13 @@ impl Workspace {
     }
 
     /// Pane `pane` started: a name that was about a conversation holds only where that one goes on.
-    /// `attached`: its program ran on, and its conversation is not over because it is not known.
+    /// `attached`: its program ran on, and its conversation is not over because it is not known. Nor is
+    /// one on a server, whose terminal says itself what became of it.
     pub(super) fn name_at_start(&mut self, pane: PaneId, attached: bool, cx: &mut Context<Self>) {
         let Some(p) = self.panes.get(&pane) else { return };
-        let on = p.agent.remembered.as_ref().map(|thread| thread.id.clone());
-        if on.is_some() || !attached {
+        let on = p.agent.conversation().map(|(_, id)| id);
+        let there = p.launch.ssh_session.is_some();
+        if on.is_some() || !attached && !there {
             self.name_is_about(pane, on.as_deref());
         }
         self.look_for_title(pane, cx);
@@ -394,10 +396,10 @@ impl Workspace {
     /// or that conversation's agent did. Whether its name changed.
     pub(super) fn name_from_title(&mut self, pane: PaneId) -> bool {
         let Some(agent) = self.panes.get(&pane).map(|p| &p.agent) else { return false };
-        let Some((thread, title)) = agent.remembered.as_ref().zip(agent.title.as_deref()) else {
+        let Some(((_, sid), title)) = agent.conversation().zip(agent.title.as_deref()) else {
             return false;
         };
-        let (Some(name), sid) = (title_pane_name(title), thread.id.clone()) else { return false };
+        let Some(name) = title_pane_name(title) else { return false };
         let Some(leaf) = self.leaf(pane) else { return false };
         let given = given_name(leaf);
         let agents = given.is_some() && layout::named_by(leaf) == Some("agent");

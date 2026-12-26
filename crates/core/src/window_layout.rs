@@ -44,7 +44,7 @@ impl Block {
             Block::Workspaces => "Projects",
             Block::Memory => "Memory",
             Block::Files => "Files",
-            Block::Sftp => "SFTP",
+            Block::Sftp => crate::sftp::NAME,
             Block::Forwards => "Port forwards",
             Block::Prompts => "Prompts",
         }

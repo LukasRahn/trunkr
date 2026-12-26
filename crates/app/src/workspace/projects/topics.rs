@@ -34,17 +34,17 @@ impl Workspace {
     /// The conversations in the panes, the one that began first first.
     fn workers(&self) -> Vec<Worker> {
         let worker = |(&pane, p): (&_, &crate::workspace::Pane)| {
-            let thread = p.agent.remembered.as_ref().filter(|_| p.launch.ssh.is_none())?;
+            let of = p.agent.conversation()?;
             let (since, folder) = p.agent.began.as_ref()?;
             let leaf = self.leaf(pane);
             let own = leaf.filter(|leaf| named_by(leaf) == Some("agent"));
-            let own = own.filter(|leaf| named_in(leaf).is_none_or(|about| about == thread.id));
+            let own = own.filter(|leaf| named_in(leaf).is_none_or(|about| about == of.1));
             let own = own.and_then(given_name).map(|name| (name.to_owned(), true));
             let titled = || Some((topic_name(p.agent.title.as_deref()?)?, false));
             Some(Worker {
                 since: *since,
                 folder: folder.to_string_lossy().into_owned(),
-                of: (thread.agent.name().to_owned(), thread.id.clone()),
+                of,
                 topic: own.or_else(titled),
             })
         };

@@ -284,6 +284,42 @@ fn auth_failed(evidence: Evidence, connected_ms: u64) -> bool {
         .any(|shape| line.contains(shape))
 }
 
+/// Whether `why` says that ssh never got as far as a session.
+pub fn is_before_login(why: ExitReason) -> bool {
+    use ExitReason::*;
+    why.is_auth() || matches!(why, Timeout | Refused | Unresolved | Unreachable)
+}
+
+/// Why a server could not be connected to, in a sentence about it: `line` is what ssh said last, whose
+/// port it names. `None`: nobody knows.
+pub fn why_not(evidence: Evidence, line: Option<&str>) -> Option<String> {
+    let why = match evidence {
+        Evidence::Log(why) => why,
+        Evidence::Screen(line) => line.and_then(exit_reason_from_log),
+    };
+    let port = line.and_then(connect_port).map(|port| format!(" on port {port}"));
+    let port = port.unwrap_or_default();
+    Some(match why? {
+        ExitReason::Refused => format!("It refused the connection{port}"),
+        ExitReason::Timeout | ExitReason::ServerUnresponsive => format!("It did not answer{port}"),
+        ExitReason::Unresolved => "There is no computer with this address".into(),
+        ExitReason::Unreachable => "It cannot be reached from this network".into(),
+        ExitReason::Auth | ExitReason::TooManyAuth => "It did not accept the login".into(),
+        ExitReason::HostKey => "Its key is not the one known here, or was not accepted".into(),
+        ExitReason::Reset
+        | ExitReason::BrokenPipe
+        | ExitReason::ClosedByRemote
+        | ExitReason::Closed => "It closed the connection".into(),
+    })
+}
+
+/// The port in `ssh: connect to host <host> port <n>: <error>`.
+fn connect_port(line: &str) -> Option<&str> {
+    connect_error(line)?;
+    let (target, _) = line.strip_prefix("ssh: connect to host ")?.split_once(": ")?;
+    Some(target.rsplit_once(" port ")?.1)
+}
+
 /// What an SSH pane says that does not connect again by itself.
 pub fn ended_message(stopped: Stopped, evidence: Evidence) -> String {
     let why = match evidence {
@@ -301,6 +337,26 @@ pub fn ended_message(stopped: Stopped, evidence: Evidence) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_connect_says_why_in_a_sentence() {
+        let says = |line: &str| {
+            let on_screen = why_not(Evidence::Screen(Some(line)), Some(line));
+            let log = Evidence::Log(exit_reason_from_log(line));
+            assert_eq!(why_not(log, Some(line)), on_screen, "{line}");
+            on_screen
+        };
+        let refused = "ssh: connect to host build.example port 22: Connection refused";
+        assert_eq!(says(refused).unwrap(), "It refused the connection on port 22");
+        let silent = "ssh: connect to host 10.0.0.7 port 2222: Connection timed out";
+        assert_eq!(says(silent).unwrap(), "It did not answer on port 2222");
+        let denied = "me@build.example: Permission denied (publickey,password).";
+        assert_eq!(says(denied).unwrap(), "It did not accept the login");
+        assert_eq!(says("make: *** [all] Error 2"), None);
+        // The screen shows another line than ssh's own log.
+        let log = Evidence::Log(Some(ExitReason::Refused));
+        assert_eq!(why_not(log, Some("me@box:~$")).unwrap(), "It refused the connection");
+    }
 
     /// No relay, and nothing on the screen.
     const NO_LINE: Evidence<'static> = Evidence::Screen(None);

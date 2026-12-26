@@ -326,6 +326,8 @@ struct Pane {
     /// Where its saved SSH profile connected as it started (`ssh::connection_of`): an image is
     /// pasted to that host only while the profile still connects so (#764).
     ssh_connection: Option<serde_json::Value>,
+    /// Its ssh is through the login ([`Workspace::look_for_logins`]).
+    logged_in: bool,
     /// Why this pane did not start, or this SSH pane connect ([`Shell::start_pane`]).
     refusal: Option<String>,
     /// When its shell (its connection) started.
@@ -341,6 +343,14 @@ struct Pane {
 }
 
 impl Pane {
+    /// The SSH profile it is on, if it is on a saved one.
+    fn server(&self) -> Option<String> {
+        match trunkr_core::ssh::SshRef::from_json(self.launch.ssh.as_ref()?)? {
+            trunkr_core::ssh::SshRef::Profile { id } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The server it is called after while nobody named it.
     fn named_after(&self) -> Option<&str> {
         named_after(&self.launch, self.ssh_label.as_deref())
@@ -1177,14 +1187,16 @@ impl Workspace {
         }
     }
 
-    /// The documents with unsaved changes a quit would lose: the file in Files, the note being
-    /// edited in Memory and the file in the SFTP window's editor, which goes with the app (#856).
+    /// What has unsaved changes a quit would lose: the file in Files, the note being edited in Memory,
+    /// the file in the SFTP window's editor, which goes with the app (#856), and the port forward
+    /// open in Settings.
     fn unsaved_docs(&self, cx: &gpui::App) -> Vec<String> {
         let file = self.files.as_ref().and_then(|files| files.read(cx).unsaved(cx));
         let note = self.memory.as_ref().and_then(|memory| memory.read(cx).unsaved(cx));
         let sftp = self.sftp_window().and_then(|w| w.read(cx).ok()?.unsaved(cx));
         let placed = self.sftp_view.as_ref().and_then(|v| v.read(cx).unsaved(cx));
-        file.into_iter().chain(note).chain(sftp).chain(placed).collect()
+        let forward = self.unsaved_forward(cx);
+        file.into_iter().chain(note).chain(sftp).chain(placed).chain(forward).collect()
     }
 
     /// The window's × or Alt+F4: where it ends something that runs, or loses an unsaved document
@@ -1559,6 +1571,7 @@ impl Workspace {
             limit: limits::PaneLimit::default(),
             ssh_label,
             ssh_connection,
+            logged_in: false,
             refusal,
             started,
             held: held.clone(),
@@ -1613,6 +1626,7 @@ impl Workspace {
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
             PaneEvent::FirstOutput => this.end_boot(cx),
             PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),
+            PaneEvent::Topic => this.title_there(id, cx),
             PaneEvent::Command => cx.notify(),
             PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
             PaneEvent::OpenPath { workspace, rel, line, col } => {
@@ -2128,17 +2142,33 @@ impl Workspace {
 
     /// The picker's SSH row: a tab of its own with one pane on that target, in the home folder.
     fn open_ssh(&mut self, action: &OpenSsh, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_servers("", &[(action.target.clone(), action.name.clone())], window, cx);
+    }
+
+    /// A tab with a pane on each of `targets` (a leaf's `ssh`, and its name), called `title`; without
+    /// one it goes by its pane, which goes by its server.
+    fn open_servers(
+        &mut self,
+        title: &str,
+        targets: &[(serde_json::Value, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use trunkr_core::wizard::{Cells, apply_ssh_group, slice_cells};
         let before = self.tabs.active_index();
-        let mut cell = serde_json::Map::new();
-        cell.insert("ssh".into(), action.target.clone());
+        let (rows, cols, cells) = apply_ssh_group(&Cells::default(), targets);
+        let mut cells = slice_cells(&cells, rows, cols);
         if let Some(home) = trunkr_config::paths::home_dir() {
-            cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
+            for cell in cells.iter_mut().flatten() {
+                cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
+            }
         }
         // It belongs where the user is; its folder is the server's.
         let place = self.chosen_place();
-        let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
-        // The pane goes by its server, and the tab by its pane.
-        self.tabs.untitle(self.tabs.active_index());
+        let Some(ids) = self.tabs.open_grid_tab(title, rows, cols, &cells) else { return };
+        if title.is_empty() {
+            self.tabs.untitle(self.tabs.active_index());
+        }
         self.tabs.set_place(self.tabs.active_index(), place);
         self.start_tab(ids, HashMap::new(), None, before, window, cx);
     }

@@ -22,7 +22,7 @@
 //! - The server never gets the pane's way to the app (the helper, the pipe, the token), by today's
 //!   names or the former ones: it is a program of someone else's.
 //! - A server from a list runs as its list names it, and with its own keys alone: the project has no
-//!   say in what npx runs, a server with a key starts outside the project
+//!   say in what npx runs, a server with a key starts in a folder of its own
 //!   ([`trunkr_core::mcp_library::spawn_reply`]), and the key of the agent's account stays with the
 //!   agent.
 //! - No program is taken from the folder a server starts in because it has the name of one.
@@ -122,13 +122,13 @@ fn brings_node(cwd: &Path) -> bool {
 }
 
 /// The server's process, not yet started: found on the pane's `PATH`, with its variables, without
-/// the pane's way to the app. `listed` and `folder`: as [`Spawn::Program`] has them.
+/// the pane's way to the app. `listed`, `folder` and `aside`: as [`Spawn::Program`] has them.
 fn command(
     program: &str,
     args: &[String],
     env: &[(String, String)],
     listed: bool,
-    folder: Option<&str>,
+    (folder, aside): (Option<&str>, Option<&str>),
 ) -> Result<Command, String> {
     let path = std::env::var("PATH").unwrap_or_default();
     let found =
@@ -154,7 +154,8 @@ fn command(
             eprintln!(
                 "Trunkr: this folder has a node of its own, so the server starts outside it."
             );
-            cmd.current_dir(empty);
+            // An app from before this helper names none.
+            cmd.current_dir(aside.unwrap_or(empty));
         }
     }
     if let Some(folder) = folder {
@@ -181,8 +182,8 @@ fn tell_failed(id: &str, why: &str) {
 pub fn run(id: &str) -> ExitCode {
     let told = asked(&spawn_args(id)).and_then(|told| told.ok_or_else(|| UNREACHABLE.into()));
     let ran = match told {
-        Ok(Spawn::Program { command: program, args, env, listed, folder }) => {
-            command(&program, &args, &env, listed, folder.as_deref())
+        Ok(Spawn::Program { command: program, args, env, listed, folder, aside }) => {
+            command(&program, &args, &env, listed, (folder.as_deref(), aside.as_deref()))
                 .and_then(|mut cmd| become_it(&mut cmd))
         }
         Ok(Spawn::Http { url, headers, until }) => {

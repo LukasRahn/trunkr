@@ -195,6 +195,8 @@ pub struct Card<A> {
     /// It happened by itself and needs nothing: a look is enough.
     pub brief: bool,
     pub action: Option<(String, A)>,
+    /// A second, quieter button beside it.
+    pub or: Option<(String, A)>,
     /// Shows until [`Stack::drop_key`] or its ×: what it says still holds.
     pub key: Option<String>,
     /// Its row in the bell.
@@ -208,7 +210,7 @@ impl<A> Card<A> {
     pub fn new(kind: Kind, target: Target, title: &str, line: &str) -> Self {
         let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
         let clock = HoldClock::default();
-        let (why, action, key, entry) = (None, None, None, None);
+        let (why, action, or, key, entry) = (None, None, None, None, None);
         let (by_pane, brief) = (false, false);
         Card {
             id: 0,
@@ -220,6 +222,7 @@ impl<A> Card<A> {
             why,
             brief,
             action,
+            or,
             key,
             entry,
             at: 0,

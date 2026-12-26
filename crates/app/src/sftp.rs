@@ -59,7 +59,7 @@ pub struct OpenSftpTest {
 }
 
 /// The window's title.
-const TITLE: &str = "SFTP browser \u{2014} Trunkr";
+const TITLE: &str = "Copy files \u{2014} Trunkr";
 /// The window's smallest size, which it also opens at on a small screen.
 const MIN_SIZE: (f32, f32) = (720.0, 420.0);
 /// How often the window looks for questions and transfer progress.
@@ -234,7 +234,7 @@ impl Workspace {
             Ok(handle) => self.set_sftp_window(Some(handle)),
             Err(e) => {
                 log::error!("the SFTP window did not open: {e:#}");
-                self.say(Message::failed("SFTP browser", "Its window did not open"), cx);
+                self.say(Message::failed(trunkr_core::sftp::NAME, "Its window did not open"), cx);
             }
         }
     }
@@ -835,7 +835,7 @@ impl Render for SftpWindow {
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(crate::icons::mark(16.0))
-            .child("SFTP browser");
+            .child(trunkr_core::sftp::NAME);
         // In a window of its own the two sides are cards on the ground, as the panes are; in a pane
         // they are the pane's, the ground between them. Cached: a transfer's tick draws the transfer
         // rows again, not every row of both sides (#416).

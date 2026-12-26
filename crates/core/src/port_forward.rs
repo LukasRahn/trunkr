@@ -198,39 +198,57 @@ fn port_of(v: Option<&Value>) -> Option<u16> {
 
 /// A stored forward, checked as untrusted, or why it does not run (short, for its row).
 pub fn parse(v: &Value) -> Result<PortForward, String> {
+    check(v).map_err(|(_, why)| why)
+}
+
+/// [`parse`], and the field of the editor that is wrong, where it is one.
+pub fn check(v: &Value) -> Result<PortForward, (Option<Field>, String)> {
+    let at = |field: Field, why: &str| (Some(field), why.to_owned());
+    let broken = |why: &str| (None, why.to_owned());
     let text = |key: &str| v.get(key).and_then(Value::as_str);
     let id = text("id").filter(|id| {
         (1..=ID_MAX).contains(&id.len())
             && id.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
     });
-    let id = id.ok_or("Broken entry")?.to_owned();
-    let name = text("name").ok_or("Enter a name")?;
+    let id = id.ok_or_else(|| broken("Broken entry"))?.to_owned();
+    let name = text("name").unwrap_or_default();
     if name.is_empty() {
-        return Err("Enter a name".into());
+        return Err(at(Field::Name, "Enter a name"));
     }
     if name.chars().count() > NAME_MAX {
-        return Err("Name is too long".into());
+        return Err(at(Field::Name, "Name is too long"));
     }
     if name.chars().any(char::is_control) {
-        return Err("Name must not contain control characters".into());
+        return Err(at(Field::Name, "Name must not contain control characters"));
     }
-    let kind = text("kind").and_then(Kind::named).ok_or("Unknown kind")?;
-    let port = port_of(v.get("port")).ok_or(PORT_RANGE)?;
+    let kind = text("kind").and_then(Kind::named).ok_or_else(|| broken("Unknown kind"))?;
+    let port = port_of(v.get("port")).ok_or_else(|| at(Field::Port, PORT_RANGE))?;
     let (host, host_port) = match kind {
         Kind::Socks => {
             if v.get("host").is_some() || v.get("hostPort").is_some() {
-                return Err("SOCKS has no target".into());
+                return Err(broken("SOCKS has no target"));
             }
             (None, None)
         }
         Kind::Local | Kind::Remote => {
-            let host = text("host").filter(|h| parse_target(&format!("{h}:1")).is_some());
-            let host = host.ok_or("Not a host name")?.to_owned();
-            (Some(host), Some(port_of(v.get("hostPort")).ok_or(PORT_RANGE)?))
+            let host = text("host").unwrap_or_default();
+            if host.is_empty() {
+                return Err(at(Field::Host, "Enter a target, for example localhost"));
+            }
+            if parse_target(&format!("{host}:1")).is_none() {
+                return Err(at(Field::Host, "Not a host name"));
+            }
+            let host_port = port_of(v.get("hostPort")).ok_or_else(|| {
+                let empty = v.get("hostPort").is_none_or(|port| port == "");
+                let why =
+                    if empty { "Enter the target's port, for example 5432" } else { PORT_RANGE };
+                at(Field::HostPort, why)
+            })?;
+            (Some(host.to_owned()), Some(host_port))
         }
     };
     let ssh = match v.get("ssh").and_then(SshRef::from_json) {
-        Some(SshRef::Adhoc(_)) | None => return Err(NO_SERVER.into()),
+        Some(SshRef::Adhoc(_)) | None => return Err(at(Field::Server, NO_SERVER)),
         Some(r) => r,
     };
     Ok(PortForward { id, name: name.to_owned(), kind, port, host, host_port, ssh })
@@ -492,9 +510,10 @@ pub enum Part {
     Third,
 }
 
-/// A field of the editor that belongs to a part of the picture.
+/// A field of the editor. All but the name belong to a part of the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
+    Name,
     Port,
     Server,
     Host,
@@ -577,6 +596,7 @@ pub fn scene(kind: Kind, port: &str, host: &str, host_port: &str) -> Scene {
 /// The part of the picture `field` belongs to; `host` is the target as typed.
 pub fn part_of(kind: Kind, field: Field, host: &str) -> Option<Part> {
     Some(match (kind, field) {
+        (_, Field::Name) => return None,
         (_, Field::Server) => Part::Server,
         (Kind::Local | Kind::Socks, Field::Port) => Part::Pc,
         (Kind::Local, Field::Host | Field::HostPort) if names_itself(host) => Part::ServerTag,

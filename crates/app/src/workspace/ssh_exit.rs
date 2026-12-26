@@ -2,6 +2,7 @@
 //! Restart. An SSH pane says why and offers Reconnect; a keep-alive one reconnects by itself after
 //! a backoff (`trunkr_core::ssh_reconnect`), and tmux makes that lossless.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -15,9 +16,10 @@ use trunkr_core::projects::Place;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
-use trunkr_core::ssh_guard::{last_visible_line, left_tmux};
+use trunkr_core::ssh_guard::{last_visible_line, left_tmux, logged_in};
 use trunkr_core::ssh_reconnect::{
-    Decision, Evidence, Reconnect, Stopped, ended_message, exit_reason_from_log,
+    Decision, Evidence, Reconnect, STABLE_MS, Stopped, ended_message, exit_reason_from_log,
+    is_before_login, why_not,
 };
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Button, ButtonVariant, Tip, hsla};
@@ -25,9 +27,15 @@ use trunkr_ui::{Button, ButtonVariant, Tip, hsla};
 use super::pulse::PanePulse;
 use super::{Message, Workspace};
 use crate::pane::TerminalView;
+use crate::servers;
 
 /// An SSH pane's status once no reconnect follows.
 const DISCONNECTED: &str = "Disconnected";
+/// The same where no login ever succeeded in the pane.
+const NEVER_CONNECTED: &str = "Not connected";
+/// What a pane that never connected offers, and the message about it.
+const TRY_AGAIN: &str = "Try again";
+const EDIT_SERVER: &str = "Edit server\u{2026}";
 /// How often a new connection is looked at for its first lines, and how long at most.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const LOOKS: usize = 240;
@@ -36,6 +44,10 @@ const LOOKS: usize = 240;
 pub(super) struct Ended {
     /// The reason ssh left on the screen, for the message's tooltip.
     detail: Option<String>,
+    /// No login succeeded in the pane so far: nothing was lost.
+    never: bool,
+    /// It never connected to a saved server, whose entry may be wrong.
+    edit: bool,
     state: EndedState,
 }
 
@@ -55,6 +67,8 @@ enum EndedState {
 pub(super) struct SshPaneState {
     ladder: Reconnect,
     pub(super) ended: Option<Ended>,
+    /// A login succeeded in it.
+    was_in: bool,
     /// Its shell on the server ended: nothing of it runs on there.
     pub(super) over: bool,
     /// What the user has seen and heard of its agent, whose session runs on on the server: the
@@ -67,7 +81,7 @@ pub(super) struct SshPaneState {
 
 impl Workspace {
     /// Pane `id`'s local shell exited: the pane stays and says so, with Restart. One that never
-    /// started says why, with Retry, as an SSH pane that never connected does.
+    /// started says why, with Try again, as an SSH pane that never connected does.
     pub(super) fn shell_exited(&mut self, id: PaneId, cx: &mut Context<Self>) {
         // No output is coming from it: a session of panes that ended must not wait out the boot
         // screen's watchdog.
@@ -81,7 +95,8 @@ impl Workspace {
                 (EndedState::Exited { code }, exited_label(code))
             }
         };
-        self.ssh_panes.entry(id).or_default().ended = Some(Ended { detail: None, state });
+        let ended = Some(Ended { state, ..Ended::by_user() });
+        self.ssh_panes.entry(id).or_default().ended = ended;
         self.mark_ended(id, &label, cx);
         cx.notify();
     }
@@ -118,6 +133,8 @@ impl Workspace {
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let connected_ms = pane.started.elapsed().as_millis() as u64;
         let reason = last_visible_line(&tail).filter(|_| code != Some(0));
+        let was_in = pane.logged_in || logged_in(&tail);
+        let edit = pane.server().is_some_and(|server| servers::name(&server, cx).is_some());
         let keep_alive = keeps_alive(&pane.launch, &crate::config::list(cx, "sshProfiles"));
         let known = keep_alive.then(|| std::mem::take(&mut pane.pulse));
         // ssh's own stderr when the relay captured it, else the screen. The screen's line stays
@@ -130,23 +147,35 @@ impl Workspace {
         let entry = self.ssh_panes.entry(id).or_default();
         entry.known = known;
         entry.over = code == Some(0) && !left_tmux(&tail);
+        entry.was_in |= was_in;
         // It never connected: it says why and waits for the button.
         if let Some(message) = refusal {
+            let (never, label) = match entry.was_in {
+                true => (false, DISCONNECTED),
+                false => (true, NEVER_CONNECTED),
+            };
             let state = EndedState::Stopped { message, retry: true };
-            entry.ended = Some(Ended { detail: None, state });
-            self.mark_ended(id, DISCONNECTED, cx);
+            entry.ended = Some(Ended { detail: None, never, edit, state });
+            self.mark_ended(id, label, cx);
             cx.notify();
             return;
         }
         // No code: its holder ended with it (End all, #805). The user ended it, so it neither
         // reconnects by itself nor shows a code.
         let Some(code) = code else {
-            let state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
-            entry.ended = Some(Ended { detail: None, state });
+            entry.ended = Some(Ended::by_user());
             self.mark_ended(id, DISCONNECTED, cx);
             cx.notify();
             return;
         };
+        // A session may look like none, but not for long, and not with an end like these.
+        let refused = match evidence {
+            Evidence::Log(why) => why,
+            Evidence::Screen(line) => line.and_then(exit_reason_from_log),
+        };
+        let early = connected_ms < STABLE_MS || refused.is_some_and(is_before_login);
+        let never = !entry.was_in && code != 0 && early;
+        let why = never.then(|| why_not(evidence, reason.as_deref())).flatten();
         let decision = if keep_alive {
             entry.ladder.on_exit(code, evidence, connected_ms)
         } else {
@@ -155,38 +184,35 @@ impl Workspace {
         let state = match decision {
             Decision::Retry { delay_s, state, .. } => {
                 entry.ladder = state;
-                // Not tied to a window: the pane may dock back or be torn off meanwhile, and its
-                // own window close.
-                let timer = cx.spawn(async move |this, cx| {
-                    // A second at a time, so the countdown moves.
-                    for _ in 0..delay_s {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            return;
-                        }
-                    }
-                    let Ok(at) = this.update(cx, |ws, _| ws.window_of(id)) else { return };
-                    let _ = at.update(cx, |_, window, cx| {
-                        this.update(cx, |ws, cx| ws.restart_ended(id, true, window, cx))
-                    });
-                });
-                let at = Instant::now() + Duration::from_secs(delay_s);
-                EndedState::Waiting { at, _timer: timer }
+                Self::waiting(id, delay_s, cx)
             }
-            Decision::Manual(why) => {
-                EndedState::Stopped { message: ended_message(why, evidence), retry: false }
+            Decision::Manual(stopped) => {
+                // How often it was tried says more than the last reason.
+                let tried = matches!(stopped, Stopped::GaveUp | Stopped::Flapping);
+                let message = why.clone().filter(|_| !tried);
+                let message = message.unwrap_or_else(|| ended_message(stopped, evidence));
+                EndedState::Stopped { message, retry: never }
             }
         };
         // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
-        entry.ended = Some(Ended { detail: reason, state });
+        entry.ended = Some(Ended { detail: reason, never, edit: edit && never, state });
         // One that connects again by itself is no news, nor is the end the user typed. A pane on
         // screen says it itself.
         let seen = self.in_sight(id) || self.looked_at(id, cx);
         if !waiting && code != 0 && !seen {
-            self.say_disconnected(id, cx);
+            match never {
+                true => self.say_never_connected(id, why, edit, cx),
+                false => self.say_disconnected(id, cx),
+            }
         }
-        self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
+        let label = match (waiting, never) {
+            (true, true) => "Connecting\u{2026}",
+            (true, false) => "Reconnecting\u{2026}",
+            (false, true) => NEVER_CONNECTED,
+            (false, false) => DISCONNECTED,
+        };
+        self.mark_ended(id, label, cx);
         cx.notify();
     }
 
@@ -197,16 +223,104 @@ impl Workspace {
         seen.into_iter().for_each(|id| self.messages_over(id, cx));
     }
 
+    /// Pane `id` connects again by itself in `delay_s`. Not tied to a window: the pane may dock back
+    /// or be torn off meanwhile, and its own window close.
+    fn waiting(id: PaneId, delay_s: u64, cx: &mut Context<Self>) -> EndedState {
+        let timer = cx.spawn(async move |this, cx| {
+            // A second at a time, so the countdown moves.
+            for _ in 0..delay_s {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+            let Ok(at) = this.update(cx, |ws, _| ws.window_of(id)) else { return };
+            let _ = at.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| ws.restart_ended(id, true, window, cx))
+            });
+        });
+        EndedState::Waiting { at: Instant::now() + Duration::from_secs(delay_s), _timer: timer }
+    }
+
+    /// Looks at the panes on their way to a server. One that got through the login shows that the
+    /// server answers: Git and Files go along with it, and the panes that wait to connect there do so
+    /// now.
+    pub(crate) fn look_for_logins(&mut self, cx: &mut Context<Self>) {
+        let mut through = Vec::new();
+        for (&id, pane) in &mut self.panes {
+            let ended = self.ssh_panes.get(&id).is_some_and(|state| state.ended.is_some());
+            if pane.launch.ssh.is_none() || pane.logged_in || ended {
+                continue;
+            }
+            pane.logged_in = pane.view.read(cx).logged_in();
+            if pane.logged_in {
+                through.push((id, pane.server()));
+            }
+        }
+        for (id, server) in through {
+            self.ssh_panes.entry(id).or_default().was_in = true;
+            let Some(server) = server else { continue };
+            self.server_answers(&server, cx);
+            if self.servers_in_use().any(|open| open == server) {
+                servers::follow(&server, cx);
+            }
+        }
+    }
+
+    /// The servers a terminal here is logged in to.
+    pub(super) fn servers_logged_in(&self) -> HashSet<String> {
+        let ended = |id| self.ssh_panes.get(id).is_some_and(|state| state.ended.is_some());
+        let through = self.panes.iter().filter(|(id, pane)| pane.logged_in && !ended(id));
+        through.filter_map(|(_, pane)| pane.server()).collect()
+    }
+
+    /// A connection to server `server` came up: the panes that wait for their next try there try now.
+    pub(crate) fn server_answers(&mut self, server: &str, cx: &mut Context<Self>) {
+        for (id, state) in &mut self.ssh_panes {
+            let on_it = self.panes.get(id).and_then(|pane| pane.server());
+            if let Some(ended) = state.ended.as_mut().filter(|_| on_it.as_deref() == Some(server))
+                && matches!(ended.state, EndedState::Waiting { .. })
+            {
+                ended.state = Self::waiting(*id, 0, cx);
+                cx.notify();
+            }
+        }
+    }
+
     /// Names the server and its pane: the user may never have seen that one.
     fn say_disconnected(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        let server = self.panes.get(&id).and_then(|p| p.ssh_label.clone()).unwrap_or_default();
-        let title = format!("Server {} disconnected", visible_name(&server));
+        let title = format!("Server {} disconnected", self.server_label(id));
         let line = self.pane_label(id, cx).to_string();
-        // The pane's own button: Git and Files come back with it.
-        let again = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            ws.press_ended(id, Press::Again, window, cx)
-        };
-        self.say(Message::failed(title, line).pane(id).action("Reconnect", again), cx);
+        self.say(Message::failed(title, line).pane(id).action("Reconnect", Self::again(id)), cx);
+    }
+
+    /// Pane `id` never got through a login, for the reason `why`: what is wrong may be the server's
+    /// entry (`edit`: there is one).
+    fn say_never_connected(
+        &mut self,
+        id: PaneId,
+        why: Option<String>,
+        edit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!("Could not connect to {}", self.server_label(id));
+        let line = why.unwrap_or_else(|| self.pane_label(id, cx).to_string());
+        let mut said = Message::failed(title, line).pane(id).action(TRY_AGAIN, Self::again(id));
+        if edit {
+            said = said
+                .or(EDIT_SERVER, move |ws, window, cx| ws.press_ended(id, Press::Edit, window, cx));
+        }
+        self.say(said, cx);
+    }
+
+    fn server_label(&self, id: PaneId) -> String {
+        let label = self.panes.get(&id).and_then(|p| p.ssh_label.clone());
+        visible_name(&label.unwrap_or_default())
+    }
+
+    /// Pane `id`'s own button: Git and Files come back with it.
+    fn again(id: PaneId) -> impl Fn(&mut Self, &mut Window, &mut Context<Self>) {
+        move |ws, window, cx| ws.press_ended(id, Press::Again, window, cx)
     }
 
     /// Starts pane `id`'s shell or ssh again. `auto`: the ladder's own attempt; a click starts a
@@ -282,8 +396,12 @@ impl Workspace {
     /// pressed one took with it.
     fn stop_reconnect(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ended) = self.ssh_panes.get_mut(&id).and_then(|s| s.ended.as_mut()) {
-            ended.state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
-            self.mark_ended(id, DISCONNECTED, cx);
+            let (label, message) = match ended.never {
+                true => (NEVER_CONNECTED, NEVER_CONNECTED),
+                false => (DISCONNECTED, "Connection ended"),
+            };
+            ended.state = EndedState::Stopped { message: message.into(), retry: ended.never };
+            self.mark_ended(id, label, cx);
         }
         // `window` is the pane's own where it has one.
         match self.panes.get(&id).filter(|_| self.detached.panes.contains_key(&id)) {
@@ -307,7 +425,8 @@ impl Workspace {
                 before.as_ref()?;
                 let to = self.panes.get(&id)?.ssh_label.clone();
                 let to = to.map(|to| format!(" to {to}")).unwrap_or_default();
-                EndedLook { message: format!("Reconnecting{to}\u{2026}"), ..EndedLook::default() }
+                let does = if state.was_in { "Reconnecting" } else { "Connecting" };
+                EndedLook { message: format!("{does}{to}\u{2026}"), ..EndedLook::default() }
             }
         };
         Some(EndedLook { before, ..look })
@@ -323,7 +442,8 @@ impl Workspace {
     ) {
         // Git and Files are cut off with it: they come back with the same button.
         let there = self.panes.get(&id).and_then(|pane| pane.launch.server_place());
-        if let Some(at) = there.filter(|_| press != Press::Stop) {
+        let connects = matches!(press, Press::Now | Press::Again);
+        if let Some(at) = there.filter(|_| connects) {
             self.reach(&Place::here(&at.text(), &at.text()), cx);
         }
         match press {
@@ -334,7 +454,31 @@ impl Workspace {
             }
             Press::Stop => self.stop_reconnect(id, window, cx),
             Press::Again => self.restart_ended(id, false, window, cx),
+            Press::Edit => self.edit_server_of(id, cx),
         }
+    }
+
+    /// The dialog of the server pane `id` is on, in the main window: only there its Test runs.
+    fn edit_server_of(&self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(server) = self.panes.get(&id).and_then(|pane| pane.server()) else { return };
+        let main = self.main_window;
+        cx.defer(move |cx| {
+            let entry = crate::config::list(cx, "sshProfiles").into_iter();
+            let mut entry = entry.filter(|p| p.get("id").and_then(Value::as_str) == Some(&server));
+            let Some(entry) = entry.next() else { return };
+            let _ = main.update(cx, |_, window, cx| {
+                window.activate_window();
+                super::settings::ssh::open_profile(Some(entry), false, window, cx);
+            });
+        });
+    }
+}
+
+impl Ended {
+    /// The user ended it, or what it ran in.
+    fn by_user() -> Ended {
+        let state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
+        Ended { detail: None, never: false, edit: false, state }
     }
 }
 
@@ -353,12 +497,16 @@ fn look_of(ended: &Ended) -> EndedLook {
     let (message, buttons) = match &ended.state {
         EndedState::Waiting { at, .. } => {
             let left = at.saturating_duration_since(Instant::now()).as_secs_f32().ceil();
-            let message = format!("Connection lost. Reconnecting in {left} s");
-            (message, vec![(Press::Now, "Reconnect now"), (Press::Stop, "Stop")])
+            let (message, now) = match ended.never {
+                true => (format!("Could not connect. Next try in {left} s"), "Try now"),
+                false => (format!("Connection lost. Reconnecting in {left} s"), "Reconnect now"),
+            };
+            (message, vec![(Press::Now, now), (Press::Stop, "Stop")])
         }
         EndedState::Stopped { message, retry } => {
-            let label = if *retry { "Retry" } else { "Reconnect" };
-            (message.clone(), vec![(Press::Again, label)])
+            let label = if *retry { TRY_AGAIN } else { "Reconnect" };
+            let edit = ended.edit.then_some((Press::Edit, EDIT_SERVER));
+            (message.clone(), std::iter::once((Press::Again, label)).chain(edit).collect())
         }
         EndedState::Exited { code: Some(code) } => {
             (format!("Exited (code {code})"), vec![(Press::Again, "Restart")])
@@ -384,8 +532,10 @@ enum Press {
     /// "Reconnect now", on a pending attempt.
     Now,
     Stop,
-    /// "Reconnect", "Retry" or "Restart".
+    /// "Reconnect", "Try again" or "Restart".
     Again,
+    /// "Edit server…", where it never connected.
+    Edit,
 }
 
 /// The overlay over an ended pane's screen; its buttons act on `workspace`. It fades in once when
@@ -404,10 +554,11 @@ pub(super) fn render_ssh_ended(
             Press::Now => "ssh-now",
             Press::Stop => "ssh-stop",
             Press::Again => "ssh-again",
+            Press::Edit => "ssh-edit",
         };
         let workspace = workspace.clone();
-        // Giving up is the quiet one of the two.
-        let quiet = press == Press::Stop;
+        // The quiet one of the two.
+        let quiet = matches!(press, Press::Stop | Press::Edit);
         Button::new((key, id), label)
             .variant(if quiet { ButtonVariant::Ghost } else { ButtonVariant::Standard })
             .on_press(move |_, window, cx| {
@@ -501,7 +652,7 @@ mod tests {
     fn a_local_shell_that_exited_says_its_code_and_offers_restart() {
         let mut ws_state = super::SshPaneState::default();
         let state = super::EndedState::Exited { code: Some(130) };
-        ws_state.ended = Some(super::Ended { detail: None, state });
+        ws_state.ended = Some(super::Ended { state, ..super::Ended::by_user() });
         let look = super::look_of(ws_state.ended.as_ref().unwrap());
         assert_eq!(look.message, "Exited (code 130)");
         assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
@@ -513,7 +664,7 @@ mod tests {
     #[test]
     fn a_shell_that_ended_without_a_code_says_session_ended() {
         let state = super::EndedState::Exited { code: None };
-        let look = super::look_of(&super::Ended { detail: None, state });
+        let look = super::look_of(&super::Ended { state, ..super::Ended::by_user() });
         assert_eq!(look.message, "Ended");
         assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
         assert_eq!(super::exited_label(None), "Ended");
@@ -534,6 +685,7 @@ mod tests {
                 let pane = ws.panes.get_mut(&1).unwrap();
                 pane.refusal = None;
                 pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
+                pane.logged_in = true;
                 // With a code, it is a keep-alive pane that reconnects by itself.
                 ws.ssh_ended_with(1, Some(255), String::new(), cx);
             });
@@ -576,7 +728,8 @@ mod tests {
                     pane.refusal = None;
                     pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
                     pane.ssh_label = Some("build".into());
-                    ws.ssh_panes.get_mut(&1).unwrap().ladder = Default::default();
+                    let state = ws.ssh_panes.get_mut(&1).unwrap();
+                    (state.ladder, state.was_in) = (Default::default(), true);
                     ws.ssh_ended_with(1, Some(code), String::new(), cx);
                     let said: Vec<_> = ws.messages().into_iter().map(|(title, _)| title).collect();
                     ws.messages = Default::default();
@@ -591,6 +744,99 @@ mod tests {
         assert_eq!(ends(true, 255, cx), none, "it reconnects");
         assert_eq!(ends(false, 0, cx), none, "the user logged out");
         assert_eq!(ends(false, 255, cx), ["Server build disconnected"], "which one is not said");
+    }
+
+    /// A pane on the server of profile "a", which ended with `tail` on its screen.
+    fn ended_with(
+        view: &gpui::Entity<super::Workspace>,
+        keep_alive: bool,
+        logged_in: bool,
+        tail: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) -> super::EndedLook {
+        let look = cx.update(|_, cx| {
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                let of = |id| json!({"id": id, "name": id, "host": "-x", "keepAlive": keep_alive});
+                c.insert("sshProfiles".into(), json!([of("a"), of("b")]));
+                c
+            });
+            view.update(cx, |ws, cx| {
+                let pane = ws.panes.get_mut(&1).unwrap();
+                (pane.refusal, pane.logged_in) = (None, logged_in);
+                pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
+                pane.ssh_label = Some("build".into());
+                *ws.ssh_panes.entry(1).or_default() = Default::default();
+                ws.messages = Default::default();
+                ws.ssh_ended_with(1, Some(255), tail.into(), cx);
+                ws.ssh_ended_look(1).expect("it says that it ended")
+            })
+        });
+        cx.run_until_parked();
+        look
+    }
+
+    /// A wrong address or port read as a line that dropped: nothing was ever connected.
+    #[gpui::test]
+    fn a_server_that_never_let_one_in_is_not_called_disconnected(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = setup(cx);
+        // Home lies over the pane, which says it itself otherwise.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        let said = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).messages());
+        let labels = |look: &super::EndedLook| {
+            look.buttons.iter().map(|(_, label)| *label).collect::<Vec<_>>()
+        };
+        let refused = "ssh: connect to host build.example port 22: Connection refused\r\n";
+        let look = ended_with(&view, false, false, refused, cx);
+        let why = "It refused the connection on port 22";
+        assert_eq!(said(cx), [("Could not connect to build".to_owned(), why.to_owned())]);
+        assert_eq!(
+            (look.message.as_str(), labels(&look)),
+            (why, vec!["Try again", "Edit server\u{2026}"])
+        );
+        // One that tries on by itself.
+        let look = ended_with(&view, true, false, refused, cx);
+        assert_eq!(look.message, "Could not connect. Next try in 2 s");
+        // After a login it is what it was: a line that dropped.
+        let look = ended_with(&view, false, true, refused, cx);
+        assert_eq!(said(cx)[0].0, "Server build disconnected");
+        assert_eq!(labels(&look), ["Reconnect"]);
+        // Its prompt is the only sign of the login.
+        ended_with(&view, false, false, "me@build:~$ ", cx);
+        assert_eq!(said(cx)[0].0, "Server build disconnected");
+    }
+
+    /// The server was back, Files worked again, and the terminal beside them still counted down.
+    #[gpui::test]
+    fn a_pane_that_waits_tries_at_once_when_its_server_answers(cx: &mut gpui::TestAppContext) {
+        use crate::servers::{Link, Servers};
+        let (view, cx) = setup(cx);
+        cx.update(|window, cx| {
+            Servers::install(window.window_handle().downcast::<super::Workspace>().unwrap(), cx)
+        });
+        let waits = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let look = view.read(cx).ssh_ended_look(1);
+                look.is_some_and(|look| {
+                    look.message.starts_with("Connection lost. Reconnecting in")
+                })
+            })
+        };
+        let answers = |id: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| Servers::fake(id, Link::On, None, cx));
+            cx.run_until_parked();
+        };
+        ended_with(&view, true, true, "", cx);
+        answers("b", cx);
+        assert!(waits(cx), "that is another server");
+        answers("a", cx);
+        assert!(!waits(cx), "it still counts down");
+        // A terminal that got through says the same as the lasting connection.
+        ended_with(&view, true, true, "", cx);
+        assert!(waits(cx));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.server_answers("a", cx)));
+        cx.run_until_parked();
+        assert!(!waits(cx));
     }
 
     #[test]
@@ -776,7 +1022,7 @@ mod tests {
                 let at = std::time::Instant::now();
                 let _timer = gpui::Task::ready(());
                 let state = EndedState::Waiting { at, _timer };
-                let ended = Some(Ended { detail: None, state });
+                let ended = Some(Ended { state, ..Ended::by_user() });
                 ws.ssh_panes.insert(1, SshPaneState { ended, ..SshPaneState::default() });
                 ws.press_ended(1, Press::Stop, window, cx);
                 assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));
@@ -798,7 +1044,8 @@ mod tests {
             view.update(cx, |ws, cx| {
                 let old = ws.panes[&1].view.clone();
                 let before = Some((old, Workspace::until_connected(1, cx)));
-                ws.ssh_panes.insert(1, SshPaneState { before, ..SshPaneState::default() });
+                let was_in = true;
+                ws.ssh_panes.insert(1, SshPaneState { before, was_in, ..SshPaneState::default() });
             })
         });
         cx.update(|_, cx| {
@@ -835,7 +1082,7 @@ mod tests {
         cx.update(|_, cx| {
             let look = view.read(cx).ssh_ended_look(1).expect("no overlay");
             assert_eq!(look.message, "none");
-            assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Retry"]);
+            assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Try again"]);
         });
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
         cx.run_until_parked();
