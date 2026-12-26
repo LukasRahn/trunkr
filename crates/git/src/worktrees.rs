@@ -183,9 +183,6 @@ pub fn removal_needs_force(stderr: &str) -> bool {
     })
 }
 
-/// Whether two names of branches are one file to the system, which is where git keeps a branch.
-const FOLDS: bool = cfg!(any(windows, target_os = "macos"));
-
 /// What the name typed for a new worktree's branch leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Named<'a> {
@@ -200,15 +197,17 @@ pub enum Named<'a> {
     Barred(&'a Branch),
 }
 
-pub fn named<'a>(branches: &'a Branches, name: &str) -> Named<'a> {
+/// `folds`: names that differ only in case are one file there, which is where git keeps a branch
+/// ([`crate::service::Git::folds_case`]).
+pub fn named<'a>(branches: &'a Branches, name: &str, folds: bool) -> Named<'a> {
     let same = |b: &&Branch| b.remote.is_none() && b.name == name;
     let folded = |b: &&Branch| b.remote.is_none() && b.name.to_lowercase() == name.to_lowercase();
     let all = &branches.all;
-    let local = all.iter().find(same).or_else(|| all.iter().find(folded).filter(|_| FOLDS));
+    let local = all.iter().find(same).or_else(|| all.iter().find(folded).filter(|_| folds));
     if let Some(local) = local {
         return local.worktree.as_deref().map_or(Named::Local(local), Named::Open);
     }
-    let fold = |name: &str| if FOLDS { name.to_lowercase() } else { name.to_owned() };
+    let fold = |name: &str| if folds { name.to_lowercase() } else { name.to_owned() };
     let wanted = fold(name);
     let below =
         |one: &str, other: &str| one.strip_prefix(other).is_some_and(|s| s.starts_with('/'));
@@ -237,10 +236,11 @@ pub fn bases(branches: &Branches) -> Vec<&Branch> {
     all
 }
 
-/// Whether no branch, here or on a remote, stands in the way of a new one called `name`.
+/// Whether no branch, here or on a remote, stands in the way of a new one called `name`, also where
+/// names that differ only in case are one.
 pub fn is_free(branches: &Branches, name: &str) -> bool {
     let taken = |b: &Branch| b.name.to_lowercase() == name.to_lowercase();
-    !branches.all.iter().any(taken) && named(branches, name) == Named::New
+    !branches.all.iter().any(taken) && named(branches, name, true) == Named::New
 }
 
 /// The branch of a worktree that has no name yet: `work-1`, `work-2` and so on, the first that is no
@@ -288,15 +288,18 @@ mod tests {
         ];
         let branches = Branches { all, ..Branches::default() };
         let all = &branches.all;
-        assert_eq!(named(&branches, "main"), Named::Open("/repo"));
-        assert_eq!(named(&branches, "Old"), Named::Local(&all[5]));
-        assert_eq!(named(&branches, "fix"), Named::Remote(&all[3]), "origin comes first");
-        assert_eq!(named(&branches, "far"), Named::Remote(&all[4]));
-        assert_eq!(named(&branches, "origin/fix"), Named::New);
-        let folded = if FOLDS { Named::Local(&all[5]) } else { Named::New };
-        assert_eq!(named(&branches, "old"), folded);
-        assert_eq!(named(&branches, "main/x"), Named::Barred(&all[1]));
-        assert_eq!(named(&branches, "main-x"), Named::New);
+        assert_eq!(named(&branches, "main", true), Named::Open("/repo"));
+        assert_eq!(named(&branches, "Old", true), Named::Local(&all[5]));
+        assert_eq!(named(&branches, "fix", true), Named::Remote(&all[3]), "origin comes first");
+        assert_eq!(named(&branches, "far", true), Named::Remote(&all[4]));
+        assert_eq!(named(&branches, "origin/fix", true), Named::New);
+        // By the rule of the disk the repository is on, not of this one.
+        assert_eq!(named(&branches, "old", true), Named::Local(&all[5]));
+        assert_eq!(named(&branches, "old", false), Named::New);
+        assert_eq!(named(&branches, "main/x", true), Named::Barred(&all[1]));
+        assert_eq!(named(&branches, "Main/x", true), Named::Barred(&all[1]));
+        assert_eq!(named(&branches, "Main/x", false), Named::New);
+        assert_eq!(named(&branches, "main-x", true), Named::New);
     }
 
     #[test]

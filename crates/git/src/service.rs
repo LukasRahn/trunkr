@@ -2061,6 +2061,19 @@ mod tests {
     }
 
     #[test]
+    fn git_says_whether_case_tells_two_branches_apart() {
+        let says = |answer: fn() -> Result<Output, Failed>| {
+            let (git, calls) = make(&["/repo"], move |_, _| answer());
+            assert!(!git.folds_case("/untrusted"));
+            let folds = git.folds_case("/repo");
+            assert_eq!(lines(&calls), ["config --type=bool --get core.ignorecase"]);
+            folds
+        };
+        assert!(says(|| ok("true\n")));
+        assert!(!says(|| ok("false\n")) && !says(|| fail(1, "")));
+    }
+
+    #[test]
     fn a_git_without_z_still_lists_its_worktrees() {
         let (git, calls) = make(&["/repo"], |args, cwd| match args {
             ["worktree", "list", "--porcelain", "-z"] => fail(129, "error: unknown switch `z'"),
