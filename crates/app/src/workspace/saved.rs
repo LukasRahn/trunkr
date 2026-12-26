@@ -185,7 +185,7 @@ impl Workspace {
             })
             .collect();
         // On a server every pane says itself where it runs.
-        let here = Some(root.as_str()).filter(|_| there.is_none());
+        let here = there.is_none().then_some(root.as_str());
         if self.start_tab(opened, here, before, window, cx).is_empty() {
             return;
         }
@@ -719,7 +719,7 @@ impl Workspace {
         // Saved before the shells start: they take the entry's command from it. It fits: asked above.
         let folder = c.folder.clone();
         let _ = add_saved(&w, &folder, cx);
-        let here = Some(folder.as_str()).filter(|_| there.is_none());
+        let here = there.is_none().then_some(folder.as_str());
         let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.start_tab(opened, here, before, window, cx)
         };

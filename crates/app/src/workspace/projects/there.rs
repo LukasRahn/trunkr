@@ -105,7 +105,7 @@ impl There {
 /// Which command of `def` a login shell found among `found`. `None`: it is not there.
 fn command_of(def: &AgentDef, found: &[String]) -> Option<&'static str> {
     let there = |command: &&str| found.iter().any(|found| found == command);
-    let command = def.commands.iter().copied().find(|command| there(&command))?;
+    let command = def.commands.iter().copied().find(|command| there(command))?;
     def.needs.is_none_or(|needs| there(&needs)).then_some(command)
 }
 
