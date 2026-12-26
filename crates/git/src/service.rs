@@ -1588,7 +1588,7 @@ mod tests {
         assert_eq!(git.repo_at("/repo"), Err(NoRepo::Untrusted { root: "/repo".into() }));
         assert_eq!(add_to(&git, "feat"), Err(UNTRUSTED_ACTION_MESSAGE.into()));
         let at = RepoAt { disk: Disk::Server("p1".into()), ..at_repo() };
-        assert_eq!(git.operation(&at), None);
+        assert_eq!(git.operation(&at), Err(UNTRUSTED_ACTION_MESSAGE.into()));
         assert!(only(&calls, "").iter().all(|line| *line == ROOT_PROBE.join(" ")));
 
         assert!(git.trust_root("/repo"));

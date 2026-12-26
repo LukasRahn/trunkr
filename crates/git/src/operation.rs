@@ -21,6 +21,8 @@ const MAX_FILE: u64 = 1 << 20;
 const MARKS: [[u8; 8]; 2] = [*b"<<<<<<< ", *b">>>>>>> "];
 
 const MOVED_ON: &str = "This moved on. Look again";
+/// The step ran, and whether it is over nobody said.
+pub(crate) const UNCHECKED: &str = "Could not check. Look again";
 const FILE_MOVED: &str = "This file changed. Look again";
 const EMPTY: &str = "Nothing is left of this commit. Skip it";
 
@@ -237,20 +239,24 @@ pub fn merge_message(at: &RepoAt) -> Option<String> {
 }
 
 impl Git {
-    /// The operation open in the checkout `at`: on a server git says it, which takes a call.
-    pub fn operation(&self, at: &RepoAt) -> Option<Operation> {
+    /// The operation open in the checkout `at`: on a server git says it, which takes a call. `Err`: it
+    /// did not say, so there may be one.
+    pub fn operation(&self, at: &RepoAt) -> Result<Option<Operation>, String> {
         if at.disk == Disk::Here {
-            return read(&at.git_dir);
+            return Ok(read(&at.git_dir));
         }
-        self.gate(&at.root).ok()?;
-        let out = self.run(&Call::new(&SAID, &at.root, &SCAN)).ok()?;
-        said(&out.stdout).filter(|_| out.code == 0)
+        self.gate(&at.root)?;
+        let out = self.run(&Call::new(&SAID, &at.root, &SCAN)).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git status failed"));
+        }
+        Ok(said(&out.stdout))
     }
 
     /// Takes the operation `shown` one step on, over or back, if it is still where it was.
     pub fn go(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        let still = || match self.operation(at) {
+        let still = || match self.operation(at)? {
             Some(now) if now == *shown => Ok(()),
             _ => Err(MOVED_ON.to_owned()),
         };
@@ -265,7 +271,7 @@ impl Git {
         let args = [command, how];
         let call = Call::new(&args, &at.root, &HOOKS);
         let out = self.write_while(&call, still)?.map_err(not_run)?;
-        match self.operation(at) {
+        match self.operation(at).map_err(|_| UNCHECKED)? {
             None => Ok(Ended::Done),
             // At the next commit.
             Some(now) if now != *shown => Ok(Ended::Stopped(self.why_stopped(at, &out))),

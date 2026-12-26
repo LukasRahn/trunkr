@@ -459,7 +459,7 @@ impl Git {
             return Err(STAGED_MOVED.into());
         }
         // A merge has something to say even when it changes no file.
-        let merging = self.operation(at).is_some();
+        let merging = self.operation(at)?.is_some();
         if !amend && !merging && !now.entries.iter().any(Entry::is_staged) {
             return Err("Nothing is staged".into());
         }
@@ -517,7 +517,7 @@ impl Git {
         if message.trim().is_empty() {
             return Err("Write a message first".into());
         }
-        if let Some(open) = self.operation(at).filter(|open| open.kind != Kind::Merge) {
+        if let Some(open) = self.operation(at)?.filter(|open| open.kind != Kind::Merge) {
             return Err(open.kind.finish_first().into());
         }
         let now = self.changes(at, watch)?;

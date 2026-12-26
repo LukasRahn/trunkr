@@ -6,6 +6,7 @@
 //! never from the remote's default branch.
 
 use crate::changes::BRANCH_MOVED;
+use crate::operation::UNCHECKED;
 use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
 
@@ -456,7 +457,7 @@ impl Git {
 
     fn join(&self, at: &RepoAt, branch: &str, args: &[&str]) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        let still = || match self.operation(at) {
+        let still = || match self.operation(at)? {
             Some(open) => Err(open.kind.finish_first().into()),
             None => self.still_on(at, branch),
         };
@@ -465,7 +466,7 @@ impl Git {
         if out.code == 0 {
             return Ok(Ended::Done);
         }
-        if self.operation(at).is_none() {
+        if self.operation(at).map_err(|_| UNCHECKED)?.is_none() {
             return Err(why(&out.stderr, &format!("git {} failed", args[0])));
         }
         Ok(Ended::Stopped(self.why_stopped(at, &out)))

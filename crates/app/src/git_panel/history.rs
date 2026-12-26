@@ -30,7 +30,7 @@ use trunkr_git::history::{
     rest_of,
 };
 use trunkr_git::run::Watch;
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     Button, MenuFamily, MenuItem, Pressed, ReadText, Size, Tip, UniformScroll, chrome, cut_text,
     flash, flash_refused, hsla, open_dropdown, open_menu, rpx,
@@ -487,6 +487,19 @@ impl History {
             }
         })
         .detach();
+    }
+
+    /// The status was read: a ref may have moved that it says nothing of. A server has no disk to look
+    /// at, so its git is asked.
+    pub(super) fn follow_status(&mut self, cx: &mut Context<Self>) {
+        match &self.here {
+            Some(here) if here.at.disk != Disk::Here => {
+                if !self.reading {
+                    self.look(cx);
+                }
+            }
+            _ => self.check(cx),
+        }
     }
 
     /// Reads the refs, and the commits when these moved.
