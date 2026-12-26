@@ -563,11 +563,17 @@ fn counts_down(card: &Card) -> bool {
     matches!(card, Card::ClosePane { command: Some(_), .. })
 }
 
-/// A notice's title with the whole seconds it has `left` (#951).
+/// The whole seconds a notice has `left` (#951): "8 s".
+fn seconds(left: Duration) -> String {
+    format!("{} s", left.as_millis().div_ceil(1000))
+}
+
+/// A notice's title with the time it has `left` (#951).
 fn notice_title(card: &Card, left: Duration) -> String {
-    let secs = left.as_millis().div_ceil(1000);
     match card {
-        Card::ClosePane { name, .. } => format!("Pane {} closes in {secs} s", visible_name(name)),
+        Card::ClosePane { name, .. } => {
+            format!("Pane {} closes in {}", visible_name(name), seconds(left))
+        }
         _ => card_text(card).0,
     }
 }
@@ -1758,31 +1764,25 @@ impl Workspace {
         asks.then(|| (asks_in_short(&ask.card), ask.asked))
     }
 
-    /// What the message `key` says of a pane that is not on screen: where it is and what it asks,
-    /// "Shop, Cart: run npm run dev?", or how long its notice has left. `None` for any other
-    /// message.
+    /// What the message `key` says of a pane that is not on screen: what it asks, "Run npm run
+    /// dev?", or what its notice does and when, "Closes in 8 s: Tests"; then where, "Shop, Cart".
+    /// `None` for any other message.
     pub(super) fn question_line(&self, key: &str, cx: &App) -> Option<(String, String)> {
         let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
-        let asks = match &ask.countdown {
-            // All of its card: its time runs only while that can be read.
-            Some(left) => {
-                let lines = card_text(&ask.card).1.into_iter().map(|line| line.text);
-                let title = notice_title(&ask.card, left.get());
-                std::iter::once(title).chain(lines).collect::<Vec<_>>().join(" \u{b7} ")
+        let asks = match (&ask.countdown, &ask.card) {
+            (Some(left), Card::ClosePane { name, .. }) => {
+                format!("Closes in {}: {}", seconds(left.get()), visible_name(name))
             }
-            None => asks_in_short(&ask.card),
+            _ => asks_in_short(&ask.card),
         };
         // As any other message about a pane names it.
         let pane = self.pane_label(ask.pane, cx).to_string();
         let place: Vec<String> =
             self.home_of_pane(ask.pane, cx).into_iter().chain([pane]).collect();
-        let mut words = asks.chars();
-        let small = words.next().map(|first| first.to_lowercase().to_string());
-        let asks = small.unwrap_or_default() + words.as_str();
-        Some((place.join(", "), asks))
+        Some((asks, place.join(", ")))
     }
 
-    /// The line `key` was on screen with all of its words: a notice's time runs then.
+    /// The line `key` was on screen with all of what happens: a notice's time runs then.
     pub(super) fn question_read(&self, key: &str) -> Option<Rc<Cell<bool>>> {
         let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
         ask.countdown.as_ref().map(|_| ask.on_screen.clone())
@@ -1839,6 +1839,9 @@ impl Workspace {
             let mut card = trunkr_pulse::bell::Card::new(kind, target, "", "");
             card.key = Some(key);
             if notice {
+                // What runs in the pane it closes, on hover.
+                let lines = card_text(&ask.card).1.into_iter().map(|line| line.text);
+                card.why = Some(lines.collect::<Vec<_>>().join("\n")).filter(|why| !why.is_empty());
                 let cancel = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     ws.press(pane, false, window, cx)
                 };
@@ -4896,7 +4899,7 @@ pub(super) mod tests {
             let (ws, key) = (view.read(cx), question_key(pane));
             let shown = ws.messages.stack.visible();
             shown.iter().find(|m| m.key.as_deref() == Some(&*key))?;
-            ws.question_line(&key, cx).map(|(place, asks)| format!("{place}: {asks}"))
+            ws.question_line(&key, cx).map(|(asks, place)| format!("{asks} \u{b7} {place}"))
         });
         let card: &'static str = format!("agent-ask-text-probe-{pane}").leak();
         assert!(line.is_none() || cx.debug_bounds(card).is_none(), "its card is drawn too");
@@ -6020,17 +6023,17 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         assert_eq!(cx.update(|_, cx| view.read(cx).tab_label(0, cx).to_string()), "Fix login");
         let line = |cx: &mut VisualTestContext| told(&view, 1, cx).expect("nothing says it asks");
-        assert!(line(cx).starts_with("Fix login: open "), "{}", line(cx));
+        assert!(line(cx).ends_with("? \u{b7} Fix login"), "{}", line(cx));
         // A title the user typed is the name of a pane alone in there.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        assert!(line(cx).starts_with("Backend: open "), "{}", line(cx));
+        assert!(line(cx).ends_with("? \u{b7} Backend"), "{}", line(cx));
         // Beside another one, called differently, the line says both.
         change(&view, cx, |ws, _, _| {
             let beside = trunkr_core::layout::Dir::Row;
             assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()));
             assert!(ws.tabs.rename_by(1, "Fix login", "user", None));
         });
-        assert!(line(cx).starts_with("Backend, Fix login: open "), "{}", line(cx));
+        assert!(line(cx).ends_with("? \u{b7} Backend, Fix login"), "{}", line(cx));
     }
 
     /// #557: a card sits inside its pane while that is on screen with room for it, else at the
@@ -10293,6 +10296,31 @@ steps"
         notice_time(CLOSE_NOTICE, cx);
         assert!(!cx.update(|_, cx| view.read(cx).panes.contains_key(&new)), "it stands for good");
         assert!(heard.try_recv().is_ok_and(|o| !o.is_error));
+    }
+
+    /// WHEN such a notice is a line in the title bar that is too long for it THEN the place is cut,
+    /// not what happens, and its time runs; not while the name of what closes is cut.
+    #[gpui::test]
+    fn a_notices_line_loses_the_place_and_not_what_happens(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        let long = "the login form and all of its tests, once more from the start";
+        for (closes, place, runs) in [(long, "A", false), ("B", long, true)] {
+            change(&view, cx, |ws, _, _| ws.page = None);
+            let (new, _) = run_by(&view, 1, here.path(), cx);
+            change(&view, cx, |ws, window, cx| {
+                assert!(ws.tabs.rename_by(1, place, "agent", None));
+                assert!(ws.tabs.rename_by(new, closes, "agent", None));
+                ws.show_home(window, cx);
+            });
+            let heard = asked(&view, close_of(1, closes), cx);
+            let line = told(&view, 1, cx).expect("nothing says that it closes");
+            assert!(line.starts_with(&format!("Closes in 10 s: {closes} \u{b7} ")), "{line}");
+            notice_time(CLOSE_NOTICE, cx);
+            assert_eq!(heard.try_recv().is_ok_and(|o| !o.is_error), runs, "{line}");
+            change(&view, cx, |ws, window, cx| ws.press(1, false, window, cx));
+        }
     }
 
     /// #951, #680: a notice counts only while all of it is on screen and all of its text was, as
