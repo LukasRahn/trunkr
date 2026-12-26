@@ -1809,8 +1809,7 @@ impl Workspace {
 
     /// Starts the shell of pane `id` (or its ssh) on a thread of its own ([`start`]): the pane is
     /// there at once and its program comes when it runs. One that does not start or connect says
-    /// why in its place; one that cannot even do that (no pty) closes (logged). A browser pane
-    /// needs no shell, in any build.
+    /// why in its place. A browser pane needs no shell, in any build.
     fn start_pane(
         &mut self,
         id: PaneId,
