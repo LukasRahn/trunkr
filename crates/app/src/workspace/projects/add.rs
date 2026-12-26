@@ -1027,7 +1027,7 @@ mod tests {
         crate::workspace::pulse::tests::activate_window(cx);
         // An Enter meant for what was open before trusts nothing.
         cx.simulate_keystrokes("enter");
-        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust \u{201c}shop\u{201d}?"));
+        assert_eq!(asked(&view, cx)[0].as_deref(), Some(ONE));
         std::thread::sleep(trunkr_ui::GUARD);
         click("button:dialog-choice-1", cx);
         assert_eq!(state("shop", cx), Some(GitState::Repo));

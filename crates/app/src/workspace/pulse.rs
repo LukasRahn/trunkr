@@ -1058,6 +1058,13 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_mark_of_a_waiting_agent_is_no_close(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
+        // Its shell runs, as that of any agent does: one that ended is closed without a question.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.ssh_panes.clear();
+                ws.panes.values_mut().for_each(|p| p.refusal = None);
+            })
+        });
         ask_approval(&view, 2, cx);
         draw(cx);
         let bounds = |what: &'static str, cx: &mut VisualTestContext| {

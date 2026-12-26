@@ -5586,16 +5586,14 @@ pub(super) mod tests {
         assert!(at_pane(&view, cx));
         // Settings lies over the panes and under the stack.
         change(&view, cx, |ws, window, cx| {
+            ws.tabs.rename_tab(0, "Backend");
             ws.open_settings(&super::super::settings::OpenSettings, window, cx)
         });
         assert!(!at_pane(&view, cx), "under Settings");
-        assert!(from(cx).1.is_some(), "its tab is not on screen");
+        assert_eq!(from(cx).1.as_deref(), Some("in Backend"), "its tab is not on screen");
         change(&view, cx, |ws, _, _| ws.open.settings = None);
         assert!(at_pane(&view, cx));
-        change(&view, cx, |ws, window, cx| {
-            ws.tabs.rename_tab(0, "Backend");
-            ws.new_tab(&super::super::NewTab, window, cx);
-        });
+        change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         assert!(!at_pane(&view, cx), "on another tab");
         assert_eq!(from(cx), (format!("From {name}"), Some("in Backend".to_owned())));
         change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
