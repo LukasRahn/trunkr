@@ -997,8 +997,9 @@ fn hand_off_tool() -> Value {
                 "brief": {
                     "type": "string",
                     "description": "Markdown for the new session: its goal, the current state, \
-                        the open steps, the relevant files and the decisions made. Its first \
-                        line is shown to the user."
+                        the open steps, the relevant files and the decisions made, at most 4,000 \
+                        characters. The user reads all of it before it starts; its first line \
+                        names the new pane."
                 },
                 "folder": {
                     "type": "string",
@@ -1968,8 +1969,8 @@ pub(crate) fn invisible(c: char) -> bool {
     matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0D}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
-/// The longest brief `hand_off` takes, in characters: well inside what the pipe reads of a call.
-pub const MAX_BRIEF_CHARS: usize = 8 * 1024;
+/// The longest brief `hand_off` takes, in characters: its card shows all of it.
+pub const MAX_BRIEF_CHARS: usize = 4000;
 
 /// `hand_off`'s arguments: its brief, and the folder the new session works in. Whether that is one
 /// of the project's is for the app to say.
@@ -1991,13 +1992,9 @@ fn hand_off_brief(args: &Value) -> Result<String, String> {
     if brief.chars().count() > MAX_BRIEF_CHARS {
         return Err(format!("The brief is longer than {MAX_BRIEF_CHARS} characters."));
     }
-    if brief.contains('\0') {
-        return Err("The brief must be text.".into());
-    }
-    // The card shows the first line: nothing in it may hide or reorder what the user reads.
-    let first = brief.lines().next().unwrap_or_default().trim_end_matches('\r');
-    if first.chars().any(|c| c.is_control() || invisible(c)) {
-        return Err("The brief's first line must be plain text.".into());
+    // The card shows it: nothing in it may hide or reorder what the user reads.
+    if brief.chars().any(|c| (c.is_control() && !"\n\r\t".contains(c)) || invisible(c)) {
+        return Err("The brief must be text without invisible characters.".into());
     }
     Ok(brief.to_owned())
 }
@@ -2859,7 +2856,8 @@ mod tests {
         assert_eq!(hand_off_brief(&json!({"brief": " # Goal\nx "})), Ok("# Goal\nx".into()));
         assert!(hand_off_brief(&json!({"brief": "  "})).is_err());
         assert!(hand_off_brief(&json!({"brief": "# Add tests\u{202E}rsu\nx"})).is_err());
-        assert!(hand_off_brief(&json!({"brief": "# Fine\r\nwith CRLF"})).is_ok());
+        assert!(hand_off_brief(&json!({"brief": "# Fine\nx\u{E0041}\u{E0042}"})).is_err());
+        assert!(hand_off_brief(&json!({"brief": "# Fine\r\n\twith CRLF"})).is_ok());
         assert!(hand_off_brief(&json!({"brief": "x".repeat(MAX_BRIEF_CHARS + 1)})).is_err());
         // The folder is optional, and like every other one absolute, on this disk and there.
         let here = if cfg!(windows) { "C:\\code\\shop" } else { "/code/shop" };

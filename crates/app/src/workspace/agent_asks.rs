@@ -193,7 +193,8 @@ enum Card {
     /// An agent beside the asking one that continues from the brief at `path` (#443).
     HandOff {
         path: PathBuf,
-        title: String,
+        /// The brief as it is in that file, all of it.
+        brief: String,
         /// Where the new one starts: where the asking agent works (its own folder, a worktree
         /// perhaps), or the folder it named.
         cwd: Option<PathBuf>,
@@ -1005,7 +1006,8 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let lines = plain(ends.into_iter().collect());
             (format!("Close {what} {}?", visible_name(title)), lines, "Close")
         }
-        Card::HandOff { title, cwd, place, .. } => {
+        // What it starts with whole and as it is, as the other agent works from all of it.
+        Card::HandOff { brief, cwd, place, .. } => {
             // Where it starts: the agent's own folder, which its Pulse line names, or another
             // checkout by its name.
             let folder = cwd.as_ref().map(|d| d.display().to_string());
@@ -1015,7 +1017,11 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             };
             let gives = "The agent can read it and send it messages.";
             let which = if place.is_some() { "another agent" } else { "an agent beside it" };
-            (format!("Start {which}?"), vec![title.clone().into(), at, gives.into()], "Start")
+            let mut lines = vec![at, gives.into()];
+            let mut said = brief.lines().map(visible_name).filter(|l| !l.trim().is_empty());
+            lines.extend(said.next().map(|first| Line::row("Brief", &first)));
+            lines.extend(said.map(Line::from));
+            (format!("Start {which}?"), lines, "Start")
         }
         // What it forwards, then where it logs in (#740).
         Card::PortForward { name, summary, login, .. } => {
@@ -2208,7 +2214,7 @@ impl Workspace {
             }
             // As Handoff's new pane: beside it or in a tab of its own, under its account, the brief
             // typed in once the new agent is ready.
-            Card::HandOff { path, cwd, title, .. } => {
+            Card::HandOff { path, cwd, brief, .. } => {
                 // Without Pulse nothing would see the new agent ready, and it would never hear.
                 if !crate::pulse::enabled(cx) {
                     return Err("Not started: Agent status is off".into());
@@ -2229,7 +2235,8 @@ impl Workspace {
                 let command = "claude".to_owned();
                 // Named for its task, the brief's first line (#1186): its session's title, which
                 // Claude Code makes of the brief, does not replace an agent's name.
-                if let Some(task) = trunkr_core::agent_tools::title_pane_name(title) {
+                let task = brief.lines().next().unwrap_or_default().trim_start_matches('#');
+                if let Some(task) = trunkr_core::agent_tools::title_pane_name(task) {
                     self.name_pane_by(id, &task, "agent", None);
                 }
                 let given = self.pane_handle(id, cx);
@@ -2866,11 +2873,10 @@ impl Workspace {
         let Some(path) = path.filter(|_| written) else {
             return self.refuse(pane, &reply, "Trunkr could not keep the brief.");
         };
-        let first = brief.lines().next().unwrap_or_default().trim_start_matches('#').trim();
-        let title: String = first.chars().take(80).collect();
         let place = self.elsewhere(pane, &cwd).map(|spot| self.spot_words(pane, spot));
         let cwd = (!cwd.as_os_str().is_empty()).then_some(cwd);
-        self.put_card(pane, Card::HandOff { path, title, cwd, place }, Some(reply), cx);
+        let card = Card::HandOff { path, brief: brief.to_owned(), cwd, place };
+        self.put_card(pane, card, Some(reply), cx);
     }
 
     /// `start_port_forward`'s Switch on: the forward as the card showed it, switched on as its
