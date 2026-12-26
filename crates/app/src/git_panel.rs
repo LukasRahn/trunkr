@@ -14,6 +14,7 @@ mod diff;
 mod discard;
 mod graph;
 mod history;
+mod marked;
 mod notes;
 mod operation;
 mod pull_request;

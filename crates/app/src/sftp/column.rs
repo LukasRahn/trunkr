@@ -7,7 +7,9 @@
 //! Every disk or server operation runs off the UI thread; what the server sends is shown through
 //! `visible_name` only.
 
+use std::cell::Cell as StdCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -28,8 +30,9 @@ use trunkr_core::ssh::SshRef;
 use trunkr_sftp::fs::{MAX_LIST_ENTRIES, is_inside, name_allowed, remove_tree};
 use trunkr_sftp::{Fs, Listing, LocalFs, RemoteFs, Session};
 use trunkr_ui::{
-    MenuFamily, MenuItem, Pressed, Problem, PromptOptions, ScrollArea, TextFieldEvent, TextInput,
-    Tip, chrome, confirm, hsla, open_menu, prompt,
+    Button, ButtonVariant, IconButton, IconKind, MenuFamily, MenuItem, Pressed, Problem,
+    PromptOptions, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, confirm, hsla, open_menu,
+    prompt,
 };
 
 use super::{DraggedFiles, SftpWindow};
@@ -53,8 +56,78 @@ actions!(
 );
 
 const CONTEXT: &str = "SftpColumn";
-/// The least a row's name keeps of a table narrower than its columns.
-const NAME_MIN: f32 = 96.0;
+/// Left and right of the rows, and between the columns of the table.
+const EDGE: f32 = tokens::SPACE_SM;
+const GAP: f32 = tokens::SPACE_MD;
+/// The least the names keep: a column that would take from it is not shown.
+const NAME_MIN: f32 = 168.0;
+
+/// The table's columns, in the order they are drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cell {
+    Name,
+    Modified,
+    Size,
+    Kind,
+    Mode,
+}
+
+impl Cell {
+    const ALL: [Cell; 5] = [Cell::Name, Cell::Modified, Cell::Size, Cell::Kind, Cell::Mode];
+
+    fn label(self) -> &'static str {
+        match self {
+            Cell::Name => "Name",
+            Cell::Modified => "Modified",
+            Cell::Size => "Size",
+            Cell::Kind => "Kind",
+            Cell::Mode => "Permissions",
+        }
+    }
+
+    fn sorts(self) -> Option<SortKey> {
+        match self {
+            Cell::Name => Some(SortKey::Name),
+            Cell::Modified => Some(SortKey::Mtime),
+            Cell::Size => Some(SortKey::Size),
+            Cell::Kind => Some(SortKey::Kind),
+            Cell::Mode => None,
+        }
+    }
+
+    /// `None`: what the others leave.
+    fn width(self) -> Option<f32> {
+        match self {
+            Cell::Name => None,
+            Cell::Modified => Some(116.0),
+            Cell::Size => Some(72.0),
+            Cell::Kind => Some(80.0),
+            Cell::Mode => Some(84.0),
+        }
+    }
+
+    fn place(self, d: Div) -> Div {
+        match self.width() {
+            Some(w) => d.flex_none().w(px(w)),
+            None => d.flex_1().min_w(px(0.0)),
+        }
+    }
+}
+
+/// The columns a table `width` px wide has room for. The kind goes first, as the icon says most of
+/// it, then the permissions and the size; the names stay.
+fn cells_for(width: f32) -> Vec<Cell> {
+    let mut left = width - 2.0 * (EDGE + tokens::SPACE_SM) - NAME_MIN;
+    let mut shown = vec![Cell::Name];
+    for cell in [Cell::Modified, Cell::Size, Cell::Mode, Cell::Kind] {
+        left -= GAP + cell.width().unwrap_or(0.0);
+        if left < 0.0 {
+            break;
+        }
+        shown.push(cell);
+    }
+    Cell::ALL.into_iter().filter(|c| shown.contains(c)).collect()
+}
 
 /// The table's keys: bound with the app's own.
 pub fn bindings() -> Vec<KeyBinding> {
@@ -145,6 +218,8 @@ pub struct Column {
     /// What the last action on this side's files failed at, said until the next one.
     problem: Problem,
     scroll: ScrollHandle,
+    /// How wide it was drawn last: which columns of the table have room.
+    width: Rc<StdCell<Pixels>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     #[cfg(test)]
@@ -180,9 +255,10 @@ fn time_text(ms: Option<f64>) -> String {
 /// A list's empty state.
 fn empty_note(text: &str, t: &ChromeTheme) -> AnyElement {
     div()
-        .p(px(12.0))
+        .px(px(EDGE + tokens::SPACE_SM))
+        .py(px(tokens::SPACE_MD))
         .text_size(px(tokens::UI_FONT_SM))
-        .line_height(gpui::relative(1.4))
+        .line_height(gpui::relative(1.5))
         .text_color(hsla(t.text_faint))
         .child(text.to_owned())
         .into_any_element()
@@ -198,6 +274,7 @@ impl Column {
     ) -> Self {
         let filter = field("Filter", cx);
         let path_field = field("Path", cx);
+        path_field.update(cx, |f, cx| f.set_end_shown(true, cx));
         let search = field("Search servers", cx);
         let subs = vec![
             cx.subscribe(&filter, |this, _, e: &TextFieldEvent, cx| {
@@ -245,6 +322,7 @@ impl Column {
             unlisted: Problem::default(),
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
+            width: Rc::default(),
             focus: cx.focus_handle(),
             _subs: subs,
             #[cfg(test)]
@@ -477,7 +555,9 @@ impl Column {
             }
             None => String::new(),
         };
-        self.path_field.update(cx, |f, cx| f.set_text(&shown, cx));
+        self.path_field.update(cx, |f, cx| {
+            f.set_text(&shown, cx);
+        });
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1022,30 +1102,44 @@ impl Column {
 
     // ---- drawing ------------------------------------------------------------------------------
 
+    /// What this side shows, and what acts on its whole folder.
     fn render_top(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let label = match (&self.place, &self.view) {
             (Some(p), _) => p.label.clone(),
-            (None, View::Connecting { label }) => label.clone(),
+            (None, View::Connecting { label } | View::Failed { label, .. }) => label.clone(),
             _ => "Choose a server".into(),
         };
-        // A long host name ends in "…".
+        let mark = match &self.place {
+            Some(p) if p.session.is_none() => icons::FOLDER,
+            _ => icons::SERVER,
+        };
         let chip = div()
             .id(("sftp-source", self.side))
             .relative()
             .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
             .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .px(px(8.0))
-            .py(px(3.0))
-            .rounded(trunkr_ui::rpx(5.0))
+            .h(px(tokens::SIDE_ROW_H))
+            .px(px(tokens::SPACE_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_SM))
+            .text_size(px(tokens::UI_FONT_MD))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
             .hover(|s| s.bg(hsla(t.hover)))
-            .child(format!("{label} \u{25be}"))
+            .child(icon(mark, tokens::ICON).text_color(hsla(t.text_dim)))
+            // A long host name ends in "…".
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label.clone()),
+            )
+            .child(icon(icons::CHEVRON, 14.0).text_color(hsla(t.text_faint)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -1054,66 +1148,69 @@ impl Column {
             );
         // The tip leads with the name, which a narrow column cuts.
         let tip = format!("{label}\nChoose what this side shows");
-        let tip = Tip::new(("sftp-source-tip", self.side), tip, chip);
-        div().flex().flex_none().items_center().px(px(6.0)).py(px(4.0)).child(tip.min_w(px(0.0)))
-    }
-
-    fn render_nav(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let button = |id: &'static str, glyph: &'static str, tip: &'static str| {
-            let b = div()
-                .id((id, self.side))
-                .flex_none()
-                .px(px(5.0))
-                .rounded(trunkr_ui::rpx(4.0))
-                .cursor_pointer()
-                .text_size(px(14.0))
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .child(glyph);
-            (b, tip)
-        };
-        let (back, back_tip) = button("sftp-back", "\u{2190}", "Back");
-        let (up, up_tip) = button("sftp-up", "\u{2191}", "Up one folder (Backspace)");
-        let (refresh, refresh_tip) = button("sftp-refresh", "\u{27f3}", "Refresh (F5)");
-        let (new, new_tip) = button("sftp-new", "+", "New folder");
-        let (hidden, hidden_tip) = button("sftp-hidden", ".*", "Show hidden files");
-        let back = back.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx)));
-        let up = up.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_up(cx)));
-        let refresh = refresh.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
-        let new = new.on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.new_item(true, window, cx)),
-        );
-        let hidden = hidden
-            .when(self.hidden, |d| d.bg(hsla(t.bg_active)).text_color(hsla(t.text)))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_hidden(cx)));
-        let boxed = |child: Entity<TextInput>, w: Option<f32>| {
-            div()
-                .when_some(w, |d, w| d.w(px(w)).flex_none())
-                .when(w.is_none(), |d| d.flex_1().min_w(px(0.0)))
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(trunkr_ui::rpx(4.0))
-                .bg(hsla(t.bg_elev))
-                .border_1()
-                .border_color(hsla(t.border))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text))
-                .child(child)
-        };
+        let chip = Tip::new(("sftp-source-tip", self.side), tip, chip).min_w(px(0.0));
+        let tools = matches!(self.view, View::List).then(|| {
+            let hidden_tip = if self.hidden { "Hide hidden files" } else { "Show hidden files" };
+            let new = self.tool("sftp-new", icons::FOLDER_NEW).on_press(
+                cx.listener(|this, _: &Pressed, window, cx| this.new_item(true, window, cx)),
+            );
+            let hidden = self
+                .tool("sftp-hidden", icons::EYE)
+                .on(self.hidden)
+                .on_press(cx.listener(|this, _: &Pressed, _, cx| this.toggle_hidden(cx)));
+            let refresh = self
+                .tool("sftp-refresh", icons::RELOAD)
+                .on_press(cx.listener(|this, _: &Pressed, _, cx| this.refresh(cx)));
+            [
+                Tip::new(("sftp-new-tip", self.side), "New folder", new),
+                Tip::new(("sftp-hidden-tip", self.side), hidden_tip, hidden),
+                Tip::new(("sftp-refresh-tip", self.side), "Refresh (F5)", refresh),
+            ]
+        });
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.0))
-            .px(px(6.0))
-            .pb(px(6.0))
-            .child(Tip::new(("sftp-back-tip", self.side), back_tip, back))
-            .child(Tip::new(("sftp-up-tip", self.side), up_tip, up))
-            .child(Tip::new(("sftp-refresh-tip", self.side), refresh_tip, refresh))
-            .child(boxed(self.path_field.clone(), None))
-            .child(Tip::new(("sftp-new-tip", self.side), new_tip, new))
-            .child(Tip::new(("sftp-hidden-tip", self.side), hidden_tip, hidden))
-            .child(boxed(self.filter.clone(), Some(110.0)))
+            .gap(px(tokens::SPACE_XS))
+            .h(px(tokens::ROW_H_TWO))
+            .px(px(tokens::SPACE_SM))
+            .child(chip)
+            .child(div().flex_1())
+            .children(tools.into_iter().flatten())
+    }
+
+    fn tool(&self, id: &'static str, icon: &'static [u8]) -> IconButton {
+        IconButton::svg((id, self.side), IconKind::Header, icon)
+    }
+
+    /// The way back and up, the path to type one into, and the filter.
+    fn render_nav(&self, t: &ChromeTheme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let field = |input: &Entity<TextInput>| {
+            trunkr_ui::input_box(input, input.read(cx).is_focused(window), t)
+        };
+        let path = field(&self.path_field).flex_1().min_w(px(56.0));
+        let filter = field(&self.filter).flex_none().w(px(match f32::from(self.width.get()) {
+            ..260.0 => 64.0,
+            ..380.0 => 88.0,
+            _ => 150.0,
+        }));
+        let back = self
+            .tool("sftp-back", icons::BACK)
+            .on_press(cx.listener(|this, _: &Pressed, _, cx| this.go_back(cx)));
+        let up = self
+            .tool("sftp-up", icons::UP)
+            .on_press(cx.listener(|this, _: &Pressed, _, cx| this.go_up(cx)));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .px(px(tokens::SPACE_SM))
+            .pb(px(tokens::SPACE_SM))
+            .child(Tip::new(("sftp-back-tip", self.side), "Back", back))
+            .child(Tip::new(("sftp-up-tip", self.side), "Up one folder (Backspace)", up))
+            .child(path.ml(px(tokens::SPACE_XS)))
+            .child(filter.ml(px(tokens::SPACE_XS)))
     }
 
     /// Under the path: the folder that did not list, else the action that failed.
@@ -1128,61 +1225,55 @@ impl Column {
         shown.row(id, t, clear)
     }
 
-    fn header_cell(
-        &self,
-        label: &'static str,
-        key: Option<SortKey>,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let arrow = match key {
-            Some(k) if k == self.sort => {
-                if self.desc {
-                    " \u{25be}"
-                } else {
-                    " \u{25b4}"
-                }
-            }
-            _ => "",
-        };
-        let cell = div()
+    /// What a column is headed with: a click sorts by it, another turns the order round.
+    fn header_cell(&self, cell: Cell, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = cell.label();
+        let key = cell.sorts();
+        let arrow = key.is_some_and(|k| k == self.sort).then(|| {
+            let icon = icon(if self.desc { icons::CHEVRON } else { icons::CHEVRON_UP }, 12.0);
+            icon.text_color(hsla(t.text_dim))
+        });
+        let head = cell
+            .place(div())
             .id(SharedString::from(format!("sftp-h-{label}-{}", self.side)))
+            .debug_selector({
+                let side = self.side;
+                move || format!("sftp-h-{label}-{side}")
+            })
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
             .whitespace_nowrap()
-            .child(format!("{label}{arrow}"));
+            .child(label)
+            .children(arrow);
         match key {
-            Some(k) => cell
+            Some(k) => head
                 .cursor_pointer()
                 .hover(|s| s.text_color(hsla(t.text)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.sort_by(k, cx))),
-            None => cell,
+            None => head,
         }
     }
 
     /// `active`: this side has the keyboard, which its selection shows (`.sf-view:focus-within`).
     fn render_table(&self, active: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let cells = cells_for(f32::from(self.width.get()));
         let header = div()
             .flex()
             .flex_none()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(4.0))
-            .child(
-                self.header_cell("Name", Some(SortKey::Name), t, cx).flex_1().min_w(px(NAME_MIN)),
-            )
-            .child(
-                self.header_cell("Modified", Some(SortKey::Mtime), t, cx).w(px(118.0)).flex_none(),
-            )
-            .child(self.header_cell("Size", Some(SortKey::Size), t, cx).w(px(70.0)).flex_none())
-            .child(self.header_cell("Kind", Some(SortKey::Kind), t, cx).w(px(80.0)).flex_none())
-            .child(self.header_cell("Permissions", None, t, cx).w(px(82.0)).flex_none());
+            .items_center()
+            .gap(px(GAP))
+            .h(px(tokens::ROW_H))
+            .px(px(EDGE + tokens::SPACE_SM))
+            .children(cells.iter().map(|&cell| self.header_cell(cell, t, cx)));
         let picked: Arc<[String]> = self.selected_paths().into();
         let rows: Vec<AnyElement> = self
             .rows
             .iter()
             .enumerate()
-            .map(|(ix, e)| self.render_row(ix, e, &picked, active, t, cx))
+            .map(|(ix, e)| self.render_row(ix, e, &picked, active, &cells, t, cx))
             .collect();
         let side = self.side;
         let body =
@@ -1199,6 +1290,7 @@ impl Column {
                 .drag_over::<DraggedFiles>(move |s, d, _, cx| {
                     if d.side != side { s.bg(hsla(chrome(cx).hover)) } else { s }
                 })
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                 .on_drop(cx.listener(|this, d: &DraggedFiles, window, cx| {
                     this.drop_rows(d, None, window, cx)
                 }))
@@ -1219,19 +1311,21 @@ impl Column {
     fn empty_note(&self, t: &ChromeTheme) -> Option<AnyElement> {
         let listing = self.listing.as_ref().filter(|_| self.rows.is_empty())?;
         let text = if listing.entries.is_empty() {
-            "This folder is empty."
+            "This folder is empty"
         } else {
-            "Nothing matches (hidden files are off, or the filter hides everything)."
+            "Nothing matches. Hidden files are off, or the filter hides them."
         };
         Some(empty_note(text, t))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
         ix: usize,
         e: &Entry,
         picked: &Arc<[String]>,
         active: bool,
+        cells: &[Cell],
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1257,66 +1351,59 @@ impl Column {
             },
         };
         let side = self.side;
+        let dim = |text: String| div().text_color(hsla(t.text_dim)).child(text);
+        let cells: Vec<Div> = cells
+            .iter()
+            .map(|&cell| {
+                let body = match cell {
+                    Cell::Name => div()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_SM))
+                        .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_dim)))
+                        .child(trunkr_ui::cut_text(
+                            ("sftp-row-name", side * 1_000_000 + ix),
+                            name.clone(),
+                        )),
+                    Cell::Modified => dim(time_text(e.mtime_ms)),
+                    Cell::Size => dim(size.clone()),
+                    Cell::Kind => dim(kind_label(e).to_string()),
+                    Cell::Mode => {
+                        dim(mode_string(e.mode, e.kind)).font_family(trunkr_ui::term_font())
+                    }
+                };
+                cell.place(body).overflow_hidden().whitespace_nowrap()
+            })
+            .collect();
+        let selected_bg = if active { t.button_hover() } else { t.bg_active };
+        // Which row the arrows go on from, where the selection does not say it.
+        let marked = focused && active && !(selected && self.sel.selected.len() == 1);
         div()
             .id(("sftp-row", side * 1_000_000 + ix))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(3.0))
+            .gap(px(GAP))
+            .h(px(tokens::MENU_ROW_H))
+            .mx(px(EDGE))
+            .px(px(tokens::SPACE_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(if e.link_to == Some(LinkTo::Broken) { t.text_faint } else { t.text }))
             // The side with the keyboard has the brighter selection: the one place that says where
             // Delete, F2 and the arrows go.
-            .when(selected, |d| d.bg(hsla(if active { t.button_hover() } else { t.bg_active })))
+            .when(selected, |d| d.bg(hsla(selected_bg)))
             .when(!selected, |d| d.hover(|s| s.bg(hsla(t.hover))))
-            // An inset bar, not a border: the focused row's content stays where it was.
-            .when(focused, |d| {
+            // Inset, not a border: the row's content stays where it was.
+            .when(marked, |d| {
                 d.shadow(vec![gpui::BoxShadow {
                     color: hsla(t.ring()),
-                    offset: gpui::point(px(2.0), px(0.0)),
+                    offset: gpui::point(px(0.0), px(0.0)),
                     blur_radius: px(0.0),
-                    spread_radius: px(0.0),
+                    spread_radius: px(1.0),
                     inset: true,
                 }])
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(NAME_MIN))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(icon(glyph, 14.0).text_color(hsla(t.text_dim)))
-                    .child(trunkr_ui::cut_text(("sftp-row-name", side * 1_000_000 + ix), name)),
-            )
-            .child(
-                div()
-                    .w(px(118.0))
-                    .flex_none()
-                    .text_color(hsla(t.text_dim))
-                    .child(time_text(e.mtime_ms)),
-            )
-            .child(div().w(px(70.0)).flex_none().text_color(hsla(t.text_dim)).child(size))
-            .child(
-                div()
-                    .w(px(80.0))
-                    .flex_none()
-                    .text_color(hsla(t.text_dim))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(kind_label(e)),
-            )
-            .child(
-                div()
-                    .w(px(82.0))
-                    .flex_none()
-                    .text_color(hsla(t.text_dim))
-                    .font_family(trunkr_ui::term_font())
-                    .child(mode_string(e.mode, e.kind)),
-            )
+            .children(cells)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.click_row(&click, ev, window, cx)
             }))
@@ -1344,7 +1431,7 @@ impl Column {
             .into_any_element()
     }
 
-    fn render_hosts(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_hosts(&self, t: &ChromeTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let query = self.search.read(cx).text().to_string();
         let profiles = crate::config::list(cx, "sshProfiles");
         let groups = crate::config::list(cx, "sshGroups");
@@ -1358,151 +1445,150 @@ impl Column {
             None
         };
         let mut list: Vec<AnyElement> = Vec::new();
-        list.push(self.host_row("local", "Local files", "This device", t, cx, |c, _, cx| {
-            c.show_local(None, cx)
-        }));
+        list.push(self.host_row(
+            "local",
+            icons::FOLDER,
+            "Local files",
+            "This device",
+            t,
+            cx,
+            |c, _, cx| c.show_local(None, cx),
+        ));
         for section in sections {
             list.push(
                 div()
-                    .px(px(10.0))
-                    .pt(px(10.0))
-                    .pb(px(2.0))
+                    .px(px(EDGE + tokens::SPACE_SM))
+                    .pt(px(tokens::SPACE_LG))
+                    .pb(px(tokens::SPACE_XS))
                     .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.text_dim))
                     .child(section.title.clone())
                     .into_any_element(),
             );
             for item in section.items {
                 let (reference, label) = (item.reference.clone(), item.name.clone());
                 let key = format!("h-{}", item.key);
-                list.push(self.host_row(&key, &item.name, &item.detail, t, cx, move |c, _, cx| {
+                let connect = move |c: &mut Column, _: &mut Window, cx: &mut Context<Column>| {
                     c.connect(reference.clone(), label.clone(), cx)
-                }));
+                };
+                let (name, detail) = (&item.name, &item.detail);
+                list.push(self.host_row(&key, icons::SERVER, name, detail, t, cx, connect));
             }
         }
         list.extend(empty.map(|text| empty_note(text, t)));
-        let search = div()
-            .mx(px(10.0))
-            .my(px(6.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(trunkr_ui::rpx(5.0))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
-            .text_size(px(tokens::UI_FONT_SM))
-            .child(self.search.clone());
+        let search = trunkr_ui::input_box(&self.search, self.search.read(cx).is_focused(window), t);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.0))
-            .child(search)
+            .child(search.flex_none().mx(px(tokens::SPACE_SM)).mb(px(tokens::SPACE_SM)))
             .child(ScrollArea::new(("sftp-hosts", self.side), &self.scroll).children(list))
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn host_row(
         &self,
         key: &str,
+        mark: &'static [u8],
         name: &str,
         detail: &str,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
         on: impl Fn(&mut Column, &mut Window, &mut Context<Column>) + 'static,
     ) -> AnyElement {
+        let id = gpui::ElementId::from(SharedString::from(format!("sftp-{key}-{}", self.side)));
+        let line = |part: &'static str, text: &str| {
+            trunkr_ui::cut_text((id.clone(), part), text.to_owned()).flex_initial()
+        };
         div()
-            .id(SharedString::from(format!("sftp-{key}-{}", self.side)))
+            .id(id.clone())
             .flex()
-            .items_baseline()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(4.0))
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .h(px(tokens::SIDE_ROW_H))
+            .mx(px(EDGE))
+            .px(px(tokens::SPACE_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .cursor_pointer()
             .hover(|s| s.bg(hsla(t.hover)))
+            .child(icon(mark, tokens::ICON).text_color(hsla(t.text_dim)))
+            .child(line("name", name).text_size(px(tokens::UI_FONT_MD)).text_color(hsla(t.text)))
             .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text))
-                    .child(name.to_string()),
-            )
-            .child(
-                div()
+                line("detail", detail)
                     .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
-                    .child(detail.to_string()),
+                    .text_color(hsla(t.text_faint)),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, window, cx)))
             .into_any_element()
     }
 
+    /// While it connects, and why it did not: in the middle, with the way on under it.
     fn render_message(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let (line, failed) = match &self.view {
-            View::Connecting { label } => (format!("Connecting to {label}\u{2026}"), None),
+        let button = |id: &'static str, label: &'static str| Button::new((id, self.side), label);
+        let hosts = cx.listener(|this, _: &Pressed, _, cx| this.show_hosts(cx));
+        let line = div().max_w_full().text_center().line_height(gpui::relative(1.5));
+        let (line, actions) = match &self.view {
+            View::Connecting { label } => (
+                line.flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(trunkr_ui::motion::spinner(
+                        "sftp-connecting",
+                        tokens::ICON,
+                        hsla(t.text_dim),
+                        cx,
+                    ))
+                    .child(format!("Connecting to {label}\u{2026}")),
+                vec![button("sftp-cancel", "Cancel").on_press(hosts)],
+            ),
             View::Failed { label, message, reference } => {
-                (format!("{label}: {message}"), Some(reference.clone()))
-            }
-            _ => (String::new(), None),
-        };
-        // A failed connection's reason in the danger colour.
-        let line = div()
-            .when(failed.is_some(), |d| {
-                d.max_w(px(440.0)).line_height(gpui::relative(1.5)).text_color(hsla(t.danger))
-            })
-            .child(line);
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id((id, self.side))
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(trunkr_ui::rpx(5.0))
-                .border_1()
-                .border_color(hsla(t.border))
-                .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_SM))
-                .hover(|s| s.bg(hsla(t.hover)))
-                .child(label)
-        };
-        let mut actions = div().flex().gap(px(8.0)).mt(px(10.0));
-        match failed {
-            Some(reference) if !matches!(&reference, SshRef::ConfigHost { host } if host.is_empty()) =>
-            {
-                let label = match &self.view {
-                    View::Failed { label, .. } => label.clone(),
-                    _ => String::new(),
-                };
-                actions = actions.child(button("sftp-retry", "Reconnect").on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
+                // The head above says which server. Red is for what went wrong, not for a "no".
+                let stopped = message == "Cancelled";
+                let line =
+                    line.when(!stopped, |d| d.text_color(hsla(t.danger))).child(message.clone());
+                // The check run's server is no host to try again.
+                let again = !matches!(reference, SshRef::ConfigHost { host } if host.is_empty());
+                let actions = if again {
+                    let (reference, label) = (reference.clone(), label.clone());
+                    let retry = cx.listener(move |this, _: &Pressed, _, cx| {
                         this.connect(reference.clone(), label.clone(), cx)
-                    },
-                )));
-                actions = actions.child(
-                    button("sftp-other", "Choose another server")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
-                );
+                    });
+                    vec![
+                        button("sftp-retry", "Reconnect").on_press(retry),
+                        button("sftp-other", "Choose another server")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(hosts),
+                    ]
+                } else {
+                    vec![button("sftp-other", "Choose a server").on_press(hosts)]
+                };
+                (line, actions)
             }
-            Some(_) => {
-                actions = actions.child(
-                    button("sftp-other", "Choose a server")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
-                );
-            }
-            None => {
-                actions = actions.child(
-                    button("sftp-cancel", "Cancel")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
-                );
-            }
-        }
+            _ => (line, Vec::new()),
+        };
         div()
             .flex()
             .flex_col()
             .flex_1()
-            .p(px(16.0))
+            .min_h(px(0.0))
+            .items_center()
+            .justify_center()
+            .gap(px(tokens::SPACE_LG))
+            .p(px(tokens::SPACE_XL))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
-            .child(line)
-            .child(actions)
+            .child(div().max_w(px(440.0)).child(line))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .children(actions),
+            )
             .into_any_element()
     }
 
@@ -1527,30 +1613,22 @@ impl Column {
             _ => String::new(),
         };
         let stop = deleting.then(|| {
-            let button = div()
-                .id(("sftp-stop-delete", self.side))
-                .debug_selector(|| "sftp-stop-delete".into())
-                .flex_none()
-                .px(px(5.0))
-                .rounded(trunkr_ui::rpx(4.0))
-                .cursor_pointer()
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .child("Stop")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_deletes(cx)));
+            let button = Button::new(("sftp-stop-delete", self.side), "Stop")
+                .variant(ButtonVariant::Text)
+                .on_press(cx.listener(|this, _: &Pressed, _, cx| this.stop_deletes(cx)));
             Tip::new(
                 ("sftp-stop-tip", self.side),
                 "Stops the deletes on this side; what is gone stays gone",
-                button,
+                div().debug_selector(|| "sftp-stop-delete".into()).child(button),
             )
         });
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(4.0))
+            .gap(px(tokens::SPACE_SM))
+            .h(px(tokens::ROW_H))
+            .px(px(EDGE + tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
             .child(trunkr_ui::cut_text(("sftp-foot", self.side), text).flex_1())
@@ -1583,7 +1661,7 @@ impl Render for Column {
         let t = *chrome(cx);
         let active = self.focus.contains_focused(window, cx);
         let body = match self.view {
-            View::Hosts => self.render_hosts(&t, cx),
+            View::Hosts => self.render_hosts(&t, window, cx),
             View::Connecting { .. } | View::Failed { .. } => self.render_message(&t, cx),
             View::List => self.render_table(active, &t, cx),
         };
@@ -1613,12 +1691,12 @@ impl Render for Column {
             .on_action(cx.listener(|this, _: &PrevRange, _, cx| this.step(-1, true, cx)))
             .flex()
             .flex_col()
+            .relative()
             .size_full()
-            // One card for both sides (the window's), split by a line (`.sf-pane + .sf-pane`).
-            .when(self.side == 1, |d| d.border_l_1().border_color(hsla(t.border)))
+            .child(super::measured(&self.width, cx))
             .child(self.render_top(&t, cx))
             .when(matches!(self.view, View::List), |d| {
-                let nav = self.render_nav(&t, cx);
+                let nav = self.render_nav(&t, window, cx);
                 d.child(nav).children(self.render_problem(&t, cx))
             })
             .child(body)
@@ -1671,6 +1749,18 @@ mod tests {
 
     fn draws(win: &Entity<SftpWindow>, cx: &mut VisualTestContext) -> [usize; 2] {
         cx.update(|_, cx| [0, 1].map(|side| win.read(cx).columns[side].read(cx).draws))
+    }
+
+    #[test]
+    fn a_narrow_side_shows_the_columns_that_have_room() {
+        use Cell::{Mode, Modified, Name, Size};
+        assert_eq!(cells_for(0.0), [Name]);
+        assert_eq!(cells_for(240.0), [Name]);
+        assert_eq!(cells_for(330.0), [Name, Modified]);
+        assert_eq!(cells_for(420.0), [Name, Modified, Size]);
+        assert_eq!(cells_for(512.0), [Name, Modified, Size, Mode]);
+        // Wide enough for all, they stand in their own order.
+        assert_eq!(cells_for(700.0), Cell::ALL);
     }
 
     #[gpui::test]

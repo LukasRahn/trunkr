@@ -148,7 +148,7 @@ pub(crate) fn masked(placeholder: &str, cx: &mut App) -> Entity<TextField> {
 
 pub(crate) fn body_text(text: impl Into<SharedString>, t: &ChromeTheme) -> gpui::Div {
     div()
-        .mb(px(14.0))
+        .mb(px(16.0))
         .text_size(px(tokens::UI_FONT_MD))
         .line_height(gpui::relative(1.5))
         .text_color(hsla(t.text_dim))
@@ -299,7 +299,7 @@ impl Render for UsernameForm {
             .child(body_text(username_body(), &t))
             .child(div().mb(px(8.0)).child(self.field.clone()))
             .child(self.problem.line(&t))
-            .child(div().flex().justify_end().gap(px(10.0)).children(cancel).child(save))
+            .child(div().flex().justify_end().gap(px(12.0)).children(cancel).child(save))
     }
 }
 
@@ -384,7 +384,7 @@ impl Render for SetupContent {
         let qr =
             self.qr.as_ref().map(|rows| {
                 let cell = (164.0 / rows.len() as f32).floor().max(2.0);
-                div().flex().justify_center().mb(px(10.0)).child(
+                div().flex().justify_center().mb(px(12.0)).child(
                     div()
                         .p(px(8.0))
                         .bg(gpui::white())
@@ -403,7 +403,7 @@ impl Render for SetupContent {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .mb(px(10.0))
+            .mb(px(12.0))
             .child(
                 div()
                     .flex_1()

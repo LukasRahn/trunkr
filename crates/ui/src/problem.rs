@@ -47,7 +47,7 @@ impl Problem {
     ) -> Option<Div> {
         let id = ElementId::from(id);
         let text = cut_text((id.clone(), "text"), self.0.clone()?);
-        let close = IconButton::new((id, "close"), IconKind::Nav, "\u{d7}").chrome(*t);
+        let close = IconButton::close((id, "close"), IconKind::Nav).chrome(*t);
         Some(
             div()
                 .flex()

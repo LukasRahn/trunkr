@@ -1203,6 +1203,44 @@ mod tests {
         });
     }
 
+    /// A drag over the text of a diff marks it from any side, and Ctrl+C copies the file's own text.
+    #[gpui::test]
+    fn what_is_marked_in_a_diff_is_copied(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "one\n\ttwo\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "one\n\t2 and 3\n").unwrap();
+        let (_view, cx) = tabs_in(&[shop], cx);
+        click("git-row-Changes-a.txt", cx);
+        // The rows are the heading, "one", the line taken away and the new one.
+        let right_of = |row: &'static str, cx: &mut VisualTestContext| {
+            let gutter = cx.debug_bounds(row).unwrap_or_else(|| panic!("no {row}"));
+            gpui::point(gutter.right() + gpui::px(1.0), gutter.center().y)
+        };
+        let (from, to) = (right_of("diff-gutter-1", cx), right_of("diff-gutter-3", cx));
+        let far = gpui::point(to.x + gpui::px(400.0), to.y);
+        let copied = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("secondary-c");
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        let drag = |from, to, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            draw(cx);
+        };
+        let all = Some("one\n\ttwo\n\t2 and 3".to_owned());
+        drag(from, far, cx);
+        assert_eq!(copied(cx), all);
+        // A press alone marks nothing, and nothing marked leaves the clipboard as it is.
+        cx.simulate_click(from, Modifiers::none());
+        assert_eq!(copied(cx), all);
+        drag(far, to, cx);
+        assert_eq!(copied(cx).as_deref(), Some("\t2 and 3"));
+        cx.simulate_keystrokes("secondary-a");
+        assert_eq!(copied(cx), all);
+    }
+
     type HistorySays = (Vec<String>, Option<(String, Vec<String>)>);
 
     /// The history's rows, and the message and files of the picked commit.

@@ -114,7 +114,7 @@ impl LibraryPage {
             return None;
         }
         let idle = lacking.iter().filter(|&&pane| ws.can_restart(pane, cx)).count();
-        let close = IconButton::new("library-restart-close", IconKind::Nav, "\u{d7}");
+        let close = IconButton::close("library-restart-close", IconKind::Nav);
         let close = close.on_press(cx.listener(|page, _, _, cx| {
             let _ = page.workspace.update(cx, |ws, _| ws.forget_loads());
             cx.notify();
