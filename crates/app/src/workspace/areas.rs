@@ -322,6 +322,8 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_panel_leaves_out_what_panes_show(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
+        // Room for the panel beside three panes.
+        cx.simulate_resize(size(px(1600.0), px(900.0)));
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
         let open = |block: Block, cx: &mut VisualTestContext| {
             cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));

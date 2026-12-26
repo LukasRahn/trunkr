@@ -801,7 +801,9 @@ mod tests {
         use super::connected;
         assert!(!connected("\u{1b}[?25h\r\n"));
         assert!(!connected("ssh: connect to host build.example port 22: Connection refused\r\n"));
-        assert!(!connected("ssh: Could not resolve hostname build.example: No such host is known."));
+        assert!(!connected(
+            "ssh: Could not resolve hostname build.example: No such host is known."
+        ));
         assert!(connected("Welcome to Ubuntu\r\n"));
         assert!(connected("me@build.example's password: "));
     }
