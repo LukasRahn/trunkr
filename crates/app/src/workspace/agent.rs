@@ -11,6 +11,7 @@ use gpui::{App, Context, Pixels, Point, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
+use trunkr_core::session::Conversation;
 use trunkr_core::sftp::visible_name;
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::context::{ContextSchedule, context_readout};
@@ -54,6 +55,11 @@ pub(super) struct PaneAgent {
     /// a yes is missing): the snapshot records it too, until the pane is in another one. Apart
     /// from the one it is in: no status and no watch takes this one for over.
     pub(super) waits: Option<Thread>,
+    /// The same for a Claude Code in a server's folder ([`Workspace::follow_there`]): the tmux session
+    /// it runs in, as nothing there says which conversation it is in.
+    pub(super) there: Option<String>,
+    /// What the conversation before that one was about, while the terminal's title still says so.
+    pub(super) over: Option<String>,
     /// Where that conversation began, and when this pane was first seen in it.
     pub(super) began: Option<(Instant, PathBuf)>,
     /// What its agent calls that conversation ([`super::titles`]).
@@ -89,6 +95,13 @@ impl PaneAgent {
     pub(super) fn not_started(&mut self) {
         self.waits = self.remembered.take().or(self.waits.take());
         self.began = None;
+    }
+
+    /// The conversation its name and its worktree's can be about.
+    pub(super) fn conversation(&self) -> Option<Conversation> {
+        let there = || Some((Agent::Claude.name().to_owned(), self.there.clone()?));
+        let thread = self.remembered.as_ref();
+        thread.map(|thread| (thread.agent.name().to_owned(), thread.id.clone())).or_else(there)
     }
 
     /// The pane is in conversation `thread` from now on, which began in `folder`.
@@ -151,6 +164,7 @@ impl Workspace {
             p.agent.model = Some(label);
         }
         self.follow_conversation(pane, info, cx);
+        self.follow_there(pane, info, cx);
         self.title_from_status(pane, info, cx);
         self.refresh_queue(pane, cx);
         self.context_status(pane, info, cx);

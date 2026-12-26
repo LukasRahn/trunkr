@@ -22,6 +22,7 @@ use trunkr_git::branches::{Branch, Branches};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
+use trunkr_pulse::Agent;
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
 use trunkr_ui::{
@@ -83,6 +84,13 @@ impl Start {
             Start::Terminal => "Terminal",
             Start::Nothing => "Nothing",
         }
+    }
+
+    /// Whether it says what it works on, for a worktree on `disk` to be called by. From a server only
+    /// Claude Code is heard ([`crate::workspace::titles`]).
+    fn tells_its_topic(self, disk: &Disk) -> bool {
+        let heard = |def: &AgentDef| *disk == Disk::Here || def.id == Agent::Claude.name();
+        matches!(self, Start::Agent(def) if heard(def))
     }
 
     /// Whether it can be told something: its prompt is read off the screen before the Enter. Another
@@ -154,10 +162,11 @@ fn beside(disk: &Disk, main: &str, branch: &str) -> String {
     }
 }
 
-/// Whether the agent that starts in the new worktree of `project` gives it its name. Nobody hears what
-/// one on a server works on: there its branch stays the name.
+/// Whether the agent that starts in the new worktree of `project` gives it its name. Else its branch
+/// stays the name.
 fn is_named_later(form: &Form, project: &str) -> bool {
-    form.branch.is_empty() && on_disk(project).0 == Disk::Here
+    let disk = on_disk(project).0;
+    form.branch.is_empty() && form.start.is_some_and(|start| start.tells_its_topic(&disk))
 }
 
 /// The last part of path `folder`.
@@ -357,7 +366,7 @@ impl NewDialog {
     }
 
     fn show_placeholder(&self, cx: &mut Context<Self>) {
-        let agent = matches!(self.started(cx), Start::Agent(_)) && self.disk == Disk::Here;
+        let agent = self.started(cx).tells_its_topic(&self.disk);
         let says = if agent { BY_AGENT } else { BRANCH };
         self.branch.update(cx, |field, cx| field.set_placeholder(says.into(), cx));
     }
