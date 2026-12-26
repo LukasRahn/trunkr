@@ -38,7 +38,8 @@ pub(super) struct Stock {
 /// What of it one agent loads in one project as it starts.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::workspace) struct Loads {
-    servers: Vec<(String, Run)>,
+    /// Each with what it runs, and whether it is signed in to here.
+    servers: Vec<(String, Run, bool)>,
     items: Vec<(Kind, String, String, Option<String>)>,
     tools: bool,
     /// Its own file has that, where it reads one.
@@ -80,7 +81,7 @@ impl Stock {
             _ => None,
         });
         Some(Loads {
-            servers: servers.map(|s| (s.id.clone(), s.run.clone())).collect(),
+            servers: servers.map(|s| (s.id.clone(), s.run.clone(), s.signed_in)).collect(),
             items: items.collect(),
             tools: self.tools,
             written: !own || file.is_some_and(Seen::current),
@@ -243,6 +244,7 @@ mod tests {
             catalog: None,
             at: None,
             scope: Scope::default(),
+            signed_in: false,
         }
     }
 

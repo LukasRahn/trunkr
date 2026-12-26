@@ -5,6 +5,7 @@
 pub mod contract;
 pub mod copy;
 pub mod manager;
+pub mod mcp_sign_in;
 pub mod oauth;
 pub mod state;
 pub mod store;

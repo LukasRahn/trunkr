@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{Map, Value};
+use trunkr_account::mcp_sign_in::store::SignIns;
 use trunkr_askpass::relay::SshRelay;
 use trunkr_askpass::service::{Askpass, HelperAt, app_helper, installed_helper, probe_ssh_version};
 use trunkr_config::paths::{
@@ -634,6 +635,14 @@ impl Launcher {
             tools.listen_at(name, folder);
         }
         self.holders = holders;
+    }
+
+    /// The panes' agents reach the Library's servers with these sign-ins; set as the holders are,
+    /// before the first pane.
+    pub fn sign_in_with(&mut self, sign_ins: Arc<SignIns>) {
+        if let Some(tools) = &mut self.tools {
+            tools.sign_in_with(sign_ins);
+        }
     }
 
     /// Pane `id`'s agent tools from before the restart (#765), its shell having run on in its
@@ -1625,6 +1634,7 @@ mod tests {
             catalog: None,
             at: None,
             scope: Default::default(),
+            signed_in: false,
         };
         let linear = Server {
             id: "linear".into(),
@@ -1634,6 +1644,7 @@ mod tests {
             catalog: None,
             at: None,
             scope: Default::default(),
+            signed_in: false,
         };
         let plugin = std::path::absolute(Path::new("data").join(PLUGIN_DIR)).unwrap();
         let given = |own: bool| super::Given {
