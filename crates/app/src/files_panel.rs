@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
-    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    FocusHandle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
+    Point, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::FileStamp;
@@ -32,14 +32,15 @@ use trunkr_core::workspace_files::{FileError, FileList, FileText, files_root, sa
 use trunkr_sftp::{Files, Fs};
 use trunkr_ui::{
     Button, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
-    Problem, PromptOptions, ScrollArea, Size, Tip, chrome, confirm, cut_text, flash_refused, hsla,
-    open_dialog, open_menu, prompt,
+    Problem, PromptOptions, RowKey, ScrollArea, Size, Tip, chrome, confirm, cut_text,
+    flash_refused, hsla, open_dialog, open_menu, prompt, tabbing_in,
 };
 
 use crate::config::AppConfig;
 use crate::editor_dialogs::{ask_discard, unreadable};
 use crate::git_panel::{Help, Off, PATIENCE, middle, off_line, running};
 use crate::icons;
+use crate::list_keys::ListKeys;
 use crate::servers::{self, Link, Reached, Servers};
 use crate::workspace::Message;
 use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
@@ -234,6 +235,16 @@ enum Row {
     Note { text: &'static str, depth: usize },
 }
 
+impl Row {
+    /// A file's or folder's path, whether it is a folder, and an open one.
+    fn entry(&self) -> Option<(&String, bool, bool)> {
+        match self {
+            Row::Entry { rel, dir, open, .. } => Some((rel, *dir, *open)),
+            Row::Note { .. } => None,
+        }
+    }
+}
+
 /// The tree as rows: `listings` holds each folder level read so far (`""` the root, `None` for
 /// one that could not be read), `expanded` the folders shown open.
 fn tree_rows(listings: &HashMap<String, Option<FileList>>, expanded: &HashSet<String>) -> Vec<Row> {
@@ -405,6 +416,8 @@ pub struct FilesPanel {
     /// What the last action here failed at, under the header until the next one.
     problem: Problem,
     scroll: ScrollHandle,
+    /// The keyboard in the tree: a file or folder by its path.
+    keys: ListKeys<String>,
     doc: Entity<FileDoc>,
     poll: Option<Task<()>>,
     _doc: Subscription,
@@ -460,6 +473,7 @@ impl FilesPanel {
             declined: None,
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
+            keys: ListKeys::new(cx),
             doc,
             poll: None,
             _doc,
@@ -825,6 +839,7 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keys.mark(rel.clone());
         // Already open: it comes to the front, as a click that did nothing would read as dead.
         if self.doc.read(cx).path() == Some(rel.as_str()) {
             if let Some(at) = at {
@@ -1314,6 +1329,7 @@ impl FilesPanel {
         ix: usize,
         row: &Row,
         open: Option<&str>,
+        ring: Option<Div>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1360,6 +1376,7 @@ impl FilesPanel {
             .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
             .children(chevron)
             .child(cut_text(("files-row-name", ix), visible_name(name)))
+            .children(ring)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if dir {
                     this.toggle(&click, cx);
@@ -1377,7 +1394,46 @@ impl FilesPanel {
             .into_any_element()
     }
 
-    fn render_tree(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    /// The keys of the tree, while the tab itself has the keyboard.
+    fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = RowKey::of(&e.keystroke) else { return };
+        if !self.keys.focus.is_focused(window) {
+            return;
+        }
+        let rows = tree_rows(&self.listings, &self.expanded);
+        let rows: Vec<(&String, bool, bool)> = rows.iter().filter_map(Row::entry).collect();
+        let Some(at) = self.keys.place(&rows, |row, mark| row.0 == mark) else { return };
+        let page = f32::from(self.scroll.bounds().size.height) / ROW;
+        let (rel, dir, open) = (rows[at].0.clone(), rows[at].1, rows[at].2);
+        let next = (at + 1).min(rows.len() - 1);
+        let to = match key {
+            RowKey::In if open => Some(rows[next].0.clone()),
+            RowKey::Out if !open && !parent_dir(&rel).is_empty() => {
+                Some(parent_dir(&rel).to_owned())
+            }
+            _ => key.to(Some(at), rows.len(), page as usize).map(|to| rows[to].0.clone()),
+        };
+        if let Some(to) = to {
+            self.keys.mark(to);
+            cx.notify();
+            return cx.stop_propagation();
+        }
+        self.keys.mark(rel.clone());
+        match key {
+            RowKey::Open if !dir => self.open_file(rel, window, cx),
+            RowKey::Open => self.toggle(&rel, cx),
+            RowKey::In if dir => self.toggle(&rel, cx),
+            RowKey::Out if open => self.toggle(&rel, cx),
+            RowKey::Rename => self.rename_entry(rel, window, cx),
+            RowKey::Menu => {
+                self.row_menu(Some((rel, dir)), self.keys.menu_at(), window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn render_tree(&self, window: &Window, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let note = |text: &'static str| {
             let line = div()
                 .p(px(12.0))
@@ -1408,11 +1464,19 @@ impl FilesPanel {
             Some(Some(_)) => {}
         }
         let open = self.doc.read(cx).path().map(str::to_owned);
-        let rows: Vec<AnyElement> = tree_rows(&self.listings, &self.expanded)
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| self.render_row(ix, row, open.as_deref(), t, cx))
-            .collect();
+        let rows = tree_rows(&self.listings, &self.expanded);
+        let keys = self.keys.show(window).then(|| {
+            let entries: Vec<_> = rows.iter().filter_map(Row::entry).collect();
+            let at = self.keys.place(&entries, |row, mark| row.0 == mark)?;
+            Some(entries[at].0)
+        });
+        let keys = keys.flatten();
+        let row = |(ix, row): (usize, &Row)| {
+            let here = keys.is_some() && row.entry().map(|entry| entry.0) == keys;
+            let ring = here.then(|| self.keys.ring(ix, t));
+            self.render_row(ix, row, open.as_deref(), ring, t, cx)
+        };
+        let rows: Vec<AnyElement> = rows.iter().enumerate().map(row).collect();
         ScrollArea::new("files-tree", &self.scroll).children(rows).into_any_element()
     }
 
@@ -1492,6 +1556,10 @@ fn ask_path(
 }
 
 impl SideTabView for FilesPanel {
+    fn focus(&self) -> FocusHandle {
+        self.keys.focus.clone()
+    }
+
     fn doc_view(&self) -> AnyView {
         self.doc.clone().into()
     }
@@ -1533,7 +1601,7 @@ impl SideTabView for FilesPanel {
 }
 
 impl Render for FilesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         // The tab over it says Files: this names whose.
         let title = match &self.name {
@@ -1636,7 +1704,7 @@ impl Render for FilesPanel {
             .flex_1()
             .min_h(px(40.0))
             .py(px(4.0))
-            .child(self.render_tree(&t, cx))
+            .child(self.render_tree(window, &t, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -1647,7 +1715,9 @@ impl Render for FilesPanel {
             this.problem.clear();
             cx.notify();
         });
-        div()
+        tabbing_in(div(), "", &self.keys.focus)
+            .track_focus(&self.keys.focus)
+            .on_key_down(cx.listener(Self::list_key))
             .flex()
             .flex_col()
             .size_full()

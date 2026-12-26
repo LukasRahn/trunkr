@@ -1263,10 +1263,15 @@ mod tests {
         assert_eq!(front(cx), said("new.txt", "new.txt \u{b7} New"));
         cx.simulate_keystrokes("escape");
         assert_eq!((diff(&view, cx), front(cx)), (None, None));
-        cx.update(|window, cx| {
-            let pane = view.read(cx).panes[&1].view.read(cx).focus_handle();
-            assert!(pane.is_focused(window));
-        });
+        // Back to the list, which had the keyboard before, and from there to the pane.
+        let in_pane = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.read(cx).panes[&1].view.read(cx).focus_handle().is_focused(window)
+            })
+        };
+        assert!(!in_pane(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(in_pane(cx));
     }
 
     /// A drag over the text of a diff marks it from any side, and Ctrl+C copies the file's own text.
@@ -1415,6 +1420,26 @@ mod tests {
         look_again(&view, cx);
         click("git-part-history", cx);
         assert_eq!(rows(cx), ["[main] Mine", "first"]);
+    }
+
+    /// Tab leads on from the history: round to the branch's name, whose list Enter opens. Esc gives
+    /// the keyboard back to the name, from where Shift+Tab leads into the history again.
+    #[gpui::test]
+    fn tab_leads_on_from_the_history(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        let (view, cx) = tabs_in(&[shop], cx);
+        change(&view, cx, |ws, window, cx| ws.git_history(&GitHistory, window, cx));
+        assert_eq!(history(&view, cx), (vec!["[main] first".to_owned()], None));
+        for (keys, list) in [("tab enter", true), ("escape", false)] {
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+            assert_eq!(cx.debug_bounds("git-branches").is_some(), list, "{keys}");
+        }
+        cx.simulate_keystrokes("shift-tab down");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert!(history(&view, cx).1.is_some());
     }
 
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.

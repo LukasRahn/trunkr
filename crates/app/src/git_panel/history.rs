@@ -33,7 +33,7 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     Button, MenuFamily, MenuItem, Pressed, ReadText, Size, Tip, UniformScroll, chrome, cut_text,
-    flash, flash_refused, hsla, open_dropdown, open_menu, rpx,
+    flash, flash_refused, focus_visible, hsla, open_dropdown, open_menu, row_ring, rpx,
 };
 
 use super::changes::{Group, grouped, letter_mark, lines, name};
@@ -380,7 +380,7 @@ impl EventEmitter<HistoryOut> for History {}
 impl History {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         History {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             here: None,
             shown: false,
             listed: Listed::default(),
@@ -633,13 +633,8 @@ impl History {
     }
 
     /// The menu of which commits are listed.
-    pub(super) fn scope_menu(
-        &mut self,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.weak_entity();
+    pub(super) fn scope_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, this) = (window.mouse_position(), cx.weak_entity());
         let item = |scope: Scope| {
             let this = this.clone();
             let item = MenuItem::item(scope_name(scope), move |_, cx| {
@@ -749,15 +744,21 @@ impl History {
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(read) = &self.listed.read else { return };
         let Some(last) = read.commits.len().checked_sub(1) else { return };
-        let picked = self.listed.pick.as_ref().map(|pick| pick.commit.id);
-        let at = match picked.and_then(|id| read.lanes.places.get(&id)) {
-            Some(&at) => at.saturating_add_signed(by).min(last),
-            // The first one in view.
-            None => {
-                self.listed.top().map_or(0, |top| top + 1).saturating_sub(read.above()).min(last)
-            }
+        let at = match self.picked_at(read) {
+            Some(at) => at.saturating_add_signed(by).min(last),
+            None => self.first_in_view(read),
         };
         self.pick(at, PASSING, cx);
+    }
+
+    fn picked_at(&self, read: &Read) -> Option<usize> {
+        read.lanes.places.get(&self.listed.pick.as_ref()?.commit.id).copied()
+    }
+
+    /// The commit the keys begin at while none is picked.
+    fn first_in_view(&self, read: &Read) -> usize {
+        let first = self.listed.top().map_or(0, |top| top + 1).saturating_sub(read.above());
+        first.min(read.commits.len().saturating_sub(1))
     }
 
     fn page(&self) -> isize {
@@ -881,15 +882,18 @@ impl History {
             let line = div().text_color(hsla(t.text_faint)).child("No commits yet");
             return middle().child(line).into_any_element();
         }
-        let rows = cx.processor(|this, range: Range<usize>, _, cx| {
+        let rows = cx.processor(|this, range: Range<usize>, window, cx| {
             let Some(read) = &this.listed.read else { return Vec::new() };
+            let keys = focus_visible(&this.focus, window)
+                .then(|| this.picked_at(read).unwrap_or_else(|| this.first_in_view(read)));
             let wanted = !read.at_end() && range.end + NEAR > read.commits.len();
             let t = *chrome(cx);
             let width = f32::from(this.body_at.get().size.width);
             let look = Look::new(&crate::theme::palette(cx), &t, read.lanes.widest, width);
             let look = Rc::new(look);
-            let made =
-                range.map(|row| this.render_line(read, read.line(row), &look, &t, cx)).collect();
+            let made = range
+                .map(|row| this.render_line(read, read.line(row), &look, keys, &t, cx))
+                .collect();
             if wanted {
                 this.more(cx);
             }
@@ -918,6 +922,7 @@ impl History {
         read: &Read,
         line: Line,
         look: &Rc<Look>,
+        keys: Option<usize>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -927,7 +932,7 @@ impl History {
             row.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
         };
         match line {
-            Line::Commit(at) => self.render_commit_row(read, at, look, t, cx),
+            Line::Commit(at) => self.render_commit_row(read, at, look, keys, t, cx),
             Line::Changes => self.render_changes_row(read, look, t, cx),
             Line::End if read.at_end() => {
                 let most = format!("The list ends at {}", grouped(MOST));
@@ -972,6 +977,7 @@ impl History {
         read: &Read,
         at: usize,
         look: &Rc<Look>,
+        keys: Option<usize>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1011,6 +1017,7 @@ impl History {
                 .child(Self::lanes(row.clone(), dot, look, ground))
                 .child(tip.flex().flex_1().min_w(px(0.0)))
                 .child(end(short_age(commit.when, epoch_now_ms()), t))
+                .when(keys == Some(at), |d| d.relative().child(row_ring(tokens::RADIUS_XS, t)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {

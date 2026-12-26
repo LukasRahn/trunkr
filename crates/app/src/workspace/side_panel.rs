@@ -15,8 +15,8 @@ use std::rc::Rc;
 
 use gpui::{
     Action, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, SharedString, Subscription, Window,
-    actions, canvas, div, point, prelude::*, px, size,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, SharedString,
+    Subscription, Window, actions, canvas, div, point, prelude::*, px, size,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,12 +28,12 @@ use trunkr_core::projects::{Place, label};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
 use trunkr_core::window_layout::Block;
-use trunkr_ui::{HoverLook, flash_refused, hovering, hsla};
+use trunkr_ui::{HoverLook, RowKey, flash_refused, hovering, hsla};
 
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
-    FocusUp, GUTTER, NewTab, NextPane, PaneId, PrevPane, ReopenTab, SplitDown, SplitRight,
-    SwapDown, SwapLeft, SwapRight, SwapUp, ToggleMaximize, Workspace,
+    FocusUp, GUTTER, GoToPanel, NewTab, NextPane, PaneId, PrevPane, ReopenTab, SplitDown,
+    SplitRight, SwapDown, SwapLeft, SwapRight, SwapUp, ToggleMaximize, Workspace,
 };
 use crate::config::AppConfig;
 use crate::pane::PathContext;
@@ -157,6 +157,9 @@ pub struct SideContext {
 
 /// The view of a side tab: it draws the panel's body and owns the tab's document.
 pub trait SideTabView: Render + EventEmitter<DocEvent> {
+    /// Where the keyboard goes in the tab. All of it tracks this, whatever it shows; its list has the
+    /// arrows then.
+    fn focus(&self) -> FocusHandle;
     /// The open document's view, drawn over the panes while it is in front.
     fn doc_view(&self) -> AnyView;
     /// Where the keyboard goes while the document is in front: the document, not the caret in its
@@ -176,6 +179,7 @@ type SetContext = Box<dyn Fn(&SideContext, &mut Window, &mut App)>;
 struct Mount {
     tab: SideTab,
     view: AnyView,
+    focus: FocusHandle,
     set_context: SetContext,
     doc: MountedDoc,
 }
@@ -201,6 +205,8 @@ pub(super) struct SidePanel {
     docs: DocTabs,
     /// The checkout each open document was opened in; `None`: with a loose tab in front.
     docs_at: HashMap<DocKind, Option<Place>>,
+    /// The document that was opened by key from its tab's list, which gets the keyboard back.
+    from_list: Option<DocKind>,
     mounts: Vec<Mount>,
     /// What each tab was last told.
     told: HashMap<SideTab, SideContext>,
@@ -229,6 +235,7 @@ impl SidePanel {
             tab: tab.unwrap_or(SideTab::Git),
             docs: DocTabs::default(),
             docs_at: HashMap::new(),
+            from_list: None,
             mounts: Vec::new(),
             told: HashMap::new(),
             drawn: HashSet::new(),
@@ -299,6 +306,11 @@ impl SidePanel {
         self.mounts.iter().find(|m| m.tab == tab)
     }
 
+    /// Whether one of its tabs has the keyboard.
+    pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.mounts.iter().any(|m| m.focus.contains_focused(window, cx))
+    }
+
     fn mounted_doc(&self, kind: DocKind) -> Option<&MountedDoc> {
         Some(&self.mount(SideTab::of(kind))?.doc)
     }
@@ -314,10 +326,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let focus = view.read(cx).focus();
+        let list = focus.clone();
         let events =
             cx.subscribe_in(&view, window, move |this, _, event: &DocEvent, window, cx| {
                 let doc = match event {
                     DocEvent::Open { title, tip, front } => {
+                        if list.contains_focused(window, cx) {
+                            this.side.from_list = Some(kind);
+                        } else if !this.side.docs.has(kind) {
+                            this.side.from_list = None;
+                        }
                         if *front || !this.side.docs.has(kind) {
                             let place = this.chosen_place();
                             this.side.docs_at.insert(kind, place);
@@ -345,7 +364,8 @@ impl Workspace {
             tell.update(cx, |v, cx| v.set_context(context, window, cx))
         };
         let tab = SideTab::of(kind);
-        let mount = Mount { tab, view: view.into(), set_context: Box::new(set_context), doc };
+        let set_context = Box::new(set_context);
+        let mount = Mount { tab, view: view.into(), focus, set_context, doc };
         self.side.mounts.retain(|m| m.tab != tab);
         self.side.told.remove(&tab);
         self.side.mounts.push(mount);
@@ -363,7 +383,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The panel shown on a tab (the picker's Git, Files and Memory, `--actions`).
+    /// The panel shown on a tab, with the keyboard in it (the picker's Git, Files and Memory,
+    /// `--actions`).
     pub(super) fn show_side_tab(
         &mut self,
         action: &ShowSideTab,
@@ -378,7 +399,28 @@ impl Workspace {
         if let Some(pane) = tab.block().and_then(|block| self.block_pane_of(block)) {
             self.activate(pane, window, cx);
         }
-        self.bring_tab(tab, window, cx);
+        if self.bring_tab(tab, window, cx)
+            && let Some(mount) = self.side.mount(tab)
+        {
+            window.focus(&mount.focus, cx);
+        }
+    }
+
+    /// Ctrl+Shift+J: the keyboard into the right panel, which opens for it, and from there back to
+    /// the middle.
+    pub(super) fn go_to_panel(
+        &mut self,
+        _: &GoToPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (_, tab) = self.side_tabs();
+        let Some(focus) = self.side.mount(tab).map(|mount| mount.focus.clone()) else { return };
+        if focus.contains_focused(window, cx) {
+            self.keys_to_panes(window, cx);
+        } else if self.bring_tab(tab, window, cx) {
+            window.focus(&focus, cx);
+        }
     }
 
     /// `tab` in front, out of a page (Home, Settings), which covers the panel too. `false`: the page
@@ -497,10 +539,16 @@ impl Workspace {
         if fx.focus.is_some() {
             window.focus(&doc, cx);
         }
-        // The document in front closed. The keyboard goes back to the panes only from the
-        // document itself (or from nothing): a field elsewhere keeps it.
+        // The document in front closed. The keyboard goes back only from the document itself (or
+        // from nothing), as a field elsewhere keeps it: to the list it was opened from by key, else
+        // to the panes.
         if fx.back && (doc.contains_focused(window, cx) || window.focused(cx).is_none()) {
-            self.keys_to_panes(window, cx);
+            let tab = SideTab::of(kind);
+            let list = self.side.mount(tab).filter(|_| self.side.drawn.contains(&tab));
+            match list.filter(|_| self.side.from_list == Some(kind)) {
+                Some(list) => window.focus(&list.focus.clone(), cx),
+                None => self.keys_to_panes(window, cx),
+            }
         }
     }
 
@@ -511,6 +559,8 @@ impl Workspace {
         if let Some(doc) = doc {
             let doc = (doc.focus)(cx);
             window.focus(&doc, cx);
+        } else if self.on_empty_place() && self.chosen_spot().is_some() {
+            window.focus(&self.empty_focus, cx);
         } else if self.tabs.count() > 0 && !self.on_empty_place() {
             self.activate_in_tab(window, cx);
         } else {
@@ -697,7 +747,19 @@ impl Workspace {
             )
             // Each tab's page fades in when it is picked.
             .child(trunkr_ui::motion::fade_in(
-                div().flex_1().min_h(px(0.0)).flex().flex_col().children(body),
+                div()
+                    // Esc that nothing in it wanted leads back out.
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                        if RowKey::of(&e.keystroke) == Some(RowKey::Leave) {
+                            cx.stop_propagation();
+                            this.keys_to_panes(window, cx);
+                        }
+                    }))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .children(body),
                 SharedString::from(format!("rp-pane-{}", shown.id())),
                 cx,
             ))
@@ -865,6 +927,7 @@ actions!(workspace, [OpenTestDoc]);
 
 #[cfg(debug_assertions)]
 struct TestTab {
+    focus: FocusHandle,
     page: Entity<TestPage>,
 }
 
@@ -881,6 +944,7 @@ impl Render for TestTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *trunkr_ui::chrome(cx);
         div()
+            .track_focus(&self.focus)
             .p(px(12.0))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
@@ -903,6 +967,10 @@ impl Render for TestPage {
 
 #[cfg(debug_assertions)]
 impl SideTabView for TestTab {
+    fn focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     fn doc_view(&self) -> AnyView {
         self.page.clone().into()
     }
@@ -922,7 +990,7 @@ impl SideTabView for TestTab {
 impl Workspace {
     fn open_test_doc(&mut self, _: &OpenTestDoc, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.new(|cx| TestPage { focus: cx.focus_handle() });
-        let tab = cx.new(|_| TestTab { page });
+        let tab = cx.new(|cx| TestTab { focus: cx.focus_handle(), page });
         self.mount_side_tab(DocKind::Note, tab.clone(), window, cx);
         let (title, tip) = ("Test note".to_owned(), "A note for checking the cover".to_owned());
         tab.update(cx, |_, cx| cx.emit(DocEvent::Open { title, tip, front: true }));

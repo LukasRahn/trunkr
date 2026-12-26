@@ -931,7 +931,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         match out {
-            log::LogOut::Close => self.leave_diff(window, cx),
+            log::LogOut::Close => self.close_diff(cx),
             log::LogOut::Again(pull, job) => {
                 self.pulls.update(cx, |pulls, cx| pulls.again(pull, *job, cx))
             }

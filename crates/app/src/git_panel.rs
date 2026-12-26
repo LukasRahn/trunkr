@@ -46,9 +46,10 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, confirm, cut_text,
-    flash_at, flash_by, flash_refused, hsla, mono_ms, motion,
+    flash_at, flash_by, flash_refused, hsla, mono_ms, motion, tabbing_in,
 };
 
+use crate::list_keys::ListKeys;
 use crate::servers::Servers;
 use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
 use crate::workspace::{Message, Workspace, git_on, say};
@@ -311,7 +312,7 @@ pub struct GitPanel {
     /// `true`: the look it waited for is there.
     wanted: Option<(Wanted, bool)>,
     /// The branch list, while it is open.
-    branches: Option<(Entity<BranchList>, Subscription)>,
+    branches: Option<(Entity<BranchList>, Option<FocusHandle>, Subscription)>,
     /// A commit was made: with nothing left the message goes, and the keyboard back to the panes.
     committed: bool,
     /// Where the commit button was last painted: what a commit by key says is said there.
@@ -319,6 +320,8 @@ pub struct GitPanel {
     /// The same for the branch's name.
     name_at: Rc<Cell<Bounds<Pixels>>>,
     list: UniformListScrollHandle,
+    /// The keyboard in it: a file by its group and path.
+    keys: ListKeys<(Group, String)>,
     _typed: Subscription,
     _front: Subscription,
     _doc: Subscription,
@@ -329,6 +332,10 @@ pub struct GitPanel {
 impl EventEmitter<DocEvent> for GitPanel {}
 
 impl SideTabView for GitPanel {
+    fn focus(&self) -> FocusHandle {
+        self.keys.focus.clone()
+    }
+
     fn doc_view(&self) -> AnyView {
         match self.shows_log {
             true => self.log.clone().into(),
@@ -343,8 +350,8 @@ impl SideTabView for GitPanel {
         }
     }
 
-    fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_diff(window, cx);
+    fn close_doc(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_diff(cx);
     }
 
     /// What to look at now.
@@ -438,6 +445,7 @@ impl GitPanel {
             commit_at: Rc::default(),
             name_at: Rc::default(),
             list: UniformListScrollHandle::new(),
+            keys: ListKeys::new(cx),
             _typed: typed,
             _front: front,
             _doc: heard,
@@ -916,21 +924,9 @@ impl GitPanel {
         }
     }
 
-    /// Closes the diff for the user. From one of a commit the keyboard goes back to the history, to go
-    /// on from there.
-    fn leave_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let doc = self.doc.read(cx);
-        let of_commit = doc.subject().is_some_and(|subject| subject.commit.is_some());
-        let had_keys = doc.focus().contains_focused(window, cx);
-        if of_commit && had_keys && self.in_panel && self.part == Part::History {
-            window.focus(&self.history.read(cx).focus(), cx);
-        }
-        self.close_diff(cx);
-    }
-
     fn hear_diff(&mut self, out: &DiffOut, window: &mut Window, cx: &mut Context<Self>) {
         match *out {
-            DiffOut::Close => return self.leave_diff(window, cx),
+            DiffOut::Close => return self.close_diff(cx),
             DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
             DiffOut::StageHunk(hunk) => return self.stage_hunk(hunk, window, cx),
             DiffOut::NotKept(why) => return flash_refused(window, cx, why),
@@ -1315,7 +1311,11 @@ pub(crate) fn running(
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let body = div()
+        // The history has its list's keys itself, and the pull request has no list.
+        let focus = self.keys.focus.clone().tab_stop(self.part == Part::Changes);
+        let body = tabbing_in(div(), "", &focus)
+            .track_focus(&focus)
+            .on_key_down(cx.listener(Self::list_key))
             .size_full()
             .flex()
             .flex_col()
@@ -1356,6 +1356,14 @@ impl Render for GitPanel {
             Part::PullRequest => Some(self.pulls.clone().into()),
         };
         if let Some(view) = view {
+            // They have keys of their own.
+            if self.keys.focus.is_focused(window) {
+                let own = match self.part {
+                    Part::PullRequest => self.pulls.read(cx).focus(),
+                    _ => self.history.read(cx).focus(),
+                };
+                window.defer(cx, move |window, cx| window.focus(&own, cx));
+            }
             return body
                 .children(self.render_stale(open, &t))
                 .child(div().flex_1().min_h(px(0.0)).child(view))
