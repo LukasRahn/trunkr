@@ -75,7 +75,7 @@ impl PullRequests {
             (None, None) => None,
             (None, Some(trouble)) => Some(say_trouble(trouble, here.server.as_deref())),
             (Some(Found::NoGitHub), _) => Some(say("No GitHub remote", None)),
-            (Some(Found::Default), _) => Some(say("On the default branch", None)),
+            (Some(Found::Default), _) => Some(say("Pull requests start on another branch", None)),
             (Some(Found::Unpublished), _) if here.standing.fresh => {
                 Some(say("No commits on this branch yet", None))
             }

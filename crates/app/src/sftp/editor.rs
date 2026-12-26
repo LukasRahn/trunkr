@@ -273,7 +273,7 @@ impl Editor {
         let this = cx.weak_entity();
         ask_save(&self.name(), window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |e, cx| match choice {
-                Leave::Stay => {}
+                Leave::Stay => window.focus(&e.input.focus_handle(cx), cx),
                 Leave::DontSave => window.defer(cx, then),
                 Leave::Save => {
                     e.after_save = Some(Box::new(then));

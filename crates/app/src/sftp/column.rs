@@ -245,7 +245,6 @@ fn read_config_hosts() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A file's time as the table shows it: local, to the minute.
 /// What a delete of `entries` cannot take back.
 fn delete_says(entries: impl IntoIterator<Item = Entry>) -> &'static str {
     match entries.into_iter().any(|e| e.kind == Kind::Dir) {
@@ -254,6 +253,7 @@ fn delete_says(entries: impl IntoIterator<Item = Entry>) -> &'static str {
     }
 }
 
+/// A file's time as the table shows it: local, to the minute.
 fn time_text(ms: Option<f64>) -> String {
     let Some(ms) = ms.filter(|m| m.is_finite()) else { return String::new() };
     match chrono::Local.timestamp_millis_opt(ms as i64).single() {

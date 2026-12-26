@@ -753,6 +753,8 @@ impl MemoryPanel {
                 };
                 if goes {
                     then(p, window, cx);
+                } else {
+                    window.focus(&p.editor.focus_handle(cx), cx);
                 }
             });
         });

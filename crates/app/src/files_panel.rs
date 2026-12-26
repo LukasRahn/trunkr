@@ -630,7 +630,8 @@ impl FilesPanel {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         match choice {
-            Leave::Stay => {}
+            // Back to the text, from whatever was pressed to leave it.
+            Leave::Stay => window.focus(&self.doc.read(cx).focus(cx), cx),
             Leave::DontSave => {
                 self.doc.update(cx, |doc, cx| doc.drop_changes(cx));
                 then(self, window, cx);
@@ -1853,6 +1854,12 @@ mod tests {
                 assert_eq!(p.doc.read(cx).path(), Some(shown), "{choice:?}");
                 assert_eq!(p.unsaved(cx).is_some(), choice == Leave::Stay, "{choice:?}");
             });
+            if choice == Leave::Stay {
+                let text = |window: &gpui::Window, cx: &App| {
+                    panel.read(cx).doc.read(cx).focus(cx).is_focused(window)
+                };
+                cx.update(|window, cx| assert!(text(window, cx), "the keys do not go to the text"));
+            }
         }
     }
 

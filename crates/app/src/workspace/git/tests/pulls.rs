@@ -252,7 +252,7 @@ fn what_is_written_for_a_pull_request_stays(cx: &mut TestAppContext) {
 
     git(shop, &["checkout", "-q", "main"]);
     look_again(&view, cx);
-    assert_eq!(seen(&view, cx), ["On the default branch"]);
+    assert_eq!(seen(&view, cx), ["Pull requests start on another branch"]);
     git(shop, &["checkout", "-q", "login"]);
     look_again(&view, cx);
     assert_eq!(seen(&view, cx), own);
