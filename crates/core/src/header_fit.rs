@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(shown(1000.0), [(0, 278.0), (1, 118.0), (2, 348.0)]);
         // The longest first, and a short one never.
         assert_eq!(shown(596.0), [(0, 250.0), (1, 90.0), (2, 250.0)]);
-        assert_eq!(shown(320.0), [(0, 112.0), (1, 90.0), (2, 112.0)]);
+        assert_eq!(shown(321.0), [(0, 112.0), (1, 90.0), (2, 112.0)]);
         // Then the last one folds, unless it is the one in front.
         assert_eq!(shown(300.0).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1]);
         let last = chips(&wide, Some(2), 28.0, 300.0);

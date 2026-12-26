@@ -3343,7 +3343,7 @@ mod tests {
     fn a_pane_name_is_one_short_visible_line() {
         let name = |n: &str| pane_name_arg(&json!({"name": n}));
         assert_eq!(name("  fixing login "), Ok("fixing login".into()));
-        assert_eq!(name(&"x".repeat(40)), Ok("x".repeat(32)), "cut as a typed name is");
+        assert_eq!(name(&"x".repeat(60)), Ok("x".repeat(48)), "cut as a typed name is");
         assert!(name("").is_err() && name("   ").is_err());
         assert!(pane_name_arg(&json!({})).is_err());
         assert_eq!(name("Prüfung 2: db-1 (prod)"), Ok("Prüfung 2: db-1 (prod)".into()));

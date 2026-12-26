@@ -1223,11 +1223,11 @@ mod tests {
         assert_eq!(actions[1..3], ["action:New agent: Claude Code", "action:New agent: Codex"]);
         let found = entries_of(&rows(&entries, "codex", &[]));
         assert_eq!(found[0].target, Target::NewAgent { id: "codex".into() });
-        // One that runs stands before a new one, whatever its pane is called.
+        // Those that run stand before a new one, whatever their panes are called.
         f.panes = vec![pane(3, "Coupon codes", "Working"), pane(4, "Codex", "")];
         let entries = f.entries();
         let found = shape(&rows(&entries, "codex", &[]));
-        let want = ["# Panes", "pane:Coupon codes", "pane:Codex", "# Actions"];
+        let want = ["# Panes", "pane:Codex", "pane:Coupon codes", "# Actions"];
         assert_eq!(found[..4], want);
         // Its second line says what its name does not.
         assert_eq!(labelled(&entries, "Coupon codes").detail, "Codex · Backend · fix/api · Tests");
@@ -1392,15 +1392,20 @@ mod tests {
         f.projects.push(project("w3", "Commit rules", "/code/rules"));
         f.projects.push(project("w4", "Customer portal: internationalisation", "/code/portal"));
         f.profiles = vec![profile("p1", "New server", "n.lan", None, None)];
-        let setting = |label: &str, row| {
-            let target = Target::Setting { page: "Appearance", row };
-            entry(format!("setting:{label}"), label.into(), "Settings".into(), target)
+        let entries = f.entries();
+        // With what Settings finds for it.
+        let rows = |query: &str| {
+            let found = [("Theme", Some("set-theme")), ("Settings", None)];
+            let found = found.into_iter().filter(|(label, _)| label.to_lowercase() == query);
+            let setting = |(label, row): (&str, _)| {
+                let target = Target::Setting { page: "Appearance", row };
+                entry(format!("setting:{label}"), label.into(), "Settings".into(), target)
+            };
+            let all: Vec<Entry> = entries.iter().cloned().chain(found.map(setting)).collect();
+            rows(&all, query, &[])
         };
-        let mut entries = f.entries();
-        entries.push(setting("Theme", Some("set-theme")));
-        entries.push(setting("Settings", None));
         let first = |query: &str| {
-            let shown = rows(&entries, query, &[]);
+            let shown = rows(query);
             let at = start_selection(&shown, query);
             at.map(|at| shown[at].entry().unwrap().label.clone())
         };
@@ -1410,13 +1415,13 @@ mod tests {
         assert_eq!(first("theme").as_deref(), Some("Theme"), "not Fetch");
         assert_eq!(first("server").as_deref(), Some("Add server…"), "the connection last");
         assert_eq!(first("new server").as_deref(), Some("New server"), "it is called that");
-        assert!(rows(&entries, "rename", &[]).is_empty());
+        assert!(rows("rename").is_empty());
         // Listed for its initials, and for Enter to do nothing.
-        assert_eq!(shape(&rows(&entries, "nese", &[])), ["# Servers", "ssh:New server"]);
+        assert_eq!(shape(&rows("nese")), ["# Servers", "ssh:New server"]);
         assert_eq!(first("nese"), None);
         // A page of Settings that is an action too is listed once.
-        assert_eq!(shape(&rows(&entries, "settings", &[]))[..2], ["# Actions", "action:Settings"]);
-        assert!(!shape(&rows(&entries, "settings", &[])).contains(&"setting:Settings".into()));
+        assert_eq!(shape(&rows("settings"))[..2], ["# Actions", "action:Settings"]);
+        assert!(!shape(&rows("settings")).contains(&"setting:Settings".into()));
     }
 
     /// A blocked pane leads the list with nothing typed (#276). With none blocked the list opens

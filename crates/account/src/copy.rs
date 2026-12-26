@@ -943,16 +943,16 @@ mod tests {
     }
 
     #[test]
-    fn signed_out_button_says_nothing_about_sync() {
+    fn signed_out_button_offers_to_sign_in_and_claims_no_sync() {
         let synced = Some(SyncShown::Synced(Some(1)));
         let m = button_model(&AuthState::logged_out(), synced, |_| "x".into(), |_| "x".into());
         assert_eq!(
             m,
             ButtonModel {
                 initial: None,
-                name: "No account".into(),
-                sub: "Not signed in".into(),
-                hint: None,
+                name: "Sign in".into(),
+                sub: "Optional".into(),
+                hint: Some("An account syncs your settings to your other devices"),
                 premium: None,
             }
         );
