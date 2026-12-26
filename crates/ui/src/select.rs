@@ -4,9 +4,10 @@
 //! what is typed.
 
 use gpui::{
-    AnimationExt, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollHandle,
-    SharedString, Subscription, Window, actions, canvas, deferred, div, point, prelude::*, px,
+    AnimationExt, App, Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, KeyBinding, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
+    Pixels, ScrollHandle, SharedString, Subscription, Window, actions, canvas, deferred, div,
+    point, prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::typeahead::TypeAhead;
@@ -91,6 +92,8 @@ struct Search {
 
 pub struct Select {
     options: Vec<SharedString>,
+    /// What stands behind an entry's name, each in its place.
+    ends: Vec<Option<SharedString>>,
     /// What stands under each entry, for those that have a line.
     lines: Vec<OptionLine>,
     /// What stands over an entry that begins a group, by its place.
@@ -125,6 +128,7 @@ impl Select {
         let selected = selected.min(options.len().saturating_sub(1));
         Select {
             options,
+            ends: Vec::new(),
             lines: Vec::new(),
             headings: Vec::new(),
             search: None,
@@ -140,6 +144,12 @@ impl Select {
             window_active: false,
             opened: 0,
         }
+    }
+
+    /// With something behind the names ("Work \u{b7} 40 % left"): it stays whole where a name is cut.
+    pub fn with_ends(mut self, ends: Vec<Option<SharedString>>) -> Self {
+        self.ends = ends;
+        self
     }
 
     /// With a line under every entry of the open list.
@@ -187,12 +197,20 @@ impl Select {
         field.is_some_and(|field| field.is_focused(window))
     }
 
-    /// The entries say something new, each in its place.
-    pub fn relabel(&mut self, options: Vec<SharedString>, cx: &mut Context<Self>) {
-        if options.len() == self.options.len() && options != self.options {
-            self.options = options;
+    /// Something new stands behind the names ([`Self::with_ends`]).
+    pub fn set_ends(&mut self, ends: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
+        if ends != self.ends {
+            self.ends = ends;
             cx.notify();
         }
+    }
+
+    /// Entry `i` by its name, which gives way to what stands behind it.
+    fn entry(&self, id: impl Into<ElementId>, i: usize) -> Div {
+        let name = crate::cut_text(id, self.options.get(i).cloned().unwrap_or_default());
+        let end = self.ends.get(i).cloned().flatten();
+        let end = end.map(|end| div().flex_none().child(format!("\u{a0}\u{b7} {end}")));
+        div().min_w(px(0.0)).flex().whitespace_nowrap().child(name).children(end)
     }
 
     pub fn selected(&self) -> usize {
@@ -376,7 +394,6 @@ impl Select {
         let rows: Vec<_> = shown
             .into_iter()
             .map(|i| {
-                let label = &self.options[i];
                 let current = i == self.selected;
                 let line = self.lines.get(i).map(|line| {
                     let colour = if line.warns { t.warning } else { t.text_dim };
@@ -429,7 +446,7 @@ impl Select {
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .child(crate::cut_text(("select-option-label", i), label.clone()))
+                            .child(self.entry(("select-option-label", i), i))
                             .children(line),
                     )
                     // Its room is every row's, so the list is as wide whichever is chosen.
@@ -527,7 +544,6 @@ impl Render for Select {
                 window.focus(&self.focus, cx);
             }
         }
-        let label = self.options.get(self.selected).cloned().unwrap_or_default();
         let chevron = t.text_dim;
         let entity = cx.entity();
         div()
@@ -567,7 +583,7 @@ impl Render for Select {
             .text_color(hsla(t.text))
             .cursor_pointer()
             .when(focus_visible(&self.focus, window), |d| d.child(focus_ring(radius, 1.0, &t)))
-            .child(crate::cut_text("select-label", label).flex_1())
+            .child(self.entry("select-label", self.selected).flex_1())
             .child(
                 // `polyline 6 9 12 15 18 9` in 24 units, 12 px, 2.5 wide.
                 canvas(
@@ -686,6 +702,39 @@ mod tests {
         let short = cx.debug_bounds("select-option-0").expect("the short option is drawn");
         let at = point(short.left() + px(20.0), short.center().y);
         assert_eq!(hovered(at, &overlay, cx), None, "a whole option shows a tooltip");
+    }
+
+    /// What stands behind a name is whole however long the name is, in the box and in the list.
+    #[gpui::test]
+    fn a_long_name_gives_way_to_what_stands_behind_it(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let overlay = OverlayHost::install(window, cx);
+            let long = "the-account-of-a-long-name-".repeat(6);
+            let end = Some("full until 21:10".into());
+            let select = cx.new(|cx| {
+                Select::new(Size::Compact, vec![long.into()], 0, cx).with_ends(vec![end])
+            });
+            Host { select, overlay }
+        });
+        cx.simulate_resize(size(px(900.0), px(600.0)));
+        let select = host.read_with(cx, |h, _| h.select.clone());
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&select.read(cx).focus.clone(), cx);
+            select.update(cx, |s, cx| s.open_list(window, cx));
+            window.record_painted_text(true);
+        });
+        frame(cx);
+        frame(cx);
+        let box_ = select.read_with(cx, |s, _| s.box_bounds);
+        cx.update(|window, _| {
+            let ends = window.painted_text().iter().filter(|line| line.text.contains("21:10"));
+            let ends: Vec<_> = ends.map(|line| (line.text.to_string(), line.bounds)).collect();
+            assert_eq!(ends.len(), 2, "{ends:?}");
+            assert!(ends.iter().all(|(text, _)| text.ends_with("full until 21:10")), "{ends:?}");
+            assert!(ends[0].1.right() < box_.right(), "{ends:?} beyond {box_:?}");
+        });
     }
 
     /// Typing leaves the options that hold it, and Enter takes the marked one of those; with none

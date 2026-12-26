@@ -311,17 +311,19 @@ impl NewDialog {
     fn list_accounts(&mut self, wanted: Option<&str>, cx: &mut Context<Self>) {
         let its = self.its_accounts(cx).map(|accounts| {
             let at = accounts.1.iter().position(|(id, _)| Some(id.as_str()) == wanted);
-            (account_labels(accounts, cx), at.unwrap_or(0))
+            let names = accounts.1.iter().map(|(_, name)| name.clone().into()).collect();
+            (names, at.unwrap_or(0), rooms(accounts, cx))
         });
-        self.account =
-            its.map(|(labels, at)| cx.new(|cx| Select::new(Size::Regular, labels, at, cx)));
+        self.account = its.map(|(names, at, rooms)| {
+            cx.new(|cx| Select::new(Size::Regular, names, at, cx).with_ends(rooms))
+        });
     }
 
     /// The plans of the accounts were read.
     fn plans_read(&self, cx: &mut Context<Self>) {
-        let labels = self.its_accounts(cx).map(|accounts| account_labels(accounts, cx));
-        if let Some((select, labels)) = self.account.as_ref().zip(labels) {
-            select.update(cx, |select, cx| select.relabel(labels, cx));
+        let rooms = self.its_accounts(cx).map(|accounts| rooms(accounts, cx));
+        if let Some((select, rooms)) = self.account.as_ref().zip(rooms) {
+            select.update(cx, |select, cx| select.set_ends(rooms, cx));
         }
     }
 
@@ -661,18 +663,13 @@ fn last_start(starts: &[Start], cx: &gpui::App) -> Option<Start> {
     last.or_else(|| agents::default_agent(cx).map(Start::Agent))
 }
 
-/// The names of `accounts`, each with what is left of its plan as far as that is known.
-fn account_labels((def, all): &Accounts, cx: &gpui::App) -> Vec<SharedString> {
-    let label = |(id, name): &(String, String)| {
-        let id = Some(id.as_str()).filter(|id| !id.is_empty());
-        match room_label(def.id, id, None, cx) {
-            // Alone in the closed field it would be the login that ends then.
-            Some(time) if time.starts_with("until") => format!("{name} \u{b7} full {time}").into(),
-            Some(left) => format!("{name} \u{b7} {left}").into(),
-            None => name.clone().into(),
-        }
+/// What is left of the plan of each of `accounts`, as far as that is known.
+fn rooms((def, all): &Accounts, cx: &gpui::App) -> Vec<Option<SharedString>> {
+    let room = |(id, _): &(String, String)| {
+        let own = Some(id.as_str()).filter(|id| !id.is_empty());
+        room_label(def.id, own, None, cx).map(Into::into)
     };
-    all.iter().map(label).collect()
+    all.iter().map(room).collect()
 }
 
 impl Workspace {
