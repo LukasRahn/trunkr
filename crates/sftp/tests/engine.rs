@@ -505,6 +505,42 @@ fn a_transfer_cancelled_while_queued_lets_go_of_its_sides() {
     assert_eq!(std::fs::read_to_string(b.path().join("f.txt")).unwrap(), "old");
 }
 
+/// The app ends: every transfer stops, and one that waited does not start in the place of another.
+#[test]
+fn cancel_all_stops_every_transfer_and_starts_none() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = a.path().join("f.txt");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(b.path().join("f.txt"), "old").unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let ask: Ask = Arc::new(move |q: Question| {
+        count.fetch_add(1, Ordering::Relaxed);
+        while !q.cancelled.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (ConflictAction::Cancel, false)
+    });
+    let engine = Engine::default();
+    for _ in 0..4 {
+        engine.start(local("local"), vec![s(&file)], local("local"), s(b.path()), ask.clone());
+    }
+    let within = |over: &dyn Fn() -> bool| {
+        (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            over()
+        })
+    };
+    assert!(within(&|| asked.load(Ordering::Relaxed) == 2), "two of them run");
+    engine.cancel_all();
+    assert!(within(&|| !engine.is_running()), "a transfer runs on");
+    let states: Vec<State> = engine.snapshot().iter().map(|row| row.state).collect();
+    assert_eq!(states, [State::Cancelled; 4]);
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "one that waited has started");
+    assert_eq!(std::fs::read_to_string(b.path().join("f.txt")).unwrap(), "old");
+    no_part_files(b.path());
+}
+
 #[test]
 fn hostile_names_from_the_source_are_skipped_and_counted_never_written() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

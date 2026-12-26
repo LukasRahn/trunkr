@@ -667,16 +667,16 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert!(ws.projects.built.is_empty() && ws.messages().is_empty());
-            assert_eq!(ws.with_pending(None), None);
+            assert_eq!(ws.with_pending(None, cx), None);
         });
 
         clone(&view, code, cx);
         until(&view, cx, |_| shop.join("a.txt").exists());
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert_eq!(ws.with_pending(None).as_deref(), Some(CLONE.quit));
+            assert_eq!(ws.with_pending(None, cx).as_deref(), Some(CLONE.quit));
             let both = format!("An agent works. {}", CLONE.quit);
-            assert_eq!(ws.with_pending(Some("An agent works.".into())), Some(both));
+            assert_eq!(ws.with_pending(Some("An agent works.".into()), cx), Some(both));
         });
         crate::workspace::ssh_exit::wait_until_ended(&view, cx);
         assert!(!change(&view, cx, |ws, window, cx| ws.should_close(window, cx)));

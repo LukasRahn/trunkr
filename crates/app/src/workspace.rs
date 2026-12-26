@@ -1115,7 +1115,7 @@ impl Workspace {
             return false;
         }
         let ending = if end { busy } else { busy - busy_kept };
-        let body = self.with_pending(quit_question(ending, &unsaved));
+        let body = self.with_pending(quit_question(ending, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
             return true;
@@ -1238,7 +1238,7 @@ impl Workspace {
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.finish_starts();
-        self.quit_pending();
+        self.quit_pending(cx);
         // #765: the panes' programs run on in their holders, whatever ends the panes now.
         if let Some(holders) = self.launcher.holders() {
             holders.keep();

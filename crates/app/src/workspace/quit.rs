@@ -64,7 +64,7 @@ impl Workspace {
                 Choice::new("Keep", ChoiceKind::Primary, Answer::Keep),
             ],
         );
-        let body = self.with_pending(Some(keep_question(kept, others, unsaved)));
+        let body = self.with_pending(Some(keep_question(kept, others, unsaved)), cx);
         opts.body = body.map(Into::into);
         opts.content = Some(remember.clone().into());
         opts.dismiss = 0;
@@ -627,6 +627,40 @@ pub(super) mod tests {
         assert!(quit(&view, cx), "nothing to ask about: the window goes");
         cx.run_until_parked();
         assert!(cx.update(|_, cx| sftp.read(cx).is_err()), "the SFTP window kept the app running");
+    }
+
+    /// A transfer that runs is named before the quit cancels it, and leaves no part of a file.
+    #[gpui::test]
+    fn a_quit_names_a_running_transfer_and_ends_it(cx: &mut TestAppContext) {
+        use trunkr_sftp::engine::{ConflictAction, Endpoint, Question};
+        let (view, _sftp, cx) = with_sftp(cx);
+        let [from, to] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        for (dir, text) in [(&from, "new"), (&to, "old")] {
+            std::fs::write(dir.path().join("a.txt"), text).unwrap();
+        }
+        let engine = cx.update(|_, cx| cx.global::<crate::sftp::SftpEngine>().0.clone());
+        let end = || {
+            let fs = std::sync::Arc::new(trunkr_sftp::LocalFs::default());
+            Endpoint { fs, label: "Local".into(), id: "local".into() }
+        };
+        // It asks about the taken name, and nobody answers.
+        let ask = std::sync::Arc::new(|q: Question| {
+            while !q.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            (ConflictAction::Cancel, false)
+        });
+        let source = from.path().join("a.txt").to_string_lossy().into_owned();
+        let into = to.path().to_string_lossy().into_owned();
+        engine.start(end(), vec![source], end(), into, ask);
+        assert!(!quit(&view, cx), "quit without a word");
+        let says = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_body(cx));
+        assert_eq!(says.as_deref(), Some("A transfer is running and will be cancelled."));
+        assert!(engine.is_running(), "cancelled before the answer");
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.flush(cx)));
+        assert!(!engine.is_running(), "it runs on while the app ends");
+        let left: Vec<_> = std::fs::read_dir(to.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "a part of the file stayed");
     }
 
     /// #856: a file with unsaved changes in the SFTP editor is named before anything closes.
