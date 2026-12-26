@@ -110,7 +110,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
         assert_eq!((new(path).rows.len(), new(path).note), (0, Some(note)), "{path}");
     }
     let shown = changes(&git, &at);
-    assert_eq!(git.discard(&at, &shown.entries), Err("Not on a server yet".into()));
+    assert_eq!(git.discard(&at, &shown.entries), Err("Does not work on a server yet".into()));
     assert_eq!(git.stage(&at, &shown.entries), Ok(vec![]));
     assert!(git.counts(&at, &changes(&git, &at), &watch).unwrap().staged.len() == 4);
     git.commit(&at, "Four", &changes(&git, &at), false, &watch).unwrap();
@@ -129,7 +129,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     assert_eq!(open.kind, Kind::Merge);
     let row = changes(&git, &at).entries.remove(0);
     let resolve = |choice| git.resolve(&at, &row, choice, false);
-    assert_eq!(resolve(Choice::Ours), Err("Not on a server yet".into()));
+    assert_eq!(resolve(Choice::Ours), Err("Does not work on a server yet".into()));
     assert_eq!(resolve(Choice::AsItIs), Ok(Resolved::MarksLeft));
     assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));
     assert_eq!(git.operation(&at), None);

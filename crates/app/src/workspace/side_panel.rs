@@ -502,9 +502,14 @@ impl Workspace {
         }
     }
 
-    /// The keyboard in the active pane, or in the window where no pane shows.
+    /// The keyboard back in the middle: in the document that lies over the panes, which stays in
+    /// front, else in the active pane, or in the window where no pane shows.
     pub(crate) fn keys_to_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.count() > 0 && !self.on_empty_place() {
+        let doc = self.side.front().and_then(|kind| self.side.mounted_doc(kind));
+        if let Some(doc) = doc {
+            let doc = (doc.focus)(cx);
+            window.focus(&doc, cx);
+        } else if self.tabs.count() > 0 && !self.on_empty_place() {
             self.activate_in_tab(window, cx);
         } else {
             window.focus(&self.focus, cx);

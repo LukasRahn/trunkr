@@ -89,7 +89,7 @@ const NOT_ADDED: &str = "git worktree add failed";
 const IN_USE: &str = "A program still uses the folder";
 
 /// What an action answers that works on this disk alone.
-pub const NOT_ON_A_SERVER: &str = "Not on a server yet";
+pub const NOT_ON_A_SERVER: &str = "Does not work on a server yet";
 
 /// How long the branch a new worktree starts from may take to fetch.
 const FETCH_FIRST: Duration = Duration::from_secs(20);
@@ -507,9 +507,10 @@ impl Git {
         }
     }
 
-    /// The user vouched for a pane's repository. A root the pane reached only through a reported cwd is not trusted on one click: [`Trust::Confirm`] asks about that
-    /// folder by name, and only a call naming it back as `confirmed` trusts it. A name that is not
-    /// the root (a stale dialog, another folder) trusts nothing and asks again, for any root.
+    /// The user vouched for a pane's repository. A root the pane reached only through a reported
+    /// cwd is not trusted on one click: [`Trust::Confirm`] asks about that folder by name, and only
+    /// a call naming it back as `confirmed` trusts it. A name that is not the root (a stale dialog,
+    /// another folder) trusts nothing and asks again, for any root.
     pub fn trust(&self, at: &PaneRoot, confirmed: Option<&str>) -> Trust {
         if (at.reported || confirmed.is_some()) && confirmed != Some(at.root.as_str()) {
             return Trust::Confirm(at.root.clone());
