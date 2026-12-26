@@ -110,6 +110,8 @@ pub enum DocEvent {
     Open { title: String, tip: String, front: bool },
     /// It closed.
     Closed,
+    /// It stays, and the keyboard goes to its tab's list.
+    ToList,
 }
 
 /// Where the tab Git looks.
@@ -401,6 +403,7 @@ impl Workspace {
                         this.side.docs_at.remove(&kind);
                         this.side.docs.report(kind, None, false)
                     }
+                    DocEvent::ToList => return this.keys_to_list(kind, window, cx),
                 };
                 this.doc_effects(kind, doc, window, cx);
             });
@@ -497,6 +500,15 @@ impl Workspace {
             && let Some(mount) = self.side.mount(tab)
         {
             window.focus(&mount.focus, cx);
+        }
+    }
+
+    /// The keyboard out of an open document into the list it is in, which shows for it.
+    fn keys_to_list(&mut self, kind: DocKind, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = SideTab::of(kind);
+        match self.side.mount(tab).filter(|_| self.side.drawn.contains(&tab)) {
+            Some(mount) => window.focus(&mount.focus.clone(), cx),
+            None => self.show_side_tab(&ShowSideTab { tab: tab.id().into() }, window, cx),
         }
     }
 
@@ -1214,6 +1226,85 @@ mod tests {
             assert!(ws.side.front().is_none());
             assert!(!ws.side.cover_focus.is_focused(window) && window.focused(cx).is_some());
         });
+    }
+
+    /// A window on a checkout with one file, which is open and has the keyboard.
+    fn with_a_file<'a>(
+        shop: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut gpui::VisualTestContext) {
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "one\n").unwrap();
+        repository(&[shop.to_owned()], true, cx);
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "files".into() }, window, cx)
+        });
+        change(&view, cx, |ws, window, cx| {
+            let files = ws.files_id(1).unwrap();
+            ws.open_path(1, &files, "a.txt".into(), None, None, window, cx);
+        });
+        change(&view, cx, |_, window, _| window.refresh());
+        (view, cx)
+    }
+
+    /// What is in front, and whether its text has the keyboard.
+    fn in_front(
+        view: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (Option<DocKind>, bool) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let ws = view.read(cx);
+            let front = ws.side.front();
+            let doc = front.and_then(|kind| ws.side.mounted_doc(kind)).map(|doc| (doc.focus)(cx));
+            (front, doc.is_some_and(|doc| doc.contains_focused(window, cx)))
+        })
+    }
+
+    /// Esc in a file one writes in hands the keyboard to the list it came from: it closes nothing
+    /// and asks nothing. The chord that closes it asks, and there Ctrl+S is Save.
+    #[gpui::test]
+    fn esc_in_a_file_leads_to_its_list(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let (view, cx) = with_a_file(shop, cx);
+        assert_eq!(in_front(&view, cx), (Some(DocKind::File), true));
+        cx.simulate_input("two");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(in_front(&view, cx), (Some(DocKind::File), false));
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let host = trunkr_ui::OverlayHost::for_window(window, cx).unwrap();
+                host.read(cx).top_dialog_title(cx).map(|title| title.to_string())
+            })
+        };
+        assert_eq!(asked(cx), None);
+        change(&view, cx, |ws, window, cx| {
+            let list = ws.side.mount(SideTab::Files).unwrap().focus.clone();
+            assert!(list.contains_focused(window, cx), "the list has the keyboard");
+            ws.close_doc(DocKind::File, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(asked(cx).is_some_and(|title| title.starts_with("Save changes")));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        assert_eq!(in_front(&view, cx).0, None);
+        let saved = std::fs::read_to_string(PathBuf::from(shop).join("a.txt")).unwrap();
+        assert!(saved.contains("two"), "{saved}");
+    }
+
+    /// A note opened over a file gives way to the file again when it closes, keyboard and all.
+    #[gpui::test]
+    fn a_closed_note_leads_back_to_the_file_under_it(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let (view, cx) = with_a_file(shop, cx);
+        change(&view, cx, |ws, window, cx| ws.open_test_doc(&OpenTestDoc, window, cx));
+        assert_eq!(in_front(&view, cx).0, Some(DocKind::Note));
+        change(&view, cx, |ws, window, cx| window.focus(&ws.side.cover_focus, cx));
+        change(&view, cx, |ws, window, cx| ws.close_doc(DocKind::Note, window, cx));
+        assert_eq!(in_front(&view, cx), (Some(DocKind::File), true));
     }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {

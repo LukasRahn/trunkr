@@ -27,14 +27,14 @@ use trunkr_ui::{
     TextFieldEvent, TextFieldOptions, TextInput, Tip, hsla, menu_anchor,
 };
 
-use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, ask_over};
+use crate::doc_head::{DocHead, EDGE, close_tip, save_button};
+use crate::editor_dialogs::{Conflict, ask_over, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::icons;
 use crate::theme::ActiveTheme;
 use crate::workspace::nav_button;
 
-actions!(files, [Save, CloseFile, InsertTab, FindInFile, CloseFind, FindPrev]);
+actions!(files, [Save, LeaveFile, InsertTab, FindInFile, CloseFind, FindPrev]);
 
 const CONTEXT: &str = "FileDoc";
 /// The find bar's keys, over the document's.
@@ -44,15 +44,16 @@ const FIND_CONTEXT: &str = "FileFind";
 /// file on every keystroke is not worth it.
 pub(crate) const HIGHLIGHT_MAX: usize = 100_000;
 
-/// Ctrl+S saves, Esc closes the file (asking first), Tab types a tab. In the find bar Enter goes
-/// to the next match, Shift+Enter to the one before, and Esc closes the bar, not the file. The
-/// find chord is the user's (`FindInFile` in this context, bound with the terminal's).
+/// Ctrl+S saves, Esc leads out of the text to the list, Tab types a tab. In the find bar Enter goes
+/// to the next match, Shift+Enter to the one before, and Esc closes the bar. The find chord is the
+/// user's (`FindInFile` in this context, bound with the terminal's), and so is the one that closes
+/// the file, a tab's.
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     let find = Some(FIND_CONTEXT);
     vec![
         KeyBinding::new("secondary-s", Save, c),
-        KeyBinding::new("escape", CloseFile, c),
+        KeyBinding::new("escape", LeaveFile, c),
         KeyBinding::new("tab", InsertTab, c),
         KeyBinding::new("escape", CloseFind, find),
         KeyBinding::new("shift-enter", FindPrev, find),
@@ -74,8 +75,10 @@ pub enum DocOut {
     Rename,
     /// "…", pressed there: what can be done with the file.
     Menu(Point<Pixels>),
-    /// ✕ or Esc: close it, asking first about unsaved changes.
+    /// ✕: close it, asking first about unsaved changes.
     Close,
+    /// Esc: it stays, and the keyboard goes to the list.
+    ToList,
 }
 
 /// The file in the editor.
@@ -542,8 +545,14 @@ impl FileDoc {
         self.save(window, cx);
     }
 
-    fn on_close(&mut self, _: &CloseFile, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DocOut::Close);
+    /// Esc undoes one thing at a time: the find bar, what is marked, then the keyboard is the
+    /// list's again. It never closes a text one can write in.
+    fn on_leave(&mut self, _: &LeaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.on_close_find(&CloseFind, window, cx);
+        } else if !unmark(&self.input, cx) {
+            cx.emit(DocOut::ToList);
+        }
     }
 
     /// The find chord (`tryOpenFind`): the bar over the open file, its query selected and searched
@@ -624,7 +633,7 @@ impl FileDoc {
         self.step_find(false, cx);
     }
 
-    /// Esc in the find field: the bar goes, the caret in the text takes the keys.
+    /// Esc with the find bar open: it goes, the caret in the text takes the keys.
     fn on_close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         window.focus(&self.input.focus_handle(cx), cx);
@@ -739,7 +748,7 @@ impl Render for FileDoc {
             [
                 Tip::new("file-save-tip", "Save (Ctrl+S)", save).into_any_element(),
                 Tip::new("file-more-tip", "More", more).into_any_element(),
-                Tip::new("file-close-tip", "Close (Esc)", close).into_any_element(),
+                Tip::new("file-close-tip", close_tip(cx), close).into_any_element(),
             ],
         );
         let clear = cx.listener(|this, _: &Pressed, _, cx| {
@@ -767,7 +776,7 @@ impl Render for FileDoc {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_save))
-            .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_leave))
             .on_action(cx.listener(Self::on_tab))
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(Self::on_find_prev))
@@ -868,6 +877,38 @@ mod doc_tests {
             assert!(d.find.is_none());
             assert!(d.is_open(), "Esc in the find field closed the file");
         });
+    }
+
+    /// Esc in a file one writes in undoes one thing at a time and never closes the file: the find
+    /// bar, what is marked, and then the keyboard goes back to the list.
+    #[gpui::test]
+    fn esc_in_the_text_ends_in_the_list_and_closes_nothing(cx: &mut TestAppContext) {
+        let (doc, cx, _dir) = doc_showing("one two", cx);
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let _heard = cx.update(|_, cx| {
+            cx.subscribe(&doc, move |_, out, _| {
+                seen.borrow_mut().push(matches!(out, DocOut::ToList));
+            })
+        });
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| {
+                d.type_text("x", cx);
+                d.open_find(&FindInFile, window, cx);
+                d.input.update(cx, |input, cx| input.select(0..3, cx));
+                window.focus(&d.focus(cx), cx);
+            });
+        });
+        draw(cx);
+        press(cx, "escape");
+        cx.update(|_, cx| assert!(doc.read(cx).find.is_none(), "the find bar stayed"));
+        assert_eq!(state(&doc, cx).0, 0..3);
+        press(cx, "escape");
+        assert_eq!(state(&doc, cx).0, 3..3);
+        assert!(asked.borrow().is_empty());
+        press(cx, "escape");
+        assert_eq!(*asked.borrow(), [true]);
+        cx.update(|_, cx| assert!(doc.read(cx).is_open() && doc.read(cx).dirty));
     }
 
     /// In a narrow file the field gives way: what is typed in it stays in view.
