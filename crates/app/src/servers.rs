@@ -346,14 +346,14 @@ pub fn gh(id: &str, cx: &mut App) -> Arc<Gh> {
     on(id, cx, |server| server.gh.clone())
 }
 
-/// The files of server `id`, over a connection that stays open beside the lasting one, and ends with
-/// it. By the user's click only: ssh may ask its questions.
+/// The files of server `id`, over a connection that stays open beside the lasting one, and ends
+/// with it. By the user's click only: ssh may ask its questions.
 pub fn files(id: &str, cx: &mut App) -> Receiver<Reached> {
     files_by(id, true, cx)
 }
 
-/// [`files`] with no click on them. ssh may ask only if the user connected the server by one, and its
-/// files are needed for the first time since.
+/// [`files`] with no click on them. ssh may ask only if the user connected the server by one, and
+/// its files are needed for the first time since.
 pub fn files_quietly(id: &str, cx: &mut App) -> Receiver<Reached> {
     let clicked = on(id, cx, |server| std::mem::take(&mut server.files.clicked));
     files_by(id, clicked, cx)

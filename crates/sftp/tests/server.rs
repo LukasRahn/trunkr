@@ -175,7 +175,15 @@ fn the_files_of_a_folder_do_the_same_on_a_server_as_here() {
     assert_eq!(work_in(&files), expected);
     assert!(!files.closed());
     session.disconnect();
-    assert!(files.closed() && files.list("").is_none());
+    assert_eq!(files.list(""), None);
+    // The thread that reads the server's answers sees its end.
+    for _ in 0..500 {
+        if files.closed() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the end of the connection is not known");
 }
 
 #[test]

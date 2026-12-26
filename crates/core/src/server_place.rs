@@ -25,8 +25,9 @@ impl ServerPlace {
             .then(|| ServerPlace { profile: profile.into(), folder: folder.into() })
     }
 
-    /// The place as one text, which stands wherever a project's or a checkout's folder does. It is no
-    /// path of this device, so whatever takes it for one finds nothing here, never the wrong folder.
+    /// The place as one text, which stands wherever a project's or a checkout's folder does. It is
+    /// no path of this device, so whatever takes it for one finds nothing here, never the wrong
+    /// folder.
     pub fn text(&self) -> String {
         format!("{THERE}{}:{}", self.profile, self.folder)
     }

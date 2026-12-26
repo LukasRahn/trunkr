@@ -77,8 +77,8 @@ fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
 
-/// The Files key of a project's or a checkout's folder: of one on a server its [`ServerPlace::text`],
-/// else its [`pane_folder_key`].
+/// The Files key of a project's or a checkout's folder: of one on a server its
+/// [`ServerPlace::text`], else its [`pane_folder_key`].
 pub fn folder_key(folder: &str) -> Option<String> {
     match ServerPlace::of_text(folder) {
         Some(place) => Some(place.text()),
@@ -286,8 +286,8 @@ fn tidy_rel_path(value: &str) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
-/// What is wrong with a typed path (`validateRelPath`); the file operations check it again. `there`:
-/// it is one of a server, which has fewer rules for a name.
+/// What is wrong with a typed path (`validateRelPath`); the file operations check it again.
+/// `there`: it is one of a server, which has fewer rules for a name.
 fn check_rel_path(value: &str, there: bool) -> Result<(), SharedString> {
     if tidy_rel_path(value).is_empty() {
         return Err("Enter a name".into());
@@ -489,7 +489,8 @@ impl FilesPanel {
         }
     }
 
-    /// Why the folder's files are out of reach. `None`: they are not, or it is a folder of this device.
+    /// Why the folder's files are out of reach. `None`: they are not, or it is a folder of this
+    /// device.
     fn off(&self, cx: &App) -> Option<Off> {
         let Some(Root::There(at)) = &self.root else { return None };
         off_line(&at.profile, cx).or_else(|| match &self.reach {
@@ -501,8 +502,8 @@ impl FilesPanel {
         })
     }
 
-    /// Opens the way to the files of a server's folder, once its connection stands and they are needed.
-    /// One that failed is tried again only `by_hand`: ssh may ask its questions then.
+    /// Opens the way to the files of a server's folder, once its connection stands and they are
+    /// needed. One that failed is tried again only `by_hand`: ssh may ask its questions then.
     fn reach_out(&mut self, by_hand: bool, cx: &mut Context<Self>) {
         let Some(Root::There(at)) = &self.root else {
             self.reach = Reach::Closed;
@@ -713,8 +714,8 @@ impl FilesPanel {
         .detach();
     }
 
-    /// Looks again every [`Root::every`] while the panel shows or a file is open; stops otherwise. While the
-    /// app is behind another it waits: the next look after that sees what came meanwhile.
+    /// Looks again every [`Root::every`] while the panel shows or a file is open; stops otherwise.
+    /// While the app is behind another it waits: the next look after that sees what came meanwhile.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let wanted = self.shown || self.doc.read(cx).is_open();
         let Some(every) = self.root.as_ref().filter(|_| wanted).map(Root::every) else {
@@ -911,8 +912,8 @@ impl FilesPanel {
     }
 
     /// The file `path` of the git checkout in `root`, on the server of the folder shown, as
-    /// [`open_at`](Self::open_at) opens one; `at_mark`: at the first mark of a conflict. git writes the
-    /// checkout's folder with its links followed.
+    /// [`open_at`](Self::open_at) opens one; `at_mark`: at the first mark of a conflict. git writes
+    /// the checkout's folder with its links followed.
     pub fn open_there(
         &mut self,
         id: &str,
@@ -1086,8 +1087,8 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// [`failed`](Self::failed), said at the press where nobody sees the panel: the file was asked for
-    /// from the tab Git.
+    /// [`failed`](Self::failed), said at the press where nobody sees the panel: the file was asked
+    /// for from the tab Git.
     fn refuse(&mut self, why: impl AsRef<str>, window: &mut Window, cx: &mut Context<Self>) {
         match self.shown {
             true => self.failed(why, cx),

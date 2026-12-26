@@ -119,8 +119,8 @@ impl Files {
         }
     }
 
-    /// Renames or moves a file or folder, with any missing folders at the destination; never over an
-    /// existing entry.
+    /// Renames or moves a file or folder, with any missing folders at the destination; never over
+    /// an existing entry.
     pub fn rename(&self, from: &str, to: &str) -> std::result::Result<(), FileError> {
         match self {
             Files::Here(root) => here::rename(root, from, to),
@@ -181,8 +181,8 @@ impl<'a> There<'a> {
         Ok(path)
     }
 
-    /// [`There::path`], only if it really is in the folder, and whether it is the folder itself under
-    /// another name. What is not there yet is where the nearest folder over it is.
+    /// [`There::path`], only if it really is in the folder, and whether it is the folder itself
+    /// under another name. What is not there yet is where the nearest folder over it is.
     fn real(&self, rel: &str) -> Result<(String, bool)> {
         let path = self.path(rel)?;
         let root = self.fs.realpath(self.root)?;

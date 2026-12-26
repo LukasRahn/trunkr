@@ -74,7 +74,8 @@ fn hand_out(fs: Result<Arc<RemoteFs>, String>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| Servers::fake_files("p1", fs, cx));
 }
 
-/// Where the window shows `text`, the last one painted. A longer one may be cut in the middle of it.
+/// Where the window shows `text`, the last one painted. A longer one may be cut in the middle of
+/// it.
 fn at(text: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     draw(cx);
     cx.update(|window, _| {
