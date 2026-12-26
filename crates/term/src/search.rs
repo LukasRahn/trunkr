@@ -1,7 +1,8 @@
 //! Ctrl+F in a pane: plain text, ignoring case, over the scrollback and the screen, rows a line
-//! wrapped across joined into one logical line. The found match becomes the selection; it shows in the
-//! theme's colour for the hit a search stands on, every other one in its match colour. A search reads on from the selected match (#863): Enter and typing on read as far as the
-//! next match, Shift+Enter back to the one before.
+//! wrapped across joined into one logical line. The found match becomes the selection; it shows in
+//! the theme's colour for the hit a search stands on, every other one in its match colour. A search
+//! reads on from the selected match (#863): Enter and typing on read as far as the next match,
+//! Shift+Enter back to the one before.
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;

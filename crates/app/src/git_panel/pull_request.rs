@@ -430,12 +430,12 @@ impl PullRequests {
         self.poke(cx);
     }
 
-    /// ⟳ and "Try again".
     /// Whether GitHub is asked right now because the user wanted it.
     pub(super) fn is_asked(&self) -> bool {
         self.by_hand
     }
 
+    /// ⟳ and "Try again".
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(here) = &self.here {
             gh_on(&here.at.disk, cx).ask_hosts_again();
