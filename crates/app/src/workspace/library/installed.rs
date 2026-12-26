@@ -4,7 +4,7 @@
 //! project gets it. An empty Library says what there is to have, with a few entries to begin with.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
     SharedString, Window, div, prelude::*, px,
 };
 use trunkr_account::mcp_sign_in::ITSELF;
@@ -22,8 +22,8 @@ use super::catalog::Offer;
 use super::marked::{drawn, look, row_tag};
 use super::scope::{Place, here, narrower};
 use super::{
-    LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, quiet_icon, server_of,
-    set_scope, sign_in, tagged, tile, tile_with,
+    LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, lacks_line, quiet_icon,
+    server_of, set_scope, sign_in, tagged, tile, tile_with,
 };
 use crate::agent_files::{self, Holds, Seen};
 use crate::config::setting;
@@ -50,6 +50,8 @@ const FIRST_PLUGINS: [&str; 1] = ["code-review"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
     pub(super) line: String,
+    /// The system's own words for it, on hover.
+    pub(super) detail: Option<String>,
     /// It does not work: in the warning's colour.
     pub(super) bad: bool,
     pub(super) wants: Option<Wants>,
@@ -63,6 +65,8 @@ pub(super) enum Wants {
     /// Its key again.
     Key,
     Test,
+    /// The program it runs with, from its own site.
+    Get(&'static str),
     /// Its files again.
     Install,
     /// What its list has for it by now.
@@ -71,11 +75,11 @@ pub(super) enum Wants {
 
 impl State {
     fn said(line: impl Into<String>) -> State {
-        State { line: line.into(), bad: false, wants: None }
+        State { line: line.into(), detail: None, bad: false, wants: None }
     }
 
     fn bad(line: impl Into<String>, wants: Option<Wants>) -> State {
-        State { line: line.into(), bad: true, wants }
+        State { line: line.into(), detail: None, bad: true, wants }
     }
 
     /// With the offer of its update, where nothing worse asks for something.
@@ -97,9 +101,9 @@ pub(super) fn server_state(
     locked: bool,
     missing: &[&'static str],
 ) -> State {
-    match test {
-        Some(None) => State::said("Checking\u{2026}"),
-        Some(Some(Verdict::SignIn)) => match (server.signs_in(), server.signed_in) {
+    match (test, lacking(server.needs(), missing)) {
+        (Some(None), _) => State::said("Checking\u{2026}"),
+        (Some(Some(Verdict::SignIn)), _) => match (server.signs_in(), server.signed_in) {
             // Whom Trunkr cannot sign in to: no button would help.
             (false, _) => State::said(ITSELF),
             (true, true) => State::bad("Sign in again", Some(Wants::SignIn)),
@@ -108,14 +112,24 @@ pub(super) fn server_state(
             }
         },
         _ if locked => State::bad("Key can't be read on this device", Some(Wants::Key)),
-        Some(Some(verdict)) if verdict.ok() => State::said(good(server, verdict)),
-        Some(Some(verdict)) => State::bad(verdict.line(), Some(Wants::Test)),
-        None => match lacking(server.needs(), missing) {
-            Some(lacks) => State::bad(lacks, None),
-            None if !server.on => State::said("Off"),
-            None => State::said(about.map_or_else(|| server.line(), str::to_owned)),
+        (Some(Some(verdict)), _) if verdict.ok() => State::said(good(server, verdict)),
+        // However its start failed: that is why.
+        (_, Some(needs)) => State::bad(lacks_line(needs), Some(Wants::Get(needs))),
+        (Some(Some(verdict)), None) => State {
+            detail: verdict.detail().map(str::to_owned),
+            ..State::bad(verdict.line(), Some(Wants::Test))
         },
+        (None, None) if !server.on => State::said("Off"),
+        (None, None) => State::said(about.map_or_else(|| server.line(), str::to_owned)),
     }
+}
+
+/// A state's line, cut where it does not fit; on hover whole, and with the system's own words for
+/// what went wrong.
+pub(super) fn said(id: impl Into<ElementId>, state: &State) -> Tip {
+    let Some(detail) = &state.detail else { return cut_text(id, state.line.clone()) };
+    let line = div().truncate().child(state.line.clone());
+    Tip::new(id, format!("{}\n{detail}", state.line), line).min_w(px(0.0))
 }
 
 /// Whether signing in anew may mend `server`: it is signed in to, and did not work when it was last
@@ -301,16 +315,17 @@ impl LibraryPage {
         let Row { mine, name, state, scope, on } = row;
         let key = key_of(&mine);
         let tag = row_tag(&mine);
-        let button = |what: &str, label: &'static str| {
+        let button = |what: &str, label: String| {
             Button::new(SharedString::from(format!("lib-{what}-{key}")), label)
         };
         let wants = state.wants.map(|wants| {
             let (what, label) = match wants {
-                Wants::SignIn => ("sign-in", SIGN_IN),
-                Wants::Key => ("key", "Edit\u{2026}"),
-                Wants::Test => ("retest", "Test"),
-                Wants::Install => ("again", "Install again"),
-                Wants::Update => ("update", "Update\u{2026}"),
+                Wants::SignIn => ("sign-in", SIGN_IN.into()),
+                Wants::Key => ("key", "Edit\u{2026}".into()),
+                Wants::Test => ("retest", "Test".into()),
+                Wants::Get(needs) => ("get", format!("Get {needs}")),
+                Wants::Install => ("again", "Install again".into()),
+                Wants::Update => ("update", "Update\u{2026}".into()),
             };
             let mine = mine.clone();
             let press = cx.listener(move |page, _: &Pressed, window, cx| {
@@ -324,19 +339,21 @@ impl LibraryPage {
         });
         // Under the mouse, in the place of who gets it.
         let test = match &mine {
-            Mine::Server(_) if matches!(state.wants, None | Some(Wants::Update)) => {
+            Mine::Server(_)
+                if matches!(state.wants, None | Some(Wants::Update | Wants::Get(_))) =>
+            {
                 let id = mine.clone();
                 let press = cx.listener(move |page, _: &Pressed, window, cx| {
                     cx.stop_propagation();
                     page.give(Wants::Test, &id, window, cx);
                 });
-                let test = button("test", "Test").variant(ButtonVariant::Text);
+                let test = button("test", "Test".into()).variant(ButtonVariant::Text);
                 Some(tagged(format!("lib-test-{key}"), test.on_press(press)))
             }
             _ => None,
         };
         let gone = mine.clone();
-        let remove = button("remove", "Remove").variant(ButtonVariant::Text);
+        let remove = button("remove", "Remove".into()).variant(ButtonVariant::Text);
         let remove = remove.on_press(cx.listener(move |page, _: &Pressed, window, cx| {
             cx.stop_propagation();
             page.ask_remove(&gone, window, cx);
@@ -382,7 +399,7 @@ impl LibraryPage {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                cut_text(SharedString::from(format!("{tag}-line")), state.line)
+                said(SharedString::from(format!("{tag}-line")), &state)
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(if state.bad { t.warning } else { t.text_dim })),
             );
@@ -429,6 +446,11 @@ impl LibraryPage {
             (Wants::Test, Mine::Server(id)) => {
                 if let Some(server) = server_of(id, cx) {
                     app::test(cx, &server);
+                }
+            }
+            (Wants::Get(needs), _) => {
+                if let Some(site) = trunkr_core::mcp_library::site_of(needs) {
+                    cx.open_url(site);
                 }
             }
             (Wants::Update, mine) => self.ask_update(mine, window, cx),
@@ -496,8 +518,8 @@ impl LibraryPage {
         if !items.is_empty() {
             items.push(MenuItem::Separator);
         }
-        // Red where files are deleted, as the question that follows.
-        items.push(if matches!(mine, Mine::Item(..)) { remove.danger() } else { remove });
+        // Red, as the question that follows.
+        items.push(remove.danger());
         items
     }
 

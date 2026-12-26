@@ -377,7 +377,9 @@ impl LibraryPage {
             Run::Url { url, .. } => ("Address", Some(url.as_str())),
             Run::Program { .. } => ("Runs", None),
         };
-        let kind = format!("MCP server \u{b7} {}", whereabouts(url).to_lowercase()).into();
+        let place = whereabouts(url);
+        let (first, rest) = place.split_at(1);
+        let kind = format!("MCP server \u{b7} {}{rest}", first.to_lowercase()).into();
         let program = url.is_none();
         let edited = Mine::Server(server.id.clone());
         let edit = Button::new("lib-detail-edit", "Edit\u{2026}").size(Size::Compact);
@@ -513,6 +515,17 @@ impl LibraryPage {
             let out = out.on_press(move |_, _, cx| mcp_sign_in::sign_out(cx, &id));
             tagged("lib-detail-sign-out", out)
         });
+        let get = match state.wants {
+            Some(Wants::Get(needs)) => {
+                let mine = mine.clone();
+                let press = cx.listener(move |page, _: &Pressed, window, cx| {
+                    page.give(Wants::Get(needs), &mine, window, cx);
+                });
+                let button = Button::new("lib-detail-get", format!("Get {needs}"));
+                Some(tagged("lib-detail-get", button.size(Size::Compact).on_press(press)))
+            }
+            _ => None,
+        };
         // Where that is not what it asks for already.
         let sign_in = (again && state.wants != Some(Wants::SignIn)).then(|| {
             let mine = mine.clone();
@@ -522,7 +535,8 @@ impl LibraryPage {
             let button = Button::new("lib-detail-sign-in", SIGN_IN).size(Size::Compact);
             tagged("lib-detail-sign-in", button.on_press(press))
         });
-        let buttons: Vec<Div> = button.into_iter().chain(sign_in).chain(sign_out).collect();
+        let buttons = get.into_iter().chain(button).chain(sign_in).chain(sign_out);
+        let buttons: Vec<Div> = buttons.collect();
         let buttons = (!buttons.is_empty())
             .then(|| div().flex().flex_none().gap(px(tokens::SPACE_SM)).children(buttons));
         let words = div()
@@ -531,6 +545,10 @@ impl LibraryPage {
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(if state.bad { t.warning } else { t.text }))
             .child(SharedString::from(line));
+        let words = match state.detail.clone() {
+            Some(said) => Tip::new("lib-detail-said", said, words).into_any_element(),
+            None => words.into_any_element(),
+        };
         let words = div().min_w(px(0.0)).child(words).children(tools);
         setting_row("Status", words.into_any_element(), buttons, t)
     }

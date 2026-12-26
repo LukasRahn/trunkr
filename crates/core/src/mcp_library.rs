@@ -642,6 +642,16 @@ pub fn needs(command: &str) -> Option<&'static str> {
     }
 }
 
+/// Where the user gets the program [`needs`] names: its own site.
+pub fn site_of(needs: &str) -> Option<&'static str> {
+    match needs {
+        "Node.js" => Some("https://nodejs.org"),
+        "uv" => Some("https://docs.astral.sh/uv/getting-started/installation/"),
+        "Docker" => Some("https://www.docker.com/products/docker-desktop/"),
+        _ => None,
+    }
+}
+
 /// Where the helper finds `command`: itself when it names a path, else the first of that name
 /// on `path` (the pane's `PATH`, where a version manager put its tools). On Windows a runner is
 /// often a script (`npx.cmd`), so those extensions count too.
@@ -897,9 +907,42 @@ impl Planned {
     }
 }
 
-/// What installing `entry` with `values` (an input's key → what the user typed) runs. `Err`: the
-/// line the dialog shows, for the first input that is missing or unusable.
-pub fn plan(entry: &Entry, values: &[(String, String)]) -> Result<Planned, String> {
+/// What a dialog cannot take, for the first field that is missing or unusable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub at: Field,
+    /// The line the dialog shows there.
+    pub why: String,
+}
+
+/// A field of an install's or an edit's dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    /// The command or the address.
+    Target,
+    /// The variables or the headers.
+    Lines,
+    /// What the entry asks for under this key ([`Input::key`]).
+    Input(String),
+    /// None of them: the keystore, say.
+    Nowhere,
+}
+
+impl Field {
+    fn refuses(self, why: impl Into<String>) -> Refused {
+        Refused { at: self, why: why.into() }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Field::Nowhere.refuses(why)
+    }
+}
+
+/// What installing `entry` with `values` (an input's key → what the user typed) runs.
+pub fn plan(entry: &Entry, values: &[(String, String)]) -> Result<Planned, Refused> {
     plan_keeping(entry, values, &[])
 }
 
@@ -909,7 +952,7 @@ fn plan_keeping(
     entry: &Entry,
     values: &[(String, String)],
     kept: &[&str],
-) -> Result<Planned, String> {
+) -> Result<Planned, Refused> {
     let (command, args) = match &entry.run {
         EntryRun::Url(url) => return Ok(Planned::Url { url: url.clone(), secrets: Vec::new() }),
         EntryRun::Program { command, args } => (command.clone(), args.clone()),
@@ -919,14 +962,15 @@ fn plan_keeping(
     let (mut env, mut secrets) = (Vec::new(), Vec::new());
     for input in &entry.inputs {
         let value = typed(&input.key).filter(|v| !v.is_empty()).unwrap_or(&input.default);
+        let refuses = |why: String| Err(Field::Input(input.key.clone()).refuses(why));
         if !value_ok(value) {
-            return Err(format!("{} cannot hold that.", input.label));
+            return refuses(format!("{} cannot hold that.", input.label));
         }
         if value.is_empty() && input.secret && kept.contains(&input.key.as_str()) {
             continue;
         }
         if value.is_empty() && input.required {
-            return Err(format!("{} is needed.", input.label));
+            return refuses(format!("{} is needed.", input.label));
         }
         let place = format!("{{{}}}", input.key);
         match (input.arg, value.is_empty()) {
@@ -1131,7 +1175,7 @@ pub fn edited(
     values: &[(String, String)],
     server: &Server,
     seal: impl Fn(&str) -> Result<String, String>,
-) -> Result<Server, String> {
+) -> Result<Server, Refused> {
     let stored = match &server.run {
         Run::Program { secrets, .. } => secrets.as_slice(),
         Run::Url { .. } => &[],
@@ -1189,7 +1233,7 @@ pub fn custom_edited(
     target: &str,
     env: &str,
     seal: impl Fn(&str) -> Result<String, String>,
-) -> Result<Server, String> {
+) -> Result<Server, Refused> {
     let (name, planned) = custom(name, target, env)?;
     let mut next = planned.server(server.id.clone(), name, None, seal)?;
     (next.on, next.at, next.scope) = (server.on, server.at, server.scope.clone());
@@ -1204,10 +1248,11 @@ pub fn custom_edited(
             if let Some((name, _)) = kept.first() {
                 if !same_origin(url, was) {
                     let none = format!("or {name}= for none");
-                    return Err(format!("Another address: enter its headers again, {none}."));
+                    let why = format!("Another address: enter its headers again, {none}.");
+                    return Err(Field::Lines.refuses(why));
                 }
                 if is_sse(url) {
-                    return Err(NO_HEADERS.into());
+                    return Err(Field::Target.refuses(NO_HEADERS));
                 }
             }
             *secrets = kept.clone();
@@ -1280,8 +1325,37 @@ pub fn is_address(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://")
 }
 
+/// What a file that runs ends in, where it could be a host's name too.
+const PROGRAM_ENDS: [&str; 12] =
+    ["exe", "cmd", "bat", "ps1", "sh", "py", "js", "mjs", "ts", "rb", "pl", "jar"];
+
+/// The address that `target` is without its scheme, typed as people type one: a host's name and
+/// what follows it. `None`: it is a command, or whole already.
+pub fn meant_address(target: &str) -> Option<String> {
+    let target = target.trim();
+    let (place, path) = target.split_at(target.find(['/', '?', '#']).unwrap_or(target.len()));
+    let (host, port) = place.split_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+    let labels: Vec<&str> = host.split('.').collect();
+    let named = |l: &&str| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-');
+    let digits = |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit());
+    if is_address(target) || !labels.iter().all(named) || !port.is_none_or(digits) {
+        return None;
+    }
+    let alone = path.is_empty() && port.is_none();
+    let last = labels.last().copied().unwrap_or_default().to_ascii_lowercase();
+    let file = alone && PROGRAM_ENDS.contains(&last.as_str());
+    let domain = labels.len() > 1 && last.len() > 1 && last.chars().all(char::is_alphabetic);
+    let number = labels.len() == 4 && labels.iter().all(|l| digits(l));
+    let local = !alone && is_local_url(&format!("http://{target}"));
+    let scheme = if local { "http" } else { "https" };
+    let address = format!("{scheme}://{target}");
+    ((domain && !file || number || local) && url_ok(&address)).then_some(address)
+}
+
 /// Why an address of the older kind ([`is_sse`]) has no key: the helper does not speak to it.
 const NO_HEADERS: &str = "An address that ends in /sse takes no headers here.";
+
+const NO_TARGET: &str = "Enter a command or an address";
 
 /// The headers of the custom dialog's lines, `Name=value` or as documents have them, `Name: value`;
 /// one without a value is none.
@@ -1311,44 +1385,51 @@ fn header_lines(lines: &str) -> Result<Vec<(String, String)>, String> {
 /// A server of the user's own: `name`, `target` (a command line, or an address) and `env`
 /// (`NAME=value` lines, a program's variables or an address's headers, each stored sealed: any of
 /// them may be a key). The name and what it runs, or the line the dialog shows.
-pub fn custom(name: &str, target: &str, env: &str) -> Result<(String, Planned), String> {
-    let name = name.trim();
+pub fn custom(name: &str, target: &str, env: &str) -> Result<(String, Planned), Refused> {
+    let (name, target) = (name.trim(), target.trim());
+    let no_target = |why: &str| Field::Target.refuses(why);
     if !plain(name, MAX_NAME) {
-        return Err(format!("Enter a name of at most {MAX_NAME} characters."));
+        return Err(Field::Name.refuses(match name.chars().count() {
+            0 => "Enter a name".to_owned(),
+            n if n > MAX_NAME => format!("At most {MAX_NAME} characters"),
+            _ => "Use letters and digits".to_owned(),
+        }));
     }
-    let target = target.trim();
     if target.is_empty() {
-        return Err("Enter a command or an address.".into());
+        return Err(no_target(NO_TARGET));
     }
     if is_address(target) {
         if !url_ok(target) {
-            return Err(concat!("An address is https, or http on ", crate::here!(), ".").into());
+            return Err(no_target(concat!("An address is https, or http on ", crate::here!())));
         }
-        let secrets = header_lines(env)?;
+        let secrets = header_lines(env).map_err(|why| Field::Lines.refuses(why))?;
         if is_sse(target) && !secrets.is_empty() {
-            return Err(NO_HEADERS.into());
+            return Err(Field::Lines.refuses(NO_HEADERS));
         }
         return Ok((name.to_owned(), Planned::Url { url: target.to_owned(), secrets }));
     }
-    if target.chars().any(char::is_control) {
-        return Err("Enter the command on one line.".into());
+    if let Some(address) = meant_address(target) {
+        let scheme = &address[..address.len() - target.len()];
+        return Err(no_target(&format!("Is this an address? Put {scheme} in front.")));
     }
-    let mut words =
-        split_command(target).ok_or("A quote in the command is left open.")?.into_iter();
-    let command =
-        words.next().filter(|c| plain(c, MAX_ARG)).ok_or("Enter a command or an address.")?;
+    if target.chars().any(char::is_control) {
+        return Err(no_target("Enter the command on one line"));
+    }
+    let words = split_command(target).ok_or_else(|| no_target("A quote is left open"))?;
+    let mut words = words.into_iter();
+    let command = words.next().filter(|c| plain(c, MAX_ARG)).ok_or_else(|| no_target(NO_TARGET))?;
     let args: Vec<String> = words.collect();
     if args.len() > MAX_ARGS || args.iter().any(|a| a.len() > MAX_ARG) {
-        return Err("That command is too long.".into());
+        return Err(no_target("That command is too long"));
     }
     let mut secrets: Vec<(String, String)> = Vec::new();
     for line in env.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let pair = line.split_once('=').map(|(k, v)| (k.trim(), v.trim()));
         let Some((key, value)) = pair.filter(|(k, v)| env_name_ok(k) && value_ok(v)) else {
-            return Err("Variables are NAME=value, one per line.".into());
+            return Err(Field::Lines.refuses("Variables are NAME=value, one per line."));
         };
         if secrets.iter().any(|(k, _)| k == key) {
-            return Err(format!("{key} is there twice."));
+            return Err(Field::Lines.refuses(format!("{key} is there twice.")));
         }
         if !value.is_empty() {
             secrets.push((key.to_owned(), value.to_owned()));
@@ -1903,7 +1984,7 @@ mod tests {
         for entry in &catalog.entries {
             let values: Vec<_> =
                 entry.inputs.iter().map(|i| (i.key.clone(), "x".to_owned())).collect();
-            let planned = plan(entry, &values).unwrap_or_else(|e| panic!("{}: {e}", entry.id));
+            let planned = plan(entry, &values).unwrap_or_else(|e| panic!("{}: {e:?}", entry.id));
             if let Planned::Program { args, .. } = planned {
                 assert!(args.iter().all(|a| placeholders(a).is_empty()), "{}", entry.id);
             }
@@ -2100,10 +2181,14 @@ mod tests {
         // The default where nothing was typed; the key apart from what is no secret.
         assert_eq!(env, [("NOTES_HOST".to_owned(), "127.0.0.1".to_owned())]);
         assert_eq!(secrets, [("NOTES_API_KEY".to_owned(), "sk-1".to_owned())]);
-        assert_eq!(plan(&entry, &values(&[("folder", "/n")])), Err("API key is needed.".into()));
+        let needed = |key: &str, why: &str| Err(Field::Input(key.into()).refuses(why));
+        assert_eq!(
+            plan(&entry, &values(&[("folder", "/n")])),
+            needed("NOTES_API_KEY", "API key is needed.")
+        );
         assert_eq!(
             plan(&entry, &values(&[("NOTES_API_KEY", "k")])),
-            Err("Folder is needed.".into())
+            needed("folder", "Folder is needed.")
         );
         // Sealed for the config: the key in the clear is in no stored server.
         let server = planned
@@ -2262,7 +2347,10 @@ mod tests {
         let edit = |target: &str, lines: &str| custom_edited(&server, "Team", target, lines, seal);
         assert_eq!(edit("https://mcp.example.com/v2", "").unwrap().secrets(), sealed);
         let why = edit("https://mcp.example.org/mcp", "").unwrap_err();
-        assert_eq!(why, "Another address: enter its headers again, or Authorization= for none.");
+        assert_eq!(
+            why.why,
+            "Another address: enter its headers again, or Authorization= for none."
+        );
         assert_eq!(edit("https://mcp.example.org/mcp", "Authorization=").unwrap().secrets(), []);
         assert!(edit("https://mcp.example.com/sse", "").is_err());
 
@@ -2734,7 +2822,7 @@ mod tests {
         let more = list(more);
         let entry = update_of(&more, &server).unwrap();
         let mut values = update_values(entry, &server);
-        assert_eq!(edited(entry, &values, &server, seal).unwrap_err(), "Team is needed.");
+        assert_eq!(edited(entry, &values, &server, seal).unwrap_err().why, "Team is needed.");
         values.push(("team".into(), "a".into()));
         assert!(edited(entry, &values, &server, seal).unwrap().line().ends_with("--team=a"));
 
@@ -2793,14 +2881,14 @@ mod tests {
         // What is needed and no key is still needed.
         assert_eq!(
             edited(&entry, &pairs(&[("NOTES_HOST", "nas")]), &server, seal),
-            Err("Folder is needed.".into())
+            Err(Field::Input("folder".into()).refuses("Folder is needed."))
         );
         // A server with no stored key still needs one.
         let Run::Program { secrets, .. } = &mut server.run else { panic!() };
         secrets.clear();
         assert_eq!(
             edited(&entry, &pairs(&[("folder", "/x")]), &server, seal),
-            Err("API key is needed.".into())
+            Err(Field::Input("NOTES_API_KEY".into()).refuses("API key is needed."))
         );
         // Arguments that no longer line up with the entry's show nothing rather than a guess.
         let Run::Program { args, .. } = &mut server.run else { panic!() };
@@ -2860,6 +2948,62 @@ mod tests {
         assert_eq!(moved.run, at("mine", "https://mcp.example.com/mcp").run);
         assert_eq!(edit_target(&moved), "https://mcp.example.com/mcp");
         assert!(custom_edited(&server, "", "uvx other", "", seal).is_err());
+    }
+
+    /// An address typed without its scheme is no program: it is held back with what it lacks, and a
+    /// command that has a dot or a slash in it is not.
+    #[test]
+    fn an_address_without_its_scheme_is_held_back() {
+        for (typed, address) in [
+            ("docs.example.com/mcp", "https://docs.example.com/mcp"),
+            (" mcp.example.com ", "https://mcp.example.com"),
+            ("mcp.example.com:8443/a?b=c", "https://mcp.example.com:8443/a?b=c"),
+            ("localhost:3000/mcp", "http://localhost:3000/mcp"),
+            ("127.0.0.1:3000", "http://127.0.0.1:3000"),
+            ("192.168.1.5/mcp", "https://192.168.1.5/mcp"),
+        ] {
+            assert_eq!(meant_address(typed).as_deref(), Some(address), "{typed}");
+            let refused = custom("Docs", typed, "").unwrap_err();
+            assert_eq!(refused.at, Field::Target);
+            assert!(refused.why.starts_with("Is this an address? Put http"), "{}", refused.why);
+            assert!(custom("Docs", address, "").is_ok());
+        }
+        for command in [
+            "npx",
+            "server.exe",
+            "run.py",
+            "./tools/server",
+            "tools/server",
+            r"C:\tools\server.exe",
+            "/usr/bin/x.y",
+            "@scope/server",
+            "docs.example.com/mcp --stdio",
+            "\"my.tools/server\"",
+            "localhost",
+            "https://docs.example.com/mcp",
+        ] {
+            assert_eq!(meant_address(command), None, "{command}");
+            assert!(custom("Docs", command, "").is_ok(), "{command}");
+        }
+    }
+
+    /// What a dialog cannot take names its field, so that it is said there.
+    #[test]
+    fn a_refusal_names_its_field() {
+        let at = |name: &str, target: &str, lines: &str| {
+            let refused = custom(name, target, lines).unwrap_err();
+            (refused.at, refused.why)
+        };
+        assert_eq!(at(" ", "npx x", ""), (Field::Name, "Enter a name".into()));
+        assert_eq!(at(&"n".repeat(41), "npx x", ""), (Field::Name, "At most 40 characters".into()));
+        assert_eq!(at("Mine", " ", ""), (Field::Target, NO_TARGET.into()));
+        assert_eq!(at("Mine", "\"npx x", "").0, Field::Target);
+        assert_eq!(at("Mine", "npx x", "no value").0, Field::Lines);
+        assert_eq!(at("Mine", "https://mcp.example.com/mcp", "no value").0, Field::Lines);
+        // Where the program it needs is to be had.
+        for runner in RUNNERS {
+            assert!(site_of(needs(runner).unwrap()).unwrap().starts_with("https://"), "{runner}");
+        }
     }
 
     #[test]
