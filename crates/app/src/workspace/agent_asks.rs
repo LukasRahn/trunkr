@@ -653,10 +653,15 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         Card::OpenWorkspace { id, ssh: true, .. } => {
             let saved = crate::config::list(cx, "workspaces");
             let w = saved.iter().find(|w| text(w, "id") == Some(id.as_str()))?;
-            let tree = w.get("tree").and_then(trunkr_core::tree::normalize_tree)?;
-            let leaves = trunkr_core::tree::all_leaves(&tree);
+            let own = trunkr_core::projects::entry_server(w).map(|at| at.profile);
+            let own = own.map(|id| server(Some(SshRef::Profile { id })));
+            let tree = w.get("tree").and_then(trunkr_core::tree::normalize_tree);
+            if tree.is_none() && own.is_none() {
+                return None;
+            }
+            let leaves = tree.as_ref().map(trunkr_core::tree::all_leaves).unwrap_or_default();
             let ssh = leaves.iter().filter_map(|l| l.get("ssh"));
-            ssh.map(|ssh| server(SshRef::from_json(ssh))).collect()
+            own.into_iter().chain(ssh.map(|ssh| server(SshRef::from_json(ssh)))).collect()
         }
         Card::CreateWorkspace { profiles: named, .. } => {
             named.iter().map(|(id, _)| server(Some(SshRef::Profile { id: id.clone() }))).collect()
@@ -2622,11 +2627,14 @@ impl Workspace {
         // Every leaf, also past what a huge tree opens of it: asking is never wrong.
         let tree = w.get("tree").and_then(trunkr_core::tree::normalize_tree);
         let leaves = tree.as_ref().map(trunkr_core::tree::all_leaves).unwrap_or_default();
-        let ssh = leaves.iter().any(|l| l.get("ssh").is_some());
+        // Of an entry on a server every pane of its own logs in there, also one saved without panes.
+        let own = trunkr_core::projects::entry_server(w).map(|at| PaneLaunch::on_server(&at).ssh);
+        let own = own.flatten();
+        let ssh = own.is_some() || leaves.iter().any(|l| l.get("ssh").is_some());
         // Where its SSH panes log in, as the create card says it (#663).
         let profiles = crate::config::ssh_profiles(cx);
         let (mut logins, mut seen) = (Vec::new(), HashSet::new());
-        for ssh in leaves.iter().filter_map(|l| l.get("ssh")) {
+        for ssh in own.iter().chain(leaves.iter().filter_map(|l| l.get("ssh"))) {
             use trunkr_core::ssh::SshRef;
             let Some(reference) = SshRef::from_json(ssh) else { continue };
             let Some(rows) = ref_login(&reference, &profiles) else { continue };
@@ -2641,6 +2649,7 @@ impl Workspace {
             }
             logins.extend(rows);
         }
+        let folder = super::projects::on_disk(&folder).1;
         let card = Card::OpenWorkspace { id, name, folder, ssh, logins };
         self.put_card(pane, card, Some(reply), cx);
     }
@@ -2772,8 +2781,10 @@ impl Workspace {
     /// Whether pane `id` keeps its session on the server (it is in a folder there, or its profile
     /// has `keepAlive`: it runs in tmux, and nothing ends one): closing the pane ends nothing there.
     fn keeps_session(&self, id: PaneId, cx: &App) -> bool {
+        // One in a project's folder there ends with its pane (`end_there`).
         let keeps = |p: &super::Pane| {
-            super::ssh_exit::keeps_alive(&p.launch, &crate::config::list(cx, "sshProfiles"))
+            p.launch.server_place().is_none()
+                && super::ssh_exit::keeps_alive(&p.launch, &crate::config::list(cx, "sshProfiles"))
         };
         self.panes.get(&id).is_some_and(keeps)
     }
@@ -3196,6 +3207,10 @@ impl Workspace {
             let why = "This tab is in no project: open_folder opens a folder in a new tab.";
             return self.refuse(pane, &reply, why);
         };
+        if project.server().is_some() {
+            let why = "This tab's project is on a server: only the user can move it.";
+            return self.refuse(pane, &reply, why);
+        }
         let asked = folder.to_string_lossy().into_owned();
         if same_path(&project.folder, &asked, cfg!(windows)) {
             self.launcher.tool_answered(pane);
@@ -3252,18 +3267,21 @@ impl Workspace {
         let index = self.tab_index_of_pane(pane);
         let tab = index.and_then(|i| self.tabs.tab(i));
         let level = index.map(|i| self.level_of_tab(i)).unwrap_or_default();
+        // A server's without which one that is.
+        let plain = |folder: &str| super::projects::on_disk(folder).1;
         let workspace = level.own.as_ref().or(level.ids.first()).and_then(|id| {
             let name = Self::entry_name(id, cx);
-            Some(serde_json::json!({"name": name, "folder": self.workspace_root(id, cx)?}))
+            Some(serde_json::json!({"name": name, "folder": plain(&self.workspace_root(id, cx)?)}))
         });
         let project = index.and_then(|i| self.spot_of_tab(i)).map(|(at, checkout)| {
             let project = &self.projects.built[at];
             let here = &project.checkouts[checkout];
             serde_json::json!({
                 "name": project.name,
-                "folder": project.folder,
+                "folder": plain(&project.folder),
+                "on_a_server": project.server().is_some(),
                 "branch": here.branch,
-                "worktree_folder": (checkout > 0).then_some(&here.folder),
+                "worktree_folder": (checkout > 0).then(|| plain(&here.folder)),
             })
         });
         let shown = |folder: &Path| folder.to_string_lossy().into_owned();
@@ -3311,10 +3329,8 @@ impl Workspace {
         let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
         let saved = config.and_then(|c| c.get("workspaces")?.as_array());
         let workspaces = saved.into_iter().flatten().filter_map(|w| {
-            let (id, root) = (text(w, "id")?, text(w, "rootCwd").unwrap_or_default());
-            let open = self.tabs.tab_of_workspace(id).is_some();
-            let key = trunkr_core::path_links::ws_link_key(id);
-            let folder = config.map(|c| trunkr_core::path_links::effective_path(c, root, &key));
+            let open = self.tabs.tab_of_workspace(text(w, "id")?).is_some();
+            let folder = config.map(|c| plain(&trunkr_core::projects::entry_folder(c, w)));
             Some(serde_json::json!({"name": text(w, "name"), "folder": folder, "open": open}))
         });
         let folder = self.pane_folder(pane);

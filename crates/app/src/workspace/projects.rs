@@ -2,6 +2,9 @@
 //! ([`trunkr_core::projects`]) and what git lists for their folders ([`watch`]), which of their
 //! checkouts each open tab belongs to, and which one the user is in.
 //!
+//! One on a server is there like any other ([`there`]): its folders are
+//! [`ServerPlace::text`](trunkr_core::server_place::ServerPlace::text)s, which nothing here finds.
+//!
 //! A tab that shows a saved entry belongs where that entry is. Every other one keeps its place in
 //! the session, so a `cd` or an agent working elsewhere does not move it.
 
@@ -15,8 +18,8 @@ use trunkr_core::home::{same_path, short_path};
 use trunkr_core::layout::{PaneId, Tabs};
 use trunkr_core::path_links::ws_link_key;
 use trunkr_core::projects::{
-    self, Kept, Listing, Look, Place, Project, TabFacts, Trouble, build, is_local, listing_key,
-    place_at, place_of,
+    self, Kept, Listing, Look, Place, Project, TabFacts, Trouble, build, entry_server, folder_of,
+    has_folder, is_local, listing_key, place_at, place_of,
 };
 use trunkr_core::session::Tab;
 use trunkr_core::sftp::visible_name;
@@ -30,6 +33,7 @@ use crate::config::AppConfig;
 use crate::launch::NOT_HERE;
 
 mod add;
+mod change_server;
 mod clone;
 mod commands;
 mod empty;
@@ -37,12 +41,14 @@ mod manage;
 mod new_worktree;
 mod pending;
 mod remove;
+mod there;
 mod topics;
 mod watch;
 
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
+pub(super) use there::{There, agents_there, from_disk, on_disk};
 
 const WINDOWS: bool = cfg!(windows);
 
@@ -73,6 +79,14 @@ pub(super) struct Projects {
     removing: Vec<remove::Removing>,
     /// The worktrees whose branch is to be called as their topic, by folder ([`topics`]).
     naming: HashMap<String, Naming>,
+    /// The servers of the projects, by the id of their SSH profile.
+    servers: HashMap<String, There>,
+    /// The connected ones whose projects git was asked about since they are.
+    asked: HashSet<String>,
+    /// The one a folder is being chosen on.
+    choosing: Option<String>,
+    /// The config has the worktrees of projects on servers from the last run.
+    keeps_worktrees: bool,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -167,9 +181,8 @@ pub(crate) fn launches(config: &Config, tabs: &Tabs) -> Vec<PaneLaunch> {
     let built = built(config, tabs, None, &HashMap::new(), &Kept::load(config), &home);
     let launch = |tab: &Tab| {
         let leaves = trunkr_core::tree::all_leaves(&tab.tree);
-        let first = leaves.into_iter().find(|leaf| is_local(leaf));
-        let folder = first.and_then(|leaf| leaf.get("cwd")?.as_str());
-        let level = level(&facts(tab, folder), &built, &home);
+        let folder = leaves.into_iter().find(|leaf| has_folder(leaf)).and_then(folder_of);
+        let level = level(&facts(tab, folder.as_deref()), &built, &home);
         projects::launch_of(config, level.own.as_deref(), &level.ids)
     };
     (0..tabs.count()).map(|i| tabs.tab(i).map(launch).unwrap_or_default()).collect()
@@ -183,7 +196,14 @@ impl Projects {
             return Projects::default();
         };
         let keeps = config.get("ui").is_some_and(|ui| ui.get("projects").is_some());
-        Projects { kept: Kept::load(config), keeps, ..Projects::default() }
+        let listings = projects::last_listings(config);
+        Projects {
+            kept: Kept::load(config),
+            keeps,
+            keeps_worktrees: !listings.is_empty(),
+            listings,
+            ..Projects::default()
+        }
     }
 
     /// Whether the worktree in `folder` is looked at, to give it its repository's trust.
@@ -198,6 +218,13 @@ impl Projects {
             kept["chosen"] = chosen.to_json();
         }
         Some(kept)
+    }
+
+    /// What this device keeps of the projects on servers, and where; `None` while there is none.
+    pub(super) fn worktrees_to_save(&self) -> Option<(&'static str, Value)> {
+        let listing = |folder: &str| self.listings.get(&listing_key(folder, WINDOWS));
+        let kept = projects::to_keep(&self.built, listing);
+        kept.or_else(|| self.keeps_worktrees.then(|| (projects::KEPT_WORKTREES, json!({}))))
     }
 }
 
@@ -221,6 +248,8 @@ impl Workspace {
         projects.built =
             built(config, &self.tabs, chosen, listings, &projects.kept, &projects.home);
         projects.seen.clear();
+        self.refresh_servers(cx);
+        let projects = &mut self.projects;
         let answered = watch::all_answered(&projects.built, &projects.listings);
         projects.kept.prune(&projects.built, answered, WINDOWS);
         projects.keeps |= projects.kept.note_hosts(&projects.built, WINDOWS);
@@ -285,14 +314,14 @@ impl Workspace {
         .detach();
     }
 
-    /// The folder tab `index`'s first local pane started in.
+    /// The folder tab `index`'s first pane in one started in, on this device or on a server.
     fn tab_folder(&self, index: usize) -> Option<String> {
         let leaf = |pane: PaneId| self.tabs.leaf(pane).or_else(|| self.detached_leaf(pane));
         let first =
-            self.panes_in_tab(index).into_iter().find(|&p| leaf(p).is_some_and(is_local))?;
-        let saved = leaf(first)?.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty());
+            self.panes_in_tab(index).into_iter().find(|&p| leaf(p).is_some_and(has_folder))?;
+        let saved = folder_of(leaf(first)?).filter(|folder| !folder.is_empty());
         let started = || Some(self.panes.get(&first)?.cwd.to_string_lossy().into_owned());
-        saved.map(str::to_owned).or_else(started)
+        saved.or_else(started)
     }
 
     /// Tab `index`'s project and checkout in `built`; `None`: a loose tab.
@@ -344,12 +373,23 @@ impl Workspace {
     /// What keeps checkout `spot`'s row from showing its branch.
     pub(super) fn trouble(&self, spot: (usize, usize)) -> Option<Trouble> {
         let project = self.projects.built.get(spot.0)?;
-        let missing = self.saved.missing.contains(&ws_link_key(&project.id));
-        Trouble::of(project, spot.1, missing)
+        let there = self.projects.there(project);
+        let missing = match there {
+            Some(there) => there.name.is_none(),
+            None => self.saved.missing.contains(&ws_link_key(&project.id)),
+        };
+        let trouble = Trouble::of(project, spot.1, missing)?;
+        // What git found on a server has to wait until that is connected.
+        let waits = there.is_some_and(|there| !there.is_on()) && trouble != Trouble::NoServer;
+        (!waits).then_some(trouble)
     }
 
-    /// Why git's last look at project `project` failed.
+    /// Why git's last look at project `project` failed. Of one on a server only while that is
+    /// connected: else that is why.
     pub(super) fn listing_error(&self, project: &Project) -> Option<&str> {
+        if self.projects.there(project).is_some_and(|there| !there.is_on()) {
+            return None;
+        }
         let listing = self.projects.listings.get(&listing_key(&project.folder, WINDOWS))?;
         listing.error.as_deref()
     }
@@ -360,6 +400,8 @@ impl Workspace {
             _ if self.is_ending(&place.folder) => "It is being removed",
             Some(Trouble::Gone) => "The folder is gone",
             Some(Trouble::Missing) => NOT_HERE,
+            Some(Trouble::NoServer) => "Server not on this device",
+            Some(Trouble::NotThere) => "The folder is not on the server",
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
         };
         flash_refused(window, cx, why);
@@ -368,8 +410,9 @@ impl Workspace {
 
     /// A click on a checkout: the tab of it that was active last. Without one its only saved tab
     /// opens, as long as that is more than a plain terminal; else its empty view. Nothing else is
-    /// started by it.
+    /// started by it, but the connection to the server it is on.
     pub(super) fn choose(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.reach(&place, cx);
         if self.show_tab_in(&place, window, cx) {
             return;
         }
@@ -421,7 +464,7 @@ impl Workspace {
     /// The one saved tab of `place` a click opens at once.
     fn only_saved(&self, place: &Place) -> Option<String> {
         let spot = self.spot_of_place(place)?;
-        if matches!(self.trouble(spot), Some(Trouble::Missing | Trouble::Gone)) {
+        if self.trouble(spot).is_some_and(Trouble::has_no_folder) {
             return None;
         }
         let checkout = &self.projects.built[spot.0].checkouts[spot.1];
@@ -435,13 +478,15 @@ impl Workspace {
     /// last look found it: the disk is not asked here, on the UI's thread.
     pub(super) fn folder_missing(&self, id: &str, cx: &App) -> Option<Place> {
         let config = &cx.try_global::<AppConfig>()?.0.config;
-        let tree = workspaces::find(config, id)?.get("tree").and_then(normalize_tree);
-        if tree.is_some_and(|tree| all_leaves(&tree).into_iter().any(|leaf| !is_local(leaf))) {
+        let entry = workspaces::find(config, id)?;
+        let tree = entry.get("tree").and_then(normalize_tree);
+        let others = |tree| all_leaves(&tree).into_iter().any(|leaf| !is_local(leaf));
+        if entry_server(entry).is_none() && tree.is_some_and(others) {
             return None;
         }
         let at = TabFacts { entry: Some(id), place: None, folder: None };
         let spot = place_of(&at, &self.projects.built, &self.projects.home, WINDOWS)?;
-        let gone = matches!(self.trouble(spot), Some(Trouble::Missing | Trouble::Gone));
+        let gone = self.trouble(spot).is_some_and(Trouble::has_no_folder);
         let missing = gone || self.saved.missing.contains(&ws_link_key(id));
         self.place_at(spot).filter(|_| missing)
     }
@@ -521,6 +566,15 @@ impl Workspace {
         (0..self.tabs.count()).filter(here).flat_map(|index| self.panes_in_tab(index))
     }
 
+    /// What a terminal in the folder of `place` starts as, on the server that is on.
+    pub(super) fn terminal_in(&self, place: Option<&Place>) -> PaneLaunch {
+        if let Some(there) = place.and_then(Place::server) {
+            return PaneLaunch::on_server(&there);
+        }
+        let folder = place.map(|at| at.folder.as_str()).filter(|folder| !folder.is_empty());
+        PaneLaunch { cwd: folder.map(PathBuf::from), ..self.launcher.fresh() }
+    }
+
     /// A terminal in a tab of its own, in the folder of `place`; without one in the home folder.
     pub(super) fn new_tab_in(
         &mut self,
@@ -531,9 +585,8 @@ impl Workspace {
         if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
             return;
         }
-        let folder =
-            place.as_ref().map(|at| at.folder.as_str()).filter(|folder| !folder.is_empty());
-        let launch = PaneLaunch { cwd: folder.map(PathBuf::from), ..self.launcher.fresh() };
+        place.iter().for_each(|place| self.reach(place, cx));
+        let launch = self.terminal_in(place.as_ref());
         self.open_tab_at(launch, place, window, cx);
     }
 

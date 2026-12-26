@@ -15,8 +15,8 @@ use trunkr_core::{home::same_path, layout::PaneId};
 use trunkr_git::service::{Git, PaneRoot, Trust};
 use trunkr_ui::{CheckText, PromptOptions, confirm, flash, flash_refused, prompt};
 
-use super::WINDOWS;
 use super::watch::is_whole;
+use super::{WINDOWS, change_server, on_disk};
 use crate::config::{self, AppConfig};
 use crate::workspace::Workspace;
 use crate::workspace::git::ask_trust;
@@ -57,10 +57,10 @@ impl Workspace {
         if !there {
             return flash_refused(window, cx, REMOVED);
         }
-        let on = folder.clone();
+        let (disk, on) = on_disk(&folder);
         let work = move |git: &Git| {
             let root = git.resolve_root(&on).map_err(|why| why.message())?;
-            if !is_whole(&root, &on) {
+            if !is_whole(git, &root, &on) {
                 return Err("The folder changed. Try again");
             }
             match git.trust(&PaneRoot { root, reported: false }, None) {
@@ -69,7 +69,7 @@ impl Workspace {
                 Trust::Confirm(_) => Err("The folder changed. Try again"),
             }
         };
-        self.in_background(window, cx, work, move |ws, done, window, cx| {
+        self.in_background_on(&disk, window, cx, work, move |ws, done, window, cx| {
             if let Err(why) = done {
                 flash_refused(window, cx, why);
             }
@@ -102,6 +102,21 @@ impl Workspace {
         .detach();
     }
 
+    /// "Change server\u{2026}", "Pick a server\u{2026}": the folder on a server that project `id` is on
+    /// from now on.
+    pub(in crate::workspace) fn pick_project_server(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project_of_entry(id) else {
+            return flash_refused(window, cx, REMOVED);
+        };
+        let Some(at) = project.server() else { return };
+        change_server::open(id, &at, window, cx);
+    }
+
     /// The project's folder is `path` on this device from now on; its open tabs may restart there.
     pub(super) fn move_project_folder(
         &mut self,
@@ -125,6 +140,10 @@ impl Workspace {
         path: &str,
         cx: &mut Context<Self>,
     ) {
+        // Another folder of a server is `put_project_there`'s.
+        if project.server().is_some() {
+            return;
+        }
         let from = project.folder.as_str();
         config::update(cx, |c| projects::relink(c, project, &self.saved.missing, path, WINDOWS));
         if !from.is_empty() {
@@ -322,7 +341,10 @@ impl Workspace {
     ) {
         let Some(project) = self.project_of_entry(id) else { return };
         let title = format!("Remove \u{201c}{}\u{201d} from Trunkr?", visible_name(&project.name));
-        let mut body = "The folder and its worktrees stay on disk.".to_owned();
+        let mut body = match self.projects.there(project) {
+            Some(_) => "The folder and its worktrees stay on the server.".to_owned(),
+            None => "The folder and its worktrees stay on disk.".to_owned(),
+        };
         let saved = project.checkouts.iter().flat_map(|c| &c.saved).filter(|s| !s.bare).count();
         match saved {
             0 => {}

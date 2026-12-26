@@ -333,7 +333,9 @@ impl GitPanel {
 
     /// The checkout that has the branch, in front.
     fn go_to_checkout(&self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let went = self.workspace.update(cx, |ws, cx| ws.choose_checkout(folder, window, cx));
+        let Some(disk) = self.checkout().map(|at| at.disk.clone()) else { return };
+        let went =
+            self.workspace.update(cx, |ws, cx| ws.choose_checkout(&disk, folder, window, cx));
         if !went.unwrap_or(false) {
             let line = format!("It is checked out in {}", visible_name(folder));
             self.tell(Err(&line), window, cx);

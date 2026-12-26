@@ -13,7 +13,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
 use super::*;
-use crate::workspace::projects::Pending;
+use crate::workspace::projects::{Pending, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
 /// The buttons of a project's or a checkout's row: ＋ and "…".
@@ -422,11 +422,15 @@ impl Workspace {
             }
             None => glyph.into_any_element(),
         };
-        // A heading's checkouts say it themselves.
-        let trouble = self.trouble((at, 0)).filter(|_| alone);
-        let branch = branch_name(own).filter(|_| alone && trouble.is_none());
-        let end =
-            End { trouble, text: branch.map(|b| visible_name(&b).into()), cut: Cut::default() };
+        // A heading's checkouts say it themselves, but not that their server is unknown.
+        let trouble = self.trouble((at, 0));
+        let trouble = trouble.filter(|trouble| alone || *trouble == Trouble::NoServer);
+        // One on a server says which that is, or that it is not connected.
+        let there = self.projects.there(project);
+        let branch = branch_name(own).filter(|_| alone && there.is_none());
+        let text = there.map(There::says).or(branch.map(|branch| visible_name(&branch)));
+        let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
+        let end = End { trouble, text, cut: Cut::default() };
         let cut = rail.cut(covered(trouble));
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
@@ -434,6 +438,7 @@ impl Workspace {
             let shown = end.text.as_ref().map(|text| (text, Some(&end.cut)));
             tip.extend(checkout_says(own, shown));
         }
+        tip.extend(there.and_then(There::why).map(Said::always));
         tip.extend(self.listing_error(project).map(visible_name).map(Said::always));
         let menu = RowMenu::Project(id.clone());
         let (drag, onto) = (DraggedProject { id: id.clone(), title: title.clone() }, id.clone());
@@ -468,7 +473,8 @@ impl Workspace {
         let project = &self.projects.built[spot.0];
         let checkout = &project.checkouts[spot.1];
         let key = format!("{}-{}", project.id, checkout.folder);
-        let trouble = self.trouble(spot);
+        // That its server is unknown the project's own row says.
+        let trouble = self.trouble(spot).filter(|trouble| *trouble != Trouble::NoServer);
         // The own folder of an untrusted repository has no branch to go by.
         let title = checkout_name(checkout, false).unwrap_or_else(|| project.name.clone());
         let title = SharedString::from(visible_name(&title));
@@ -494,13 +500,13 @@ impl Workspace {
             None => (trouble, self.distance(spot)),
         };
         let end = End { trouble, text, cut: Cut::default() };
-        let gone = self.trouble(spot) == Some(Trouble::Gone);
+        let faint = self.trouble(spot) == Some(Trouble::Gone) || self.projects.is_old(project);
         let folded = line.folds == Some(true);
         let label = name(title, &cut, folded, t);
         let label = if here { label.font_weight(FontWeight::SEMIBOLD) } else { label };
         let row = self
             .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), t, cx)
-            .when(gone, |d| d.text_color(hsla(t.text_faint)))
+            .when(faint, |d| d.text_color(hsla(t.text_faint)))
             .child(slot)
             .child(label)
             .child(self.row_end(spot, menu, end, &line, rail, cx));
@@ -589,7 +595,7 @@ impl Workspace {
                 open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
         // Nothing can start in a folder that is not there.
-        let away = matches!(end.trouble, Some(Trouble::Missing | Trouble::Gone));
+        let away = self.trouble(spot).is_some_and(Trouble::has_no_folder);
         let plus = (!away).then(|| rail.hint(id("new-tab-tip"), "New tab", plus));
         let more = rail.hint(id("row-menu-tip"), "More", more);
         let buttons = div().flex().gap(px(2.0)).children(plus).child(more);
@@ -624,6 +630,7 @@ impl Workspace {
                 cx.stop_propagation();
                 match act {
                     Trouble::Untrusted => this.ask_project_trust(&project, window, cx),
+                    Trouble::NoServer => this.pick_project_server(&project, window, cx),
                     _ => this.pick_project_folder(&project, window, cx),
                 }
             }))
@@ -667,9 +674,14 @@ impl Workspace {
         trouble: Option<Trouble>,
         spot: (usize, usize),
     ) -> Vec<Said> {
-        let shown = self.shown_folder(folder);
+        let there = self.projects.there(&self.projects.built[spot.0]);
+        let shown = match there {
+            Some(there) => there.folder(&on_disk(folder).1),
+            None => self.shown_folder(folder),
+        };
         let tabs = || (0..self.tabs.count()).any(|index| self.spot_of_tab(index) == Some(spot));
-        let trouble_says = trouble.map(|trouble| trouble.tip(&shown, tabs()));
+        let plain = self.shown_folder(folder);
+        let trouble_says = trouble.map(|trouble| trouble.tip(&plain, tabs()));
         // One that is missing names the folder itself.
         let folder = (trouble != Some(Trouble::Missing)).then_some(shown);
         folder.into_iter().chain(trouble_says).map(Said::always).collect()

@@ -1,17 +1,19 @@
 //! What stands where the panes do while the chosen checkout has no tab open: what it is, what can
-//! be started in it, and its saved tabs. Nothing starts by itself.
+//! be started in it, and its saved tabs. Nothing starts by itself. One on a server says where that is
+//! and how it is connected.
 
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::projects::{Trouble, label};
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, cut_text, hsla, menu_anchor, open_dropdown,
+    Align, Button, ButtonVariant, MenuFamily, MenuItem, cut_text, hsla, menu_anchor, open_dropdown,
 };
 
+use super::{on_disk, shown_folder};
 use crate::icons::{self, icon};
+use crate::servers::{Link, Servers};
 use crate::workspace::Workspace;
-use crate::workspace::projects::shown_folder;
 
 /// How wide the list of the saved tabs is, about as the two buttons over it.
 const SAVED_W: f32 = 220.0;
@@ -29,18 +31,43 @@ impl Workspace {
         let folder = project.checkouts[spot.1].folder.clone();
         let trouble = self.trouble(spot);
         let id = project.id.clone();
-        let find = Button::new("find-folder", "Find folder\u{2026}")
-            .variant(ButtonVariant::Primary)
-            .on_press(cx.listener(move |ws, _, window, cx| {
-                ws.pick_project_folder(&id, window, cx);
-            }));
+        let there = self.projects.there(project).cloned();
+        let on_server = there.is_some();
+        let label_of = match trouble {
+            Some(Trouble::NoServer) => "Pick a server\u{2026}",
+            _ if on_server => "Change server\u{2026}",
+            _ => "Find folder\u{2026}",
+        };
+        let find = Button::new("find-folder", label_of).variant(ButtonVariant::Primary).on_press(
+            cx.listener(move |ws, _, window, cx| match on_server {
+                true => ws.pick_project_server(&id, window, cx),
+                false => ws.pick_project_folder(&id, window, cx),
+            }),
+        );
+        // What a click on the project does, should it not have worked or have been ended.
+        let profile = place.server().map(|at| at.profile);
+        let connect = there.as_ref().zip(profile).and_then(|(there, profile)| match there.link {
+            Link::On => None,
+            Link::Connecting => Some(
+                Button::new("empty-cancel-connect", "Cancel")
+                    .on_press(cx.listener(move |_, _, _, cx| Servers::disconnect(&profile, cx))),
+            ),
+            Link::Off | Link::Failed(_) | Link::Held | Link::Retry { .. } => Some(
+                Button::new("empty-connect", "Connect")
+                    .variant(ButtonVariant::Primary)
+                    .on_press(cx.listener(move |_, _, _, cx| Servers::connect(&profile, cx))),
+            ),
+        });
         let start = {
             let (agent, terminal) = (place.clone(), place);
             let agents = Button::new("empty-new-agent", "New agent")
                 .variant(ButtonVariant::Primary)
                 .on_press(cx.listener(move |ws, _, window, cx| {
                     let items = ws.agent_items(Some(&agent), cx);
-                    if items.is_empty() {
+                    if !items
+                        .iter()
+                        .any(|item| matches!(item, MenuItem::Item { disabled: false, .. }))
+                    {
                         return trunkr_ui::flash_refused(window, cx, "No agents found");
                     }
                     let at = window.mouse_position();
@@ -53,12 +80,15 @@ impl Workspace {
         };
         let buttons = div().flex().flex_none().gap(px(tokens::SPACE_SM)).pt(px(tokens::SPACE_SM));
         let buttons = match trouble {
-            Some(Trouble::Missing) => buttons.child(find),
+            Some(Trouble::Missing | Trouble::NoServer | Trouble::NotThere) => buttons.child(find),
             Some(Trouble::Gone) => buttons,
-            None | Some(Trouble::Untrusted | Trouble::Unsafe) => buttons.children(start),
+            None | Some(Trouble::Untrusted | Trouble::Unsafe) => match connect {
+                Some(connect) => buttons.child(connect),
+                None => buttons.children(start),
+            },
         };
         // An untrusted repository can be worked in; its row asks for the trust.
-        let away = matches!(trouble, Some(Trouble::Missing | Trouble::Gone));
+        let away = trouble.is_some_and(Trouble::has_no_folder);
         let saved = if away { Vec::new() } else { self.closed_tabs(project, spot.1, true) };
         let saved = saved.into_iter().enumerate().map(|(i, saved)| {
             let id = saved.id.clone();
@@ -100,10 +130,21 @@ impl Workspace {
                 .text_color(hsla(t.text))
                 .children(saved)
         });
-        let line = match trouble.filter(|_| away) {
-            Some(trouble) => trouble.tip(&shown_folder(&folder), false),
-            None => shown_folder(&folder),
+        let line = match (trouble.filter(|_| away), &there) {
+            (Some(trouble), _) => trouble.tip(&shown_folder(&folder), false),
+            (None, Some(there)) => there.folder(&on_disk(&folder).1),
+            (None, None) => shown_folder(&folder),
         };
+        // How its server is reached, while it is not.
+        let link = there.filter(|there| !away && !there.is_on());
+        let link = link.map(|there| there.why().unwrap_or_else(|| there.says()));
+        let link = link.map(|says| {
+            cut_text("empty-link", says)
+                .flex_none()
+                .max_w_full()
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_faint))
+        });
         let view = div()
             .debug_selector(|| "empty-checkout".into())
             .size_full()
@@ -128,6 +169,7 @@ impl Workspace {
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_dim)),
             )
+            .children(link)
             .child(buttons)
             .children(saved);
         Some(view.into_any_element())

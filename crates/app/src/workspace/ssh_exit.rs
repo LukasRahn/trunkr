@@ -43,6 +43,8 @@ enum EndedState {
 pub(super) struct SshPaneState {
     ladder: Reconnect,
     pub(super) ended: Option<Ended>,
+    /// Its shell on the server ended, or the user left it: no connection was lost.
+    pub(super) over: bool,
     /// What the user has seen and heard of its agent, whose session runs on on the server: the
     /// state it still has after the reconnect is no news.
     known: Option<PanePulse>,
@@ -114,6 +116,7 @@ impl Workspace {
         let refusal = pane.refusal.clone();
         let entry = self.ssh_panes.entry(id).or_default();
         entry.known = known;
+        entry.over = code == Some(0);
         // It never connected: it says why and waits for the button.
         if let Some(message) = refusal {
             let state = EndedState::Stopped { message, retry: true };
@@ -190,6 +193,7 @@ impl Workspace {
         }
         // Dropping the timer cancels a pending attempt.
         entry.ended = None;
+        entry.over = false;
         let known = entry.known.take();
         // A click focuses the pane it brought back; the ladder's own attempt only the active one.
         let focused = !auto || self.active == id;

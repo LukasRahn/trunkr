@@ -407,7 +407,8 @@ impl Workspace {
     /// machine, and for a pane in no tab.
     pub(super) fn files_id(&self, id: PaneId) -> Option<String> {
         if let Some(place) = self.place_of_pane(id) {
-            return crate::files_panel::pane_folder_key(Path::new(&place.folder));
+            let here = place.server().is_none().then(|| Path::new(&place.folder));
+            return here.and_then(crate::files_panel::pane_folder_key);
         }
         self.tab_index_of_pane(id)?;
         let pane = self.panes.get(&id).filter(|p| p.launch.ssh.is_none())?;
@@ -584,12 +585,14 @@ impl Workspace {
         if let Some(spot) = self.chosen_spot()
             && let Some(place) = self.place_at(spot)
         {
-            let folder = PathBuf::from(&place.folder);
+            // One on a server is no folder of this device.
+            let folder = Some(PathBuf::from(&place.folder));
+            let folder = folder.filter(|f| place.server().is_none() && !f.as_os_str().is_empty());
             return SideContext {
                 shown,
                 name: Some(label(&self.projects.built, spot)),
-                files: crate::files_panel::pane_folder_key(&folder),
-                folder: Some(folder).filter(|f| !f.as_os_str().is_empty()),
+                files: folder.as_deref().and_then(crate::files_panel::pane_folder_key),
+                folder,
                 // Without a tab there, the account a new one would take.
                 account: match self.on_empty_place() {
                     true => self.launcher.fresh().account,

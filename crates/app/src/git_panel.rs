@@ -832,13 +832,8 @@ impl GitPanel {
             return;
         }
         // The worktree of a trusted repository gets its trust a moment after git listed it.
-        if matches!(off, Off::Untrusted { .. })
-            && let GitWhere::Local { path, project: Some(project), .. } = &self.at
-            && self
-                .workspace
-                .upgrade()
-                .is_some_and(|ws| ws.read(cx).trust_on_its_way(project, path))
-        {
+        let ws = self.workspace.upgrade().filter(|_| matches!(off, Off::Untrusted { .. }));
+        if ws.is_some_and(|ws| ws.read(cx).trust_on_its_way(&self.at)) {
             if !matches!(self.state, State::Reading) {
                 self.state = State::Reading;
                 self.wait_to_say(cx);

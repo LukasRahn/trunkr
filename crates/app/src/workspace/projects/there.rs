@@ -1,0 +1,628 @@
+//! Projects on a server: what their rows say of the connection to it, which click connects it, and
+//! what ends there with a pane.
+//!
+//! Wherever a folder of the projects is asked for, one on a server is its
+//! [`ServerPlace::text`](trunkr_core::server_place::ServerPlace::text); [`on_disk`] leads from there
+//! to the git that is asked and the path that git takes.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use gpui::{App, Context, Window};
+use trunkr_core::agents::{AGENTS, AgentDef};
+use trunkr_core::layout::PaneId;
+use trunkr_core::projects::{GitState, Place, Project, listing_key, move_to_server};
+use trunkr_core::server_place::ServerPlace;
+use trunkr_core::sftp::visible_name;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::ssh::profile_destination;
+use trunkr_git::service::Disk;
+use trunkr_ui::confirm;
+
+use super::{Projects, WINDOWS};
+use crate::config;
+use crate::servers::{self, Link, Servers};
+use crate::workspace::settings::Cat;
+use crate::workspace::{Message, Workspace};
+
+const OFFLINE: &str = "Offline";
+const CONNECTING: &str = "Connecting\u{2026}";
+/// What nobody can know of a server while it is not connected.
+pub(super) const NOT_CONNECTED: &str = "Not connected";
+
+/// The disk `folder` is on, a project's or a checkout's, and its path there.
+pub(in crate::workspace) fn on_disk(folder: &str) -> (Disk, String) {
+    match ServerPlace::of_text(folder) {
+        Some(there) => (Disk::Server(Arc::from(there.profile.as_str())), there.folder),
+        None => (Disk::Here, folder.to_owned()),
+    }
+}
+
+/// The folder `path` that git named on `disk`, as the projects have it. `None`: no folder there can
+/// be called so.
+pub(in crate::workspace) fn from_disk(disk: &Disk, path: &str) -> Option<String> {
+    match disk {
+        Disk::Here => Some(path.to_owned()),
+        Disk::Server(profile) => Some(ServerPlace::new(profile, path)?.text()),
+    }
+}
+
+/// A server that a project is on, as the rows speak of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::workspace) struct There {
+    /// `None`: this device has no such SSH profile.
+    pub name: Option<String>,
+    /// Who logs in, and where: `me@build.example`.
+    pub to: String,
+    pub link: Link,
+}
+
+impl There {
+    fn of(id: &str, cx: &App) -> There {
+        let profiles = config::ssh_profiles(cx);
+        let profile = profiles.iter().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id));
+        There {
+            name: servers::name(id, cx),
+            to: profile.map(|p| visible_name(&profile_destination(p))).unwrap_or_default(),
+            link: servers::link(id, cx),
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.link == Link::On
+    }
+
+    /// What stands at the end of the project's row.
+    pub fn says(&self) -> String {
+        match &self.link {
+            Link::On => self.name.clone().unwrap_or_default(),
+            Link::Connecting => CONNECTING.into(),
+            Link::Off | Link::Retry { .. } | Link::Failed(_) | Link::Held => OFFLINE.into(),
+        }
+    }
+
+    /// Why there is no connection, for the tooltip.
+    pub fn why(&self) -> Option<String> {
+        let name = self.name.as_ref()?;
+        match &self.link {
+            Link::On | Link::Connecting => None,
+            Link::Off => Some(format!("Not connected to {name}")),
+            Link::Held => Some(format!("Disconnected from {name}")),
+            Link::Retry { .. } => Some(format!("Connection to {name} lost. Trying again")),
+            Link::Failed(why) => Some(visible_name(why)),
+        }
+    }
+
+    /// The folder `path` there: `me@build.example · /home/me/work/api`.
+    pub fn folder(&self, path: &str) -> String {
+        match self.to.is_empty() {
+            true => visible_name(path),
+            false => format!("{} \u{b7} {}", self.to, visible_name(path)),
+        }
+    }
+}
+
+/// Which command of `def` a login shell found among `found`. `None`: it is not there.
+fn command_of(def: &AgentDef, found: &[String]) -> Option<&'static str> {
+    let there = |command: &&str| found.iter().any(|found| found == command);
+    let command = def.commands.iter().copied().find(|command| there(&command))?;
+    def.needs.is_none_or(|needs| there(&needs)).then_some(command)
+}
+
+/// The agents of the catalog on a server: which command starts each, `None` for one that was not
+/// found there. Those found come first. `None` in `found`: nobody looked yet, so all may be there.
+pub(in crate::workspace) fn agents_there(
+    found: Option<&[String]>,
+) -> Vec<(&'static AgentDef, Option<&'static str>)> {
+    let command = |def: &'static AgentDef| match found {
+        Some(found) => command_of(def, found),
+        None => def.commands.first().copied(),
+    };
+    let mut all: Vec<_> = AGENTS.iter().map(|def| (def, command(def))).collect();
+    all.sort_by_key(|(_, command)| command.is_none());
+    all
+}
+
+impl Projects {
+    /// The server project `project` is on, if it is on one.
+    pub(in crate::workspace) fn there(&self, project: &Project) -> Option<&There> {
+        self.servers.get(&project.server()?.profile)
+    }
+
+    /// Whether git's word on `project` may be an old one: its server was not asked in this run, or
+    /// cannot be now.
+    pub(in crate::workspace) fn is_old(&self, project: &Project) -> bool {
+        let Some(there) = self.there(project) else { return false };
+        let listing = self.listings.get(&listing_key(&project.folder, WINDOWS));
+        !there.is_on() || listing.is_none_or(|listing| listing.error.is_some())
+    }
+}
+
+impl Workspace {
+    /// Looks up the servers of the projects.
+    pub(super) fn refresh_servers(&mut self, cx: &App) {
+        let ids = self.projects.built.iter().filter_map(|p| Some(p.server()?.profile));
+        let now: HashMap<String, There> = ids.map(|id| (id.clone(), There::of(&id, cx))).collect();
+        self.projects.servers = now;
+    }
+
+    /// The connection to a server came up, dropped or was given up, or its agents were found: the
+    /// rows of its projects say so, and git is asked about them once it can be.
+    pub(in crate::workspace) fn projects_follow_servers(&mut self, cx: &mut Context<Self>) {
+        self.refresh_servers(cx);
+        let on: HashSet<String> = self
+            .projects
+            .servers
+            .iter()
+            .filter(|(_, there)| there.is_on())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let new: Vec<String> = on.difference(&self.projects.asked).cloned().collect();
+        self.projects.asked = on;
+        let on_new = |p: &&Project| p.server().is_some_and(|at| new.contains(&at.profile));
+        let folders: Vec<String> =
+            self.projects.built.iter().filter(on_new).map(|p| p.folder.clone()).collect();
+        for folder in folders {
+            self.look_at_project(&folder, true, cx);
+        }
+    }
+
+    /// The server `place` is on, where it is on one.
+    pub(in crate::workspace) fn server_of(&self, place: &Place) -> Option<&There> {
+        self.projects.servers.get(&place.server()?.profile)
+    }
+
+    /// The user went to `place`: a server it is on gets connected, unless they disconnected it.
+    pub(in crate::workspace) fn reach(&self, place: &Place, cx: &mut Context<Self>) {
+        let Some(at) = place.server() else { return };
+        let link = servers::link(&at.profile, cx);
+        if matches!(link, Link::Off | Link::Failed(_) | Link::Retry { .. }) {
+            Servers::connect(&at.profile, cx);
+        }
+    }
+
+    /// The servers that something open is on: the checkout in front, the tabs' panes and projects,
+    /// and a folder the user is choosing.
+    pub(in crate::workspace) fn servers_in_use(&self) -> impl Iterator<Item = String> {
+        let panes = self.panes.values().filter_map(|pane| pane.launch.server_place());
+        let tabs = (0..self.tabs.count()).filter_map(|index| self.place_of_tab(index)?.server());
+        let chosen = self.chosen_place().and_then(|place| place.server());
+        let all = panes.chain(tabs).chain(chosen).map(|at| at.profile);
+        all.chain(self.projects.choosing.clone())
+    }
+
+    /// A dialog asks for a folder on server `profile`, which stays connected meanwhile. `None`: it
+    /// is closed, or asks for one of this device.
+    pub(in crate::workspace) fn choosing_on(&mut self, profile: Option<String>) {
+        self.projects.choosing = profile;
+    }
+
+    /// The user closes `panes`: what runs on in them on a server ends too, the agents among it.
+    pub(in crate::workspace) fn end_there(&mut self, panes: &[PaneId], cx: &mut Context<Self>) {
+        for &id in panes {
+            let Some(pane) = self.panes.get(&id) else { continue };
+            let session = pane.launch.ssh_session.clone();
+            let Some((at, session)) = pane.launch.server_place().zip(session) else { continue };
+            let title = self.pane_label(id, cx).to_string();
+            // Its shell is over already, or never began: nobody has to be told that it runs on.
+            let over = pane.refusal.is_some() || self.ssh_panes.get(&id).is_some_and(|s| s.over);
+            let ended = servers::end_terminal(&at.profile, &session, cx);
+            cx.spawn(async move |this, cx| {
+                if ended.await || over {
+                    return;
+                }
+                let _ = this.update(cx, |ws, cx| {
+                    let Some(name) = servers::name(&at.profile, cx) else { return };
+                    let said = Message::failed(title, format!("Still running on {name}"));
+                    ws.say(
+                        said.action("Show", |ws, window, cx| {
+                            ws.open_settings_on(Cat::Servers, window, cx)
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Project `id`, which is on a server, is in the folder `to` from now on, on every device. What
+    /// this device keeps of it goes along; its open panes run on where they are until the user
+    /// restarts them.
+    pub(super) fn put_project_there(
+        &mut self,
+        id: &str,
+        to: &ServerPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project_of_entry(id).cloned() else { return };
+        let Some(from) = project.server().filter(|from| from != to) else { return };
+        config::update(cx, |c| move_to_server(c, &project, to));
+        let (own, new) = (project.folder.as_str(), to.text());
+        // A worktree lies where it lay beside the project, if the other server has it.
+        let moved = |folder: &str| -> String {
+            let at = ServerPlace::of_text(folder).filter(|at| at.profile == from.profile);
+            let Some(at) = at else { return folder.to_owned() };
+            at.moved(&from, to).map_or_else(|| folder.to_owned(), |at| at.text())
+        };
+        for index in 0..self.tabs.count() {
+            let place = self.tabs.place(index).filter(|place| place.project == own);
+            if let Some(place) = place.map(|place| Place::here(&new, &moved(&place.folder))) {
+                self.tabs.set_place(index, Some(place));
+            }
+        }
+        if let Some(chosen) = self.projects.chosen.as_mut().filter(|at| at.project == own) {
+            *chosen = Place::here(&new, &new);
+        }
+        let kept = &mut self.projects.kept;
+        let names = kept.names.iter_mut().map(|(folder, _)| folder);
+        let topics = kept.topics.iter_mut().map(|(folder, _)| folder);
+        for folder in names.chain(topics).chain(&mut kept.folded_checkouts) {
+            *folder = moved(folder);
+        }
+        self.projects.listings.remove(&listing_key(own, WINDOWS));
+        self.refresh_projects(cx);
+        self.projects_follow_servers(cx);
+        self.look_at_project(&new, true, cx);
+        cx.notify();
+        let place = Place::here(&new, &new);
+        self.reach(&place, cx);
+        self.offer_restart_there(&place, &from, to, window, cx);
+    }
+
+    /// The panes of the project in `place` that run on in the folder `from` restart in `to`, once the
+    /// user says so.
+    fn offer_restart_there(
+        &mut self,
+        place: &Place,
+        from: &ServerPlace,
+        to: &ServerPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = (0..self.tabs.count()).filter(|&index| {
+            self.place_of_tab(index).is_some_and(|at| at.project == place.project)
+        });
+        let old = |pane: &PaneId| {
+            let at = self.panes.get(pane).and_then(|pane| pane.launch.server_place());
+            Some((*pane, at.filter(|at| at.profile == from.profile)?.moved(from, to)?))
+        };
+        let panes: Vec<PaneId> = tabs.flat_map(|index| self.panes_in_tab(index)).collect();
+        let panes: Vec<(PaneId, ServerPlace)> = panes.iter().filter_map(old).collect();
+        if panes.is_empty() {
+            return;
+        }
+        let this = cx.weak_entity();
+        confirm(
+            window,
+            cx,
+            "Restart panes in the new folder?",
+            "What runs in them ends. Later leaves them in the old folder.",
+            "Restart panes",
+            "Later",
+            move |restart, window, cx| {
+                if restart {
+                    let _ = this.update(cx, |ws, cx| {
+                        panes
+                            .iter()
+                            .for_each(|(pane, at)| ws.move_pane_there(*pane, at, window, cx));
+                    });
+                }
+            },
+        );
+    }
+
+    /// Pane `pane` starts anew in the folder `at`, in its place, with its name and its command.
+    fn move_pane_there(
+        &mut self,
+        pane: PaneId,
+        at: &ServerPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(old) = self.panes.get(&pane).map(|pane| pane.launch.clone()) else { return };
+        let PaneLaunch { ssh, ssh_folder, .. } = PaneLaunch::on_server(at);
+        self.restart_on(pane, PaneLaunch { ssh, ssh_folder, ssh_session: None, ..old }, window, cx);
+    }
+
+    /// Whether git may be asked about the project on `folder` for a change of it: its server is
+    /// connected, or it is on this device.
+    pub(super) fn is_reachable(&self, folder: &str) -> bool {
+        ServerPlace::of_text(folder)
+            .is_none_or(|at| self.projects.servers.get(&at.profile).is_some_and(There::is_on))
+    }
+
+    /// What git found of project `project` can be acted on: a server's only while it is connected.
+    pub(in crate::workspace) fn is_repo_in_reach(&self, project: &Project) -> bool {
+        project.git == GitState::Repo && self.is_reachable(&project.folder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use serde_json::{Value, json};
+    use trunkr_core::projects::last_listings;
+    use trunkr_core::session::Tab;
+    use trunkr_git::run::{Call, Failed, Output};
+    use trunkr_git::service::{Git, PaneRoot, Trust};
+    use trunkr_git::trust::ServerTrust;
+
+    use super::*;
+    use crate::workspace::projects::clone::tests::{click, title};
+    use crate::workspace::projects::tests::{change, shown, tab, window};
+
+    const API: &str = "/home/me/work/api";
+
+    /// A window on the project "API" in [`API`] of the server build-box, which nothing connected yet.
+    fn on_a_server(
+        tabs: Vec<Tab>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let at = |id: &str, name: &str, profile: &str, folder: &str| {
+            json!({"id": id, "name": name, "rootCwd": "", "grid": {"rows": 1, "cols": 1},
+                "server": {"profile": profile, "folder": folder}})
+        };
+        let entries = json!([at("api", "API", "p1", API), at("gone", "Old", "p7", "/srv/old")]);
+        let (view, cx) = window(entries, tabs, cx);
+        cx.update(|window, cx| {
+            Servers::install(window.window_handle().downcast::<Workspace>().unwrap(), cx);
+            config::update(cx, |c| {
+                let mut c = c.clone();
+                // ssh takes no such host: a connection fails before one is started.
+                c.insert(
+                    "sshProfiles".into(),
+                    json!([
+                        {"id": "p1", "name": "build-box", "host": "-oNo", "user": "me"},
+                        {"id": "p2", "name": "gpu", "host": "-oNo", "user": "me"},
+                    ]),
+                );
+                c
+            });
+        });
+        change(&view, cx, |ws, _, cx| ws.refresh_projects(cx));
+        (view, cx)
+    }
+
+    /// The git there: [`API`] with a worktree on `fix/login`, trusted.
+    fn git() -> Git {
+        let run = |call: &Call| {
+            let trees = format!(
+                "worktree {API}\0HEAD abc1234\0branch refs/heads/main\0\0\
+                 worktree {API}.worktrees/fix-login\0HEAD abc1234\0branch refs/heads/fix/login\0\0"
+            );
+            let stdout = match () {
+                _ if call.args.contains(&"--show-toplevel") => format!("{}\ntrue\n", call.cwd),
+                _ if call.args.contains(&"--git-dir") => format!("{API}/.git\n").repeat(2),
+                _ if call.args.contains(&"worktree") => trees,
+                _ => String::new(),
+            };
+            Ok::<_, Failed>(Output { stdout, ..Output::default() })
+        };
+        let git = Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1");
+        let root = PaneRoot { root: API.into(), reported: false };
+        assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
+        git
+    }
+
+    fn link(link: Link, git: Option<Git>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| Servers::fake("p1", link, git, cx));
+        cx.run_until_parked();
+        shown(cx)
+    }
+
+    /// `says` of [`shown`] that is about a server or a worktree.
+    fn has(lines: &[String], says: &str) -> bool {
+        lines.iter().any(|line| line == says)
+    }
+
+    /// A tab whose pane `pane` is on the server `profile` in `folder`, in the project in [`API`].
+    fn there(pane: PaneId, profile: &str, folder: &str) -> Tab {
+        let mut tab = tab(pane, "claude", "", None);
+        tab.tree = json!({"type": "leaf", "id": format!("pane-{pane}"),
+            "ssh": {"kind": "profile", "id": profile}, "sshFolder": folder, "sshSession": "4ejye77m"});
+        let own = ServerPlace::new("p1", API).unwrap().text();
+        tab.place = Some(Place::here(&own, &own));
+        tab
+    }
+
+    /// Nothing connects by itself. The row says how the connection stands and then the server's name;
+    /// what git listed stays while it is away, in the next run too.
+    #[gpui::test]
+    fn the_rows_follow_the_connection(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        assert!(has(&shown(cx), OFFLINE), "{:?}", shown(cx));
+        cx.update(|_, cx| assert_eq!(servers::link("p1", cx), Link::Off));
+        assert!(has(&link(Link::Connecting, None, cx), CONNECTING));
+        let lines = link(Link::On, Some(git()), cx);
+        assert!(has(&lines, "build-box") && has(&lines, "fix/login"), "{lines:?}");
+        let lines = link(Link::Held, None, cx);
+        assert!(has(&lines, OFFLINE) && has(&lines, "fix/login"), "{lines:?}");
+
+        let ui = change(&view, cx, |ws, _, _| ws.session_state().1);
+        let kept = last_listings(json!({"ui": ui}).as_object().unwrap());
+        let rows = &kept[&ServerPlace::new("p1", API).unwrap().text()].rows;
+        assert_eq!(
+            rows.iter().filter_map(|row| row.branch.as_deref()).collect::<Vec<_>>(),
+            ["main", "fix/login"]
+        );
+    }
+
+    /// A click on the project connects its server; one the user disconnected stays so until they
+    /// connect it.
+    #[gpui::test]
+    fn a_click_connects_unless_it_was_disconnected(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        let now = |cx: &mut VisualTestContext| cx.update(|_, cx| servers::link("p1", cx));
+        click("project-api", cx);
+        assert!(matches!(now(cx), Link::Failed(_)), "{:?}", now(cx));
+        let lines = shown(cx);
+        assert!(has(&lines, "Connect"), "{lines:?}");
+        link(Link::Held, None, cx);
+        click("project-api", cx);
+        assert_eq!(now(cx), Link::Held);
+        cx.update(|_, cx| assert!(view.read(cx).on_empty_place()));
+    }
+
+    /// The menu of such a project: its connection and its server, and nothing that needs a folder of
+    /// this device. Agents a login shell there does not find are greyed out.
+    #[gpui::test]
+    fn the_menu_of_a_project_on_a_server(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        link(Link::On, Some(git()), cx);
+        let menu = |id: &'static str, cx: &mut VisualTestContext| -> Vec<(String, bool)> {
+            let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items(id, cx));
+            items.iter().filter_map(read).collect()
+        };
+        let api = menu("api", cx);
+        let on = |label: &str| api.iter().any(|(is, off)| is == label && !off);
+        for label in
+            ["Terminal on build-box", "New worktree\u{2026}", "Disconnect", "Change server\u{2026}"]
+        {
+            assert!(on(label), "{label}: {api:?}");
+        }
+        for label in ["About\u{2026}", "Library\u{2026}", "Change folder\u{2026}", "Open folder"] {
+            assert!(!api.iter().any(|(is, _)| is == label), "{label}: {api:?}");
+        }
+        link(Link::Held, None, cx);
+        let api = menu("api", cx);
+        assert!(api.contains(&("Connect".into(), false)), "{api:?}");
+        assert!(!api.iter().any(|(is, _)| is.starts_with("New worktree")), "{api:?}");
+        // One whose server this device does not know can only be put on another one.
+        let gone = menu("gone", cx);
+        assert!(gone.contains(&("Pick a server\u{2026}".into(), false)), "{gone:?}");
+        assert!(gone.contains(&("Terminal".into(), true)), "{gone:?}");
+
+        cx.update(|_, cx| Servers::fake_agents("p1", &["codex"], cx));
+        let agents = change(&view, cx, |ws, _, cx| {
+            let place = ws.projects.built[0].folder.clone();
+            ws.agent_items(Some(&Place::here(&place, &place)), cx)
+        });
+        let agents: Vec<_> = agents.iter().filter_map(read).collect();
+        assert_eq!(agents.len(), AGENTS.len());
+        assert!(!agents[0].1 && agents[1..].iter().all(|(_, off)| *off), "{agents:?}");
+    }
+
+    /// The label of a menu's row, and whether it is greyed out.
+    fn read(item: &trunkr_ui::MenuItem) -> Option<(String, bool)> {
+        match item {
+            trunkr_ui::MenuItem::Item { label, disabled, .. } => {
+                Some((label.to_string(), *disabled))
+            }
+            trunkr_ui::MenuItem::Submenu { label, .. } => Some((label.to_string(), false)),
+            _ => None,
+        }
+    }
+
+    /// What runs on there is said where the server cannot be told to end it. A pane whose shell never
+    /// began has nothing that could.
+    #[gpui::test]
+    fn a_closed_pane_says_what_runs_on(cx: &mut TestAppContext) {
+        let tabs = vec![there(1, "p1", API), there(2, "p1", API), tab(3, "3", "/elsewhere", None)];
+        let (view, cx) = on_a_server(tabs, cx);
+        let said = |cx: &mut VisualTestContext| {
+            shown(cx).iter().filter(|line| line.contains("Still running")).count()
+        };
+        change(&view, cx, |ws, window, cx| ws.close_pane(1, window, cx));
+        assert_eq!(said(cx), 0);
+        change(&view, cx, |ws, window, cx| {
+            ws.panes.get_mut(&2).unwrap().refusal = None;
+            ws.close_pane(2, window, cx);
+        });
+        assert!(has(&shown(cx), "Still running on build-box"), "{:?}", shown(cx));
+    }
+
+    /// "Change server…" opens on the folder the project is in and says why its server is not there; one
+    /// whose server is unknown here has none picked.
+    #[gpui::test]
+    fn the_server_of_a_project_is_picked_anew(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        change(&view, cx, |ws, window, cx| ws.pick_project_server("api", window, cx));
+        assert_eq!(title(&view, cx).as_deref(), Some("Change server"));
+        let lines = shown(cx);
+        assert!(has(&lines, API) && has(&lines, "Try again"), "{lines:?}");
+        cx.update(|_, cx| {
+            let chosen: Vec<_> = view.read(cx).servers_in_use().collect();
+            assert_eq!(chosen, ["p1"], "its server may go while the card is up");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).servers_in_use().count(), 0));
+        change(&view, cx, |ws, window, cx| ws.pick_project_server("gone", window, cx));
+        assert!(has(&shown(cx), "Pick a server"), "{:?}", shown(cx));
+    }
+
+    /// Another server for a project: its entries, its tabs and their places go along, a worktree
+    /// beside it too. The panes start there only once the user says so.
+    #[gpui::test]
+    fn a_project_goes_to_another_server(cx: &mut TestAppContext) {
+        let fix = format!("{API}.worktrees/fix-login");
+        let (view, cx) = on_a_server(vec![there(1, "p1", API), there(2, "p1", &fix)], cx);
+        let to = ServerPlace::new("p2", "/srv/api").unwrap();
+        change(&view, cx, |ws, window, cx| ws.put_project_there("api", &to, window, cx));
+        assert_eq!(title(&view, cx).as_deref(), Some("Restart panes in the new folder?"));
+        let at = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let panes =
+                    [1, 2].map(|pane| ws.panes[&pane].launch.server_place().unwrap().text());
+                (ws.place_of_tab(0).unwrap().project, panes)
+            })
+        };
+        let old = [format!("ssh:p1:{API}"), format!("ssh:p1:{fix}")];
+        assert_eq!(at(cx), ("ssh:p2:/srv/api".to_owned(), old));
+        let entry = cx.update(|_, cx| config::list(cx, "workspaces")[0].clone());
+        assert_eq!(entry["server"], json!({"profile": "p2", "folder": "/srv/api"}));
+        assert_eq!(entry.get("rootCwd").and_then(Value::as_str), Some(""));
+
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        let new = ["ssh:p2:/srv/api", "ssh:p2:/srv/api.worktrees/fix-login"].map(String::from);
+        assert_eq!(at(cx).1, new);
+    }
+
+    #[test]
+    fn a_folder_goes_to_its_disk_and_back() {
+        let text = "ssh:p1:/srv/a b";
+        let (disk, path) = on_disk(text);
+        assert_eq!((&disk, path.as_str()), (&Disk::Server("p1".into()), "/srv/a b"));
+        assert_eq!(from_disk(&disk, &path).as_deref(), Some(text));
+        assert_eq!(from_disk(&disk, "/srv/../x"), None);
+        assert_eq!(on_disk("/srv/a"), (Disk::Here, "/srv/a".to_owned()));
+        assert_eq!(from_disk(&Disk::Here, "C:/x").as_deref(), Some("C:/x"));
+    }
+
+    /// The agents found there come first, with the command that was found; until somebody looked
+    /// none is said to be missing.
+    #[test]
+    fn the_agents_a_server_has_come_first() {
+        let there = |found: &[&str]| -> Vec<(&str, Option<&str>)> {
+            let found: Vec<String> = found.iter().map(|&command| command.to_owned()).collect();
+            agents_there(Some(&found)).into_iter().map(|(def, at)| (def.id, at)).collect()
+        };
+        let some = there(&["codex", "opencode"]);
+        assert_eq!(some.len(), AGENTS.len());
+        assert_eq!(some[..2], [("codex", Some("codex")), ("opencode", Some("opencode"))]);
+        assert!(some[2..].iter().all(|(_, command)| command.is_none()), "{some:?}");
+        assert!(agents_there(None).iter().all(|(_, command)| command.is_some()));
+        // One that needs a second program is there only with it.
+        if let Some(def) = AGENTS.iter().find(|def| def.needs.is_some()) {
+            let (command, needs) = (def.commands[0].to_owned(), def.needs.unwrap().to_owned());
+            assert_eq!(command_of(def, std::slice::from_ref(&command)), None);
+            assert_eq!(command_of(def, &[command, needs]), Some(def.commands[0]));
+        }
+    }
+
+    #[test]
+    fn a_row_says_how_its_server_is_reached() {
+        let there = |link| There { name: Some("build-box".into()), to: "me@b".into(), link };
+        let says = |link: Link| (there(link.clone()).says(), there(link).why().is_some());
+        assert_eq!(says(Link::On), ("build-box".into(), false));
+        assert_eq!(says(Link::Connecting), (CONNECTING.into(), false));
+        for link in [Link::Off, Link::Held, Link::Failed("No".into())] {
+            assert_eq!(says(link), (OFFLINE.into(), true));
+        }
+        assert_eq!(there(Link::On).folder("/srv/api"), "me@b \u{b7} /srv/api");
+    }
+}

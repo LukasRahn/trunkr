@@ -1,6 +1,6 @@
 //! Which agent a pane is for, whether it runs right now, and a new tab for one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{Action, App, Context, Window};
@@ -15,8 +15,10 @@ use trunkr_ui::flash_refused;
 
 use super::Workspace;
 use super::conversation::in_codex;
+use super::projects::agents_there;
 use crate::agents::{default_agent, found, look_if_old};
 use crate::pane::{LIST_AGE, TerminalView, lately};
+use crate::servers;
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
 /// the user is in. Under `account`, else the one its new panes get.
@@ -184,6 +186,9 @@ impl Workspace {
         if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
             return;
         }
+        if let Some(there) = place.clone().filter(|place| place.server().is_some()) {
+            return self.new_agent_there(action, there, window, cx);
+        }
         let def = match action.id.as_deref() {
             Some(id) => found(cx).iter().map(|(def, _)| *def).find(|def| def.id == id),
             None => default_agent(cx),
@@ -201,6 +206,51 @@ impl Workspace {
         let folder = folder.unwrap_or_default();
         let launch = self.launcher.agent_launch(def, account.as_deref(), &folder);
         self.open_tab_at(launch, place, window, cx);
+    }
+
+    /// [`Self::new_agent_in`] for `place` on a server, by the login the agent has there.
+    fn new_agent_there(
+        &mut self,
+        action: &NewAgent,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = place.server() else { return };
+        let all = agents_there(servers::agents(&at.profile, cx).as_deref());
+        let wanted = action.id.clone().or_else(|| Some(default_agent(cx)?.id.to_owned()));
+        let wanted = all.iter().find(|(def, _)| Some(def.id) == wanted.as_deref());
+        // Nobody named one: the first that is there will do.
+        let there = wanted.filter(|(_, at)| action.id.is_some() || at.is_some()).or(all.first());
+        let name = servers::name(&at.profile, cx).unwrap_or_default();
+        match there {
+            Some((def, Some(_))) => {
+                self.reach(&place, cx);
+                let launch = self.agent_in(def, None, &place, cx);
+                self.open_tab_at(launch, Some(place), window, cx);
+            }
+            Some((def, None)) if action.id.is_some() => {
+                flash_refused(window, cx, format!("{} not found on {name}", def.name));
+            }
+            _ => flash_refused(window, cx, format!("No agents found on {name}")),
+        }
+    }
+
+    /// What a pane with the agent `def` in the folder of `place` starts as: under `account`, or on a
+    /// server by the login the agent has there.
+    pub(super) fn agent_in(
+        &self,
+        def: &'static AgentDef,
+        account: Option<&str>,
+        place: &Place,
+        cx: &App,
+    ) -> PaneLaunch {
+        let Some(at) = place.server() else {
+            return self.launcher.agent_launch(def, account, Path::new(&place.folder));
+        };
+        let all = agents_there(servers::agents(&at.profile, cx).as_deref());
+        let command = all.into_iter().find(|(there, _)| there.id == def.id);
+        self.launcher.server_agent_launch(def, command.and_then(|(_, command)| command), &at)
     }
 }
 

@@ -12,8 +12,8 @@ use trunkr_core::projects::Project;
 use trunkr_git::run::Watch;
 use trunkr_git::service::Git;
 
-use super::WINDOWS;
-use crate::workspace::git::service;
+use super::{WINDOWS, on_disk};
+use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
 /// How often a row asks how far its work is.
@@ -120,7 +120,8 @@ impl Workspace {
         let projects = &mut self.projects;
         projects.last_pending += 1;
         let key = projects.last_pending;
-        let (git, watch) = (service(cx), Watch::default());
+        let (disk, _) = on_disk(&begin.folder);
+        let (git, watch) = (service_on(&disk, cx), Watch::default());
         let (tell, told) = channel();
         let watched = watch.clone();
         // It can take an hour, which no thread of the shared pool should be gone for.

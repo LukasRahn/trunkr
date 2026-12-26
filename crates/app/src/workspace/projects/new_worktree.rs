@@ -2,7 +2,7 @@
 //! agent or terminal starts in the checkout it was asked for. The dialog closes at once; that git is
 //! at work stands under the project in the sidebar ([`super::pending`]).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -11,16 +11,15 @@ use gpui::{
 };
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::git_names::{validate_branch_name, worktree_path};
+use trunkr_core::git_names::{validate_branch_name, worktree_path, worktree_path_there};
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::{
     Checkout, GitState, Kept, NEW_WORK, Place, Project, Topic, listing_key,
 };
 use trunkr_core::sftp::visible_name;
-use trunkr_core::shell::PaneLaunch;
 use trunkr_git::branches::{Branch, Branches};
-use trunkr_git::service::{Git, NewBranch, NewWorktree};
+use trunkr_git::service::{Disk, Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
@@ -33,9 +32,11 @@ use trunkr_ui::{
 use super::clone::{LABEL, Stand, WIDTH, field_row};
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
-use super::{WINDOWS, with_ui};
+use super::there::NOT_CONNECTED;
+use super::{WINDOWS, agents_there, from_disk, on_disk, with_ui};
 use crate::config::{self, AppConfig};
-use crate::workspace::git::service;
+use crate::servers;
+use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
 const WORDS: Words = Words {
@@ -136,8 +137,17 @@ fn barred_by(there: &Branch) -> String {
 
 /// A worktree's folder as a dialog says it: `shop.worktrees/fix`.
 pub(super) fn short(folder: &str) -> String {
+    let (_, folder) = on_disk(folder);
     let parts: Vec<&str> = folder.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
     visible_name(&parts[parts.len().saturating_sub(2)..].join("/"))
+}
+
+/// The folder of the worktree for `branch` beside the repository `main` on `disk`.
+fn beside(disk: &Disk, main: &str, branch: &str) -> String {
+    match disk {
+        Disk::Here => worktree_path(Path::new(main), branch).to_string_lossy().into_owned(),
+        Disk::Server(_) => worktree_path_there(main, branch),
+    }
 }
 
 /// The last part of path `folder`.
@@ -150,6 +160,8 @@ struct NewDialog {
     /// One of its saved entries' ids: the project itself can change while this is open.
     project: String,
     root: String,
+    /// The one the repository is on.
+    disk: Disk,
     branch: Entity<TextField>,
     /// The branch while the user names none, once git answered.
     unnamed: String,
@@ -179,7 +191,7 @@ struct NewDialog {
 impl NewDialog {
     fn new(
         workspace: WeakEntity<Workspace>,
-        (project, root): (String, String),
+        (project, disk, root): (String, Disk, String),
         form: Form,
         why: Option<&str>,
         again: Option<u64>,
@@ -193,8 +205,15 @@ impl NewDialog {
             field.select_all(cx);
             field
         });
-        let mut starts: Vec<Start> =
-            crate::agents::found(cx).iter().map(|(def, _)| Start::Agent(def)).collect();
+        let mut starts: Vec<Start> = match &disk {
+            Disk::Here => {
+                crate::agents::found(cx).iter().map(|(def, _)| Start::Agent(def)).collect()
+            }
+            Disk::Server(id) => {
+                let all = agents_there(servers::agents(id, cx).as_deref()).into_iter();
+                all.filter(|(_, at)| at.is_some()).map(|(def, _)| Start::Agent(def)).collect()
+            }
+        };
         starts.extend([Start::Terminal, Start::Nothing]);
         let first = form.start.or_else(|| last_start(&starts, cx)).unwrap_or(starts[0]);
         let at = starts.iter().position(|start| start.id() == first.id()).unwrap_or(0);
@@ -223,6 +242,7 @@ impl NewDialog {
             workspace,
             project,
             root,
+            disk,
             branch,
             unnamed: String::new(),
             repo: None,
@@ -247,7 +267,7 @@ impl NewDialog {
     }
 
     fn ask_git(&self, window: &Window, cx: &mut Context<Self>) {
-        let (git, root) = (service(cx), self.root.clone());
+        let (git, root) = (service_on(&self.disk, cx), self.root.clone());
         let look = cx.background_executor().spawn(async move { look(&git, &root) });
         cx.spawn_in(window, async move |this, cx| {
             let repo = look.await;
@@ -280,9 +300,10 @@ impl NewDialog {
         let folders: Vec<String> =
             repo.entries.iter().map(|entry| last_part(&entry.path)).collect();
         let pending = |name: &str| {
-            let folder = worktree_path(Path::new(&self.root), name);
-            let there = self.workspace.upgrade();
-            there.is_some_and(|ws| ws.read(cx).is_pending(&folder.to_string_lossy()))
+            let folder = beside(&self.disk, &self.root, name);
+            let folder = from_disk(&self.disk, &folder);
+            let ws = self.workspace.upgrade().zip(folder);
+            ws.is_some_and(|(ws, folder)| ws.read(cx).is_pending(&folder))
         };
         let used = |name: &str| folders.iter().any(|folder| folder == name) || pending(name);
         self.unnamed = free_branch(&repo.branches, used);
@@ -333,11 +354,11 @@ impl NewDialog {
         let name = self.name(cx);
         let entries = self.repo.as_ref().map(|repo| repo.entries.clone()).unwrap_or_default();
         let main = entries.first().map_or(self.root.as_str(), |main| &main.path);
-        self.folder = worktree_path(Path::new(main), &name).to_string_lossy().into_owned();
+        self.folder = beside(&self.disk, main, &name);
         if self.repo.is_none() || validate_branch_name(&name).is_some() {
             return;
         }
-        let (seq, root, git) = (self.seq, self.root.clone(), service(cx));
+        let (seq, root, git) = (self.seq, self.root.clone(), service_on(&self.disk, cx));
         let look = cx
             .background_executor()
             .spawn(async move { git.free_worktree_dir(&root, &name, &entries) });
@@ -399,7 +420,9 @@ impl NewDialog {
             }
         };
         let (branch, make) = make;
-        let folder = self.folder.clone();
+        let Some(folder) = from_disk(&self.disk, &self.folder) else {
+            return self.refuse("No folder can be called so", field, window, cx);
+        };
         let busy = self.workspace.upgrade().is_some_and(|ws| ws.read(cx).is_pending(&folder));
         if busy {
             return self.refuse("It is being created already", field, window, cx);
@@ -426,7 +449,9 @@ impl NewDialog {
     /// The worktree that has the branch, in front.
     fn show(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close(window, cx);
-        let shown = self.workspace.update(cx, |ws, cx| ws.choose_checkout(&folder, window, cx));
+        let disk = self.disk.clone();
+        let shown =
+            self.workspace.update(cx, |ws, cx| ws.choose_checkout(&disk, &folder, window, cx));
         if !shown.unwrap_or(false) {
             let folder = visible_name(&folder);
             flash_refused(window, cx, format!("It is checked out in {folder}"));
@@ -546,6 +571,9 @@ impl Workspace {
     /// Project `id` and the root of its repository, while the user trusts that.
     fn repository_of(&self, id: &str) -> Result<(Project, String), &'static str> {
         let project = self.project_of_entry(id).ok_or(REMOVED)?;
+        if !self.is_reachable(&project.folder) {
+            return Err(NOT_CONNECTED);
+        }
         Ok((project.clone(), self.trusted_root(id).ok_or(NO_GIT)?))
     }
 
@@ -564,7 +592,8 @@ impl Workspace {
             Err(why) => return flash_refused(window, cx, why),
         };
         let title = format!("New worktree \u{b7} {}", visible_name(&project.name));
-        let (at, this) = ((id.to_owned(), root), cx.weak_entity());
+        let (disk, _) = on_disk(&project.folder);
+        let (at, this) = ((id.to_owned(), disk, root), cx.weak_entity());
         let dialog = cx.new(|cx| NewDialog::new(this, at, form, why, again, window, cx));
         let focus = dialog.read(cx).branch.focus_handle(cx);
         let opts = CardOptions {
@@ -636,7 +665,7 @@ impl Workspace {
     fn worktree_made(
         &mut self,
         project: &str,
-        new: NewWorktree,
+        mut new: NewWorktree,
         form: &Form,
         stand: &Stand,
         window: &mut Window,
@@ -646,6 +675,9 @@ impl Workspace {
         let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
         if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
             return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
+        }
+        if let Some(folder) = from_disk(&on_disk(project).0, &new.path) {
+            new.path = folder;
         }
         self.list_checkout(project, &new, cx);
         // The user's own word for it is the branch; without one its agent names both.
@@ -710,13 +742,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
-        let folder = PathBuf::from(&place.folder);
         let launch = match start {
             Start::Agent(def) => {
                 let account = self.launcher.default_account(def.id);
-                self.launcher.agent_launch(def, account.as_deref(), &folder)
+                self.agent_in(def, account.as_deref(), place, cx)
             }
-            Start::Terminal => PaneLaunch { cwd: Some(folder), ..self.launcher.fresh() },
+            Start::Terminal => self.terminal_in(Some(place)),
             Start::Nothing => return None,
         };
         if front {
@@ -737,6 +768,7 @@ impl Workspace {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
+    use trunkr_core::shell::PaneLaunch;
 
     use super::*;
     use crate::agents::Agents;
