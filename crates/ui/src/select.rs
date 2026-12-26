@@ -346,15 +346,18 @@ impl Select {
                 let current = i == self.selected;
                 div()
                     .id(("option", i))
+                    .min_h(px(tokens::MENU_ROW_H))
                     .py(px(tokens::MENU_ITEM_PAD_Y))
                     .px(px(tokens::MENU_ITEM_PAD_X))
                     .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
                     .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
                     .min_w(px(0.0))
                     .debug_selector(move || format!("select-option-{i}"))
                     .text_color(hsla(t.text))
                     .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
-                    .when(i == self.highlighted, |d| d.bg(hsla(t.bg_active)))
+                    .when(i == self.highlighted, |d| d.bg(hsla(t.hover_on(t.bg_elev))))
                     .cursor_pointer()
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if this.highlighted != i {
@@ -368,6 +371,12 @@ impl Select {
                     }))
                     // A long one (an SSH host, a theme file) ends in "…" and shows whole on hover.
                     .child(crate::cut_text(("select-option-label", i), label.clone()).flex_1())
+                    // Its room is every row's, so the list is as wide whichever is chosen.
+                    .child(
+                        crate::icons::icon(crate::icons::CHECK, 14.0)
+                            .text_color(hsla(t.text))
+                            .when(!current, |d| d.invisible()),
+                    )
             })
             .collect();
         let note = note.map(|note| {

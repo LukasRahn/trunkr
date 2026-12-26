@@ -44,7 +44,6 @@ pub enum PageEvent {
     /// The load ended with neither page nor error (stopped, or a file): what was there stays.
     Stopped,
     /// The load that ended last, with an error, was one of a file: what was there stays.
-    #[cfg_attr(not(windows), allow(dead_code))]
     WasFile,
     /// A move of the top frame to this host was refused; whether the user had clicked.
     Blocked(String, bool),
@@ -52,26 +51,28 @@ pub enum PageEvent {
     /// besides whether the user had clicked: one that did not is not asked twice.
     Ask(AskId, Ask, bool),
     /// The matches of [`super::page::Page::find`]: which one shows, from 1, of how many.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Found { at: usize, of: usize },
+    /// One of them shows, in an engine that does not count them, or not so many.
+    #[cfg_attr(windows, allow(dead_code))]
+    Finds,
     /// A keystroke the page does not get ([`Chords`]), as `keystroke_of` spells it.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Key(String),
-    /// The user asks for the menu of what is under the mouse.
+    /// The user asks for the menu of what is under the mouse, where the engine shows none itself.
     #[cfg_attr(not(windows), allow(dead_code))]
     Menu(PageMenu),
     /// The user clicked a link out of a file's folder: a page of its own.
     Leave(String),
     /// The user clicked what opens in a new window: a tab, behind this one for `background`.
     NewTab { url: String, background: bool },
+    /// The user picked "Open link in your browser" in the engine's own menu.
+    #[cfg_attr(windows, allow(dead_code))]
+    Outside(String),
     /// The page opened a real window, which talks back to it: a page of its own, set up, with
     /// what it says from now on.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Popup(Box<super::page::Page>, Receiver<PageEvent>),
     /// It wanted a window for this address and got none.
     PopupBlocked(String),
     /// A pop-up closes itself.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Closed,
     /// The page took the keyboard, or gave it up.
     Focus(bool),
@@ -150,7 +151,6 @@ pub struct Wish {
 }
 
 /// What a pane hears of a download that wants to begin.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub enum LoadNews {
     /// It did, under this number and into this file. `only`: its page has shown nothing, it was
     /// opened for this.
@@ -181,7 +181,6 @@ pub struct Loads {
     pages: RefCell<Vec<Rc<super::page::Page>>>,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl Loads {
     pub fn new() -> (Rc<Loads>, Receiver<LoadNews>) {
         let (news, heard) = async_channel::unbounded();
@@ -232,7 +231,7 @@ impl Loads {
     }
 
     /// `page` is closed: emptied and out of sight while something downloads, which would end
-    /// with it, and gone after that.
+    /// with it, and gone after that. WebKit's downloads go on without their page.
     pub fn outlive(&self, page: Option<Rc<super::page::Page>>) {
         #[cfg(windows)]
         if let Some(page) = &page
@@ -298,6 +297,8 @@ pub struct Guard {
     blank: Cell<bool>,
     /// A page has shown.
     has_shown: Cell<bool>,
+    /// The page shown has started a file without a click ([`Guard::one_more_file`]).
+    gave_file: Cell<bool>,
     /// It is closed, and there for its downloads alone ([`Loads::outlive`]).
     retired: Cell<bool>,
     /// There while the pane has a pop-up: a pane has one at most.
@@ -319,6 +320,7 @@ impl Guard {
             by_user: Cell::new(false),
             blank: Cell::new(false),
             has_shown: Cell::new(false),
+            gave_file: Cell::new(false),
             retired: Cell::new(false),
             popup: RefCell::default(),
             loads: RefCell::new(Rc::downgrade(loads)),
@@ -327,7 +329,6 @@ impl Guard {
 
     /// The guard of a pop-up of this page, and what the pop-up's page holds as long as it is
     /// there. Where it goes first is judged from its opener.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn popup(&self, events: Sender<PageEvent>) -> (Rc<Guard>, Rc<()>) {
         let open = Rc::new(());
         *self.popup.borrow_mut() = Rc::downgrade(&open);
@@ -344,6 +345,7 @@ impl Guard {
             by_user: Cell::new(false),
             blank: Cell::new(true),
             has_shown: Cell::new(false),
+            gave_file: Cell::new(false),
             retired: Cell::new(false),
             popup: self.popup.clone(),
             loads: self.loads.clone(),
@@ -405,7 +407,7 @@ impl Guard {
     }
 
     /// The page is closed but for its downloads: it goes nowhere from here on but to an empty one.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn retire(&self) {
         self.retired.set(true);
         self.no_more();
@@ -426,7 +428,6 @@ impl Guard {
     }
 
     /// The address of the page shown; empty before the first.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn page(&self) -> String {
         self.page.borrow().clone()
     }
@@ -517,31 +518,38 @@ impl Guard {
 
     /// Whether the file at `from` may be downloaded: one the page may ask for, or where its top
     /// frame is on its way to. One more than may run at once is refused too.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn download(&self, from: &str) -> bool {
         let goes_there = near_origin(from) == near_origin(&self.under_way.borrow());
         let may = !self.retired.get() && (goes_there || request_allowed(&self.page.borrow(), from));
         may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room(from))
     }
 
-    /// The download [`Guard::download`] let begin goes into the file at `path`.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn load_begins(&self, path: PathBuf, run: impl Run + 'static) {
-        if let Some(loads) = self.loads.borrow().upgrade() {
+    /// Whether the page may start one more file: one for each click of the user's (`clicked`), or
+    /// for the address they gave (`top`: the top frame goes there), and one by itself. Windows'
+    /// engine sees to that alone.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn one_more_file(&self, top: bool, clicked: bool) -> bool {
+        clicked || (top && self.by_user.get()) || !self.gave_file.replace(true)
+    }
+
+    /// The download [`Guard::download`] let begin goes into the file at `path`. Whether a pane
+    /// has it from here on: WebKit names the file a while after, and it may be one too many then.
+    pub fn load_begins(&self, path: PathBuf, run: impl Run + 'static) -> bool {
+        let loads = self.loads.borrow().upgrade().filter(|loads| loads.has_room(run.from()));
+        if let Some(loads) = &loads {
             loads.begins(path, !self.has_shown.get(), Rc::new(run));
         }
+        loads.is_some()
     }
 
     /// The load that ended last, and none has begun since, was one of a file, whether the user
-    /// gets it or not. The engine called it a lost connection.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// gets it or not. Windows' engine called it a lost connection.
     pub fn was_file(&self) {
         *self.under_way.borrow_mut() = self.page.borrow().clone();
         self.send(PageEvent::WasFile);
     }
 
     /// Another pane's list has the page's downloads from here on.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn loads_go_to(&self, loads: &Rc<Loads>) {
         *self.loads.borrow_mut() = Rc::downgrade(loads);
     }
@@ -549,6 +557,36 @@ impl Guard {
     /// Whether the page may open `to` elsewhere, without asking: what its menu offers.
     pub fn leads_to(&self, to: &str) -> bool {
         matches!(self.judge(to, Redirect::No).0, Move::Go | Move::Leave)
+    }
+
+    /// The user wants `to`, a link of the page, in a tab: from its menu, or by a click with Ctrl
+    /// (Cmd) or the middle button, which puts it behind this one. Where the page may not lead by
+    /// itself the user is asked, as after a click.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn tab(&self, to: &str, background: bool) {
+        if self.retired.get() || is_blank(to) {
+            return;
+        }
+        match self.judge(to, Redirect::No) {
+            (Move::Go | Move::Leave, _) => {
+                self.send(PageEvent::NewTab { url: to.to_owned(), background });
+            }
+            (judged, from) => self.held(judged, from, to, true),
+        }
+    }
+
+    /// The user wants `to`, a link of the page, in their own browser.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn outside(&self, to: &str) {
+        if self.leads_to(to) {
+            self.send(PageEvent::Outside(to.to_owned()));
+        }
+    }
+
+    /// Whether the page is an HTML file's: its server's address is nothing to hand on.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn is_file(&self) -> bool {
+        matches!(self.zone.get(), Zone::File { .. })
     }
 
     /// The load [`Guard::top`] let go on has begun, or goes on at another address.
@@ -561,6 +599,7 @@ impl Guard {
     /// for an error.
     pub fn committed(&self, shows: bool) {
         *self.page.borrow_mut() = self.under_way.borrow().clone();
+        self.gave_file.set(false);
         if shows {
             self.has_shown.set(!self.blank.get());
             self.send(PageEvent::Commit);
@@ -568,7 +607,6 @@ impl Guard {
     }
 
     /// The load under way.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn under_way(&self) -> String {
         self.under_way.borrow().clone()
     }
@@ -798,10 +836,12 @@ mod tests {
         let running = State::Running { got: 1, of: None };
         let states = [running, State::Done, State::Failed("Lost")];
         for (n, state) in states.into_iter().enumerate() {
-            guard.load_begins(PathBuf::from("a"), Fake(n as u32, state, ended.clone()));
+            assert!(guard.load_begins(PathBuf::from("a"), Fake(n as u32, state, ended.clone())));
         }
         assert!(!guard.download("https://example.com/2"), "it has failed, and is no news");
         assert!(!guard.download("https://example.com/a.zip"));
+        let one_more = Fake(0, running, Rc::default());
+        assert!(!guard.load_begins(PathBuf::from("a"), one_more), "its file was named late");
         let news: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
         assert!(matches!(
             &news[..],
@@ -809,6 +849,7 @@ mod tests {
                 LoadNews::Began { only: false, .. },
                 LoadNews::Began { .. },
                 LoadNews::Began { .. },
+                LoadNews::TooMany,
                 LoadNews::TooMany,
             ]
         ));
@@ -826,6 +867,49 @@ mod tests {
         drop(other);
         assert_eq!(*ended.borrow(), [2, 0]);
         assert!(!guard.download("https://example.com/a.zip"), "no pane");
+    }
+
+    /// A page starts one file by itself, and one for each click; the next page starts anew. What
+    /// the user typed is theirs.
+    #[test]
+    fn a_page_starts_one_file_by_itself() {
+        let (guard, _events) = guard();
+        guard.ask("https://example.com/a.zip", Zone::Web);
+        assert!(guard.top("https://example.com/a.zip", Redirect::No, false));
+        guard.started();
+        assert!(guard.one_more_file(true, false) && guard.one_more_file(true, false), "typed");
+        shows(&guard, "https://example.com/");
+        assert!(guard.one_more_file(false, false));
+        assert!(!guard.one_more_file(false, false) && !guard.one_more_file(true, false));
+        assert!(guard.one_more_file(false, true));
+        guard.committed(true);
+        assert!(guard.one_more_file(true, false));
+    }
+
+    /// A link the user wants in a tab or in their browser goes there where the page may lead, and
+    /// is asked about elsewhere. A file's page hands none on.
+    #[test]
+    fn a_link_goes_into_a_tab_or_outside() {
+        let (guard, events) = guard();
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        all(&events);
+        // A sign-in too: the user said a tab.
+        let to = "https://example.org/oauth/a";
+        guard.tab(to, true);
+        guard.outside(to);
+        assert!(matches!(
+            &all(&events)[..],
+            [PageEvent::NewTab { url, background: true }, PageEvent::Outside(out)]
+                if url == to && out == to
+        ));
+        guard.outside("http://localhost:3000/");
+        assert!(all(&events).is_empty());
+        guard.tab("http://localhost:3000/", false);
+        assert!(matches!(&all(&events)[..], [PageEvent::Ask(_, Ask::Inward { .. }, true)]));
+        assert!(!guard.is_file());
+        guard.ask("http://127.0.0.1:4123/", Zone::File { port: 4123, token: 7 });
+        assert!(guard.is_file());
     }
 
     /// A page that is only there for its downloads does nothing more.

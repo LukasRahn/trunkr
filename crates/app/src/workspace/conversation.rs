@@ -62,6 +62,7 @@ impl Workspace {
         } else {
             self.set_conversation(pane, next, info.cwd.as_deref(), cx);
         }
+        self.tell_hook(pane);
         let Some(p) = self.panes.get_mut(&pane) else { return };
         // A question in the middle of a turn does not end it.
         let asks = info.status == Status::Waiting && p.agent.codex_turn.is_some();
@@ -383,5 +384,76 @@ mod tests {
         assert!(!leaf(cx).contains("agentThread"), "Codex ended");
         says(Agent::Claude, Status::Done, Some("claudes-own"), cx);
         assert!(leaf(cx).contains(r#""agentSession":"claudes-own""#), "{}", leaf(cx));
+    }
+
+    /// Only the session a pane is in takes the prompts queued for it: the hook is told which one
+    /// that is, also after a `/clear`, and none once it ended. That it spoke at all says that there
+    /// is a Node.js for it.
+    #[gpui::test]
+    fn the_hook_hears_which_session_a_pane_is_in(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, _, cx) = pane_in(folder.path(), cx);
+        let file = view.update(cx, |ws, cx| {
+            cx.set_global(crate::agents::Agents { lacks_node: true, ..Default::default() });
+            assert!(ws.lacks_node(cx));
+            ws.launcher.set_queues(folder.path().into(), "key");
+            // As hook.cjs reads it.
+            ws.launcher.queue_root().unwrap().join("pane-1").join("session-id")
+        });
+        let says = |key: Key, sid: &str, cx: &mut gpui::VisualTestContext| {
+            let (status, sid) = (key.status(), Some(sid.to_owned()));
+            let info = PulseInfo { status, key: Some(key), sid, ..PulseInfo::default() };
+            cx.update(|_, cx| {
+                let pane = view.read(cx).panes[&1].view.clone();
+                pane.update(cx, |pane, cx| pane.set_status(info, cx));
+            });
+            cx.run_until_parked();
+            std::fs::read_to_string(&file).ok()
+        };
+        assert_eq!(says(Key::Ready, "one", cx).as_deref(), Some("one"));
+        assert_eq!(says(Key::Thinking, "two", cx).as_deref(), Some("two"));
+        assert_eq!(says(Key::Idle, "two", cx), None);
+        view.read_with(cx, |ws, cx| assert!(!ws.lacks_node(cx)));
+    }
+
+    /// An agent started for another one goes on with its account if it is the same agent, System
+    /// too, else with the default of its own. A removed account keeps the conversations in it.
+    #[gpui::test]
+    fn an_agent_beside_another_has_an_account_of_its_own(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, _, cx) = pane_in(folder.path(), cx);
+        let config = serde_json::from_value(serde_json::json!({
+            "claudeAccounts": [
+                {"id": "w", "name": "Work", "kind": "login"},
+                {"id": "h", "name": "Home", "kind": "login"}
+            ],
+            "agentAccounts": [{"id": "t", "agent": "codex", "name": "Team", "kind": "login"}],
+            "settings": {"defaultClaudeAccountId": "w"}
+        }));
+        let config = config.unwrap();
+        view.update(cx, |ws, _| ws.launcher.reload(&config));
+        // Pane 1 runs `agent` on `account`: the account of a pane it starts `line` in.
+        let beside =
+            |agent, account: Option<&str>, line: &str, cx: &mut gpui::VisualTestContext| {
+                let sid = Some("its-own".to_owned());
+                let info = PulseInfo { agent, status: Status::Done, sid, ..PulseInfo::default() };
+                view.update(cx, |ws, _| {
+                    ws.panes.get_mut(&1).unwrap().launch.account = account.map(str::to_owned);
+                });
+                cx.update(|_, cx| {
+                    let pane = view.read(cx).panes[&1].view.clone();
+                    pane.update(cx, |pane, cx| pane.set_status(info, cx));
+                });
+                cx.run_until_parked();
+                view.read_with(cx, |ws, cx| ws.account_beside(1, line, cx))
+            };
+        assert_eq!(beside(Agent::Codex, Some("t"), "claude", cx).as_deref(), Some("w"));
+        assert_eq!(beside(Agent::Codex, None, "claude", cx).as_deref(), Some("w"));
+        assert_eq!(beside(Agent::Codex, Some("t"), "npm run dev", cx).as_deref(), Some("t"));
+        assert_eq!(beside(Agent::Claude, None, "claude", cx), None, "System, as picked");
+        assert_eq!(beside(Agent::Claude, None, "codex", cx), None);
+        assert_eq!(beside(Agent::Claude, Some("h"), "claude", cx).as_deref(), Some("h"));
+        let on = |ws: &Workspace, id| ws.conversations_on("claude", id);
+        view.read_with(cx, |ws, _| assert_eq!((on(ws, "h"), on(ws, "w")), (1, 0)));
     }
 }

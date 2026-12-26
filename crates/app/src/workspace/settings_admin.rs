@@ -231,7 +231,7 @@ impl AdminPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let meta = admin_user_meta(u, now(), crate::account::date_label);
-        let mut buttons = div().flex().flex_none().gap(px(6.0));
+        let mut buttons = div().flex().flex_none().gap(px(8.0));
         if !own {
             // The admin's own row has no actions: Log out covers it, and the server refuses both.
             let (target, disabled) = (u.clone(), u.disabled);

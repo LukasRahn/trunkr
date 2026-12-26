@@ -640,7 +640,7 @@ impl Render for AccountCard {
         let resetting = self.stage == Stage::Reset;
         let register = self.mode == Mode::Register;
         let fld = |name: &'static str, f: &Entity<TextField>| {
-            div().flex().flex_col().mb(px(10.0)).child(label(name, &t)).child(f.clone())
+            div().flex().flex_col().mb(px(12.0)).child(label(name, &t)).child(f.clone())
         };
         // Filled, not underlined; the active one on `bg_active`.
         let tab = |id: &'static str, text: &'static str, mode: Mode, cx: &mut Context<Self>| {
@@ -649,7 +649,7 @@ impl Render for AccountCard {
             div()
                 .id(id)
                 .flex_1()
-                .py(px(6.0))
+                .py(px(8.0))
                 .flex()
                 .justify_center()
                 .rounded(trunkr_ui::rpx(6.0))
@@ -663,7 +663,7 @@ impl Render for AccountCard {
                 .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
                 .child(text)
         };
-        let tabs = div().flex().gap(px(6.0)).mb(px(14.0)).when(self.stage == Stage::Details, |d| {
+        let tabs = div().flex().gap(px(8.0)).mb(px(16.0)).when(self.stage == Stage::Details, |d| {
             d.child(tab("auth-tab-login", "Sign in", Mode::Login, cx)).child(tab(
                 "auth-tab-register",
                 "Register",
@@ -750,7 +750,7 @@ impl Render for AccountCard {
             let toggle =
                 if self.backup { "Use an authenticator code" } else { "Use a backup code" };
             Some(
-                small(div().mt(px(12.0)).flex().gap(px(6.0)))
+                small(div().mt(px(12.0)).flex().gap(px(8.0)))
                     .child(link("auth-use-backup", toggle, &t).on_click(cx.listener(
                         |this, _, window, cx| {
                             let on = !this.backup;
@@ -779,7 +779,7 @@ impl Render for AccountCard {
             )
         } else if resetting {
             Some(
-                small(div().mt(px(12.0)).flex().gap(px(6.0)))
+                small(div().mt(px(12.0)).flex().gap(px(8.0)))
                     .child(link("auth-reset-again", "Send a new code", &t).on_click(cx.listener(
                         |this, _, window, cx| {
                             if this.busy.is_none() {
@@ -822,10 +822,10 @@ impl Render for AccountCard {
                     )
             });
             div()
-                .mb(px(14.0))
+                .mb(px(16.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .children(buttons)
                 .child(small(div()).child("or with your email"))
         });

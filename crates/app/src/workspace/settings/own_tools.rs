@@ -26,7 +26,7 @@ impl Render for ToolsWarning {
             .mb(px(12.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text))
             .child(

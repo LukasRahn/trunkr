@@ -25,7 +25,7 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
 use trunkr_git::github::{
-    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Trouble, Way,
+    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
     installed,
 };
 use trunkr_git::graph::Oid;
@@ -631,11 +631,15 @@ impl PullRequests {
     /// "Merge ▾": the ways the repository allows.
     fn merge_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
-        let this = cx.weak_entity();
         let item = |&way: &Way| {
-            let this = this.clone();
+            let (this, key) = (cx.weak_entity(), self.key());
             MenuItem::item(way_name(way), move |window, cx| {
-                let _ = this.update(cx, |this, cx| this.ask_merge(way, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    // The tab may have gone along with an agent to another branch.
+                    if this.key() == key {
+                        this.ask_merge(way, window, cx)
+                    }
+                });
             })
         };
         let items = shown.rules.ways.iter().map(item).collect();
@@ -667,9 +671,14 @@ impl PullRequests {
         if self.kept.get(&key).is_none_or(|kept| kept.does.is_some()) {
             return;
         }
-        let (said, began) = (format!("Merged #{}", pull.number), mono_ms());
+        let (number, began) = (pull.number, mono_ms());
         let work = move |gh: &Gh| gh.merge(&pull, way);
-        self.start(key, Does::Merge, "Merge", cx, work, move |_, _, (), here, cx| {
+        self.start(key, Does::Merge, "Merge", cx, work, move |_, _, taken, here, cx| {
+            let said = match taken {
+                Taken::Merged => format!("Merged #{number}"),
+                Taken::Queued => format!("Sent #{number} to the merge queue"),
+                Taken::Sent => format!("Sent #{number} to GitHub"),
+            };
             cx.emit(PullOut::Worked { what: "Pull request", said, began, here })
         });
     }

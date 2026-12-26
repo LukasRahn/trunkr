@@ -14,6 +14,7 @@ mod diff;
 mod discard;
 mod graph;
 mod history;
+mod marked;
 mod notes;
 mod operation;
 mod pull_request;
@@ -198,6 +199,8 @@ impl Draft {
 enum Shows {
     /// Too short to be shown.
     Nowhere,
+    /// Mostly too short: on the branch's line once it takes longer than [`PATIENCE`].
+    Late,
     /// On the commit button.
     Commit,
     /// On the button beside it.
@@ -214,15 +217,17 @@ struct Job {
     says: &'static str,
     /// Ends it, where the user may.
     watch: Option<Watch>,
+    /// Until one that shows late does.
+    wait: Option<Task<()>>,
 }
 
 impl Job {
     fn quiet() -> Job {
-        Job { shows: Shows::Nowhere, says: "", watch: None }
+        Job::new(Shows::Nowhere, "")
     }
 
     fn new(shows: Shows, says: &'static str) -> Job {
-        Job { shows, says, watch: None }
+        Job { shows, says, watch: None, wait: None }
     }
 
     /// One the user can cancel.
@@ -608,7 +613,7 @@ impl GitPanel {
         match out {
             HistoryOut::Changes => self.show_part(Part::Changes, cx),
             HistoryOut::File(commit, at) => self.open_commit_file(commit.clone(), *at, cx),
-            HistoryOut::Branch(id) => self.ask_branch_at(*id, window, cx),
+            HistoryOut::Branch(at, id) => self.ask_branch_at(at.clone(), *id, window, cx),
             HistoryOut::Leave => {
                 let workspace = self.workspace.clone();
                 window.defer(cx, move |window, cx| {
@@ -983,12 +988,24 @@ impl GitPanel {
     fn run<T: Send + 'static>(
         &mut self,
         at: RepoAt,
-        job: Job,
+        mut job: Job,
         window: &Window,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Git, &RepoAt) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        if job.shows == Shows::Late {
+            let key = at.key();
+            job.wait = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(busy) = this.busy.get_mut(&key) {
+                        busy.job.shows = Shows::Line;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         match self.busy.get_mut(&at.key()) {
             Some(busy) => busy.job = job,
             None => {
@@ -1038,6 +1055,15 @@ impl GitPanel {
         true
     }
 
+    /// Whether a row of a menu still counts: it is about the checkout that was on screen when it
+    /// opened, and the tab goes along with an agent that moves to another one.
+    fn still_at(&self, at: &RepoAt, window: &Window, cx: &mut App) -> bool {
+        if !self.is_at(at) {
+            self.tell(Err("Another folder shows by now"), window, cx);
+        }
+        self.is_at(at)
+    }
+
     /// Runs `go` in the checkout `at`, after a question while an agent works in it. `what`: what it
     /// does to the files.
     fn past_agent(
@@ -1073,6 +1099,11 @@ impl GitPanel {
     fn tell(&self, said: Result<&str, &str>, window: &Window, cx: &mut App) {
         let own = |said: &str| said.to_owned();
         flash_by(window, cx, self.name_at.get(), said.map(own).map_err(own));
+    }
+
+    /// The app is about to end: what stands in a note's card stays as a note.
+    pub fn keep_note(&mut self, cx: &mut Context<Self>) {
+        self.doc.update(cx, |doc, cx| doc.keep_card(cx));
     }
 
     /// Says that a job begun at `began` worked: at the press while that was just now, later under

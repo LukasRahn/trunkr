@@ -29,11 +29,13 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+use serde_json::Value;
 use trunkr_core::agent_tools::{
     TOOL_VARS, UNREACHABLE, handle_nothing, handle_refused, parse_reply, request_line, way_to_app,
 };
 use trunkr_core::mcp_library::{
     FAILED, SPAWN, Spawn, failed_args, needs, parse_spawn, program_path, spawn_args,
+    spawn_args_refused,
 };
 
 use trunkr_mcp::bridge::{self, App};
@@ -46,14 +48,14 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long it may take to hear that one did not start.
 const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the app says server `id` runs, or the line that says why it does not start; `None`: the app
-/// cannot be asked.
-fn asked(id: &str) -> Result<Option<Spawn>, String> {
+/// What the app says to the question `args` for a server, or the line that says why it does not
+/// start; `None`: the app cannot be asked.
+fn asked(args: &Value) -> Result<Option<Spawn>, String> {
     // Outside a pane.
     let Some((sock, token)) = way_to_app(|var| std::env::var(var).ok()) else {
         return Ok(Some(Spawn::Nothing));
     };
-    let reply = ask(&sock, &request_line(&token, SPAWN, &spawn_args(id)), ASK_TIMEOUT);
+    let reply = ask(&sock, &request_line(&token, SPAWN, args), ASK_TIMEOUT);
     match reply.and_then(|reply| parse_reply(&reply)) {
         Some(told) if told.is_error => Err(told.text),
         told => Ok(told.and_then(|told| parse_spawn(&told.text))),
@@ -66,8 +68,12 @@ struct Library {
 }
 
 impl App for Library {
-    fn ask(&self) -> Result<Option<Address>, String> {
-        match asked(&self.id)? {
+    fn ask(&self, refused: Option<&Address>) -> Result<Option<Address>, String> {
+        let args = match refused {
+            Some(address) => spawn_args_refused(&self.id, &address.headers),
+            None => spawn_args(&self.id),
+        };
+        match asked(&args)? {
             Some(Spawn::Http { url, headers, until }) => Ok(Some(Address { url, headers, until })),
             Some(Spawn::SignIn(line)) => Err(line),
             Some(Spawn::Nothing) => Err("This server is switched off in Trunkr's Library.".into()),
@@ -125,7 +131,7 @@ fn tell_failed(id: &str, why: &str) {
 
 /// The launcher: server `id` on this process's stdio, until it ends; its exit code.
 pub fn run(id: &str) -> ExitCode {
-    let told = asked(id).and_then(|told| told.ok_or_else(|| UNREACHABLE.into()));
+    let told = asked(&spawn_args(id)).and_then(|told| told.ok_or_else(|| UNREACHABLE.into()));
     let (program, args, env) = match told {
         Ok(Spawn::Program { command, args, env }) => (command, args, env),
         Ok(Spawn::Http { url, headers, until }) => {

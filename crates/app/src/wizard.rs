@@ -34,6 +34,7 @@ use trunkr_ui::{
     open_dropdown, segmented, tabbing, ui_font,
 };
 
+use crate::icons;
 use crate::workspace::projects::subfolders;
 
 actions!(wizard, [FolderUp, FolderDown, FolderTab, FolderEscape]);
@@ -934,7 +935,7 @@ impl Wizard {
     fn render_head(&self, t: &ChromeTheme) -> Div {
         let title = if self.editing.is_some() { "Edit commands" } else { "New saved tab" };
         let title = div()
-            .text_size(px(26.0))
+            .text_size(px(tokens::UI_FONT_LG))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
             .child(title);
@@ -993,7 +994,7 @@ impl Wizard {
                 .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text))
-                .when(self.suggestion == Some(i), |d| d.bg(hsla(t.bg_active)))
+                .when(self.suggestion == Some(i), |d| d.bg(hsla(hover)))
                 .hover(move |s| s.bg(hsla(hover)))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1055,14 +1056,14 @@ impl Wizard {
                 .text_color(hsla(t.text_dim))
                 .child("Rows")
                 .child(side(&self.rows_field))
-                .child(div().ml(px(6.0)).child("Columns"))
+                .child(div().ml(px(8.0)).child("Columns"))
                 .child(side(&self.cols_field))
         });
         div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(14.0))
+            .gap(px(16.0))
             .child(label("Panes", t))
             .child(sizes)
             .children(custom)
@@ -1077,7 +1078,7 @@ impl Wizard {
         let panes: Vec<_> =
             rects.into_iter().enumerate().map(|(i, at)| self.render_pane(i, at, t, cx)).collect();
         // The panes keep half of the gap between two free all round.
-        div().relative().mx(px(-3.0)).h(px(PICTURE_H)).children(panes)
+        div().relative().mx(px(-4.0)).h(px(PICTURE_H)).children(panes)
     }
 
     fn render_pane(&self, i: usize, at: Rect, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
@@ -1117,14 +1118,14 @@ impl Wizard {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(px(2.0))
             .bg(hsla(ground))
             .border_1()
             .border_color(hsla(if chosen { t.active_frame() } else { t.border }))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .map(|d| match small {
                 true => d.items_center().justify_center().px(px(2.0)),
-                false => d.px(px(12.0)).py(px(10.0)),
+                false => d.p(px(12.0)),
             })
             .when(shows.is_none(), |d| {
                 d.cursor_pointer()
@@ -1144,7 +1145,7 @@ impl Wizard {
             .top(relative(at.y))
             .w(relative(at.w))
             .h(relative(at.h))
-            .p(px(3.0))
+            .p(px(4.0))
             .child(pane)
     }
 
@@ -1158,7 +1159,7 @@ impl Wizard {
                 .text_color(hsla(t.text))
         };
         // As tall with its button as without.
-        let head = |title| div().flex().items_center().gap(px(10.0)).h(px(24.0)).child(title);
+        let head = |title| div().flex().items_center().gap(px(12.0)).h(px(24.0)).child(title);
         let Some(index) = self.chosen else {
             let terminals = self.count() - self.saved.iter().filter(|p| p.shows.is_some()).count();
             return part()
@@ -1185,7 +1186,7 @@ impl Wizard {
         }
         let Picks { server, account, .. } = &self.picks;
         part()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(head(heading(format!("Pane {}", index + 1))).children(back))
             .child(row("Name", self.pane_name.clone(), t))
             .children(server.clone().map(|select| row("Server", select, t)))
@@ -1240,7 +1241,7 @@ impl Wizard {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(tokens::CTL_H_SM))
             .px(px(12.0))
             .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
@@ -1252,7 +1253,7 @@ impl Wizard {
             .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
             .child(div().text_color(hsla(faint)).child("Mode"))
             .child(permission_mode::label(mode).to_owned())
-            .child(div().text_color(hsla(faint)).child("\u{25be}"))
+            .child(icons::icon(icons::CHEVRON, 14.0).text_color(hsla(faint)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, e: &MouseDownEvent, window, cx| {
@@ -1274,7 +1275,7 @@ impl Wizard {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .pt(px(12.0))
             .pb(px(16.0))
             .bg(hsla(t.ground))

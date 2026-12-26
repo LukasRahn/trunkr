@@ -541,7 +541,7 @@ impl Workspace {
         }
         let (left, top, arrow) = notice_place(pill, f32::from(window.viewport_size().width));
         let (fill, line) = (hsla(t.bg_elev), hsla(t.border));
-        let close = IconButton::new("update-notice-close", IconKind::Close, "✕").on_press(
+        let close = IconButton::close("update-notice-close", IconKind::Close).on_press(
             cx.listener(|ws, _, _, cx| {
                 ws.update_notice.closed = true;
                 cx.notify();

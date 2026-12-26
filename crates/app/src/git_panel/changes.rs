@@ -273,11 +273,15 @@ impl GitPanel {
 
     fn run_step(&mut self, at: RepoAt, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let Step { stage, rows } = step;
+        let watch = Watch::default();
+        let says = if stage { "Staging\u{2026}" } else { "Unstaging\u{2026}" };
+        // Quick, but for a folder with a hundred thousand files in it.
+        let job = Job::watched(Shows::Late, says, &watch);
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match stage {
-            true => git.stage(at, &rows),
-            false => git.unstage(at, &rows),
+            true => git.stage(at, &rows, &watch),
+            false => git.unstage(at, &rows, &watch),
         };
-        self.run(at, Job::quiet(), window, cx, work, move |this, done, here, window, cx| {
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let why = match done {
                 Ok(left) => say_left(&left),
                 Err(why) => Some(why),
@@ -748,9 +752,13 @@ impl GitPanel {
         let this = cx.weak_entity();
         let bad_name = (!entry.has_valid_name()).then_some(NO_NAME);
         let item = |label: &'static str, why_not: Option<&'static str>, press: PressRow| {
-            let (this, entry) = (this.clone(), entry.clone());
+            let (this, at, entry) = (this.clone(), checkout.clone(), entry.clone());
             let item = MenuItem::item(label, move |window, cx| {
-                let _ = this.update(cx, |this, cx| press(this, group, &entry, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if this.still_at(&at, window, cx) {
+                        press(this, group, &entry, window, cx)
+                    }
+                });
             });
             match why_not {
                 Some(why) => item.disabled().tip(why),

@@ -72,10 +72,40 @@ struct Line {
     /// only means a plain start where a resume could have been, never the other way round. So is
     /// `--`, after which the resume would be prompt text, not an option.
     never: &'static [&'static str],
-    /// Flags whose value is the next word. Any other word without a dash is a message, a folder or
-    /// a command of its own, so a flag missing here means a plain start too. `None`: only the
-    /// line's first word is looked at so.
-    valued: Option<&'static [&'static str]>,
+    /// Any word without a dash that no flag takes is a message, a folder or a command of its own.
+    values: Values,
+}
+
+/// Which flags take the words behind them.
+enum Values {
+    /// These, one word each. A flag missing here means a plain start.
+    Only(&'static [&'static str]),
+    /// Every flag one word, one that is not known here too, but `none` of these and `many` as many
+    /// as follow.
+    AllBut { none: &'static [&'static str], many: &'static [&'static str] },
+}
+
+/// What the flag before a word takes of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    Nothing,
+    /// One word, if there is one.
+    One,
+    Many,
+    /// One word, which has to come.
+    Must,
+}
+
+impl Values {
+    fn of(&self, flag: &str) -> Takes {
+        match self {
+            Values::Only(valued) if valued.contains(&flag) => Takes::Must,
+            Values::Only(_) => Takes::Nothing,
+            Values::AllBut { none, .. } if none.contains(&flag) => Takes::Nothing,
+            Values::AllBut { many, .. } if many.contains(&flag) => Takes::Many,
+            Values::AllBut { .. } => Takes::One,
+        }
+    }
 }
 
 const CLAUDE_LINE: Line = Line {
@@ -91,13 +121,45 @@ const CLAUDE_LINE: Line = Line {
         "--fork-session",
         "--from-pr",
     ],
-    valued: None,
+    values: Values::AllBut {
+        none: &[
+            "--allow-dangerously-skip-permissions",
+            "--ax-screen-reader",
+            "--background",
+            "--bare",
+            "--bg",
+            "--brief",
+            "--chrome",
+            "--dangerously-skip-permissions",
+            "--desktop",
+            "--disable-slash-commands",
+            "--exclude-dynamic-system-prompt-sections",
+            "--ide",
+            "--no-chrome",
+            "--restricted",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--tmux",
+            "--verbose",
+        ],
+        many: &[
+            "--add-dir",
+            "--allowedTools",
+            "--allowed-tools",
+            "--betas",
+            "--disallowedTools",
+            "--disallowed-tools",
+            "--file",
+            "--mcp-config",
+            "--tools",
+        ],
+    },
 };
 
 /// `-i` takes any number of words: it would take `resume` for a picture.
 const CODEX_LINE: Line = Line {
     never: &["--", "--last", "-i", "--image"],
-    valued: Some(&[
+    values: Values::Only(&[
         "-m",
         "--model",
         "-c",
@@ -118,7 +180,7 @@ const CODEX_LINE: Line = Line {
 
 const OPENCODE_LINE: Line = Line {
     never: &["--", "-s", "--session", "-c", "--continue", "--fork", "--prompt"],
-    valued: Some(&["-m", "--model", "--agent", "--port", "--hostname", "--log-level"]),
+    values: Values::Only(&["-m", "--model", "--agent", "--port", "--hostname", "--log-level"]),
 };
 
 /// The rules for the agents whose conversations a pane remembers.
@@ -151,31 +213,27 @@ fn resumable(def: &AgentDef, line: &str) -> bool {
     if !words.next().is_some_and(|w| def.commands.contains(&w)) {
         return false;
     }
-    let mut first = true;
-    let mut value = false;
+    let mut takes = Takes::Nothing;
     for word in words {
         if !plain_word(word) {
             return false;
         }
-        if std::mem::take(&mut value) {
-            continue;
-        }
-        if !word.starts_with('-') {
-            // `claude fix` begins a NEW conversation with that prompt.
-            if first || rules.valued.is_some() {
-                return false;
+        if takes == Takes::Must || !word.starts_with('-') {
+            match takes {
+                // `claude fix` begins a NEW conversation with that prompt.
+                Takes::Nothing => return false,
+                Takes::Many => {}
+                Takes::One | Takes::Must => takes = Takes::Nothing,
             }
             continue;
         }
-        first = false;
         let (flag, own) = word.split_once('=').map_or((word, false), |(flag, _)| (flag, true));
         if rules.never.contains(&flag) {
             return false;
         }
-        value = !own && rules.valued.is_some_and(|flags| flags.contains(&flag));
+        takes = if own { Takes::Nothing } else { rules.values.of(flag) };
     }
-    // A flag still waits for its value.
-    !value
+    takes != Takes::Must
 }
 
 /// The words after the command that go on with conversation `id`: `--resume <id>`, `resume <id>`.

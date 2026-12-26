@@ -104,7 +104,7 @@ impl Asks<'_> {
         match fault {
             Fault::Unreached(_) => address_verdict(0),
             Fault::Unauthorized { .. } | Fault::Refused { status: 403, .. } if keyed => {
-                Verdict::Failed("Refuses the stored key".into())
+                Verdict::Refused
             }
             Fault::Unauthorized { .. } => Verdict::SignIn,
             Fault::Refused { status, .. } => address_verdict(*status),

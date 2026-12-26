@@ -257,8 +257,8 @@ impl Workspace {
                 div()
                     .id(("prompts-column-pick", at))
                     .debug_selector(move || format!("prompts-column-row-{at}"))
-                    .mx(px(4.0))
-                    .rounded(trunkr_ui::rpx(6.0))
+                    .mx(px(tokens::SPACE_XS))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                     .cursor_pointer()
                     .hover(|s| s.bg(hsla(t.hover)))
                     .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {

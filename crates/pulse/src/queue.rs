@@ -4,8 +4,8 @@
 //! One file per entry in a per-pane folder: this app appends and the hook (another process) pops,
 //! with no lock between them. Creating and deleting distinct files has no window in which an
 //! append is lost, as a read-modify-write of one list would have. The folder lives under the
-//! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo or Claude's
-//! config, so a queue survives an account switch.
+//! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo
+//! or Claude's config, so a queue survives an account switch.
 //!
 //! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
 //! `hook.test.mjs` runs it on files as this module writes them.
@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
+use std::io::ErrorKind::NotFound;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -25,6 +26,9 @@ pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUE_LENGTH: usize = 20;
 /// What the hook writes into a pane's queue folder at SessionStart (the same name in hook.cjs).
 pub const SESSION_START_FILE: &str = "session-started.json";
+/// The id of the Claude Code session a pane is in, for the hook (the same name in hook.cjs): a
+/// `claude` that agent starts inherits the folder, and takes nothing out of it.
+const SESSION_FILE: &str = "session-id";
 /// A Pulse state is a few hundred bytes; anything far beyond was not written by the hook.
 const MAX_SESSION_START_BYTES: u64 = 4096;
 
@@ -144,8 +148,30 @@ pub fn read_session_start(root: &Path, pane_id: &str) -> Option<(SystemTime, Str
     Some((meta.modified().ok()?, fs::read_to_string(&file).ok()?))
 }
 
-/// Drops a pane's whole queue: on Clear, and when the pane closes for good. Best effort.
+/// Keeps `session` as the one the pane is in; `None`: none is known, and whoever asks first gets
+/// the next prompt. Best effort.
+pub fn note_session(root: &Path, pane_id: &str, session: Option<&str>) {
+    let Some(dir) = pane_dir(root, pane_id) else { return };
+    let file = dir.join(SESSION_FILE);
+    let noted = match session {
+        Some(id) => create_private_dir(&dir).and_then(|()| fs::write(&file, id)),
+        None => fs::remove_file(&file),
+    };
+    if let Err(e) = noted.or_else(|e| (e.kind() == NotFound).then_some(()).ok_or(e)) {
+        log::warn!("queue: {pane_id}'s session was not noted: {e}");
+    }
+}
+
+/// Drops every queued prompt of a pane.
 pub fn clear(root: &Path, pane_id: &str) {
+    let Some(dir) = pane_dir(root, pane_id) else { return };
+    for name in names_in(&dir) {
+        let _ = fs::remove_file(dir.join(name));
+    }
+}
+
+/// Drops all that is kept for a pane, which closed for good. Best effort.
+pub fn forget(root: &Path, pane_id: &str) {
     if let Some(dir) = pane_dir(root, pane_id) {
         let _ = fs::remove_dir_all(dir);
     }
@@ -202,7 +228,14 @@ mod tests {
         assert_eq!(list(root.path(), "p1")[0].name, second);
         assert!(remove(root.path(), "p1", "stray.txt").is_err());
         assert!(root.path().join("p1").join("stray.txt").exists());
+        note_session(root.path(), "p1", Some("sid-1"));
         clear(root.path(), "p1");
+        assert!(list(root.path(), "p1").is_empty());
+        let session = root.path().join("p1").join(SESSION_FILE);
+        assert_eq!(fs::read_to_string(&session).unwrap(), "sid-1", "its agent is there still");
+        note_session(root.path(), "p1", None);
+        assert!(!session.exists());
+        forget(root.path(), "p1");
         assert!(!root.path().join("p1").exists());
         assert!(list(root.path(), "gone").is_empty());
     }

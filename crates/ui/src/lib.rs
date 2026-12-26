@@ -8,6 +8,7 @@ mod dialog;
 mod drag;
 mod flash;
 mod hover;
+pub mod icons;
 mod inline_edit;
 mod list;
 mod mark;
@@ -86,11 +87,11 @@ pub mod text_input_actions {
 pub use style::{
     PlainFont, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style,
 };
-pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions};
+pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions, input_box};
 pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};
 pub use theme::{
     Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font, link,
-    mono_font, shadow, term_font, ui_font,
+    mono_font, set_chrome, shadow, term_font, ui_font,
 };
 pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text, overflows};
 pub use typing::{note_typing, typing_at};

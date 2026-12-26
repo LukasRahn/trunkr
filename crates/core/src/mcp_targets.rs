@@ -393,7 +393,8 @@ mod tests {
 
     fn server(id: &str, run: Run) -> Server {
         let (id, name) = (id.to_owned(), id.to_owned());
-        Server { id, name, run, on: true, catalog: None, at: None, scope: Default::default() }
+        let scope = Default::default();
+        Server { id, name, run, on: true, catalog: None, at: None, scope, signed_in: false }
     }
 
     fn program(id: &str) -> Server {

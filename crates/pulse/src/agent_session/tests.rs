@@ -150,6 +150,8 @@ fn a_last_line_that_starts_the_agent_gets_the_resume_appended_and_only_that_line
         ("claude", "claude --model opus", "--resume"),
         ("claude", "claude --permission-mode plan", "--resume"),
         ("claude", "claude --model=claude-opus-4-8", "--resume"),
+        ("claude", "claude --add-dir ../a ../b --verbose --allowedTools Bash Edit", "--resume"),
+        ("claude", "claude --a-new-flag value --worktree", "--resume"),
         ("codex", "codex", "resume"),
         ("codex", "codex --approve-for-me", "resume"),
         ("codex", "codex -m gpt-5 -c model_reasoning_effort=high --search", "resume"),
@@ -202,7 +204,12 @@ fn a_line_that_already_picks_a_conversation_is_left_alone() {
 
 #[test]
 fn anything_else_is_left_alone() {
-    let others: [(&str, &[&str]); 19] = [
+    let others: [(&str, &[&str]); 23] = [
+        // A first message: resumed, the conversation would get it again.
+        ("claude", &["claude --model opus /init"]),
+        ("claude", &["claude --model=opus /init"]),
+        ("claude", &["claude --dangerously-skip-permissions /init"]),
+        ("claude", &["claude --add-dir ../a --verbose /init"]),
         ("claude", &["npm run dev"]),
         ("claude", &["claude", "npm run dev"]),
         ("claude", &["claude \"fix the bug\""]),

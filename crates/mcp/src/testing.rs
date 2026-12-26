@@ -1,11 +1,14 @@
 //! A server on this computer for tests: it hears each request whole and answers what the test says.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
+
+use serde_json::{Value, json};
 
 /// A request as the server heard it.
 #[derive(Clone, Debug, Default)]
@@ -93,11 +96,92 @@ impl Reply {
     }
 }
 
+/// A server that wants a sign-in, and has it beside itself under `/auth`. Its tokens are `access-0`,
+/// `access-1` and so on, each with a `refresh-0`; the last one given is good, and shows two tools.
+/// `change` gets what is asked ("mcp" without a good token, "about", "doors", "register", "page",
+/// "token", "revoke"), the server's place, and the answer to make another one of: a `status` in it
+/// is the answer's.
+pub fn with_sign_in(change: impl Fn(&str, &str, &mut Value) + Send + Sync + 'static) -> Server {
+    let given = AtomicUsize::new(0);
+    Server::start(move |asked, reply| {
+        let place = format!("http://{}", asked.header("host").unwrap_or_default());
+        let last = given.load(Ordering::SeqCst).checked_sub(1);
+        let good = last.map(|n| format!("Bearer access-{n}"));
+        let auth = |path: &str| format!("{place}/auth/{path}");
+        let (what, mut said) = match asked.path.split('?').next().unwrap_or_default() {
+            "/mcp" if good.is_some() && asked.header("authorization") == good.as_deref() => {
+                return match &*asked.says() {
+                    "initialize" => reply.result("", &asked.id(), "{}"),
+                    "tools/list" => {
+                        let tools = r#"{"tools":[{"name":"find"},{"name":"read"}]}"#;
+                        reply.result("", &asked.id(), tools);
+                    }
+                    _ => reply.status(202),
+                };
+            }
+            "/mcp" => ("mcp", json!({"status": 401})),
+            "/about" => {
+                let own = json!({"resource": format!("{place}/mcp"), "scopes_supported": ["all"],
+                    "authorization_servers": [format!("{place}/auth")]});
+                ("about", own)
+            }
+            "/.well-known/oauth-authorization-server/auth" => {
+                let own = json!({
+                    "issuer": format!("{place}/auth"),
+                    "authorization_endpoint": auth("page"),
+                    "token_endpoint": auth("token"),
+                    "registration_endpoint": auth("register"),
+                    "revocation_endpoint": auth("revoke"),
+                    "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["read", "offline_access"],
+                    "authorization_response_iss_parameter_supported": true,
+                });
+                ("doors", own)
+            }
+            "/auth/register" => ("register", json!({"client_id": "app"})),
+            "/auth/page" => ("page", json!({})),
+            "/auth/token" => {
+                let n = given.fetch_add(1, Ordering::SeqCst);
+                let own = json!({"access_token": format!("access-{n}"), "token_type": "Bearer",
+                    "refresh_token": format!("refresh-{n}"), "expires_in": 3600});
+                ("token", own)
+            }
+            "/auth/revoke" => ("revoke", json!({})),
+            _ => ("other", json!({"status": 404})),
+        };
+        change(what, &place, &mut said);
+        let status = said.get("status").and_then(Value::as_u64).unwrap_or(200) as u16;
+        let wants = format!(
+            "www-authenticate: Basic realm=\"a, b\", Bearer error=\"none\", \
+             resource_metadata=\"{place}/about\", scope=\"read write\"\r\n"
+        );
+        let more = if status == 401 { wants.as_str() } else { "" };
+        reply.whole(status, "application/json", more, &said.to_string());
+    })
+}
+
+/// The browser at `page` of such a sign-in once the user is done there: it goes back where the page's
+/// address says, with `query`, and this is what it shows then.
+pub fn come_back(page: &str, query: &str) -> String {
+    let page = url::Url::parse(page).unwrap();
+    let sent: HashMap<String, String> = page.query_pairs().into_owned().collect();
+    let to = url::Url::parse(&sent["redirect_uri"]).unwrap();
+    let issuer = format!("{}/auth", page.origin().ascii_serialization());
+    let issuer: String = url::form_urlencoded::byte_serialize(issuer.as_bytes()).collect();
+    let query = format!("{query}&state={}&iss={issuer}", sent["state"]);
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, to.port().unwrap())).unwrap();
+    write!(stream, "GET {}?{query} HTTP/1.1\r\nhost: here\r\n\r\n", to.path()).unwrap();
+    let mut shown = String::new();
+    let _ = stream.read_to_string(&mut shown);
+    shown
+}
+
 /// The server, until it is dropped.
 pub struct Server {
     at: SocketAddr,
     asked: Arc<Mutex<Vec<Asked>>>,
     over: Arc<AtomicBool>,
+    listens: Option<thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -108,7 +192,7 @@ impl Server {
         let (asked, over) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let answer = Arc::new(answer);
         let (heard, ends) = (asked.clone(), over.clone());
-        thread::spawn(move || {
+        let listens = thread::spawn(move || {
             for stream in listener.incoming() {
                 if ends.load(Ordering::Relaxed) {
                     break;
@@ -119,12 +203,17 @@ impl Server {
                 thread::spawn(move || serve(stream, &heard, &*answer));
             }
         });
-        Server { at, asked, over }
+        Server { at, asked, over, listens: Some(listens) }
     }
 
     /// The address of its MCP server.
     pub fn url(&self) -> String {
         format!("http://{}/mcp", self.at)
+    }
+
+    /// The same place without the path.
+    pub fn place(&self) -> String {
+        format!("http://{}", self.at)
     }
 
     /// What it was asked so far.
@@ -136,8 +225,12 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.over.store(true, Ordering::Relaxed);
-        // Its listener waits for a connection.
-        let _ = TcpStream::connect(self.at);
+        // Its listener waits for a connection. Once it has gone, nobody is taken any more.
+        if TcpStream::connect(self.at).is_ok()
+            && let Some(listens) = self.listens.take()
+        {
+            let _ = listens.join();
+        }
     }
 }
 

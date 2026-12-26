@@ -7,9 +7,9 @@
 use std::ops::Range;
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
-    FontWeight, HighlightStyle, KeyBinding, SharedString, Stateful, Subscription, Window, actions,
-    div, prelude::*, px, relative,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
+    HighlightStyle, KeyBinding, SharedString, Stateful, Subscription, Window, actions, div,
+    prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
@@ -27,7 +27,10 @@ use trunkr_ui::{
     TextFieldOptions, TextInput, Tip, chrome, hsla,
 };
 
+use crate::doc_head::{DocHead, EDGE, save_button};
 use crate::editor_dialogs::{Conflict, ask_conflict};
+use crate::find_bar::{FindPress, find_bar};
+use crate::icons;
 use crate::theme::ActiveTheme;
 
 actions!(files, [Save, CloseFile, InsertTab, FindInFile, CloseFind, FindPrev]);
@@ -591,48 +594,24 @@ impl FileDoc {
         cx.notify();
     }
 
-    fn find_bar(&self, t: &ChromeTheme) -> Option<impl IntoElement + use<>> {
+    fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let bar = self.find.as_ref()?;
         let count = find_text::count_label(&bar.query, bar.current, bar.matches.len());
-        Some(
-            div()
-                .id("file-find")
-                .key_context(FIND_CONTEXT)
-                .absolute()
-                .top(px(8.0))
-                .right(px(20.0))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .bg(hsla(t.bg_elev))
-                .border_1()
-                .border_color(hsla(t.border))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
-                .font_family(trunkr_ui::ui_font())
-                // Clicks on the bar stay on it, never reach the text under it.
-                .occlude()
-                .child(div().w(px(200.0)).min_w(px(0.0)).child(bar.field.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(30.0))
-                        .whitespace_nowrap()
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_faint))
-                        .child(count),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_faint))
-                        .child("\u{21b5} next\u{a0}\u{a0}\u{21e7}\u{21b5} prev\u{a0}\u{a0}esc"),
-                ),
-        )
+        let this = cx.weak_entity();
+        let pressed = move |press, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                if press == FindPress::Close {
+                    return this.on_close_find(&CloseFind, window, cx);
+                }
+                // The keyboard stays in the field.
+                if let Some(bar) = &this.find {
+                    window.focus(&bar.field.focus_handle(cx), cx);
+                }
+                this.step_find(press == FindPress::Next, cx);
+            });
+        };
+        let bar = find_bar("file-find", bar.field.clone(), Some(count), true, t, pressed);
+        Some(bar.key_context(FIND_CONTEXT))
     }
 
     /// Tab types a tab while the caret is in the text, and moves on elsewhere.
@@ -665,31 +644,13 @@ pub(crate) fn token_style(palette: &Palette, kind: Kind) -> HighlightStyle {
     }
 }
 
-/// The editor head's Save: the primary button while there is something to save, else faded.
-pub(crate) fn save_button(id: &'static str, dirty: bool, t: &ChromeTheme) -> Stateful<Div> {
-    let (fill, text) = if dirty { (t.accent, t.accent_contrast) } else { (t.button(), t.text) };
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.0))
-        .py(px(4.0))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-        .bg(hsla(fill))
-        .text_color(hsla(text))
-        .text_size(px(tokens::UI_FONT_XS))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child("Save")
-        .when(!dirty, |d| d.opacity(0.45))
-        .when(dirty, |d| d.cursor_pointer())
-}
-
 /// Under the text of a file that mixes line endings: it cannot come back byte for byte, said
 /// before the save rather than by the next `git diff`.
 pub(crate) fn mixed_eol_line(eol: Eol, t: &ChromeTheme) -> Div {
     div()
         .flex_none()
-        .px(px(10.0))
-        .py(px(4.0))
+        .px(px(EDGE))
+        .py(px(tokens::SPACE_SM))
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text_faint))
         .child(format!("Mixed line endings. Saving uses {}", eol.label()))
@@ -698,48 +659,31 @@ pub(crate) fn mixed_eol_line(eol: Eol, t: &ChromeTheme) -> Div {
 impl Render for FileDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let path: SharedString = visible_name(self.path().unwrap_or_default()).into();
-        let dirty = self.dirty;
-        let this = cx.weak_entity();
-        let rename = IconButton::new("file-rename", IconKind::Header, "✎").on_press({
-            let this = this.clone();
-            move |_, _, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(DocOut::Rename));
-            }
-        });
-        let close = IconButton::new("file-close", IconKind::Header, "✕").on_press({
-            let this = this.clone();
-            move |_, _, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(DocOut::Close));
-            }
-        });
-        let save_click = cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx));
-        let save = save_button("file-save", dirty, &t).when(dirty, |d| d.on_click(save_click));
-        let head = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(7.0))
-                    .rounded_full()
-                    .bg(hsla(t.text_dim))
-                    .opacity(if dirty { 1.0 } else { 0.0 }),
-            )
-            .child(
-                trunkr_ui::cut_text("file-path", path)
-                    .flex_1()
-                    .text_ellipsis_start()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim)),
-            )
-            .child(Tip::new("file-rename-tip", "Change path (rename / move)", rename))
-            .child(Tip::new("file-save-tip", "Save (Ctrl+S)", save))
-            .child(Tip::new("file-close-tip", "Close file", close));
+        let path = visible_name(self.path().unwrap_or_default());
+        let (folder, name) = match path.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder.to_owned().into()), name.to_owned()),
+            None => (None, path),
+        };
+        let head = DocHead { id: "file-head", name: name.into(), place: folder, dirty: self.dirty };
+        let rename = IconButton::svg("file-rename", IconKind::Header, icons::PENCIL)
+            .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(DocOut::Rename)));
+        let close = IconButton::close("file-close", IconKind::Header)
+            .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(DocOut::Close)));
+        let save = save_button("file-save", self.dirty).on_press(cx.listener(
+            |this, _: &Pressed, window, cx| {
+                // The keyboard stays with the text.
+                window.focus(&this.input.focus_handle(cx), cx);
+                this.save(window, cx);
+            },
+        ));
+        let head = head.draw(
+            &t,
+            [
+                Tip::new("file-rename-tip", "Rename or move", rename).into_any_element(),
+                Tip::new("file-save-tip", "Save (Ctrl+S)", save).into_any_element(),
+                Tip::new("file-close-tip", "Close (Esc)", close).into_any_element(),
+            ],
+        );
         let clear = cx.listener(|this, _: &Pressed, _, cx| {
             this.problem.clear();
             cx.notify();
@@ -753,15 +697,15 @@ impl Render for FileDoc {
             .child(
                 div()
                     .size_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .px(px(EDGE))
+                    .py(px(tokens::SPACE_SM))
                     .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .line_height(relative(1.5))
                     .text_color(hsla(t.text))
                     .child(self.input.clone()),
             )
-            .children(self.find_bar(&t));
+            .children(self.find_bar(&t, cx));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

@@ -38,7 +38,8 @@ pub(super) struct Stock {
 /// What of it one agent loads in one project as it starts.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::workspace) struct Loads {
-    servers: Vec<(String, Run)>,
+    /// Each with what it runs, and whether it is signed in to here.
+    servers: Vec<(String, Run, bool)>,
     items: Vec<(Kind, String, String, Option<String>)>,
     tools: bool,
     /// Its own file has that, where it reads one.
@@ -80,7 +81,7 @@ impl Stock {
             _ => None,
         });
         Some(Loads {
-            servers: servers.map(|s| (s.id.clone(), s.run.clone())).collect(),
+            servers: servers.map(|s| (s.id.clone(), s.run.clone(), s.signed_in)).collect(),
             items: items.collect(),
             tools: self.tools,
             written: !own || file.is_some_and(Seen::current),
@@ -113,7 +114,7 @@ impl LibraryPage {
             return None;
         }
         let idle = lacking.iter().filter(|&&pane| ws.can_restart(pane, cx)).count();
-        let close = IconButton::new("library-restart-close", IconKind::Nav, "\u{d7}");
+        let close = IconButton::close("library-restart-close", IconKind::Nav);
         let close = close.on_press(cx.listener(|page, _, _, cx| {
             let _ = page.workspace.update(cx, |ws, _| ws.forget_loads());
             cx.notify();
@@ -243,6 +244,7 @@ mod tests {
             catalog: None,
             at: None,
             scope: Scope::default(),
+            signed_in: false,
         }
     }
 
