@@ -27,7 +27,6 @@ use trunkr_core::agent_tools::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::confirmed_commands::fingerprint;
-use trunkr_core::dialog::close_tab_question;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{self, Dir, PaneId, TabKey};
 use trunkr_core::path_links::{is_network_path, path_issues};
@@ -1020,8 +1019,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         Card::CloseTab { title, workspace, live, .. } => {
             let what = if *workspace { "saved tab" } else { "tab" };
-            let ends = close_tab_question(title, *live).map(|(_, body)| body);
-            let lines = plain(ends.into_iter().collect());
+            let lines = plain(trunkr_core::dialog::ends(*live).into_iter().collect());
             (format!("Close {what} {}?", visible_name(title)), lines, "Close")
         }
         // What it starts with whole and as it is, as the other agent works from all of it.
@@ -7850,7 +7848,11 @@ pub(super) mod tests {
             until: Instant::now(),
         };
         let (_, lines, _) = card_text(&card);
-        let said = "Port 9000 on web-1 \u{2192} reaches localhost:3000 on this PC.";
+        let said = concat!(
+            "Port 9000 on web-1 \u{2192} reaches localhost:3000 on ",
+            trunkr_core::here!(),
+            "."
+        );
         assert_eq!(lines, [said, "Host box", "User me"]);
     }
 
@@ -10373,7 +10375,10 @@ steps"
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let said = ws.messages();
-            assert_eq!((said.len(), said[0].1.as_str()), (1, "An agent changed its About"));
+            assert_eq!(
+                (said.len(), said[0].1.as_str()),
+                (1, "An agent changed what it says about this project")
+            );
             let news = ws.messages.bell.news();
             assert_eq!((news.len(), &news[0].target), (1, &Target::About("w1".into())));
         });

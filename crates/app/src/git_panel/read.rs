@@ -97,9 +97,9 @@ impl Off {
                 let short = why.rsplit(": ").next().unwrap_or(why);
                 visible_name(short.trim_end_matches('.'))
             }
-            Off::NoServer => "Server not on this device".into(),
+            Off::NoServer => trunkr_core::projects::NO_SERVER.into(),
             Off::Gone => "This folder is gone".into(),
-            Off::NotRepo => "Not a git repository".into(),
+            Off::NotRepo => "This folder has no Git yet".into(),
             Off::NoGit => "git not found".into(),
             Off::NoGitOn(name) => format!("git not found on {name}"),
             Off::OldGit(_) => "Git 2.31 or newer is needed".into(),

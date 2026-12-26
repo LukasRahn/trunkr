@@ -70,14 +70,15 @@ pub fn enter_target(focused_choice: Option<usize>, focus: usize) -> usize {
     focused_choice.unwrap_or(focus)
 }
 
-/// What is asked before the user closes a tab that runs something (`requestCloseTab`): its title
-/// and body; `None` when nothing runs there and it simply closes.
-pub fn close_tab_question(title: &str, live: usize) -> Option<(String, String)> {
-    Some((format!("Close \u{201c}{title}\u{201d}?"), ends(live)?))
+/// What "Close tab?" says of a tab that runs something: its whole name and what ends; `None` when
+/// nothing runs there and it simply closes.
+pub fn close_tab_question(title: &str, live: usize) -> Option<String> {
+    let terminals = if live == 1 { "terminal" } else { "terminals" };
+    (live > 0).then(|| format!("Closing \u{201c}{title}\u{201d} ends {live} {terminals}."))
 }
 
 /// "2 terminals will end."; `None` for none.
-fn ends(live: usize) -> Option<String> {
+pub fn ends(live: usize) -> Option<String> {
     let plural = if live == 1 { "" } else { "s" };
     (live > 0).then(|| format!("{live} terminal{plural} will end."))
 }
@@ -135,11 +136,9 @@ mod tests {
     #[test]
     fn closing_asks_only_while_something_runs() {
         assert_eq!(close_tab_question("Web", 0), None);
-        let (title, body) = close_tab_question("Web", 1).unwrap();
-        assert_eq!(title, "Close \u{201c}Web\u{201d}?");
-        assert_eq!(body, "1 terminal will end.");
-        let (_, body) = close_tab_question("Web", 3).unwrap();
-        assert_eq!(body, "3 terminals will end.");
+        let asked = |live| close_tab_question("Web", live).unwrap();
+        assert_eq!(asked(1), "Closing \u{201c}Web\u{201d} ends 1 terminal.");
+        assert_eq!(asked(3), "Closing \u{201c}Web\u{201d} ends 3 terminals.");
         assert_eq!(quit_question(0, &[]), None);
         assert_eq!(quit_question(1, &[]).as_deref(), Some("1 terminal will end."));
         assert_eq!(quit_question(2, &[]).as_deref(), Some("2 terminals will end."));

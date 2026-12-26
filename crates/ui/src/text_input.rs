@@ -1168,6 +1168,8 @@ struct Prepaint {
     /// The rows in view, shaped, from row `first` on (an empty field's placeholder from row 0).
     lines: Vec<ShapedLine>,
     first: usize,
+    /// How far right of the text's own place they are painted: a placeholder leaves the caret free.
+    aside: Pixels,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
     /// The caret's row, also while the caret blinks off.
@@ -1408,6 +1410,7 @@ impl Element for TextElement {
         Prepaint {
             lines,
             first,
+            aside: px(if empty { 2.0 } else { 0.0 }),
             selection,
             caret,
             caret_row,
@@ -1443,7 +1446,8 @@ impl Element for TextElement {
                 window.paint_quad(quad);
             }
             for (k, line) in lines.iter().enumerate() {
-                let at = point(origin.x, origin.y + line_height * (first + k) as f32);
+                let x = origin.x + prepaint.aside;
+                let at = point(x, origin.y + line_height * (first + k) as f32);
                 let _ = line.paint(at, line_height, TextAlign::Left, None, window, cx);
             }
             if focus.is_focused(window)
