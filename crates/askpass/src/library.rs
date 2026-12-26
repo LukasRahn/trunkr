@@ -21,9 +21,11 @@
 //!   be read, its runner is not installed) is one line on stderr, where an agent shows it.
 //! - The server never gets the pane's way to the app (the helper, the pipe, the token), by today's
 //!   names or the former ones: it is a program of someone else's.
-//! - A server from a list runs as its list names it, and with its own keys alone: npx reads nothing
-//!   of the project ([`trunkr_core::mcp_library::spawn_reply`]), and the key of the agent's account
-//!   stays with the agent.
+//! - A server from a list runs as its list names it, and with its own keys alone: the project has no
+//!   say in what npx runs, a server with a key starts outside the project
+//!   ([`trunkr_core::mcp_library::spawn_reply`]), and the key of the agent's account stays with the
+//!   agent.
+//! - No program is taken from the folder a server starts in because it has the name of one.
 //! - The server ends with the helper. Off Windows the helper becomes it (`exec`). On Windows it
 //!   sits in a job that ends the server (and what it started) when the helper goes, however.
 
@@ -120,12 +122,13 @@ fn brings_node(cwd: &Path) -> bool {
 }
 
 /// The server's process, not yet started: found on the pane's `PATH`, with its variables, without
-/// the pane's way to the app. `listed`: as [`Spawn::Program`] has it.
+/// the pane's way to the app. `listed` and `folder`: as [`Spawn::Program`] has them.
 fn command(
     program: &str,
     args: &[String],
     env: &[(String, String)],
     listed: bool,
+    folder: Option<&str>,
 ) -> Result<Command, String> {
     let path = std::env::var("PATH").unwrap_or_default();
     let found =
@@ -138,17 +141,28 @@ fn command(
     let mut cmd = Command::new(found);
     if listed {
         cmd.env_remove(ACCOUNT_KEY);
-        if let [flag, empty, ..] = args
-            && flag == NPX_FOLDER
-            && std::env::current_dir().is_ok_and(|cwd| brings_node(&cwd))
-        {
+    }
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    if let [flag, empty, ..] = args
+        && listed
+        && flag == NPX_FOLDER
+    {
+        // On Windows `npx.cmd` looks for a newer npm first, without a word of its arguments: there
+        // the project's `.npmrc` could name one of its own.
+        cmd.env("npm_config_prefix", empty);
+        if folder.is_none() && std::env::current_dir().is_ok_and(|cwd| brings_node(&cwd)) {
             eprintln!(
                 "Trunkr: this folder has a node of its own, so the server starts outside it."
             );
             cmd.current_dir(empty);
         }
     }
-    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    if let Some(folder) = folder {
+        cmd.current_dir(folder);
+    }
+    // As a pane has it (`trunkr_core::shell::pane_env`), but not every agent hands it on: cmd, which
+    // runs npm's scripts, looks for a bare name in the current folder first.
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     for own in TOOL_VARS {
         cmd.env_remove(own);
     }
@@ -167,8 +181,9 @@ fn tell_failed(id: &str, why: &str) {
 pub fn run(id: &str) -> ExitCode {
     let told = asked(&spawn_args(id)).and_then(|told| told.ok_or_else(|| UNREACHABLE.into()));
     let ran = match told {
-        Ok(Spawn::Program { command: program, args, env, listed }) => {
-            command(&program, &args, &env, listed).and_then(|mut cmd| become_it(&mut cmd))
+        Ok(Spawn::Program { command: program, args, env, listed, folder }) => {
+            command(&program, &args, &env, listed, folder.as_deref())
+                .and_then(|mut cmd| become_it(&mut cmd))
         }
         Ok(Spawn::Http { url, headers, until }) => {
             let address = Address { url, headers, until };

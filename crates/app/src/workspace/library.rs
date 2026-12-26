@@ -47,7 +47,7 @@ pub(super) use self::items::size_of;
 pub(super) use self::restart::Loads;
 use self::restart::Stock;
 use self::scope::Place;
-use super::{Workspace, keys_back};
+use super::Workspace;
 use crate::config::AppConfig;
 use crate::helpers::Program;
 use crate::icons::icon;
@@ -247,9 +247,6 @@ impl LibraryPage {
             cx.observe_global::<Lists>(|_, cx| cx.notify()),
             cx.observe_global::<McpCatalog>(|_, cx| cx.notify()),
             cx.observe_global::<McpTests>(|_, cx| cx.notify()),
-            // A control that had the keys is gone with its part: they come back to the page, or
-            // Esc and typing would reach nobody.
-            cx.on_focus_lost(window, |page, window, cx| keys_back(&page.focus, window, cx)),
         ];
         LibraryPage {
             focus: cx.focus_handle(),

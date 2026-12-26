@@ -1,5 +1,6 @@
 //! The one lasting connection to each server ([`trunkr_remote`]), app-wide, and the git and the gh
-//! that go over it. Beside it one for the server's files, once something needs them ([`files`]).
+//! that go over it. Beside it one for the server's files, once something needs them ([`files`]), and
+//! one for the steps that may take minutes ([`Second`]).
 //!
 //! Only a click connects, and only then ssh's questions come up, as dialogs of the main window. One
 //! that dropped is tried again by itself, while something of that server is in view and ssh has
@@ -13,10 +14,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use gpui::{App, AppContext as _, Global, Task, WindowHandle};
-use serde_json::Value;
+use gpui::{App, AppContext as _, AsyncApp, Global, Task, WindowHandle};
+use serde_json::{Value, json};
 use trunkr_askpass::{Prompter, tether};
-use trunkr_config::paths::SERVER_TRUST_FILE;
+use trunkr_config::paths::{SERVER_ENDS_FILE, SERVER_TRUST_FILE};
+use trunkr_core::agent_tools::ssh_login;
 use trunkr_core::agents::AGENTS;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::{SshRef, connection_of, hidden_command, profile_destination};
@@ -34,6 +36,10 @@ use crate::ssh_ask::{self, Questions};
 use crate::ssh_exec::lease_or_no_questions;
 use crate::workspace::Workspace;
 
+mod ends;
+
+use ends::Ends;
+
 /// How often the connections are looked at.
 const TICK: Duration = Duration::from_millis(250);
 /// How long one is kept that nothing open needs any more.
@@ -45,6 +51,11 @@ const FIND_FOR: Duration = Duration::from_secs(10);
 const FIND_AFTER: Duration = Duration::from_millis(500);
 /// How long ending a terminal there may take.
 const END_FOR: Duration = Duration::from_secs(10);
+
+/// A step that may take longer than this goes over the server's second connection.
+const LONG: Duration = Duration::from_secs(60);
+/// How long the first such step waits for that one to come up.
+const SECOND_FOR: Duration = Duration::from_secs(10);
 
 const LOGIN_NEEDED: &str = "Login needed";
 const NOT_CONNECTED: &str = "Not connected";
@@ -98,6 +109,38 @@ impl Attempt {
             }
             answer
         })
+    }
+}
+
+/// Another connection beside the lasting one, which runs one program at a time: for what may take
+/// minutes, a push or a commit with hooks, so that nothing else on the server waits for it.
+#[derive(Default)]
+enum Second {
+    /// Nothing needed it yet, or it dropped.
+    #[default]
+    Off,
+    /// A step waits for it.
+    Wanted,
+    Opening(Arc<Attempt>),
+    On(Arc<Runner>),
+    /// It does not come up without a question, so the first one does it all.
+    Never,
+}
+
+impl Second {
+    fn end(&mut self) {
+        match std::mem::take(self) {
+            Second::Opening(attempt) => attempt.stop.store(true, Ordering::SeqCst),
+            Second::On(runner) => runner.close(),
+            Second::Off | Second::Wanted | Second::Never => {}
+        }
+    }
+
+    /// What became of `attempt`. One given up meanwhile goes again.
+    fn answered(&mut self, attempt: &Arc<Attempt>, made: Result<Runner, StartError>) {
+        if matches!(self, Second::Opening(now) if Arc::ptr_eq(now, attempt)) {
+            *self = made.map_or(Second::Never, |runner| Second::On(Arc::new(runner)));
+        }
     }
 }
 
@@ -167,6 +210,7 @@ struct Server {
     /// How it is connected ([`connection_of`]).
     connection: Value,
     line: Line,
+    second: Arc<Mutex<Second>>,
     git: Arc<Git>,
     gh: Arc<Gh>,
     ladder: Reconnect,
@@ -180,19 +224,27 @@ struct Server {
     files: Files,
 }
 
+/// Where ssh logs in with `profile`, whichever way that spells it (`ssh://…`): the server's name in the
+/// list of repositories trusted there. The first `/` of a key begins the folder, so none is in it.
+fn login_of(profile: &Value) -> String {
+    let (host, user, port) = ssh_login(profile);
+    profile_destination(&json!({"host": host, "user": user, "port": port})).replace('/', "%2F")
+}
+
 impl Server {
     fn new(profile: &Value, trust: &ServerTrust) -> Server {
-        let line = Line::default();
+        let (line, second) = (Line::default(), Arc::default());
         let id = id_of(profile).unwrap_or_default();
-        let trust = trust.on(&profile_destination(profile));
-        let git = Git::on_server(run_over(&line, Program::Git), trust, id);
+        let trust = trust.on(&login_of(profile));
+        let git = Git::on_server(run_over(&line, &second, Program::Git), trust, id);
         Server {
             link: Link::Off,
             connection: connection_of(profile),
             git: Arc::new(git),
             // gh is told of the repository by name and runs in none.
-            gh: Arc::new(Gh::new(run_over(&line, Program::Gh), "/")),
+            gh: Arc::new(Gh::new(run_over(&line, &second, Program::Gh), "/")),
             line,
+            second,
             ladder: Reconnect::default(),
             attempt: None,
             idle: None,
@@ -210,6 +262,7 @@ impl Server {
         if let Some(runner) = lock(&self.line).take() {
             runner.close();
         }
+        lock(&self.second).end();
         self.files.end();
         self.link = link;
     }
@@ -246,6 +299,11 @@ impl Server {
         };
     }
 
+    /// Whether a step waits for the second connection.
+    fn wants_second(&self) -> bool {
+        self.link == Link::On && matches!(*lock(&self.second), Second::Wanted)
+    }
+
     /// Whether it dropped, and the wait for the next try is over.
     fn is_due(&self, now: Instant) -> bool {
         matches!(self.link, Link::Retry { at } if now >= at)
@@ -277,11 +335,35 @@ impl Drop for Server {
     }
 }
 
-/// git or gh on the server `line` leads to.
-fn run_over(line: &Line, program: Program) -> Run {
-    let line = line.clone();
+/// The second connection of the server `line` leads to, which is opened for the first step that needs
+/// it. `None`: there is none.
+fn beside(
+    line: &Line,
+    second: &Mutex<Second>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Arc<Runner>> {
+    let until = Instant::now() + SECOND_FOR;
+    while lock(line).is_some() && !cancelled() && Instant::now() < until {
+        match &mut *lock(second) {
+            Second::Never => return None,
+            Second::On(runner) if runner.ended().is_none() => return Some(runner.clone()),
+            // The next tick opens it.
+            off @ (Second::Off | Second::On(_)) => *off = Second::Wanted,
+            Second::Wanted | Second::Opening(_) => {}
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+/// git or gh on the server `line` leads to. What may take minutes goes over `second`.
+fn run_over(line: &Line, second: &Arc<Mutex<Second>>, program: Program) -> Run {
+    let (line, second) = (line.clone(), second.clone());
     Box::new(move |call: &Call| {
-        let runner = lock(&line).clone().ok_or(Failed::Lost)?;
+        let cancelled = || call.watch.is_some_and(Watch::cancelled);
+        let long = call.opts.timeout > LONG;
+        let runner = long.then(|| beside(&line, &second, &cancelled)).flatten();
+        let runner = runner.or_else(|| lock(&line).clone()).ok_or(Failed::Lost)?;
         // The guard once more, as for the git of this device.
         let (guard, own): (&[&str], &[(&str, &str)]) = match program {
             Program::Git => (&UNTRUSTED_REPO_ARGS, &[]),
@@ -298,7 +380,12 @@ fn run_over(line: &Line, program: Program) -> Run {
             limit: call.opts.timeout,
             max_out: call.opts.max_out,
             tail: call.tail,
-            cancelled: &|| call.watch.is_some_and(Watch::cancelled),
+            cancelled: &cancelled,
+            begins: &|| {
+                if let Some(watch) = call.watch {
+                    watch.begins();
+                }
+            },
         });
         let out = out.map_err(|failed| match failed {
             trunkr_remote::Failed::NoProgram | trunkr_remote::Failed::NoTemp => Failed::Spawn,
@@ -322,6 +409,7 @@ pub struct Servers {
     /// The main window: its launcher starts ssh, and it hears of every change.
     main: WindowHandle<Workspace>,
     trust: ServerTrust,
+    ends: Ends,
     by_profile: HashMap<String, Server>,
     /// The servers something open is on, and the one of what the user looks at.
     open: HashSet<String>,
@@ -462,24 +550,88 @@ fn files_start(
 }
 
 /// Ends the terminal that a pane with the id `session` kept running on server `id`. `false`: nobody
-/// knows whether it did.
+/// knows whether it did. Then it ends once that server is connected again, unless a pane is on it by
+/// then ([`take_back`]).
 pub fn end_terminal(id: &str, session: &str, cx: &mut App) -> Task<bool> {
-    let runner = on(id, cx, |server| lock(&server.line).clone());
     let names = kept_names(session);
-    let Some(runner) = runner else { return Task::ready(names.is_empty()) };
-    cx.background_spawn(async move {
+    let p = profile(id, cx).filter(|_| !names.is_empty() && cx.has_global::<Servers>());
+    let Some(p) = p else { return Task::ready(names.is_empty()) };
+    let off = cx.global_mut::<Servers>().ends.add(id, &login_of(&p), session);
+    let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else {
+        cx.global_mut::<Servers>().ends.save();
+        return Task::ready(false);
+    };
+    let stop = off.clone();
+    let ends = cx.background_spawn(async move {
+        let stopped = || stop.load(Ordering::SeqCst);
         // tmux takes a name for the start of one, unless a `=` says otherwise.
         let mut ends = names.iter().map(|name| {
             let target = format!("={name}");
             let args = ["kill-session", "-t", target.as_str()];
-            match run_there(&runner, Program::Tmux, &args, END_FOR) {
-                // One it does not have is over, and without tmux it ended with the connection.
+            match run_there(&runner, Program::Tmux, &args, END_FOR, &stopped) {
+                // One it does not have is over, and without tmux it ended with the connection: a
+                // pane looks for tmux in the same folders (`PROGRAM_FOLDERS`).
                 Ok(_) | Err(trunkr_remote::Failed::NoProgram) => true,
                 Err(_) => false,
             }
         });
         ends.all(|ended| ended)
+    });
+    let (id, session) = (id.to_owned(), session.to_owned());
+    cx.spawn(async move |cx| {
+        let ended = ends.await;
+        cx.update(|cx| {
+            let ends = &mut cx.global_mut::<Servers>().ends;
+            // Taken back, it may be on the list anew.
+            if ended && !off.load(Ordering::SeqCst) {
+                ends.take_off(&id, &session);
+            }
+            ends.save();
+        });
+        ended
     })
+}
+
+/// A pane is on the terminal `session` of server `id`: whatever was to end it no longer does.
+pub fn take_back(id: &str, session: &str, cx: &mut App) {
+    if cx.has_global::<Servers>() {
+        let ends = &mut cx.global_mut::<Servers>().ends;
+        ends.take_off(id, session);
+        ends.save();
+    }
+}
+
+/// Ends what was to end on server `id` while nothing could tell it, now that `runner` can.
+async fn end_left(id: &str, runner: &Arc<Runner>, cx: &mut AsyncApp) {
+    let left = cx.update(|cx| {
+        let Some(login) = profile(id, cx).map(|p| login_of(&p)) else { return Vec::new() };
+        let Servers { ends, main, .. } = cx.global::<Servers>();
+        let (mut left, main) = (ends.on(id, &login), *main);
+        // The panes of the last run were there before this list was read.
+        let _ =
+            main.update(cx, |ws, _, _| left.retain(|(session, _)| !ws.has_terminal(id, session)));
+        left
+    });
+    if left.is_empty() {
+        return;
+    }
+    let runner = runner.clone();
+    let list = cx.background_spawn(async move {
+        run_there(&runner, Program::Tmux, &["ls", "-F", ends::FORMAT], END_FOR, &|| false)
+    });
+    let list = match list.await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(trunkr_remote::Failed::NoProgram) => String::new(),
+        Err(_) => return,
+    };
+    cx.update(|cx| {
+        for (session, closed) in left {
+            match ends::to_end(&list, &session, closed) {
+                true => end_terminal(id, &session, cx).detach(),
+                false => take_back(id, &session, cx),
+            }
+        }
+    });
 }
 
 fn run_there(
@@ -487,6 +639,7 @@ fn run_there(
     program: Program,
     args: &[&str],
     limit: Duration,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<trunkr_remote::Output, trunkr_remote::Failed> {
     runner.run(&Request {
         program,
@@ -497,26 +650,29 @@ fn run_there(
         limit,
         max_out: 64 * 1024,
         tail: false,
-        cancelled: &|| false,
+        cancelled,
+        begins: &|| {},
     })
 }
 
-/// Asks server `id`, which just connected, for its tmux, and its login shell which agents it finds.
+/// Ends what is left to end on server `id`, which just connected, then asks it for its tmux, and its
+/// login shell which agents it finds.
 fn find_agents(id: &str, cx: &mut App) {
     let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else { return };
     let id = id.to_owned();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(FIND_AFTER).await;
+        end_left(&id, &runner, cx).await;
         let asked = runner.clone();
         let found = cx.background_spawn(async move {
-            let tmux = match run_there(&asked, Program::Tmux, &["-V"], END_FOR) {
+            let tmux = match run_there(&asked, Program::Tmux, &["-V"], END_FOR, &|| false) {
                 Ok(_) => Some(true),
                 Err(trunkr_remote::Failed::NoProgram) => Some(false),
                 Err(_) => None,
             };
             let commands = AGENTS.iter().flat_map(|def| def.commands.iter().chain(&def.needs));
             let commands: Vec<&str> = commands.copied().collect();
-            let out = run_there(&asked, Program::FindAgents, &commands, FIND_FOR).ok();
+            let out = run_there(&asked, Program::FindAgents, &commands, FIND_FOR, &|| false).ok();
             let said = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
             let found = said.as_deref().and_then(|said| found_agents(said, &commands));
             let found = found.map(|all| all.into_iter().map(str::to_owned).collect::<Vec<_>>());
@@ -547,7 +703,7 @@ fn on<T>(id: &str, cx: &mut App, of: impl FnOnce(&mut Server) -> T) -> T {
             let Servers { by_profile, trust, .. } = cx.global_mut::<Servers>();
             of(by_profile.entry(id.to_owned()).or_insert_with(|| Server::new(&p, trust)))
         }
-        None => of(&mut Server::new(&serde_json::json!({"id": id}), &ServerTrust::open(None))),
+        None => of(&mut Server::new(&json!({"id": id}), &ServerTrust::open(None))),
     }
 }
 
@@ -555,10 +711,13 @@ impl Servers {
     /// Starts the look at the connections, for the app's life. Nothing connects by itself.
     pub fn install(main: WindowHandle<Workspace>, cx: &mut App) {
         Questions::install(main, cx);
-        let file = config::data_dir(cx).map(|dir| dir.join(SERVER_TRUST_FILE));
+        let file = |name| config::data_dir(cx).map(|dir| dir.join(name));
+        let (trust, mut ends) = (file(SERVER_TRUST_FILE), Ends::open(file(SERVER_ENDS_FILE)));
+        ends.keep(|id| profile(id, cx).is_some());
         cx.set_global(Servers {
             main,
-            trust: ServerTrust::open(file),
+            trust: ServerTrust::open(trust),
+            ends,
             by_profile: HashMap::new(),
             open: HashSet::new(),
             in_view: None,
@@ -572,7 +731,10 @@ impl Servers {
         .detach();
         cx.on_app_quit(|cx| {
             if cx.has_global::<Servers>() {
-                cx.global_mut::<Servers>().by_profile.clear();
+                let this = cx.global_mut::<Servers>();
+                // Those still waiting for their turn too.
+                this.ends.save();
+                this.by_profile.clear();
             }
             async {}
         })
@@ -629,38 +791,11 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
         made.map_err(|why| server.end(Link::Failed(why))).ok()
     });
     changed(cx);
-    let Some(mut ssh) = ssh else { return };
-    // The lease may wait for the `ssh -V` verdict, and on Linux ssh ends with the thread that
-    // started it: this one stays.
-    let spawned = cx.background_executor().spawn(async move {
-        let lease = lease_or_no_questions(&mut ssh);
-        let mut command = hidden_command(&ssh.program, &ssh.args, &ssh.env);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = tether::spawn(&mut command)?;
-        if let Some(lease) = &lease {
-            lease.bind(child.id());
-        }
-        Ok::<_, std::io::Error>((lease, child))
-    });
+    let Some(ssh) = ssh else { return };
+    let made = come_up(ssh, &attempt, cx);
     let id = id.to_owned();
     cx.spawn(async move |cx| {
-        let made = match spawned.await {
-            Ok((lease, child)) => {
-                let (say, said) = async_channel::bounded(1);
-                let waits = attempt.clone();
-                // Somebody may think about a password for long.
-                thread::spawn(move || {
-                    let made = Runner::start(child, &waits.stop);
-                    drop(lease);
-                    let _ = say.send_blocking(made);
-                });
-                said.recv().await.unwrap_or(Err(StartError::Stopped))
-            }
-            Err(e) => {
-                let stderr = format!("Could not start ssh: {e}");
-                Err(StartError::Ended(Ended { code: -1, stderr, ran_ms: 0 }))
-            }
-        };
+        let made = made.await;
         cx.update(|cx| {
             let name = name(&id, cx).unwrap_or_default();
             let ours = on(&id, cx, |server| {
@@ -678,6 +813,63 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Starts the second ssh of server `id`, which is connected. Nobody clicked, so it may ask nothing.
+fn start_second(id: &str, cx: &mut App) {
+    let Some(p) = profile(id, cx) else { return };
+    let attempt = Arc::new(Attempt { automatic: true, ..Attempt::default() });
+    let (main, prompter) = (cx.global::<Servers>().main, attempt.prompter(None));
+    let made = main.update(cx, |ws, _, _| ws.server_start(&p, &loop_command(), prompter));
+    let ssh = made.ok().and_then(Result::ok);
+    let next = ssh.as_ref().map_or(Second::Never, |_| Second::Opening(attempt.clone()));
+    on(id, cx, |server| *lock(&server.second) = next);
+    let Some(ssh) = ssh else { return };
+    let (made, id) = (come_up(ssh, &attempt, cx), id.to_owned());
+    cx.spawn(async move |cx| {
+        let made = made.await;
+        cx.update(|cx| on(&id, cx, |server| lock(&server.second).answered(&attempt, made)));
+    })
+    .detach();
+}
+
+/// Starts `ssh`, and waits until the loop behind it speaks or it failed.
+fn come_up(
+    mut ssh: crate::launch::SftpStart,
+    attempt: &Arc<Attempt>,
+    cx: &App,
+) -> Task<Result<Runner, StartError>> {
+    // The lease may wait for the `ssh -V` verdict, and on Linux ssh ends with the thread that
+    // started it: this one stays.
+    let spawned = cx.background_executor().spawn(async move {
+        let lease = lease_or_no_questions(&mut ssh);
+        let mut command = hidden_command(&ssh.program, &ssh.args, &ssh.env);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = tether::spawn(&mut command)?;
+        if let Some(lease) = &lease {
+            lease.bind(child.id());
+        }
+        Ok::<_, std::io::Error>((lease, child))
+    });
+    let waits = attempt.clone();
+    cx.background_spawn(async move {
+        match spawned.await {
+            Ok((lease, child)) => {
+                let (say, said) = async_channel::bounded(1);
+                // Somebody may think about a password for long.
+                thread::spawn(move || {
+                    let made = Runner::start(child, &waits.stop);
+                    drop(lease);
+                    let _ = say.send_blocking(made);
+                });
+                said.recv().await.unwrap_or(Err(StartError::Stopped))
+            }
+            Err(e) => {
+                let stderr = format!("Could not start ssh: {e}");
+                Err(StartError::Ended(Ended { code: -1, stderr, ran_ms: 0 }))
+            }
+        }
+    })
 }
 
 /// The window shows what became of a connection.
@@ -706,11 +898,14 @@ fn tick(cx: &mut App) {
         p.is_some_and(|p| connection_of(p) == server.connection)
     });
     let mut news = by_profile.len() != before;
-    let mut due = None;
+    let (mut due, mut wanted) = (None, Vec::new());
     for (id, server) in by_profile {
         news |= server.look(open.contains(id), now);
         if in_view.as_ref() == Some(id) && server.is_due(now) {
             due = Some(id.clone());
+        }
+        if server.wants_second() {
+            wanted.push(id.clone());
         }
     }
     if news {
@@ -718,6 +913,9 @@ fn tick(cx: &mut App) {
     }
     if let Some(id) = due {
         start(&id, None, cx);
+    }
+    for id in wanted {
+        start_second(&id, cx);
     }
 }
 
@@ -732,6 +930,13 @@ impl Servers {
             }
         });
         changed(cx);
+    }
+
+    /// The terminals that are to end on server `id`.
+    pub(crate) fn to_end(id: &str, cx: &App) -> Vec<String> {
+        let login = login_of(&profile(id, cx).unwrap());
+        let ends = cx.global::<Servers>().ends.on(id, &login);
+        ends.into_iter().map(|(session, _)| session).collect()
     }
 
     /// From here on whoever asks for the files of server `id` gets `reached`. No ssh is behind it.
@@ -750,7 +955,6 @@ impl Servers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn server() -> Server {
         let profile = json!({"id": "p1", "name": "build-box", "host": "build.example"});
@@ -876,6 +1080,85 @@ mod tests {
         // A line that says why there is none stays.
         server.link = Link::Failed("No".into());
         assert!(!server.look(false, at(9_000)));
+    }
+
+    /// A real `sh` with the loop in it, where there is one: what ssh would lead to.
+    fn runner(tmp: &std::path::Path) -> Option<Runner> {
+        let bin = if cfg!(windows) {
+            let out = std::process::Command::new("git").arg("--exec-path").output().ok()?;
+            let core = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            core.ancestors().nth(3)?.join("usr").join("bin")
+        } else {
+            "/bin".into()
+        };
+        let sh = bin.join(if cfg!(windows) { "sh.exe" } else { "sh" });
+        if !sh.is_file() {
+            return None;
+        }
+        let mut path = vec![bin];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        let env = vec![
+            ("PATH".to_owned(), std::env::join_paths(path).unwrap().into_string().unwrap()),
+            ("TMPDIR".to_owned(), tmp.to_str().unwrap().to_owned()),
+        ];
+        let mut command = std::process::Command::new(sh);
+        command.args(["-c", &loop_command()]).envs(env);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        Some(Runner::start(command.spawn().unwrap(), &AtomicBool::new(false)).unwrap())
+    }
+
+    /// A push in one project took the one line of the server for minutes, and every read of another
+    /// project waited behind it.
+    #[test]
+    fn a_long_step_leaves_the_line_free_for_the_others() {
+        use trunkr_git::run::{HOOKS, LOCAL};
+        let tmp = tempfile::tempdir().unwrap();
+        let (Some(first), Some(second)) = (runner(tmp.path()), runner(tmp.path())) else { return };
+        let server = server();
+        *lock(&server.line) = Some(Arc::new(first));
+        let run = Arc::new(run_over(&server.line, &server.second, Program::Git));
+        let watch = Watch::default();
+        let push = thread::spawn({
+            let (run, watch) = (run.clone(), watch.clone());
+            move || {
+                let args = ["-c", "alias.w=!exec sleep 60", "w"];
+                run(&Call { watch: Some(&watch), ..Call::new(&args, "/", &HOOKS) })
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(*lock(&server.second), Second::Wanted) {
+            assert!(Instant::now() < until, "nothing asks for a second connection");
+            thread::sleep(Duration::from_millis(10));
+        }
+        *lock(&server.second) = Second::On(Arc::new(second));
+        thread::sleep(Duration::from_millis(300));
+        let began = Instant::now();
+        let version = run(&Call::new(&["--version"], "/", &LOCAL)).unwrap();
+        assert!(version.stdout.starts_with("git version"));
+        assert!(began.elapsed() < Duration::from_secs(20) && !push.is_finished());
+        watch.cancel();
+        assert_eq!(push.join().unwrap(), Err(Failed::Cancelled));
+        // Without one that comes up by itself, the first line takes it.
+        *lock(&server.second) = Second::Never;
+        assert!(run(&Call::new(&["--version"], "/", &HOOKS)).is_ok());
+    }
+
+    /// However a profile spells where it leads: also as an address, whose `//` no key can have.
+    #[test]
+    fn a_repository_is_trusted_where_ssh_logs_in() {
+        let list = ServerTrust::open(None);
+        let on = |profile: Value| list.on(&login_of(&profile));
+        let plain = json!({"host": "build.example", "user": "me", "port": 2222});
+        assert_eq!(
+            login_of(&plain),
+            profile_destination(&plain),
+            "what is trusted already stays so"
+        );
+        assert!(on(json!({"host": "ssh://me@build.example:2222"})).trust("/srv/app"));
+        assert!(on(plain).is_trusted("/srv/app"));
+        assert!(!on(json!({"host": "ssh://me@other.example:2222"})).is_trusted("/srv/app"));
+        let odd = json!({"host": "ssh://a%2Fb@build.example"});
+        assert!(on(odd.clone()).trust("/srv/app") && on(odd).is_trusted("/srv/app"));
     }
 
     #[test]

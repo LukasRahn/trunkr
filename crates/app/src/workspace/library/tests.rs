@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::json;
 use trunkr_account::mcp_sign_in::discover;
@@ -8,7 +8,7 @@ use trunkr_core::library_scope::{ForProjects, Scope};
 use trunkr_core::mcp_import::{App as OtherApp, Group, Import};
 use trunkr_core::mcp_library::{self as library, Access, EntryRun, Run, SCHEMA};
 use trunkr_core::mcp_probe::{Tools, Verdict};
-use trunkr_mcp::testing::{come_back, with_sign_in};
+use trunkr_mcp::testing::{Server as FakeServer, come_back, with_sign_in};
 use trunkr_pulse::{PulseInfo, Status};
 
 use super::dialogs::CustomForm;
@@ -1105,12 +1105,76 @@ fn a_server_is_signed_in_to_in_the_browser_and_out_again(cx: &mut gpui::TestAppC
     assert!(matches!(access(cx), Access::Token { token, .. } if token == "access-0"));
 
     click(cx, "lib-mine-server-tickets");
+    assert!(!drawn(cx, "lib-detail-sign-in"), "it works");
     click(cx, "lib-detail-sign-out");
     assert_eq!(line(cx), "Needs sign-in");
     assert!(!installed(cx)[0].signed_in && access(cx) == Access::Without);
     wait_for(cx, "the word that it is over", |_| {
         wants.asked().iter().any(|asked| asked.path == "/auth/revoke")
     });
+}
+
+/// A sign-in that does not work any more says why, and can be made anew without signing out first; a
+/// server that knows it and refuses all the same is heard, rather than asking for another one.
+#[gpui::test]
+fn a_sign_in_that_does_not_work_says_why_and_can_be_made_anew(cx: &mut gpui::TestAppContext) {
+    // Its first token ends at once, and then its sign-in is not there any more.
+    let asked = AtomicUsize::new(0);
+    let moved = with_sign_in(move |what, _, said| {
+        if what == "token" {
+            match asked.fetch_add(1, Ordering::SeqCst) {
+                0 => said["expires_in"] = json!(0),
+                _ => *said = json!({"status": 404}),
+            }
+        }
+    });
+    let other = with_sign_in(|_, _, _| {});
+    let forbids = FakeServer::start(|_, reply| {
+        reply.whole(403, "application/json", "", r#"{"message": "Your plan lacks it"}"#);
+    });
+    let (view, page, cx) = library(cx);
+    let _kept = keep_sign_ins(cx);
+    let sign_in = |name: &str, server: &FakeServer, by: &FakeServer, cx: Cx| {
+        assert_eq!(add_custom(name, &server.url(), cx), None);
+        let all = cx.update(|_, cx| crate::mcp_sign_in::sign_ins(cx).unwrap());
+        let offer = discover(&by.url()).unwrap().unwrap();
+        let open = |page: &str| {
+            let page = page.to_owned();
+            std::thread::spawn(move || come_back(&page, "code=c1"));
+        };
+        let id = name.to_lowercase();
+        all.sign_in(&id, &server.url(), offer, &AtomicBool::new(false), open).unwrap();
+    };
+    let line = |id: &'static str, cx: Cx| {
+        cx.update(|_, cx| app::test(cx, &server_of(id, cx).unwrap()));
+        let done = |cx: &App| matches!(cx.global::<McpTests>().of(id), Some(Some(_)));
+        wait_for(cx, "the test's end", done);
+        cx.update(|_, cx| page.read(cx).state_of(&server_of(id, cx).unwrap(), cx).line)
+    };
+    sign_in("Notes", &forbids, &other, cx);
+    assert_eq!(line("notes", cx), "It refused: Your plan lacks it");
+    // Its token was renewed a moment ago, and is not once more.
+    assert_eq!(line("notes", cx), "It refused: Your plan lacks it");
+
+    sign_in("Tickets", &moved, &moved, cx);
+    assert_eq!(line("tickets", cx), "The sign-in of Tickets refused (HTTP 404).");
+    click(cx, "lib-mine-server-tickets");
+    assert!(drawn(cx, "lib-detail-sign-out"));
+    click(cx, "lib-detail-sign-in");
+    assert_eq!(dialogs(&view, cx), 1);
+    press(cx, "escape");
+    assert!(installed(cx).iter().all(|server| server.signed_in));
+}
+
+/// The page of a sign-in elsewhere speaks of Trunkr alone, so the card says who gets what is allowed
+/// there.
+#[test]
+fn a_sign_in_elsewhere_names_who_gets_what_it_allows() {
+    use super::sign_in::agree_line;
+    let own = agree_line("mcp.example.com", "mcp.example.com");
+    assert_eq!(own, "mcp.example.com wants you to sign in.");
+    let elsewhere = agree_line("mcp.example.com", "login.example.org");
+    assert_eq!(elsewhere, "mcp.example.com gets what you allow at login.example.org.");
 }
 
 /// A sign-in is for one address: a server that moves, takes a key of the user's in its place or goes

@@ -350,6 +350,54 @@ fn a_pane_nobody_said_a_word_in_just_restarts(cx: &mut TestAppContext) {
     assert_eq!(news(&view, cx), []);
 }
 
+/// A conversation waits in pane 1, whose own program did not start: `held`, or for want of its
+/// `account`.
+fn wait_in(
+    view: &Entity<Workspace>,
+    account: Option<&str>,
+    held: Option<&str>,
+    cx: &mut Cx,
+) -> Thread {
+    let thread = Thread::new(Agent::Claude, SID).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |ws, _| {
+            let p = ws.panes.get_mut(&1).unwrap();
+            p.launch.account = account.map(Into::into);
+            p.account_error = account.map(|_| "The stored API key cannot be read".into());
+            p.held = held.map(Into::into);
+            p.agent.remembered = Some(thread.clone());
+            p.agent.not_started();
+            assert_eq!((&p.agent.remembered, &p.agent.waits), (&None, &Some(thread.clone())));
+        })
+    });
+    thread
+}
+
+/// WHEN another account is picked for a pane whose conversation waits, as its own account cannot be
+/// used or its command waits for a yes, THEN the pane goes on with that conversation there.
+#[gpui::test]
+fn a_conversation_that_waits_goes_along_to_another_account(cx: &mut TestAppContext) {
+    let (view, cx, two) = setup(cx);
+    for (own, held, name, id) in
+        [(Some("p"), None, "Work", "w"), (None, Some("claude --model opus"), "Play", "p")]
+    {
+        let thread = wait_in(&view, own, held, cx);
+        write(&two.log(&view, own, cx), "a word\n");
+        pick(&view, 1, name, cx);
+        assert_eq!(dialogs(cx), 1);
+        cx.simulate_keystrokes("tab enter");
+        until(cx, "the pane's start", |cx| runs(&view, 1, cx));
+        let start = two.starts.lock().unwrap().pop().unwrap();
+        assert_eq!(start.lines, [format!("claude --resume {SID}")], "to {name}");
+        assert_eq!(leaf_account(&view, 1, cx), id);
+        assert!(two.log(&view, Some(id), cx).exists(), "it was not taken along");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).panes[&1].agent.remembered, Some(thread));
+        });
+    }
+    assert_eq!(news(&view, cx), []);
+}
+
 #[gpui::test]
 fn a_pane_closed_on_its_way_stays_closed(cx: &mut TestAppContext) {
     let (view, cx, two) = setup(cx);

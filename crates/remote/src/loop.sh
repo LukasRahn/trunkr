@@ -10,9 +10,10 @@ unset CDPATH DISPLAY WAYLAND_DISPLAY @REPO@
 
 # Whole folders alone: a program is looked for after the change into a checkout, whose own `git` a
 # `.` in PATH would find.
+v=$PATH:@FOLDERS@
 P=
 IFS=:
-for v in $PATH "$HOME/.local/bin" /usr/local/bin /opt/homebrew/bin /usr/bin /bin; do
+for v in $v; do
   case $v in /*) P=$P:$v ;; esac
 done
 IFS=' '
@@ -25,22 +26,33 @@ d=$(mktemp -d 2>/dev/null) || d=$(mktemp -d /tmp/trunkr.XXXXXX 2>/dev/null) || {
 trap 'rm -rf "$d"' EXIT
 trap 'exit 1' HUP INT PIPE TERM
 
+# What puts a program into a group of its own. Without it the shell does, where it can: a zsh ends when
+# it is asked to and has no terminal.
+o= j=
+if command -v setsid >/dev/null 2>&1; then
+  o=setsid
+elif (set -m) 2>/dev/null; then
+  j=1
+fi
+
 # The word $1 as it was, into v. The `_` at its end keeps a line break there.
 word() {
   v=$(printf %b_ "${1#_}")
   v=${v%_}
 }
 
-# Ends the program that runs: git takes its locks back on the first signal.
-end() {
+# Ends the program that runs with all it started (a hook, an ssh): git takes its locks back on the
+# first signal. Where there is no such group it is the program alone. Not named `end`, which is a word
+# of the language where the server's `sh` is a zsh.
+end_job() {
   [ -s "$d/pid" ] || return
   read -r q <"$d/pid"
-  kill "$q"
+  kill -TERM "-$q" || kill -TERM "$q"
   for v in 1 2 3; do
-    kill -0 "$q" || return
+    kill -0 "-$q" || kill -0 "$q" || return
     sleep 1
   done
-  kill -9 "$q"
+  kill -9 "-$q" || kill -9 "$q"
 }
 
 # One request: number, most bytes to send, whether the end of them, stdin or `-`, folder, program,
@@ -49,7 +61,8 @@ end() {
 job() {
   n=$1 m=$2 t=$3 i=$4 f=$5 g=$6 e=$7
   shift 7
-  [ -d "$d" ] || mkdir -m 700 "$d"
+  # What an ended one left running still has the files of its own time.
+  rm -f "$d/in" "$d/out" "$d/err"
   case $i in
     -) i=/dev/null ;;
     *)
@@ -66,7 +79,11 @@ job() {
     shift
     k=$((k-1))
     if [ "$e" -gt 0 ]; then
-      export "$v"
+      # The ssh that the server's administrator chose for git stays.
+      case $v in
+        GIT_SSH_COMMAND=*) [ -n "${GIT_SSH_COMMAND-}${GIT_SSH-}" ] || export "$v" ;;
+        *) export "$v" ;;
+      esac
       e=$((e-1))
     else
       set -- "$@" "$v"
@@ -87,7 +104,7 @@ job() {
           *) q="$q command -v $v >/dev/null 2>&1 && echo $v;" ;;
         esac
       done
-      "${SHELL:-sh}" -lic "echo trunkr-agents; $q echo trunkr-agents-end" <"$i" >"$d/out" 2>"$d/err" &
+      set -- "${SHELL:-sh}" -lic "echo trunkr-agents; $q echo trunkr-agents-end"
       ;;
     git|gh|tmux)
       case $(command -v "$g") in
@@ -98,11 +115,14 @@ job() {
           ;;
       esac
       [ "$g" = gh ] && unset @GH@
-      "$g" "$@" <"$i" >"$d/out" 2>"$d/err" &
+      set -- "$g" "$@"
       ;;
     *) return ;;
   esac
+  [ "$j" ] && set -m 2>/dev/null
+  $o "$@" <"$i" >"$d/out" 2>"$d/err" &
   p=$!
+  [ "$j" ] && set +m
   echo "$p" >"$d/pid"
   wait "$p"
   c=$?
@@ -125,13 +145,18 @@ job() {
 }
 
 printf '\ntrunkr-runner 1 %s\n' "$(uname -s)"
-# Beside the job, so that the end of the connection, or a `stop`, reaches what runs.
+# Beside the job, so that the end of the connection, or a `stop`, reaches what runs. The folder is in
+# one that every user of the server writes to: gone or not ours any more (a sweep of /tmp), it is
+# over, and the next connection makes its own.
 while read -r l; do
   set -- $l
   case $1 in
-    stop) end 2>/dev/null ;;
-    [1-9]*) job "$@" </dev/null & ;;
+    stop) end_job 2>/dev/null ;;
+    [1-9]*)
+      [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 1
+      job "$@" </dev/null &
+      ;;
   esac
 done
-end 2>/dev/null
+end_job 2>/dev/null
 wait

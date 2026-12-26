@@ -16,7 +16,9 @@ use trunkr_ui::{
 };
 
 use super::catalog::whereabouts;
-use super::installed::{FILE_TIP, SIGN_IN, State, Wants, key_of, listed, listed_server, newer};
+use super::installed::{
+    FILE_TIP, SIGN_IN, State, Wants, key_of, listed, listed_server, newer, signs_in_again,
+};
 use super::items::said;
 use super::scope::{Place, agents, any_local, not_there, project_choice, readers};
 use super::{
@@ -465,11 +467,12 @@ impl LibraryPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut line = state.line.clone();
-        let (mut tools, mut signed) = (None, None);
+        let (mut tools, mut signed, mut again) = (None, None, false);
         if let Mine::Server(id) = mine {
             let server = server_of(id, cx);
             signed = server.as_ref().filter(|server| server.signed_in).map(|_| id.clone());
             let test = cx.try_global::<McpTests>().and_then(|tests| tests.of(id));
+            again = server.as_ref().is_some_and(|server| signs_in_again(server, test));
             if let Some(Some(Verdict::Works(works))) = test {
                 tools = self.tools_line(works, t);
             }
@@ -510,12 +513,18 @@ impl LibraryPage {
             let out = out.on_press(move |_, _, cx| mcp_sign_in::sign_out(cx, &id));
             tagged("lib-detail-sign-out", out)
         });
-        let button = match (button, sign_out) {
-            (Some(button), Some(out)) => {
-                Some(div().flex().gap(px(tokens::SPACE_SM)).child(button).child(out))
-            }
-            (button, out) => button.or(out),
-        };
+        // Where that is not what it asks for already.
+        let sign_in = (again && state.wants != Some(Wants::SignIn)).then(|| {
+            let mine = mine.clone();
+            let press = cx.listener(move |page, _: &Pressed, window, cx| {
+                page.give(Wants::SignIn, &mine, window, cx);
+            });
+            let button = Button::new("lib-detail-sign-in", SIGN_IN).size(Size::Compact);
+            tagged("lib-detail-sign-in", button.on_press(press))
+        });
+        let buttons: Vec<Div> = button.into_iter().chain(sign_in).chain(sign_out).collect();
+        let buttons = (!buttons.is_empty())
+            .then(|| div().flex().flex_none().gap(px(tokens::SPACE_SM)).children(buttons));
         let words = div()
             .debug_selector(|| "lib-detail-status".into())
             .min_w(px(0.0))
@@ -523,7 +532,7 @@ impl LibraryPage {
             .text_color(hsla(if state.bad { t.warning } else { t.text }))
             .child(SharedString::from(line));
         let words = div().min_w(px(0.0)).child(words).children(tools);
-        setting_row("Status", words.into_any_element(), button, t)
+        setting_row("Status", words.into_any_element(), buttons, t)
     }
 
     /// The first names of a server's tools and how many there are besides; more of them on hover.

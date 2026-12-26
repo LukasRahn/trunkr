@@ -71,23 +71,43 @@ impl SettingsPanel {
             }
             page = page.child(heading(title, false, t)).child(card(rows, t));
         }
-        let reset = row_of("set-keys-reset");
-        let reset_all = Button::new("set-keys-reset", reset.label)
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(|_, _, cx| {
-                edit_settings(cx, |s| {
-                    s.shift_remove("keybindings");
-                })
-            });
-        let foot = div()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_SM))
-            .mt(px(tokens::SPACE_LG))
-            .child(reset_all)
-            .children(reset.tip.map(|tip| info_tip("set-keys-info", tip)));
-        page.child(spot(reset.id, foot))
+        let foot = div().flex().items_center().gap(px(tokens::SPACE_SM)).mt(px(tokens::SPACE_LG));
+        let button = |id: &'static str, label: &'static str| {
+            Button::new(id, label).size(Size::Compact).variant(ButtonVariant::Ghost)
+        };
+        if has_own_chords(cx) {
+            let reset = row_of("set-keys-reset");
+            let press = cx.listener(|this, _, _, cx| this.reset_chords(cx));
+            let foot = foot
+                .child(button("set-keys-reset", reset.label).on_press(press))
+                .children(reset.tip.map(|tip| info_tip("set-keys-info", tip)));
+            page.child(spot(reset.id, foot))
+        } else if self.chords_before.is_some() {
+            // Here and not as a message, which would lie under Settings.
+            let press = cx.listener(|this, _, _, cx| this.undo_reset(cx));
+            let said = div().pl(px(tokens::SPACE_MD)).text_size(px(tokens::UI_FONT_SM));
+            page.child(
+                foot.child(said.text_color(hsla(t.text_dim)).child("Shortcuts reset"))
+                    .child(button("set-keys-undo", "Undo").on_press(press)),
+            )
+        } else {
+            page
+        }
+    }
+
+    /// Every shortcut the default again.
+    fn reset_chords(&mut self, cx: &mut Context<Self>) {
+        edit_settings(cx, |s| self.chords_before = s.shift_remove("keybindings"));
+        cx.notify();
+    }
+
+    /// The user's own shortcuts again, but not over one set since (a sync brings them too).
+    fn undo_reset(&mut self, cx: &mut Context<Self>) {
+        let before = self.chords_before.take().filter(|_| !has_own_chords(cx));
+        if let Some(before) = before {
+            set_setting(cx, "keybindings", before);
+        }
+        cx.notify();
     }
 
     /// An action's name, its shortcut as key caps (a click records a new one), and the way back while
@@ -332,6 +352,12 @@ fn warning_text(warning: Warning) -> &'static str {
     }
 }
 
+/// Whether any shortcut is not the default.
+pub(super) fn has_own_chords(cx: &App) -> bool {
+    let own = setting_value(cx, "keybindings").and_then(Value::as_object);
+    own.is_some_and(|own| !own.is_empty())
+}
+
 /// A change to `settings`, saved at once.
 fn edit_settings(cx: &mut App, edit: impl FnOnce(&mut Map<String, Value>)) {
     crate::config::update(cx, |c| {
@@ -383,6 +409,29 @@ mod key_tests {
             record_verdict(ctrl_q, KeyAction::NewTab, &bindings, false),
             Verdict::Warn(Warning::ControlCode)
         );
+    }
+
+    /// WHEN all shortcuts are reset THEN Undo brings back the user's own, but not over one recorded
+    /// since.
+    #[gpui::test]
+    fn the_shortcuts_come_back_by_undo(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let (own, newer) = (json!({"new-tab": "Alt+N"}), json!({"new-tab": "Alt+M"}));
+        cx.update(|window, cx| {
+            set_setting(cx, "keybindings", own.clone());
+            view.update(cx, |ws, cx| ws.open_settings(&crate::workspace::OpenSettings, window, cx));
+            let panel = view.read(cx).open.settings.as_ref().unwrap().0.clone();
+            panel.update(cx, |panel, cx| {
+                panel.reset_chords(cx);
+                assert_eq!(setting_value(cx, "keybindings"), None);
+                panel.undo_reset(cx);
+                assert_eq!(setting_value(cx, "keybindings"), Some(&own));
+                panel.reset_chords(cx);
+                set_setting(cx, "keybindings", newer.clone());
+                panel.undo_reset(cx);
+                assert_eq!(setting_value(cx, "keybindings"), Some(&newer), "it took a newer one");
+            });
+        });
     }
 
     #[test]

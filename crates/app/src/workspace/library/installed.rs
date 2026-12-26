@@ -118,6 +118,13 @@ pub(super) fn server_state(
     }
 }
 
+/// Whether signing in anew may mend `server`: it is signed in to, and did not work when it was last
+/// asked, as when its sign-in has moved.
+pub(super) fn signs_in_again(server: &Server, test: Option<&Option<Verdict>>) -> bool {
+    let bad = |verdict: &Verdict| !verdict.ok() || *verdict == Verdict::SignIn;
+    server.signed_in && test.and_then(Option::as_ref).is_some_and(bad)
+}
+
 /// The line of `server` after a good test: with a sign-in, that comes first ("Signed in \u{b7} 23
 /// tools").
 pub(super) fn good(server: &Server, verdict: &Verdict) -> String {
@@ -459,14 +466,18 @@ impl LibraryPage {
             Mine::Server(id) => {
                 let server = server_of(id, cx);
                 let on = server.as_ref().is_some_and(|server| server.on);
-                let sign = server.filter(Server::signs_in).map(|server| match server.signed_in {
-                    true => {
-                        let id = id.clone();
-                        MenuItem::item("Sign out", move |_, cx| mcp_sign_in::sign_out(cx, &id))
-                    }
-                    false => item(SIGN_IN, |page, mine, window, cx| {
+                let test = cx.try_global::<McpTests>().and_then(|tests| tests.of(id));
+                let signs = server.filter(Server::signs_in);
+                let signs_in =
+                    signs.as_ref().is_some_and(|s| !s.signed_in || signs_in_again(s, test));
+                let sign_in = signs_in.then(|| {
+                    item(SIGN_IN, |page, mine, window, cx| {
                         page.give(Wants::SignIn, mine, window, cx);
-                    }),
+                    })
+                });
+                let sign_out = signs.filter(|server| server.signed_in).map(|_| {
+                    let id = id.clone();
+                    MenuItem::item("Sign out", move |_, cx| mcp_sign_in::sign_out(cx, &id))
                 });
                 let test =
                     item("Test", |page, mine, window, cx| page.give(Wants::Test, mine, window, cx));
@@ -476,6 +487,7 @@ impl LibraryPage {
                 let id = id.clone();
                 let switch = if on { "Switch off" } else { "Switch on" };
                 let switch = MenuItem::item(switch, move |_, cx| app::switch(cx, &id, !on));
+                let sign = sign_in.into_iter().chain(sign_out);
                 [test, edit].into_iter().chain(sign).chain([switch]).collect()
             }
             Mine::Item(..) => Vec::new(),

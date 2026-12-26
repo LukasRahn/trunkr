@@ -35,7 +35,7 @@ use trunkr_core::agent_tools::{
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
 use trunkr_core::mcp_library::{self, FAILED, SPAWN, Server, Spawn};
-use trunkr_core::mcp_probe::Verdict;
+use trunkr_core::mcp_probe::{Verdict, one_line};
 use zeroize::Zeroizing;
 
 use crate::helpers::{Program, missing};
@@ -745,6 +745,7 @@ fn handler(
             let start = match mcp_library::parse_spawn(&told.text) {
                 Some(Spawn::Program { .. } | Spawn::Http { .. }) => Some(None),
                 Some(Spawn::SignIn(_)) => Some(Some(Verdict::SignIn)),
+                _ if told.is_error => Some(Some(Verdict::Failed(one_line(&told.text)))),
                 _ => None,
             };
             if let Some((id, start)) = args.get("id").and_then(|id| id.as_str()).zip(start) {
@@ -1130,6 +1131,16 @@ mod tests {
         let why = Verdict::Failed("Did not start: no npx".into());
         let failed = ("obsidian".to_owned(), Some(why));
         assert_eq!(starts, [started.clone(), started, failed]);
+        // And of one that was refused here.
+        let mut locked = library_server("locked", true);
+        let mcp_library::Run::Program { secrets, .. } = &mut locked.run else { unreachable!() };
+        secrets[0].1 = "of another device".into();
+        let before = std::mem::replace(&mut *library.lock(), vec![locked]);
+        let told = handler(1, SPAWN, &mcp_library::spawn_args("locked"));
+        assert!(told.is_error);
+        let why = Verdict::Failed(told.text);
+        assert_eq!(library.starts.1.try_recv(), Ok(("locked".to_owned(), Some(why))));
+        *library.lock() = before;
         let runs = |pane: PaneId, id: &str| {
             let told = handler(pane, SPAWN, &mcp_library::spawn_args(id));
             assert!(!told.is_error, "{}", told.text);

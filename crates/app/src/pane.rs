@@ -1163,10 +1163,10 @@ impl TerminalView {
         self.on_holder = true;
     }
 
-    /// The last non-empty line of an SSH pane's output: where ssh prints why it ended (#108).
-    /// Not the screen's: tmux leaves its status line at the bottom.
-    pub fn last_line(&self) -> Option<String> {
-        trunkr_core::ssh_guard::last_visible_line(&self.terminal.output_tail()?)
+    /// The end of an SSH pane's output, where ssh prints why it ended (#108). Not the screen's: tmux
+    /// leaves its status line at the bottom.
+    pub fn output_tail(&self) -> Option<String> {
+        self.terminal.output_tail()
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -2719,6 +2719,7 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.composing = None;
         if !text.is_empty() {
+            trunkr_ui::typed_now(cx);
             self.restart_blink();
             self.note_typed(text.as_bytes());
             self.terminal.input(text.as_bytes());
@@ -2738,6 +2739,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.composing = (!text.is_empty()).then(|| text.to_owned());
+        trunkr_ui::typed_now(cx);
         cx.notify();
     }
 

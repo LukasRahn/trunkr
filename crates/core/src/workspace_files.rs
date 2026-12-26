@@ -106,6 +106,8 @@ pub enum FileError {
     /// The file changed on disk since it was read; nothing was written.
     Conflict,
     Io(String),
+    /// Writing it on a server broke off: a part of it may be there, or all.
+    CutOff(String),
 }
 
 impl fmt::Display for FileError {
@@ -116,7 +118,7 @@ impl fmt::Display for FileError {
             FileError::Gone => "The file no longer exists",
             FileError::TooLarge => "File too large to save",
             FileError::Conflict => "The file changed on disk since you opened it",
-            FileError::Io(message) => message,
+            FileError::Io(message) | FileError::CutOff(message) => message,
         })
     }
 }

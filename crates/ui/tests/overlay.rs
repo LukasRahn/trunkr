@@ -19,8 +19,9 @@ use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Mode, Motion, Speed};
 use trunkr_ui::{
     Align, Button, CardOptions, Choice, ChoiceKind, DialogOptions, GUARD, MenuFamily, MenuItem,
-    OverlayHost, Select, Size, SubmenuHandle, TextInput, confirm, info_tip, menu_anchor, motion,
-    open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, open_work, window_root,
+    OverlayHost, QUIET, Select, Size, SubmenuHandle, TextInput, confirm, info_tip, menu_anchor,
+    motion, open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, open_work,
+    window_root,
 };
 
 actions!(test_root, [CloseSomething]);
@@ -174,6 +175,60 @@ fn a_guarded_dialog_takes_no_click_that_brings_the_window_forward(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     frame(cx);
     assert_eq!(*answer.borrow(), vec![true, false], "Esc was held back");
+}
+
+/// WHEN a question comes unbidden while the user types elsewhere THEN what they type, Enter and Tab
+/// included, neither lands in its field nor answers it, until they pause; WHEN nobody types THEN its
+/// field has the keyboard at once.
+#[gpui::test]
+fn a_question_takes_no_key_meant_for_something_else(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    let ask = |cx: &mut VisualTestContext| {
+        let answer = answer.clone();
+        let field = cx.update(|window, cx| {
+            let field = cx.new(|cx| TextInput::new(false, "", cx));
+            let choices = vec![
+                Choice::new("Cancel", ChoiceKind::Normal, false),
+                Choice::new("OK", ChoiceKind::Primary, true),
+            ];
+            let mut opts = DialogOptions::new("Password", choices);
+            opts.content = Some(field.clone().into());
+            opts.focus_view = Some(field.focus_handle(cx));
+            opts.focus = 1;
+            opts.guarded = true;
+            open_dialog(window, cx, opts, move |yes, _, _| answer.borrow_mut().push(yes));
+            field
+        });
+        frame(cx);
+        field
+    };
+    let text = |field: &Entity<TextInput>, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| field.read(cx).text().to_string())
+    };
+    cx.simulate_input("gi");
+    let field = ask(cx);
+    // Up long enough for a click: only the typing holds it.
+    std::thread::sleep(GUARD);
+    for _ in 0..3 {
+        cx.executor().advance_clock(QUIET / 2);
+        cx.simulate_input("t push");
+        cx.simulate_keystrokes("tab enter");
+        frame(cx);
+    }
+    assert_eq!(text(&field, cx), "", "the password field caught it");
+    assert!(answer.borrow().is_empty() && dialogs(&root, cx) == 1, "it was answered");
+    cx.executor().advance_clock(QUIET);
+    frame(cx);
+    cx.simulate_input("secret");
+    assert_eq!(text(&field, cx), "secret", "the field has no keyboard after a pause");
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!(*answer.borrow(), vec![true]);
+    cx.executor().advance_clock(QUIET);
+    let field = ask(cx);
+    cx.simulate_input("secret");
+    assert_eq!(text(&field, cx), "secret", "nobody typed, and it waits");
 }
 
 #[gpui::test]

@@ -180,7 +180,8 @@ mod tests {
     /// The pane has a page of [`SITE`] in `store`.
     fn page_in(p: &mut BrowserPane, store: &Store) {
         let (url, title) = (SITE.to_owned(), String::new());
-        p.fake = Some(PageState { url, title, can_back: false, can_forward: false });
+        let committed = url.clone();
+        p.fake = Some(PageState { url, committed, title, can_back: false, can_forward: false });
         p.fake_store = Some(store.clone());
     }
 
