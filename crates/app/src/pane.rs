@@ -402,7 +402,7 @@ pub enum PaneEvent {
     /// Another program runs in its shell, or none any more ([`TerminalView::command`],
     /// [`TerminalView::ran_program`]).
     Command,
-    /// Output came a second ago and no agent has spoken yet: one may have started, and left its
+    /// Output came a while ago and no agent has spoken yet: one may have started, and left its
     /// start report ([`TerminalView::wants_start_report`]).
     MayHaveStarted,
     /// Its shell reported a new local folder (OSC 7): terminal output, so untrusted.
@@ -479,8 +479,10 @@ pub fn lately(ago: Duration) -> Instant {
     now.checked_sub(ago.min(LIST_AGE)).unwrap_or(now)
 }
 
-/// How long after output it is looked for an agent's start report.
+/// How often it may be looked for an agent's start report after output, and for how many of those:
+/// each look waits as long as all before it.
 const START_LOOK: Duration = Duration::from_secs(1);
+const START_LOOKS: u32 = 64;
 
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
@@ -714,6 +716,9 @@ pub struct TerminalView {
     /// When the shell started and when the last status came, in ms since the epoch (0: none).
     started: u64,
     status_at: u64,
+    /// The same for the last status that was more than a program's own word
+    /// ([`Self::program_says`]).
+    spoke_at: u64,
     /// What the IME is composing, drawn at the cursor until it is committed.
     composing: Option<String>,
     /// The cursor's cell in the window as of the last frame: where the IME puts its window.
@@ -913,6 +918,7 @@ impl TerminalView {
             on_screen: Cell::new(false),
             started,
             status_at: 0,
+            spoke_at: 0,
             composing: None,
             caret: Rc::new(Cell::new(None)),
             drawn_in: None,
@@ -1338,7 +1344,7 @@ impl TerminalView {
         if let Some(program::Report::Status(info)) = program::parse(report)
             && let Some(info) = program_status(*info, self.pulse.as_ref())
         {
-            self.set_status(info, cx);
+            self.program_says(info, cx);
         }
         self.feed_output(format!("\x1b]0;{title}\x07").as_bytes());
         self.take_title(cx);
@@ -1389,9 +1395,17 @@ impl TerminalView {
             return;
         }
         if let Some(info) = program_status(info, self.pulse.as_ref()) {
-            self.set_status(info, cx);
+            self.program_says(info, cx);
             self.watch_program(cx);
         }
+    }
+
+    /// Takes what a program says of itself as the status. Claude Code says "idle" like this too,
+    /// right after its hook left the start report: that stays news.
+    fn program_says(&mut self, info: PulseInfo, cx: &mut Context<Self>) {
+        let spoke_at = self.spoke_at;
+        self.set_status(info, cx);
+        self.spoke_at = spoke_at;
     }
 
     /// While a program's working or blocked status holds, a look at once and then every 2 s
@@ -1475,19 +1489,27 @@ impl TerminalView {
         .detach();
     }
 
-    /// After output, while no agent has spoken here: one that starts prints right after its hook
-    /// left the start report, so a second later the workspace looks for that.
+    /// After output, while no agent has spoken here: whether one started and its hook left the start
+    /// report. Claude Code draws its prompt while that hook still runs, and is silent from then on:
+    /// on a busy computer the report comes long after the last output, so more looks follow, ever
+    /// further apart.
     fn look_start(&mut self, cx: &mut Context<Self>) {
         if !self.wants_start_report() || self.start_look.asked() {
             return;
         }
         self.start_look.running = true;
         cx.spawn(async move |view, cx| {
+            let mut quiet = 0u32;
             loop {
                 cx.background_executor().timer(START_LOOK).await;
                 let again = view.update(cx, |view, cx| {
-                    cx.emit(PaneEvent::MayHaveStarted);
-                    view.start_look.ended()
+                    quiet = if std::mem::take(&mut view.start_look.again) { 1 } else { quiet + 1 };
+                    let wanted = view.wants_start_report();
+                    if wanted && quiet.is_power_of_two() {
+                        cx.emit(PaneEvent::MayHaveStarted);
+                    }
+                    view.start_look.running = wanted && quiet < START_LOOKS;
+                    view.start_look.running
                 });
                 if !again.unwrap_or(false) {
                     return;
@@ -1551,6 +1573,7 @@ impl TerminalView {
         self.busy.set(info.key != Some(Key::Idle));
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
+        self.spoke_at = self.status_at;
         cx.emit(PaneEvent::Status(info));
     }
 
@@ -1585,7 +1608,7 @@ impl TerminalView {
             return;
         }
         let Some(info) = start_info(state) else { return };
-        if is_new_start(at, self.pulse.as_ref(), self.started, self.status_at) {
+        if is_new_start(at, self.pulse.as_ref(), self.started, self.spoke_at) {
             self.set_status(info, cx);
         }
     }

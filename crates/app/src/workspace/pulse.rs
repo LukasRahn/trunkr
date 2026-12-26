@@ -274,7 +274,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Pane `id`, in which no agent has spoken yet, printed something a second ago: a look for the
+    /// Pane `id`, in which no agent has spoken yet, printed something a while ago: a look for the
     /// start report of an agent that started there, while Pulse is on. A fresh agent then shows
     /// Ready before its first prompt.
     pub(super) fn look_for_start(&self, id: PaneId, cx: &mut Context<Self>) {
@@ -1394,32 +1394,96 @@ pub(super) mod tests {
         assert!(blink(&view, cx).is_none(), "it goes on behind another tab");
     }
 
+    /// The folder pane 2's hook leaves its reports in.
+    fn queue_of_2(
+        view: &Entity<Workspace>,
+        home: &Path,
+        cx: &mut VisualTestContext,
+    ) -> std::path::PathBuf {
+        let root = cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.launcher.set_queues(home.to_path_buf(), "test");
+                ws.launcher.queue_root().unwrap()
+            })
+        });
+        let dir = queue::pane_dir(&root, &layout::leaf_id(2)).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Pane 2's status after `secs` more seconds.
+    fn status_after(
+        view: &Entity<Workspace>,
+        secs: u64,
+        cx: &mut VisualTestContext,
+    ) -> Option<Option<trunkr_pulse::Key>> {
+        for _ in 0..secs {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| view.read(cx).pulse_of(2, cx).map(|info| info.key))
+    }
+
     /// A fresh agent shows Ready a moment after it came up, by the report its hook left;
     /// nothing is looked for before anything is printed.
     #[gpui::test]
     fn a_start_report_is_taken_after_output(cx: &mut TestAppContext) {
         let (view, wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
         let home = tempfile::tempdir().unwrap();
-        let root = cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.launcher.set_queues(home.path().to_path_buf(), "test");
-                ws.launcher.queue_root().unwrap()
-            })
-        });
-        let dir = queue::pane_dir(&root, &layout::leaf_id(2)).unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = queue_of_2(&view, home.path(), cx);
         std::fs::write(dir.join("session-started.json"), r#"{"k":"ready","label":"Ready"}"#)
             .unwrap();
-        cx.executor().advance_clock(Duration::from_secs(30));
-        cx.run_until_parked();
-        let status = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).pulse_of(2, cx).map(|info| info.key))
-        };
-        assert_eq!(status(cx), None, "looked for though nothing ran");
+        assert_eq!(status_after(&view, 30, cx), None, "looked for though nothing ran");
         crate::workspace::parts::tests::print(&view, &wakes, 2, "welcome", cx);
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        assert_eq!(status(cx), Some(Some(trunkr_pulse::Key::Ready)));
+        assert_eq!(status_after(&view, 1, cx), Some(Some(trunkr_pulse::Key::Ready)));
+    }
+
+    /// Claude Code draws its prompt while its start hook still runs, and prints no more: on a busy
+    /// computer the report comes seconds later. The agent shows Ready then too, and with it gets
+    /// the task a hand-off keeps for it.
+    #[gpui::test]
+    fn a_start_report_that_comes_long_after_the_last_output_is_taken(cx: &mut TestAppContext) {
+        let (view, wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
+        let home = tempfile::tempdir().unwrap();
+        let dir = queue_of_2(&view, home.path(), cx);
+        crate::workspace::parts::tests::print(&view, &wakes, 2, "welcome", cx);
+        assert_eq!(status_after(&view, 10, cx), None);
+        std::fs::write(dir.join("session-started.json"), r#"{"k":"ready","label":"Ready"}"#)
+            .unwrap();
+        assert_eq!(status_after(&view, 8, cx), Some(Some(trunkr_pulse::Key::Ready)));
+    }
+
+    /// Claude Code also says "idle" as any program can, right after its hook left the start report.
+    /// The report still counts, and with it the pane is Claude's: a hand-off's task goes to no
+    /// other. One from before the agent's own last word does not.
+    #[gpui::test]
+    fn a_start_report_counts_though_the_program_spoke_after_it(cx: &mut TestAppContext) {
+        let (view, wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
+        let home = tempfile::tempdir().unwrap();
+        let dir = queue_of_2(&view, home.path(), cx);
+        let report = dir.join("session-started.json");
+        std::fs::write(&report, r#"{"k":"ready","label":"Ready"}"#).unwrap();
+        let written = std::fs::metadata(&report).unwrap().modified().unwrap();
+        while std::time::SystemTime::now() < written + Duration::from_millis(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let pane = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
+        let says = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                pane.update(cx, |pane, cx| pane.hear("state=idle:app=claude-code", "", cx))
+            });
+        };
+        let agent = |cx: &mut VisualTestContext| {
+            crate::workspace::parts::tests::print(&view, &wakes, 2, "welcome", cx);
+            status_after(&view, 1, cx);
+            cx.update(|_, cx| view.read(cx).pulse_of(2, cx).map(|info| info.agent))
+        };
+        says(cx);
+        assert_eq!(agent(cx), Some(Agent::Claude));
+
+        cx.update(|_, cx| pane.update(cx, |pane, cx| pane.agent_ended(cx)));
+        says(cx);
+        assert_eq!(agent(cx), Some(Agent::Program), "the session that ended is back");
     }
 
     /// #510: a pane whose output flips done and working as fast as it likes raises one
