@@ -1107,13 +1107,13 @@ pub fn resolve_spawn(
 /// Why a pane in `folder` of `reference`'s server never starts ([`resolve_spawn`] says no too).
 pub fn folder_refusal(reference: &SshRef, folder: &str) -> Option<&'static str> {
     if !matches!(reference, SshRef::Profile { .. }) {
-        return Some("Only a saved SSH profile opens a folder of its server");
+        return Some("Only a server saved in Settings opens in a folder");
     }
     (!folder_ok(folder)).then_some("This pane's folder on the server is not a valid path")
 }
 
 /// Why [`resolve_spawn`] said no, in the words the pane shows: a profile that still exists but
-/// breaks the rule must not read as "no longer exists" (#1042), and a refused option is named.
+/// breaks the rule must not read as "no longer in Settings" (#1042), and a refused option is named.
 pub fn spawn_refusal(reference: &SshRef, profiles: &[Value]) -> String {
     let profile = match reference {
         SshRef::Adhoc(_) => return ADHOC_REFUSAL.into(),
@@ -1124,18 +1124,19 @@ pub fn spawn_refusal(reference: &SshRef, profiles: &[Value]) -> String {
         return NO_PROFILE.into();
     };
     if let Some(problem) = ssh_options::list_problem(p.get("extraOptions")) {
-        return format!("This SSH profile has an option Trunkr does not run ({problem}). {EDIT}");
+        return format!("This server has an option Trunkr does not run ({problem}). {EDIT}");
     }
     if field(p, "identityFile").is_some_and(network_key) {
-        return format!("This SSH profile's key is on a network share. {EDIT}");
+        return format!("This server's key is on a network share. {EDIT}");
     }
     BAD_FIELDS.into()
 }
 
 const EDIT: &str = "Edit it in Settings";
-const NO_PROFILE: &str = "SSH profile no longer exists. Pick another target for this pane";
+const NO_PROFILE: &str =
+    "This server is no longer in Settings. Pick another connection for this pane";
 const BAD_FIELDS: &str = concat!(
-    "This SSH profile's host, user or key path contains characters ssh would misread. ",
+    "This server's host, user or key path contains characters ssh would misread. ",
     "Edit it in Settings"
 );
 const ADHOC_REFUSAL: &str = concat!(
@@ -1458,7 +1459,10 @@ mod profile_tests {
         let alias = SshRef::ConfigHost { host: "-v".into() };
         assert_eq!(resolve_spawn(&alias, &[], None, None, &no_key), None);
         let refusal = spawn_refusal(&alias, &[]);
-        assert_eq!(refusal, "SSH profile no longer exists. Pick another target for this pane");
+        assert_eq!(
+            refusal,
+            "This server is no longer in Settings. Pick another connection for this pane"
+        );
     }
 
     #[test]
@@ -2073,17 +2077,20 @@ mod profile_tests {
     #[test]
     fn the_refusal_says_why() {
         let gone = spawn_refusal(&profile("zzz"), &[base()]);
-        assert_eq!(gone, "SSH profile no longer exists. Pick another target for this pane");
+        assert_eq!(
+            gone,
+            "This server is no longer in Settings. Pick another connection for this pane"
+        );
         let bad_option = with(base(), "extraOptions", json!(["-o ProxyCommand=sh"]));
         let option = spawn_refusal(&profile("p1"), &[bad_option]);
-        let want = "This SSH profile has an option Trunkr does not run (SSH option not allowed: \
+        let want = "This server has an option Trunkr does not run (SSH option not allowed: \
                     ProxyCommand). Edit it in Settings";
         assert_eq!(option, want);
         let fields = spawn_refusal(&profile("p1"), &[with(base(), "host", json!("-x"))]);
-        assert!(fields.starts_with("This SSH profile's host, user or key path"));
+        assert!(fields.starts_with("This server's host, user or key path"));
         let shared = with(base(), "identityFile", json!("//host/share/id"));
         let share = spawn_refusal(&profile("p1"), &[shared]);
-        assert_eq!(share, "This SSH profile's key is on a network share. Edit it in Settings");
+        assert_eq!(share, "This server's key is on a network share. Edit it in Settings");
     }
 
     #[test]
@@ -2145,7 +2152,7 @@ mod ref_tests {
             assert_eq!(SshRef::from_json(&v), None, "{v}");
         }
         assert!(ref_refusal(&json!({"kind": "adhoc", "port": 0})).starts_with("This SSH address"));
-        assert!(ref_refusal(&json!({"kind": "x"})).starts_with("SSH profile no longer exists"));
+        assert!(ref_refusal(&json!({"kind": "x"})).starts_with("This server is no longer"));
     }
 
     #[test]

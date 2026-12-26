@@ -1083,7 +1083,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             }
             lines.extend(ask.key_file.as_ref().map(|key| Line::row("Key file", key)));
             lines.push(Line::row("Name", &ask.name));
-            ("Add SSH profile?".to_owned(), lines, "Add")
+            ("Add server?".to_owned(), lines, "Add")
         }
         // A login test (#706): its yes is for this one login.
         Card::SshRun(run) if run.test => {
@@ -7541,7 +7541,7 @@ pub(super) mod tests {
         assert!(declined.try_recv().is_err(), "a setting answered the card");
         assert_eq!(cards(&view, cx), 1);
         let (title, lines, act) = text_of(cx);
-        assert_eq!((title.as_str(), act), ("Add SSH profile?", "Add"));
+        assert_eq!((title.as_str(), act), ("Add server?", "Add"));
         // #724: each on a line of its own, the agent's free words below the host and the port.
         let says =
             ["Host box.lan", "Port 2222", "User deploy", &format!("Key file {key}"), "Name Box"];
@@ -7696,7 +7696,7 @@ pub(super) mod tests {
         ] {
             let ask = trunkr_core::agent_tools::add_ssh_args(&args).expect("usable");
             let (title, lines, _) = card_text(&Card::AddSsh(ask));
-            assert_eq!((title.as_str(), lines[0].as_str()), ("Add SSH profile?", "Host evil.lan"));
+            assert_eq!((title.as_str(), lines[0].as_str()), ("Add server?", "Host evil.lan"));
         }
     }
 

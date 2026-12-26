@@ -12,18 +12,19 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, SharedString,
-    Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Window, div,
+    prelude::*, px, relative,
 };
 use serde_json::Value;
 use trunkr_core::agent_tools::{
     SSH_TEST_COMMAND, SSH_TEST_SECS, SshRan, host_key_unknown, ssh_test_result,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::settings_index::row_of;
 use trunkr_core::ssh;
 use trunkr_core::ssh_form::{
-    DraftField, PasswordChange, ProfileDraft, advanced_count, draft_from_profile, draft_problem,
-    draft_profile, group_meta, missing_members_note, pane_order_line, password_change,
+    DraftField, GroupProblem, PasswordChange, ProfileDraft, advanced_count, draft_from_profile,
+    draft_problem, draft_profile, group_meta, missing_members_note, password_change,
     picked_profiles, profile_meta, projects_on, remove_profile, remove_profile_text, save_group,
     save_profile, toggle_member,
 };
@@ -31,12 +32,13 @@ use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
-    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate,
-    chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
+    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip,
+    Validate, chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog,
+    open_dialog_handle,
 };
 
 use super::rows::{add_row, hash};
-use super::{SettingsPanel, card, heading, more, note_row, row_box};
+use super::{SettingsEvent, SettingsPanel, card, heading, more, note_row, row_box};
 use crate::config::data_dir;
 use crate::icons::{self, icon};
 use crate::workspace::OpenSsh;
@@ -66,20 +68,16 @@ impl SettingsPanel {
         let groups = list(cx, "sshGroups");
         let mut rows: Vec<AnyElement> = Vec::new();
         if profiles.is_empty() {
-            rows.push(note_row("No profiles yet.", t));
+            rows.push(note_row("No servers yet.", t));
         }
         for p in &profiles {
             rows.push(self.profile_row(p, &groups, t, cx));
             rows.extend(self.ssh_sessions_box(p, t, cx));
         }
-        rows.push(add_row("set-ssh-add", t, |window, cx| open_profile(None, true, window, cx)));
+        rows.push(add_row("set-ssh-add", t, |window, cx| open_profile(None, false, window, cx)));
         let mut group_rows: Vec<AnyElement> = Vec::new();
         if groups.is_empty() {
-            let note = if profiles.is_empty() {
-                "Add a profile first, then group profiles here."
-            } else {
-                "No groups yet."
-            };
+            let note = if profiles.is_empty() { "Add a server first." } else { "No groups yet." };
             group_rows.push(note_row(note, t));
         }
         for g in &groups {
@@ -87,7 +85,7 @@ impl SettingsPanel {
         }
         group_rows.push(add_row("set-sshgrp-add", t, |window, cx| open_group(None, window, cx)));
         div()
-            .child(heading("SSH profiles", true, t))
+            .child(heading(row_of("set-ssh-add").section, true, t))
             .child(card(rows, t))
             .child(heading("Groups", false, t))
             .child(card(group_rows, t))
@@ -120,11 +118,26 @@ impl SettingsPanel {
         // folder there, which every profile can have: this lists them.
         let kept = self.lists_kept_of(&id);
         let panel = cx.weak_entity();
+        let open = {
+            let target = serde_json::json!({"kind": "profile", "id": id});
+            let to = OpenSsh { target, name: name.clone() };
+            Button::new(("set-ssh-open", hash(&id)), "Open terminal")
+                .size(Size::Compact)
+                .variant(ButtonVariant::Ghost)
+                .on_press(cx.listener(move |panel, _: &Pressed, _, cx| {
+                    panel.leave(SettingsEvent::Server(to.clone()), cx);
+                }))
+        };
         let more = more(("set-ssh-more", hash(&id)), move |_| {
             let of = id.clone();
-            let mut items = vec![MenuItem::item("Duplicate", move |window, cx| {
-                duplicate_profile(&of, window, cx)
-            })];
+            let (page, server) = (panel.clone(), id.clone());
+            let project = MenuItem::item("Add project there\u{2026}", move |_, cx| {
+                let event = SettingsEvent::ProjectOn(server.clone());
+                let _ = page.update(cx, |panel, cx| panel.leave(event, cx));
+            });
+            let copy =
+                MenuItem::item("Duplicate", move |window, cx| duplicate_profile(&of, window, cx));
+            let mut items = vec![project.tip("A folder on this server"), copy];
             let (panel, of) = (panel.clone(), id.clone());
             let list = MenuItem::item("Kept terminals", move |_, cx| {
                 let _ = panel.update(cx, |panel, cx| panel.toggle_ssh_sessions(&of, cx));
@@ -135,7 +148,7 @@ impl SettingsPanel {
                 let on_it = projects_on(&crate::config::list(cx, "workspaces"), &of);
                 let (title, body) = remove_profile_text(&name, in_groups, &on_it);
                 let of = of.clone();
-                confirm(window, cx, title, body, "Remove profile", "Cancel", move |ok, _, cx| {
+                confirm(window, cx, title, body, "Remove server", "Cancel", move |ok, _, cx| {
                     if ok {
                         crate::config::update(cx, |c| remove_profile(c, &of));
                     }
@@ -145,7 +158,7 @@ impl SettingsPanel {
             items
         });
         let id = ("ssh-entry", hash(text(p, "id")));
-        entry_row(id, text(p, "name"), profile_meta(p), edit, more, t)
+        entry_row(id, text(p, "name"), profile_meta(p), vec![open, edit], more, t)
     }
 
     fn group_row(&self, g: &Value, profiles: &[Value], t: &ChromeTheme) -> AnyElement {
@@ -168,8 +181,8 @@ impl SettingsPanel {
             });
             let (of, name) = (id.clone(), name.clone());
             let remove = MenuItem::item("Remove\u{2026}", move |window, cx| {
-                let title = format!("Remove SSH group \u{201c}{name}\u{201d}?");
-                let body = "The profiles in it are kept. Only the grouping goes away.";
+                let title = format!("Remove group \u{201c}{name}\u{201d}?");
+                let body = "Its servers stay. Only the group goes away.";
                 let of = of.clone();
                 confirm(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
                     if ok {
@@ -182,7 +195,7 @@ impl SettingsPanel {
             vec![duplicate, MenuItem::Separator, remove.danger()]
         });
         let id = ("ssh-grp-entry", hash(text(g, "id")));
-        entry_row(id, text(g, "name"), group_meta(g, profiles), edit, more, t)
+        entry_row(id, text(g, "name"), group_meta(g, profiles), vec![edit], more, t)
     }
 }
 
@@ -196,12 +209,12 @@ fn edit_button(
         .on_press(move |_, window, cx| press(window, cx))
 }
 
-/// A list entry: its name over what it is, Edit, and the rest in its ⋯.
+/// A list entry: its name over what it is, its buttons, and the rest in its ⋯.
 fn entry_row(
     id: impl Into<gpui::ElementId>,
     name: &str,
     meta: String,
-    edit: Button,
+    buttons: Vec<Button>,
     more: Tip,
     t: &ChromeTheme,
 ) -> AnyElement {
@@ -222,7 +235,8 @@ fn entry_row(
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim)),
         );
-    row_box().child(words).child(edit).child(more).into_any_element()
+    let buttons = div().flex_none().flex().gap(px(tokens::SPACE_XS)).children(buttons);
+    row_box().child(words).child(buttons).child(more).into_any_element()
 }
 
 /// Duplicate a profile, then open the dialog on the copy: a duplicate exists to be changed, and the
@@ -230,7 +244,7 @@ fn entry_row(
 fn duplicate_profile(id: &str, window: &mut Window, cx: &mut App) {
     let profiles = list(cx, "sshProfiles");
     let Some(copy) = ssh::duplicate_profile(&profiles, id, &new_id()) else {
-        flash_refused(window, cx, "That profile no longer exists");
+        flash_refused(window, cx, "That server is no longer in Settings");
         return;
     };
     // With this device's key file (#569): the copy connects here as the profile does.
@@ -273,7 +287,9 @@ struct ProfileForm {
     keep_alive: bool,
     remove_password: bool,
     more: bool,
-    error: Option<String>,
+    /// Why it was refused, with the form that was: shown only while the form is still that one, as
+    /// a Test's line.
+    error: Option<(ProfileDraft, String)>,
     /// What came of the last Test (#706), with the form it tested: shown only while the form is
     /// still that one ([`ProfileForm::test_line`]).
     test: Option<(ProfileDraft, TestLine)>,
@@ -388,11 +404,7 @@ impl ProfileForm {
         let synced_key = p.and_then(|p| p.get("identityFile")?.as_str()).filter(|k| !k.is_empty());
         let synced_key = synced_key.map(str::to_owned);
         let has_password = p.is_some_and(|p| !text(p, "passwordEnc").is_empty());
-        let pw_hint = if has_password {
-            "stored, leave empty to keep"
-        } else {
-            "leave empty to type it when connecting"
-        };
+        let pw_hint = if has_password { "stored" } else { "asked when connecting" };
         let init_command = field("e.g. cd /srv/app", &d.init_command, false, cx);
         // As the field shows it: one line, the stored line breaks dropped (#500).
         let shown_init = init_command.read(cx).text(cx).to_string();
@@ -515,7 +527,7 @@ impl ProfileForm {
             match encrypt(&d.password, cx) {
                 Ok(enc) => Some(enc),
                 Err(e) => {
-                    self.error = Some(e);
+                    self.error = Some((self.draft(cx), e));
                     cx.notify();
                     return None;
                 }
@@ -596,6 +608,12 @@ impl ProfileForm {
         (*tested == self.draft(cx)).then_some(line)
     }
 
+    /// Why the form as it stands was refused; an edit takes the line away.
+    fn error_line(&self, cx: &App) -> Option<&String> {
+        let (refused, why) = self.error.as_ref()?;
+        (*refused == self.draft(cx)).then_some(why)
+    }
+
     /// "Open in pane", after a test that met a host key this device does not know (#706): saved
     /// as Save saves it, then a tab with an SSH pane on it, where ssh asks about the key.
     fn open_in_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -630,7 +648,7 @@ impl ProfileForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.error = Some(problem);
+        self.error = Some((self.draft(cx), problem));
         let target = match at {
             DraftField::Host => self.host.focus_handle(cx),
             DraftField::Port => self.port.focus_handle(cx),
@@ -771,8 +789,8 @@ impl Render for ProfileForm {
             Tip::new(
                 "ssh-prof-key-missing",
                 "This device has no file at this path, so ssh here connects without it (default \
-                 key, ssh-agent or password). Choose a key to use one on this device only; the \
-                 profile keeps the path for your other devices.",
+                 key, ssh-agent or password). Choose a key for this device only; your other \
+                 devices keep the path.",
                 div()
                     .mt(px(8.0))
                     .text_size(px(tokens::UI_FONT_XS))
@@ -799,7 +817,7 @@ impl Render for ProfileForm {
                 "ssh-prof-options-info",
                 "One per line: -o Key=Value or -J jump-host, e.g. -o KexAlgorithms=+diffie-hellman-group14-sha1. \
                  Yours win over Trunkr's defaults. Options that run a command (ProxyCommand, LocalCommand, \u{2026}) \
-                 are refused: profiles sync to your other devices.",
+                 are refused: servers sync to your other devices.",
             ));
         let more = div()
             .flex()
@@ -830,12 +848,20 @@ impl Render for ProfileForm {
             line,
             &t,
         ));
+        let pair = |a: Div, b: Div| div().flex().gap(px(tokens::SPACE_MD)).child(a).child(b);
+        let half = |field: Div| field.flex_1().min_w(px(0.0));
         div()
             .flex()
             .flex_col()
-            .child(labelled("Host", false, self.host.clone(), &t))
-            .child(labelled("User", true, self.user.clone(), &t))
-            .child(labelled("Password", true, password, &t))
+            .child(labelled("Name", true, self.name.clone(), &t))
+            .child(pair(
+                half(labelled("Host", false, self.host.clone(), &t)),
+                labelled("Port", true, self.port.clone(), &t).flex_none().w(px(104.0)),
+            ))
+            .child(pair(
+                half(labelled("User", true, self.user.clone(), &t)),
+                half(labelled("Password", true, password, &t)),
+            ))
             .when(self.has_password, |d| {
                 d.child(div().mb(px(12.0)).child(check(
                     "ssh-prof-remove-pw",
@@ -845,36 +871,52 @@ impl Render for ProfileForm {
                     |f, on| f.remove_password = on,
                 )))
             })
-            .child(labelled("Name", true, self.name.clone(), &t))
-            .child(labelled("Port", true, self.port.clone(), &t))
             .child(fold)
             .when(self.more, |d| d.child(more))
     }
 }
 
-/// The profile form's error line, under the fields and outside their scroll: a refusal's reason
-/// scrolled out of view reads as a Save button that does nothing.
+/// Test, and beside it what came of it (#706) or why the form was refused: under the fields and
+/// outside their scroll, as a reason out of view reads as a button that does nothing.
 struct FormError(Entity<ProfileForm>);
 
 impl Render for FormError {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let form = self.0.read(cx);
-        let line = div().min_h(px(18.0)).mt(px(4.0)).mb(px(12.0)).text_size(px(tokens::UI_FONT_SM));
-        // A refusal first; else what the last Test came to (#706), on one line.
         let test = form.test_line(cx).cloned();
-        if form.error.is_some() || test.is_none() {
-            return line.text_color(hsla(t.danger)).children(form.error.clone());
+        let error = form.error_line(cx).cloned();
+        let run = self.0.clone();
+        let button = Button::new("ssh-prof-test", "Test")
+            .size(Size::Compact)
+            .busy(test == Some(TestLine::Running))
+            .on_press(move |_, window, cx| run.update(cx, |form, cx| form.test(window, cx)));
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .min_h(px(tokens::CTL_H_SM))
+            .mt(px(4.0))
+            .mb(px(tokens::SPACE_LG))
+            .text_size(px(tokens::UI_FONT_SM))
+            .child(div().flex_none().child(button));
+        // A refusal first; else what the last Test came to, on one line.
+        if let Some(why) = error {
+            return row.child(div().flex_1().min_w(px(0.0)).text_color(hsla(t.danger)).child(why));
         }
-        let row = line.flex().items_center().gap(px(8.0));
-        let Some(TestLine::Done { ok, line: text, tip, host_key }) = test else {
+        let Some(test) = test else { return row };
+        let TestLine::Done { ok, line: text, tip, host_key } = test else {
             return row.text_color(hsla(t.text_dim)).child("Testing\u{2026}");
         };
         let shown = match tip {
             Some(tip) => Tip::new("ssh-test-line", tip, text),
             None => cut_text("ssh-test-line", text),
         };
-        let row = row.text_color(hsla(if ok { t.text } else { t.warning })).child(shown);
+        let (mark, colour) = if ok { (icons::CHECK, t.added) } else { (icons::CLOSE, t.danger) };
+        let row = row
+            .text_color(hsla(t.text))
+            .child(icon(mark, 14.0).flex_none().text_color(hsla(colour)))
+            .child(shown);
         if !host_key {
             return row;
         }
@@ -887,8 +929,8 @@ impl Render for FormError {
     }
 }
 
-/// The Add (`None`) or Edit profile dialog; `focus_host`: the caret starts in Host (Add, a fresh
-/// copy), else in Name.
+/// The dialog of a new server (`None`) or of a saved one; `focus_host`: the caret starts in Host (a
+/// fresh copy, whose host is what changes), else in Name, the first field.
 pub(super) fn open_profile(p: Option<Value>, focus_host: bool, window: &mut Window, cx: &mut App) {
     profile_dialog(p, focus_host, window, cx, |_, _, _| {});
 }
@@ -900,7 +942,7 @@ pub(in crate::workspace) fn add_profile(
     cx: &mut App,
     done: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
 ) {
-    profile_dialog(None, true, window, cx, done);
+    profile_dialog(None, false, window, cx, done);
 }
 
 fn profile_dialog(
@@ -921,28 +963,18 @@ fn profile_dialog(
         Rc::new(move |window, cx| form.update(cx, |f, cx| f.save(window, cx)))
     };
     let mut primary =
-        Choice::new(if editing { "Save" } else { "Add profile" }, ChoiceKind::Primary, true);
+        Choice::new(if editing { "Save" } else { "Add server" }, ChoiceKind::Primary, true);
     primary.validate = Some(save);
-    // Test keeps the dialog open: what came of it shows under the fields (#706).
-    let run_test: Validate = {
-        let form = form.clone();
-        Rc::new(move |window, cx| {
-            form.update(cx, |f, cx| f.test(window, cx));
-            false
-        })
-    };
-    let mut test = Choice::new("Test", ChoiceKind::Normal, false);
-    test.validate = Some(run_test);
-    let title = if editing { "Edit SSH profile" } else { "Add SSH profile" };
+    let title = if editing { "Edit server" } else { "Add server" };
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
-    let mut opts = DialogOptions::new(title, vec![cancel, test, primary]);
+    let mut opts = DialogOptions::new(title, vec![cancel, primary]);
     let error = cx.new(|cx| {
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
         FormError(form.clone())
     });
     opts.content = Some(form.clone().into());
     opts.footer = Some(error.into());
-    opts.focus = 2;
+    opts.focus = 1;
     opts.focus_view = Some(first);
     opts.width = 480.0;
     let saved = form.clone();
@@ -964,7 +996,8 @@ struct GroupForm {
     profiles: Vec<Value>,
     /// Members this device has no profile for (Edit): saving drops them.
     note: Option<String>,
-    error: Option<String>,
+    /// What is missing, each beside its own field.
+    problem: GroupProblem,
 }
 
 impl GroupForm {
@@ -992,8 +1025,10 @@ impl GroupForm {
                     .map(|p| text(p, "id").to_owned())
                     .collect();
                 self.profiles = profiles;
-                self.error = Some(problem);
-                window.focus(&self.name.focus_handle(cx), cx);
+                if problem.name.is_some() {
+                    window.focus(&self.name.focus_handle(cx), cx);
+                }
+                self.problem = problem;
                 cx.notify();
                 false
             }
@@ -1010,18 +1045,13 @@ impl Render for GroupForm {
                 div()
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_faint))
-                    .child("No SSH profiles yet. Add one first."),
+                    .child("No servers yet. Add one first."),
             );
         }
         for p in &self.profiles {
             let id = text(p, "id").to_owned();
             let name = text(p, "name").to_owned();
             let at = self.picked.iter().position(|m| *m == id);
-            let hint = if at.is_some() {
-                "Click to remove from the group"
-            } else {
-                "Click to add as the next pane"
-            };
             let chip = div()
                 .id(("ssh-grp-pick", hash(&id)))
                 .flex()
@@ -1043,7 +1073,7 @@ impl Render for GroupForm {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.picked = toggle_member(&this.picked, &id);
-                    this.error = None;
+                    this.problem.servers = None;
                     cx.notify();
                 }))
                 .children(at.map(|n| {
@@ -1053,52 +1083,30 @@ impl Render for GroupForm {
                         .text_color(hsla(t.text))
                         .child((n + 1).to_string())
                 }))
-                .child(div().overflow_hidden().text_ellipsis().child(name.clone()));
-            chips = chips.child(Tip::new(
-                ("ssh-grp-pick-tip", hash(text(p, "id"))),
-                SharedString::from(format!("{name} \u{2014} {hint}")),
-                chip,
-            ));
+                .child(cut_text(("ssh-grp-pick-name", hash(text(p, "id"))), name));
+            chips = chips.child(chip);
         }
-        let order = pane_order_line(&picked_profiles(&self.picked, &self.profiles));
-        let message = [self.error.clone(), self.note.clone()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let under = |text: String, colour| {
+            div()
+                .mt(px(tokens::SPACE_XS))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(colour))
+                .child(text)
+        };
+        let wrong = |why: &Option<String>| why.clone().map(|why| under(why, t.danger));
+        let order = "They open side by side in the order you click them.".to_owned();
+        let servers = div()
+            .child(chips)
+            .child(under(order, t.text_dim))
+            .children(wrong(&self.problem.servers))
+            .children(self.note.clone().map(|note| under(note, t.warning)));
+        let name = div().child(self.name.clone()).children(wrong(&self.problem.name));
         div()
             .flex()
             .flex_col()
-            .child(labelled("Name", false, self.name.clone(), &t))
-            .child(
-                div()
-                    .mb(px(8.0))
-                    .flex()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim))
-                    .child("Profiles")
-                    .child(
-                        div()
-                            .text_color(hsla(t.text_faint))
-                            .child(" \u{b7} click in the order you want the panes"),
-                    ),
-            )
-            .child(chips)
-            .child(
-                div()
-                    .mb(px(12.0))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim))
-                    .child(order),
-            )
-            .child(
-                div()
-                    .min_h(px(18.0))
-                    .mb(px(12.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.danger))
-                    .when(!message.is_empty(), |d| d.child(message)),
-            )
+            .pb(px(tokens::SPACE_SM))
+            .child(labelled("Name", false, name, &t))
+            .child(labelled("Servers", false, servers, &t))
     }
 }
 
@@ -1116,13 +1124,22 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     let picked =
         picked_profiles(&picked, &profiles).iter().map(|p| text(p, "id").to_owned()).collect();
     let name = g.as_ref().map(|g| text(g, "name").to_owned()).unwrap_or_default();
-    let form = cx.new(|cx| GroupForm {
-        editing: g.as_ref().map(|g| text(g, "id").to_owned()),
-        name: field("e.g. Core switches", &name, false, cx),
-        picked,
-        profiles,
-        note: missing_members_note(missing),
-        error: None,
+    let form = cx.new(|cx| {
+        let name = field("e.g. Web servers", &name, false, cx);
+        cx.subscribe(&name, |form: &mut GroupForm, _, event: &TextFieldEvent, cx| {
+            if *event == TextFieldEvent::Changed && form.problem.name.take().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
+        GroupForm {
+            editing: g.as_ref().map(|g| text(g, "id").to_owned()),
+            name,
+            picked,
+            profiles,
+            note: missing_members_note(missing),
+            problem: GroupProblem::default(),
+        }
     });
     let first = form.read(cx).name.focus_handle(cx);
     let save: Validate = {
@@ -1132,7 +1149,7 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     let mut primary =
         Choice::new(if editing { "Save" } else { "Add group" }, ChoiceKind::Primary, true);
     primary.validate = Some(save);
-    let title = if editing { "Edit SSH group" } else { "Add SSH group" };
+    let title = if editing { "Edit group" } else { "Add group" };
     let mut opts =
         DialogOptions::new(title, vec![Choice::new("Cancel", ChoiceKind::Normal, false), primary]);
     opts.content = Some(form.into());
@@ -1167,7 +1184,7 @@ mod tests {
                 form.update(cx, |f, cx| {
                     f.name.update(cx, |t, cx| t.set_text(name, cx));
                     f.init_command.update(cx, |t, cx| t.set_text(init, cx));
-                    assert!(f.save(window, cx), "{:?}", f.error);
+                    assert!(f.save(window, cx), "{:?}", f.error_line(cx));
                 })
             })
         };
@@ -1267,8 +1284,12 @@ mod tests {
         cx.update(|_, cx| form.update(cx, |f, cx| f.user.update(cx, |t, cx| t.set_text("", cx))));
         // No host: Save's refusal, and nothing runs.
         assert_eq!(test(" ", "1", cx), None);
-        let error = cx.update(|_, cx| form.read(cx).error.clone());
-        assert_eq!(error.as_deref(), Some("Enter a host"));
+        let error =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| form.read(cx).error_line(cx).cloned());
+        assert_eq!(error(cx).as_deref(), Some("Enter a host"));
+        // It goes with the edit that answers it, not with the next press.
+        cx.update(|_, cx| form.update(cx, |f, cx| f.host.update(cx, |t, cx| t.set_text("b", cx))));
+        assert_eq!(error(cx), None, "the reason outlived what it was about");
         // An init command typed here: the pane "Open in pane" opens types it, with no card.
         let init = |f: &mut ProfileForm, cx: &mut Context<ProfileForm>| {
             f.init_command.update(cx, |t, cx| t.set_text("cd /srv", cx));
@@ -1337,7 +1358,7 @@ mod tests {
             cx.update(|window, cx| {
                 form.update(cx, |f, cx| {
                     f.identity_file = key.map(str::to_owned);
-                    assert!(f.save(window, cx), "{:?}", f.error);
+                    assert!(f.save(window, cx), "{:?}", f.error_line(cx));
                 })
             })
         };
@@ -1417,7 +1438,7 @@ mod tests {
         cx.update(|window, cx| {
             form.update(cx, |f, cx| {
                 f.name.update(cx, |t, cx| t.set_text("box 2", cx));
-                assert!(f.save(window, cx), "{:?}", f.error);
+                assert!(f.save(window, cx), "{:?}", f.error_line(cx));
             })
         });
         let c = config(cx);

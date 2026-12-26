@@ -575,9 +575,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.add_project_on(None, window, cx);
+    }
+
+    /// The dialog on server `profile` already, or on this computer.
+    pub(in crate::workspace) fn add_project_on(
+        &mut self,
+        profile: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.weak_entity();
         let dialog = cx.new(|cx| AddDialog::new(this, window, cx));
-        let focus = dialog.read(cx).field.focus_handle(cx);
+        let focus = match profile {
+            None => dialog.read(cx).field.focus_handle(cx),
+            Some(profile) => {
+                let there = dialog.read(cx).there.clone();
+                there.update(cx, |there, cx| there.pick(profile, window, cx));
+                there.read(cx).focus(cx)
+            }
+        };
         let opts = CardOptions {
             title: "Add project".into(),
             content: dialog.clone().into(),
