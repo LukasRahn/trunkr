@@ -2117,17 +2117,33 @@ impl Workspace {
 
     /// The picker's SSH row: a tab of its own with one pane on that target, in the home folder.
     fn open_ssh(&mut self, action: &OpenSsh, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_servers("", &[(action.target.clone(), action.name.clone())], window, cx);
+    }
+
+    /// A tab with a pane on each of `targets` (a leaf's `ssh`, and its name), called `title`; without
+    /// one it goes by its pane, which goes by its server.
+    fn open_servers(
+        &mut self,
+        title: &str,
+        targets: &[(serde_json::Value, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use trunkr_core::wizard::{Cells, apply_ssh_group, slice_cells};
         let before = self.tabs.active_index();
-        let mut cell = serde_json::Map::new();
-        cell.insert("ssh".into(), action.target.clone());
+        let (rows, cols, cells) = apply_ssh_group(&Cells::default(), targets);
+        let mut cells = slice_cells(&cells, rows, cols);
         if let Some(home) = trunkr_config::paths::home_dir() {
-            cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
+            for cell in cells.iter_mut().flatten() {
+                cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
+            }
         }
         // It belongs where the user is; its folder is the server's.
         let place = self.chosen_place();
-        let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
-        // The pane goes by its server, and the tab by its pane.
-        self.tabs.untitle(self.tabs.active_index());
+        let Some(ids) = self.tabs.open_grid_tab(title, rows, cols, &cells) else { return };
+        if title.is_empty() {
+            self.tabs.untitle(self.tabs.active_index());
+        }
         self.tabs.set_place(self.tabs.active_index(), place);
         self.start_tab(ids, None, before, window, cx);
     }

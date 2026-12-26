@@ -224,6 +224,8 @@ pub(super) enum SettingsEvent {
     Library,
     /// A server's "Open terminal": a tab on it.
     Server(super::OpenSsh),
+    /// A group's "Open terminals": a tab with its name and a pane on each of these.
+    Servers(String, Vec<(Value, String)>),
     /// Its "Add project there…", by its id.
     ProjectOn(String),
 }
@@ -1168,6 +1170,7 @@ impl Workspace {
             }
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
             SettingsEvent::Server(to) => self.open_ssh(to, window, cx),
+            SettingsEvent::Servers(name, targets) => self.open_servers(name, targets, window, cx),
             SettingsEvent::ProjectOn(server) => self.add_project_on(Some(server), window, cx),
             SettingsEvent::RestartToUpdate => {
                 self.restart_to_update(&super::titlebar::RestartToUpdate, window, cx);

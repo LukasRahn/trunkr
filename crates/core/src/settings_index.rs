@@ -365,7 +365,7 @@ pub const ROWS: &[Row] = &[
         "Your servers",
         "set-ssh-add",
         "Add server",
-        Some("Servers from your SSH config appear in the search too."),
+        Some("Hosts in your SSH config need no entry: find them with Ctrl+K."),
         Some("A stored password is encrypted with the keychain of your computer."),
     ),
     row(

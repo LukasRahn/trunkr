@@ -81,7 +81,7 @@ impl SettingsPanel {
             group_rows.push(note_row(note, t));
         }
         for g in &groups {
-            group_rows.push(self.group_row(g, &profiles, t));
+            group_rows.push(self.group_row(g, &profiles, t, cx));
         }
         group_rows.push(add_row("set-sshgrp-add", t, |window, cx| open_group(None, window, cx)));
         div()
@@ -161,9 +161,30 @@ impl SettingsPanel {
         entry_row(id, text(p, "name"), profile_meta(p), vec![open, edit], more, t)
     }
 
-    fn group_row(&self, g: &Value, profiles: &[Value], t: &ChromeTheme) -> AnyElement {
+    fn group_row(
+        &self,
+        g: &Value,
+        profiles: &[Value],
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = text(g, "id").to_owned();
         let name = text(g, "name").to_owned();
+        let target = |p: &&Value| {
+            let target = serde_json::json!({"kind": "profile", "id": text(p, "id")});
+            (target, text(p, "name").to_owned())
+        };
+        let targets: Vec<_> = ssh::resolve_group(g, profiles).0.iter().map(target).collect();
+        let open = {
+            let name = name.clone();
+            Button::new(("set-sshgrp-open", hash(&id)), "Open terminals")
+                .size(Size::Compact)
+                .variant(ButtonVariant::Ghost)
+                .disabled(targets.is_empty())
+                .on_press(cx.listener(move |panel, _: &Pressed, _, cx| {
+                    panel.leave(SettingsEvent::Servers(name.clone(), targets.clone()), cx);
+                }))
+        };
         let edit = {
             let g = g.clone();
             edit_button(("set-sshgrp-edit", hash(&id)), move |window, cx| {
@@ -195,7 +216,7 @@ impl SettingsPanel {
             vec![duplicate, MenuItem::Separator, remove]
         });
         let id = ("ssh-grp-entry", hash(text(g, "id")));
-        entry_row(id, text(g, "name"), group_meta(g, profiles), vec![edit], more, t)
+        entry_row(id, text(g, "name"), group_meta(g, profiles), vec![open, edit], more, t)
     }
 }
 
@@ -287,9 +308,9 @@ struct ProfileForm {
     keep_alive: bool,
     remove_password: bool,
     more: bool,
-    /// Why it was refused, with the form that was: shown only while the form is still that one, as
-    /// a Test's line.
-    error: Option<(ProfileDraft, String)>,
+    /// Why it was refused and at which field, with the form that was: shown only while the form is
+    /// still that one, as a Test's line.
+    error: Option<(ProfileDraft, DraftField, String)>,
     /// What came of the last Test (#706), with the form it tested: shown only while the form is
     /// still that one ([`ProfileForm::test_line`]).
     test: Option<(ProfileDraft, TestLine)>,
@@ -414,7 +435,7 @@ impl ProfileForm {
         // Only for the synced key: the line says to pick one for this device.
         let key_missing =
             d.identity_file == synced_key && d.identity_file.as_deref().is_some_and(key_not_here);
-        ProfileForm {
+        let form = ProfileForm {
             editing: p.map(|p| text(p, "id").to_owned()),
             has_password,
             host: field("server.example.com or 10.0.0.1", &d.host, false, cx),
@@ -436,7 +457,33 @@ impl ProfileForm {
             run: ssh_test_run,
             keystore: super::keystore::available(cx),
             dialog: None,
+        };
+        for field in [&form.host, &form.port, &form.name, &form.password] {
+            cx.subscribe(field, |form, _, _: &TextFieldEvent, cx| form.mark_wrong(cx)).detach();
         }
+        form
+    }
+
+    /// The field that was refused has the red border, and no other.
+    fn mark_wrong(&self, cx: &mut Context<Self>) {
+        let wrong = self.error_line(cx).map(|(at, _)| at);
+        let fields = [
+            (DraftField::Host, &self.host),
+            (DraftField::Port, &self.port),
+            (DraftField::Name, &self.name),
+            (DraftField::Password, &self.password),
+        ];
+        for (at, field) in fields {
+            field.clone().update(cx, |field, cx| field.set_invalid(wrong == Some(at), cx));
+        }
+        cx.notify();
+    }
+
+    /// Why the form was refused, for under the field `at`.
+    fn wrong_at(&self, at: DraftField, t: &ChromeTheme, cx: &App) -> Option<Div> {
+        let (_, why) = self.error_line(cx).filter(|(wrong, _)| *wrong == at)?;
+        let line = div().mt(px(tokens::SPACE_XS)).text_size(px(tokens::UI_FONT_SM));
+        Some(line.text_color(hsla(t.danger)).child(why.clone()))
     }
 
     fn draft(&self, cx: &App) -> ProfileDraft {
@@ -483,7 +530,7 @@ impl ProfileForm {
         let key = self.key_file(d.identity_file.take());
         let own = (key != self.synced_key).then(|| key.unwrap_or_default());
         if let Some(problem) = ssh::field_error(&serde_json::json!({"identityFile": own})) {
-            return self.refuse(DraftField::Host, problem, window, cx);
+            return self.refuse(DraftField::Key, problem, window, cx);
         }
         // The synced profile keeps the key file it names (a new one none), which the device that
         // set it still uses. One this device refuses (a share) skips the check and is put back as
@@ -527,8 +574,8 @@ impl ProfileForm {
             match encrypt(&d.password, cx) {
                 Ok(enc) => Some(enc),
                 Err(e) => {
-                    self.error = Some((self.draft(cx), e));
-                    cx.notify();
+                    self.error = Some((self.draft(cx), DraftField::Password, e));
+                    self.mark_wrong(cx);
                     return None;
                 }
             }
@@ -608,10 +655,10 @@ impl ProfileForm {
         (*tested == self.draft(cx)).then_some(line)
     }
 
-    /// Why the form as it stands was refused; an edit takes the line away.
-    fn error_line(&self, cx: &App) -> Option<&String> {
-        let (refused, why) = self.error.as_ref()?;
-        (*refused == self.draft(cx)).then_some(why)
+    /// Why the form as it stands was refused, and at which field; an edit takes that away.
+    fn error_line(&self, cx: &App) -> Option<(DraftField, &String)> {
+        let (refused, at, why) = self.error.as_ref()?;
+        (*refused == self.draft(cx)).then_some((*at, why))
     }
 
     /// "Open in pane", after a test that met a host key this device does not know (#706): saved
@@ -648,19 +695,21 @@ impl ProfileForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.error = Some((self.draft(cx), problem));
+        self.error = Some((self.draft(cx), at, problem));
+        // In the fold: open it, or what is wrong is in a hidden field.
+        self.more |= matches!(at, DraftField::Options | DraftField::Key);
         let target = match at {
-            DraftField::Host => self.host.focus_handle(cx),
-            DraftField::Port => self.port.focus_handle(cx),
-            DraftField::Name => self.name.focus_handle(cx),
-            DraftField::Options => {
-                // In the fold: open it, or the caret lands in a hidden field.
-                self.more = true;
-                self.options.focus_handle(cx)
-            }
+            DraftField::Host => Some(self.host.focus_handle(cx)),
+            DraftField::Port => Some(self.port.focus_handle(cx)),
+            DraftField::Name => Some(self.name.focus_handle(cx)),
+            DraftField::Password => Some(self.password.focus_handle(cx)),
+            DraftField::Options => Some(self.options.focus_handle(cx)),
+            DraftField::Key => None,
         };
-        window.focus(&target, cx);
-        cx.notify();
+        if let Some(target) = target {
+            window.focus(&target, cx);
+        }
+        self.mark_wrong(cx);
         false
     }
 
@@ -818,7 +867,11 @@ impl Render for ProfileForm {
             .child(labelled(
                 "Key file",
                 true,
-                div().flex().flex_col().child(key_row).children(key_gone),
+                div().flex().flex_col().child(key_row).children(key_gone).children(self.wrong_at(
+                    DraftField::Key,
+                    &t,
+                    cx,
+                )),
                 &t,
             ))
             .child(labelled("Run after connecting", true, self.init_command.clone(), &t))
@@ -827,7 +880,8 @@ impl Render for ProfileForm {
                     .mb(px(12.0))
                     // The mark is higher than a label's line: the field stays as near as the others'.
                     .child(div().mt(px(-4.0)).mb(px(4.0)).child(options_label))
-                    .child(self.options.clone()),
+                    .child(self.options.clone())
+                    .children(self.wrong_at(DraftField::Options, &t, cx)),
             )
             .child(div().mb(px(4.0)).child(check(
                 "ssh-prof-keepalive",
@@ -837,21 +891,27 @@ impl Render for ProfileForm {
                 |f, on| f.keep_alive = on,
             )));
         let line = "No secure storage: a password cannot be kept";
-        let password = div().child(self.password.clone()).children(super::keystore::under_field(
-            self.keystore,
-            line,
-            &t,
-        ));
+        let password = div()
+            .child(self.password.clone())
+            .children(super::keystore::under_field(self.keystore, line, &t))
+            .children(self.wrong_at(DraftField::Password, &t, cx));
+        let name = div().child(self.name.clone()).children(self.wrong_at(DraftField::Name, &t, cx));
         let pair = |a: Div, b: Div| div().flex().gap(px(tokens::SPACE_MD)).child(a).child(b);
+        // The port's field is too narrow for a line: it ends where the field does.
+        let under = |line: Div| line.mt(px(-8.0)).mb(px(12.0));
+        let address = self.wrong_at(DraftField::Host, &t, cx).map(under);
+        let port = self.wrong_at(DraftField::Port, &t, cx).map(|line| under(line).text_right());
         let half = |field: Div| field.flex_1().min_w(px(0.0));
         div()
             .flex()
             .flex_col()
-            .child(labelled("Name", true, self.name.clone(), &t))
+            .child(labelled("Name", true, name, &t))
             .child(pair(
                 half(labelled("Host", false, self.host.clone(), &t)),
                 labelled("Port", true, self.port.clone(), &t).flex_none().w(px(104.0)),
             ))
+            .children(address)
+            .children(port)
             .child(pair(
                 half(labelled("User", true, self.user.clone(), &t)),
                 half(labelled("Password", true, password, &t)),
@@ -870,16 +930,14 @@ impl Render for ProfileForm {
     }
 }
 
-/// Test, and beside it what came of it (#706) or why the form was refused: under the fields and
-/// outside their scroll, as a reason out of view reads as a button that does nothing.
-struct FormError(Entity<ProfileForm>);
+/// Test, and beside it what came of it (#706): under the fields and outside their scroll.
+struct TestRow(Entity<ProfileForm>);
 
-impl Render for FormError {
+impl Render for TestRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let form = self.0.read(cx);
         let test = form.test_line(cx).cloned();
-        let error = form.error_line(cx).cloned();
         let run = self.0.clone();
         let button = Button::new("ssh-prof-test", "Test")
             .size(Size::Compact)
@@ -895,10 +953,6 @@ impl Render for FormError {
             .mb(px(tokens::SPACE_LG))
             .text_size(px(tokens::UI_FONT_SM))
             .child(div().flex_none().child(button));
-        // A refusal first; else what the last Test came to, on one line.
-        if let Some(why) = error {
-            return row.child(div().flex_1().min_w(px(0.0)).text_color(hsla(t.danger)).child(why));
-        }
         let Some(test) = test else { return row };
         let TestLine::Done { ok, line: text, tip, host_key } = test else {
             return row.text_color(hsla(t.text_dim)).child("Testing\u{2026}");
@@ -968,12 +1022,13 @@ fn profile_dialog(
     let title = if editing { "Edit server" } else { "Add server" };
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
     let mut opts = DialogOptions::new(title, vec![cancel, primary]);
-    let error = cx.new(|cx| {
+    let test = cx.new(|cx| {
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
-        FormError(form.clone())
+        TestRow(form.clone())
     });
     opts.content = Some(form.clone().into());
-    opts.footer = Some(error.into());
+    opts.footer = Some(test.into());
+    opts.close_button = true;
     opts.focus = 1;
     opts.focus_view = Some(first);
     opts.width = 480.0;
@@ -1025,7 +1080,9 @@ impl GroupForm {
                     .map(|p| text(p, "id").to_owned())
                     .collect();
                 self.profiles = profiles;
-                if problem.name.is_some() {
+                let wrong = problem.name.is_some();
+                self.name.update(cx, |name, cx| name.set_invalid(wrong, cx));
+                if wrong {
                     window.focus(&self.name.focus_handle(cx), cx);
                 }
                 self.problem = problem;
@@ -1126,8 +1183,9 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     let name = g.as_ref().map(|g| text(g, "name").to_owned()).unwrap_or_default();
     let form = cx.new(|cx| {
         let name = field("e.g. Web servers", &name, false, cx);
-        cx.subscribe(&name, |form: &mut GroupForm, _, event: &TextFieldEvent, cx| {
+        cx.subscribe(&name, |form: &mut GroupForm, name, event: &TextFieldEvent, cx| {
             if *event == TextFieldEvent::Changed && form.problem.name.take().is_some() {
+                name.update(cx, |name, cx| name.set_invalid(false, cx));
                 cx.notify();
             }
         })
@@ -1153,6 +1211,7 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     let mut opts =
         DialogOptions::new(title, vec![Choice::new("Cancel", ChoiceKind::Normal, false), primary]);
     opts.content = Some(form.into());
+    opts.close_button = true;
     opts.focus = 1;
     opts.focus_view = Some(first);
     opts.width = 480.0;
@@ -1284,9 +1343,10 @@ mod tests {
         cx.update(|_, cx| form.update(cx, |f, cx| f.user.update(cx, |t, cx| t.set_text("", cx))));
         // No host: Save's refusal, and nothing runs.
         assert_eq!(test(" ", "1", cx), None);
-        let error =
-            |cx: &mut VisualTestContext| cx.update(|_, cx| form.read(cx).error_line(cx).cloned());
-        assert_eq!(error(cx).as_deref(), Some("Enter a host"));
+        let error = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| form.read(cx).error_line(cx).map(|(at, why)| (at, why.clone())))
+        };
+        assert_eq!(error(cx), Some((DraftField::Host, "Enter a host".into())));
         // It goes with the edit that answers it, not with the next press.
         cx.update(|_, cx| form.update(cx, |f, cx| f.host.update(cx, |t, cx| t.set_text("b", cx))));
         assert_eq!(error(cx), None, "the reason outlived what it was about");
@@ -1319,6 +1379,46 @@ mod tests {
         cx.update(|window, cx| form.update(cx, |f, cx| f.open_in_pane(window, cx)));
         cx.run_until_parked();
         assert_eq!(saved(cx)[0]["host"], json!("127.0.0.1"), "the edited form is not saved");
+    }
+
+    /// A group's row opens it: a tab named after it, a pane on each of its servers.
+    #[gpui::test]
+    fn a_groups_row_opens_a_terminal_on_each_server(cx: &mut TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        cx.executor().allow_parking();
+        let theme = crate::theme::ActiveTheme::builtin(trunkr_core::palette::ThemeId::default());
+        cx.update(|window, cx| {
+            cx.set_global(theme);
+            let config = &mut cx.global_mut::<AppConfig>().0.config;
+            // Nobody listens on these ports: the panes end at once.
+            let server = |id: &str, port: u16| json!({"id": id, "name": id, "host": "127.0.0.1", "port": port});
+            config.insert("sshProfiles".into(), json!([server("web", 1), server("db", 2)]));
+            let group = json!({"id": "g1", "name": "Farm", "memberIds": ["db", "web"]});
+            config.insert("sshGroups".into(), json!([group]));
+            view.update(cx, |ws, cx| ws.open_settings_at(super::super::Cat::Servers, None, window, cx));
+        });
+        let tabs = cx.update(|_, cx| view.read(cx).tabs.count());
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let open = format!("button:set-sshgrp-open-{}", hash("g1")).leak();
+        let open = cx.debug_bounds(open).expect("the group opens nothing");
+        cx.simulate_click(open.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.open.settings.is_none(), "Settings stayed over the terminals");
+            assert_eq!(ws.tabs.count(), tabs + 1);
+            assert_eq!(ws.tabs.title(ws.tabs.active_index()), "Farm");
+            let on = |pane: &crate::workspace::Pane| pane.server();
+            let mut servers: Vec<_> = ws.panes.values().filter_map(on).collect();
+            servers.sort();
+            assert_eq!(servers, ["db", "web"]);
+        });
     }
 
     /// #550: the form says when a synced profile's key file is not on this device, and only where
