@@ -93,6 +93,8 @@ impl Render for InlineEdit {
             .on_key_down(cx.listener(Self::key_down))
             // A click in it places the caret; it must not start a header drag or select a row.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // One elsewhere leaves it, also where nothing takes the keyboard.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(true, cx)))
             .child(self.input.clone())
     }
 }

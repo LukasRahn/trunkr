@@ -930,6 +930,80 @@ mod tests {
         assert!(at("tool-bell-count", cx).is_none(), "it counts on");
     }
 
+    /// WHEN the user types in a pane and presses a message's button, a row or an empty place beside
+    /// the panes, or saves a name by a press there THEN the pane still has the keyboard. WHEN what
+    /// had it is gone, or it came to the window itself, THEN the pane has it again, or the page that
+    /// shows.
+    #[gpui::test]
+    fn typing_goes_on_in_the_pane_after_a_press_beside_it(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 2);
+        cx.simulate_resize(gpui::size(px(1400.0), px(900.0)));
+        activate(&view, 1, cx);
+        let typed = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let keys = |ws: &Workspace, id: PaneId, window: &Window, cx: &App| {
+                ws.panes[&id].view.read(cx).focus_handle().is_focused(window)
+            };
+            cx.update(|window, cx| [1, 2].map(|id| keys(view.read(cx), id, window, cx)))
+        };
+        assert_eq!(typed(cx), [true, false]);
+        tell(&view, Message::news("a.rs", "Discarded").action("Undo", |_, _, _| {}), cx);
+        let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+        click_on(format!("button:message-action-{id}").leak(), cx);
+        assert!(lines(&view, cx).is_empty(), "the button did nothing");
+        assert_eq!(typed(cx), [true, false], "after a message's button");
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.sidebar.visible = true;
+                ws.side.show(crate::workspace::side_panel::SideTab::Files);
+                cx.notify();
+            })
+        });
+        for area in ["area-left", "area-right"] {
+            let at = at(area, cx).unwrap_or_else(|| panic!("{area} is not drawn"));
+            for spot in [at.center(), point(at.center().x, at.bottom() - px(8.0))] {
+                cx.simulate_click(spot, gpui::Modifiers::none());
+                assert_eq!(typed(cx), [true, false], "after a press in {area}");
+            }
+        }
+        // A name being typed is saved by such a press, and its pane has the keyboard.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename(2, window, cx)));
+        draw(cx);
+        cx.simulate_input("cart");
+        let empty = at("area-left", cx).unwrap();
+        cx.simulate_click(
+            point(empty.center().x, empty.bottom() - px(8.0)),
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(typed(cx), [false, true], "after a name");
+        cx.update(|_, cx| assert_eq!(view.read(cx).pane_label(2, cx), "cart"));
+        // What had the keyboard goes, and the window itself gets it (a dialog's opener is gone).
+        let gone = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.focus(&cx.focus_handle(), cx));
+        };
+        let itself = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let root = view.read(cx).focus.clone();
+                window.focus(&root, cx);
+            });
+        };
+        gone(cx);
+        assert_eq!(typed(cx), [false, true], "after a control that went");
+        itself(cx);
+        assert_eq!(typed(cx), [false, true], "from the window itself");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        for lose in [&gone as &dyn Fn(&mut VisualTestContext), &itself] {
+            draw(cx);
+            lose(cx);
+            draw(cx);
+            cx.update(|window, cx| {
+                let ws = view.read(cx);
+                assert!(ws.on_home(), "the page went");
+                assert!(ws.page_focus(cx).unwrap().is_focused(window), "the page has no keyboard");
+            });
+        }
+    }
+
     #[gpui::test]
     fn what_the_user_sees_happen_is_no_message_and_read(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 2);
