@@ -188,7 +188,7 @@ fn room_line(
 /// What the question about removing an account says: what becomes of the panes `open` on it, and
 /// where a login's chats stay (`folder`); without one it is an API key, which goes.
 fn what_goes(open: bool, folder: Option<&str>) -> String {
-    let panes = if open { "Open panes keep it until they close. " } else { "" };
+    let panes = if open { "Open panes keep it until they close.\n" } else { "" };
     match folder {
         Some(folder) => format!("{panes}Your chats stay in {folder}."),
         None => format!("{panes}Its key is deleted."),

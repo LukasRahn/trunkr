@@ -665,6 +665,8 @@ fn account_labels((def, all): &Accounts, cx: &gpui::App) -> Vec<SharedString> {
     let label = |(id, name): &(String, String)| {
         let id = Some(id.as_str()).filter(|id| !id.is_empty());
         match room_label(def.id, id, None, cx) {
+            // Alone in the closed field it would be the login that ends then.
+            Some(time) if time.starts_with("until") => format!("{name} \u{b7} full {time}").into(),
             Some(left) => format!("{name} \u{b7} {left}").into(),
             None => name.clone().into(),
         }
