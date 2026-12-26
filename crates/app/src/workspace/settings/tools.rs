@@ -5,35 +5,37 @@ use gpui::{AnyElement, App, Context, Div, ElementId, Window, div, prelude::*, px
 use serde_json::{Value, json};
 use trunkr_core::agent_tools;
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::mcp_library::WITHOUT_TOOLS;
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, Size, Tip, flash, flash_refused, hsla};
+use trunkr_ui::{Button, Size, Tip, agree, flash, flash_refused, hsla};
 
 use super::rows::{
-    card, heading, icheck, irow, irow_with, note_row, off_while, row_box, seg, spot, value,
+    Line, card, heading, icheck, irow, irow_with, note_row, off_while, row_box, spot, value,
 };
-use super::{Cat, SettingsPanel, own_tools, page_failed, set_setting, setting, setting_value};
+use super::{Cat, SettingsPanel, page_failed, set_setting, setting, setting_value};
 use crate::config::keystore;
+use crate::helpers::{Program, WHY};
 use crate::workspace::agent_asks;
 
 /// An agent tool: its own name, its plain one, and what it does.
 pub(super) type Tool = (&'static str, &'static str, &'static str);
 
-/// The agent tools (#472), by what they are about. "Asks" stands where a card asks the user first
-/// whatever the setting (#621, #641: one that can act without a card has Ask and Allow instead).
+/// The agent tools (#472), by what they are about. One that can act without a card has Ask and
+/// Allow (#621, #641), the others say on their right what goes for them ([`goes_as`]).
 pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
     (
         "Panes and tabs",
         &[
-            ("run_in_pane", "Run in a pane", "Runs a command in a new pane, or in one it started."),
-            ("read_output", "Read output", "Reads the panes it started."),
-            ("name_pane", "Name its pane", "Names its own pane. Asks if you named it."),
-            ("get_context", "Where it is", "Reads its tab, project and folders."),
-            ("open_folder", "Open a folder", "Opens a folder in a new tab."),
             (
-                "close_pane",
-                "Close a pane",
-                "Closes a pane. Allow is for those it started, after a notice.",
+                "run_in_pane",
+                "Run in a pane",
+                "Runs a command in a new pane, or in one the agent opened.",
             ),
+            ("read_output", "Read output", "Reads the panes the agent opened."),
+            ("name_pane", "Name its pane", "Names the agent's own pane. Asks if you named it."),
+            ("get_context", "Where it is", "Reads the agent's tab, project and folders."),
+            ("open_folder", "Open a folder", "Opens a folder in a new tab."),
+            ("close_pane", "Close a pane", "Allow is for panes the agent opened, after a notice."),
             ("close_tab", "Close a tab", "Closes a tab, a saved one too."),
         ],
     ),
@@ -41,11 +43,7 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
         "Files and pages",
         &[
             ("open_file", "Open a file", "Shows a file at a line."),
-            (
-                "open_url",
-                "Open a page",
-                "Opens a page beside it. Allow is for pages of this computer.",
-            ),
+            ("open_url", "Open a page", "Allow is for pages of this computer. Websites ask."),
             ("read_page", "Read a page", "Reads a page's title, address and console."),
             ("page_picture", "See a page", "Gets a picture of a page."),
         ],
@@ -57,19 +55,19 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
             (
                 "create_workspace",
                 "Create a project",
-                "Creates a project or a saved tab, SSH panes too.",
+                "Creates a project or a saved tab, on a server too.",
             ),
             (
                 "switch_workspace_folder",
                 "Move the project",
-                "Moves this project to another folder.",
+                "Moves the agent's project to another folder.",
             ),
         ],
     ),
     (
         "Other agents",
         &[
-            ("hand_off", "Hand off", "Starts an agent beside it with a brief."),
+            ("hand_off", "Hand off", "Starts another agent with a brief."),
             (
                 "send_to_pane",
                 "Send to a helper",
@@ -81,27 +79,36 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
     (
         "Your servers",
         &[
-            ("ssh_run", "Run over SSH", "Runs a command on a server. Asks once per pane."),
-            ("list_ssh_profiles", "List SSH profiles", "Lists your SSH profiles, no passwords."),
-            ("test_ssh_profile", "Test an SSH login", "Logs in to a server and out. Asks."),
-            ("add_ssh_profile", "Add an SSH profile", "Adds one, no password. Always asks."),
+            ("ssh_run", "Run on a server", "Runs a command on one of your servers."),
+            ("list_ssh_profiles", "List your servers", "Reads their names, no passwords."),
+            ("test_ssh_profile", "Test a login", "Logs in to a server and out again."),
+            ("add_ssh_profile", "Add a server", "Adds one, without a password."),
             ("start_port_forward", "Start a port forward", "Switches on a port forward."),
             (
                 "stop_port_forward",
                 "Stop a port forward",
-                "Switches off a port forward. Allow is for those it started.",
+                "Allow is for those the agent switched on.",
             ),
-            ("add_port_forward", "Add a port forward", "Adds one and switches it on. Always asks."),
+            ("add_port_forward", "Add a port forward", "Adds one and switches it on."),
         ],
     ),
     (
         "Trunkr's look",
         &[
-            ("set_theme", "Switch the theme", "Switches to a theme file it wrote."),
+            ("set_theme", "Switch the theme", "Switches to a theme file the agent wrote."),
             ("window_picture", "See the window", "Gets a picture of this window."),
         ],
     ),
 ];
+
+/// What goes for a tool without a choice, on its right.
+fn goes_as(tool: &str) -> &'static str {
+    match tool {
+        agent_tools::SSH_RUN => "Asks once per pane",
+        agent_tools::TEST_SSH | agent_tools::ADD_SSH | agent_tools::ADD_FORWARD => "Always asks",
+        _ => "Always allowed",
+    }
+}
 
 /// The tools of [`TOOL_GROUPS`], one after the other.
 pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
@@ -113,40 +120,50 @@ impl SettingsPanel {
     /// one that can act without a card with Ask and Allow (#621), set for all of them on top.
     pub(super) fn render_tools(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let on = setting(cx, "agentTools", true);
+        // Without its helper nothing here works, whatever the switch says.
+        let gone = Program::Tools.not_working(cx);
+        let works = on && gone.is_none();
         // On this device only, never synced (#483).
         let settings = crate::config::settings(cx);
         let [ask, allow] = every_tool(settings);
-        let every =
-            seg("set-agent-tools-all-seg", &[("Ask", ask), ("Allow", allow)], t, |i, cx| {
-                allow_every_tool(cx, i == 1)
-            });
+        let picks = [("Ask", ask), ("Allow", allow)];
+        let every = trunkr_ui::segmented(
+            "set-agent-tools-all-seg",
+            &picks,
+            t,
+            move |i, window, cx| match (i, allow) {
+                (1, false) => ask_allow_most(window, cx),
+                (1, true) => {}
+                _ => allow_every_tool(cx, false),
+            },
+        );
         let switch = vec![
             icheck("set-agent-tools", on, |on, window, cx| match on {
                 true => set_setting(cx, "agentTools", json!(true)),
-                false => own_tools::ask_switch_off(window, cx),
+                false => ask_switch_off(window, cx),
             })
+            .line(gone.clone().map(|line| Line::wrong(line, WHY)))
             .into_any_element(),
-            off_while(on, irow("set-agent-tools-all", every, t)).into_any_element(),
+            off_while(works, irow("set-agent-tools-all", every, t)).into_any_element(),
         ];
-        let auto = || value("Automatic", t);
+        let auto = || value(if gone.is_some() { "Not working" } else { "Automatic" }, t);
         let (label, line) = match self.codex_former {
             true => ("Update", Some("Codex uses the old app")),
             false => ("Add to Codex", row_of("set-codex").desc),
         };
         let panel = cx.weak_entity();
-        let codex = Button::new("set-codex-tools", label).size(Size::Compact).on_press(
-            move |_, window, cx| {
-                match agent_asks::add_to_codex() {
-                    Ok((true, _)) => flash(window, cx, "Added: from Codex's next start"),
-                    Ok((false, _)) => flash(window, cx, "Codex has the tools already"),
-                    Err(why) => page_failed(Cat::Tools.label(), why, window, cx),
-                }
-                let _ = panel.update(cx, |panel, cx| {
-                    panel.codex_former = crate::agent_tools::codex_uses_former();
-                    cx.notify();
-                });
-            },
-        );
+        let codex = Button::new("set-codex-tools", label).size(Size::Compact);
+        let codex = codex.disabled(gone.is_some()).on_press(move |_, window, cx| {
+            match agent_asks::add_to_codex() {
+                Ok((true, _)) => flash(window, cx, "Added: from Codex's next start"),
+                Ok((false, _)) => flash(window, cx, "Codex has the tools already"),
+                Err(why) => page_failed(Cat::Tools.label(), why, window, cx),
+            }
+            let _ = panel.update(cx, |panel, cx| {
+                panel.codex_former = crate::agent_tools::codex_uses_former();
+                cx.notify();
+            });
+        });
         let agents = vec![
             irow("set-tools-claude", auto(), t),
             irow("set-tools-opencode", auto(), t),
@@ -156,7 +173,9 @@ impl SettingsPanel {
             let listed = tools.iter().filter(|(tool, ..)| tool_listed(tool));
             let rows: Vec<AnyElement> = listed.map(|tool| tool_row(*tool, settings, t)).collect();
             let some = !rows.is_empty();
-            some.then(|| div().child(heading(*title, false, t)).child(off_while(on, card(rows, t))))
+            some.then(|| {
+                div().child(heading(*title, false, t)).child(off_while(works, card(rows, t)))
+            })
         });
         // What agents ran on the user's servers (#555): after an Allow nothing else shows it.
         let log = cx.try_global::<agent_asks::SshLog>();
@@ -169,7 +188,7 @@ impl SettingsPanel {
         div()
             .child(card(switch, t))
             .child(heading("Agents", false, t))
-            .child(off_while(on, card(agents, t)))
+            .child(off_while(works, card(agents, t)))
             .children(tools)
             .child(heading("Commands they ran over SSH", false, t))
             .child(card(ran, t))
@@ -179,11 +198,14 @@ impl SettingsPanel {
 /// A tool's row: its plain name, which says on hover what agents call it, what it does, and Ask and
 /// Allow for one that can act without a card.
 fn tool_row((tool, name, line): Tool, settings: Option<&Value>, t: &ChromeTheme) -> AnyElement {
-    let choice = has_choice(tool).then(|| {
+    let choice = if has_choice(tool) {
         let yes = agent_tools::allowed(settings, tool);
         let picks = [("Ask", !yes), ("Allow", yes)];
         trunkr_ui::segmented(tool, &picks, t, move |i, w, cx| pick_tool(tool, i == 1, w, cx))
-    });
+            .into_any_element()
+    } else {
+        value(goes_as(tool), t).into_any_element()
+    };
     let called = format!("Agents call it {tool}.");
     let name = Tip::new((ElementId::from(tool), "name"), called, div().child(name));
     let label = div()
@@ -197,8 +219,7 @@ fn tool_row((tool, name, line): Tool, settings: Option<&Value>, t: &ChromeTheme)
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim)),
         );
-    let choice =
-        div().flex_none().debug_selector(move || format!("set-tool-{tool}")).children(choice);
+    let choice = div().flex_none().debug_selector(move || format!("set-tool-{tool}")).child(choice);
     spot(tool, row_box().justify_between().child(label).child(choice))
 }
 
@@ -230,7 +251,36 @@ fn ssh_ran_row(ran: &agent_asks::SshLogEntry, now_ms: u64, t: &ChromeTheme) -> A
         .into_any_element()
 }
 
-/// Whether every agent tool this build offers with Ask and Allow asks, and whether every one All
+/// Most tools' Allow, once the user agrees: it is many tools at one click.
+fn ask_allow_most(window: &mut Window, cx: &mut App) {
+    let body = "Agents then run commands in new panes, open files and folders and start other \
+        agents at once. Your servers, websites and new projects still ask.";
+    let title = "Allow most tools without asking?";
+    agree(window, cx, title, body, "Allow", "Cancel", |yes, _, cx| {
+        if yes {
+            allow_every_tool(cx, true);
+        }
+    });
+}
+
+/// Switches the agent tools off, once the user agrees.
+fn ask_switch_off(window: &mut Window, cx: &mut App) {
+    agree(
+        window,
+        cx,
+        "Switch off agent tools?",
+        WITHOUT_TOOLS,
+        "Switch off",
+        "Cancel",
+        |off, _, cx| {
+            if off {
+                set_setting(cx, "agentTools", json!(false));
+            }
+        },
+    );
+}
+
+/// Whether every agent tool this build offers with Ask and Allow asks, and whether every one Most
 /// tools' Allow reaches is allowed (#621): Ask and Allow on top, neither lit while they differ.
 /// What only its own Allow lets through counts for Ask, which sets it too, not for Allow, which
 /// leaves it (#641).
@@ -399,7 +449,7 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
         return;
     }
     let body = format!("{body} {}", agent_tools::STORED_NOTE);
-    trunkr_ui::agree(window, cx, title, body, "Allow", "Cancel", move |ok, window, cx| {
+    agree(window, cx, title, body, "Allow", "Cancel", move |ok, window, cx| {
         if !ok {
             return;
         }
@@ -412,4 +462,71 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
             None => flash_refused(window, cx, "Not allowed: no secure storage"),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::setting;
+    use crate::helpers::{Gone, Program};
+    use crate::workspace::Workspace;
+    use crate::workspace::settings::Cat;
+
+    /// #629: the agent tools go only through the question's "Switch off"; Enter and Esc keep them.
+    /// Off, the switch brings them back at once.
+    #[gpui::test]
+    fn the_agent_tools_go_only_through_the_question(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings_on(Cat::Tools, window, cx))
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            let at = cx.debug_bounds("set-agent-tools").expect("its switch").center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            draw(cx);
+        };
+        let asked = |view: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
+        };
+        let on =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| setting(cx, "agentTools", true));
+        for keep in ["enter", "escape"] {
+            toggle(cx);
+            assert_eq!(asked(&view, cx), 1, "off without a question");
+            assert!(on(cx), "off before the answer");
+            cx.simulate_keystrokes(keep);
+            cx.run_until_parked();
+            assert!(on(cx), "{keep} switched them off");
+        }
+        toggle(cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert!(!on(cx), "Switch off did not");
+        toggle(cx);
+        assert!(on(cx), "the switch did not bring them back");
+    }
+    /// Whatever its switch says: without its helper the page says the tools do not work.
+    #[gpui::test]
+    fn without_the_helper_the_page_says_so(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let mut wrong = |gone: Vec<Program>| {
+            cx.update(|window, cx| {
+                cx.set_global(Gone(gone));
+                view.update(cx, |ws, cx| ws.open_settings_on(Cat::Tools, window, cx));
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds("wrong-Agent tools").is_some()
+        };
+        assert!(!wrong(vec![]));
+        assert!(wrong(vec![Program::Tools]));
+        assert!(!wrong(vec![Program::Terminals]), "that is the Terminal page's");
+    }
 }

@@ -38,6 +38,7 @@ use trunkr_core::mcp_library::{self, FAILED, SPAWN, Server, Spawn};
 use trunkr_core::mcp_probe::Verdict;
 use zeroize::Zeroizing;
 
+use crate::helpers::{Program, missing};
 use crate::mcp_sign_in;
 
 /// Opens a secret the config holds sealed: a library server's key (#629).
@@ -684,7 +685,7 @@ pub struct CodexWritten {
 /// Trunkr's server added to Codex's config (#445), the user's own text kept. Only on the user's
 /// click: the file is Codex's. The Library's servers in it are `crate::agent_files`'.
 pub fn add_tools_to_codex() -> Result<CodexWritten, String> {
-    let helper = app_helper().ok_or("Trunkr's helper is not beside the app.")?;
+    let helper = app_helper().ok_or_else(|| missing(Program::Tools.file()))?;
     let helper = helper.to_str().ok_or("The helper's path is not plain text.")?;
     let file = codex_config_path().ok_or("No home folder to find Codex's config in.")?;
     Ok(CodexWritten { changed: write_codex(&file, helper)?, file })
