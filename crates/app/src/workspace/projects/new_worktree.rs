@@ -496,7 +496,18 @@ impl Render for NewDialog {
         let fill = |el: AnyElement| div().flex_1().min_w(px(0.0)).child(el);
         let from = match &self.from {
             Some(from) => from.clone().into_any_element(),
-            None => div().h(px(tokens::CTL_H)).into_any_element(),
+            // Its box is there at once and says what "Create" waits for.
+            None => div()
+                .h(px(tokens::CTL_H))
+                .px(px(tokens::SPACE_MD))
+                .flex()
+                .items_center()
+                .border_1()
+                .border_color(hsla(t.border_soft()))
+                .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
+                .text_color(hsla(t.text_faint))
+                .when(!self.problem.is_set(), |d| d.child("Reading branches\u{2026}"))
+                .into_any_element(),
         };
         let from = has_base.then(|| field_row("From", &t).child(fill(from)));
         // Nothing starts in a worktree that is only shown.

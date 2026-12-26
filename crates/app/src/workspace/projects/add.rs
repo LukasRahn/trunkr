@@ -27,9 +27,9 @@ use trunkr_git::agent_folder::checkout_of;
 use trunkr_git::preflight;
 use trunkr_git::service::{Disk, Git};
 use trunkr_ui::{
-    Button, ButtonVariant, CardHandle, CardOptions, Choice, ChoiceKind, DialogOptions, Problem,
-    Size, TextField, TextFieldEvent, TextFieldOptions, agree, chrome, cut_text, flash_refused,
-    hsla, open_card, open_dialog,
+    Button, ButtonVariant, CardHandle, CardOptions, Choice, ChoiceKind, DialogOptions, Size,
+    TextField, TextFieldEvent, TextFieldOptions, agree, chrome, cut_text, flash_refused, hsla,
+    open_card, open_dialog,
 };
 
 use super::clone::CloneForm;
@@ -95,7 +95,7 @@ pub(crate) fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
     let candidate = |name: String| {
         let folder = Path::new(dir).join(name);
         let repo = folder.join(".git").exists();
-        Candidate { folder: folder.to_string_lossy().into_owned(), repo }
+        Candidate { folder: folder.to_string_lossy().into_owned(), repo, added: false }
     };
     names.into_iter().map(candidate).collect()
 }
@@ -103,7 +103,7 @@ pub(crate) fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
 struct AddDialog {
     workspace: WeakEntity<Workspace>,
     /// Where the project is to run, and its folder where that is a server.
-    there: Entity<ServerFolder>,
+    server: Entity<ServerFolder>,
     field: Entity<TextField>,
     home: String,
     /// The folders to offer by name; `None` while the disk is asked.
@@ -112,10 +112,11 @@ struct AddDialog {
     selected: Option<usize>,
     /// The typed path up to the name the rows complete, while the text is a path.
     lead: Option<String>,
+    /// Whether the typed path is a folder; `None` while the disk is asked, or for no path.
+    there: Option<bool>,
     /// Counts the looks at the disk: the answer of an older one is dropped.
     seq: u64,
     checking: bool,
-    problem: Problem,
     card: Option<CardHandle>,
     _events: [Subscription; 2],
 }
@@ -129,10 +130,9 @@ impl AddDialog {
             TextFieldEvent::Changed => this.changed(cx),
             TextFieldEvent::Submit => this.submit(window, cx),
         });
-        let there = cx.new(|cx| ServerFolder::of_new(workspace.clone(), window, cx));
-        let on_there = cx.subscribe_in(&there, window, |this, _, event, window, cx| match event {
+        let server = cx.new(|cx| ServerFolder::of_new(workspace.clone(), window, cx));
+        let on_there = cx.subscribe_in(&server, window, |this, _, event, window, cx| match event {
             FolderEvent::Moved => {
-                this.problem.clear();
                 if !this.on_server(cx) {
                     window.focus(&this.field.focus_handle(cx), cx);
                 }
@@ -145,26 +145,26 @@ impl AddDialog {
             }
         });
         // Whether there is something to add is its to say.
-        cx.observe(&there, |_, _, cx| cx.notify()).detach();
+        cx.observe(&server, |_, _, cx| cx.notify()).detach();
         AddDialog {
             workspace,
-            there,
+            server,
             field,
             home: home(),
             folders: None,
             offers: Vec::new(),
             selected: None,
             lead: None,
+            there: None,
             seq: 0,
             checking: false,
-            problem: Problem::default(),
             card: None,
             _events: [events, on_there],
         }
     }
 
     fn on_server(&self, cx: &Context<Self>) -> bool {
-        self.there.read(cx).server().is_some()
+        self.server.read(cx).server().is_some()
     }
 
     fn text(&self, cx: &Context<Self>) -> String {
@@ -174,7 +174,6 @@ impl AddDialog {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.seq += 1;
         self.checking = false;
-        self.problem.clear();
         self.offer(cx);
         cx.notify();
     }
@@ -182,6 +181,7 @@ impl AddDialog {
     fn offer(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
         self.selected = None;
+        self.there = None;
         if let Some(address) = address_in(&text) {
             self.lead = None;
             self.offers = vec![Offer::Clone(address)];
@@ -203,6 +203,8 @@ impl AddDialog {
         let base = completion(text, &self.home, &self.home, WINDOWS);
         let Some(base) = base.filter(|base| !is_network_path(&base.dir)) else {
             self.lead = None;
+            // One on the network is taken as typed.
+            self.there = Some(self.typed_folder(text).is_some_and(|path| is_network_path(&path)));
             return self.offers.clear();
         };
         if self.lead.is_none() {
@@ -212,11 +214,16 @@ impl AddDialog {
         let seq = self.seq;
         let (dir, prefix) = (base.dir, base.prefix);
         let (named, begun) = (prefix.to_lowercase(), !prefix.is_empty());
-        let look = cx.background_executor().spawn(async move { subfolders(&dir, &prefix) });
+        let typed = self.typed_folder(text);
+        let look = cx.background_executor().spawn(async move {
+            let there = typed.is_some_and(|path| Path::new(&path).is_dir());
+            (subfolders(&dir, &prefix), there)
+        });
         cx.spawn(async move |this, cx| {
-            let found = look.await;
+            let (found, there) = look.await;
             let _ = this.update(cx, |this, cx| {
                 if this.seq == seq {
+                    this.there = Some(there);
                     // Behind a separator the folder typed is the one that is meant, else the one
                     // the name begins or is.
                     let is = |f: &Candidate| folder_name(&f.folder).to_lowercase() == named;
@@ -228,6 +235,11 @@ impl AddDialog {
             });
         })
         .detach();
+    }
+
+    /// The folder the path `text` names.
+    fn typed_folder(&self, text: &str) -> Option<String> {
+        resolve_folder_input(text, &self.home, &self.home, WINDOWS)
     }
 
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -256,15 +268,15 @@ impl AddDialog {
     /// Whether there is something to add.
     fn can_add(&self, cx: &Context<Self>) -> bool {
         if self.on_server(cx) {
-            return self.there.read(cx).can_take();
+            return self.server.read(cx).can_take();
         }
-        self.selected.is_some() || is_path_text(&self.text(cx), WINDOWS)
+        self.selected.is_some() || self.there == Some(true)
     }
 
     /// The marked row, else the path as it was typed.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.on_server(cx) {
-            return self.there.update(cx, |there, cx| there.take(cx));
+            return self.server.update(cx, |server, cx| server.take(cx));
         }
         if self.checking {
             return;
@@ -276,7 +288,7 @@ impl AddDialog {
         if !is_path_text(&text, WINDOWS) {
             return;
         }
-        match resolve_folder_input(&text, &self.home, &self.home, WINDOWS) {
+        match self.typed_folder(&text) {
             Some(folder) => self.check(folder, window, cx),
             None => self.refuse(cx),
         }
@@ -315,7 +327,8 @@ impl AddDialog {
     }
 
     fn refuse(&mut self, cx: &mut Context<Self>) {
-        self.problem.set(GONE);
+        self.offers.clear();
+        (self.selected, self.there) = (None, Some(false));
         cx.notify();
     }
 
@@ -369,7 +382,7 @@ impl AddDialog {
                 icons::FOLDER,
                 visible_name(&folder_name(&found.folder)),
                 visible_name(&short_path(&found.folder, &self.home, WINDOWS)),
-                found.repo.then_some("git"),
+                if found.added { Some("Already added") } else { found.repo.then_some("git") },
             ),
             Offer::Clone(to) if to.name.is_empty() => {
                 (icons::BRANCH, "Clone".to_owned(), to.address.clone(), None)
@@ -428,6 +441,7 @@ impl AddDialog {
         }
         let text = self.text(cx);
         let note = match &self.folders {
+            _ if self.there == Some(false) => GONE,
             _ if is_path_text(&text, WINDOWS) => "",
             None => "",
             Some(_) if text.trim().is_empty() => "Type a path, or try Browse\u{2026}",
@@ -469,12 +483,8 @@ impl Render for AddDialog {
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
-            .child(self.there.clone())
-            .when(here, |d| {
-                d.child(field)
-                    .child(self.list(&t, cx))
-                    .child(self.problem.line(&t).mb(px(0.0)).px(px(tokens::SPACE_SM)))
-            })
+            .child(self.server.clone())
+            .when(here, |d| d.child(field).child(self.list(&t, cx)))
             .child(
                 div()
                     .flex()

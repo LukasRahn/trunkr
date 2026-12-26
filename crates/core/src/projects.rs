@@ -27,7 +27,7 @@ mod server;
 
 pub use add::{
     Candidate, CloneAddress, OFFERED, clone_address, folder_candidates, folder_name_problem,
-    free_folder, is_path_text, matching, parent_of_newest, save_entry,
+    free_folder, is_path_text, matching, parent_of_newest, save_entry, usual_folder,
 };
 pub use server::{KEPT as KEPT_WORKTREES, last_listings, move_to_server, to_keep};
 
@@ -765,6 +765,9 @@ pub enum Trouble {
     Gone,
 }
 
+/// Why nothing of a project shows whose server's profile is not here.
+pub const NO_SERVER: &str = concat!("Its server is not set up on ", crate::here!());
+
 impl Trouble {
     /// Of checkout `at` of `project`; `missing`: this device does not have the project's folder, or
     /// does not know its server.
@@ -808,8 +811,8 @@ impl Trouble {
     /// Why, for the tooltip. `tabs`: the row still has open ones.
     pub fn tip(self, folder: &str, tabs: bool) -> String {
         match self {
-            Trouble::Missing => format!("{folder} is not on this PC"),
-            Trouble::NoServer => "Server not on this device".into(),
+            Trouble::Missing => format!("{folder} is not on {}", crate::here!()),
+            Trouble::NoServer => NO_SERVER.into(),
             Trouble::NotThere => format!("{folder} is not on the server"),
             Trouble::Untrusted => "A repository can make git run its own commands.".into(),
             Trouble::Unsafe => "This repository's git files point outside it".into(),
@@ -989,7 +992,7 @@ mod tests {
             assert_eq!(topic_name(title).as_deref(), want, "{title:?}");
         }
         let long = topic_name("Rework how the settings of a project are saved and read").unwrap();
-        assert!(long.chars().count() <= 32 && long.starts_with("Rework how the"), "{long}");
+        assert_eq!(long, "Rework how the settings of a project are saved");
     }
 
     #[test]
