@@ -6,9 +6,9 @@
 //!
 //! A message never covers what the user works with. Over the panes they stand in one column at the
 //! top right under the tab strip ([`Workspace::column_top`]). On a page, over Settings or a dialog,
-//! and where the column would lie on the row somebody types in ([`Workspace::typing_rows`]), there
-//! is one line in the title bar, left of the bell ([`Workspace::message_line`]); without the room
-//! for that the bell alone lights up.
+//! and where the column would lie on the row somebody types in ([`Workspace::typing_rows`]) or finds
+//! no place beside the agents' questions, there is one line in the title bar, left of the bell
+//! ([`Workspace::message_line`]); without the room for that the bell alone lights up.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -555,8 +555,8 @@ impl Workspace {
     }
 
     /// The messages in their column, the newest last, as many as there is room for beside the
-    /// questions that stand there too. Where they would lie on a row somebody types in the newest
-    /// is a line in the title bar.
+    /// questions that stand there too. Where they would lie on a row somebody types in, or under the
+    /// questions, the newest is a line in the title bar.
     fn messages_in_column(
         &mut self,
         t: &ChromeTheme,
@@ -578,7 +578,9 @@ impl Workspace {
         if ids.is_empty() {
             return None;
         }
-        let (top, waits) = self.messages_top(left, wide, pointed, window, cx);
+        let Some((top, waits)) = self.messages_top(left, wide, pointed, window, cx) else {
+            return self.message_in_line(t, window, cx);
+        };
         let high = self.messages.column.borrow().high();
         let lies = Bounds::new(gpui::point(px(left), px(top)), gpui::size(px(wide), px(high)));
         let covers = |rows: &[Bounds<Pixels>]| rows.iter().any(|row| row.intersects(&lies));
@@ -1095,7 +1097,8 @@ impl Workspace {
 
     /// How far down the messages stand: where their column begins ([`Self::column_top`]), under the
     /// agents' questions and the update card. While the pointer is over them they stay where they
-    /// are; whether they stand elsewhere once it left.
+    /// are; whether they stand elsewhere once it left. `None` where those leave them no place: one
+    /// would hide the other.
     fn messages_top(
         &self,
         left: f32,
@@ -1103,7 +1106,7 @@ impl Workspace {
         pointed: bool,
         window: &Window,
         cx: &App,
-    ) -> (f32, bool) {
+    ) -> Option<(f32, bool)> {
         let asks = self.asks_at_panes().chain(self.asks_stack_at());
         let there = asks.chain(self.update_notice_at(cx)).filter(|b| {
             !b.is_empty() && f32::from(b.left()) < left + wide && f32::from(b.right()) > left
@@ -1113,11 +1116,13 @@ impl Workspace {
         let from = self.column_top(left, left + wide, window, cx);
         let high = self.messages.column.borrow().high();
         let floor = f32::from(window.viewport_size().height) - EDGE;
-        let wants = free_top(from, high, floor, &taken).unwrap_or(from);
+        // With nothing there the window alone is too low: they begin where they always do.
+        let begins = || clear(from, high, &taken).then_some(from);
+        let wants = free_top(from, high, floor, &taken).or_else(begins);
         let stays = self.messages.top.get().filter(|&top| pointed && clear(top, high, &taken));
-        let top = stays.unwrap_or(wants);
+        let top = stays.or(wants)?;
         self.messages.top.set(Some(top));
-        (top, top != wants || self.messages.column.borrow().holds_room())
+        Some((top, wants != Some(top) || self.messages.column.borrow().holds_room()))
     }
 
     /// The panes whose agent needs the user, the one that has waited longest first.

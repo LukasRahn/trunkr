@@ -10236,6 +10236,49 @@ steps"
         assert!(heard.try_recv().is_ok_and(|o| !o.is_error));
     }
 
+    /// WHEN the questions at the top right leave no room under them for the line of such a notice
+    /// THEN that is in the title bar, never under them, and its Cancel keeps the pane. WHEN the bar
+    /// has no room either THEN no time runs.
+    #[gpui::test]
+    fn a_notice_without_room_under_the_questions_is_in_the_title_bar(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        cx.simulate_resize(gpui::size(px(1280.0), px(600.0)));
+        let helpers = [run_by(&view, 1, here.path(), cx), run_by(&view, 1, here.path(), cx)];
+        change(&view, cx, |ws, window, cx| {
+            // Short names, which the title bar has the room for.
+            for (id, name) in [(1, "A"), (helpers[0].0, "B"), (helpers[1].0, "C")] {
+                assert!(ws.tabs.rename_by(id, name, "agent", None));
+            }
+            // Pane 2 has ended: nobody types where the messages stand.
+            ws.activate(2, window, cx);
+            ws.maximized.insert(2);
+        });
+        let kept = |id: u64, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).panes.contains_key(&id))
+        };
+        let heard = asked(&view, close_of(1, &helpers[0].1), cx);
+        let (line, _) = line_of_1(&view, cx).expect("nothing says that it closes");
+        assert!(cx.debug_bounds("message-0").is_some(), "it has the room beside the panes");
+        // Panes on no tab: their cards are in the stack.
+        change(&view, cx, |ws, _, cx| (21..=24).for_each(|p| ws.put_card(p, question(), None, cx)));
+        assert_eq!(line_of_1(&view, cx).map(|(id, _)| id), Some(line));
+        assert!(cx.debug_bounds("message-0").is_none(), "under the questions");
+        let bar = cx.debug_bounds("message-line").expect("not in the title bar");
+        assert!(bar.bottom() <= px(crate::window_chrome::TITLE_BAR_HEIGHT));
+        std::thread::sleep(ASK_GUARD);
+        let cancel = format!("button:message-action-{line}").leak();
+        super::super::pulse::tests::click_on(cancel, cx);
+        assert_eq!(heard.try_recv(), Ok(Outcome::ok(KEPT_BY_USER)));
+        assert!(kept(helpers[0].0, cx), "it closed");
+        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
+        let heard = asked(&view, close_of(1, &helpers[1].1), cx);
+        assert_eq!(told(&view, 1, cx), None);
+        notice_time(CLOSE_NOTICE * 2, cx);
+        assert!(kept(helpers[1].0, cx) && heard.try_recv().is_err(), "it closed unseen");
+    }
+
     /// #951, #680: a notice counts only while all of it is on screen and all of its text was, as
     /// a click's yes takes: a card the stack shows only the top of, or a command whose end was
     /// never on screen, closes nothing.
