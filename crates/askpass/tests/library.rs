@@ -141,9 +141,9 @@ fn a_kept_panes_server_starts_and_gets_no_variable_of_either_set() {
 }
 
 /// A repository decides nothing of what npx runs for a list's server: npx takes an empty folder for
-/// the project's, and starts outside a folder that brings a `node` along. Nor does such a server get
-/// the key of the agent's account, unless the user entered one for it. The user's own command stays
-/// as it is.
+/// the project's, and starts outside a folder that brings a `node` along. Nor does such a server
+/// get the key of the agent's account, unless the user entered one for it. The user's own command
+/// stays as it is.
 #[test]
 fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let dir = tempfile::tempdir().unwrap();

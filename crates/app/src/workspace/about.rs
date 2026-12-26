@@ -77,9 +77,9 @@ impl Workspace {
         }))
     }
 
-    /// An agent saved `text` as the About of `id` (`name`), over `before`. Every agent started there
-    /// from now on hears it, so the user is told: a click shows the About, and Undo brings `before`
-    /// back while it is still what that agent saved.
+    /// An agent saved `text` as the About of `id` (`name`), over `before`. Every agent started
+    /// there from now on hears it, so the user is told: a click shows the About, and Undo brings
+    /// `before` back while it is still what that agent saved.
     pub(super) fn say_about_changed(
         &mut self,
         id: String,
