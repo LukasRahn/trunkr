@@ -112,7 +112,7 @@ use trunkr_core::timers::{EscPair, EscPress};
 use trunkr_core::tree::{self, Node};
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::with_agent_sessions;
+use trunkr_pulse::agent_session::{Thread, with_agent_sessions};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
@@ -1862,25 +1862,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_pane_on(id, launch, None, window, cx);
+        let waits = self.panes.get(&id).and_then(|pane| pane.agent.waits.clone());
+        self.start_pane_on(id, launch, None, waits, window, cx);
     }
 
-    /// [`Self::start_pane`]; with `on` its agent goes on with a conversation.
+    /// [`Self::start_pane`]; with `on` its agent goes on with a conversation, else with the one that
+    /// `waits`: whoever takes the old pane out first hands on what waited there.
     fn start_pane_on(
         &mut self,
         id: PaneId,
         mut launch: PaneLaunch,
         on: Option<failover::Continue>,
+        waits: Option<Thread>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.no_shell(id) {
             return;
         }
-        // A conversation that waited in the pane, or the one it is to go on with.
         let waited = match &on {
             Some(on) => on.waits(),
-            None => self.panes.get(&id).and_then(|pane| pane.agent.waits.clone()),
+            None => waits,
         };
         let again = on.is_none();
         // Whatever starts here, no other start is waited for any more.
