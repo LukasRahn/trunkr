@@ -7,7 +7,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::projects::{Trouble, label};
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, MenuItem, cut_text, hsla, menu_anchor, open_dropdown,
+    Align, Button, ButtonVariant, MenuFamily, cut_text, hsla, menu_anchor, open_dropdown,
 };
 
 use super::{on_disk, shown_folder};
@@ -64,10 +64,7 @@ impl Workspace {
                 .variant(ButtonVariant::Primary)
                 .on_press(cx.listener(move |ws, _, window, cx| {
                     let items = ws.agent_items(Some(&agent), cx);
-                    if !items
-                        .iter()
-                        .any(|item| matches!(item, MenuItem::Item { disabled: false, .. }))
-                    {
+                    if items.is_empty() {
                         return trunkr_ui::flash_refused(window, cx, "No agents found");
                     }
                     let at = window.mouse_position();
