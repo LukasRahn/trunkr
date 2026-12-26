@@ -1,29 +1,30 @@
 //! The strip over the panes: a chip for each tab of the checkout the user is in (the tabs of no
 //! project while one of those is in front), then the documents opened there, and at the right end ＋
 //! with the menu of what else a tab can be. It is there with one tab too, and without any, so ＋
-//! never moves. Chips that do not fit go into one `+N` menu.
+//! never moves. A chip is as wide as its name while there is room; those that do not fit go into one
+//! `+N` menu.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, MouseButton, MouseDownEvent, Pixels,
-    Point, Stateful, Window, div, prelude::*, px,
+    Point, SharedString, Stateful, TextRun, Window, div, font, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::doc_tabs::{DocKind, DocRow};
-use trunkr_core::header_fit::{self, CHIP_MAX, CHIP_MIN, GAP};
+use trunkr_core::header_fit::{self, GAP};
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{PaneId, panes};
-use trunkr_core::sftp::visible_name;
 use trunkr_pulse::state::roll_up;
 use trunkr_ui::{
-    Align, MenuFamily, MenuItem, Tip, cut_text, hsla, menu_anchor, open_dropdown, open_menu,
+    Align, MenuFamily, MenuItem, Tip, hsla, menu_anchor, open_dropdown, open_menu, ui_font,
 };
 
 use super::block_pane::stays;
 use super::pulse::mark_shape;
 use super::sidebar::{
-    BUTTON, DraggedTab, ROW, hover_on, item, nav_button, row_button, swap, tab_fill,
+    BUTTON, Cut, DraggedTab, END as BEHIND, MARK_ROOM, ROW, Said, body, hover_on, item, name,
+    nav_button, row_button, says, tab_fill,
 };
-use super::{EditWorkspace, NewTab, PaneDrag, Renamed, Workspace};
+use super::{EditWorkspace, NewTab, PaneDrag, RenameAt, Renamed, Workspace};
 use crate::config::AppConfig;
 use crate::icons::{self, icon};
 
@@ -36,6 +37,16 @@ const ARROW: f32 = 18.0;
 
 /// What the strip's right end takes: ＋ and the arrow, with the gap before each.
 const END: f32 = CHIP_H + ARROW + 2.0 * GAP;
+
+/// Between a chip's icon and its name.
+const ICON_GAP: f32 = 6.0;
+
+/// The icons a tab's chip has before its name, and a document's.
+const SIGN: f32 = 12.0;
+const DOC_ICON: f32 = 14.0;
+
+/// A chip's width while its name is typed.
+const FIELD: f32 = 200.0;
 
 /// One chip of the strip.
 #[derive(Clone)]
@@ -70,8 +81,36 @@ impl Workspace {
         tabs.chain(docs.into_iter().map(Chip::Doc)).collect()
     }
 
+    /// How wide `chip` is with its whole name.
+    fn chip_width(&self, chip: &Chip, window: &Window, cx: &App) -> f32 {
+        let (icons, text) = match chip {
+            Chip::Tab { index, .. } if self.renamed_in_chip(*index).is_some() => return FIELD,
+            Chip::Tab { index, .. } => {
+                let signs = self.tab_signs(*index).count() as f32;
+                (signs * (SIGN + ICON_GAP), self.tab_label(*index, cx))
+            }
+            Chip::Doc(doc) => (DOC_ICON + ICON_GAP, SharedString::from(doc.info.title.clone())),
+        };
+        let text = SharedString::from(text.lines().next().unwrap_or_default().to_owned());
+        let run = TextRun {
+            len: text.len(),
+            font: font(ui_font()),
+            color: Default::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(text, px(tokens::UI_FONT_MD), &[run], None);
+        tokens::SPACE_MD + icons + f32::from(shaped.width).ceil() + 1.0 + MARK_ROOM + BEHIND
+    }
+
     /// The strip, as wide as the body has it.
-    pub(super) fn render_tab_strip(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_tab_strip(
+        &self,
+        t: &ChromeTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let style = crate::theme::style(cx);
         let filled = style.ground.is_some() || style.background.is_some();
         let t = &crate::theme::over_fill(t, filled);
@@ -80,15 +119,24 @@ impl Workspace {
             Chip::Tab { index, .. } => self.is_front_tab(*index),
             Chip::Doc(doc) => doc.active,
         });
-        let fit = header_fit::chips(chips.len(), self.strip_width - END);
-        let drawn = header_fit::drawn(chips.len(), fit, front);
+        let wants: Vec<f32> = chips.iter().map(|chip| self.chip_width(chip, window, cx)).collect();
+        let spare = BUTTON + tokens::SPACE_XS;
+        let fit = header_fit::chips(&wants, front, spare, self.strip_width - END);
         let (mut shown, mut folded) = (Vec::new(), Vec::new());
         for (i, chip) in chips.into_iter().enumerate() {
-            match chip {
-                chip if !drawn.contains(&i) => folded.push(chip),
-                Chip::Tab { index, first } => shown.push(self.tab_chip(index, first, t, cx)),
-                Chip::Doc(doc) => shown.push(self.doc_chip(&doc, t, cx)),
-            }
+            let width = fit.iter().find(|(shown, _)| *shown == i).map(|(_, width)| px(*width));
+            shown.push(match (width, chip) {
+                (None, chip) => {
+                    folded.push(chip);
+                    continue;
+                }
+                (Some(width), Chip::Tab { index, first }) => {
+                    self.tab_chip(index, first, t, cx).w(width).flex_none().into_any_element()
+                }
+                (Some(width), Chip::Doc(doc)) => {
+                    self.doc_chip(&doc, t, cx).w(width).flex_none().into_any_element()
+                }
+            });
         }
         let more = (!folded.is_empty()).then(|| self.more_chip(folded, t, cx));
         let free = div().relative().flex_1().h_full();
@@ -126,57 +174,55 @@ impl Workspace {
             .child(Tip::new("strip-menu-tip", "New agent, browser, SSH\u{2026}", arrow).flex_none())
     }
 
-    /// A tab's chip: its title, its panes' most urgent state, and × in that one's place while the
-    /// mouse is on it. A saved tab says so with a bookmark, one whose panes are all out in windows
-    /// of their own with a window.
+    /// What a tab's chip shows of it before its name, each with its words: a bookmark on a saved one,
+    /// a window where its panes are all out in windows of their own, a split where it has several.
+    fn tab_signs(&self, index: usize) -> impl Iterator<Item = (&'static [u8], &'static str)> {
+        let own = self.panes_in_tab(index);
+        let saved = self.tabs.tab(index).is_some_and(|tab| tab.workspace_id.is_some());
+        let out = own.iter().all(|pane| self.detached.panes.contains_key(pane));
+        let signs = [
+            saved.then_some((icons::SAVED, "Saved tab")),
+            out.then_some((icons::WINDOW, super::tearoff::ALL_OUT)),
+            (!out && own.len() > 1).then_some((icons::SPLIT, "")),
+        ];
+        signs.into_iter().flatten()
+    }
+
+    /// The field over the name of tab `index`, while it is up in its chip.
+    fn renamed_in_chip(&self, index: usize) -> Option<AnyElement> {
+        let rename = self.renaming.as_ref().filter(|rename| rename.at == RenameAt::Strip)?;
+        let Renamed::Tab(pane) = rename.what else { return None };
+        let here = self.tab_index_of_pane(pane) == Some(index);
+        let field = || div().flex_1().min_w(px(0.0)).child(rename.field.clone());
+        here.then(|| field().into_any_element())
+    }
+
+    /// A tab's chip: its signs, its name, its panes' most urgent state, and × before that while the
+    /// mouse is on it.
     fn tab_chip(
         &self,
         index: usize,
         first: PaneId,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Tip {
         let active = self.is_front_tab(index);
         let own = self.panes_in_tab(index);
         let fill = tab_fill(active, t, cx);
         let title = self.tab_label(index, cx);
-        let glyph = |glyph| icon(glyph, 12.0).flex_none().text_color(hsla(t.text_faint));
-        let saved = self.tabs.tab(index).is_some_and(|tab| tab.workspace_id.is_some()).then(|| {
-            let project = self.spot_of_tab(index).and_then(|at| self.projects.built.get(at.0));
-            let says = match project {
-                Some(project) => format!("Saved in {}", visible_name(&project.name)),
-                None => "Saved tab".to_owned(),
-            };
-            Tip::new(("tab-chip-saved", index), says, glyph(icons::SAVED))
-                .flex_none()
-                .into_any_element()
+        let signs: Vec<_> = self.tab_signs(index).collect();
+        let cut = Cut::default();
+        let mut tip = vec![Said::cut(title.clone(), &cut)];
+        if own.len() > 1 {
+            let panes = own.iter().map(|&pane| self.pane_label(pane, cx)).collect::<Vec<_>>();
+            tip.push(Said::always(panes.join(", ")));
+        }
+        tip.extend(
+            signs.iter().filter(|(_, word)| !word.is_empty()).map(|&(_, w)| Said::always(w)),
+        );
+        let signs = signs.into_iter().map(|(glyph, _)| {
+            icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint)).into_any_element()
         });
-        let out = own.iter().all(|pane| self.detached.panes.contains_key(pane));
-        let out = out.then(|| {
-            Tip::new(("tab-chip-out", index), super::tearoff::ALL_OUT, glyph(icons::WINDOW))
-                .flex_none()
-        });
-        let renamed = self.renaming.as_ref().filter(|rename| match rename.what {
-            Renamed::Tab(pane) => rename.in_strip && own.contains(&pane),
-            Renamed::Pane(_) => false,
-        });
-        let name = match renamed {
-            Some(rename) => {
-                div().flex_1().min_w(px(0.0)).child(rename.field.clone()).into_any_element()
-            }
-            None => div()
-                .id(("tab-chip-title", index))
-                .flex_auto()
-                .min_w(px(0.0))
-                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    if e.click_count() == 2 {
-                        cx.stop_propagation();
-                        this.rename_in_strip(first, window, cx);
-                    }
-                }))
-                .child(cut_text(("tab-chip-name", index), title.clone()))
-                .into_any_element(),
-        };
         let close = row_button(("close-chip", index), icons::CLOSE, t)
             .debug_selector(move || format!("close-chip-{index}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -184,13 +230,21 @@ impl Workspace {
                 this.close_tab_of(first, window, cx);
             }));
         let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
-        // Where the × comes, nearer to its own name than to the next chip's.
-        let rest = div().flex().items_center().justify_center().w(px(BUTTON)).children(mark);
+        let name = self.renamed_in_chip(index).unwrap_or_else(|| {
+            let label = |_| name(title.clone(), &cut, false, t);
+            body(label, false, None, Some(close), mark)
+                .id(("tab-chip-title", index))
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    if e.click_count() == 2 {
+                        cx.stop_propagation();
+                        this.rename_in_strip(first, window, cx);
+                    }
+                }))
+                .into_any_element()
+        });
         let hover = hover_on(fill, t);
-        chip_box(("tab-chip", index), active, t, cx)
+        let chip = chip_box(("tab-chip", index), active, t, cx)
             .debug_selector(move || format!("tab-chip-{index}"))
-            // As wide as a chip gets while its name is typed.
-            .when(renamed.is_some(), |d| d.w(px(CHIP_MAX)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.show_tab_of(first, window, cx);
             }))
@@ -229,17 +283,15 @@ impl Workspace {
                     if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
                 },
             )
-            .children(saved)
-            .children(out)
-            .child(name)
-            .child(swap(BUTTON, rest, close))
-            .into_any_element()
+            .children(signs)
+            .child(name);
+        Tip::made(("tab-chip-tip", index), chip.w_full(), says(tip))
     }
 
     /// An open document (#1215): a click brings it in front of the panes, × closes it (its panel
     /// asks first about unsaved changes). It is a file or a note, no set of panes: nothing to
     /// rename and nothing to drag.
-    fn doc_chip(&self, doc: &DocRow, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn doc_chip(&self, doc: &DocRow, t: &ChromeTheme, cx: &mut Context<Self>) -> Tip {
         let kind = doc.kind;
         let (key, glyph) = match kind {
             DocKind::File => (0usize, icons::FILE),
@@ -252,14 +304,9 @@ impl Workspace {
                 this.close_doc(kind, window, cx);
             },
         ));
-        // Its path.
-        let name = Tip::new(("doc-chip-name", key), doc.info.tip.clone(), doc.info.title.clone())
-            .flex_auto()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis();
-        chip_box(("doc-chip", key), doc.active, t, cx)
+        let title = SharedString::from(doc.info.title.clone());
+        let label = |_| name(title.clone(), &Cut::default(), false, t);
+        let chip = chip_box(("doc-chip", key), doc.active, t, cx)
             .debug_selector(move || format!("doc-chip-{key}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.show_doc(kind, window, cx);
@@ -269,10 +316,10 @@ impl Workspace {
                     this.close_doc(kind, window, cx);
                 }
             }))
-            .child(icon(glyph, 14.0).flex_none().text_color(hsla(t.text_faint)))
-            .child(name)
-            .child(swap(BUTTON, div(), close))
-            .into_any_element()
+            .child(icon(glyph, DOC_ICON).flex_none().text_color(hsla(t.text_faint)))
+            .child(body(label, false, None, Some(close), None));
+        // Its path.
+        Tip::new(("doc-chip-tip", key), doc.info.tip.clone(), chip.w_full())
     }
 
     /// `+N`: the chips that do not fit, in a menu, with the most urgent state of what is in them.
@@ -286,7 +333,6 @@ impl Workspace {
         let label = format!("+{}", folded.len());
         let chip = chip_box("more-chip", false, t, cx)
             .debug_selector(|| "more-chip".into())
-            .min_w(px(0.0))
             .w(px(header_fit::MORE))
             .justify_center()
             .child(menu_anchor(Align::Left))
@@ -337,7 +383,7 @@ impl Workspace {
         }
         self.begin_rename_tab(pane, window, cx);
         if let Some(rename) = &mut self.renaming {
-            rename.in_strip = true;
+            rename.at = RenameAt::Strip;
         }
     }
 
@@ -408,8 +454,7 @@ impl Workspace {
     }
 }
 
-/// A chip's box: raised while it is the one in front. The chips give way together
-/// down to their least width.
+/// A chip's box: raised while it is the one in front.
 fn chip_box(id: impl Into<ElementId>, active: bool, t: &ChromeTheme, cx: &App) -> Stateful<Div> {
     let fill = tab_fill(active, t, cx);
     let tint = hover_on(fill, t);
@@ -419,12 +464,10 @@ fn chip_box(id: impl Into<ElementId>, active: bool, t: &ChromeTheme, cx: &App) -
         .relative()
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .min_w(px(CHIP_MIN))
-        .max_w(px(CHIP_MAX))
+        .gap(px(ICON_GAP))
         .h(px(CHIP_H))
         .pl(px(tokens::SPACE_MD))
-        .pr(px(tokens::SPACE_XS))
+        .pr(px(BEHIND))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .cursor_pointer()
         .whitespace_nowrap()
