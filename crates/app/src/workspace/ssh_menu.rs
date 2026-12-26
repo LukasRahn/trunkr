@@ -34,7 +34,7 @@ impl Workspace {
         self.open_tab_at(launch, self.chosen_place(), window, cx);
     }
 
-    /// The rows of the pane's target list, and whether "All SSH targets…" follows them.
+    /// The rows of the pane's target list, and whether "All servers…" follows them.
     fn ssh_choices(&self, pane: PaneId, cx: &Context<Self>) -> Option<(Vec<MenuChoice>, bool)> {
         let p = self.panes.get(&pane)?;
         let profiles = crate::config::list(cx, "sshProfiles");
@@ -90,8 +90,8 @@ impl Workspace {
                 let all = move |window: &mut Window, cx: &mut gpui::App| {
                     let _ = this.update(cx, |ws, cx| ws.toggle_picker("@", Some(pane), window, cx));
                 };
-                let tip = "Search every SSH profile and the servers in ~/.ssh/config";
-                items.push(MenuItem::item("All SSH targets\u{2026}", all).tip(tip));
+                let tip = "Those from Settings and from your SSH config";
+                items.push(MenuItem::item("All servers\u{2026}", all).tip(tip));
             }
         }
         // An SSH pane runs no local shell: a pick there would change nothing.
@@ -100,7 +100,13 @@ impl Workspace {
                 items.push(MenuItem::Separator);
             }
             items.push(MenuItem::Caption("Shell".into()));
-            for (kind, name, current) in shell_choices(p.launch.shell.as_deref(), cfg!(windows)) {
+            // What a pane without a pick of its own runs, and who says so.
+            let project = self.workspace_launch(pane, cx);
+            let kind = self.launcher.shell_kind(&PaneLaunch::default(), &project);
+            let says = if project.shell.is_some() { "its project" } else { "Settings" };
+            let unset = format!("As in {says} ({})", self.launcher.shell_name(kind));
+            let shells = shell_choices(p.launch.shell.as_deref(), unset, cfg!(windows));
+            for (kind, name, current) in shells {
                 let this = this.clone();
                 let pick = move |window: &mut Window, cx: &mut gpui::App| {
                     let kind = kind.clone();
@@ -124,7 +130,7 @@ impl Workspace {
                 let target = Some(crate::sftp::Host { to, label, folder: None });
                 let _ = this.update(cx, |ws, cx| ws.open_sftp_to(target, window, cx));
             };
-            let tip = "Open the SFTP browser on this pane\u{2019}s SSH target";
+            let tip = "The files on this pane\u{2019}s server";
             items.push(MenuItem::Separator);
             items.push(MenuItem::item("SFTP browser", browse).tip(tip));
         }

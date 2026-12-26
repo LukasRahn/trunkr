@@ -48,7 +48,7 @@ const NO_TMUX_MARKER: &str = "trunkr:no-tmux";
 
 /// What a refused unknown host key turns into: a pane's connect is where that key is accepted.
 pub const HOST_KEY_HINT: &str =
-    "Host key verification failed. Open this profile in a pane once to accept the host key.";
+    "This server's key is not known here yet. Open a terminal on it once to accept it.";
 
 /// What a refused changed host key turns into: no pane accepts that one (#706). An agent reads it
 /// too, so it names no way around the warning: someone may be posing as the server.

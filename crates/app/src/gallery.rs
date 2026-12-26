@@ -7,6 +7,7 @@ use gpui::{
     actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_ui::icons;
 use trunkr_ui::{
     Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, ForcedState, IconButton,
@@ -239,7 +240,7 @@ impl Gallery {
             MenuItem::submenu(
                 "Hand off",
                 vec![
-                    MenuItem::item("System", |_, _| {}).current(false),
+                    MenuItem::item(OWN_LOGIN, |_, _| {}).current(false),
                     MenuItem::item("Work", |_, _| {}).current(true),
                     MenuItem::item("Personal", |_, _| {}).current(false),
                 ],

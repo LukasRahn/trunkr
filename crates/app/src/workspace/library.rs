@@ -13,6 +13,7 @@ mod detail;
 mod dialogs;
 mod installed;
 mod items;
+mod marked;
 mod restart;
 mod scope;
 mod sign_in;
@@ -29,15 +30,17 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
+use trunkr_core::home::NavKey;
 use trunkr_core::library_items::{Installed, Item, Kind};
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_import::{merged, own_entries};
 use trunkr_core::mcp_library::{Entry, Server};
 use trunkr_core::mcp_registry;
+use trunkr_ui::text_input_actions::{Down, Left, Right, Up};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, FieldLook, MenuFamily, MenuItem, ScrollArea, Size, TextField,
-    TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, hsla, menu_anchor, mono_font,
-    open_dropdown, segmented, ui_font,
+    Align, Button, ButtonVariant, FieldLook, HoverLook, MenuFamily, MenuItem, ScrollArea, Size,
+    TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, hsla, menu_anchor,
+    mono_font, open_dropdown, segmented, tabbing, ui_font,
 };
 
 pub(super) use self::items::size_of;
@@ -46,6 +49,7 @@ use self::restart::Stock;
 use self::scope::Place;
 use super::Workspace;
 use crate::config::AppConfig;
+use crate::helpers::Program;
 use crate::icons::icon;
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
@@ -116,7 +120,7 @@ impl Part {
     fn label(self) -> &'static str {
         match self {
             Part::Installed => "Installed",
-            Part::Servers => "Servers",
+            Part::Servers => "MCP servers",
             Part::Skills => "Skills",
             Part::Plugins => "Plugins",
         }
@@ -196,6 +200,18 @@ pub(super) struct LibraryPage {
     ask: Ask,
     /// The question on its way: a newer search drops it.
     _asking: Option<Task<()>>,
+    /// The registry's servers show: folded away until the user asks for them.
+    registry_open: bool,
+    /// What the arrows went to, by its box's name; without one Enter takes the first a search
+    /// found.
+    marked: Option<String>,
+    /// The arrows moved the mark since something was typed: ←→ are the mark's then, not the caret's.
+    moved: bool,
+    /// The marked one is to scroll into view once it is drawn.
+    reveal: bool,
+    /// What is marked and why Trunkr's servers do not run, as the page is drawn now.
+    lit: Option<String>,
+    lost: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -213,11 +229,13 @@ impl LibraryPage {
             cx.subscribe_in(&search, window, |page, _, e: &TextFieldEvent, window, cx| match e {
                 TextFieldEvent::Changed => {
                     page.limit = SHOWN;
+                    page.registry_open &= !page.query(cx).is_empty();
+                    page.unmark();
                     page.scroll.set_offset(Point::default());
                     page.ask_registry(cx);
                     cx.notify();
                 }
-                TextFieldEvent::Submit => page.take_first(window, cx),
+                TextFieldEvent::Submit => page.take_marked(window, cx),
             }),
             // An install, a removal, a switch; here or in another window.
             cx.observe_global::<AppConfig>(|page, cx| {
@@ -250,6 +268,12 @@ impl LibraryPage {
             registry: Registry::default(),
             ask: app::ask_registry,
             _asking: None,
+            registry_open: false,
+            marked: None,
+            moved: false,
+            reveal: false,
+            lit: None,
+            lost: None,
             _subscriptions: subscriptions,
         }
     }
@@ -271,11 +295,19 @@ impl LibraryPage {
     fn go(&mut self, part: Part, cx: &mut Context<Self>) {
         if self.part != part {
             (self.part, self.category, self.limit) = (part, None, SHOWN);
+            self.registry_open = false;
             self.scroll.set_offset(Point::default());
         }
+        self.unmark();
         self.detail = None;
         self.ask_registry(cx);
         cx.notify();
+    }
+
+    /// A click on `part`: it shows, and the keyboard is in the search, wherever the click was.
+    fn turn_to(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(part, cx);
+        window.focus(&self.search.focus_handle(cx), cx);
     }
 
     /// "Library…" of a project: what is installed, with a tick for all it gets.
@@ -366,21 +398,6 @@ impl LibraryPage {
         }));
     }
 
-    /// Enter in the search: the first entry it found, as a click on it.
-    fn take_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.query(cx).is_empty() {
-            return;
-        }
-        if self.part == Part::Installed
-            && let Some(first) = self.installed_found(cx).into_iter().next()
-        {
-            return self.open(first, cx);
-        }
-        if let Some(first) = self.offers(1, cx).into_iter().next() {
-            self.take(&first, window, cx);
-        }
-    }
-
     /// Esc: back from an entry's details, else the search empties, else the page goes.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key != "escape" || e.keystroke.modifiers.modified() {
@@ -459,20 +476,20 @@ impl LibraryPage {
     /// The project the entries are ticked for, while it is there.
     fn project_place(&self, cx: &App) -> Option<Place> {
         let ids = self.project.as_ref()?;
-        let own = |place: &Place| place.ids.iter().any(|id| ids.contains(id));
+        let own = |place: &Place| !place.on_server && place.ids.iter().any(|id| ids.contains(id));
         self.places(cx).into_iter().find(own)
     }
 
     /// The menu of the "Add" button.
     fn add_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.weak_entity();
-        let custom = MenuItem::item("Custom server\u{2026}", move |window, cx| {
+        let custom = MenuItem::item("Custom MCP server\u{2026}", move |window, cx| {
             let _ = page.update(cx, |page, cx| page.ask_custom(window, cx));
         });
-        let import = MenuItem::item("Import\u{2026}", dialogs::ask_import);
+        let import = MenuItem::item("Import MCP servers\u{2026}", dialogs::ask_import);
         let items = vec![
             custom.tip("A command or an address of your own"),
-            import.tip("The servers other apps have here: Claude Code, Codex, Cursor and more"),
+            import.tip("What other apps have here: Claude Code, Codex, Cursor and more"),
         ];
         open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), items);
     }
@@ -503,9 +520,8 @@ impl Focusable for LibraryPage {
 impl Render for LibraryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let narrow = self.width < NARROW;
-        let pad = if narrow { PAD_NARROW } else { PAD };
-        let inner = self.width.min(COLUMN + 2.0 * pad) - 2.0 * pad;
+        let (narrow, inner) = (self.width < NARROW, self.inner());
+        (self.lit, self.lost) = (self.mark(cx), Program::Tools.not_working(cx));
         if self.project.is_some() && self.project_place(cx).is_none() {
             self.project = None;
         }
@@ -518,6 +534,10 @@ impl Render for LibraryPage {
             .track_focus(&self.focus)
             .key_context("Library")
             .on_key_down(cx.listener(Self::key_down))
+            .capture_action(cx.listener(|page, _: &Up, _, cx| page.arrow(NavKey::Up, cx)))
+            .capture_action(cx.listener(|page, _: &Down, _, cx| page.arrow(NavKey::Down, cx)))
+            .capture_action(cx.listener(|page, _: &Left, _, cx| page.arrow(NavKey::Left, cx)))
+            .capture_action(cx.listener(|page, _: &Right, _, cx| page.arrow(NavKey::Right, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -543,7 +563,7 @@ impl Render for LibraryPage {
             let area = ScrollArea::new("library-detail", &self.detail_scroll);
             let area = area.padding(0.0, tokens::SPACE_XL).child(detail);
             let page = page.child(div().flex_1().min_h(px(0.0)).child(area));
-            return page.children(restart(DETAIL));
+            return tabbing(div().size_full()).child(page.children(restart(DETAIL)));
         }
         let head = column(self.render_head(narrow, &t, cx)).flex_none();
         let body = match self.part {
@@ -553,11 +573,17 @@ impl Render for LibraryPage {
         let body = column(body);
         let area = ScrollArea::new("library", &self.scroll).padding(0.0, tokens::SPACE_XL);
         let body = div().flex_1().min_h(px(0.0)).child(area.child(body));
-        page.child(head).child(body).children(restart(inner))
+        tabbing(div().size_full()).child(page.child(head).child(body).children(restart(inner)))
     }
 }
 
 impl LibraryPage {
+    /// How wide the column in the middle is.
+    fn inner(&self) -> f32 {
+        let pad = if self.width < NARROW { PAD_NARROW } else { PAD };
+        self.width.min(COLUMN + 2.0 * pad) - 2.0 * pad
+    }
+
     /// What stays at the top: the name, the search, Add, and the parts.
     fn render_head(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let title = div()
@@ -606,16 +632,24 @@ impl LibraryPage {
             .child(self.render_parts(t, cx))
     }
 
-    /// The parts, each with how many of its entries the search found; without one Installed says
-    /// how many there are. A list's categories stand beside them, or the project whose entries are
-    /// ticked.
+    /// The parts: Installed with how many there are, the others with how many of theirs a search
+    /// found, and of the registry's beside them. A list's categories stand beside them, or the
+    /// project whose entries are ticked.
     fn render_parts(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let query = self.query(cx);
         let count = |part: Part| match (part, query.as_str()) {
-            (Part::Installed, "") => Some(self.installed_count(cx)).filter(|n| *n > 0),
-            (Part::Installed, _) => Some(self.installed_found(cx).len()),
+            (Part::Installed, _) => {
+                Some(self.installed_count(cx)).filter(|n| *n > 0).map(|n| n.to_string())
+            }
             (_, "") => None,
-            _ => Some(self.matching(part, cx).len()),
+            _ => {
+                let own = self.matching(part, cx).len();
+                let theirs = (part == Part::Servers).then(|| self.registry_offers(cx).len());
+                Some(match theirs.filter(|n| *n > 0) {
+                    Some(theirs) => format!("{own} + {theirs}"),
+                    None => own.to_string(),
+                })
+            }
         };
         let label = |part: Part| match count(part) {
             Some(n) => format!("{} {n}", part.label()),
@@ -623,8 +657,8 @@ impl LibraryPage {
         };
         let options = Part::ALL.map(|part| (label(part), part == self.part));
         let page = cx.weak_entity();
-        let parts = segmented("library-part", &options, t, move |i, _, cx| {
-            let _ = page.update(cx, |page, cx| page.go(Part::ALL[i], cx));
+        let parts = segmented("library-part", &options, t, move |i, window, cx| {
+            let _ = page.update(cx, |page, cx| page.turn_to(Part::ALL[i], window, cx));
         });
         let categories = (self.part != Part::Installed && query.is_empty()).then(|| {
             let all = catalog::everything(self.part);
@@ -922,20 +956,54 @@ fn error_line(error: Option<SharedString>, t: &ChromeTheme) -> Option<Div> {
     error.map(|e| div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.danger)).child(e))
 }
 
-/// What runs, shown before the user agrees: the command or the address, whole, wrapped.
+/// What runs, shown before the user agrees: the command whole, wrapped, or the address on a line.
 fn shown_command(caption: &'static str, line: String, t: &ChromeTheme) -> Div {
-    div().child(field_label(caption, t)).child(
-        div()
-            .debug_selector(|| "mcp-command".into())
-            .px(px(10.0))
-            .py(px(8.0))
-            .bg(hsla(t.bg))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-            .font_family(mono_font())
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text))
-            .child(line),
-    )
+    let shown = code_box(t).debug_selector(|| "mcp-command".into());
+    let shown = match address_parts(&line) {
+        None => shown.child(line),
+        Some((scheme, host, path)) => {
+            let (scheme, host, path) = (scheme.to_owned(), host.to_owned(), path.to_owned());
+            let long = line.chars().count() > ADDRESS;
+            let row = div()
+                .flex()
+                .whitespace_nowrap()
+                .child(div().flex_none().text_color(hsla(t.text_dim)).child(scheme))
+                .child(div().flex_none().font_weight(FontWeight::BOLD).child(host))
+                .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(path));
+            match long {
+                true => shown.child(Tip::new("mcp-address", line, row)),
+                false => shown.child(row),
+            }
+        }
+    };
+    div().child(field_label(caption, t)).child(shown)
+}
+
+/// How many letters of an address a dialog's line holds, and the most its host may have to stand
+/// there whole.
+const ADDRESS: usize = 56;
+const HOST: usize = 48;
+
+/// An address as its scheme, its host and the rest. `None`: it is a command, or its host is too long
+/// for a line, where a cut would hide where it leads.
+fn address_parts(line: &str) -> Option<(&str, &str, &str)> {
+    let scheme = ["https://", "http://"].into_iter().find(|scheme| line.starts_with(scheme))?;
+    let rest = &line[scheme.len()..];
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len()));
+    (host.chars().count() <= HOST && !line.contains(char::is_whitespace))
+        .then_some((scheme, host, path))
+}
+
+/// The box around what is run or fetched.
+fn code_box(t: &ChromeTheme) -> Div {
+    div()
+        .px(px(10.0))
+        .py(px(8.0))
+        .bg(hsla(t.bg))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+        .font_family(mono_font())
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(t.text))
 }
 
 /// The search's and an empty list's icon.

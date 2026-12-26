@@ -2,6 +2,7 @@ use std::path::Path;
 
 use gpui::{Entity, TestAppContext};
 use serde_json::{Value, json};
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_pulse::Key;
 use trunkr_pulse::limits::claude_hit;
 use trunkr_pulse::state::AgentState;
@@ -86,9 +87,9 @@ fn left_alone(view: &Entity<Workspace>, two: &Two, cx: &mut Cx) {
 fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let (view, cx, two) = window(cx);
     sign_in(&view, "w", cx);
-    // Claude Code keeps System's beside its folder.
+    // Claude Code keeps its own login's beside its folder.
     write(&two.tmp.path().join("home").join(".claude.json"), &login("system"));
-    let (first, _) = reset(3);
+    let (first, resets) = reset(3);
     let from = two.log(&view, None, cx);
     meet(&view, &from, "row-1", first, cx);
     assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
@@ -123,12 +124,13 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     pass(WORD, cx);
     assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"], "it is through");
 
-    // Work is full too, and System still is.
-    let (_, resets) = reset(3);
+    // Work is full too, and the agent's own login still is.
     meet(&view, &to, "row-2", first + 3_600_000, cx);
     assert_eq!(card(&view, 1, cx), None);
-    let line =
-        format!("All accounts are full. System resets first, at{}", &resets["Resets at".len()..]);
+    let line = format!(
+        "All accounts are full. {OWN_LOGIN} resets first, at{}",
+        &resets["Resets at".len()..]
+    );
     let said = news(&view, cx)[0].clone();
     assert_eq!(said, ("Claude Code".to_owned(), line));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));

@@ -50,8 +50,9 @@ impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = *chrome(cx);
         let on = self.on;
-        let (track, knob) = t.switch_colors(on);
-        let pad = (TRACK_H - KNOB) / 2.0;
+        let (track, knob, edge) = t.switch_colors(on);
+        // Inside its edge.
+        let pad = (TRACK_H - KNOB) / 2.0 - 1.0;
         let body = div()
             .id(self.id.clone())
             .flex_none()
@@ -60,11 +61,13 @@ impl RenderOnce for Switch {
             .h(px(TRACK_H))
             .rounded(crate::rpx(TRACK_H / 2.0))
             .bg(hsla(track))
+            .border_1()
+            .border_color(hsla(edge))
             .child(
                 div()
                     .absolute()
                     .top(px(pad))
-                    .left(px(if on { TRACK_W - KNOB - pad } else { pad }))
+                    .left(px(if on { TRACK_W - KNOB - 2.0 - pad } else { pad }))
                     .size(px(KNOB))
                     .rounded(crate::rpx(KNOB / 2.0))
                     .bg(hsla(knob)),

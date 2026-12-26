@@ -8,8 +8,7 @@
 //!
 //! No shipped build has it: gpui draws a window into a picture only with
 //! its `test-support` feature, which would ship test code. The picture through the system's own
-//! capture is #1089; once builds have it, All tools' tip (`settings_index::ALLOW_ALL_INFO`)
-//! names it among what only its own Allow lets through.
+//! capture is #1089; once builds have it, only its own Allow lets it through.
 //!
 //! The pictures of web pages (`page_picture`, `workspace/page_tools.rs`) are in the same folder:
 //! those come from the page's engine, so every build has them.

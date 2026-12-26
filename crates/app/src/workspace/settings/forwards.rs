@@ -117,7 +117,7 @@ fn facts(raw: &Value, profiles: &[Value]) -> (String, Result<PortForward, String
             SshRef::Profile { id } => !profiles.iter().any(|p| id_of(p) == Some(id.as_str())),
             _ => false,
         };
-        if gone { Err("SSH profile not found".to_owned()) } else { Ok(f) }
+        if gone { Err("Its server is no longer in Settings".to_owned()) } else { Ok(f) }
     });
     (name, parsed)
 }
@@ -150,7 +150,8 @@ impl Draft {
     fn untouched(&self, cx: &App) -> bool {
         self.id.is_none()
             && !self.tried
-            && [&self.port, &self.host_port].iter().all(|f| text_of(f, cx).is_empty())
+            && text_of(&self.host_port, cx).is_empty()
+            && Some(&port_value(&text_of(&self.port, cx))) == self.opened.get("port")
     }
 
     /// Whether something was changed since it opened or was last saved (#894).
@@ -365,7 +366,11 @@ impl ForwardsEditor {
     /// A new forward of `kind`: open, and in the list as "not saved" until it is added.
     fn new_draft(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
-        self.open_draft(None, &json!({"name": "New forward", "kind": kind.as_str()}), cx);
+        // A port no other forward has: two on one port cannot both be on.
+        let usual = if kind == Kind::Socks { 1080 } else { 8080 };
+        let port = pf::free_port(&forwards(cx), usual);
+        let raw = json!({"name": "New forward", "kind": kind.as_str(), "port": port});
+        self.open_draft(None, &raw, cx);
         if let Some(d) = &self.draft {
             let name = d.name.focus_handle(cx);
             window.focus(&name, cx);
@@ -642,6 +647,15 @@ impl ForwardsEditor {
             .when(bad, |s| s.debug_selector(|| "pf-problem".into()))
             .child(div().w_full().child(said))
             .children(open_button(d, cx));
+        // Two on one port: allowed, as only one of them may ever be on, but never in silence.
+        let taken = forwards(cx);
+        let twin = pf::same_port(&taken, &json).map(|other| {
+            div()
+                .debug_selector(|| "pf-same-port".into())
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.warning))
+                .child(format!("{other} uses port {} too", text_of(&d.port, cx)))
+        });
         let new = d.id.is_none();
         let delete = Button::new("pf-delete", if new { "Discard" } else { "Delete" })
             .size(Size::Compact)
@@ -662,6 +676,7 @@ impl ForwardsEditor {
         pane.child(self.render_head(d.kind, t, cx))
             .child(name)
             .child(self.render_picture(d, t, window, cx))
+            .children(twin)
             .child(sentence)
             .child(div().flex().justify_end().gap(px(8.0)).child(delete).child(save))
     }
@@ -718,7 +733,7 @@ impl ForwardsEditor {
         let hot = typed.and_then(|field| pf::part_of(d.kind, field, &host));
         let scene = pf::scene(d.kind, &text_of(&d.port, cx), &host, &text_of(&d.host_port, cx));
         let picked = d.picked(cx);
-        let server = picked.map_or("SSH server", |(_, name)| name.as_str());
+        let server = picked.map_or("Server", |(_, name)| name.as_str());
         let hole = picked.map_or_else(|| ":22".to_owned(), |(r, _)| hole_of(r, cx));
         let running = cx.try_global::<PortForwards>();
         let status = d.id.as_deref().and_then(|id| running.map(|p| p.status(id)));
@@ -754,7 +769,7 @@ fn fields_row(d: &Draft, t: &ChromeTheme) -> Div {
         None => div()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.danger))
-            .child("Add an SSH profile first"),
+            .child("Add a server first"),
     };
     let target = div()
         .flex()
@@ -771,7 +786,7 @@ fn fields_row(d: &Draft, t: &ChromeTheme) -> Div {
     // it leads takes the rest, and the last column goes under the others in a narrow editor.
     let narrow = |c: Div| c.flex_none().w(px(76.0));
     let wide = |c: Div| c.flex_1().min_w(px(124.0));
-    let server = col("SSH server", server).flex_none().w(px(150.0));
+    let server = col("Server", server).flex_none().w(px(150.0));
     let (first, last) = match d.kind {
         Kind::Local => (narrow(col("Local port", port)), wide(col("Target", target))),
         Kind::Remote => (wide(col("Target on this PC", target)), narrow(col("Server port", port))),
@@ -1265,7 +1280,7 @@ mod tests {
         assert_eq!(status("a1", cx), Status::Off, "the click did not switch it off");
         click_forwards(cx);
         click("menu-row-2", cx);
-        let refused = Status::Failed("Not a usable SSH host".into());
+        let refused = Status::Failed("Its server's address is not valid".into());
         assert_eq!(status("b2", cx), refused, "the click did not switch it on");
     }
 
@@ -2051,7 +2066,7 @@ mod tests {
         cx.update(|_, cx| PortForwards::fake_state("a1", connecting, cx));
         assert!(cx.debug_bounds("pf-dot-0-connecting").is_some(), "the pane shows an old state");
         click("pf-switch-1", cx);
-        let refused = Status::Failed("Not a usable SSH host".into());
+        let refused = Status::Failed("Its server's address is not valid".into());
         assert_eq!(status("b2", cx), refused, "the switch did not switch it on");
         assert_eq!(settings_page(&view, cx), None, "the switch opened Settings");
     }
