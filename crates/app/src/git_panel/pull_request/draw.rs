@@ -5,7 +5,9 @@ use super::*;
 
 /// A line in the middle, and the button that helps.
 struct Say {
-    line: String,
+    /// `None`: the button says it all.
+    line: Option<String>,
+    /// On the line, else on the button.
     tip: Option<String>,
     help: Option<Help>,
 }
@@ -31,7 +33,7 @@ impl Help {
 }
 
 fn say(line: impl Into<String>, help: Option<Help>) -> Say {
-    Say { line: line.into(), tip: None, help }
+    Say { line: Some(line.into()), tip: None, help }
 }
 
 /// Why nothing was found out. `server`: what the one gh runs on is called.
@@ -83,32 +85,39 @@ impl PullRequests {
                 Some(say("No commits on this branch yet", None))
             }
             (Some(Found::Unpublished), _) => {
-                Some(say("Publish the branch first", Some(Help::Publish)))
+                let tip = Some("A pull request needs the branch on GitHub".into());
+                Some(Say { line: None, tip, help: Some(Help::Publish) })
             }
             (Some(Found::None(_) | Found::Pull(_)), _) => None,
         }
     }
 
     fn render_say(&self, say: Say, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let line = match say.tip {
-            Some(tip) => Tip::new("pull-say", tip, say.line),
-            None => cut_text("pull-say", say.line),
-        };
-        let button = say.help.map(|help| {
-            let selector = help.label();
-            Button::new("pull-help", selector).size(Size::Compact).on_press(cx.listener(
-                move |this, _: &Pressed, window, cx| match &help {
-                    Help::TryAgain => this.refresh(cx),
-                    Help::GetGh => open_link(GET_GH, cx),
-                    Help::SignIn(command) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                        flash(window, cx, "Copied");
-                    }
-                    Help::Publish => cx.emit(PullOut::Push),
-                },
-            ))
+        let alone = say.line.is_none();
+        let (on_line, on_button) = if alone { (None, say.tip) } else { (say.tip, None) };
+        let line = say.line.map(|line| match on_line {
+            Some(tip) => Tip::new("pull-say", tip, line),
+            None => cut_text("pull-say", line),
         });
-        middle().child(line.max_w_full().text_color(hsla(t.text_faint))).children(button)
+        let line = line.map(|line| line.max_w_full().text_color(hsla(t.text_faint)));
+        let button = say.help.map(|help| {
+            let look = if alone { ButtonVariant::Primary } else { ButtonVariant::Standard };
+            let button = Button::new("pull-help", help.label()).variant(look).size(Size::Compact);
+            button.on_press(cx.listener(move |this, _: &Pressed, window, cx| match &help {
+                Help::TryAgain => this.refresh(cx),
+                Help::GetGh => open_link(GET_GH, cx),
+                Help::SignIn(command) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                    flash(window, cx, "Copied");
+                }
+                Help::Publish => cx.emit(PullOut::Push),
+            }))
+        });
+        let button = button.map(|button| match on_button {
+            Some(tip) => Tip::new("pull-help-tip", tip, button).into_any_element(),
+            None => button.into_any_element(),
+        });
+        middle().children(line).children(button)
     }
 
     /// Why what is on screen is not the newest.
@@ -594,7 +603,7 @@ impl PullRequests {
     pub(in crate::git_panel) fn says(&self) -> Vec<String> {
         if let Some(say) = self.say() {
             let help = say.help.map(|help| help.label().to_owned());
-            return [say.line].into_iter().chain(help).collect();
+            return say.line.into_iter().chain(help).collect();
         }
         let Some((here, kept)) = self.here.as_ref().zip(self.now()) else { return Vec::new() };
         let stale = kept.trouble.as_ref().map(|trouble| trouble.line());

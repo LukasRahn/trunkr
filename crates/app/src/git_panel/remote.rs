@@ -85,9 +85,9 @@ fn waiting(step: Step, standing: &Standing) -> Option<String> {
         Step::Publish if standing.unpublished > 0 => {
             Some(format!("{} not published yet", commits(standing.unpublished)))
         }
-        Step::Publish => Some("This branch is not published yet".into()),
         Step::Push(n) => Some(format!("{} not pushed yet", commits(n))),
-        Step::Pull(_) | Step::Sync(_) => None,
+        // The button says all there is to say.
+        Step::Publish | Step::Pull(_) | Step::Sync(_) => None,
     }
 }
 

@@ -145,7 +145,7 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(asked(&hub), Vec::<String>::new(), "nobody looks at it");
     change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
-    assert_eq!(seen(&view, cx), ["Publish the branch first", "Publish branch"]);
+    assert_eq!(seen(&view, cx), ["Publish branch"]);
     click("button:pull-help", cx);
     assert_eq!(git(far, &["rev-parse", "login"]), head(shop));
     assert_eq!(seen(&view, cx), ["New", "Add b", "It was missing.", "main"]);
