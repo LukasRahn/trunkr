@@ -7,6 +7,7 @@ use trunkr_core::layout::Tab;
 use trunkr_sftp::RemoteFs;
 
 const BOX: &str = "build-box";
+const ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
 
 fn sftp() -> Option<Arc<RemoteFs>> {
     let known = [
@@ -221,15 +222,15 @@ fn entries_on_a_server_are_made_renamed_and_deleted(cx: &mut TestAppContext) {
     link(Link::On, cx);
     from_menu("a.txt", "New file\u{2026}", cx);
     cx.simulate_input("docs\\plan.md");
-    draw(cx);
+    cx.simulate_keystrokes("enter");
     shows(&["Use / between folders"], cx);
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes(ALL);
     cx.simulate_input("docs/plan.md");
     cx.simulate_keystrokes("enter");
     assert_eq!(open(&view, cx), is("docs/plan.md", "", false));
     assert!(on_disk("docs/plan.md").is_file());
     from_menu("docs", "Rename\u{2026}", cx);
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes(ALL);
     cx.simulate_input("notes");
     cx.simulate_keystrokes("enter");
     assert_eq!(open(&view, cx), is("notes/plan.md", "", false));
