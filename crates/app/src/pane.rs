@@ -406,8 +406,8 @@ pub enum PaneEvent {
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
     Status(PulseInfo),
-    /// Its title says something else, whatever mark stands before it: another topic, perhaps
-    /// ([`TerminalView::claude_topic`]).
+    /// Its title says something else, whatever mark stands before it, or the first mark came before
+    /// the same words: another topic, perhaps ([`TerminalView::claude_topic`]).
     Topic,
     /// Another program runs in its shell, or none any more ([`TerminalView::command`],
     /// [`TerminalView::ran_program`]).
@@ -1582,7 +1582,10 @@ impl TerminalView {
         if title == self.title {
             return;
         }
-        if title.as_deref().map(unmarked) != self.title.as_deref().map(unmarked) {
+        // A mark before the same words makes them a topic. One that turns or goes says nothing new.
+        let topic = title.as_deref().and_then(claude_topic);
+        let words = title.as_deref().map(unmarked) != self.title.as_deref().map(unmarked);
+        if words || topic.is_some() && topic != self.claude_topic() {
             cx.emit(PaneEvent::Topic);
         }
         let spins = title.as_deref().is_some_and(spinner_title);

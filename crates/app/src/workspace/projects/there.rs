@@ -732,7 +732,11 @@ mod tests {
         says(ready, cx);
         says(works, cx);
         assert_eq!(name(cx), "Claude Code");
-        titled("\u{2802} Fix the\u{202e} login", cx);
+        // Without its mark while it works, as on Windows, it has no name before the turn ends.
+        let (bare, marked) = ("Fix the\u{202e} login", "\u{2733} Fix the\u{202e} login");
+        titled(bare, cx);
+        assert_eq!(name(cx), "Claude Code");
+        titled(marked, cx);
         assert_eq!(name(cx), "Fix the login");
         let lines = shown(cx);
         assert!(has(&lines, "Fix the login"), "{lines:?}");
@@ -761,8 +765,12 @@ mod tests {
         // Another conversation: the title still says the one before, until it has its own.
         says(r#"{"k":"idle","label":"Idle"}"#, cx);
         says(ready, cx);
-        assert_eq!(name(cx), "Claude Code");
-        titled("\u{2733} Write the tests", cx);
+        says(works, cx);
+        for title in [bare, marked, "Write the tests"] {
+            titled(title, cx);
+            assert_eq!(name(cx), "Claude Code", "{title}");
+        }
+        titled("\u{2802} Write the tests", cx);
         assert_eq!(name(cx), "Write the tests");
         let kept = cx.update(|_, cx| view.read(cx).projects.kept.topics[0].1.name.clone());
         assert_eq!(kept.as_deref(), Some("Fix the login"), "the first one names the worktree");
