@@ -1,7 +1,7 @@
 //! Settings › Keyboard: the panes' modifier, every action's shortcut with its recorder, and the way
 //! back.
 
-use gpui::{AnyElement, App, ClickEvent, Context, Div, KeyDownEvent, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 use serde_json::{Map, Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::keybindings::{
@@ -10,7 +10,10 @@ use trunkr_core::keybindings::{
     record_verdict, reset_binding, set_binding,
 };
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, agree, hsla, info_tip};
+use trunkr_ui::{
+    Button, ButtonVariant, IconButton, IconKind, Pressed, Size, Tip, agree, hsla, info_tip,
+    pressable,
+};
 
 use super::rows::{card, heading, icheck, irow, note_row, seg, spot};
 use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
@@ -67,7 +70,14 @@ impl SettingsPanel {
                 .map(|def| spot(def.id, self.key_row(def.action, &bindings, t, cx)))
                 .collect();
             if group == Group::App {
-                rows.push(way_back_row(t));
+                let way_back = trunkr_core::keybindings::way_back_chord(MAC);
+                let tabs = ["Ctrl+PageUp", "Ctrl+PageDown"];
+                let menu = "Or the menu key. Fixed";
+                rows.extend([
+                    fixed_row("Previous and next tab", &tabs, "Fixed", t),
+                    fixed_row("Menu of the pane", &["Shift+F10"], menu, t),
+                    fixed_row("Back to default", &[way_back], "Graphite, from any theme. Fixed", t),
+                ]);
             }
             page = page.child(heading(title, false, t)).child(card(rows, t));
         }
@@ -137,17 +147,18 @@ impl SettingsPanel {
             .px(px(tokens::SPACE_SM))
             .py(px(tokens::SPACE_XS))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
             .when(recording, |d| d.border_1().border_color(hsla(t.ring())))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.recording = Some(action);
-                // The keys come to the card itself, past every field's own keys.
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }))
             .child(caps);
+        let record = cx.listener(move |this, _: &Pressed, window, cx| {
+            this.recording = Some(action);
+            this.recording_from = window.focused(cx);
+            // The keys come to the card itself, past every field's own keys.
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        let cell = pressable(("set-key", i), cell, tokens::RADIUS_XS, record);
         let cell = Tip::new(("set-key-tip", i), "Click to change", cell);
         let back = overridden.then(|| {
             let back = IconButton::svg(("set-key-reset", i), IconKind::Close, icons::DISCARD)
@@ -186,6 +197,19 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    /// The row records no more, and the keyboard is where it was. False when none did.
+    pub(super) fn end_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let from = self.recording_from.take();
+        if self.recording.take().is_none() {
+            return false;
+        }
+        if let Some(from) = from {
+            window.focus(&from, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the new
     /// shortcut, as `record_verdict` judges it.
     pub(super) fn record_key(
@@ -201,12 +225,11 @@ impl SettingsPanel {
         let m = &k.modifiers;
         let plain = !(m.control || m.alt || m.shift || m.platform);
         if plain && k.key == "escape" {
-            self.recording = None;
-            cx.notify();
+            self.end_recording(window, cx);
             return;
         }
         if plain && (k.key == "backspace" || k.key == "delete") {
-            self.recording = None;
+            self.end_recording(window, cx);
             edit_settings(cx, |s| set_binding(s, action, None));
             return;
         }
@@ -217,15 +240,15 @@ impl SettingsPanel {
         };
         let bindings = crate::resolved_bindings(config_of(cx));
         match record_verdict(&chord, action, &bindings, MAC) {
-            Verdict::Same => self.recording = None,
+            Verdict::Same => _ = self.end_recording(window, cx),
             // The row keeps recording, for another try.
             Verdict::Refuse(why) => self.problem.set(refusal_text(why, &chord)),
             Verdict::Ok => {
-                self.recording = None;
+                self.end_recording(window, cx);
                 edit_settings(cx, |s| set_binding(s, action, Some(&chord)));
             }
             Verdict::Conflict(holder) => {
-                self.recording = None;
+                self.end_recording(window, cx);
                 let body = format!("{chord} is {}. Use it here instead?", holder.def().name);
                 agree(window, cx, "Already used", body, "Use here", "Cancel", move |ok, _, cx| {
                     if ok {
@@ -237,7 +260,7 @@ impl SettingsPanel {
                 });
             }
             Verdict::Warn(warning) => {
-                self.recording = None;
+                self.end_recording(window, cx);
                 let body = warning_text(warning, &chord);
                 agree(window, cx, "Bind anyway?", body, "Bind", "Cancel", move |ok, _, cx| {
                     if ok {
@@ -266,16 +289,19 @@ fn pane_modifier_id(m: PaneModifier) -> &'static str {
     }
 }
 
-/// The way back to Graphite (#815): the key list's last line, fixed, its caps never clicked.
-fn way_back_row(t: &ChromeTheme) -> AnyElement {
-    let chord = trunkr_core::keybindings::way_back_chord(MAC);
-    let tip = "Graphite, from any theme. Fixed.";
-    let caps =
-        div().id("set-key-way-back").px(px(tokens::SPACE_SM)).child(key_caps(chord, false, t));
+/// A shortcut no setting moves, at the end of the list: its caps are never clicked.
+fn fixed_row(
+    name: &'static str,
+    chords: &[&str],
+    tip: &'static str,
+    t: &ChromeTheme,
+) -> AnyElement {
+    let caps = div().id(name).flex().gap(px(tokens::SPACE_LG)).px(px(tokens::SPACE_SM));
+    let caps = caps.children(chords.iter().map(|chord| key_caps(chord, false, t)));
     key_line(t)
-        .debug_selector(|| "set-key-way-back".into())
-        .child(div().flex_1().child("Back to default"))
-        .child(Tip::new("set-key-way-back-tip", tip, caps))
+        .debug_selector(move || format!("set-key-{name}"))
+        .child(div().flex_1().child(name))
+        .child(Tip::new((name, 0usize), tip, caps))
         .child(back_slot())
         .into_any_element()
 }

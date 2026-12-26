@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, App, ClickEvent, Context, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, App, Context, Window, div, point, prelude::*, px};
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::address_unconfirmed;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
@@ -193,10 +193,6 @@ impl SettingsPanel {
                     .gap(px(2.0))
                     .p(px(tokens::SPACE_SM))
                     .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.go(hit.clone(), cx)),
-                    )
                     .child(
                         trunkr_ui::cut_text(("set-hit-name", i), label)
                             .text_size(px(tokens::UI_FONT_MD))
@@ -208,7 +204,10 @@ impl SettingsPanel {
                             .text_color(hsla(t.text_dim)),
                     );
                 let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
-                hovering(("set-hit-look", i), item, look).into_any_element()
+                let go = cx.listener(move |this, _, _, cx| this.go(hit.clone(), cx));
+                hovering(("set-hit-look", i), item, look)
+                    .on_press(tokens::RADIUS_SM, go)
+                    .into_any_element()
             })
             .collect()
     }

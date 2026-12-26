@@ -779,7 +779,6 @@ impl AgentsPage {
             let count = value(missing.len().to_string(), t);
             let press = move |window: &mut Window, cx: &mut App| press(&(), window, cx);
             let fold = fold_box("set-agents-missing", label, count, self.missing_open, t, press);
-            let fold = fold.debug_selector(|| "set-agents-missing".into());
             rows.push(fold.into_any_element());
         }
         if self.missing_open {

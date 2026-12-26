@@ -33,6 +33,7 @@ use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
     IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate,
     chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
+    pressable,
 };
 
 use super::rows::{add_row, hash};
@@ -728,14 +729,9 @@ impl Render for ProfileForm {
             .items_center()
             .gap(px(8.0))
             .mb(px(12.0))
-            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text_faint))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.more = !this.more;
-                cx.notify();
-            }))
             .hover(|s| s.text_color(hsla(t.text)))
             .child(
                 icon(if self.more { icons::CHEVRON } else { icons::RIGHT }, 14.0)
@@ -743,6 +739,11 @@ impl Render for ProfileForm {
             )
             .child("More options")
             .when(count > 0, |d| d.child(format!("\u{b7} {count} set")));
+        let unfold = cx.listener(|this, _: &Pressed, _, cx| {
+            this.more = !this.more;
+            cx.notify();
+        });
+        let fold = pressable("ssh-prof-more", fold, tokens::RADIUS_XS, unfold);
         let key = self.identity_file.clone();
         let key_name = key.as_deref().map(|k| k.rsplit(['\\', '/']).next().unwrap_or(k).to_owned());
         let key_row = div()
@@ -1032,7 +1033,6 @@ impl Render for GroupForm {
                 .h(px(28.0))
                 .rounded(trunkr_ui::rpx(14.0))
                 .border_1()
-                .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_SM))
                 .map(|d| match at {
                     Some(_) => d
@@ -1041,11 +1041,6 @@ impl Render for GroupForm {
                         .text_color(hsla(t.text)),
                     None => d.border_color(hsla(t.border)).text_color(hsla(t.text_dim)),
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.picked = toggle_member(&this.picked, &id);
-                    this.error = None;
-                    cx.notify();
-                }))
                 .children(at.map(|n| {
                     div()
                         .text_size(px(tokens::UI_FONT_XS))
@@ -1054,6 +1049,13 @@ impl Render for GroupForm {
                         .child((n + 1).to_string())
                 }))
                 .child(div().overflow_hidden().text_ellipsis().child(name.clone()));
+            let key = ("ssh-grp-pick", hash(&id));
+            let pick = cx.listener(move |this, _: &Pressed, _, cx| {
+                this.picked = toggle_member(&this.picked, &id);
+                this.error = None;
+                cx.notify();
+            });
+            let chip = pressable(key, chip, 14.0, pick);
             chips = chips.child(Tip::new(
                 ("ssh-grp-pick-tip", hash(text(p, "id"))),
                 SharedString::from(format!("{name} \u{2014} {hint}")),

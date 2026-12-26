@@ -375,6 +375,51 @@ fn a_recording_row_keeps_the_way_back_from_ending_the_theme(cx: &mut gpui::TestA
     });
 }
 
+/// Settings opens in its search, Tab goes on to the pages, which the arrows turn, and a shortcut that
+/// was recorded or given up leaves the keyboard at its row.
+#[gpui::test]
+fn settings_works_by_key(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Terminal, cx)));
+    draw_now(cx);
+    cx.update(|window, cx| {
+        assert!(panel.read(cx).search.focus_handle(cx).is_focused(window), "not in the search")
+    });
+    cx.simulate_keystrokes("tab");
+    draw_now(cx);
+    let (at, next) = cx.update(|_, cx| {
+        let cats = SettingsPanel::cats(cx);
+        let at = cats.iter().position(|cat| *cat == panel.read(cx).cat).unwrap();
+        (cats[at], cats[at + 1])
+    });
+    cx.simulate_keystrokes("down");
+    draw_now(cx);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), next, "Down did not turn the page");
+    cx.simulate_keystrokes("up");
+    draw_now(cx);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), at);
+
+    // The first shortcut of the Keys page, by key alone.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
+    draw_now(cx);
+    let recording = |cx: &mut gpui::VisualTestContext| {
+        draw_now(cx);
+        cx.update(|_, cx| panel.read(cx).recording.is_some())
+    };
+    let tabs = (0..30).position(|_| {
+        cx.simulate_keystrokes("tab enter");
+        recording(cx)
+    });
+    assert!(tabs.is_some(), "no shortcut takes Enter");
+    cx.simulate_keystrokes("escape");
+    assert!(!recording(cx), "Esc did not give the recording up");
+    cx.simulate_keystrokes("enter");
+    assert!(recording(cx), "the keyboard did not stay at the shortcut");
+}
+
 /// What fails on a page is said beside its title until the next press on it; with the page out of
 /// sight it is a message that leads there.
 #[gpui::test]

@@ -18,7 +18,7 @@ use trunkr_sync::copy::{
     status_tip,
 };
 use trunkr_sync::report::{self, Area, Level};
-use trunkr_ui::{Button, ButtonVariant, Size, Tip, cut_text, hsla};
+use trunkr_ui::{Button, ButtonVariant, Size, Tip, cut_text, hsla, pressable};
 
 use super::settings::{self, cards, fold_box, fold_row, icheck, irow, row, row_box, value};
 use crate::sync::SettingsSync;
@@ -346,18 +346,17 @@ fn report_line(
             .border_1()
             .border_color(hsla(t.border))
             .rounded_full()
-            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
             .hover(|s| s.text_color(hsla(t.text)))
-            .on_click(move |_, _, cx| {
-                cx.update_global::<SettingsSync, _>(|s, _| {
-                    if !s.why_open.remove(&i) {
-                        s.why_open.insert(i);
-                    }
-                })
-            })
             .child("i");
+        let mark = pressable(("set-sync-why", i), mark, tokens::ICON, move |_, _, cx| {
+            cx.update_global::<SettingsSync, _>(|s, _| {
+                if !s.why_open.remove(&i) {
+                    s.why_open.insert(i);
+                }
+            })
+        });
         Tip::new(("set-sync-why-tip", i), tip, mark)
     });
     let line = div()

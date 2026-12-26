@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Window,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, Div, ElementId, FontWeight, Pixels, SharedString, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
 use trunkr_ui::{
-    Align, IconButton, IconKind, MenuFamily, MenuItem, Tip, chrome, hsla, info_tip, menu_anchor,
-    open_dropdown,
+    Align, IconButton, IconKind, MenuFamily, MenuItem, Pressable, Tip, chrome, hsla, info_tip,
+    menu_anchor, open_dropdown, pressable,
 };
 
 use crate::icons;
@@ -116,18 +116,20 @@ pub(in crate::workspace) fn fold_box(
     open: bool,
     t: &ChromeTheme,
     press: impl Fn(&mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Pressable {
+    let id = id.into();
     let arrow = icons::icon(if open { icons::CHEVRON } else { icons::RIGHT }, tokens::ICON)
         .text_color(hsla(t.text_dim));
     let right = div().flex_none().flex().items_center().gap(px(tokens::SPACE_SM));
-    row_box()
+    let selector = id.to_string();
+    let row = row_box()
         .justify_between()
-        .id(id)
-        .cursor_pointer()
+        .id(id.clone())
+        .debug_selector(move || selector)
         .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
-        .on_click(move |_, window, cx| press(window, cx))
         .child(label)
-        .child(right.child(now).child(arrow))
+        .child(right.child(now).child(arrow));
+    pressable(id, row, tokens::RADIUS_MD, move |_, window, cx| press(window, cx))
 }
 
 /// The last row of a list that grows: what a press adds, after a plus, with the words of the search
@@ -142,12 +144,13 @@ pub(in crate::workspace) fn add_row(
         .id((id, 0usize))
         .debug_selector(move || id.into())
         .gap(px(tokens::SPACE_MD))
-        .cursor_pointer()
         .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
-        .on_click(move |_, window, cx| press(window, cx))
         .child(icons::icon(icons::PLUS, tokens::ICON).flex_none().text_color(hsla(t.text_dim)))
         .child(label_block(r.label, r.desc, r.tip.map(|tip| (id, tip)), t));
-    spot(id, row)
+    spot(
+        id,
+        pressable((id, 0usize), row, tokens::RADIUS_MD, move |_, window, cx| press(window, cx)),
+    )
 }
 
 /// A row's ⋯: what else there is to do with it, in a menu made when it opens.
