@@ -150,6 +150,7 @@ impl Workspace {
                     trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
+            .children(self.keyed(RowIs::Pending(key), None, place.inset(), rail))
             .child(mark)
             .child(label.text_color(hsla(t.text_dim)))
             .child(over_end(
@@ -216,6 +217,7 @@ impl Workspace {
                 this.sidebar.hidden_open = !this.sidebar.hidden_open;
                 cx.notify();
             }))
+            .children(self.keyed(RowIs::Hidden, Some(folded), Inset::TOP, rail))
             .child(twisty("hidden-fold".into(), folded, chevron, t))
             .child(name(title, &Cut::default(), false, t))
             .child(at_rest().flex_none().children(mark));
@@ -339,6 +341,7 @@ impl Workspace {
                     this.projects.all_shown.insert(id.clone());
                     cx.notify();
                 }))
+                .children(self.keyed(RowIs::More(project.id.clone()), None, Inset::in_by(1), rail))
                 .child(name(format!("{more} more").into(), &Cut::default(), false, t));
             rows.push(more.into_any_element());
         }
@@ -445,7 +448,7 @@ impl Workspace {
         let hover = hover_on(self.place_fill(&line, t, cx), t);
         let folded = line.folds == Some(true);
         let row = self
-            .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), t, cx)
+            .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), rail, cx)
             .when(stem, |d| d.child(trunk(STEM, tokens::SIDE_HEAD_H, None, t)))
             .on_drag(drag, |project, grab, _, cx| trunkr_ui::drag_chip(project.clone(), grab, cx))
             .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
@@ -505,7 +508,7 @@ impl Workspace {
         let label = name(title, &cut, folded, t);
         let label = if here { label.font_weight(FontWeight::SEMIBOLD) } else { label };
         let row = self
-            .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), t, cx)
+            .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), rail, cx)
             .when(faint, |d| d.text_color(hsla(t.text_faint)))
             .child(slot)
             .child(label)
@@ -522,9 +525,10 @@ impl Workspace {
         spot: (usize, usize),
         line: &Line,
         menu: RowMenu,
-        t: &ChromeTheme,
+        rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let t = &rail.t;
         let fill = self.place_fill(line, t, cx);
         let place = self.place_at(spot);
         let key = SharedString::from(key);
@@ -532,6 +536,7 @@ impl Workspace {
             .debug_selector(move || key.to_string())
             .cursor_pointer()
             .when(line.probed, |d| d.child(onboarding::probe(&self.sidebar.active_row)))
+            .children(self.keyed(RowIs::Place(menu.clone()), line.folds, line.place.depth(), rail))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(place) = place.clone() {
                     this.choose(place, window, cx);
@@ -722,6 +727,7 @@ impl Workspace {
                     trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
+            .children(self.keyed(RowIs::Saved(saved.id.clone()), None, inset, rail))
             .child(icon(icons::SAVED, tokens::ICON).text_color(hsla(t.text_faint)))
             .child(name(title.clone(), &cut, false, t));
         let tip = vec![Said::cut(title, &cut), Said::always(format!("Saved tab \u{b7} {panes}"))];
@@ -746,6 +752,15 @@ impl Place {
         match self {
             Place::Beside => Inset::in_by(1),
             Place::Project | Place::Node { .. } => Inset::TOP,
+        }
+    }
+
+    /// How far in it is for the keys: a worktree's row is in its project, though it begins where
+    /// that one does.
+    fn depth(self) -> Inset {
+        match self {
+            Place::Node { .. } => Inset::in_by(1),
+            place => place.inset(),
         }
     }
 }
@@ -816,7 +831,7 @@ fn heads(name: Div) -> Div {
 }
 
 /// Whose menu a row opens.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum RowMenu {
     /// A project, by its id.
     Project(String),

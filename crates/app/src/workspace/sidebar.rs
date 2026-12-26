@@ -35,9 +35,11 @@ use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
 
+mod keys;
 mod menus;
 mod projects;
 
+use keys::{Keys, RowIs};
 pub(super) use menus::item;
 
 /// Below this window width the sidebar and the right panel step aside on their own: the sidebar
@@ -87,6 +89,7 @@ pub(super) struct SidebarState {
     pub(super) folded: HashSet<TabKey>,
     /// The hidden projects are unfolded. Session-only, folded at start (#1228).
     pub(super) hidden_open: bool,
+    keys: Keys,
 }
 
 impl SidebarState {
@@ -110,12 +113,18 @@ impl SidebarState {
             unseen: Cell::new(0),
             folded: HashSet::new(),
             hidden_open: false,
+            keys: Keys::new(cx),
         }
     }
 
     /// As wide as it is to be, before the window's other columns take their share.
     pub(super) fn width(&self) -> f32 {
         self.dragged.unwrap_or(self.own_width)
+    }
+
+    /// Above where the list fades out, unless its last rows are the ones.
+    fn bring_into_view(&self, row: Bounds<Pixels>) {
+        trunkr_ui::show_row(&self.scroll, row, 0.0, FADE_OUT);
     }
 
     /// The list goes on below what is on screen.
@@ -228,15 +237,7 @@ impl Workspace {
         }
         side.in_view.set(Some(active));
         side.in_view_at.set(size);
-        let mut offset = handle.offset();
-        // Above where the list fades out, unless its last rows are the ones.
-        let end = view.bottom() - px(FADE_OUT);
-        if row.bottom() > end {
-            offset.y = (offset.y - (row.bottom() - end)).max(-handle.max_offset().y);
-        } else if row.top() < view.top() {
-            offset.y += view.top() - row.top();
-        }
-        handle.set_offset(offset);
+        side.bring_into_view(row);
     }
 
     /// The sidebar: the projects and the other tabs in one list that scrolls, the Library and the
@@ -244,7 +245,8 @@ impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
-        let rail = Rail { t, column: self.sidebar.at.clone() };
+        let rail = Rail { t, column: self.sidebar.at.clone(), keys: true };
+        self.sidebar.keys.begin();
         let rows = rail_list()
             .children(self.project_rows(&tabs, &rail, cx))
             .children(self.other_tabs(&tabs, &rail, cx))
@@ -262,7 +264,14 @@ impl Workspace {
         let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(account);
         takes_folders(rail_card(&t, cx), &t, cx)
             .child(super::onboarding::probe(&rail.column))
-            .child(div().relative().flex_1().min_h(px(0.0)).child(list).children(end))
+            .child(
+                self.with_list_keys(div(), cx)
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(list)
+                    .children(end),
+            )
             .child(self.sidebar.drawn_again_if_moved(goes_on))
             .child(foot)
     }
@@ -271,7 +280,7 @@ impl Workspace {
     pub(super) fn render_workspaces_pane(&self, cx: &mut Context<Self>) -> Div {
         let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
-        let rail = Rail { t, column: self.block_panes.projects_at.clone() };
+        let rail = Rail { t, column: self.block_panes.projects_at.clone(), keys: false };
         let rows = rail_list()
             .children(self.project_rows(&tabs, &rail, cx))
             .children(self.hidden_rows(&tabs, &rail, cx));
@@ -369,12 +378,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     // Folding must not also select the row.
                     cx.stop_propagation();
-                    if let Some(key) = key
-                        && !this.sidebar.folded.remove(&key)
-                    {
-                        this.sidebar.folded.insert(key);
-                    }
-                    cx.notify();
+                    this.fold_tab(first, cx);
                 }))
                 .into_any_element()
         } else {
@@ -394,6 +398,7 @@ impl Workspace {
         let row = row(("tab-row", index), Inset::TOP, fill, t)
             .debug_selector(move || format!("tab-row-{index}"))
             .when(filled, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
+            .children(self.keyed(RowIs::Tab(first), lists.then_some(folded), Inset::TOP, rail))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.show_tab_of(first, window, cx)
             }))
@@ -514,6 +519,7 @@ impl Workspace {
         let row = row(("pane-row", id), inset, fill, t)
             .debug_selector(move || format!("pane-row-{id}"))
             .when(active, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
+            .children(self.keyed(RowIs::Pane(id), None, inset, rail))
             // The pane's own menu (#578), on the pane: its tab comes up and it is the active one.
             .on_mouse_down(
                 MouseButton::Right,
@@ -669,7 +675,7 @@ impl Workspace {
 }
 
 /// The ring around the row of the pane a card points at (#688): over the row, so it moves
-/// nothing in it.
+/// nothing in it, and thinner than that of the row the keys are at.
 fn pointed_ring(id: (&'static str, usize), t: &ChromeTheme) -> Div {
     div()
         .debug_selector(move || format!("{}-{}", id.0, id.1))
@@ -700,6 +706,8 @@ fn section(label: &'static str, t: &ChromeTheme) -> Div {
 struct Rail {
     t: ChromeTheme,
     column: Rc<Cell<Bounds<Pixels>>>,
+    /// The keys can go to its rows ([`keys`]): the sidebar's.
+    keys: bool,
 }
 
 impl Rail {
