@@ -7,8 +7,8 @@
 //! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo
 //! or Claude's config, so a queue survives an account switch.
 //!
-//! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
-//! `hook.test.mjs` runs it on files as this module writes them.
+//! The hook's half ([`take`] and what follows it) keeps to the folder it was given: the app resolved
+//! and vouched for it.
 
 use std::borrow::Cow;
 use std::fs;
@@ -19,15 +19,17 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use trunkr_config::paths::{create_private_dir, is_safe_id};
+use trunkr_core::js::js_space;
 
 /// Enough for a paragraph of instructions, too little to fill a disk.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 /// The queue is a short follow-up list, not a backlog.
 pub const MAX_QUEUE_LENGTH: usize = 20;
-/// What the hook writes into a pane's queue folder at SessionStart (the same name in hook.cjs).
+/// What the hook writes into a pane's queue folder at SessionStart. An older hook that still runs
+/// knows this name and the next one.
 pub const SESSION_START_FILE: &str = "session-started.json";
-/// The id of the Claude Code session a pane is in, for the hook (the same name in hook.cjs): a
-/// `claude` that agent starts inherits the folder, and takes nothing out of it.
+/// The id of the Claude Code session a pane is in, for the hook: a `claude` that agent starts
+/// inherits the folder, and takes nothing out of it.
 const SESSION_FILE: &str = "session-id";
 /// A Pulse state is a few hundred bytes; anything far beyond was not written by the hook.
 const MAX_SESSION_START_BYTES: u64 = 4096;
@@ -160,6 +162,39 @@ pub fn note_session(root: &Path, pane_id: &str, session: Option<&str>) {
     if let Err(e) = noted.or_else(|e| (e.kind() == NotFound).then_some(()).ok_or(e)) {
         log::warn!("queue: {pane_id}'s session was not noted: {e}");
     }
+}
+
+/// The next prompt out of the pane's folder `dir`, for its agent. Its file goes before the prompt is
+/// handed over: one that stayed would be delivered again at the next Stop, for good, which is worse
+/// than a prompt lost.
+pub(crate) fn take(dir: &Path) -> Option<String> {
+    for name in names_in(dir) {
+        let file = dir.join(name);
+        let Ok(text) = fs::read(&file) else { continue };
+        fs::remove_file(&file).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        if !text.chars().all(js_space) {
+            return Some(text.into_owned());
+        }
+    }
+    None
+}
+
+/// Whether `session` is the one the pane with the folder `dir` is in ([`note_session`]). While the app
+/// has not heard of one, any is.
+pub(crate) fn is_panes_session(dir: &Path, session: &str) -> bool {
+    let noted = fs::read_to_string(dir.join(SESSION_FILE)).unwrap_or_default();
+    noted.trim().is_empty() || noted.trim() == session
+}
+
+/// Leaves the status `state` of an agent that just started, for [`read_session_start`].
+pub(crate) fn note_start(dir: &Path, state: &str) {
+    let _ = create_private_dir(dir).and_then(|()| fs::write(dir.join(SESSION_START_FILE), state));
+}
+
+/// The session is over: what says that it started goes.
+pub(crate) fn forget_start(dir: &Path) {
+    let _ = fs::remove_file(dir.join(SESSION_START_FILE));
 }
 
 /// Drops every queued prompt of a pane.

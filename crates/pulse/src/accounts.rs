@@ -455,16 +455,20 @@ pub fn email_from(account_config: &Value) -> Option<String> {
 }
 
 /// The bounds the hook writes within, checked again: the cache is a plain file anything can write.
-const LIMIT_MAX: usize = 12;
-const RESET_MAX: usize = 64;
-const GRANT_MAX: usize = 8;
+pub(crate) const LIMIT_MAX: usize = 12;
+pub(crate) const RESET_MAX: usize = 64;
+pub(crate) const GRANT_MAX: usize = 8;
+
+/// Where the hook keeps the last reading, in its folder.
+pub(crate) const USAGE_CACHE: &str = "usage-cache.json";
+
+pub(crate) fn is_limit_key(key: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    (1..=40).contains(&key.len()) && key.bytes().all(plain)
+}
 
 fn limit_from(e: &Value) -> Option<Limit> {
-    let key = e.get("k")?.as_str()?;
-    let key_ok = key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if !(1..=40).contains(&key.len()) || !key_ok {
-        return None;
-    }
+    let key = e.get("k")?.as_str().filter(|key| is_limit_key(key))?;
     let pct = clamp_pct(e.get("u")?)?;
     let reset = e.get("r").and_then(Value::as_str);
     let resets_at = reset.filter(|r| r.encode_utf16().count() <= RESET_MAX).map(str::to_string);
@@ -518,7 +522,7 @@ fn read_auth(path: &Path) -> Value {
 pub(crate) fn last_usage(profile: &Path) -> Option<Usage> {
     [names::PULSE_DIR, names::OLD_PULSE_DIR]
         .into_iter()
-        .filter_map(|dir| read_json(&profile.join(dir).join("usage-cache.json")))
+        .filter_map(|dir| read_json(&profile.join(dir).join(USAGE_CACHE)))
         .filter_map(|cache| parse_usage_cache(&cache))
         .max_by(|a, b| a.at.total_cmp(&b.at))
 }

@@ -25,6 +25,11 @@ pub const OLD_MARKER: &str = names::OLD_PULSE_DIR;
 /// The hook. Subagents' calls repeat the main agent's line (#457).
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
 
+/// What the helper is run with to be the hook; one of [`EVENTS`]' words follows, or [`USAGE_ARG`].
+pub const PULSE_ARG: &str = "--pulse";
+/// The hook's worker, which asks for the plan's usage ([`crate::hook::Hook::refresh_usage`]).
+pub const USAGE_ARG: &str = "usage-refresh";
+
 /// Claude Code's event, the argument `hook.cjs` gets, and the matcher Claude Code requires on the
 /// tool events.
 const EVENTS: [(&str, &str, Option<&str>); 11] = [
@@ -41,6 +46,16 @@ const EVENTS: [(&str, &str, Option<&str>); 11] = [
     ("StopFailure", "stop-failure", None),
 ];
 
+/// The event a hook was run for: `word`, its argument, if that is one of [`EVENTS`]. Without an
+/// argument the one the payload names, `claudes`.
+pub(crate) fn event_arg(word: Option<&str>, claudes: &str) -> Option<&'static str> {
+    let is = |(event, arg, _): &&(&str, &'static str, _)| match word {
+        Some(word) => word == *arg,
+        None => claudes == *event,
+    };
+    EVENTS.iter().find(is).map(|&(_, arg, _)| arg)
+}
+
 type Settings = Map<String, Value>;
 
 /// The settings.json as it was before our first edit, beside it ([`write_settings`]). The former
@@ -53,6 +68,11 @@ pub const SETTINGS_BACKUP: &str = names::CLAUDE_SETTINGS_BACKUP;
 pub fn hook_path(claude_dir: &Path) -> PathBuf {
     let dir = node_normalize(&claude_dir.to_string_lossy(), cfg!(windows));
     PathBuf::from(dir).join(MARKER).join("hook.cjs")
+}
+
+/// Whether this process is the copy at a [`hook_path`], whatever it was called with.
+pub fn is_hook(program: &Path) -> bool {
+    program.file_stem().is_some_and(|name| name == MARKER)
 }
 
 /// `p` as Node's `path.normalize` writes it: one kind of separator (`\` on Windows), no empty or

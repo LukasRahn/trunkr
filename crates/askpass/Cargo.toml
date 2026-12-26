@@ -7,7 +7,7 @@ license.workspace = true
 
 # The helper ssh runs for every prompt. A real .exe on Windows: cmd.exe cuts an argument at its
 # first newline, and the host-key question is several lines. Also the SSH exit relay's console
-# program (`--ssh-relay`, src/relay.rs).
+# program (`--ssh-relay`, src/relay.rs), and Claude Code's hook (`--pulse`, src/pulse.rs).
 [[bin]]
 name = "trunkr-askpass"
 path = "src/bin/trunkr-askpass.rs"
@@ -17,7 +17,11 @@ path = "src/bin/trunkr-askpass.rs"
 trunkr_core = { path = "../core" }
 # A Library server at an address: the helper speaks to it for the agent.
 trunkr_mcp = { path = "../mcp" }
+# What the hook says and keeps.
+trunkr_pulse = { path = "../pulse" }
 serde_json = "1"
+# The plan's usage for the hook. As trunkr_mcp has it.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
 # The lease token. Already built for the OS random source of aes-gcm.
 getrandom = "0.2"
 zeroize = "1"

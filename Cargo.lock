@@ -6535,6 +6535,8 @@ dependencies = [
  "tempfile",
  "trunkr_core",
  "trunkr_mcp",
+ "trunkr_pulse",
+ "ureq",
  "windows-sys 0.59.0",
  "zeroize",
 ]
@@ -6653,6 +6655,7 @@ dependencies = [
  "trunkr_config",
  "trunkr_core",
  "trunkr_git",
+ "url",
  "windows-sys 0.59.0",
 ]
 

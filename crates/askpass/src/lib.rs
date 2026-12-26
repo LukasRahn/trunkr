@@ -18,6 +18,7 @@
 pub mod library;
 pub mod net;
 pub mod peer;
+pub mod pulse;
 pub mod relay;
 pub mod service;
 pub mod tether;
