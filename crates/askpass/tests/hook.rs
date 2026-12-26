@@ -73,6 +73,29 @@ fn the_copy_is_the_hook_without_its_arguments_too() {
     assert_eq!(said(start(&copy, &[], dir.path(), &[]), ""), SILENT);
 }
 
+/// Whatever the Claude folder is called, the command in settings.json starts the hook in the shells
+/// Claude Code may give it to.
+#[test]
+fn a_shell_finds_the_program_in_any_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let bash = r"C:\Program Files\Git\bin\bash.exe";
+    let (folder, mut shells) = if cfg!(windows) {
+        let shells = vec![vec!["powershell", "-NoProfile", "-Command"], vec![bash, "-c"]];
+        ("Ca$h 100% `M\u{fc}ller` & O'Neil (x)", shells)
+    } else {
+        ("Ca$h \"100%\" `M\u{fc}ller` & O'Neil (x) \\", vec![vec!["sh", "-c"]])
+    };
+    shells.retain(|shell| shell[0] != bash || Path::new(bash).exists());
+    let claude = dir.path().join(folder);
+    place(&claude);
+    let stop = &hooks::read_settings(&claude).unwrap()["hooks"]["Stop"][0]["hooks"][0];
+    for mut shell in shells {
+        shell.push(stop["command"].as_str().unwrap());
+        let said = said(start(shell[0], &shell[1..], &claude, &[]), "{}");
+        assert!(said.contains("Done"), "{shell:?}: {said}");
+    }
+}
+
 /// Claude Code reads the hook's output to its end: the worker, which may wait for the network for
 /// seconds, has no part of it. Nor of a shell's in between.
 #[test]

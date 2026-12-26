@@ -76,9 +76,10 @@ pub fn hook_path(claude_dir: &Path) -> PathBuf {
     PathBuf::from(dir).join(MARKER).join(format!("{MARKER}{}", env::consts::EXE_SUFFIX))
 }
 
-/// Whether this process is the copy at a [`hook_path`], whatever it was called with.
+/// Whether this process is the copy at a [`hook_path`], whatever it was called with. Linux adds a word
+/// to the name of a program that was replaced since it started.
 pub fn is_hook(program: &Path) -> bool {
-    program.file_stem().is_some_and(|name| name == MARKER)
+    program.file_name().is_some_and(|name| name.to_string_lossy().starts_with(MARKER))
 }
 
 /// What only a command that runs the program contains; an older version's names a script.
@@ -163,6 +164,16 @@ fn without(all: &[Value], marker: &str) -> Option<Value> {
     (!kept.is_empty() || all.is_empty()).then_some(Value::Array(kept))
 }
 
+/// Whether every shell reads `c` in a path as it is.
+fn plain(c: char) -> bool {
+    c.is_alphanumeric() || "_-.:/~".contains(c)
+}
+
+/// `hook` as a command writes it: with `/` on Windows too, which every shell there reads as it is.
+fn slashed(hook: &str) -> String {
+    if cfg!(windows) { hook.replace('\\', "/") } else { hook.to_owned() }
+}
+
 /// The entry that runs the program at `hook` for the event `arg`.
 ///
 /// Since 2.1.139 Claude Code starts `command` with `args` itself, no shell between them, which takes
@@ -175,15 +186,14 @@ fn without(all: &[Value], marker: &str) -> Option<Value> {
 /// but PowerShell where there is none, which takes a quoted path for a text and not for a program.
 /// Both find the file by `?` in place of what they would read otherwise.
 fn handler(hook: &str, arg: &str) -> Value {
-    let plain = |c: char| c.is_alphanumeric() || "_-.:/~".contains(c);
-    let slashed = if cfg!(windows) { hook.replace('\\', "/") } else { hook.to_owned() };
-    if slashed.chars().all(plain) {
-        return json!({"type": "command", "command": slashed, "args": [PULSE_ARG, arg]});
+    let hook = slashed(hook);
+    if hook.chars().all(plain) {
+        return json!({"type": "command", "command": hook, "args": [PULSE_ARG, arg]});
     }
     let named = if cfg!(windows) {
-        slashed.replace(|c| !plain(c), "?")
+        hook.replace(|c| !plain(c), "?")
     } else {
-        format!("'{}'", slashed.replace('\'', r"'\''"))
+        format!("'{}'", hook.replace('\'', r"'\''"))
     };
     json!({"type": "command", "command": format!("{named} {PULSE_ARG} {arg}")})
 }
@@ -333,11 +343,13 @@ pub fn install_into(dir: &Path, hook: &Path) -> io::Result<()> {
     update(dir, |s| add(s, &hook.to_string_lossy()))
 }
 
-/// Refuses a hook path the command, which a shell may run at every event, would not name as it is
-/// (#510): a `"`, `$`, backtick or `%` in it can change the command, and a relative one names a file
-/// wherever Claude Code happens to run.
+/// Refuses a hook path no command can name (#510): a relative one is another file wherever Claude
+/// Code happens to run, and the `?` of [`handler`] finds folders on Windows, but no server and none
+/// of its shares.
 fn command_safe(hook: &Path) -> io::Result<()> {
-    if hook.is_relative() || hook.to_string_lossy().contains(['"', '$', '`', '%']) {
+    let path = slashed(&hook.to_string_lossy());
+    let share = path.strip_prefix("//").filter(|_| cfg!(windows)).unwrap_or_default();
+    if hook.is_relative() || !share.split('/').take(2).all(|name| name.chars().all(plain)) {
         let why = format!("{hook:?}: no path for the hook command");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
@@ -466,9 +478,9 @@ pub fn refresh(claude_dir: &Path, profiles: &[PathBuf], program: &Program) -> Re
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, MARKER, OLD_MARKER, Program, Settings, add, disable, groups, handler, hook_path,
-        install_into, is_hook, is_ours, node_normalize, read_settings, remove, retire_former,
-        unregister, write_settings,
+        Failure, MARKER, OLD_MARKER, Program, Settings, add, command_safe, disable, groups,
+        handler, hook_path, install_into, is_hook, is_ours, node_normalize, read_settings, remove,
+        retire_former, unregister, write_settings,
     };
     use serde_json::{Map, Value, json};
     use std::path::{Path, PathBuf};
@@ -944,19 +956,23 @@ mod tests {
         assert!(hook_path(&claude).is_file());
     }
 
-    /// #510: a Claude folder the hook's command could not name as it is gets nothing: the switch
-    /// fails, and neither the start's self-heal nor an account registers it.
+    /// #510: a Claude folder no command can name gets nothing: the switch fails, and neither the
+    /// start's self-heal nor an account registers it.
     #[test]
-    fn a_folder_the_command_cannot_name_is_refused() {
+    fn a_folder_no_command_can_name_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let relative = Path::new("no-such-folder-510").join(".claude");
-        let named = ["a\"b", "a$b", "a`b", "a%b"].map(|n| dir.path().join(n).join(".claude"));
-        for claude in named.iter().chain([&relative]) {
-            assert!(enable(claude, &[]).is_err(), "{claude:?}");
-            assert!(refresh(claude, &[]).is_err(), "{claude:?}");
-            let account = dir.path().join("account");
-            assert!(install_into(&account, &hook_path(claude)).is_err(), "{claude:?}");
-            assert!(!claude.exists() && !settings_file(&account).exists(), "{claude:?}");
+        let claude = Path::new("no-such-folder-510").join(".claude");
+        assert!(enable(&claude, &[]).is_err());
+        assert!(refresh(&claude, &[]).is_err());
+        let account = dir.path().join("account");
+        assert!(install_into(&account, &hook_path(&claude)).is_err());
+        assert!(!claude.exists() && !settings_file(&account).exists());
+        let named = |folder: &str| command_safe(&hook_path(Path::new(folder))).is_ok();
+        if cfg!(windows) {
+            assert!(named(r"C:\Ca$h 100%\.claude") && named(r"\\server\homes\a b\.claude"));
+            assert!(!named(r"\\server\home$\me\.claude") && !named(r"\\server\my homes\.claude"));
+        } else {
+            assert!(named("/home/ca$h \"100%\"/.claude") && named("//home/a b/.claude"));
         }
     }
 
