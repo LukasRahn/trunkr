@@ -1100,6 +1100,17 @@ fn a_sign_in_that_does_not_work_says_why_and_can_be_made_anew(cx: &mut gpui::Tes
     assert!(installed(cx).iter().all(|server| server.signed_in));
 }
 
+/// The page of a sign-in elsewhere speaks of Trunkr alone, so the card says who gets what is allowed
+/// there.
+#[test]
+fn a_sign_in_elsewhere_names_who_gets_what_it_allows() {
+    use super::sign_in::agree_line;
+    let own = agree_line("mcp.example.com", "mcp.example.com");
+    assert_eq!(own, "mcp.example.com wants you to sign in.");
+    let elsewhere = agree_line("mcp.example.com", "login.example.org");
+    assert_eq!(elsewhere, "mcp.example.com gets what you allow at login.example.org.");
+}
+
 /// A sign-in is for one address: a server that moves, takes a key of the user's in its place or goes
 /// has none any more, and one that only gets another name keeps it.
 #[gpui::test]
