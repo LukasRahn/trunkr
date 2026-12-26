@@ -1453,7 +1453,7 @@ mod tests {
     }
 
     /// Tab leads from the list to the message and on to the button under it: what one types after a
-    /// Tab is the message.
+    /// Tab is the message. In a merge too, whose way out is over the list.
     #[gpui::test]
     fn a_commit_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1462,17 +1462,30 @@ mod tests {
         std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
         let (view, cx) = tabs_in(&[shop], cx);
         assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
-        change(&view, cx, |ws, window, cx| {
-            let list = ws.git_panel.as_ref().unwrap().read(cx).focus();
-            window.focus(&list, cx);
-        });
-        draw(cx);
-        cx.simulate_keystrokes("tab");
-        cx.simulate_input("Fix the cart");
-        draw(cx);
-        cx.simulate_keystrokes("tab enter");
-        draw(cx);
-        assert_eq!(git(shop, &["log", "-1", "--format=%s"]), "Fix the cart");
+        let commit_by_key = |message: &str, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, window, cx| {
+                let list = ws.git_panel.as_ref().unwrap().read(cx).focus();
+                window.focus(&list, cx);
+            });
+            draw(cx);
+            let all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+            cx.simulate_keystrokes(&format!("tab {all}"));
+            cx.simulate_input(message);
+            draw(cx);
+            cx.simulate_keystrokes("tab enter");
+            draw(cx);
+            assert_eq!(git(shop, &["log", "-1", "--format=%s"]), message);
+        };
+        commit_by_key("Fix the cart", cx);
+
+        git(shop, &["checkout", "-qb", "side", "HEAD^"]);
+        commit(shop, "b.txt", "b\n", "Theirs");
+        git(shop, &["checkout", "-q", "main"]);
+        git(shop, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        look_again(&view, cx);
+        assert!(cx.debug_bounds("button:git-abort").is_some(), "no merge");
+        commit_by_key("Take theirs in", cx);
+        assert_eq!(git(shop, &["log", "-1", "--format=%s", "HEAD^2"]), "Theirs");
     }
 
     /// Tab in the branch list closes it and goes on from the branch's name: to the refresh, and then
@@ -1560,8 +1573,9 @@ mod tests {
         cx.simulate_keystrokes("enter");
         draw(cx);
         assert_eq!(question(cx), None);
-        let last = git(shop, &["log", "-1", "--format=%an <%ae> %s"]);
-        assert_eq!(last, "Ada L <ada@example.org> Fix the cart");
+        assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
+        let last = git(shop, &["log", "-1", "--name-only", "--format=%an <%ae> %s"]);
+        assert_eq!(last, "Ada L <ada@example.org> Fix the cart\n\na.txt");
     }
 
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.

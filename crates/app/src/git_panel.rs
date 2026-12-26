@@ -1371,10 +1371,13 @@ impl Render for GitPanel {
             cx.notify();
         });
         let problem = self.problem.row("git-problem", &t, close).map(keeps_keys);
+        // A merge goes on with its message, and this is the way out. Anything else goes on here.
+        let operation = self.render_operation(open, &t, cx);
+        let operation = if open.is_merging() { operation.map(tabbed_last) } else { operation };
         let mut body = body
             .child(tabbed_last(self.render_branch(open, &t, cx)))
             .children(problem.map(tabbed_last))
-            .children(self.render_operation(open, &t, cx))
+            .children(operation)
             .child(tabbed_last(self.render_parts(open, &t, cx)));
         let view: Option<AnyView> = match self.part {
             Part::Changes => None,
