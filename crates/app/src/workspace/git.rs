@@ -1716,6 +1716,7 @@ mod tests {
         };
         pull(cx);
         assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));
+        crate::workspace::pulse::tests::activate_window(cx);
         // Cancel, Rebase, Merge: too soon at first, as it came by itself.
         cx.simulate_keystrokes("tab tab enter");
         assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));

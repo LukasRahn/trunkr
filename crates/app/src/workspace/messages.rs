@@ -1334,8 +1334,7 @@ mod tests {
         click_on("menu-row-1", cx);
         settings(false, cx);
         cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "it leads elsewhere"));
-        // The same with a click on the message.
-        activate(&view, 1, cx);
+        // The same with a click on the message, and of the very pane that lies under Settings.
         settings(true, cx);
         set_status(&view, 2, Status::Working, cx);
         cx.update(|_, cx| {

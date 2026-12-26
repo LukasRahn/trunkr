@@ -1011,6 +1011,7 @@ mod tests {
         add(&view, &[shop], cx);
         assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust \u{201c}shop\u{201d}?"));
         assert_eq!(state("shop", cx), Some(GitState::Untrusted));
+        crate::workspace::pulse::tests::activate_window(cx);
         // An Enter meant for what was open before trusts nothing.
         cx.simulate_keystrokes("enter");
         assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust \u{201c}shop\u{201d}?"));

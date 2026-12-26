@@ -488,11 +488,12 @@ impl Workspace {
         }
     }
 
-    /// Whether the user looks at pane `id`: the active pane of the tab on screen, no page and no
-    /// document over it; or the torn-off pane last clicked into, whose own window says whether it
+    /// Whether the user looks at pane `id`: the active pane of the tab on screen, no page, no
+    /// document and no Settings over it; or the torn-off pane last clicked into, whose own window says whether it
     /// is in front.
     fn is_watched(&self, id: PaneId) -> bool {
-        let in_front = self.panes_in_front() && layout::contains(self.tabs.active(), id);
+        let bare = self.panes_in_front() && self.open.settings.is_none();
+        let in_front = bare && layout::contains(self.tabs.active(), id);
         id == self.active && (self.detached.panes.contains_key(&id) || in_front)
     }
 
