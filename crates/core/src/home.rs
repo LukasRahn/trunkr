@@ -60,8 +60,8 @@ pub fn projects_empty_note(searching: bool, total: usize) -> &'static str {
     }
 }
 
-/// `path` as a row shows it: the home folder it is in as `~`, and what follows with `/`. A server's
-/// folder as the path it has there.
+/// `path` as a row shows it: the home folder it is in as `~`, and the slashes of its system. A
+/// server's folder as the path it has there.
 pub fn short_path(path: &str, home: &str, windows: bool) -> String {
     if let Some(there) = ServerPlace::of_text(path) {
         return there.folder;
@@ -69,8 +69,9 @@ pub fn short_path(path: &str, home: &str, windows: bool) -> String {
     let home = home.trim_end_matches(['/', '\\']);
     let rest = path.get(home.len()..).filter(|_| inside(path, home, windows));
     match rest {
-        Some(rest) if windows => format!("~{}", rest.replace('\\', "/")),
+        Some(rest) if windows => format!("~{}", rest.replace('/', "\\")),
         Some(rest) => format!("~{rest}"),
+        None if windows => path.replace('/', "\\"),
         None => path.to_owned(),
     }
 }
@@ -477,10 +478,10 @@ mod tests {
     #[test]
     fn a_folder_reads_short_under_the_home_folder_only() {
         let win = |p: &str| short_path(p, "C:\\Users\\ann\\", true);
-        assert_eq!(win("C:\\Users\\ann\\code\\shop"), "~/code/shop");
-        assert_eq!(win("c:/users/ann/code"), "~/code");
+        assert_eq!(win("C:\\Users\\ann\\code\\shop"), "~\\code\\shop");
+        assert_eq!(win("c:/users/ann/code"), "~\\code");
         assert_eq!(win("C:\\Users\\anna"), "C:\\Users\\anna");
-        assert_eq!(win("D:\\code"), "D:\\code");
+        assert_eq!(win("D:/code"), "D:\\code");
         assert_eq!(short_path("/home/ann", "/home/ann", false), "~");
         assert_eq!(short_path("/srv", "", false), "/srv");
         assert_eq!(project_line(1, "~/shop"), "~/shop");
