@@ -1324,6 +1324,15 @@ mod tests {
         Box::leak(format!("{kind}-{}", git(folder, &["rev-parse", rev])).into_boxed_str())
     }
 
+    /// "Go to the commit before" in the menu of the commit `rev`: copy its hash, copy its message, a
+    /// line, a branch at it, a line, and then this.
+    fn go_before(rev: &str, folder: &str, cx: &mut VisualTestContext) {
+        let row = cx.debug_bounds(of_commit("git-commit", folder, rev)).unwrap().center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        draw(cx);
+        click("menu-row-5", cx);
+    }
+
     /// The history lists what the branches lead to with their names, the changes above it; a commit
     /// shows its message and files, a file its diff, and the keys lead on from there.
     #[gpui::test]
@@ -1368,8 +1377,8 @@ mod tests {
         assert_eq!(diff(&view, cx), shown(&["@Line 1", "-b", "+c"]));
         assert_eq!(tip(cx), Some(format!("b.txt \u{b7} {short}")));
 
-        // From the list again: down to the first commit, whose file opens with Enter.
-        click(of_commit("git-parent", shop, "login^"), cx);
+        // The commit's menu leads to the one before it, the first, whose file opens with Enter.
+        go_before("login", shop, cx);
         let first = |cx: &mut VisualTestContext| history(&view, cx).1.map(|(said, _)| said);
         assert_eq!(first(cx).as_deref(), Some("first"));
         cx.simulate_keystrokes("up up up");
@@ -1606,7 +1615,7 @@ mod tests {
         assert_eq!((rows.len(), rows[0].as_str()), (1_001, "[side] Number 3001"));
         assert_eq!(rows[1_000], "End");
         click(of_commit("git-commit", shop, "side"), cx);
-        click(of_commit("git-parent", shop, "side^"), cx);
+        go_before("side", shop, cx);
         let (rows, picked) = history(&view, cx);
         assert_eq!((rows.len(), rows[3_001].as_str()), (3_002, "first"));
         assert_eq!(picked.unwrap().0, "Number 1");
