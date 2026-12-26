@@ -585,6 +585,8 @@ impl Workspace {
         if !pointed && covers(&self.typing_rows(window, cx)) {
             return self.message_in_line(t, window, cx);
         }
+        // One that was in the title bar stands here with the others now, and stays when they go.
+        self.messages.lined.set(None);
         let mut shown = self.messages.stack.visible().into_iter().enumerate().peekable();
         let mut cards: Vec<AnyElement> = Vec::new();
         for spot in self.messages.column.borrow().spots() {
@@ -770,13 +772,16 @@ impl Workspace {
 
     /// The button of message `card`, or the quieter one beside it (`or`).
     fn message_button(&self, card: &Card<Run>, or: bool, cx: &mut Context<Self>) -> Option<Button> {
-        let id = card.id;
+        let (id, notice) = (card.id, card.key.clone());
         let (label, run) = if or { &card.or } else { &card.action }.as_ref()?;
         let run = run.clone();
         let press = cx.listener(move |ws, _: &Pressed, window, cx| {
             // Not a click on the message too.
             cx.stop_propagation();
-            if ws.take_message(id, cx).is_some() {
+            if notice.as_deref().is_some_and(|key| ws.notice_waits(key, window)) {
+                return;
+            }
+            if ws.press_message(id, window, cx).is_some() {
                 run(ws, window, cx);
             }
         });
@@ -793,7 +798,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let id = card.id;
+        let (id, key) = (card.id, card.key.clone());
         div()
             .id(("message-close", id))
             .debug_selector(move || format!("message-close-{index}"))
@@ -808,27 +813,59 @@ impl Workspace {
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                ws.close_message(id, window, cx);
+                ws.close_message(id, key.as_deref(), window, cx);
             }))
             .child("\u{d7}")
     }
 
+    /// A press on message `id`, on its button or its ×, takes it away and returns it. In the title
+    /// bar the next one comes up in its place, its button under the pointer: a second click is not
+    /// for that one. The column leaves the room of one that went empty ([`Column`]).
+    fn press_message(
+        &mut self,
+        id: u64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Card<Run>> {
+        let clicked = !window.last_input_was_keyboard();
+        if clicked && self.message_under_rest(window, cx) {
+            return None;
+        }
+        if clicked && !self.messages.line_at.get().is_empty() {
+            trunkr_ui::rest_pointer(window, cx);
+        }
+        self.take_message(id, cx)
+    }
+
+    /// Whether the pointer still rests where it pressed another message or a ×, on what came up
+    /// there since: that takes no press until it moves.
+    pub(super) fn message_under_rest(&self, window: &Window, cx: &App) -> bool {
+        let under = self.messages.at.get().contains(&window.mouse_position());
+        under && trunkr_ui::pointer_rests(window, cx)
+    }
+
     /// Message `id` was clicked: it goes, and the user to where it points.
     fn click_message(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(card) = self.take_message(id, cx) {
+        if let Some(card) = self.press_message(id, window, cx) {
             self.go_to(&card.target, window, cx);
         }
     }
 
-    /// Message `id` was closed. The next one may stand where it was, its × under the pointer: a
-    /// second click does not close that too.
-    fn close_message(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if trunkr_ui::pointer_rests(window, cx) {
+    /// Message `id` was closed, and with it the question it stood for as `key`.
+    fn close_message(
+        &mut self,
+        id: u64,
+        key: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if key.is_some_and(|key| self.notice_waits(key, window)) {
             return;
         }
-        trunkr_ui::rest_pointer(window, cx);
-        if let Some(key) = self.take_message(id, cx).and_then(|card| card.key) {
-            self.hush_question(&key);
+        if self.press_message(id, window, cx).is_some()
+            && let Some(key) = key
+        {
+            self.close_question(key, window, cx);
         }
     }
 
@@ -1722,6 +1759,15 @@ mod tests {
         tell(&view, failed(2), cx);
         assert_eq!(place(cx).1, panes.1);
         assert_eq!(in_bar(cx), None);
+        // That one goes: the other stays beside the panes.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let id = ws.last_message().expect("the newest");
+                ws.take_message(id, cx)
+            })
+        });
+        assert_eq!(lines(&view, cx), ["Something happened 1"]);
+        assert_eq!(in_bar(cx), None, "it jumped back into the bar");
         cx.update(|window, cx| {
             trunkr_ui::agree(window, cx, "Merge?", "Goes into main.", "Merge", "No", |_, _, _| {})
         });
@@ -1840,6 +1886,44 @@ mod tests {
         cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
         draw(cx);
         assert!(at("message-0", cx).expect("the second").top() < below.top());
+    }
+
+    /// WHEN several messages with a button wait for the one line in the title bar and the user
+    /// presses it twice in a hurry THEN only the message that was read is answered, and the next one
+    /// once the pointer moved.
+    #[gpui::test]
+    fn a_second_click_in_the_title_bar_presses_no_other_messages_button(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        for name in ["one", "two", "three"] {
+            let pressed = pressed.clone();
+            let undo = Message::news(name, "Removed")
+                .action("Undo", move |_, _, _| pressed.borrow_mut().push(name));
+            tell(&view, undo, cx);
+        }
+        let button = |cx: &mut VisualTestContext| {
+            assert!(in_bar(cx).is_some(), "no message in the title bar");
+            let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+            at(format!("button:message-action-{id}").leak(), cx).expect("its button").center()
+        };
+        let first = button(cx);
+        let click = |cx: &mut VisualTestContext| {
+            cx.simulate_click(first, gpui::Modifiers::none());
+            draw(cx);
+        };
+        click(cx);
+        // The pointer is on the next one's button now, and on that message.
+        let next = in_bar(cx).expect("the next one");
+        assert!(next.contains(&first) && (button(cx) - first).magnitude() < 4.0);
+        click(cx);
+        assert_eq!(*pressed.borrow(), ["three"]);
+        cx.simulate_click(next.origin + point(px(20.0), px(8.0)), gpui::Modifiers::none());
+        assert_eq!(lines(&view, cx).len(), 1, "a click elsewhere on it is for it");
+        assert_eq!(*pressed.borrow(), ["three"], "and presses no button");
+        click(cx);
+        assert_eq!(*pressed.borrow(), ["three", "one"]);
     }
 
     /// The messages and the agents' questions stand beside the side panel, so its

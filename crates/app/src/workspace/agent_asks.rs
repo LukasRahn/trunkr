@@ -1732,9 +1732,12 @@ impl Workspace {
         }
         // The next frame tells again, and shows its seconds.
         cx.notify();
-        // As a line of the messages it is all there is to read of it.
+        // As a line of the messages it is all there is to read of it, and there its Cancel takes no
+        // press yet while the pointer rests where another one's button was.
         let away = self.asks[at].away;
-        if !seen || self.ask_settling(pane) || (!away && self.ask_unread(pane)) {
+        let unpressed =
+            if away { self.message_under_rest(window, cx) } else { self.ask_unread(pane) };
+        if !seen || self.ask_settling(pane) || unpressed {
             return true;
         }
         left.set(left.get().saturating_sub(NOTICE_TICK));
@@ -1815,11 +1818,27 @@ impl Workspace {
     }
 
     /// The user closed the message `key`: a question it stood for does not come up again there. The
-    /// bell and the pane still have it.
-    pub(super) fn hush_question(&mut self, key: &str) {
-        if let Some(ask) = self.asks.iter_mut().find(|a| question_key(a.pane) == key) {
+    /// bell and the pane still have it. They have no notice, whose agent waits: that is its Cancel.
+    pub(super) fn close_question(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ask) = self.asks.iter_mut().find(|a| question_key(a.pane) == key) else { return };
+        if ask.countdown.is_none() {
             ask.hushed = true;
+            return;
         }
+        let pane = ask.pane;
+        self.press(pane, false, window, cx);
+    }
+
+    /// Whether the message `key` stands for a notice whose Cancel takes no press now
+    /// ([`Self::takes_press`]): it stays as it is.
+    pub(super) fn notice_waits(&self, key: &str, window: &Window) -> bool {
+        let ask = self.asks.iter().find(|a| question_key(a.pane) == key && a.countdown.is_some());
+        ask.is_some_and(|ask| !self.takes_press(ask.pane, window))
     }
 
     /// Each question whose pane is not on screen stands among the messages, until it is answered or
@@ -1834,14 +1853,16 @@ impl Workspace {
             .keep_keys(|key| !key.starts_with("question-") || keys.contains(key), now);
         for ask in self.asks.iter().filter(told) {
             let (pane, key) = (ask.pane, question_key(ask.pane));
-            if self.messages.stack.kept(&key).is_some() {
+            // One question of a pane can follow another: a notice's line alone has a Cancel.
+            let notice = ask.countdown.is_some();
+            if self.messages.stack.kept(&key).is_some_and(|m| m.action.is_some() == notice) {
                 continue;
             }
             let target = Target::Pane(layout::leaf_id(pane));
-            let kind = if ask.countdown.is_some() { Kind::News } else { Kind::NeedsYou };
+            let kind = if notice { Kind::News } else { Kind::NeedsYou };
             let mut card = trunkr_pulse::bell::Card::new(kind, target, "", "");
             card.key = Some(key);
-            if ask.countdown.is_some() {
+            if notice {
                 let cancel = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     ws.press(pane, false, window, cx)
                 };
@@ -2001,20 +2022,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A click on a button of pane `pane`'s card. Too soon after the card came up or moved, it was
-    /// meant for what was under the pointer ([`ASK_GUARD`]); while the window is
+    /// Whether a click on a button of pane `pane`'s card is for it. Too soon after the card came up
+    /// or moved, it was meant for what was under the pointer ([`ASK_GUARD`]); while the window is
     /// not in front, it is the click that brings it there, which reaches the button (#919).
+    fn takes_press(&self, pane: PaneId, window: &Window) -> bool {
+        window.is_window_active() && !self.ask_settling(pane)
+    }
+
+    /// A click on a button of pane `pane`'s card.
     fn press(&mut self, pane: PaneId, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() || self.ask_settling(pane) || (yes && self.ask_unread(pane)) {
-            return;
+        if self.takes_press(pane, window) && !(yes && self.ask_unread(pane)) {
+            self.answer(pane, yes, window, cx);
         }
-        self.answer(pane, yes, window, cx);
     }
 
     /// A click on Once of pane `pane`'s `ssh_run` card (#555): this one command runs, the next
     /// asks again. Too soon after the card came up or moved, as [`Self::press`].
     fn press_once(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() || self.ask_settling(pane) || self.ask_unread(pane) {
+        if !self.takes_press(pane, window) || self.ask_unread(pane) {
             return;
         }
         let Some(ask) = self.asks.iter_mut().find(|a| a.pane == pane) else { return };
@@ -9992,6 +10017,113 @@ steps"
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, allow));
         question(page, cx);
         assert!(tab_panes(&view, cx).contains(&page));
+    }
+
+    /// The message that stands for pane 1's question, and whether it has a button.
+    fn line_of_1(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(u64, bool)> {
+        told(view, 1, cx)?;
+        cx.update(|_, cx| {
+            let line = view.read(cx).messages.stack.kept(&question_key(1))?;
+            Some((line.id, line.action.is_some()))
+        })
+    }
+
+    /// WHEN an agent whose tab is not on screen closes a pane it started while its question about a
+    /// name still stands among the messages THEN that line has a Cancel, which keeps the pane, and
+    /// has none any more once the user typed into that pane, as it asks then.
+    #[gpui::test]
+    fn a_close_notice_after_another_question_has_its_cancel(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(1, "Backend")));
+        for typed in [false, true] {
+            change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
+            let (new, name) = run_by(&view, 1, here.path(), cx);
+            change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+            let login = format!("fixing login {typed}");
+            let rename = |reply| ToolRequest::NamePane { pane: 1, name: login, reply };
+            assert_eq!(done(&view, rename, cx), Outcome::ok(ASKS_NAME));
+            assert!(line_of_1(&view, cx).is_some_and(|(_, button)| !button), "a question");
+            let heard = asked(&view, close_of(1, &name), cx);
+            let (id, button) = line_of_1(&view, cx).expect("nothing says that it closes");
+            assert!(button, "it closes in 10 s, and nothing keeps it");
+            if typed {
+                change(&view, cx, |ws, _, cx| ws.typed_in_started(new, cx));
+                notice_time(NOTICE_TICK, cx);
+                assert!(line_of_1(&view, cx).is_some_and(|(_, button)| !button), "it asks now");
+                assert!(heard.try_recv().is_err());
+                continue;
+            }
+            std::thread::sleep(ASK_GUARD);
+            let cancel = format!("button:message-action-{id}").leak();
+            super::super::pulse::tests::click_on(cancel, cx);
+            assert_eq!(heard.try_recv(), Ok(Outcome::ok(KEPT_BY_USER)));
+            cx.update(|_, cx| assert!(view.read(cx).panes.contains_key(&new), "it closed"));
+        }
+    }
+
+    /// WHEN the user closes the line of such a notice with its × THEN the pane is kept and the agent
+    /// hears so at once: nothing else says that it waits. A press that came too soon for the line
+    /// leaves it there, and the next one counts although the pointer did not move.
+    #[gpui::test]
+    fn closing_a_notices_line_keeps_the_pane(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        let (new, name) = run_by(&view, 1, here.path(), cx);
+        change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+        let heard = asked(&view, close_of(1, &name), cx);
+        let line = line_of_1(&view, cx).expect("nothing says that it closes");
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.asks[0].shown = Instant::now());
+        });
+        super::super::pulse::tests::click_on("message-close-0", cx);
+        assert_eq!(line_of_1(&view, cx), Some(line), "up just now: not for it");
+        assert!(heard.try_recv().is_err() && cards(&view, cx) == 1);
+        std::thread::sleep(ASK_GUARD);
+        super::super::pulse::tests::click_on("message-close-0", cx);
+        assert_eq!(heard.try_recv(), Ok(Outcome::ok(KEPT_BY_USER)));
+        assert!(told(&view, 1, cx).is_none() && cards(&view, cx) == 0, "it may ask again");
+        cx.update(|_, cx| assert!(view.read(cx).panes.contains_key(&new), "it closed"));
+    }
+
+    /// WHEN such a notice comes up in the title bar where the user pressed another message's button
+    /// THEN a second click there does not cancel it, and its time runs only once the pointer moved,
+    /// as its Cancel takes a press then.
+    #[gpui::test]
+    fn a_notice_under_a_resting_pointer_does_not_count(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        let (new, name) = run_by(&view, 1, here.path(), cx);
+        change(&view, cx, |ws, window, cx| {
+            // Short names: its time runs only while the title bar shows all of it.
+            assert!(ws.tabs.rename_by(1, "A", "agent", None));
+            assert!(ws.tabs.rename_by(new, "B", "agent", None));
+            ws.show_home(window, cx);
+        });
+        let heard = asked(&view, close_of(1, &name), cx);
+        change(&view, cx, |ws, _, cx| {
+            ws.say(Message::news("Shop", "Removed").action("Undo", |_, _, _| {}), cx);
+        });
+        assert!(told(&view, 1, cx).is_none(), "the title bar has room for the newest alone");
+        let undo = cx.update(|_, cx| view.read(cx).last_message()).expect("the Undo");
+        let undo = format!("button:message-action-{undo}").leak();
+        let at = cx.debug_bounds(undo).expect("its button").center();
+        for _ in 0..2 {
+            cx.simulate_click(at, gpui::Modifiers::none());
+            assert!(told(&view, 1, cx).is_some(), "nothing says that it closes");
+            std::thread::sleep(ASK_GUARD);
+        }
+        notice_time(CLOSE_NOTICE * 2, cx);
+        assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
+        assert!(heard.try_recv().is_err(), "a press meant for the Undo cancelled it");
+        draw(cx);
+        cx.update(|_, cx| assert!(view.read(cx).asks[0].on_screen.get(), "it is cut"));
+        let moved = at + gpui::point(px(-20.0), px(2.0));
+        cx.simulate_mouse_move(moved, None, gpui::Modifiers::none());
+        notice_time(CLOSE_NOTICE, cx);
+        assert!(!cx.update(|_, cx| view.read(cx).panes.contains_key(&new)), "it stands for good");
+        assert!(heard.try_recv().is_ok_and(|o| !o.is_error));
     }
 
     /// #951, #680: a notice counts only while all of it is on screen and all of its text was, as
