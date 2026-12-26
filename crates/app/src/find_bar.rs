@@ -28,7 +28,10 @@ pub(crate) enum Over {
 
 /// Where each find bar was drawn last, by its field: a closed one's is gone.
 #[derive(Default)]
-struct Drawn(RefCell<Vec<(WeakEntity<TextField>, Over, WindowId, Bounds<Pixels>)>>);
+struct Drawn(RefCell<Vec<Bar>>);
+
+/// An open bar by its field: what it is over, in which window, and where.
+type Bar = (WeakEntity<TextField>, Over, WindowId, Bounds<Pixels>);
 
 impl Global for Drawn {}
 

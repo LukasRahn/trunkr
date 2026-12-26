@@ -10,11 +10,12 @@ use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
-use trunkr_core::theme_file::Palette;
+use trunkr_core::settings_index::row_of;
+use trunkr_core::theme_file::{Palette, Problem};
 use trunkr_ui::motion::{self, Motion};
 use trunkr_ui::{Button, MenuItem, Select, SelectEvent, Size, flash_refused};
 
-use super::rows::{card, heading, icheck, irow, more, seg};
+use super::rows::{Line, card, heading, icheck, irow, irow_with, more, seg};
 use super::{
     Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value, theme_history,
 };
@@ -32,8 +33,8 @@ pub(super) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
 
-/// The ten built-in themes, the ones the app ships (#757), then the theme files read good, by
-/// name. It shows what the window shows: the theme file in front, else its built-in theme
+/// The dark themes, the light ones, then the user's own files by name; the built-in ones before
+/// those the app ships (#757). It shows what the window shows: the theme file in front, else its built-in theme
 /// (Graphite after the way back, though the config's theme is another), else the config's.
 pub(super) fn theme_rows(cx: &App) -> ThemeRows {
     let files = cx.try_global::<crate::theme_files::ThemeFiles>().map(|f| &f.look.good);
@@ -43,7 +44,8 @@ pub(super) fn theme_rows(cx: &App) -> ThemeRows {
     files.sort_by_key(|(name, id)| (!trunkr_core::theme_file::is_bundled(id), name.clone()));
     let builtin = ThemeId::ALL.iter().map(|t| (t.label().into(), ThemePick::Builtin(*t)));
     let files = files.into_iter().map(|(name, id)| (name.into(), ThemePick::File(id)));
-    let rows: Vec<(SharedString, ThemePick)> = builtin.chain(files).collect();
+    let mut rows: Vec<(SharedString, ThemePick)> = builtin.chain(files).collect();
+    rows.sort_by_key(|(_, pick)| group_of(pick, cx));
     let at = |pick: &ThemePick| rows.iter().position(|(_, p)| p == pick);
     let shown = cx.try_global::<crate::theme::ActiveTheme>();
     let file = shown.and_then(|s| s.file.clone()).and_then(|id| at(&ThemePick::File(id)));
@@ -51,6 +53,46 @@ pub(super) fn theme_rows(cx: &App) -> ThemeRows {
     let builtin = shown.filter(|s| s.file.is_none()).map_or_else(config, |s| s.palette.base);
     let at = file.or_else(|| at(&ThemePick::Builtin(builtin))).unwrap_or(0);
     (rows, at)
+}
+
+/// The groups of the Theme select, in its order.
+const GROUPS: [&str; 3] = ["Dark", "Light", "Your theme files"];
+
+/// Which of [`GROUPS`] a theme is in.
+fn group_of(pick: &ThemePick, cx: &App) -> usize {
+    match pick {
+        ThemePick::Builtin(theme) => theme.is_light().into(),
+        ThemePick::File(id) if !trunkr_core::theme_file::is_bundled(id) => 2,
+        ThemePick::File(id) => {
+            let files = cx.try_global::<crate::theme_files::ThemeFiles>();
+            let shipped = files.and_then(|files| files.look.good.get(id));
+            shipped.is_some_and(|theme| theme.palette.terminal.is_light()).into()
+        }
+    }
+}
+
+/// A theme's name below its group's heading, which says dark or light already. A file of the user's
+/// keeps the name they gave it.
+fn short(name: &SharedString, group: usize) -> SharedString {
+    let end = [" (dark)", " (light)"].get(group);
+    let cut = end.and_then(|end| name.strip_suffix(end));
+    cut.map_or_else(|| name.clone(), |cut| cut.to_owned().into())
+}
+
+/// What the theme files with a mistake are, for the row of their folder: how many, and on hover
+/// each with its reason.
+fn broken_files(cx: &App) -> Option<Line> {
+    let files = cx.try_global::<crate::theme_files::ThemeFiles>()?;
+    let of = |(id, (read, _)): (&String, &(Result<(), Problem>, _))| {
+        Some(format!("{id}.json: {}", read.as_ref().err()?))
+    };
+    let broken: Vec<String> = files.look.problems.iter().filter_map(of).collect();
+    let said = match broken.len() {
+        0 => return None,
+        1 => "1 file has a mistake".to_owned(),
+        n => format!("{n} files have a mistake"),
+    };
+    Some(Line::wrong(said, broken.join("\n")))
 }
 
 /// Settings' Open folder (#815): the themes folder in the system's file manager, with its guide.
@@ -68,8 +110,12 @@ impl SettingsPanel {
     /// The Theme select, its rows as [`theme_rows`] has them now.
     pub(super) fn theme_select(cx: &mut Context<Self>) -> (Entity<Select>, Subscription) {
         let (rows, at) = theme_rows(cx);
-        let labels = rows.iter().map(|(label, _)| label.clone()).collect();
-        let select = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
+        let labels = rows.iter().map(|(label, pick)| short(label, group_of(pick, cx))).collect();
+        let first = |group| rows.iter().position(|(_, pick)| group_of(pick, cx) == group);
+        let headings = GROUPS.iter().enumerate();
+        let headings = headings.filter_map(|(i, name)| Some((first(i)?, (*name).into()))).collect();
+        let select =
+            cx.new(|cx| Select::new(Size::Compact, labels, at, cx).with_headings(headings));
         let changed = cx.subscribe(&select, move |this, _, SelectEvent::Changed(i), cx| {
             if let Some((_, pick)) = rows.get(*i) {
                 this.pick_theme(pick.clone(), cx);
@@ -119,11 +165,12 @@ impl SettingsPanel {
                     .items_center()
                     .gap(px(8.0))
                     .child(div().w(px(220.0)).child(self.theme.clone()))
-                    .child(theme_history::history_button(cx)),
+                    .children(theme_history::history_button(cx)),
                 t,
             ),
-            irow(
+            irow_with(
                 "set-theme-folder",
+                broken_files(cx).or(row_of("set-theme-folder").desc.map(Into::into)),
                 Button::new("set-theme-folder-button", "Open folder")
                     .size(Size::Compact)
                     .on_press(|_, window, cx| open_theme_folder(window, cx)),

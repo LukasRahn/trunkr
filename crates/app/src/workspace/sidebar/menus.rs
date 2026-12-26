@@ -258,7 +258,9 @@ impl Workspace {
         if there.is_none() {
             items.push(item(find, on(Workspace::pick_project_folder), cx));
             of_agents.extend(self.about_row(&id, cx));
-            of_agents.extend(self.library_row(&id, cx));
+        }
+        of_agents.extend(self.library_row(&id, cx));
+        if there.is_none() {
             // "Sync Claude memory" (#280): this device's switch for its memory notes.
             of_agents.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
         }
@@ -435,12 +437,16 @@ impl Workspace {
     }
 
     /// "Library…" of a project's menu: all that is installed, with a tick for what its agents get.
-    /// Its value says how many that are, or "All".
+    /// Its value says how many that are, or "All"; or that a project on a server gets none.
     fn library_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
         if !Flags::this_build().mcp_library {
             return None;
         }
         let project = self.projects.built.iter().find(|p| p.entries.iter().any(|e| e == id))?;
+        if project.server().is_some() {
+            let act: Act = Box::new(|_, _, _| ());
+            return Some(item("Library\u{2026}", act, cx).right("Not on servers").disabled());
+        }
         let gets = self.project_entries(&project.entries, cx);
         let value = gets.map_or_else(|| "All".to_owned(), |n| n.to_string());
         let id = id.to_owned();

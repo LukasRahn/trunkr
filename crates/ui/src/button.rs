@@ -58,6 +58,7 @@ pub struct Button {
     disabled: bool,
     busy: bool,
     menu: bool,
+    fold: Option<bool>,
     force: ForcedState,
     focus: Option<FocusHandle>,
     on_press: Option<Handler>,
@@ -75,6 +76,7 @@ impl Button {
             disabled: false,
             busy: false,
             menu: false,
+            fold: None,
             force: ForcedState::None,
             focus: None,
             on_press: None,
@@ -128,6 +130,12 @@ impl Button {
     /// An arrow after the label: a press opens a menu.
     pub fn menu(mut self, menu: bool) -> Self {
         self.menu = menu;
+        self
+    }
+
+    /// An arrow before the label: a press shows what is under it, or puts it away while it is `open`.
+    pub fn fold(mut self, open: bool) -> Self {
+        self.fold = Some(open);
         self
     }
 
@@ -307,6 +315,12 @@ impl RenderOnce for Button {
             .when(spinner.is_some(), |d| d.gap(px(tokens::SPACE_SM)))
             .children(leading)
             .children(spinner)
+            .children(self.fold.map(|open| {
+                let arrow = if open { crate::icons::CHEVRON } else { crate::icons::RIGHT };
+                // Its own air stands at the button's edge, not beside the padding.
+                let arrow = crate::icons::icon(arrow, 14.0).ml(px(-4.0)).mr(px(tokens::SPACE_XS));
+                arrow.text_color(hsla(between(l.fg, l.hover_fg, a)))
+            }))
             .child(self.label)
             .when(self.menu, |d| {
                 let arrow = crate::icons::icon(crate::icons::CHEVRON, 14.0);

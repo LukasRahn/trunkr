@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use gpui::{Entity, TestAppContext};
 use serde_json::{Value, json};
 use trunkr_core::agents::find;
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_ui::MenuItem;
 
 use super::super::failover::tests::{Cx, Two, setup};
@@ -120,7 +121,7 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
         _ => None,
     };
     let full: Vec<String> = list.iter().filter_map(right).collect();
-    assert_eq!(full, [format!("System: until{}", resets.trim_start_matches("Resets at"))]);
+    assert_eq!(full, [format!("{OWN_LOGIN}: until{}", resets.trim_start_matches("Resets at"))]);
 
     // A kept terminal paints the same line again: nothing new.
     set_info(&view, 2, claude(Status::Done, true), cx);

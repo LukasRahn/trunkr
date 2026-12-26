@@ -8,7 +8,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::Kind;
 use trunkr_core::library_scope::{ForProjects, Scope};
 use trunkr_core::mcp_targets::way;
-use trunkr_ui::{Button, ButtonVariant, Checkbox, ScrollArea, chrome, hsla, segmented};
+use trunkr_ui::{Button, ButtonVariant, Checkbox, ScrollArea, chrome, cut_text, hsla, segmented};
 
 use super::field_label;
 use crate::workspace::Workspace;
@@ -27,6 +27,8 @@ const PROJECTS_MAX: f32 = 168.0;
 pub(super) struct Place {
     pub(super) name: String,
     pub(super) ids: Vec<String>,
+    /// Its agents run there and get nothing of the Library: it is only named, never chosen.
+    pub(super) on_server: bool,
     hidden: bool,
 }
 
@@ -36,17 +38,22 @@ impl Place {
     pub(super) fn to_choose(places: Vec<Place>, scope: &Scope) -> Vec<Place> {
         let default = matches!(scope.projects, ForProjects::AllBut(_));
         let named = |p: &Place| scope.in_project(&p.ids) != default;
-        places.into_iter().filter(|p| !p.hidden || named(p)).collect()
+        places.into_iter().filter(|p| !p.hidden || !p.on_server && named(p)).collect()
     }
 }
 
-/// The projects of the window, in the sidebar's order; not those on a server, whose agents get
-/// nothing of the library.
+/// The ones of `places` that can get an entry.
+fn local(places: &[Place]) -> impl Iterator<Item = &Place> {
+    places.iter().filter(|p| !p.on_server)
+}
+
+/// The projects of the window, in the sidebar's order.
 pub(super) fn places(workspace: &Workspace) -> Vec<Place> {
-    let built = workspace.projects.built.iter().filter(|p| p.server().is_none());
+    let built = workspace.projects.built.iter();
     let place = |p: &trunkr_core::projects::Project| Place {
         name: p.name.clone(),
         ids: p.entries.clone(),
+        on_server: p.server().is_some(),
         hidden: p.hidden,
     };
     built.map(place).collect()
@@ -87,7 +94,7 @@ pub(super) fn narrower(
     cx: &App,
 ) -> Option<String> {
     let project = |id: &str| {
-        let place = places.iter().find(|p| p.ids.iter().any(|own| own == id))?;
+        let place = local(places).find(|p| p.ids.iter().any(|own| own == id))?;
         Some(place.ids.first()?.clone())
     };
     scope.line(&agents(kind, scope, cx), project)
@@ -96,7 +103,7 @@ pub(super) fn narrower(
 /// Whether no project of `places` gets it.
 pub(super) fn nowhere(scope: &Scope, places: &[Place]) -> bool {
     matches!(scope.projects, ForProjects::Only(_))
-        && !places.iter().any(|p| scope.in_project(&p.ids))
+        && !local(places).any(|p| scope.in_project(&p.ids))
 }
 
 /// `scope` for some projects only, or for all of them again. Going from all to some, what was
@@ -105,7 +112,7 @@ fn with_projects(scope: &Scope, some: bool, places: &[Place]) -> Scope {
     let projects = match (&scope.projects, some) {
         (ForProjects::AllBut(_), true) => {
             let (on, off): (Vec<&Place>, Vec<&Place>) =
-                places.iter().partition(|p| scope.in_project(&p.ids));
+                local(places).partition(|p| scope.in_project(&p.ids));
             let ticked = if off.is_empty() { Vec::new() } else { on };
             ForProjects::Only(ticked.iter().flat_map(|p| p.ids.iter().cloned()).collect())
         }
@@ -125,7 +132,7 @@ pub(super) fn project_choice(
     set: impl Fn(Scope, &mut App) + Clone + 'static,
 ) -> Div {
     let all = matches!(scope.projects, ForProjects::AllBut(_));
-    let some_off = places.iter().any(|p| !scope.in_project(&p.ids));
+    let some_off = local(places).any(|p| !scope.in_project(&p.ids));
     let first = if all && some_off { "All but some" } else { "All projects" };
     let (was, own, act) = (scope.clone(), places.to_vec(), set.clone());
     let options = [(first, all), ("Only some", !all)];
@@ -135,7 +142,7 @@ pub(super) fn project_choice(
             act(next, cx);
         }
     });
-    let boxes = places.iter().enumerate().map(|(at, place)| {
+    let boxes = local(places).enumerate().map(|(at, place)| {
         let (was, ids, act) = (scope.clone(), place.ids.clone(), set.clone());
         let on = scope.in_project(&place.ids);
         let boxed = Checkbox::new(("lib-scope-project", at), on).title(place.name.clone());
@@ -146,7 +153,17 @@ pub(super) fn project_choice(
         });
         div().debug_selector(move || format!("lib-scope-project-{at}")).child(boxed)
     });
-    let list = div().flex().flex_col().gap(px(6.0)).py(px(2.0)).children(boxes);
+    let away = places.iter().filter(|p| p.on_server).enumerate().map(|(at, place)| {
+        let name = format!("{} \u{b7} on a server", place.name);
+        div()
+            .debug_selector(move || format!("lib-scope-server-{at}"))
+            // Under the others' names: there is nothing to tick.
+            .pl(px(23.0))
+            .child(cut_text(("lib-scope-server", at), name))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_faint))
+    });
+    let list = div().flex().flex_col().gap(px(6.0)).py(px(2.0)).children(boxes).children(away);
     let list = match scroll {
         Some(scroll) => {
             let list = ScrollArea::new("lib-scope-list", scroll).fit().child(list);
@@ -164,8 +181,25 @@ pub(super) fn project_choice(
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(color))
         .child(later);
+    let later = div().flex().flex_col().child(later).children(not_there(places, t));
     let column = div().flex().flex_col().gap(px(tokens::SPACE_SM));
     column.child(div().flex().child(which)).child(list).child(later)
+}
+
+/// Where `places` has a project on a server: that it does not get what is installed here.
+pub(super) fn not_there(places: &[Place], t: &ChromeTheme) -> Option<Div> {
+    places.iter().any(|p| p.on_server).then(|| {
+        div()
+            .debug_selector(|| "lib-scope-not-there".into())
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child("Projects on a server do not get it")
+    })
+}
+
+/// Whether there is a project to choose.
+pub(super) fn any_local(places: &[Place]) -> bool {
+    local(places).next().is_some()
 }
 
 /// The choice in the install dialog: a line that says who gets the entry, and under it, once
@@ -200,7 +234,7 @@ impl ScopePick {
         if choice && !self.agents(cx).iter().any(|(id, _)| self.scope.for_agent(id)) {
             return Some("Choose at least one agent.");
         }
-        let nowhere = !self.places.is_empty() && nowhere(&self.scope, &self.places);
+        let nowhere = any_local(&self.places) && nowhere(&self.scope, &self.places);
         nowhere.then_some("Choose at least one project.")
     }
 
@@ -214,7 +248,7 @@ impl ScopePick {
             n if n == agents.len() && self.kind.is_none() => "All agents".to_owned(),
             _ => on.join(", "),
         };
-        if self.places.is_empty() {
+        if !any_local(&self.places) {
             return who;
         }
         let projects = Scope { agents_off: Default::default(), ..self.scope.clone() };
@@ -242,7 +276,7 @@ impl ScopePick {
     }
 
     fn project_boxes(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        if self.places.is_empty() {
+        if !any_local(&self.places) {
             return None;
         }
         let this = cx.weak_entity();
@@ -260,7 +294,7 @@ impl ScopePick {
 impl Render for ScopePick {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let choices = !self.places.is_empty() || self.agents(cx).len() > 1;
+        let choices = any_local(&self.places) || self.agents(cx).len() > 1;
         let change = (choices && !self.open).then(|| {
             let open = cx.listener(|this, _: &trunkr_ui::Pressed, _, cx| {
                 this.open = true;
@@ -279,7 +313,8 @@ impl Render for ScopePick {
         // The ticks say it themselves.
         let head = (!self.open).then(|| {
             let head = div().flex().items_center().gap(px(tokens::SPACE_XS)).child(line);
-            div().child(field_label("For", &t)).child(head.children(change))
+            let head = div().child(field_label("For", &t)).child(head.children(change));
+            head.children(not_there(&self.places, &t))
         });
         let open = self.open.then(|| {
             let boxes = div().flex().flex_col().gap(px(tokens::SPACE_MD));

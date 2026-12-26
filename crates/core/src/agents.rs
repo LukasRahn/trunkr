@@ -45,6 +45,14 @@ impl Mode {
             Mode::Full => "Full access",
         }
     }
+
+    /// What the agent may do in it, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Mode::Auto => "Works alone; only risky steps are checked",
+            Mode::Full => "Runs everything and never asks",
+        }
+    }
 }
 
 /// Whose folder an agent with accounts keeps its login in.

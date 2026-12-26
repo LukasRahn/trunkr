@@ -547,11 +547,20 @@ pub fn shell_label(kind: &str, windows: bool) -> String {
     named.map_or(kind, |(_, label)| *label).to_string()
 }
 
-/// A shell picker's rows (`shellChoices`): `Default` (`None`, the next level up decides), a pick
-/// from another OS as itself, then this platform's shells. `(kind, name, current)`.
-pub fn shell_choices(current: Option<&str>, windows: bool) -> Vec<(Option<String>, String, bool)> {
+/// A shell picker's rows (`shellChoices`): the one the next level up decides on (`None`), called
+/// `unset`, a pick from another OS as itself, then this platform's shells. The system's own is only
+/// there while it is picked: beside `unset` it would be a second default. `(kind, name, current)`.
+pub fn shell_choices(
+    current: Option<&str>,
+    unset: String,
+    windows: bool,
+) -> Vec<(Option<String>, String, bool)> {
+    let system = ShellKind::System.as_str();
     let options = shell_options(windows);
-    let mut rows = vec![(None, "Default".to_string(), current.is_none())];
+    let options =
+        options.iter().filter(|(kind, _)| kind.as_str() != system || current == Some(system));
+    let options: Vec<_> = options.collect();
+    let mut rows = vec![(None, unset, current.is_none())];
     if let Some(kind) = current.filter(|k| !options.iter().any(|(o, _)| o.as_str() == *k)) {
         rows.push((Some(kind.to_string()), shell_label(kind, windows), true));
     }
@@ -570,7 +579,7 @@ pub fn shell_choices(current: Option<&str>, windows: bool) -> Vec<(Option<String
 pub fn shell_switch_confirm(kind: Option<&str>, windows: bool) -> (String, String, String) {
     let name = match kind {
         Some(kind) => format!("\u{201c}{}\u{201d}", shell_label(kind, windows)),
-        None => "the default shell".into(),
+        None => "the shell from Settings".into(),
     };
     let body = format!("This terminal restarts with {name}.");
     ("Switch shell".into(), body, "Restart terminal".into())
@@ -586,17 +595,21 @@ mod tests {
         assert_eq!((&*title, &*ok), ("Switch shell", "Restart terminal"));
         assert_eq!(body, "This terminal restarts with \u{201c}PowerShell 7 (pwsh)\u{201d}.");
         let (_, body, _) = shell_switch_confirm(None, false);
-        assert_eq!(body, "This terminal restarts with the default shell.");
+        assert_eq!(body, "This terminal restarts with the shell from Settings.");
     }
 
     #[test]
-    fn shell_choices_lead_with_default_and_keep_a_foreign_pick() {
+    fn shell_choices_lead_with_the_settings_and_keep_a_foreign_pick() {
+        let shell_choices =
+            |current, windows| shell_choices(current, "As in Settings".into(), windows);
         let names = |c: Vec<(Option<String>, String, bool)>| -> Vec<(String, bool)> {
             c.into_iter().map(|(_, n, cur)| (n, cur)).collect()
         };
         let none = names(shell_choices(None, true));
-        assert_eq!(none[0], ("Default".to_string(), true));
-        assert_eq!(none.len(), 6);
+        assert_eq!(none[0], ("As in Settings".to_string(), true));
+        assert_eq!(none.len(), 5, "a second default beside it");
+        let system = names(shell_choices(Some("system"), true));
+        assert_eq!(system[1], ("System default".to_string(), true), "what is picked is there");
         let cmd = names(shell_choices(Some("cmd"), true));
         assert_eq!(
             cmd.iter().filter(|(_, c)| *c).collect::<Vec<_>>(),

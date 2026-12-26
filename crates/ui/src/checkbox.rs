@@ -86,7 +86,7 @@ impl RenderOnce for Checkbox {
         // Unchecked it is an outline, quieter than a checked one (#531); checked it is filled as a
         // switch that is on.
         let (edge, edge_hover) = (t.text_faint, t.text);
-        let (fill, tick) = t.switch_colors(true);
+        let (fill, tick, _) = t.switch_colors(true);
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let click = self.on_toggle.clone();
         let key = self.on_toggle.clone();

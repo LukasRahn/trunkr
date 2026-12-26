@@ -366,7 +366,7 @@ impl Workspace {
         };
         prompt(window, cx, opts, move |text, window, cx| {
             let Some(text) = text else { return };
-            let _ = this.update(cx, |ws, cx| ws.follow_up(pane, text.into(), window, cx));
+            let _ = this.update(cx, |ws, cx| ws.follow_up(pane, text, window, cx));
         });
     }
 

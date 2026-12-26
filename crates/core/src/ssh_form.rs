@@ -193,7 +193,7 @@ pub fn save_profile(
     let current =
         editing.map(|id| profiles.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id)));
     if let Some(None) = current {
-        return Err((DraftField::Name, "That profile no longer exists".into()));
+        return Err((DraftField::Name, "That server is no longer in Settings".into()));
     }
     let current = current.flatten();
     let others: Vec<&str> = profiles
@@ -201,7 +201,7 @@ pub fn save_profile(
         .filter(|p| editing.is_none_or(|id| p.get("id").and_then(Value::as_str) != Some(id)))
         .map(|p| text(p, "name"))
         .collect();
-    if let Some(problem) = validate_unique_name(&f.name, &others, "profile") {
+    if let Some(problem) = validate_unique_name(&f.name, &others, "server") {
         return Err((DraftField::Name, problem));
     }
     if current.is_none() {
@@ -255,7 +255,7 @@ pub fn draft_profile(
     let saved = save_profile(profiles, editing, d, password, id)?;
     // From the end: a new one is appended there.
     let found = saved.into_iter().rev().find(|p| p.get("id").and_then(Value::as_str) == Some(id));
-    found.ok_or((DraftField::Name, "That profile no longer exists".into()))
+    found.ok_or((DraftField::Name, "That server is no longer in Settings".into()))
 }
 
 /// What a password field typed and a "Remove stored password" box mean on save: a typed password
@@ -305,27 +305,20 @@ const NAMED: usize = 3;
 /// The removal question for profile `name`, which `in_groups` groups name: they open with one pane
 /// fewer afterwards. `projects` are on its server and need another one then.
 pub fn remove_profile_text(name: &str, in_groups: usize, projects: &[String]) -> (String, String) {
-    let mut body =
-        "Panes saved with this profile will show a clear error until you pick another target."
-            .to_owned();
+    let mut body = "Panes saved on it say so until you pick another connection.".to_owned();
     if in_groups > 0 {
-        let groups = if in_groups == 1 {
-            "1 SSH group".to_owned()
-        } else {
-            format!("{in_groups} SSH groups")
-        };
-        body.push_str(&format!(
-            " It is also a member of {groups}, which will open with one pane fewer."
-        ));
+        let groups =
+            if in_groups == 1 { "a group".to_owned() } else { format!("{in_groups} groups") };
+        body.push_str(&format!(" It is also in {groups}, which will open with one pane fewer."));
     }
     if !projects.is_empty() {
         let mut names = projects.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
         if projects.len() > NAMED {
             names.push_str(&format!(" and {} more", projects.len() - NAMED));
         }
-        body.push_str(&format!(" On its server: {names}. Pick another server for them then."));
+        body.push_str(&format!(" Projects on it: {names}. Pick another server for them then."));
     }
-    (format!("Remove SSH profile \u{201c}{name}\u{201d}?"), body)
+    (format!("Remove server \u{201c}{name}\u{201d}?"), body)
 }
 
 /// A profile row's second line: `user@host:port`, and whether a password is stored.
@@ -369,32 +362,30 @@ pub fn picked_profiles<'a>(picked: &[String], profiles: &'a [Value]) -> Vec<&'a 
     picked.iter().filter_map(by_id).collect()
 }
 
-/// The line under the picks: what the group will open, in order.
-pub fn pane_order_line(picked: &[&Value]) -> String {
-    if picked.is_empty() {
-        return "Pick at least one profile. The click order is the pane order.".into();
-    }
-    let panes: Vec<String> =
-        picked.iter().enumerate().map(|(i, p)| format!("{} {}", i + 1, text(p, "name"))).collect();
-    format!("Panes: {}", panes.join(" \u{b7} "))
-}
-
 /// The Edit dialog's note for members this device has no profile for: saving drops them.
 pub fn missing_members_note(missing: usize) -> Option<String> {
     match missing {
         0 => None,
         1 => Some(
-            "1 member profile is not on this device. Saving now drops it from the group.".into(),
+            "1 server of the group is not on this device. Saving now drops it from the group."
+                .into(),
         ),
         n => Some(format!(
-            "{n} member profiles are not on this device. Saving now drops them from the group."
+            "{n} servers of the group are not on this device. Saving now drops them from the group."
         )),
     }
 }
 
+/// Why a group is not saved: what is wrong with its name, and what with its servers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupProblem {
+    pub name: Option<String>,
+    pub servers: Option<String>,
+}
+
 /// The groups after saving the group dialog. The picks are checked against the profiles as they are
-/// now: one that went since the dialog opened is refused, not dropped quietly. Then the name,
-/// unique among the other groups.
+/// now: one that went since the dialog opened is refused, not dropped quietly. The name is unique
+/// among the other groups. Both are said at once where both are wrong.
 pub fn save_group(
     groups: &[Value],
     profiles: &[Value],
@@ -402,28 +393,19 @@ pub fn save_group(
     name: &str,
     picked: &[String],
     new_id: &str,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, GroupProblem> {
     let alive: Vec<String> =
         picked_profiles(picked, profiles).iter().map(|p| text(p, "id").to_owned()).collect();
-    match picked.len() - alive.len() {
-        0 if alive.is_empty() => return Err("Pick at least one profile".into()),
-        0 => {}
-        1 => {
-            return Err(
-                "A picked profile was just removed. Check the selection and save again.".into()
-            );
-        }
-        n => {
-            return Err(format!(
-                "{n} picked profiles were just removed. Check the selection and save again."
-            ));
-        }
-    }
+    let servers = match picked.len() - alive.len() {
+        0 => alive.is_empty().then(|| "Pick at least one server".to_owned()),
+        _ => Some("A server you picked was just removed. Look at the picks again.".to_owned()),
+    };
     let id_of = |g: &Value| g.get("id").and_then(Value::as_str).map(str::to_owned);
     if let Some(id) = editing
         && !groups.iter().any(|g| id_of(g).as_deref() == Some(id))
     {
-        return Err("That group no longer exists".into());
+        let name = Some("That group no longer exists".into());
+        return Err(GroupProblem { name, servers });
     }
     let others: Vec<&str> = groups
         .iter()
@@ -431,7 +413,8 @@ pub fn save_group(
         .map(|g| text(g, "name"))
         .collect();
     let name = name.trim_matches(js_space);
-    if let Some(problem) = validate_unique_name(name, &others, "group") {
+    let problem = GroupProblem { name: validate_unique_name(name, &others, "group"), servers };
+    if problem != GroupProblem::default() {
         return Err(problem);
     }
     Ok(match editing {
@@ -631,7 +614,7 @@ mod tests {
         ];
         let named = |n: &str| ProfileDraft { name: n.into(), ..host("x") };
         let err = save_profile(&list, None, &named("web"), &PasswordChange::Keep, "c").unwrap_err();
-        assert_eq!(err, (DraftField::Name, "A profile named \"web\" already exists".into()));
+        assert_eq!(err, (DraftField::Name, "A server named \"web\" already exists".into()));
         assert!(save_profile(&list, Some("a"), &named("WEB"), &PasswordChange::Keep, "").is_ok());
         assert!(save_profile(&list, Some("a"), &named("DB"), &PasswordChange::Keep, "").is_err());
         // An unnamed profile takes its host's name, which counts too.
@@ -639,7 +622,7 @@ mod tests {
         assert_eq!(err.0, DraftField::Name);
         let gone =
             save_profile(&list, Some("zz"), &named("n"), &PasswordChange::Keep, "").unwrap_err();
-        assert_eq!(gone.1, "That profile no longer exists");
+        assert_eq!(gone.1, "That server is no longer in Settings");
     }
 
     #[test]
@@ -715,13 +698,9 @@ mod tests {
         let bare = json!({"sshProfiles": [{"id": "a"}]});
         let next = remove_profile(bare.as_object().unwrap(), "a");
         assert_eq!(next.get("sshGroups"), None);
-        assert_eq!(
-            remove_profile_text("web", 2, &[]).1,
-            "Panes saved with this profile will show a clear error until you pick another target. \
-             It is also a member of 2 SSH groups, which will open with one pane fewer."
-        );
-        assert!(remove_profile_text("web", 1, &[]).1.contains("1 SSH group,"));
-        assert!(!remove_profile_text("web", 0, &[]).1.contains("member"));
+        assert!(remove_profile_text("web", 2, &[]).1.contains("in 2 groups,"));
+        assert!(remove_profile_text("web", 1, &[]).1.contains("in a group,"));
+        assert!(!remove_profile_text("web", 0, &[]).1.contains("group"));
     }
 
     #[test]
@@ -733,10 +712,10 @@ mod tests {
         let mut all = vec![on("api", "a"), on("web", "b"), json!({"id": "c", "name": "here"})];
         assert_eq!(projects_on(&all, "a"), ["api"]);
         let says = |all: &[Value]| remove_profile_text("box", 0, &projects_on(all, "a")).1;
-        assert!(says(&all).ends_with("On its server: api. Pick another server for them then."));
+        assert!(says(&all).ends_with("Projects on it: api. Pick another server for them then."));
         all.extend(["b2", "b3", "b4", "b5"].map(|name| on(name, "a")));
-        assert!(says(&all).contains("On its server: api, b2, b3 and 2 more."), "{}", says(&all));
-        assert!(!remove_profile_text("box", 0, &projects_on(&all, "gone")).1.contains("server"));
+        assert!(says(&all).contains("Projects on it: api, b2, b3 and 2 more."), "{}", says(&all));
+        assert!(!remove_profile_text("box", 0, &projects_on(&all, "gone")).1.contains("Projects"));
     }
 
     #[test]
@@ -752,21 +731,18 @@ mod tests {
     }
 
     #[test]
-    fn picks_toggle_in_click_order_and_read_as_the_pane_order() {
+    fn picks_toggle_in_click_order() {
         let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let picked = toggle_member(&ids(&["a"]), "c");
         assert_eq!(picked, ids(&["a", "c"]));
         assert_eq!(toggle_member(&picked, "a"), ids(&["c"]));
         let profiles = vec![json!({"id": "a", "name": "A"}), json!({"id": "c", "name": "C"})];
         let resolved = picked_profiles(&ids(&["c", "x", "a"]), &profiles);
-        assert_eq!(pane_order_line(&resolved), "Panes: 1 C \u{b7} 2 A");
-        assert_eq!(
-            pane_order_line(&[]),
-            "Pick at least one profile. The click order is the pane order."
-        );
+        let names: Vec<&str> = resolved.iter().map(|p| text(p, "name")).collect();
+        assert_eq!(names, ["C", "A"]);
         assert_eq!(missing_members_note(0), None);
-        assert!(missing_members_note(1).unwrap().starts_with("1 member profile is"));
-        assert!(missing_members_note(3).unwrap().starts_with("3 member profiles are"));
+        assert!(missing_members_note(1).unwrap().starts_with("1 server of the group is"));
+        assert!(missing_members_note(3).unwrap().starts_with("3 servers of the group are"));
     }
 
     #[test]
@@ -776,27 +752,19 @@ mod tests {
         let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let out = save_group(&groups, &profiles, None, " Edge ", &ids(&["b", "a"]), "g2").unwrap();
         assert_eq!(out[1], json!({"id": "g2", "name": "Edge", "memberIds": ["b", "a"]}));
-        assert_eq!(
-            save_group(&groups, &profiles, None, "core", &ids(&["a"]), "g2").unwrap_err(),
-            "A group named \"core\" already exists"
-        );
+        let refused = |name: &str, picked: &[&str], of: Option<&str>| {
+            let no = save_group(&groups, &profiles, of, name, &ids(picked), "g2").unwrap_err();
+            (no.name.unwrap_or_default(), no.servers.unwrap_or_default())
+        };
+        let taken = "A group named \"core\" already exists";
+        assert_eq!(refused("core", &["a"], None), (taken.into(), String::new()));
         assert!(save_group(&groups, &profiles, Some("g1"), "CORE", &ids(&["b"]), "").is_ok());
         // A name of JavaScript whitespace only is no name.
-        assert_eq!(
-            save_group(&groups, &profiles, None, "\u{feff}", &ids(&["a"]), "g2").unwrap_err(),
-            "Enter a name"
-        );
-        assert_eq!(
-            save_group(&groups, &profiles, None, "X", &[], "g2").unwrap_err(),
-            "Pick at least one profile"
-        );
-        assert_eq!(
-            save_group(&groups, &profiles, None, "X", &ids(&["a", "gone"]), "g2").unwrap_err(),
-            "A picked profile was just removed. Check the selection and save again."
-        );
-        assert_eq!(
-            save_group(&groups, &profiles, Some("nope"), "X", &ids(&["a"]), "").unwrap_err(),
-            "That group no longer exists"
-        );
+        assert_eq!(refused("\u{feff}", &["a"], None).0, "Enter a name");
+        // Both that are missing are said, not the first alone.
+        let both = ("Enter a name".to_owned(), "Pick at least one server".to_owned());
+        assert_eq!(refused("", &[], None), both);
+        assert!(refused("X", &["a", "gone"], None).1.contains("just removed"));
+        assert_eq!(refused("X", &["a"], Some("nope")).0, "That group no longer exists");
     }
 }

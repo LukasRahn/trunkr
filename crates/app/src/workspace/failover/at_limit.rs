@@ -17,6 +17,7 @@ use trunkr_core::agents::find;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::PaneId;
+use trunkr_core::own_login::inside;
 use trunkr_pulse::accounts::account_key;
 use trunkr_pulse::agent_session::{Say, Thread};
 use trunkr_pulse::codex::{TurnEnd, ended};
@@ -324,7 +325,7 @@ impl Workspace {
             Some(e) => format!("{to} cannot start: {e}"),
             None => format!("{} did not go on", agent_name(agent)),
         };
-        let line = format!("Could not switch to {to}: {why}");
+        let line = format!("Could not switch to {}: {why}", inside(&to));
         let title = self.pane_label(pane, cx).to_string();
         self.tell_limit(pane, Message::failed(title, line).pane(pane), window, cx);
         cx.notify();
@@ -356,7 +357,7 @@ impl Workspace {
         }
         self.failover.remove(&pane);
         if works && !told {
-            let line = format!("Limit reached. Now on {to}");
+            let line = format!("Limit reached. Now on {}", inside(&to));
             self.say(Message::news(self.pane_label(pane, cx).to_string(), line).pane(pane), cx);
         }
         cx.notify();
@@ -366,7 +367,7 @@ impl Workspace {
     pub(in crate::workspace) fn switch_line(&self, pane: PaneId) -> Option<String> {
         match self.failover.get(&pane)? {
             Phase::Counting(Count { name: to, .. }) => {
-                Some(format!("Limit reached \u{b7} switching to {to}"))
+                Some(format!("Limit reached \u{b7} switching to {}", inside(to)))
             }
             Phase::Moving { to: None, .. } => Some("Restarting".to_owned()),
             Phase::Moving { to: Some(to), .. } | Phase::Arriving { to, told: false, .. } => {

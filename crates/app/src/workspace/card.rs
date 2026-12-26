@@ -1042,6 +1042,7 @@ mod tests {
     use crate::pane::Shell;
     use gpui::{Bounds, Entity, Modifiers, TestAppContext, VisualTestContext};
     use trunkr_core::layout::Tabs;
+    use trunkr_core::own_login::OWN_LOGIN;
     use trunkr_core::shell::PaneLaunch;
 
     /// Two panes side by side, both named `abcdefghij`, whose shells never started.
@@ -1336,10 +1337,10 @@ mod tests {
         let (view, cx) = two_panes_with(cx, work);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
-                assert_eq!(ws.account_value(1, cx).as_deref(), Some("System"));
+                assert_eq!(ws.account_value(1, cx).as_deref(), Some(OWN_LOGIN));
                 let list = ws.account_list(1, cx);
-                assert_eq!(labels(&list), ["System", "Work", "Agent settings"]);
-                assert_eq!(checked(&list), ["System"]);
+                assert_eq!(labels(&list), [OWN_LOGIN, "Work", "Agent settings"]);
+                assert_eq!(checked(&list), [OWN_LOGIN]);
                 assert_eq!(ws.connection_value(1).as_deref(), Some("This PC"));
                 ws.panes.get_mut(&1).unwrap().launch.shell = Some("pwsh".into());
                 assert_eq!(ws.connection_value(1).as_deref(), Some("This PC \u{b7} pwsh"));
@@ -1357,9 +1358,9 @@ mod tests {
                 let p = ws.panes.get_mut(&2).unwrap();
                 p.launch.account = Some("gone".into());
                 let list = ws.account_list(2, cx);
-                assert_eq!(checked(&list), ["System"]);
+                assert_eq!(checked(&list), [OWN_LOGIN]);
                 list.into_iter().find_map(|i| match i {
-                    MenuItem::Item { label, on_select, .. } if label.as_ref() == "System" => {
+                    MenuItem::Item { label, on_select, .. } if label.as_ref() == OWN_LOGIN => {
                         Some(on_select)
                     }
                     _ => None,
@@ -1374,7 +1375,7 @@ mod tests {
         assert_eq!(asked, Some(0), "picking the account it runs asked to restart");
     }
 
-    /// #608: a pane whose account was removed runs as System: "Continue in a new chat" offers that as
+    /// #608: a pane whose account was removed runs under this computer's own login: "Continue in a new chat" offers that as
     /// its own account, and each other one by its name.
     #[gpui::test]
     fn a_new_chat_offers_the_panes_own_account_and_the_others(cx: &mut TestAppContext) {
@@ -1393,7 +1394,10 @@ mod tests {
                 };
                 assert_eq!(labels(ws, cx), ["Same account", "With Work"]);
                 ws.panes.get_mut(&2).unwrap().launch.account = Some("w".into());
-                assert_eq!(labels(ws, cx), ["Same account", "With System"]);
+                assert_eq!(
+                    labels(ws, cx)[1],
+                    format!("With {}", trunkr_core::own_login::inside(OWN_LOGIN))
+                );
             })
         });
     }

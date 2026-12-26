@@ -7,16 +7,18 @@
 use std::rc::Rc;
 
 use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px};
-use trunkr_core::chrome::tokens;
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_import::{App as OtherApp, Found, Group, Import, LeftOut, merged};
 use trunkr_core::mcp_library::{self as library, Entry, EntryRun, Server};
 use trunkr_core::mcp_registry;
+use trunkr_core::mcp_targets::AgentFile;
 use trunkr_ui::{
     AreaLook, Checkbox, Choice, ChoiceKind, DialogOptions, TextArea, TextField, TextFieldOptions,
-    agree, chrome, flash_refused, hsla, info_tip, open_dialog,
+    agree, chrome, hsla, info_tip, open_dialog,
 };
 
+use super::installed::FILE_TIP;
 use super::scope::{Place, ScopePick};
 use super::{Mine, dim, error_line, field_label, lacking, set_scope, shown_command};
 use crate::agent_files::{self, Seen};
@@ -58,9 +60,9 @@ pub(super) fn ask_allow(
     cx: &mut App,
 ) {
     let (agent, name, shown) = (file.agent, file.name, &file.shown);
-    let title = format!("Let Trunkr add servers to {name}?");
+    let title = format!("Let Trunkr add MCP servers to {name}?");
     let body = format!(
-        "Trunkr writes the servers you choose here into {shown}. Your own entries stay as they are."
+        "Trunkr writes the ones you choose here into {shown}. Your own entries stay as they are."
     );
     ask(title, body, "Allow", window, cx, move |cx| {
         if let Some((mine, scope)) = then {
@@ -153,6 +155,7 @@ impl InstallForm {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
         let scope = matches!(job, Job::Install).then(|| scope_pick(places, cx));
+        follow_scope(scope.as_ref(), cx);
         let kept = if matches!(job, Job::Update(_)) { typed } else { Vec::new() };
         InstallForm { entry, job, kept, fields, lacking, scope, error: None }
     }
@@ -207,8 +210,7 @@ impl InstallForm {
         let mut server =
             planned.server(id, self.entry.name.clone(), catalog, |key| app::seal(cx, key))?;
         server.scope = scope;
-        app::add(cx, server.clone());
-        app::check(cx, &server);
+        add_new(server, cx);
         Ok(())
     }
 }
@@ -228,7 +230,7 @@ impl Render for InstallForm {
             (Some(_), true) => vec![KEPT],
             (Some(_), false) => vec![KEPT, STARTED_ONCE],
             (None, true) if older => vec!["Your agent asks you to sign in when it first uses it."],
-            (None, true) => vec!["If it wants a sign-in, its row says so."],
+            (None, true) => vec!["If it wants you to sign in, the Library says so."],
             (None, false) => keys
                 .then_some("Keys are stored encrypted, on this device only.")
                 .into_iter()
@@ -263,6 +265,7 @@ impl Render for InstallForm {
             .children(self.lacking.clone().map(|w| small(w, hsla(t.warning))))
             .children(fields)
             .children(self.scope.clone())
+            .children(file_lines(self.scope.as_ref(), !older, &t, cx))
             .child(
                 div()
                     .debug_selector(|| "mcp-notes".into())
@@ -275,6 +278,51 @@ impl Render for InstallForm {
 /// A new program is started once by itself, so that its row says at once whether it works.
 const STARTED_ONCE: &str = "It is started once now to check it.";
 const KEPT: &str = "Its keys and who gets it stay as they are.";
+
+/// What the user said yes to is here: added, tried once, and written into the files of the agents
+/// that read it from one, as the dialog said ([`file_lines`]).
+fn add_new(server: Server, cx: &mut App) {
+    let files = match server.has_launcher() {
+        true => agent_files::unasked(cx, &server.scope),
+        false => Vec::new(),
+    };
+    app::add(cx, server.clone());
+    app::check(cx, &server);
+    for (file, _) in files {
+        agent_files::allow(cx, file.agent);
+    }
+}
+
+/// A line for each agent that gets it through a file of its own, which nobody has said yes to yet:
+/// this dialog's yes is that one too. `written`: it can stand in such a file.
+fn file_lines(
+    scope: Option<&Entity<ScopePick>>,
+    written: bool,
+    t: &ChromeTheme,
+    cx: &App,
+) -> Vec<Div> {
+    let Some(pick) = scope.filter(|_| written) else { return Vec::new() };
+    let files = agent_files::unasked(cx, &pick.read(cx).scope).into_iter();
+    let line = |(file, shown): (&'static AgentFile, String)| {
+        div()
+            .debug_selector(|| format!("mcp-file-{}", file.agent))
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_dim))
+            .child(format!("{}: Trunkr adds an entry to {shown}", file.name))
+            .child(info_tip(SharedString::from(format!("mcp-file-tip-{}", file.agent)), FILE_TIP))
+    };
+    files.map(line).collect()
+}
+
+/// The dialog's lines follow who gets it.
+fn follow_scope<T: 'static>(pick: Option<&Entity<ScopePick>>, cx: &mut Context<T>) {
+    if let Some(pick) = pick {
+        cx.observe(pick, |_, _, cx| cx.notify()).detach();
+    }
+}
 
 /// Who gets what is about to be added: everyone, until the user changes it.
 fn scope_pick(places: Vec<Place>, cx: &mut App) -> Entity<ScopePick> {
@@ -338,6 +386,7 @@ pub(super) fn install_dialog(
         Job::Edit(server) => (format!("Edit {}", server.name), "Save"),
         Job::Update(server) => (format!("Update {}?", server.name), "Update"),
     };
+    let new = matches!(job, Job::Install);
     let form = cx.new(|cx| InstallForm::new(entry, job, places, cx));
     let check = form.clone();
     let mut install = Choice::new(done, ChoiceKind::Primary, true);
@@ -353,8 +402,9 @@ pub(super) fn install_dialog(
     let mut opts = DialogOptions::new(title, vec![cancel, install]);
     opts.content = Some(form.clone().into());
     opts.close_button = true;
-    opts.focus = 1;
     opts.focus_view = form.read(cx).fields.first().map(|(_, f)| f.focus_handle(cx));
+    // One that asks for nothing is read before it is installed: a second Enter closes it.
+    opts.focus = if new && opts.focus_view.is_none() { 0 } else { 1 };
     opts.width = 480.0;
     open_dialog(window, cx, opts, |_, _, _| {});
     form
@@ -390,12 +440,14 @@ impl CustomForm {
         let target = editing.as_ref().map(library::edit_target).unwrap_or_default();
         let target = field("npx -y my-mcp-server   or   https://\u{2026}", target, cx);
         cx.observe(&target, |form, _, cx| form.follow_target(cx)).detach();
+        let scope = editing.is_none().then(|| scope_pick(places, cx));
+        follow_scope(scope.as_ref(), cx);
         let mut form = CustomForm {
             name: field("My server", name, cx),
             target,
             online: false,
             env: cx.new(|cx| TextArea::new(3, "", cx).look(AreaLook::Settings)),
-            scope: editing.is_none().then(|| scope_pick(places, cx)),
+            scope,
             editing,
             error: None,
         };
@@ -448,8 +500,7 @@ impl CustomForm {
         let id = library::unique_id(&library::slug(&name), &app::servers(cx));
         let mut server = planned.server(id, name, None, |key| app::seal(cx, key))?;
         server.scope = scope;
-        app::add(cx, server.clone());
-        app::check(cx, &server);
+        add_new(server, cx);
         Ok(())
     }
 }
@@ -457,6 +508,7 @@ impl CustomForm {
 impl Render for CustomForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        let older = self.online && library::is_sse(self.target.read(cx).text(cx).trim());
         let (more, kept, now) = match self.online {
             true => (
                 "Headers \u{b7} optional, one Name=value per line",
@@ -478,6 +530,7 @@ impl Render for CustomForm {
             .child(div().child(field_label("Command or address", &t)).child(self.target.clone()))
             .child(div().child(field_label(more, &t)).child(self.env.clone()))
             .children(self.scope.clone())
+            .children(file_lines(self.scope.as_ref(), !older, &t, cx))
             .child(
                 div()
                     .text_size(px(tokens::UI_FONT_XS))
@@ -506,7 +559,7 @@ pub(super) fn custom_dialog(
 ) -> Entity<CustomForm> {
     let (title, done) = match &editing {
         Some(server) => (format!("Edit {}", server.name), "Save"),
-        None => ("Add a custom server".to_owned(), "Add server"),
+        None => ("Add a custom MCP server".to_owned(), "Add MCP server"),
     };
     let form = cx.new(|cx| CustomForm::new(editing, places, cx));
     let check = form.clone();
@@ -584,7 +637,7 @@ impl ImportForm {
         });
         let chosen: Vec<Group> = chosen.filter(|group| !group.found.is_empty()).collect();
         if chosen.is_empty() {
-            return Err("Tick at least one server.".into());
+            return Err("Tick at least one MCP server.".into());
         }
         app::import(cx, &chosen).map(|_| ())
     }
@@ -645,7 +698,13 @@ impl Render for ImportForm {
                 .child(small(text))
                 .child(info_tip("mcp-import-left-tip", why_left_out(&self.left_out)))
         });
-        let about = "Keys are stored encrypted here. What an agent has already stays off for it.";
+        let nothing = self.groups.is_empty();
+        let about = match nothing {
+            true => {
+                "Nothing found in Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI or OpenCode."
+            }
+            false => "Keys are stored encrypted here. What an agent has already stays off for it.",
+        };
         div()
             .debug_selector(|| "mcp-import".into())
             .flex()
@@ -653,22 +712,19 @@ impl Render for ImportForm {
             .gap(px(14.0))
             .mb(px(12.0))
             .children(groups)
+            .children(nothing.then(|| dim(about, &t).debug_selector(|| "mcp-import-none".into())))
             .children(left_out)
-            .child(small(about.into()))
+            .children((!nothing).then(|| small(about.into())))
             .children(error_line(self.error.clone(), &t))
     }
 }
 
-/// "Import\u{2026}": what the other apps on this computer have, or a word that they have nothing.
+/// "Import MCP servers\u{2026}": what the other apps on this computer have.
 pub(super) fn ask_import(window: &mut Window, cx: &mut App) {
-    let apps = app::found_elsewhere();
-    if apps.is_empty() {
-        return flash_refused(window, cx, "No other app here has servers");
-    }
-    ask_import_of(apps, window, cx);
+    ask_import_of(app::found_elsewhere(), window, cx);
 }
 
-/// The import dialog for what `apps` have.
+/// The import dialog for what `apps` have; with nothing to take over it says so.
 pub(super) fn ask_import_of(
     apps: Vec<(OtherApp, Import)>,
     window: &mut Window,
@@ -685,11 +741,15 @@ pub(super) fn ask_import_of(
         });
         false
     }));
-    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
-    let mut opts = DialogOptions::new("Import servers", vec![cancel, import]);
+    let choices = match form.read(cx).groups.is_empty() {
+        true => vec![Choice::new("Close", ChoiceKind::Normal, false)],
+        false => vec![Choice::new("Cancel", ChoiceKind::Normal, false), import],
+    };
+    let focus = choices.len() - 1;
+    let mut opts = DialogOptions::new("Import MCP servers", choices);
     opts.content = Some(form.clone().into());
     opts.close_button = true;
-    opts.focus = 1;
+    opts.focus = focus;
     opts.width = 500.0;
     open_dialog(window, cx, opts, |_, _, _| {});
     form

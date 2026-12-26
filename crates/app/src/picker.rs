@@ -56,7 +56,7 @@ const PLACEHOLDER: &str = "Search…  (@ SSH, > actions)";
 
 /// The field's placeholder: a pane's "All SSH targets…" lists nothing but SSH targets (#610).
 fn placeholder(switch: Option<PaneId>) -> &'static str {
-    if switch.is_some() { "Search SSH targets\u{2026}" } else { PLACEHOLDER }
+    if switch.is_some() { "Search servers\u{2026}" } else { PLACEHOLDER }
 }
 /// The recently picked entries, most recent first. Device-local, not in the
 /// config: the config syncs, this is this machine's habit.
@@ -717,7 +717,7 @@ mod tests {
     /// #610: a pane's "All SSH targets…" names what it searches; Ctrl+K keeps its prefixes.
     #[test]
     fn the_target_pickers_field_speaks_of_ssh_targets_only() {
-        assert_eq!(placeholder(Some(7)), "Search SSH targets\u{2026}");
+        assert_eq!(placeholder(Some(7)), "Search servers\u{2026}");
         assert_eq!(placeholder(None), PLACEHOLDER);
     }
 

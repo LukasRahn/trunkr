@@ -192,6 +192,8 @@ pub struct Card<A> {
     /// The title is the pane's name: it goes by the one it has now.
     pub by_pane: bool,
     pub line: String,
+    /// What more there is to say, on hover.
+    pub why: Option<&'static str>,
     pub action: Option<(String, A)>,
     /// Shows until [`Stack::drop_key`] or its ×: what it says still holds.
     pub key: Option<String>,
@@ -206,9 +208,9 @@ impl<A> Card<A> {
     pub fn new(kind: Kind, target: Target, title: &str, line: &str) -> Self {
         let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
         let clock = HoldClock::default();
-        let (action, key, entry) = (None, None, None);
+        let (why, action, key, entry) = (None, None, None, None);
         let by_pane = false;
-        Card { id: 0, kind, target, title, by_pane, line, action, key, entry, at: 0, clock }
+        Card { id: 0, kind, target, title, by_pane, line, why, action, key, entry, at: 0, clock }
     }
 
     fn said(&self) -> Said<'_> {

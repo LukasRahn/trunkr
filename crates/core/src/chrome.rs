@@ -476,11 +476,19 @@ impl ChromeTheme {
         self.text.mix(Rgba::hexa(0, 0.0), 0.06)
     }
 
-    /// A switch's track and knob (`trunkr_ui::Switch`, #580): on, the text with a knob in the
+    /// A switch's track, knob and edge (`trunkr_ui::Switch`, #580): on, the text with a knob in the
     /// ground's colour, as a checked box and its tick; off, a `text_faint` track with a knob in the
-    /// raised background.
-    pub fn switch_colors(&self, on: bool) -> (Rgba, Rgba) {
-        if on { (self.text, self.bg) } else { (self.text_faint, self.bg_elev) }
+    /// raised background. On a light ground those two are both dark pills, so off is an outline
+    /// there: a pale track with its edge and its knob in `text_faint`.
+    pub fn switch_colors(&self, on: bool) -> (Rgba, Rgba, Rgba) {
+        if on {
+            (self.text, self.bg, self.text)
+        } else if self.is_light() {
+            let track = self.text.with_alpha(0.06).over(self.bg_elev);
+            (track, self.text_faint, self.text_faint)
+        } else {
+            (self.text_faint, self.bg_elev, self.text_faint)
+        }
     }
 
     pub fn is_light(&self) -> bool {
@@ -739,12 +747,15 @@ mod tests {
         for id in crate::palette::ThemeId::ALL {
             let t = id.chrome();
             for on in [true, false] {
-                let (track, knob) = t.switch_colors(on);
+                let (track, knob, edge) = t.switch_colors(on);
                 assert!(ratio(knob, track) >= 3.0, "{} knob, on {on}", id.id());
                 for bg in [t.bg, t.bg_elev] {
-                    assert!(ratio(track, bg) >= 3.0, "{} track, on {on}", id.id());
+                    assert!(ratio(edge, bg) >= 3.0, "{} edge, on {on}", id.id());
                 }
             }
+            // On and off are told apart by more than the knob's place.
+            let [on, off] = [true, false].map(|on| t.switch_colors(on).0);
+            assert!(ratio(on, off) >= 2.0, "{} on and off look the same", id.id());
         }
     }
 

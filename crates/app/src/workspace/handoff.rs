@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window, WindowHandle};
 use trunkr_core::layout::{self, PaneId};
+use trunkr_core::own_login::{OWN_LOGIN, inside};
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::handoff::{
     HANDOFFS_DIR, TICK_MS, Turn, Wait, brief_request_line, brief_written, follow_up_line, look,
@@ -78,15 +79,17 @@ impl Workspace {
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> Option<Vec<MenuItem>> {
-        // A removed account's pane runs as System (#608).
+        // A removed account's pane runs under this computer's own login (#608).
         let current = self.running_account(self.panes.get(&pane)?, "claude").map(str::to_owned);
         let this = cx.entity().downgrade();
-        let accounts = std::iter::once((None, "System".to_owned()))
+        let accounts = std::iter::once((None, OWN_LOGIN.to_owned()))
             .chain(self.launcher.accounts("claude").into_iter().map(|(id, name)| (Some(id), name)));
         let (own, others): (Vec<_>, Vec<_>) = accounts.partition(|(id, _)| *id == current);
         let item = |id: Option<String>, with: Option<String>| {
             let this = this.clone();
-            let label = with.as_ref().map_or("Same account".into(), |name| format!("With {name}"));
+            let label = with
+                .as_ref()
+                .map_or("Same account".into(), |name| format!("With {}", inside(name)));
             MenuItem::item(label, move |window: &mut Window, cx: &mut App| {
                 let (id, with) = (id.clone(), with.clone());
                 let _ = this.update(cx, |ws, cx| ws.start_handoff(pane, id, with, window, cx));

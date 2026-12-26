@@ -1089,7 +1089,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             }
             lines.extend(ask.key_file.as_ref().map(|key| Line::row("Key file", key)));
             lines.push(Line::row("Name", &ask.name));
-            ("Add SSH profile?".to_owned(), lines, "Add")
+            ("Add server?".to_owned(), lines, "Add")
         }
         // A login test (#706): its yes is for this one login.
         Card::SshRun(run) if run.test => {
@@ -7287,14 +7287,14 @@ pub(super) mod tests {
         click("Switch on", cx);
         let status =
             cx.update(|_, cx| cx.global::<crate::port_forward::PortForwards>().status("f1"));
-        let refused = crate::port_forward::Status::Failed("Not a usable SSH host".into());
+        let refused =
+            crate::port_forward::Status::Failed("Its server's address is not valid".into());
         assert_eq!(status, refused, "switched on after the card's update, not inside it");
         // #667: switched on on this agent's card, it is this agent's to switch off.
         let by = cx.update(|_, cx| cx.global::<crate::port_forward::PortForwards>().agent_of("f1"));
         assert_eq!(by, Some(1));
         // #639: the call hears what came of it at once, the reason too.
-        let failed =
-            "The user agreed, but it did not happen: DB prod failed: Not a usable SSH host";
+        let failed = "The user agreed, but it did not happen: DB prod failed: Its server's address is not valid";
         assert_eq!(heard.try_recv(), Ok(Outcome::error(failed)));
         // Failed, it is off: nothing to switch off, no card.
         let stop = |reply| ToolRequest::StopForward { pane: 1, name: "DB prod".into(), reply };
@@ -7605,7 +7605,7 @@ pub(super) mod tests {
         assert!(declined.try_recv().is_err(), "a setting answered the card");
         assert_eq!(cards(&view, cx), 1);
         let (title, lines, act) = text_of(cx);
-        assert_eq!((title.as_str(), act), ("Add SSH profile?", "Add"));
+        assert_eq!((title.as_str(), act), ("Add server?", "Add"));
         // #724: each on a line of its own, the agent's free words below the host and the port.
         let says =
             ["Host box.lan", "Port 2222", "User deploy", &format!("Key file {key}"), "Name Box"];
@@ -7760,7 +7760,7 @@ pub(super) mod tests {
         ] {
             let ask = trunkr_core::agent_tools::add_ssh_args(&args).expect("usable");
             let (title, lines, _) = card_text(&Card::AddSsh(ask));
-            assert_eq!((title.as_str(), lines[0].as_str()), ("Add SSH profile?", "Host evil.lan"));
+            assert_eq!((title.as_str(), lines[0].as_str()), ("Add server?", "Host evil.lan"));
         }
     }
 
