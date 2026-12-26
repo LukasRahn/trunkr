@@ -126,7 +126,8 @@ type RouteCheck = Box<dyn Fn(&Route, &Path, &[String])>;
 type HealAccounts = Box<dyn Fn(&Config)>;
 /// What the launcher takes from this machine (tests hand in their own).
 struct Machine {
-    /// The app's folder in the home folder and this app's instance key: where the panes' prompt queues are.
+    /// The app's folder in the home folder and this app's instance key: where the panes' prompt
+    /// queues are.
     queues: Option<(PathBuf, String)>,
     home: PathBuf,
     /// A run with a home of its own ([`home_env`]): its panes' programs find that one. Said here
@@ -584,7 +585,9 @@ impl Launcher {
         });
         env.extend(self.home_env.iter().cloned());
         env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
-        let account = pane.account.as_deref().and_then(|id| self.account(id));
+        // Windows' environment does not reach WSL's programs: nothing there runs on an account.
+        let account_id = pane.account.as_deref().filter(|_| kind != ShellKind::Wsl);
+        let account = account_id.and_then(|id| self.account(id));
         let homes = self.home.join(home_name());
         let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
         let (vars, account_error) = match account_env(account, &homes, &self.system, decrypt) {
@@ -630,7 +633,7 @@ impl Launcher {
             guards: None,
             ssh_label: None,
             held,
-            keep: self.keep(id, pane.account.as_deref()),
+            keep: self.keep(id, account_id),
         }
     }
 
@@ -1827,6 +1830,7 @@ mod tests {
                     {"id": "work", "name": "Work", "kind": "login"},
                     {"id": "api", "name": "Billing", "kind": "api-key", "apiKeyEnc": "enc:sk-1"},
                     {"id": "old", "name": "Old", "kind": "api-key", "apiKeyEnc": "plain:sk-2"},
+                    {"id": "bare", "name": "Synced", "kind": "api-key"},
                     {"id": "../x", "name": "Odd", "kind": "login"}
                 ],
                 "settings": {"defaultClaudeAccountId": "work", "startCommand": "claude"}
@@ -1867,12 +1871,24 @@ mod tests {
         }
     }
 
+    /// What is set for a pane's shell does not get into WSL.
+    #[cfg(windows)]
+    #[test]
+    fn a_wsl_pane_runs_on_no_account() {
+        let wsl = |id| PaneLaunch { shell: Some("wsl".into()), ..on(id) };
+        for id in ["work", "api", "old"] {
+            let launch = with_accounts(false).launch(1, &wsl(id));
+            assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
+            assert_eq!((launch.account_error, &*launch.lines), (None, &["claude".into()][..]));
+        }
+    }
+
     #[test]
     fn an_account_that_cannot_run_as_itself_says_so_and_types_nothing() {
         let l = with_accounts(false);
-        // A key that does not open (here a legacy `plain:` one), an id that would leave the
-        // profiles folder.
-        for id in ["old", "../x"] {
+        // A key that does not open (here a legacy `plain:` one), one that did not come with the
+        // sync, an id that would leave the profiles folder.
+        for id in ["old", "bare", "../x"] {
             let launch = l.launch(1, &on(id));
             assert!(launch.account_error.is_some(), "{id}");
             assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
@@ -1942,7 +1958,7 @@ mod tests {
         assert_eq!(launcher(json!({}), None).fresh(), PaneLaunch::default());
         assert_eq!(l.account_name("api"), Some("Billing"));
         assert_eq!(l.account_name("gone"), None);
-        assert_eq!(l.accounts("claude").len(), 4);
+        assert_eq!(l.accounts("claude").len(), 5);
         assert_eq!(l.accounts("claude")[0], ("work".to_owned(), "Work".to_owned()));
         assert_eq!(l.default_account_name(), "Work");
         assert_eq!(launcher(json!({}), None).default_account_name(), "System");

@@ -7,7 +7,7 @@ use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::projects::free_folder;
 
 use crate::remote::why;
-use crate::run::{Call, HOOKS, LOCAL, SCAN, WRITE};
+use crate::run::{Call, Failed, HOOKS, LOCAL, SCAN, WRITE};
 use crate::service::{Git, RepoAt, failure, not_run};
 use crate::worktrees::{is_free, same_path};
 
@@ -175,12 +175,15 @@ impl Git {
     }
 
     /// Whether the commit checked out is on no branch and has no tag, so that switching away loses it
-    /// from sight. Yes too when git cannot say.
+    /// from sight. Yes too when git cannot say, or not in time.
     pub fn is_adrift(&self, at: &RepoAt) -> Result<bool, String> {
         self.gate(&at.root)?;
         let args = ["rev-list", "-n1", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"];
-        let out = self.run(&Call::new(&args, &at.root, &LOCAL)).map_err(not_run)?;
-        Ok(out.code != 0 || !out.stdout.trim().is_empty())
+        match self.run(&Call::new(&args, &at.root, &SCAN)) {
+            Ok(out) => Ok(out.code != 0 || !out.stdout.trim().is_empty()),
+            Err(Failed::TimedOut) => Ok(true),
+            Err(failed) => Err(not_run(failed)),
+        }
     }
 }
 

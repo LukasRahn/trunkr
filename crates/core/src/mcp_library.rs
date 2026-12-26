@@ -1370,9 +1370,9 @@ fn live(servers: &[Server]) -> impl Iterator<Item = &Server> {
 /// The plugin's `.mcp.json` for Claude Code: Trunkr's own server when `own` (the agent
 /// tools are on) and each server switched on. A program is the helper with the server's id,
 /// which finds the app through the pane's variables as Trunkr's server does, and so is an address
-/// with a key stored here; any other is named as it is. No key is in the file. Beside Trunkr's own, the workspace's About server
-/// (#1091) where this build has it. With neither that nor a server it is
-/// [`crate::agent_tools::mcp_json`], byte for byte.
+/// with a key stored here; any other is named as it is. No key is in the file. Beside Trunkr's own,
+/// the workspace's About server (#1091) where this build has it. With neither that nor a server it
+/// is [`crate::agent_tools::mcp_json`], byte for byte.
 pub fn mcp_json(own: bool, servers: &[Server]) -> String {
     let about = own && crate::agent_tools::about_on();
     let tools = crate::agent_tools::mcp_json();

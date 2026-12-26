@@ -118,7 +118,7 @@ pub(super) fn answer<T: 'static>() -> (guard::Done<T>, impl Future<Output = Opti
 impl BrowserPane {
     /// Whether an element can be picked now: on a page of the pane's own that shows.
     pub(super) fn can_pick(&self) -> bool {
-        PICKS && self.popup.is_none() && self.shows_a_page()
+        picks() && self.popup.is_none() && self.shows_a_page()
     }
 
     /// The bar's button and its key: begins a pick, or ends the one under way.

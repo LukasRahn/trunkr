@@ -55,7 +55,8 @@ actions!(
 const CONTEXT: &str = "GitDiff";
 
 /// Esc goes back to the panes, Alt+Left and Alt+Right to the file before and after, Shift+F7 and F7
-/// to the change before and after, Ctrl+C copies what is marked; the rest scrolls. Bound with the app's own keys (`bind_all_keys`).
+/// to the change before and after, Ctrl+C copies what is marked; the rest scrolls. Bound with the
+/// app's own keys (`bind_all_keys`).
 pub(super) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     vec![

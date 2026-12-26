@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 use trunkr_git::changes::{EntryKind, Left};
 use trunkr_git::discard::Undone;
-use trunkr_git::run::{Call, Failed, Output, Watch, run_git};
+use trunkr_git::run::{Failed, Watch, run_git};
 
 mod common;
-use common::{Checkout, plain, real, repo, spelled};
+use common::{Checkout, around, plain, real, repo, spelled};
 
 const GIT_OPEN: &str = "Another git command is running here. Try again";
 
@@ -40,23 +40,6 @@ fn stored(open: &Checkout, id: &str, kind: &str) -> Vec<(String, String)> {
 
 fn store(open: &Checkout) -> PathBuf {
     open.at.common_dir.join("trunkr-discarded")
-}
-
-/// A new repository whose git goes through `around`, which is told the command (`checkout-index`)
-/// and the checkout's folder, and runs the real one by calling what it is handed.
-fn around(
-    parent: &Path,
-    around: impl Fn(&str, &Path, &dyn Fn() -> Result<Output, Failed>) -> Result<Output, Failed>
-    + Send
-    + Sync
-    + 'static,
-) -> Checkout {
-    let run = move |call: &Call| {
-        let own = ["-c", "core.fsmonitor=", "--literal-pathspecs", "--no-optional-locks"];
-        let verb = call.args.iter().find(|arg| !own.contains(arg)).copied().unwrap_or_default();
-        around(verb, Path::new(call.cwd), &|| run_git(call))
-    };
-    Checkout::at(&repo(parent, "app"), Box::new(run))
 }
 
 #[test]

@@ -37,7 +37,7 @@ use trunkr_ui::{
 };
 
 use super::Workspace;
-use super::send::{AgentPane, send_text};
+use super::send::AgentPane;
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, save_button};
@@ -1136,12 +1136,10 @@ impl MemoryPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(main) = window.window_handle().downcast::<Workspace>() else { return };
-        cx.spawn_in(window, async move |_, cx| {
-            let said = send_text(main, pane, &line, cx).await;
-            let _ = cx.update(|window, cx| flash_result(window, cx, said));
-        })
-        .detach();
+        let said = self.workspace.update(cx, |ws, cx| ws.send_text(pane, &line, window, cx));
+        if let Ok(said) = said {
+            flash_result(window, cx, said);
+        }
     }
 
     /// What points an agent at the note, by the path it has on this disk now.

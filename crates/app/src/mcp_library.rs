@@ -415,8 +415,8 @@ pub fn ask_addresses(cx: &mut App) {
 }
 
 /// The user's Test on `server`: it is started, or spoken to at its address, as an agent's helper
-/// would do it, and asked for its tools, on a thread of its own, and the row says what came of it. One test of a server at
-/// a time.
+/// would do it, and asked for its tools, on a thread of its own, and the row says what came of it.
+/// One test of a server at a time.
 pub fn test(cx: &mut App, server: &Server) {
     let (open, sign_ins) = (opener(cx), mcp_sign_in::sign_ins(cx));
     let data = crate::config::data_dir(cx).unwrap_or_else(std::env::temp_dir);

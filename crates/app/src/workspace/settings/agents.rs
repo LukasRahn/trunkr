@@ -31,6 +31,7 @@ use trunkr_ui::{
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
+use super::needs_you::needs_node;
 use super::rows::{add_row, hash};
 use super::{
     SettingsEvent, SettingsPanel, card, cards, check, config_of, fold_box, heading, irow, more,
@@ -119,7 +120,8 @@ fn save_mode(def: &AgentDef, command: &str, mode: &str, cx: &mut App) {
 /// what the agent does (`said`).
 fn who(status: &AccountStatus, said: Option<&String>) -> String {
     match status {
-        AccountStatus::ApiKey { .. } => "API key".to_owned(),
+        AccountStatus::ApiKey { here: true, .. } => "API key".to_owned(),
+        AccountStatus::ApiKey { .. } => "No key on this device".to_owned(),
         AccountStatus::Login { signed_in: false, .. } => "Not signed in".to_owned(),
         AccountStatus::Login { email, plan, .. } => {
             let who = email.as_deref().unwrap_or("Signed in");
@@ -162,6 +164,17 @@ fn room_line(
     tip.extend(used);
     let text = until.map_or("Full".to_owned(), |until| format!("Full {until}"));
     Some(UsageLine { resets: resets.flatten(), ..say(text, tip.join("\n")) })
+}
+
+/// What the question about removing a login says: the conversations of the `open` terminals still on
+/// it are in its folder, where no other account looks.
+fn folder_stays(open: usize) -> String {
+    let stays = "Its folder stays on this device".to_owned();
+    match open {
+        0 => stays + ".",
+        1 => stays + ", with the conversation of 1 open terminal.",
+        n => format!("{stays}, with the conversations of {n} open terminals."),
+    }
 }
 
 /// What Copy plugins says when it is done.
@@ -529,11 +542,14 @@ impl AgentsPage {
     fn remove(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = account.id.clone() else { return };
         let title = format!("Remove account \u{201c}{}\u{201d}?", account.name);
-        let body = match account.login {
-            true => "Its folder stays on this device.",
-            false => "Its key is deleted.",
-        };
         let agent = account.def.id;
+        let body = match account.login {
+            true => {
+                let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
+                folder_stays(ws.map_or(0, |ws| ws.read(cx).conversations_on(agent, &id)))
+            }
+            false => "Its key is deleted.".into(),
+        };
         confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
             if remove {
                 crate::config::update(cx, |config| without_account(config, agent, &id));
@@ -594,7 +610,9 @@ impl AgentsPage {
         let r = row_of("set-failover");
         let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
         let tip = if status { r.tip } else { Some("Needs agent status") };
-        check(r.id, setting(cx, FAILOVER, true), r.label, r.desc, tip, |on, _, cx| {
+        let ws = self.panel.upgrade().map(|panel| panel.read(cx).workspace.clone());
+        let desc = ws.and_then(|ws| needs_node(&ws, cx)).or(r.desc);
+        check(r.id, setting(cx, FAILOVER, true), r.label, desc, tip, |on, _, cx| {
             set_setting(cx, FAILOVER, json!(on))
         })
         .disabled(!status)
@@ -911,7 +929,8 @@ mod tests {
         assert_eq!(login(true, Some(ann), None), ann);
         assert_eq!(login(true, None, None), "Signed in");
         assert_eq!(login(false, Some(ann), None), "Not signed in");
-        assert_eq!(who(&AccountStatus::ApiKey { key: "k".into() }, None), "API key");
+        let key = |here| who(&AccountStatus::ApiKey { key: "k".into(), here }, None);
+        assert_eq!((&*key(true), &*key(false)), ("API key", "No key on this device"));
     }
 
     /// An account's room: when it has some again, else what is used, else that Codex is asked.
@@ -1193,7 +1212,7 @@ mod tests {
         click("set-agents-missing", cx);
         cx.update(|_, cx| assert!(page.read(cx).missing_open));
 
-        cx.update(|_, cx| cx.set_global(Agents { found: Vec::new(), looked_at: Some(0) }));
+        cx.update(|_, cx| cx.set_global(Agents { looked_at: Some(0), ..Agents::default() }));
         draw_now(cx);
         cx.update(|_, cx| {
             assert!(page.read(cx).default_agent.is_none() && page.read(cx).installed.is_empty());

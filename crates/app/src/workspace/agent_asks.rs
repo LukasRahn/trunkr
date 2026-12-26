@@ -2232,7 +2232,7 @@ impl Workspace {
                 if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
                     return Err("Not started: its folder is gone".into());
                 }
-                let account = self.panes.get(&pane).and_then(|p| p.launch.account.clone());
+                let account = self.account_beside(pane, "claude", cx);
                 let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
                 let follow = trunkr_pulse::handoff::continue_line(path, apart);
                 // The click's answer: the message about the pane says why (#394).
@@ -3518,9 +3518,10 @@ impl Workspace {
     /// The user sent pane `id` a prompt of their own (#778): if it is an agent's helper, that
     /// agent's next message to it asks on a card first, and what it still has in the helper's
     /// queue is taken back: the Stop hook would deliver it after theirs, with no card.
-    // shortcut: only an Enter in the pane marks it, not a prompt from the list or its queue; mark there too once the user gives helpers their tasks that way. A
-    // helper whose Claude was killed without its end hook stays one, so a `claude "task"` typed
-    // at the shell there is no prompt of their own.
+    // shortcut: only an Enter in the pane marks it, not a prompt from the list or its queue; mark
+    // there too once the user gives helpers their tasks that way. A helper whose Claude was killed
+    // without its end hook stays one, so a `claude "task"` typed at the shell there is no prompt of
+    // their own.
     pub(super) fn prompted_in_started(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(s) = self.started.get_mut(&id) else { return };
         s.asks_first = true;
@@ -4294,7 +4295,10 @@ impl Workspace {
                 cwd: trunkr_config::paths::home_dir(),
                 ..PaneLaunch::default()
             },
-            None => PaneLaunch { cwd: Some(cwd), ..source },
+            None => {
+                let account = self.account_beside(pane, &command, cx);
+                PaneLaunch { cwd: Some(cwd), account, ..source }
+            }
         };
         let start = PaneLaunch { start_command: Some(command), ..leaf.clone() };
         let id = self.tabs.next_pane_id();
@@ -4332,6 +4336,7 @@ impl Workspace {
         if !cwd.is_dir() {
             return Err("Not run: its folder is gone".into());
         }
+        let account = self.account_beside(pane, &command, cx);
         // As a switch of its target (`switch_target`): the old run goes with its subscription,
         // so its end shows nothing.
         let Some(old) = self.panes.remove(&target) else {
@@ -4340,6 +4345,7 @@ impl Workspace {
         let start = PaneLaunch {
             cwd: Some(cwd.clone()),
             start_command: Some(command.clone()),
+            account,
             ..old.launch.clone()
         };
         // Its keys go to the new terminal, as at any restart; another pane keeps its own.
@@ -4347,6 +4353,7 @@ impl Workspace {
         drop(old);
         self.launcher.ssh_ended(target);
         self.ssh_panes.remove(&target);
+        self.edit_leaf(target, |tabs| tabs.set_account(target, start.account.as_deref()));
         self.start_agreed(target, start, clicked, window, cx);
         if let Some(again) = self.panes.get_mut(&target) {
             again.launch.start_command = None;
@@ -4425,7 +4432,8 @@ pub(super) mod tests {
         setup_with(cx, data, 1, None)
     }
 
-    /// One tab: panes 1 to `count`, whose shells never started. With `root`, the tab is workspace `w1` on that folder.
+    /// One tab: panes 1 to `count`, whose shells never started. With `root`, the tab is workspace
+    /// `w1` on that folder.
     pub(in crate::workspace) fn setup_with<'a>(
         cx: &'a mut TestAppContext,
         data: &Path,
