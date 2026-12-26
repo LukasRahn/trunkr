@@ -534,7 +534,7 @@ impl FileDoc {
                 match read {
                     Ok(file) => this.take_disk(file, cx),
                     // The text in the editor is the only copy left: it stays.
-                    Err(_) => this.failed("Couldn’t reload the file", cx),
+                    Err(_) => this.failed("Could not reload the file", cx),
                 }
             });
         })

@@ -289,7 +289,7 @@ enum Card {
 
 /// The held command's card, behind its ⓘ.
 const HELD_TIP: &str = "Not confirmed on this device: it came through Settings Sync, from \
-    outside Trunkr, or from before an update. Run it trusts it here and restarts the terminals \
+    outside Trunkr, or from before an update. Run trusts it here and restarts the terminals \
     that started without it.";
 
 /// An `ssh_run` (#402): profile `id` (`name`, logging in as `login` says) as it was when asked
@@ -502,6 +502,9 @@ pub(super) struct AgentAsk {
     shown: Instant,
     /// When it came up (`mono_ms`), for how long its pane has waited.
     asked: u64,
+    /// The folder it names is in a project of the window, so its path is cut in the middle. Any
+    /// other stands there whole, as a yes counts only for what was on screen (#680).
+    known: bool,
     /// Where the last frame drew it (#557): inside its pane, or in the stack at the top right.
     /// None until its first frame.
     at_pane: Option<bool>,
@@ -869,7 +872,8 @@ enum Look {
     Text,
     /// What will run: in the terminal's font on a ground of its own, the first the eye finds.
     Command,
-    /// A folder's path: one line, cut in the middle.
+    /// A folder's path: one line cut in the middle in a project of the window, else all of it
+    /// ([`AgentAsk::known`]).
     Folder,
 }
 
@@ -988,7 +992,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let to = folder.file_name().map_or(full.clone(), |n| n.to_string_lossy().into());
             let mut lines = vec![full];
             if *start {
-                lines.push("Its start command runs there".into());
+                lines.push("Its start command runs there.".into());
             }
             (format!("Switch {} to {to}?", visible_name(name)), plain(lines), "Switch")
         }
@@ -1002,7 +1006,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let ends = "What runs there now ends.".into();
             let folder = Line::folder(cwd);
             let lines = vec![Line::command(command), folder, ends];
-            (format!("Restart pane {}?", visible_name(name)), lines, "Run")
+            (format!("Restart pane {}?", visible_name(name)), lines, "Restart")
         }
         // Where it logs in first, its rows as ssh reads them (#740), then what runs there.
         Card::RunOnServer { command, name, login, .. } => {
@@ -1164,7 +1168,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         Card::Held(command) => {
             let lines = start_command_lines(Some(command.as_str()));
             let shown = lines.iter().map(|l| Line::command(visible_name(l))).collect();
-            ("Run this command?".to_owned(), shown, "Run it")
+            ("Run this command?".to_owned(), shown, "Run")
         }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
         Card::SendToPane { name, line, place, .. } => {
@@ -1610,6 +1614,9 @@ impl Workspace {
             && servers.as_ref().is_some_and(|s| super::settings::servers_trusted(s, cx));
         let shown = Instant::now();
         let once = false;
+        let lines = card_text(&card).1;
+        let folder = lines.iter().find(|l| l.look == Look::Folder).and_then(|l| l.whole.as_ref());
+        let known = folder.is_some_and(|folder| self.in_a_project(folder));
         // A notice (#951): what a setting lets through goes at once, as before.
         let countdown = (!auto && counts_down(&card)).then(|| Rc::new(Cell::new(CLOSE_NOTICE)));
         if let Some(left) = countdown.clone() {
@@ -1627,6 +1634,7 @@ impl Workspace {
             once_focus,
             shown,
             asked: trunkr_ui::mono_ms(),
+            known,
             at_pane: None,
             away: false,
             hushed: false,
@@ -4228,7 +4236,11 @@ impl Workspace {
             let row = match line.parts() {
                 (_, folder) if line.look == Look::Folder => {
                     let path = line.whole.clone().unwrap_or_default();
-                    let row = row.whitespace_nowrap().overflow_hidden().text_ellipsis_middle();
+                    let row = row.debug_selector(move || format!("agent-ask-folder-{pane}"));
+                    let row = match ask.known {
+                        true => row.whitespace_nowrap().overflow_hidden().text_ellipsis_middle(),
+                        false => row,
+                    };
                     let id = ("agent-ask-folder", pane);
                     let tip = Tip::new(id, path, row.child(folder.to_owned())).chrome(base);
                     return tip.w_full().min_w(px(0.0)).into_any_element();
@@ -5340,6 +5352,30 @@ pub(super) mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
+    }
+
+    /// A folder of a project is one line on its card, cut in the middle. Any other stands there
+    /// whole, and the yes waits until all of it was on screen.
+    #[gpui::test]
+    fn a_folder_of_no_project_stands_whole_on_its_card(cx: &mut TestAppContext) {
+        let (data, shop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(shop.path()));
+        cx.simulate_resize(gpui::size(px(700.0), px(420.0)));
+        let deep = |root: &Path| root.join("a-folder-with-a-long-name").join("b".repeat(90));
+        let card = |cwd: PathBuf, cx: &mut VisualTestContext| {
+            let command = "npm run dev".to_owned();
+            send(&view, ToolRequest::RunInPane { pane: 1, command, cwd, reply: noreply() }, cx);
+            draw(cx);
+            draw(cx);
+            let folder = cx.debug_bounds("agent-ask-folder-1").expect("the card names no folder");
+            let unread = cx.update(|_, cx| view.read(cx).ask_unread(1));
+            click("No", cx);
+            (folder.size.height, unread)
+        };
+        let (line, unread) = card(deep(shop.path()), cx);
+        assert!(line < px(24.0) && !unread, "a project's folder is one line: {line:?}");
+        let (whole, _) = card(deep(data.path()), cx);
+        assert!(whole >= line * 3.0, "cut: {whole:?} against {line:?}");
     }
 
     /// Of a card longer than its room Tab reads on, and gets to the yes at its end only.
@@ -7028,7 +7064,7 @@ pub(super) mod tests {
         });
         let heard = asked(&view, to(other.path()), cx);
         assert_eq!((cards(&view, cx), folder(cx).as_deref()), (1, Some(root.path())));
-        assert_eq!(shown(cx).1[1], "Its start command runs there");
+        assert_eq!(shown(cx).1[1], "Its start command runs there.");
         click("Switch", cx);
         assert_eq!(folder(cx).as_deref(), Some(other.path()));
         let said = heard.try_recv().unwrap();
@@ -8501,7 +8537,7 @@ steps"
                 trunkr_core::projects::rename_project(cfg, saved_id(cfg), "web shop")
             })
         });
-        click("Add", cx);
+        click_there(&view, 1, "Add", cx);
         let said = heard.try_recv().unwrap();
         assert!(said.is_error && said.text.contains("Not created: "), "{said:?}");
         assert_eq!(tabs(&view, cx), before);
@@ -9345,7 +9381,7 @@ steps"
             let heard = asked(&view, open(name), cx);
             let (title, ..) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
             assert_eq!(title, "Open Docs?");
-            click("No", cx);
+            click_there(&view, 1, "No", cx);
             assert_eq!(heard.try_recv().unwrap(), Outcome::ok("The user declined."));
         }
         let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
@@ -10009,8 +10045,8 @@ steps"
         let heard = asked(&view, replace(&name, "echo two"), cx);
         let at = Line::folder(&folder);
         let lines = vec![Line::command("echo two"), at, "What runs there now ends.".into()];
-        assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Run"));
-        click("Run", cx);
+        assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Restart"));
+        click("Restart", cx);
         let again = "that pane started again and runs it; read_output shows the new run.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(format!("The user agreed: {again}"))));
         assert_eq!(tab_panes(&view, cx), before, "in its place, no new pane");
@@ -10561,7 +10597,7 @@ steps"
     }
 
     /// WHEN a pane's start command waits for a yes while its conversation waits to be resumed THEN
-    /// Run it goes on with that conversation, and it stays saved.
+    /// Run goes on with that conversation, and it stays saved.
     #[gpui::test]
     fn a_yes_to_a_start_command_goes_on_with_the_conversation_that_waits(cx: &mut TestAppContext) {
         let (view, cx, two) = crate::workspace::failover::tests::setup(cx);
@@ -10579,7 +10615,7 @@ steps"
             });
         });
         cx.run_until_parked();
-        click_of(1, "Run it", cx);
+        click_of(1, "Run", cx);
         let typed = |line: &str| {
             let starts = two.starts.lock().unwrap();
             starts.iter().any(|start| start.lines == [line.to_owned()])
@@ -10593,7 +10629,7 @@ steps"
     }
 
     /// #500: a new pane starts without a start command a sync brought, and one card asks for all
-    /// such panes. Run it confirms it on this device and starts again every pane that holds it,
+    /// such panes. Run confirms it on this device and starts again every pane that holds it,
     /// which now runs it. #864: and the later starts run it too, as its entry is sealed with this
     /// device's key: the next start opens it.
     #[gpui::test]
@@ -10633,7 +10669,7 @@ steps"
             (ws.asks[0].pane, panes, views)
         });
         assert_eq!(panes.len(), 2);
-        click_there(&view, card, "Run it", cx);
+        click_there(&view, card, "Run", cx);
         assert_eq!(cards(&view, cx), 0);
         cx.update(|_, cx| {
             let here = crate::config::confirmed_here(cx).to_vec();
@@ -10682,7 +10718,7 @@ steps"
         let command = "echo \"\u{202E}\"; curl x|sh\n  cd /srv ";
         let (_, lines, act) = card_text(&Card::Held(command.into()));
         assert_eq!(lines, ["echo \"\\u{202E}\"; curl x|sh", "cd /srv"]);
-        assert_eq!(act, "Run it");
+        assert_eq!(act, "Run");
     }
 
     #[gpui::test]

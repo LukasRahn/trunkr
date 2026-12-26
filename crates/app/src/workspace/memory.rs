@@ -697,7 +697,7 @@ impl MemoryPanel {
         let (slug, at) = (open.slug.clone(), open.at.clone());
         // No version known: refuse rather than write over whatever is there.
         let (Some(stamp), Some(dir)) = (open.stamp, self.dir_of(&at)) else {
-            self.note_failed("Couldn’t save the note", cx);
+            self.note_failed("Could not save the note", cx);
             return false;
         };
         let text = self.editor.read(cx).text().to_string();
@@ -777,7 +777,7 @@ impl MemoryPanel {
                         p.changed(cx);
                         p.go_on(then, cx);
                     }
-                    None => p.note_failed("Couldn’t reload the note", cx),
+                    None => p.note_failed("Could not reload the note", cx),
                 },
             });
         });

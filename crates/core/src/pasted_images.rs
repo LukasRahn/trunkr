@@ -88,7 +88,7 @@ impl ImagePasteRefusal {
             ImagePasteRefusal::Path(r) => r.text(),
             ImagePasteRefusal::NoImage => "",
             ImagePasteRefusal::TooLarge => "Image too large",
-            ImagePasteRefusal::Failed => "Couldn\u{2019}t save the image",
+            ImagePasteRefusal::Failed => "Could not save the image",
         }
     }
 }
@@ -239,7 +239,7 @@ mod tests {
     fn every_refusal_but_the_quiet_one_has_a_short_text() {
         assert_eq!(ImagePasteRefusal::NoImage.text(), "");
         assert_eq!(ImagePasteRefusal::TooLarge.text(), "Image too large");
-        assert_eq!(ImagePasteRefusal::Failed.text(), "Couldn\u{2019}t save the image");
+        assert_eq!(ImagePasteRefusal::Failed.text(), "Could not save the image");
         let remote = ImagePasteRefusal::Path(PathPasteRefusal::Remote);
         assert_eq!(remote.text(), PathPasteRefusal::Remote.text());
     }
