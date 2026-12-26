@@ -68,7 +68,7 @@ impl LineWrapper {
             .flat_map(move |fragment| fragment.wrap_boundary_candidates())
             .peekable();
         iter::from_fn(move || {
-            for candidate in candidates.by_ref() {
+            while let Some(candidate) = candidates.next() {
                 let ix = index;
                 index += candidate.len_utf8();
                 let mut new_prev_c = prev_c;
@@ -78,7 +78,12 @@ impl LineWrapper {
                             continue;
                         }
 
-                        if Self::is_word_char(c) {
+                        // Trunkr: a `?` that ends a word stays with it.
+                        let next = candidates.peek().map(|next| match next {
+                            WrapBoundaryCandidate::Char { character } => *character,
+                            WrapBoundaryCandidate::Element { .. } => '\u{FFFC}',
+                        });
+                        if Self::joins_word(c, next) {
                             if prev_c == ' ' && c != ' ' && first_non_whitespace_ix.is_some() {
                                 last_candidate_ix = ix;
                                 last_candidate_width = width;
@@ -428,7 +433,8 @@ impl LineWrapper {
 
             let char_width = self.width_for_char(c);
 
-            if Self::is_word_char(c) {
+            // Trunkr: a `?` that ends a word stays with it.
+            if Self::joins_word(c, text[ix + c.len_utf8()..].chars().next()) {
                 if prev_c == ' ' && first_non_whitespace_ix.is_some() {
                     last_candidate_ix = ix;
                     last_candidate_width = width;
@@ -494,6 +500,13 @@ impl LineWrapper {
 
         // Text fits within max_lines without truncation.
         (text, Cow::Borrowed(runs))
+    }
+
+    /// Trunkr: whether `c` is part of the word before it: a word character, or a `?` that ends the
+    /// word, with nothing or a blank as the `next` character. One inside an address (`foo?b=2`)
+    /// stays a break opportunity.
+    pub(crate) fn joins_word(c: char, next: Option<char>) -> bool {
+        Self::is_word_char(c) || c == '?' && next.is_none_or(char::is_whitespace)
     }
 
     /// Any character in this list should be treated as a word character,
@@ -1192,6 +1205,22 @@ mod tests {
         // Runs res: Run0 { string: abcd, len: 4, ... }, Run1 { string: efgh, len:
         // 4, ... }, Run2 { string: …, len: 3, ... }
         perform_test("abcdefgh…", &[4, 4, 4], &[4, 4, 3]);
+    }
+
+    // Trunkr: a `?` never stands alone on the next line, and an address still breaks at one.
+    #[test]
+    fn test_wrap_line_keeps_a_question_mark_with_its_word() {
+        let mut wrapper = build_wrapper();
+        let mut wrap = |text: &str, width: f32| -> Vec<usize> {
+            wrapper
+                .wrap_line(&[LineFragment::text(text)], px(width), IndentAdjustment::NoIndent)
+                .map(|boundary| boundary.ix)
+                .collect()
+        };
+        // Seven characters fit.
+        assert_eq!(wrap("aa bbbb?", 72.), [3], "the word goes along");
+        assert_eq!(wrap("aa bbbb? cc", 72.), [3, 9]);
+        assert_eq!(wrap("aa bbbb?c=1", 72.), [7], "an address breaks before it");
     }
 
     #[test]

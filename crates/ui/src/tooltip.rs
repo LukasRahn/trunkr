@@ -436,4 +436,33 @@ mod tests {
         assert_eq!(info_tip("i", "Info").chrome(t).chrome, Some(t));
         assert_eq!(Tip::new("t", "Tip", div()).chrome, None);
     }
+    /// WHEN a text wraps at any width THEN its question mark never begins a row (our change to
+    /// gpui's line wrapper, `vendor/README.md`), and an address may still break before one.
+    #[gpui::test]
+    fn a_question_mark_stays_with_its_word(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let rows = |text: &'static str, wide: f32, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let run = window.text_style().to_run(text.len());
+                let (size, wide) = (gpui::px(13.0), Some(gpui::px(wide)));
+                let lines = window.text_system().shape_text(text.into(), size, &[run], wide, None);
+                let line = lines.unwrap().remove(0);
+                let starts = line.wrap_boundaries().iter().map(|b| {
+                    let glyph = &line.runs()[b.run_ix].glyphs[b.glyph_ix];
+                    text[glyph.index..].to_owned()
+                });
+                starts.collect::<Vec<_>>()
+            })
+        };
+        // Wide enough for its longest word.
+        for wide in 60..300 {
+            let rows = rows("Rename this pane to Cart totals?", wide as f32, cx);
+            assert!(!rows.iter().any(|row| row.starts_with('?')), "{wide}: {rows:?}");
+        }
+        let cut = (60..300).any(|wide| {
+            let rows = rows("Open example.org/find?query=cart now?", wide as f32, cx);
+            rows.iter().any(|row| row.starts_with("?query"))
+        });
+        assert!(cut, "a long address has no break");
+    }
 }

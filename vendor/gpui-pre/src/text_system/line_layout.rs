@@ -229,7 +229,8 @@ impl LineLayout {
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            if LineWrapper::is_word_char(ch) {
+            // Trunkr: a `?` that ends a word stays with it.
+            if LineWrapper::joins_word(ch, glyphs.peek().map(|(_, next, _)| *next)) {
                 if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
                     last_candidate_ix = Some(boundary);
                     last_candidate_x = x;

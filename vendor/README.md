@@ -19,6 +19,9 @@ one.
   gives its accessibility adapter, and `VisualTestContext::simulate_a11y_activation` connects a
   client as a screen reader or a dictation app would; `Window::debug_a11y_tree_json` then shows
   the tree.
+- A `?` that ends a word (nothing or a blank after it) wraps with that word and never stands alone
+  on the next line; inside an address the text may still break before it (`LineWrapper::joins_word`,
+  used by `wrap_line`, `truncate_wrapped_line` and the layout of wrapped text).
 - `KeystrokeEvent::is_held` tells a keystroke interceptor that a key is held down, as the key event
   itself does: a chord that closes something counts once per press.
 - Each change in the code is marked with a `Trunkr:` comment.
