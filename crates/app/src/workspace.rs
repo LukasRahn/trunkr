@@ -406,6 +406,9 @@ pub struct Workspace {
     /// The chord HUD.
     hud: chord_hud::HudState,
     close_arm: CloseArm,
+    /// The key that was pressed last is held down, and what comes of it now is only its repeat: a
+    /// chord that closes or starts something acts once a press ([`Self::guard_docs`]).
+    key_held: bool,
     boot: Boot,
     /// Home's page, built once and shown again: what it holds lives across shows.
     home: Entity<home::Home>,
@@ -833,6 +836,7 @@ impl Workspace {
             applied: apply::Applied::of(cx),
             hud: Default::default(),
             close_arm: CloseArm::default(),
+            key_held: false,
             boot: Boot::Showing,
             home: {
                 let workspace = cx.weak_entity();
@@ -1036,6 +1040,7 @@ impl Workspace {
         cx.intercept_keystrokes(move |e, window, cx| {
             if window.window_handle() == main {
                 let _ = weak.update(cx, |this, cx| {
+                    this.key_held = e.is_held;
                     this.cat_key(cx);
                     this.hud_keystroke(&e.keystroke, window, cx)
                 });
@@ -1156,7 +1161,7 @@ impl Workspace {
             return false;
         }
         let ending = if end { busy } else { busy - busy_kept };
-        let body = self.with_pending(quit_question(ending, &unsaved));
+        let body = self.with_pending(quit_question(ending, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
             return true;
@@ -1253,7 +1258,11 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
-                let Ok(job) = this.update(cx, |this, cx| this.persist(cx)) else { break };
+                let left = this.update(cx, |this, cx| (this.persist(cx), this.unsaved_drafts(cx)));
+                let Ok((job, drafts)) = left else { break };
+                if let Some(drafts) = drafts {
+                    cx.background_spawn(async move { drafts.save() }).await;
+                }
                 let Some(SaveJob { saver, ticket, config, key }) = job else { continue };
                 let saved = cx.background_spawn(async move { saver.save(ticket, &config) });
                 match saved.await {
@@ -1276,10 +1285,15 @@ impl Workspace {
         self.autosave.quit_hook = Some(quit);
     }
 
+    /// What was written for a commit or a pull request and is not in its file yet.
+    fn unsaved_drafts(&self, cx: &mut gpui::App) -> Option<crate::git_panel::Unsaved> {
+        self.git_panel.as_ref()?.update(cx, |git, cx| git.unsaved_drafts(cx))
+    }
+
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.finish_starts();
-        self.quit_pending();
+        self.quit_pending(cx);
         // #765: the panes' programs run on in their holders, whatever ends the panes now.
         if let Some(holders) = self.launcher.holders() {
             holders.keep();
@@ -1297,6 +1311,9 @@ impl Workspace {
         // The notes are written when the app quits, which comes behind this.
         if let Some(git) = &self.git_panel {
             git.update(cx, |git, cx| git.keep_note(cx));
+        }
+        if let Some(drafts) = self.unsaved_drafts(cx) {
+            drafts.save();
         }
         if self.font_save.is_some() {
             self.save_font_size(cx);
@@ -3353,5 +3370,50 @@ mod close_tests {
         cx.dispatch_action(CloseTab);
         cx.run_until_parked();
         assert_eq!(tabs(cx), 0, "Ctrl+W did not reach the tab");
+    }
+
+    /// Held down, the close-tab chord closes one tab, not the one after it, and the close-pane chord
+    /// arms its pane and closes none.
+    #[gpui::test]
+    fn a_held_chord_acts_once(cx: &mut gpui::TestAppContext) {
+        use trunkr_core::keybindings::{Action as KeyAction, keystroke_of};
+        let (view, cx) = window_of(cx, true);
+        cx.update(|window, cx| {
+            crate::bind_all_keys(cx);
+            view.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+        });
+        draw(cx);
+        let bindings =
+            cx.update(|_, cx| crate::resolved_bindings(Some(&cx.global::<AppConfig>().0.config)));
+        let key = |action: KeyAction| {
+            let chord = bindings.chord(action).unwrap();
+            gpui::Keystroke::parse(&keystroke_of(chord, cfg!(windows)).unwrap()).unwrap()
+        };
+        let press = |keystroke: gpui::Keystroke, cx: &mut gpui::VisualTestContext| {
+            for is_held in [false, true, true, true, true] {
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+            }
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+        let panes = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (0..ws.tabs.count()).map(|tab| ws.panes_in_tab(tab).len()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(panes(cx), [1, 2]);
+        press(key(KeyAction::CloseTab), cx);
+        assert_eq!(panes(cx), [2], "a held Ctrl+W went on to the next tab");
+
+        press(key(KeyAction::ClosePane), cx);
+        assert_eq!(panes(cx), [2], "a held close chord closed the pane it armed");
+        cx.update(|_, cx| assert!(view.read(cx).close_arm.pane.is_some()));
+        press(key(KeyAction::ClosePane), cx);
+        assert_eq!(panes(cx), [1], "the second press closes that pane alone");
+        cx.update(|_, cx| assert!(view.read(cx).close_arm.pane.is_none(), "it armed the next"));
     }
 }

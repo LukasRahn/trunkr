@@ -249,6 +249,7 @@ fn recovery_key(key: &str, window: &mut Window, cx: &mut App) {
             content: view.clone().into(),
             focus,
             width: 440.0,
+            form: false,
             close_button: false,
             can_dismiss: Some(Rc::new(|_| false)),
         },

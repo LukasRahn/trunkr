@@ -217,7 +217,7 @@ impl BrowserPane {
             | PageEvent::InTab(_)
             | PageEvent::Outside(_)
             | PageEvent::PopupBlocked(_)
-            | PageEvent::Key(_)
+            | PageEvent::Key(..)
             | PageEvent::Menu(_)
             | PageEvent::Focus(_) => self.on_page(event, window, cx),
         }

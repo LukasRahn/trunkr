@@ -38,9 +38,14 @@ impl Note {
     /// Whether it is of the checkout `root`. A server tells upper and lower case apart, whatever this
     /// device does.
     fn is_of(&self, root: &str) -> bool {
-        let there = root.starts_with(THERE);
-        if there { self.root == root } else { same_path(&self.root, root, cfg!(windows)) }
+        same_checkout(&self.root, root)
     }
+}
+
+/// Whether two keys ([`RepoAt::key`]) are those of one checkout.
+pub fn same_checkout(one: &str, other: &str) -> bool {
+    let there = other.starts_with(THERE);
+    if there { one == other } else { same_path(one, other, cfg!(windows)) }
 }
 
 /// Lines of one side of a diff.

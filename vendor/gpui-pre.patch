@@ -137,7 +137,31 @@
          })
      }
  
-@@ -4047,6 +4068,7 @@
+@@ -2570,6 +2591,7 @@
+                 &KeystrokeEvent {
+                     keystroke: keystroke.clone(),
+                     input_preference,
++                    is_held: false,
+                     action: action.map(|action| action.boxed_clone()),
+                     context_stack: context_stack.clone(),
+                 },
+@@ -2583,6 +2605,7 @@
+         &mut self,
+         keystroke: &Keystroke,
+         input_preference: InputPreference,
++        is_held: bool,
+         context_stack: Vec<KeyContext>,
+         cx: &mut App,
+     ) {
+@@ -2593,6 +2616,7 @@
+                     &KeystrokeEvent {
+                         keystroke: keystroke.clone(),
+                         input_preference,
++                        is_held,
+                         action: None,
+                         context_stack: context_stack.clone(),
+                     },
+@@ -4047,6 +4071,7 @@
      pub(crate) fn paint_index(&self) -> PaintIndex {
          PaintIndex {
              scene_index: self.next_frame.scene.len(),
@@ -145,7 +169,7 @@
              #[cfg(any(test, feature = "test-support"))]
              debug_bounds_index: self.next_frame.debug_bounds_records.len(),
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
-@@ -4059,6 +4081,11 @@
+@@ -4059,6 +4084,11 @@
      }
  
      pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
@@ -157,7 +181,20 @@
          // Cached elements still exist in the frame even when their paint methods don't run.
          #[cfg(any(test, feature = "test-support"))]
          for (selector, bounds) in &self.rendered_frame.debug_bounds_records
-@@ -7007,6 +7034,42 @@
+@@ -6074,9 +6104,12 @@
+         let input_preference = self.input_preference(event, cx);
+ 
+         cx.propagate_event = true;
++        // Trunkr: an interceptor hears whether the key is held ([`KeystrokeEvent::is_held`]).
++        let is_held = event.downcast_ref::<KeyDownEvent>().is_some_and(|e| e.is_held);
+         self.dispatch_keystroke_interceptors(
+             &keystroke,
+             input_preference,
++            is_held,
+             self.context_stack(),
+             cx,
+         );
+@@ -7007,6 +7040,42 @@
          self.a11y.is_active()
      }
  
@@ -262,3 +299,16 @@
      fn visual_viewport_bounds(&self) -> Bounds<Pixels> {
          let state = self.0.lock();
          state
+--- gpui-pre/src/app.rs
++++ gpui-pre/src/app.rs
+@@ -3482,6 +3482,10 @@
+     /// even when this is [`InputPreference::CharacterInput`].
+     pub input_preference: InputPreference,
+ 
++    /// Trunkr: the key is held down and this is only its auto-repeat
++    /// ([`crate::KeyDownEvent::is_held`]). Interceptors alone are told.
++    pub is_held: bool,
++
+     /// The action that was resolved for the keystroke, if any
+     pub action: Option<Box<dyn Action>>,
+ 
