@@ -615,7 +615,7 @@ impl ForwardsEditor {
             .flex_1()
             .min_w(px(EDITOR_MIN_W))
             .gap(px(tokens::SPACE_LG))
-            .p(px(14.0));
+            .p(px(16.0));
         let Some(d) = &self.draft else {
             let hint = div()
                 .m_auto()
@@ -786,7 +786,7 @@ fn fields_row(d: &Draft, t: &ChromeTheme) -> Div {
             (narrow(col("SOCKS port", port)), wide(col("Goes to", anywhere)))
         }
     };
-    div().flex().flex_wrap().gap(px(10.0)).child(first).child(server).child(last)
+    div().flex().flex_wrap().gap(px(12.0)).child(first).child(server).child(last)
 }
 
 /// The wall's hole for server `r` (#690): its SSH port, or `ssh` for a `~/.ssh/config` host,
@@ -1016,7 +1016,7 @@ impl Workspace {
             let new = edit("forwards-new", "New forward", cx);
             return column
                 .p(px(12.0))
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(note)
                 .child(div().child(new))
                 .into_any_element();
@@ -1030,7 +1030,7 @@ impl Workspace {
         let rows = ScrollArea::new("forwards-column-list", &self.forwards_scroll).children(rows);
         column
             .child(div().flex_1().min_h(px(0.0)).p(px(4.0)).flex().flex_col().child(rows))
-            .child(div().px(px(8.0)).py(px(6.0)).child(edit(
+            .child(div().px(px(8.0)).py(px(8.0)).child(edit(
                 "forwards-edit",
                 "Edit forwards\u{2026}",
                 cx,

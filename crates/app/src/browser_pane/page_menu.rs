@@ -10,7 +10,8 @@ use super::*;
 
 const MAC: bool = cfg!(target_os = "macos");
 
-fn label(act: PageAct) -> (&'static str, &'static str) {
+/// What a row says, and its keys.
+pub(super) fn label(act: PageAct) -> (&'static str, &'static str) {
     let key = |mac: &'static str, other: &'static str| if MAC { mac } else { other };
     match act {
         PageAct::Back => ("Back", ""),

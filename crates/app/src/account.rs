@@ -68,7 +68,7 @@ pub fn button_model(cx: &App) -> ButtonModel {
     copy::button_model(&state(cx), crate::sync::shown(cx), clock_label, date_label)
 }
 
-/// The account's avatar, `size` px wide: the initial on a quiet fill, hollow with no
+/// The account's avatar, `size` px wide: the initial on a quiet fill, a person's outline with no
 /// account. With Premium (#695) the gold ring goes around it, under the name `ring` gives it.
 pub fn avatar(
     initial: Option<String>,
@@ -84,10 +84,14 @@ pub fn avatar(
         .items_center()
         .justify_center()
         .text_size(px(font))
-        .font_weight(FontWeight::SEMIBOLD);
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(hsla(t.button()));
     let face = match initial {
-        Some(initial) => face.bg(hsla(t.button())).text_color(hsla(t.text)).child(initial),
-        None => face.border_1().border_color(hsla(t.text_faint)),
+        Some(initial) => face.text_color(hsla(t.text)).child(initial),
+        None => {
+            let person = crate::icons::icon(crate::icons::NAV_ACCOUNT, size * 0.6);
+            face.child(person.text_color(hsla(t.text_dim)))
+        }
     };
     let ring =
         ring.map(|name| crate::icons::premium_ring(size, t).debug_selector(move || name.into()));

@@ -2,10 +2,10 @@
 //! focus: typing, Ctrl+C and Ctrl+V go on to the terminal or field that has it; only Esc is taken
 //! (it closes the menu).
 //!
-//! Every menu follows one grammar (#575): ✓ in a left gutter for the current choice or a switch
-//! that is on (the gutter is there as soon as any row can carry one), the label, then a right
-//! column for a shortcut, the current value or a short state. A row with ▸ opens its list beside
-//! the menu (a submenu); which one is open follows `trunkr_core::submenu`.
+//! Every menu follows one grammar (#575): a check mark in a left gutter for the current choice or a
+//! switch that is on (the gutter is there as soon as any row can carry one), the label, then a right
+//! column for a shortcut, the current value or a short state. A row with a chevron at its end opens
+//! its list beside the menu (a submenu); which one is open follows `trunkr_core::submenu`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -24,13 +24,14 @@ use crate::overlay::OverlayHost;
 use crate::popup::{Place, Popup};
 use gpui::AnimationExt;
 
+use crate::icons::{CHECK, CLOSE, RIGHT, icon};
 use crate::{MarkShape, ScrollArea, Tip, chrome, grow, hsla, shadow, ui_font};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuFamily {
-    /// Right-click menus: at least 160 px wide, `--hover` under the pointer.
+    /// Right-click menus.
     Context,
-    /// The pane, model and git menus: 132–260 px wide, `--bg-active` under the pointer.
+    /// The menus a button opens: the pane, model and git menus.
     Floating,
     /// Memory's bucket lists: floating, but up to 520 px (90 % of the window at most), and a long
     /// row wraps instead of ending in "…".
@@ -40,8 +41,14 @@ pub enum MenuFamily {
     List,
 }
 
+/// How narrow and how wide a menu gets: room for a shortcut beside a short label, and for a branch
+/// or a host.
+const MIN_W: f32 = 184.0;
+const MAX_W: f32 = 320.0;
 /// The widest the labels of a [`MenuFamily::List`] get before what stands after them.
 const LABEL_MAX: f32 = 150.0;
+/// The check mark, the arrow of a submenu and the ×.
+const SMALL_ICON: f32 = 14.0;
 /// A row's line.
 const ROW_LINE: f32 = tokens::UI_FONT_SM * tokens::LINE_HEIGHT;
 
@@ -445,7 +452,6 @@ struct Look {
     t: ChromeTheme,
     wide: bool,
     list: bool,
-    context: bool,
     hover_bg: Rgba,
     gutter: bool,
     /// The width of the label column, while rows have their sentence in a column (`about`).
@@ -485,11 +491,13 @@ impl Look {
 
     /// Left padding of a row's content: room for the gutter when the box has one.
     fn inset(&self) -> f32 {
-        if self.gutter {
-            tokens::MENU_ITEM_PAD_X - 4.0 + tokens::MENU_GUTTER
-        } else {
-            tokens::MENU_ITEM_PAD_X
-        }
+        if self.gutter { self.edge() + tokens::MENU_GUTTER } else { self.edge() }
+    }
+
+    /// What is left of a row before its first column. The gutter is air itself, so it begins nearer
+    /// to the edge than a label.
+    fn edge(&self) -> f32 {
+        if self.gutter { tokens::SPACE_SM } else { tokens::MENU_ITEM_PAD_X }
     }
 }
 
@@ -577,19 +585,22 @@ fn row_shell(
         .flex()
         // Beside a row of several lines the mark and the age stand at its first.
         .map(|d| if look.list { d.items_start() } else { d.items_center() })
+        .min_h(px(tokens::MENU_ROW_H))
         .py(px(tokens::MENU_ITEM_PAD_Y))
-        .pl(px(if look.gutter { tokens::MENU_ITEM_PAD_X - 4.0 } else { tokens::MENU_ITEM_PAD_X }))
+        .pl(px(look.edge()))
         .pr(px(tokens::MENU_ITEM_PAD_X))
         .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
         .when(look.gutter, |d| {
             d.child(
                 div()
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(ROW_LINE))
                     .w(px(tokens::MENU_GUTTER))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text))
                     .when(current, |d| {
-                        d.debug_selector(move || format!("{prefix}-check-{i}")).child("✓")
+                        d.debug_selector(move || format!("{prefix}-check-{i}"))
+                            .child(icon(CHECK, SMALL_ICON).text_color(hsla(t.text)))
                     }),
             )
         })
@@ -609,12 +620,11 @@ fn row_shell(
         })
         .when(chevron, |d| {
             d.child(
-                div()
-                    .flex_none()
-                    .ml(px(6.0))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim))
-                    .child("▸"),
+                icon(RIGHT, SMALL_ICON)
+                    .ml(px(tokens::SPACE_SM))
+                    // The arrow's own air: its tip ends where the shortcuts do.
+                    .mr(px(-4.0))
+                    .text_color(hsla(t.text_faint)),
             )
         })
 }
@@ -688,19 +698,24 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
                 div()
                     .id(ElementId::NamedInteger(format!("{prefix}-remove").into(), i as u64))
                     .debug_selector(move || format!("{prefix}-remove-{i}"))
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    // No taller than the row's own line, and at the right column's end.
+                    .my(px(-2.0))
                     .ml(px(tokens::MENU_RIGHT_GAP))
-                    .px(px(4.0))
+                    .mr(px(-4.0))
                     .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
                     .cursor_pointer()
-                    .text_color(hsla(t.text_faint))
-                    .hover(move |s| s.bg(hsla(hover_bg)).text_color(hsla(t.text)))
+                    .hover(move |s| s.bg(hsla(t.button())))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         close(window, cx);
                         remove(window, cx);
                     })
-                    .child("\u{d7}")
+                    .child(icon(CLOSE, SMALL_ICON).text_color(hsla(t.text_dim)))
             });
             row_shell(look, i, *current, body, right.as_ref(), false)
                 .children(remove)
@@ -757,26 +772,26 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
             .child(text.clone())
             .into_any_element(),
         MenuItem::Note(text) => div()
-            .pt(px(6.0))
+            .pt(px(tokens::SPACE_SM))
             .pl(px(look.inset()))
-            .pr(px(10.0))
-            .pb(px(2.0))
+            .pr(px(tokens::MENU_ITEM_PAD_X))
+            .pb(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
             .child(text.clone())
             .into_any_element(),
         MenuItem::Caption(text) => div()
-            .pt(px(6.0))
+            .pt(px(tokens::SPACE_SM))
             .pl(px(look.inset()))
-            .pr(px(10.0))
-            .pb(px(1.0))
+            .pr(px(tokens::MENU_ITEM_PAD_X))
+            .pb(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text_faint))
             .child(text.to_uppercase())
             .into_any_element(),
         MenuItem::Swatches { colours, on_pick } => {
-            // 18 px dots, 6 px apart, a border round each; ✕ on --bg-active is "no colour".
+            // 18 px dots, a border round each; the × on a plain one is "no colour".
             let swatch = |key: usize, pick: Option<usize>, on_pick: &OnPick| {
                 let on_pick = on_pick.clone();
                 div()
@@ -802,7 +817,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
             div()
                 .flex()
                 .flex_none()
-                .gap(px(6.0))
+                .gap(px(tokens::SPACE_SM))
                 .py(px(tokens::MENU_ITEM_PAD_Y))
                 .pl(px(look.inset()))
                 .pr(px(tokens::MENU_ITEM_PAD_X))
@@ -816,18 +831,17 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
                     ("swatch", i * 64 + 63),
                     swatch(i * 64 + 63, None, on_pick)
                         .bg(hsla(t.bg_active))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_dim))
-                        .child("✕"),
+                        .child(icon(CLOSE, 12.0).text_color(hsla(t.text_dim))),
                     18.0,
                     1.15,
                 ))
                 .into_any_element()
         }
         MenuItem::Separator => div()
+            .flex_none()
             .h(px(1.0))
-            .my(px(4.0))
-            .when(look.context, |d| d.mx(px(6.0)))
+            .my(px(tokens::SPACE_XS))
+            .mx(px(tokens::SPACE_SM))
             .bg(hsla(t.border))
             .into_any_element(),
     }
@@ -842,14 +856,14 @@ fn menu_box(look: Look, window: &Window) -> gpui::Div {
     let max_w = match (look.wide, look.list) {
         (true, _) => px(520.0).min(view.width * 0.9),
         (_, true) => px(420.0).min(view.width * 0.9),
-        _ => px(260.0),
+        _ => px(MAX_W),
     };
     div()
         .relative()
         .flex()
         .flex_col()
-        .when(look.context, |d| d.min_w(px(160.0)))
-        .when(!look.context, |d| d.min_w(px(132.0)).max_w(max_w))
+        .min_w(px(MIN_W))
+        .max_w(max_w)
         .max_h(max_h)
         .p(px(tokens::MENU_PAD))
         .bg(hsla(t.bg_elev))
@@ -920,14 +934,12 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
 /// The menu's box with its entries, placed at the menu's point, and its open submenu.
 pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement {
     let t = *chrome(cx);
-    let context = menu.family == MenuFamily::Context;
     let list = menu.family == MenuFamily::List;
     let look = Look {
         t,
         wide: menu.family == MenuFamily::Wide,
         list,
-        context,
-        hover_bg: if context { t.hover_on(t.bg_elev) } else { t.bg_active },
+        hover_bg: t.hover_on(t.bg_elev),
         gutter: menu.items.iter().any(MenuItem::checkable),
         label_col: label_col(&menu.items, window)
             .map(|w| if list { w.min(px(LABEL_MAX)) } else { w }),

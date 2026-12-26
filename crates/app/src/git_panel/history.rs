@@ -92,7 +92,7 @@ pub(super) enum HistoryOut {
     /// The diff of a file of a commit, by its place among them.
     File(Arc<Picked>, usize),
     /// A new branch at a commit.
-    Branch(Oid),
+    Branch(RepoAt, Oid),
     /// The keyboard goes back to the panes.
     Leave,
 }
@@ -824,8 +824,11 @@ impl History {
             MenuItem::item("Copy hash", hash).right(id.short()),
             MenuItem::item("Copy message", message),
             MenuItem::Separator,
-            MenuItem::item("New branch here\u{2026}", move |_, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(HistoryOut::Branch(id)));
+            MenuItem::item("New branch here\u{2026}", {
+                let repo = repo.clone();
+                move |_, cx| {
+                    let _ = this.update(cx, |_, cx| cx.emit(HistoryOut::Branch(repo.clone(), id)));
+                }
             }),
         ];
         if !read.remotes.is_empty() {

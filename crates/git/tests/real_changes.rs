@@ -3,17 +3,20 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use trunkr_core::diff_lines::DiffKind;
 use trunkr_git::changes::{Changes, Committed, EntryKind, Left, Lines};
 use trunkr_git::diff::{FileDiff, Side};
 use trunkr_git::operation::{self, Kind};
 use trunkr_git::refresh::Stamp;
-use trunkr_git::run::{Watch, run_git};
+use trunkr_git::run::{Failed, Output, Watch, run_git};
 use trunkr_git::service::{Disk, RepoAt};
 
 mod common;
-use common::{Checkout, filter, path, plain, repo, service, spelled, trap};
+use common::{Checkout, around, filter, path, plain, repo, service, spelled, trap};
 
 fn watch() -> Watch {
     Watch::default()
@@ -45,9 +48,17 @@ fn stage_and_unstage_take_each_name_as_it_is_before_the_first_commit_too() {
             let staged = |found: &Changes| -> Vec<String> {
                 found.entries.iter().filter(|e| e.is_staged()).map(|e| e.path.clone()).collect()
             };
-            assert_eq!(open.git.stage(&open.at, &open.rows(&[name])), Ok(vec![]), "{name}");
+            assert_eq!(
+                open.git.stage(&open.at, &open.rows(&[name]), &watch()),
+                Ok(vec![]),
+                "{name}"
+            );
             assert_eq!(staged(&open.changes()), [name], "{round}");
-            assert_eq!(open.git.unstage(&open.at, &open.rows(&[name])), Ok(vec![]), "{name}");
+            assert_eq!(
+                open.git.unstage(&open.at, &open.rows(&[name]), &watch()),
+                Ok(vec![]),
+                "{name}"
+            );
             assert_eq!(staged(&open.changes()), Vec::<String>::new(), "{round}: {name}");
         }
         open.commit("all");
@@ -67,17 +78,17 @@ fn a_moved_and_a_deleted_file_are_staged_and_taken_back_whole() {
     fs::remove_file(open.dir.join("gone.txt")).unwrap();
     fs::rename(open.dir.join("a.txt"), open.dir.join("b.txt")).unwrap();
     assert_eq!(open.states(), [".D a.txt", ".D gone.txt", "?? b.txt"]);
-    open.git.stage(&open.at, &open.changes().entries).unwrap();
+    open.git.stage(&open.at, &open.changes().entries, &watch()).unwrap();
     assert_eq!(open.states(), ["R. b.txt", "D. gone.txt"]);
     let moved = open.rows(&["b.txt"]);
     assert_eq!(moved[0].from.as_deref(), Some("a.txt"));
     // Both of its names, or `a.txt` would stay staged as deleted.
-    open.git.unstage(&open.at, &moved).unwrap();
+    open.git.unstage(&open.at, &moved, &watch()).unwrap();
     assert_eq!(open.states(), [".D a.txt", "D. gone.txt", "?? b.txt"]);
     // Moved by hand and made known by name: staged with both names too.
     plain(&open.dir, &["add", "-N", "b.txt"]);
     assert_eq!(open.states(), [".R b.txt", "D. gone.txt"]);
-    open.git.stage(&open.at, &open.rows(&["b.txt"])).unwrap();
+    open.git.stage(&open.at, &open.rows(&["b.txt"]), &watch()).unwrap();
     assert_eq!(open.states(), ["R. b.txt", "D. gone.txt"]);
 }
 
@@ -91,7 +102,7 @@ fn a_repository_inside_and_a_file_gone_meanwhile_are_left_out() {
     let shown = open.changes().entries;
     assert_eq!(shown[1].kind, EntryKind::Folder);
     fs::remove_file(open.dir.join("gone.txt")).unwrap();
-    let left = open.git.stage(&open.at, &shown).unwrap();
+    let left = open.git.stage(&open.at, &shown, &watch()).unwrap();
     let left: Vec<_> = left.iter().map(|l| (l.path.as_str(), l.why.as_str())).collect();
     let expected = [("gone.txt", "gone meanwhile"), ("nested/", "a repository of its own")];
     assert_eq!(left, expected);
@@ -108,7 +119,7 @@ fn a_commit_takes_what_was_shown_and_nothing_else() {
     let log = || plain(&open.dir, &["log", "--format=%s", "--name-only", "-1"]);
     open.write("a.txt", "one\n");
     assert_eq!(commit("x", &open.changes(), false), Err("Nothing is staged".into()));
-    open.git.stage(&open.at, &open.rows(&["a.txt"])).unwrap();
+    open.git.stage(&open.at, &open.rows(&["a.txt"]), &watch()).unwrap();
     let shown = open.changes();
     assert_eq!(commit(" \n ", &shown, false), Err("Write a message first".into()));
 
@@ -139,6 +150,88 @@ fn a_commit_takes_what_was_shown_and_nothing_else() {
     open.commit("The agent's");
     assert_eq!(commit("Mine", &shown, true), Err("The branch moved on. Look again".into()));
     assert_eq!(open.git.last_message(&open.at).unwrap(), "The agent's");
+}
+
+/// What git says while another one holds the index.
+fn held(call: &str) -> Result<Output, Failed> {
+    let stderr = format!("fatal: Unable to create '/{call}/index.lock': File exists.\n");
+    Ok(Output { code: 128, stderr, ..Output::default() })
+}
+
+/// A retry is another try at what the user saw, not at what an agent made of it meanwhile.
+#[test]
+fn a_commit_that_waited_for_another_git_looks_again_first() {
+    let agent = |does: &'static [&'static [&'static str]]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let waits = AtomicBool::new(false);
+        let open = around(tmp.path(), move |verb, dir, real| {
+            if verb != "commit" || waits.swap(true, Ordering::Relaxed) {
+                return real();
+            }
+            does.iter().for_each(|args| drop(plain(dir, args)));
+            held("agent")
+        });
+        open.write("a.txt", "mine\n");
+        open.write("b.txt", "the agent's\n");
+        plain(&open.dir, &["add", "a.txt"]);
+        (tmp, open)
+    };
+    let log = |open: &Checkout| plain(&open.dir, &["log", "--format=%s"]);
+    // The commit an amend was to replace is not the last one any more.
+    let (_tmp, open) = agent(&[&["commit", "-qm", "the agent's"]]);
+    let amend = open.git.commit(&open.at, "mine", &open.changes(), true, &watch());
+    assert_eq!(amend, Err("The branch moved on. Look again".into()));
+    assert_eq!(log(&open), "the agent's\nfirst");
+    // Something else is staged beside it.
+    let (_tmp, open) = agent(&[&["add", "b.txt"]]);
+    let commit = open.git.commit(&open.at, "mine", &open.changes(), false, &watch());
+    assert_eq!(commit, Err("Staged files changed. Look again".into()));
+    assert_eq!(log(&open), "first");
+    // It only looked.
+    let (_tmp, open) = agent(&[&["status"]]);
+    open.git.commit(&open.at, "mine", &open.changes(), false, &watch()).unwrap();
+    assert_eq!(log(&open), "mine\nfirst");
+}
+
+/// The app takes the lock of its own git away when it had to end it, and no other.
+#[test]
+fn a_stage_that_was_ended_leaves_no_lock_and_one_left_by_another_git_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    plain(&open.dir, &["config", "filter.slow.clean", "sleep 60; cat"]);
+    open.write(".gitattributes", "*.big filter=slow\n");
+    open.write("x.big", "x\n");
+    let shown = open.changes();
+    let lock = open.at.git_dir.join("index.lock");
+    let user = watch();
+    let (cancel, held) = (user.clone(), lock.clone());
+    let press = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !held.exists() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let was_there = held.exists();
+        cancel.cancel();
+        was_there
+    });
+    let staged = open.git.stage(&open.at, &shown.entries, &user);
+    assert!(press.join().unwrap(), "git made no lock: this test checks nothing");
+    assert_eq!(staged, Err("Cancelled".into()));
+    assert!(!lock.exists(), "its lock is still there");
+    let one = open.rows(&[".gitattributes"]);
+    assert_eq!(open.git.stage(&open.at, &one, &watch()), Ok(vec![]));
+
+    // Another git's: at work, and then left there by one that crashed.
+    let file = fs::File::create(&lock).unwrap();
+    let step = |watch: &Watch| open.git.unstage(&open.at, &open.rows(&[".gitattributes"]), watch);
+    assert_eq!(step(&watch()), Err("Another git command is running here. Try again".into()));
+    file.set_modified(SystemTime::now() - Duration::from_secs(12 * 60 + 5)).unwrap();
+    drop(file);
+    let named =
+        if cfg!(windows) { lock.to_str().unwrap().replace('/', "\\") } else { path(&lock).into() };
+    let why = format!("Another git locked this 12 min ago. If none runs, delete {named}");
+    assert_eq!(step(&watch()), Err(why));
+    assert!(lock.exists(), "another git's lock is never deleted");
 }
 
 #[test]
@@ -188,7 +281,7 @@ fn a_refused_commit_says_what_the_hook_said_and_keeps_the_files_staged() {
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     }
     open.write("a.txt", "x");
-    open.git.stage(&open.at, &open.changes().entries).unwrap();
+    open.git.stage(&open.at, &open.changes().entries, &watch()).unwrap();
     let refused = open.git.commit(&open.at, "x", &open.changes(), false, &watch());
     assert_eq!(refused, Err("a.txt: no newline".into()));
     assert_eq!(open.states(), ["M. a.txt"]);
@@ -218,8 +311,8 @@ fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
     assert_eq!((shown.status.conflicts, open.states()), (1, vec!["UU a.txt".to_owned()]));
     // Nothing takes a conflict for resolved, forgets it or throws it away.
     let left = vec![Left { path: "a.txt".into(), why: "resolve its conflict first".into() }];
-    assert_eq!(open.git.stage(&open.at, &shown.entries), Ok(left));
-    assert_eq!(open.git.unstage(&open.at, &shown.entries), Ok(vec![]));
+    assert_eq!(open.git.stage(&open.at, &shown.entries, &watch()), Ok(left));
+    assert_eq!(open.git.unstage(&open.at, &shown.entries, &watch()), Ok(vec![]));
     let refused = open.git.discard(&open.at, &shown.entries);
     assert_eq!(refused, Err("a.txt: resolve its conflict first".into()));
     let commit = |shown: &Changes| open.git.commit(&open.at, "Merged", shown, false, &watch());
@@ -496,8 +589,8 @@ fn nothing_runs_in_a_repository_nobody_trusts() {
     let answers = [
         git.changes(&at, &watch()).err(),
         git.counts(&at, &shown, &watch()).err(),
-        git.stage(&at, &shown.entries).err(),
-        git.unstage(&at, &shown.entries).err(),
+        git.stage(&at, &shown.entries, &watch()).err(),
+        git.unstage(&at, &shown.entries, &watch()).err(),
         git.commit(&at, "x", &shown, false, &watch()).err(),
         git.commit_all(&at, "x", &shown, &watch()).err(),
         git.last_message(&at).err(),

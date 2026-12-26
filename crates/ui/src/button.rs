@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, KeyBinding, KeyDownEvent, SharedString,
-    Window, actions, div, prelude::*, px, svg,
+    Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
@@ -304,18 +304,18 @@ pub enum IconKind {
     Close,
     /// A small button at a row's end: 24×24, which leaves a row's own edge around it.
     Nav,
-    /// A button of a panel's or a document's header: dim, 24×24.
+    /// A button of a panel's or a document's header: dim, 28×28.
     Header,
 }
 
-/// A square button with one glyph.
+/// A square button with one icon.
 #[derive(IntoElement)]
 pub struct IconButton {
     id: ElementId,
     kind: IconKind,
-    glyph: SharedString,
-    /// Drawn instead of the glyph.
-    icon: Option<&'static [u8]>,
+    icon: &'static [u8],
+    /// A switch that is on: filled, its icon in the text's own colour.
+    on: bool,
     force: ForcedState,
     focus: Option<FocusHandle>,
     on_press: Option<Handler>,
@@ -323,12 +323,12 @@ pub struct IconButton {
 }
 
 impl IconButton {
-    pub fn new(id: impl Into<ElementId>, kind: IconKind, glyph: impl Into<SharedString>) -> Self {
+    pub fn svg(id: impl Into<ElementId>, kind: IconKind, icon: &'static [u8]) -> Self {
         IconButton {
             id: id.into(),
             kind,
-            glyph: glyph.into(),
-            icon: None,
+            icon,
+            on: false,
             force: ForcedState::None,
             focus: None,
             on_press: None,
@@ -336,9 +336,15 @@ impl IconButton {
         }
     }
 
-    /// One that shows the SVG `icon`.
-    pub fn svg(id: impl Into<ElementId>, kind: IconKind, icon: &'static [u8]) -> Self {
-        IconButton { icon: Some(icon), ..Self::new(id, kind, "") }
+    /// The × that closes what it stands on.
+    pub fn close(id: impl Into<ElementId>, kind: IconKind) -> Self {
+        Self::svg(id, kind, crate::icons::CLOSE)
+    }
+
+    /// Whether the switch it stands for is on.
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
     }
 
     /// Draws it in `t` instead of the window's theme: a card that asks for a yes keeps the
@@ -370,8 +376,10 @@ impl RenderOnce for IconButton {
         let (side, hover_bg, rest) = match self.kind {
             IconKind::Close => (28.0, t.hover_step(), t.text_faint),
             IconKind::Nav => (24.0, t.button(), t.text_faint),
-            IconKind::Header => (24.0, t.hover_step(), t.text_dim),
+            IconKind::Header => (28.0, t.hover_step(), t.text_dim),
         };
+        let none = Rgba::hexa(0, 0.0);
+        let (fill, rest) = if self.on { (t.button(), t.text) } else { (none, rest) };
         let radius = tokens::RADIUS_XS;
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let fade = HoverFade::new(&self.id, window, cx);
@@ -380,9 +388,7 @@ impl RenderOnce for IconButton {
         let key_press = self.on_press.clone();
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let fg = hsla(between(rest, t.text, a));
-        let icon = self
-            .icon
-            .map(|icon| svg().data(icon).flex_none().size(px(tokens::ICON)).text_color(fg));
+        let icon = crate::icons::icon(self.icon, tokens::ICON).text_color(fg);
         div()
             .id(self.id)
             .key_context(CONTEXT)
@@ -393,11 +399,8 @@ impl RenderOnce for IconButton {
             .justify_center()
             .size(px(side))
             .rounded(crate::rpx(radius))
-            .font_family(ui_font())
-            .text_size(px(tokens::UI_FONT_MD))
             .cursor_pointer()
-            .text_color(fg)
-            .bg(hsla(between(Rgba::hexa(0, 0.0), hover_bg, a)))
+            .bg(hsla(between(fill, if self.on { t.button_hover() } else { hover_bg }, a)))
             .relative()
             .when(ringed, |d| d.child(focus_ring(radius, 0.0, &t)))
             .map(|d| fade.track(d))
@@ -411,10 +414,7 @@ impl RenderOnce for IconButton {
                     press(&Pressed, window, cx);
                 }
             })
-            .map(|d| match icon {
-                Some(icon) => d.child(icon),
-                None => d.child(self.glyph),
-            })
+            .child(icon)
     }
 }
 
@@ -429,6 +429,6 @@ mod tests {
         let t = *ThemeId::Light.chrome();
         assert_eq!(look(ButtonVariant::Primary, &t).bg, t.accent);
         assert_eq!(Button::new("b", "B").chrome(t).chrome, Some(t));
-        assert_eq!(IconButton::new("i", IconKind::Close, "x").chrome(t).chrome, Some(t));
+        assert_eq!(IconButton::close("i", IconKind::Close).chrome(t).chrome, Some(t));
     }
 }

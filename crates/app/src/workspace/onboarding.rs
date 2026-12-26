@@ -178,8 +178,8 @@ impl Render for WhatsNew {
                 rows.push(
                     div()
                         .flex()
-                        .gap(px(10.0))
-                        .py(px(5.0))
+                        .gap(px(12.0))
+                        .py(px(4.0))
                         // One text line high, so the icon sits on the title's line.
                         .child(
                             div()
@@ -208,8 +208,8 @@ impl Render for WhatsNew {
                     .flex()
                     .flex_col()
                     .max_h(px(max))
-                    .mt(px(14.0))
-                    .mb(px(18.0))
+                    .mt(px(16.0))
+                    .mb(px(16.0))
                     .child(ScrollArea::new("whats-new", &self.scroll).fit().children(rows)),
             )
     }

@@ -24,8 +24,7 @@ macro_rules! line_icon {
 /// Points down; a folded row turns it.
 pub const CHEVRON: &[u8] = line_icon!(r#"<path d="m6 9 6 6 6-6"/>"#);
 pub const CHEVRON_UP: &[u8] = line_icon!(r#"<path d="m6 15 6-6 6 6"/>"#);
-pub const CLOSE: &[u8] = line_icon!(r#"<path d="M18 6 6 18"/>"#, r#"<path d="m6 6 12 12"/>"#);
-pub const CHECK: &[u8] = line_icon!(r#"<path d="M20 6 9 17l-5-5"/>"#);
+pub use trunkr_ui::icons::{CHECK, CLOSE, RIGHT};
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
 pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
 /// An arrow turning back: discard a change.
@@ -33,7 +32,6 @@ pub const DISCARD: &[u8] =
     line_icon!(r#"<path d="M9 14 4 9l5-5"/>"#, r#"<path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/>"#);
 /// The diff's steps: to the file before and after, to the change above and below.
 pub const LEFT: &[u8] = line_icon!(r#"<path d="m15 6-6 6 6 6"/>"#);
-pub const RIGHT: &[u8] = line_icon!(r#"<path d="m9 6 6 6-6 6"/>"#);
 pub const UP: &[u8] = line_icon!(r#"<path d="M12 19V5"/>"#, r#"<path d="m6 11 6-6 6 6"/>"#);
 pub const DOWN: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="m6 13 6 6 6-6"/>"#);
 /// A prompt: what a plain shell pane runs.
@@ -173,6 +171,26 @@ pub const FILE: &[u8] = line_icon!(
 /// A folder with its tab: Home's Open folder, a folder in a list.
 pub const FOLDER: &[u8] = line_icon!(
     r#"<path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/>"#
+);
+/// The same with a plus: make one.
+pub const FOLDER_NEW: &[u8] = line_icon!(
+    r#"<path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/>"#,
+    r#"<path d="M12 10.5v6M9 13.5h6"/>"#
+);
+/// A pencil: write in a note, give a file another path.
+pub const PENCIL: &[u8] = line_icon!(
+    r#"<path d="M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.5Z"/>"#,
+    r#"<path d="m14.5 6 3 3"/>"#
+);
+/// A house: back to where a view started.
+pub const HOME: &[u8] = line_icon!(
+    r#"<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/>"#,
+    r#"<path d="M10 20v-6h4v6"/>"#
+);
+/// An eye: show what is hidden.
+pub const EYE: &[u8] = line_icon!(
+    r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>"#,
+    r#"<circle cx="12" cy="12" r="2.8"/>"#
 );
 /// A ribbon: a saved tab.
 pub const SAVED: &[u8] = line_icon!(r#"<path d="M7 4h10v16l-5-4-5 4Z"/>"#);

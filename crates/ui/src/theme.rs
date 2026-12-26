@@ -1,15 +1,29 @@
 //! The chrome theme as a gpui global, and the conversions from `trunkr_core::chrome`.
 
+use std::cell::Cell;
+
 use gpui::{App, BoxShadow, Div, FocusHandle, Global, Hsla, Window, div, point, prelude::*, px};
 use trunkr_core::chrome::{
     ChromeTheme, Rgba,
     tokens::{self, Shadow},
 };
 
-/// The active chrome theme. Set by `trunkr_ui::init`; the theme switch (#8) replaces it.
+/// The active chrome theme. Set by `trunkr_ui::init`; the theme switch (#8) replaces it
+/// ([`set_chrome`]).
 pub struct Chrome(pub ChromeTheme);
 
 impl Global for Chrome {}
+
+thread_local! {
+    /// `ChromeTheme::shade` of the active theme, kept as a style's shapes are (`crate::style`).
+    static SHADE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+/// Makes `theme` the active chrome theme. The app's windows still have to be drawn again.
+pub fn set_chrome(theme: ChromeTheme, cx: &mut App) {
+    SHADE.set(theme.shade());
+    cx.set_global(Chrome(theme));
+}
 
 /// The active chrome theme, Graphite if none was set.
 pub fn chrome(cx: &App) -> &ChromeTheme {
@@ -58,10 +72,10 @@ pub fn focus_visible(handle: &FocusHandle, window: &Window) -> bool {
     handle.is_focused(window) && window.last_input_was_keyboard()
 }
 
-/// `--shadow-modal` / `--shadow-popover`.
+/// `--shadow-modal` / `--shadow-popover`, as strong as the active theme takes it.
 pub fn shadow(s: Shadow) -> BoxShadow {
     BoxShadow {
-        color: hsla(Rgba::hexa(0, s.alpha)),
+        color: hsla(Rgba::hexa(0, s.alpha * SHADE.get())),
         offset: point(px(0.0), px(s.y)),
         blur_radius: px(s.blur),
         spread_radius: px(0.0),

@@ -23,6 +23,11 @@ use crate::{clamp_pct, codex, hooks, opencode};
 /// The variable that names Claude Code's folder.
 const CLAUDE_VAR: &str = "CLAUDE_CONFIG_DIR";
 
+/// A key and two tokens of the user's own environment: Claude Code takes each before a login.
+const KEY_VAR: &str = "ANTHROPIC_API_KEY";
+const TOKEN_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
+const LOGIN_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
 /// Variables of a pane, over the app's own: `Some` sets one, `None` removes it.
 pub type Vars = Vec<(String, Option<String>)>;
 
@@ -178,8 +183,9 @@ impl SystemHomes {
 /// The variables a pane's shell gets for `account` (an entry of `claudeAccounts` or
 /// `agentAccounts`), its own agent's alone; none for System. `decrypt` opens a stored key
 /// (`trunkr_secrets::decode_stored_key`, which refuses a legacy `plain:` one). An error when the
-/// account cannot run as itself: a bad id, a key that does not open. The pane then says so instead
-/// of quietly running under another account.
+/// account cannot run as itself: a bad id, a key that is not here (a sync brings the account
+/// without one its device could not read) or does not open. The pane then says so instead of
+/// quietly running under another account.
 pub fn account_env(
     account: Option<&Value>,
     trunkr_home: &Path,
@@ -192,15 +198,20 @@ pub fn account_env(
     let dir = || account_dir(trunkr_home, agent, id).ok_or("Invalid account id");
     let path = |path: &Path| Some(path.to_string_lossy().into_owned());
     match (agent, account.get("kind").and_then(Value::as_str)) {
-        ("claude", Some("login")) => Ok(vec![(CLAUDE_VAR.into(), path(&dir()?))]),
-        ("claude", Some("api-key")) => match account.get("apiKeyEnc").and_then(Value::as_str) {
-            None | Some("") => Ok(Vars::new()),
-            Some(enc) => {
-                let key =
-                    decrypt(enc).ok_or("The stored API key cannot be read. Enter it again")?;
-                Ok(vec![("ANTHROPIC_API_KEY".into(), Some(key))])
-            }
-        },
+        ("claude", Some("login")) => Ok(vec![
+            (CLAUDE_VAR.into(), path(&dir()?)),
+            (KEY_VAR.into(), None),
+            (TOKEN_VAR.into(), None),
+            (LOGIN_TOKEN_VAR.into(), None),
+        ]),
+        ("claude", Some("api-key")) => {
+            let enc = sealed_key(account)
+                .ok_or("Its API key is not on this device. Remove the account and add it again")?;
+            let key = decrypt(enc)
+                .ok_or("Its API key cannot be read. Remove the account and add it again")?;
+            // The one token that Claude Code takes before a key.
+            Ok(vec![(KEY_VAR.into(), Some(key)), (TOKEN_VAR.into(), None)])
+        }
         ("codex", _) => Ok(vec![(codex::HOME_VAR.into(), path(&dir()?))]),
         ("opencode", _) => Ok(vec![
             (opencode::DATA_HOME_VAR.into(), path(&dir()?)),
@@ -210,6 +221,11 @@ pub fn account_env(
         ]),
         _ => Ok(Vars::new()),
     }
+}
+
+/// The stored key of an API-key account; `None` for one that came without it.
+fn sealed_key(account: &Value) -> Option<&str> {
+    account.get("apiKeyEnc").and_then(Value::as_str).filter(|key| !key.is_empty())
 }
 
 /// What has to be on the disk before a pane starts on an account: [`Prepare::run`] on the thread
@@ -396,13 +412,14 @@ pub enum AccountStatus {
         plan: Option<String>,
         usage: Option<Usage>,
     },
-    /// Billed per token, off any plan: no sign-in, no plan, no plan usage.
-    ApiKey { key: String },
+    /// Billed per token, off any plan: no sign-in, no plan, no plan usage. `here`: this device has
+    /// its key.
+    ApiKey { key: String, here: bool },
 }
 
 impl AccountStatus {
     pub fn key(&self) -> &str {
-        let (AccountStatus::Login { key, .. } | AccountStatus::ApiKey { key }) = self;
+        let (AccountStatus::Login { key, .. } | AccountStatus::ApiKey { key, .. }) = self;
         key
     }
 
@@ -543,7 +560,9 @@ pub fn account_statuses(
         let key = account_key(agent, Some(id));
         let dir = || account_dir(trunkr_home, agent, id);
         match (agent, account.get("kind").and_then(Value::as_str)?) {
-            ("claude", "api-key") => Some(AccountStatus::ApiKey { key }),
+            ("claude", "api-key") => {
+                Some(AccountStatus::ApiKey { key, here: sealed_key(account).is_some() })
+            }
             ("claude", "login") => {
                 let dir = dir()?;
                 Some(claude_status(key, &dir, &dir.join(".claude.json")))
@@ -576,11 +595,7 @@ pub fn candidates(
         let login = login_of(agent, account, trunkr_home, system).unwrap_or(Value::Null);
         let (signed_in, usage) = match status {
             AccountStatus::Login { signed_in, usage, .. } => (signed_in, usage),
-            // Without its key it would run as System.
-            AccountStatus::ApiKey { .. } => {
-                let sealed = account.and_then(|account| text(account, "apiKeyEnc"));
-                (sealed.is_some_and(|key| !key.is_empty()), None)
-            }
+            AccountStatus::ApiKey { here, .. } => (here, None),
         };
         Candidate {
             key,
@@ -665,10 +680,21 @@ mod tests {
         let dir = |folder: &str| Path::new("h").join(folder).join("a-1");
         let login = json!({"id": "a-1", "name": "Work", "kind": "login"});
         let claude = dir("claude-profiles");
-        assert_eq!(env(&login), Ok(vars(&[("CLAUDE_CONFIG_DIR", claude.to_str())])));
+        // A key or a token of the user's own environment would run before the account.
+        assert_eq!(
+            env(&login),
+            Ok(vars(&[
+                ("CLAUDE_CONFIG_DIR", claude.to_str()),
+                ("ANTHROPIC_API_KEY", None),
+                ("ANTHROPIC_AUTH_TOKEN", None),
+                ("CLAUDE_CODE_OAUTH_TOKEN", None),
+            ]))
+        );
         let api = json!({"id": "b", "kind": "api-key", "apiKeyEnc": "enc:sk-1"});
-        assert_eq!(env(&api), Ok(vars(&[("ANTHROPIC_API_KEY", Some("sk-1"))])));
-        assert_eq!(env(&json!({"id": "b", "kind": "api-key"})), Ok(vec![]));
+        assert_eq!(
+            env(&api),
+            Ok(vars(&[("ANTHROPIC_API_KEY", Some("sk-1")), ("ANTHROPIC_AUTH_TOKEN", None)]))
+        );
         let codex = dir("codex-accounts");
         assert_eq!(
             env(&json!({"id": "a-1", "agent": "codex", "kind": "login"})),
@@ -697,6 +723,13 @@ mod tests {
             assert_eq!(account_dir(Path::new("h"), agent, &"a".repeat(65)), None);
         }
         assert!(env(&json!({"id": "b", "kind": "api-key", "apiKeyEnc": "plain:sk"})).is_err());
+        // As a sync brings it where its key could not be kept.
+        for without in [
+            json!({"id": "b", "kind": "api-key"}),
+            json!({"id": "b", "kind": "api-key", "apiKeyEnc": ""}),
+        ] {
+            assert!(env(&without).unwrap_err().contains("not on this device"));
+        }
         assert_eq!(profile_dir(Path::new("h"), "a.b"), None);
     }
 
@@ -1157,7 +1190,7 @@ mod tests {
         assert!(*signed_in && !claude[0].signed_out());
         assert_eq!((email.as_deref(), plan.as_deref()), (Some("x@y.z"), Some("Pro")));
         assert_eq!(usage.as_ref().unwrap().limits[0].pct, 12);
-        assert_eq!(claude[2], AccountStatus::ApiKey { key: "k".into() });
+        assert_eq!(claude[2], AccountStatus::ApiKey { key: "k".into(), here: false });
         assert!(claude[3].signed_out());
 
         // Codex and OpenCode: whether there is a login, and nothing of it.

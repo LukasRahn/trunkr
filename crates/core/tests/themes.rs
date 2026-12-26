@@ -170,12 +170,15 @@ fn not_chrome(key: &str) -> bool {
 /// and the three levels (#754 for Graphite, #1039 for the rest), checked in `chrome.rs`: every
 /// theme's chrome, ground and border; Graphite's panes; the active row where the chrome got
 /// darker than it (Graphite, Light, Solarized Light). Light's dim text moved for its darker
-/// chrome too. The hover is mixed from the two around it (`ChromeTheme::hover_of`), checked there.
+/// chrome too. The hover is mixed from the two around it (`ChromeTheme::hover_of`), checked there,
+/// as are the words for deleting and the light themes' for a warning.
 fn moved_for_contrast(id: ThemeId, key: &str) -> bool {
-    use ThemeId::{Graphite, Gruvbox, Light, Nord, SolarizedLight};
+    use ThemeId::{Catppuccin, Graphite, Gruvbox, Light, Nord, SolarizedLight, Tokyo};
     let dim_moved = matches!(id, SolarizedLight | Nord | Gruvbox | Light);
     let levels = match key {
         "--bg" | "--ground" | "--border" | "--hover" => true,
+        "--danger" => !matches!(id, Light | Tokyo | Catppuccin),
+        "--warning" => matches!(id, Light | SolarizedLight),
         "--bg-elev" => id == Graphite,
         "--bg-active" => matches!(id, Graphite | Light | SolarizedLight),
         _ => false,

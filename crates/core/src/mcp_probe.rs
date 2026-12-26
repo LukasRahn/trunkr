@@ -141,13 +141,15 @@ pub enum Verdict {
     Answers,
     /// An address that answers and wants a sign-in.
     SignIn,
+    /// An address that refuses the key it was sent.
+    Refused,
     /// It did not: why.
     Failed(String),
 }
 
 impl Verdict {
     pub fn ok(&self) -> bool {
-        !matches!(self, Verdict::Failed(_))
+        !matches!(self, Verdict::Failed(_) | Verdict::Refused)
     }
 
     /// The row's line.
@@ -159,6 +161,7 @@ impl Verdict {
             }
             Verdict::Answers => "Answers".into(),
             Verdict::SignIn => "Needs sign-in".into(),
+            Verdict::Refused => "Refuses the stored key".into(),
             Verdict::Failed(why) => why.clone(),
         }
     }

@@ -15,6 +15,7 @@ mod installed;
 mod items;
 mod restart;
 mod scope;
+mod sign_in;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -447,7 +448,7 @@ impl LibraryPage {
         match mine {
             Mine::Server(id) => {
                 if let Some(server) = server_of(id, cx) {
-                    dialogs::ask_remove(server.id, server.name, window, cx);
+                    dialogs::ask_remove(server, window, cx);
                 }
             }
             Mine::Item(kind, id) => {
@@ -845,14 +846,17 @@ fn heading(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
         .child(text.into())
 }
 
-/// An entry's picture: the letter its name begins with.
+/// An entry's picture: the letter its name begins with, in the name's own colour.
 fn tile(name: &str, side: f32, t: &ChromeTheme) -> Div {
     let letter = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
     let letter: String = letter.to_uppercase().collect();
+    let (ground, colour) = t.tile(name);
     tile_with(side, t)
-        .text_size(px(side * 0.46))
+        .bg(hsla(ground))
+        .text_size(px(tokens::UI_FONT_LG))
+        .font_weight(FontWeight::SEMIBOLD)
         .line_height(px(side))
-        .text_color(hsla(t.text_dim))
+        .text_color(hsla(colour))
         .child(letter)
 }
 

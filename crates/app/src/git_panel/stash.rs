@@ -33,8 +33,10 @@ impl GitPanel {
         });
     }
 
-    fn unstash(&mut self, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.may_change(window, cx) else { return };
+    fn unstash(&mut self, at: RepoAt, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.still_at(&at, window, cx) || self.may_change(window, cx).is_none() {
+            return;
+        }
         let yes = "Bring back anyway";
         self.past_agent(&at, CHANGES, yes, window, cx, |this, window, cx| {
             let Some(at) = this.may_change(window, cx) else { return };
@@ -136,10 +138,10 @@ fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<Me
     let row = |stash: Stash| {
         let when = u64::try_from(stash.when).unwrap_or(0) * 1000;
         let (back, drop) = ((this.clone(), stash.clone()), (this.clone(), stash.clone()));
-        let at = at.clone();
+        let (on, at) = (at.clone(), at.clone());
         MenuItem::item(label(&stash), move |window, cx| {
-            let (this, stash) = back.clone();
-            let _ = this.update(cx, |this, cx| this.unstash(stash, window, cx));
+            let ((this, stash), at) = (back.clone(), on.clone());
+            let _ = this.update(cx, |this, cx| this.unstash(at, stash, window, cx));
         })
         .right(age(when, epoch_now_ms()).unwrap_or_default())
         .tip(format!("{}\n{SHARED}", visible_name(&stash.text)))

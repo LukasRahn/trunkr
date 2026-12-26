@@ -2,8 +2,6 @@
 //! the certificates the user went past. Each question holds the engine's own event open until the
 //! answer ([`Guard::ask_user`]) and is a no from the start, so nothing opens by a mistake here.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use trunkr_core::browser_pane::{Store, is_here, may_trust};
@@ -20,6 +18,7 @@ use windows::core::{HSTRING, Interface};
 
 use super::{Load, certificate_why, text_of};
 use crate::browser_pane::guard::Guard;
+use crate::browser_pane::trust;
 use trunkr_core::browser_pane::CertificateWhy;
 
 type Done = windows::core::Result<()>;
@@ -189,27 +188,11 @@ pub(super) fn dialogs(webview: &ICoreWebView2, guard: &Rc<Guard>) -> Done {
     unsafe { webview.add_ScriptDialogOpening(&handler, &mut token) }
 }
 
-/// A certificate the user went past, by its profile, the host with its port and the certificate
-/// itself: another one of the same host is asked about anew.
-type Passed = (String, String, String);
-
-thread_local! {
-    /// Those of this run. The engine keeps them as long, for every page of the profile.
-    static PASSED: RefCell<HashSet<Passed>> = RefCell::default();
-}
-
-/// Whether the user went past a certificate of `url`'s host in `store`.
-pub fn is_unchecked(store: &Store, url: &str) -> bool {
-    let Some(host) = may_trust(url) else { return false };
-    let profile = store.windows_profile();
-    PASSED.with_borrow(|passed| passed.iter().any(|(p, h, _)| *p == profile && *h == host))
-}
-
-/// The user goes past the certificate the last load failed on, if that may be.
+/// The user goes past the certificate the last load failed on, if that may be. The engine keeps it
+/// as long as [`trust`] does, for every page of the profile.
 pub(super) fn pass(store: &Store, load: &Load) {
-    if let Some((host, certificate)) = load.refused.take() {
-        let one = (store.windows_profile(), host, certificate);
-        PASSED.with_borrow_mut(|passed| passed.insert(one));
+    if let Some(shown) = load.refused.take() {
+        trust::pass(store, shown);
     }
 }
 
@@ -222,7 +205,7 @@ pub(super) fn certificates(
     guard: &Rc<Guard>,
     load: &Rc<Load>,
 ) -> Done {
-    let (judge, begun, profile) = (guard.clone(), load.clone(), store.windows_profile());
+    let (judge, begun, store) = (guard.clone(), load.clone(), store.clone());
     let handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         unsafe {
@@ -230,12 +213,10 @@ pub(super) fn certificates(
             let url = text_of(|v| args.RequestUri(v))?;
             let certificate = args.ServerCertificate()?;
             let near = match may_trust(&url) {
-                Some(host) => Some((host, text_of(|v| certificate.ToPemEncoding(v))?)),
+                Some(host) => Some((host, text_of(|v| certificate.ToPemEncoding(v))?.into_bytes())),
                 None => None,
             };
-            if let Some((host, pem)) = near.clone()
-                && PASSED.with_borrow(|passed| passed.contains(&(profile.clone(), host, pem)))
-            {
+            if near.as_ref().is_some_and(|shown| trust::is_passed(&store, shown)) {
                 return args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
             }
             if url == judge.under_way() && !begun.shows.get() {

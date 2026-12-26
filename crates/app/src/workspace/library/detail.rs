@@ -15,7 +15,7 @@ use trunkr_ui::{
     cut_text, flash_refused, hsla, info_tip, menu_anchor, mono_font, open_dropdown,
 };
 
-use super::installed::{FILE_TIP, State, Wants, key_of, listed, listed_server, newer};
+use super::installed::{FILE_TIP, SIGN_IN, State, Wants, key_of, listed, listed_server, newer};
 use super::scope::{Place, agents, project_choice, readers};
 use super::{
     LibraryPage, Mine, dialogs, dim, faint, heading, installed_of, page_link, quiet_icon,
@@ -24,6 +24,7 @@ use super::{
 use crate::agent_files::{self, Holds, Seen};
 use crate::icons;
 use crate::mcp_library::{self as app, McpTests};
+use crate::mcp_sign_in;
 use crate::shared_skills::{self, Copied};
 use crate::workspace::sidebar::nav_button;
 
@@ -459,22 +460,32 @@ impl LibraryPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut line = state.line.clone();
-        let mut tools = None;
+        let (mut tools, mut signed) = (None, None);
         if let Mine::Server(id) = mine {
+            let server = server_of(id, cx);
+            signed = server.as_ref().filter(|server| server.signed_in).map(|_| id.clone());
             let test = cx.try_global::<McpTests>().and_then(|tests| tests.of(id));
             if let Some(Some(Verdict::Works(works))) = test {
                 tools = self.tools_line(works, t);
             }
-            let on = server_of(id, cx).is_some_and(|server| server.on);
+            let on = server.as_ref().is_some_and(|server| server.on);
             match test {
                 // What it runs has a row of its own.
-                None if !state.bad => line = if on { "Not tested yet" } else { "Off" }.into(),
-                Some(Some(verdict)) if !on => line = format!("Off \u{b7} {}", verdict.line()),
+                None if !state.bad => {
+                    line = match (on, &signed) {
+                        (false, _) => "Off",
+                        (true, Some(_)) => "Signed in",
+                        (true, None) => "Not tested yet",
+                    }
+                    .into();
+                }
+                Some(Some(_)) if !on => line = format!("Off \u{b7} {}", state.line),
                 _ => {}
             }
         }
         let wants = match (state.wants, mine) {
             (Some(Wants::Install), _) => Some((Wants::Install, "Install again")),
+            (Some(Wants::SignIn), _) => Some((Wants::SignIn, SIGN_IN)),
             // Its key is entered under Edit, a row below.
             (Some(Wants::Key), _) => None,
             (_, Mine::Server(_)) => Some((Wants::Test, "Test")),
@@ -489,6 +500,17 @@ impl LibraryPage {
             let button = Button::new("lib-detail-act", label).size(Size::Compact).disabled(running);
             tagged("lib-detail-act", button.on_press(press))
         });
+        let sign_out = signed.map(|id| {
+            let out = Button::new("lib-detail-sign-out", "Sign out").size(Size::Compact);
+            let out = out.on_press(move |_, _, cx| mcp_sign_in::sign_out(cx, &id));
+            tagged("lib-detail-sign-out", out)
+        });
+        let button = match (button, sign_out) {
+            (Some(button), Some(out)) => {
+                Some(div().flex().gap(px(tokens::SPACE_SM)).child(button).child(out))
+            }
+            (button, out) => button.or(out),
+        };
         let words = div()
             .debug_selector(|| "lib-detail-status".into())
             .min_w(px(0.0))

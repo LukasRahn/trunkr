@@ -77,7 +77,7 @@ impl Render for AddAccountForm {
         let api = self.api_key;
         let label = |text: &'static str| {
             div()
-                .mb(px(6.0))
+                .mb(px(8.0))
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
                 .child(text)

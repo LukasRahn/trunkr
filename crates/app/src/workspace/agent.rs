@@ -66,6 +66,9 @@ pub(super) struct PaneAgent {
     pub(super) place: AgentPlace,
     /// What of the Library it loaded when it started, once that changed since.
     pub(super) had: Option<super::library::Loads>,
+    /// The Claude session the hook was told the pane is in, once it was told
+    /// ([`Workspace::tell_hook`]).
+    told: Option<Option<String>>,
 }
 
 impl PaneAgent {
@@ -124,7 +127,7 @@ impl Workspace {
         facts.agent = Some(agent.name.to_owned());
         if p.launch.ssh.is_none() {
             facts.account = self.account_value(pane, cx);
-            facts.trouble = self.account_trouble(pane);
+            facts.trouble = self.account_trouble(pane, cx);
         }
         // The rest is Claude Code's, on this machine: only that says it.
         if agent.id == Agent::Claude.name() && p.launch.ssh.is_none() {
@@ -146,6 +149,26 @@ impl Workspace {
         self.title_from_status(pane, info, cx);
         self.refresh_queue(pane, cx);
         self.context_status(pane, info, cx);
+    }
+
+    /// Tells the hook which Claude session `pane` is in, once that changed: a `claude` its agent
+    /// starts takes none of the pane's queued prompts then.
+    pub(super) fn tell_hook(&mut self, pane: PaneId) {
+        let Some(root) = self.launcher.queue_root() else { return };
+        let Some(agent) = self.panes.get_mut(&pane).map(|p| &mut p.agent) else { return };
+        let thread = agent.remembered.as_ref().filter(|t| t.agent == Agent::Claude);
+        let session = thread.map(|t| t.id.clone());
+        if agent.told.as_ref() != Some(&session) {
+            queue::note_session(&root, &layout::leaf_id(pane), session.as_deref());
+            agent.told = Some(session);
+        }
+    }
+
+    /// `pane` has a new shell: the session of the one before is not in it.
+    pub(super) fn forget_told(&self, pane: PaneId) {
+        if let Some(root) = self.launcher.queue_root() {
+            queue::note_session(&root, &layout::leaf_id(pane), None);
+        }
     }
 
     /// Reads `pane`'s queue again, off the UI thread.
@@ -294,7 +317,7 @@ impl Workspace {
     /// Not on a restart (an account or target switch), which keeps the pane and its follow-ups.
     pub(super) fn drop_queue(&self, pane: PaneId) {
         if let Some(root) = self.launcher.queue_root() {
-            queue::clear(&root, &layout::leaf_id(pane));
+            queue::forget(&root, &layout::leaf_id(pane));
         }
     }
 }

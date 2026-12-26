@@ -29,7 +29,7 @@ struct Remember(bool);
 impl Render for Remember {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        div().mb(px(14.0)).child(
+        div().mb(px(16.0)).child(
             Checkbox::new("quit-remember", self.0).dense().title("Remember").on_toggle(
                 move |on, _, cx| {
                     let _ = this.update(cx, |remember, cx| {
@@ -495,14 +495,15 @@ pub(super) mod tests {
         reap(stand_ins);
     }
 
-    /// A terminal that comes back without its tab is on the account it was started with, and one
-    /// that does not answer has its pane all the same.
+    /// A terminal that comes back without its tab is on the account it was started with, or says
+    /// still why it is not, and one that does not answer has its pane all the same.
     #[gpui::test]
     fn a_terminal_without_a_tab_comes_back_on_its_account(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, None, &[]);
         let dir = tempfile::tempdir().unwrap();
-        let (holders, stand_ins) = with_holders(&view, cx, dir.path(), &["pane-9"]);
-        crate::holders::tests::name_account(&holders, "pane-9", "work");
+        let (holders, stand_ins) = with_holders(&view, cx, dir.path(), &["pane-8", "pane-9"]);
+        crate::holders::tests::name_account(&holders, "pane-9", Ok("work"));
+        crate::holders::tests::name_account(&holders, "pane-8", Err("Its key is gone"));
         cx.update(|window, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(Default::default()));
             view.update(cx, |ws, cx| ws.reopen_lost(window, cx));
@@ -510,13 +511,16 @@ pub(super) mod tests {
         cx.run_until_parked();
         let back = cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert_eq!(ws.tabs.count(), 2, "in a tab of its own");
-            let (id, pane) = ws.panes.iter().find(|(id, _)| **id > 2).expect("its pane");
-            assert_eq!(pane.launch.account.as_deref(), Some("work"));
-            assert_eq!(pane.refusal, None);
-            trunkr_core::layout::leaf_id(*id)
+            assert_eq!(ws.tabs.count(), 3, "in a tab of its own");
+            let of = |pane: &crate::workspace::Pane| {
+                assert_eq!(pane.refusal, None);
+                (pane.launch.account.clone(), pane.account_error.clone())
+            };
+            assert_eq!(of(&ws.panes[&9]), (Some("work".into()), None));
+            assert_eq!(of(&ws.panes[&8]), (None, Some("Its key is gone".into())));
+            [8, 9].map(trunkr_core::layout::leaf_id)
         });
-        assert_eq!(holders.running_except(&[back]), 0, "its holder is that pane's now");
+        assert_eq!(holders.running_except(&back), 0, "each holder is its pane's now");
         holders.keep();
         reap(stand_ins);
     }
