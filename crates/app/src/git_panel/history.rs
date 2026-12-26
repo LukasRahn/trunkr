@@ -87,8 +87,9 @@ const LEAST: f32 = 100.0;
 
 const OLDER: &str = "Older commits: git log";
 
-/// A list at least this wide names the branches in its rows. A narrower one leaves them to the
-/// tooltip and the opened commit: the subject comes first.
+/// A list at least this wide names the branches in its rows. A narrower one names the one checked
+/// out alone and counts the others beside it, as the subject comes first; the tooltip and the
+/// opened commit have them all.
 const NAMES_FROM: f32 = 380.0;
 /// What the names take of a row's texts at most.
 const NAMES_SHARE: f32 = 1.0 / 3.0;
@@ -891,7 +892,31 @@ impl History {
                 then(window, cx, page, |page, _, cx| open_link(&page, cx));
             }));
         }
+        items.extend(self.ways_down(commit, read, cx));
         open_menu(window, cx, MenuFamily::Floating, at, items);
+    }
+
+    /// From a commit to the one before it, and to what a merge brought in.
+    fn ways_down(&self, commit: &Commit, read: &Read, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let this = cx.weak_entity();
+        let item = |(at, &id): (usize, &Oid)| {
+            let word = if at == 0 { "Go to the commit before" } else { "Go to the merged commit" };
+            let this = this.clone();
+            let item = MenuItem::item(word, move |window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    window.focus(&this.focus, cx);
+                    this.go_to(id, cx);
+                });
+            });
+            let item = item.right(id.short());
+            match read.row_of(id).is_none() && read.at_end() {
+                true => item.disabled().tip(OLDER),
+                false => item,
+            }
+        };
+        let items: Vec<MenuItem> = commit.parents.iter().enumerate().map(item).collect();
+        let line = (!items.is_empty()).then_some(MenuItem::Separator);
+        line.into_iter().chain(items).collect()
     }
 
     /// The commits, or the one line that stands for them.
@@ -1036,10 +1061,14 @@ impl History {
         let plain = hsla(if row.merge { t.text } else { t.text_dim });
         let colour = if row.colour == 0 { plain } else { look.colour(row.colour) };
         let width = f32::from(self.body_at.get().size.width);
-        let names = (width >= NAMES_FROM).then(|| (width - look.width()) * NAMES_SHARE);
-        let labels = names.and_then(|room| Some((read.labels.get(&id)?, room)));
-        let labels =
-            labels.map(|(labels, room)| render_labels(labels, room, colour, plain, t, window));
+        let room = (width - look.width()) * NAMES_SHARE;
+        let labels = read.labels.get(&id).and_then(|labels| match labels.first() {
+            _ if width >= NAMES_FROM => Some(render_labels(labels, room, colour, plain, t, window)),
+            Some(here) if here.kind == LabelKind::Here => {
+                Some(render_here(here, labels.len() - 1, room, t))
+            }
+            _ => None,
+        });
         let subject = div()
             .flex_1()
             .min_w(px(0.0))
@@ -1283,6 +1312,30 @@ fn render_labels(
         row = row.child(label(at));
     }
     row.when(!more.is_empty(), |d| d.child(faint().child(format!("+{}", more.len()))))
+}
+
+/// Where one is, in a narrow list: the name in a chip, and how many more there are at the commit.
+fn render_here(here: &Label, more: usize, room: f32, t: &ChromeTheme) -> Div {
+    let chip = div()
+        .debug_selector(|| "git-history-here".into())
+        .min_w(px(0.0))
+        .px(px(6.0))
+        .rounded(rpx(tokens::RADIUS_XS))
+        .bg(hsla(t.text.with_alpha(0.1)))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(SharedString::from(here.text.clone()));
+    let faint = || div().flex_none().text_color(hsla(t.text_faint));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::SPACE_XS))
+        .max_w(px(room))
+        .text_size(px(tokens::UI_FONT_XS))
+        .child(chip)
+        .when(more > 0, |d| d.child(faint().child(format!("+{more}"))))
 }
 
 /// The box of a row.

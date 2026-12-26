@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use trunkr_core::diff_lines::DiffKind;
-use trunkr_git::changes::{Changes, Committed, EntryKind, Left, Lines};
+use trunkr_git::changes::{Changes, Committed, EntryKind, Left, Lines, NO_IDENTITY};
 use trunkr_git::diff::{FileDiff, Side};
 use trunkr_git::operation::{self, Kind};
 use trunkr_git::refresh::Stamp;
@@ -16,7 +16,7 @@ use trunkr_git::run::{Failed, Output, Watch, run_git};
 use trunkr_git::service::{Disk, RepoAt};
 
 mod common;
-use common::{Checkout, around, filter, path, plain, repo, service, spelled, trap};
+use common::{Checkout, around, filter, path, plain, repo, service, spelled, trap, with_global};
 
 fn watch() -> Watch {
     Watch::default()
@@ -67,6 +67,29 @@ fn stage_and_unstage_take_each_name_as_it_is_before_the_first_commit_too() {
         }
         open.write("a.txt", "changed\n");
     }
+}
+
+/// On a new PC git knows nobody: that is said before anything is staged for the commit, and once
+/// the user has said who they are it goes through.
+#[test]
+fn whoever_git_does_not_know_is_asked_before_anything_is_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let theirs = tmp.path().join("gitconfig");
+    fs::write(&theirs, "[user]\n\tuseConfigOnly = true\n").unwrap();
+    let open = Checkout::at(&repo(tmp.path(), "app"), with_global(&theirs));
+    for key in ["user.name", "user.email"] {
+        plain(&open.dir, &["config", "--unset", key]);
+    }
+    open.write("b.txt", "b\n");
+    let shown = open.changes();
+    let commit = || open.git.commit_all(&open.at, "Add b", &shown, &watch());
+    assert_eq!(commit().map(|done| done.left), Err(NO_IDENTITY.to_owned()));
+    assert_eq!(open.changes(), shown, "a file was staged for a commit that was not made");
+    assert!(open.git.set_identity(&open.at, "--unset-all", "ada@example.org").is_err());
+    assert_eq!(open.git.set_identity(&open.at, " Ada L ", "ada@example.org"), Ok(()));
+    assert_eq!(commit().map(|done| done.left), Ok(vec![]));
+    assert_eq!(plain(&open.dir, &["log", "-1", "--format=%an <%ae>"]), "Ada L <ada@example.org>");
+    assert!(fs::read_to_string(&theirs).unwrap().contains("Ada L"));
 }
 
 #[test]

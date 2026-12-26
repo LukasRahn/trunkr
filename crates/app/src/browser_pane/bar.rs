@@ -242,12 +242,11 @@ impl BrowserPane {
             .map(|act| {
                 let tip = act.key.map_or(act.label.into(), |key| with_key(act.label, key, cx));
                 let run = act.run;
-                bar_button(act.id, act.glyph, tip, act.enabled, t.text_dim, t).on_click(
-                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        run(this, window, cx);
-                        this.keys_to_page(window, cx);
-                    }),
-                )
+                let press = cx.listener(move |this, _: &Pressed, window, cx| {
+                    run(this, window, cx);
+                    this.keys_to_page(window, cx);
+                });
+                bar_button(act.id, act.glyph, tip, act.enabled, t.text_dim, t, press)
             })
             .collect();
         let beside = nav.len() + usize::from(fit.pick) + usize::from(fit.preview) + 1;
@@ -269,6 +268,7 @@ impl BrowserPane {
     /// The bar over a pop-up: its address, which nobody types into, and its close. The user is to
     /// see whose page takes the password.
     fn popup_row(&self, inner: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let close = cx.listener(|this, _: &Pressed, window, cx| this.close_popup(window, cx));
         let room = inner - BUTTON - GAP;
         let tag = self.tag(self.front_url()).filter(|tag| room >= ADDRESS_ROOMY || tag.warns());
         div()
@@ -292,12 +292,15 @@ impl BrowserPane {
                     .children(tag.map(|tag| tag_text(tag, t)))
                     .child(self.address_text(self.front_url(), t)),
             )
-            .child(
-                bar_button("bp-popup-close", icons::CLOSE, "Close".into(), true, t.text_dim, t)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_popup(window, cx);
-                    })),
-            )
+            .child(bar_button(
+                "bp-popup-close",
+                icons::CLOSE,
+                "Close".into(),
+                true,
+                t.text_dim,
+                t,
+                close,
+            ))
     }
 
     /// The address: a box with its text and what is worth knowing about it, or the field while it
@@ -444,31 +447,25 @@ impl BrowserPane {
     }
 
     /// Lit while the page waits for the click.
-    fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let act = self.pick_act();
         let colour = if self.pick.waits() { t.accent } else { t.text_dim };
         let tip = with_key(act.label, PageKey::Pick, cx);
-        bar_button(act.id, act.glyph, tip, act.enabled, colour, t)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_pick(window, cx)))
+        let press = cx.listener(|this, _: &Pressed, window, cx| this.toggle_pick(window, cx));
+        bar_button(act.id, act.glyph, tip, act.enabled, colour, t, press)
     }
 
-    fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let device = self.state.device.unwrap_or(Device::Fit);
         let (tip, colour) = match device {
             Device::Fit => ("Preview size".into(), t.text_dim),
             _ => (format!("Preview size: {}", device.label()).into(), t.text),
         };
-        bar_button("bp-device", icons::DEVICES, tip, true, colour, t)
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let items = this.preview_items(cx);
-                    open_dropdown(window, cx, MenuFamily::Floating, e.position, items);
-                }),
-            )
+        let open = cx.listener(|this, _: &Pressed, window, cx| {
+            let (at, items) = (window.mouse_position(), this.preview_items(cx));
+            open_dropdown(window, cx, MenuFamily::Floating, at, items);
+        });
+        menu_button("bp-device", icons::DEVICES, tip, true, colour, t, open)
     }
 
     fn preview_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
@@ -501,21 +498,15 @@ impl BrowserPane {
 
     /// The bar's last button: everything without a button of its own, after those the row had no
     /// room for. With one of those that can act in it, it opens without a page too.
-    fn more_button(&self, fit: BarFit, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn more_button(&self, fit: BarFit, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let opens = self.ready() || self.gave_way(fit).iter().any(|act| act.enabled);
-        bar_button("bp-more", icons::MORE, "More".into(), opens, t.text_dim, t)
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let items = this.more_items(fit, cx);
-                    if opens && !items.is_empty() {
-                        open_dropdown(window, cx, MenuFamily::Floating, e.position, items);
-                    }
-                }),
-            )
+        let open = cx.listener(move |this, _: &Pressed, window, cx| {
+            let (at, items) = (window.mouse_position(), this.more_items(fit, cx));
+            if !items.is_empty() {
+                open_dropdown(window, cx, MenuFamily::Floating, at, items);
+            }
+        });
+        menu_button("bp-more", icons::MORE, "More".into(), opens, t.text_dim, t, open)
     }
 
     /// The buttons that have no room beside the address.
@@ -774,7 +765,7 @@ fn loading_line(t: &ChromeTheme, cx: &App) -> Div {
     }))
 }
 
-/// A button of the bar or a strip: faint while it cannot act.
+/// A button of the bar or a strip: faint, and no Tab stop, while it cannot act.
 pub(super) fn bar_button(
     id: &'static str,
     glyph: &'static [u8],
@@ -782,6 +773,32 @@ pub(super) fn bar_button(
     enabled: bool,
     colour: Rgba,
     t: &ChromeTheme,
+    on_press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let button = button_box(id, glyph, tip, colour);
+    pressed_if(enabled, id, button, t, on_press)
+}
+
+/// [`bar_button`] for one that opens a menu, which hangs off it.
+fn menu_button(
+    id: &'static str,
+    glyph: &'static [u8],
+    tip: SharedString,
+    enabled: bool,
+    colour: Rgba,
+    t: &ChromeTheme,
+    on_press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let anchor = trunkr_ui::menu_anchor(trunkr_ui::Align::Right);
+    let button = button_box(id, glyph, tip, colour).relative().child(anchor);
+    pressed_if(enabled, id, button, t, on_press)
+}
+
+fn button_box(
+    id: &'static str,
+    glyph: &'static [u8],
+    tip: SharedString,
+    colour: Rgba,
 ) -> Stateful<Div> {
     let glyph = icon(glyph, tokens::ICON).text_color(hsla(colour));
     let button = div()
@@ -791,7 +808,7 @@ pub(super) fn bar_button(
         .size_full()
         .child(glyph.debug_selector(move || format!("{id}-icon")));
     let button = Tip::new((id, 1usize), tip, button).size_full();
-    let button = div()
+    div()
         .id(id)
         .debug_selector(move || id.into())
         .flex_none()
@@ -799,9 +816,19 @@ pub(super) fn bar_button(
         .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
         // The keys stay where they are.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(button);
-    match enabled {
-        true => button.cursor_pointer().hover(|s| s.bg(hsla(t.hover))),
-        false => button.opacity(0.4),
+        .child(button)
+}
+
+fn pressed_if(
+    enabled: bool,
+    id: &'static str,
+    button: Stateful<Div>,
+    t: &ChromeTheme,
+    on_press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    if !enabled {
+        return button.opacity(0.4).into_any_element();
     }
+    let button = button.hover(|s| s.bg(hsla(t.hover)));
+    pressable(id, button, tokens::RADIUS_XS, on_press).into_any_element()
 }

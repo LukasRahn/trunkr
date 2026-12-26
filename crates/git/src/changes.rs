@@ -47,6 +47,8 @@ const GONE: &str = "gone meanwhile";
 
 const STAGED_MOVED: &str = "Staged files changed. Look again";
 pub const BRANCH_MOVED: &str = "The branch moved on. Look again";
+/// git knows nobody to write down as the one who commits ([`Git::set_identity`]).
+pub const NO_IDENTITY: &str = "Set your git name and email first";
 
 /// A checkout's state and its files that differ from the last commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -525,7 +527,30 @@ impl Git {
             return Err("Resolve the conflicts first".into());
         }
         same_head(&now, shown)?;
+        // Before anything is staged for it: git itself would say so only then.
+        let who = Call::new(&["var", "GIT_COMMITTER_IDENT"], &at.root, &LOCAL);
+        if self.run(&who).is_ok_and(|out| is_nobody(&out)) {
+            return Err(NO_IDENTITY.into());
+        }
         Ok(now)
+    }
+
+    /// Whose name and email the commits of this user carry from now on, in every repository on the
+    /// computer `at` is on.
+    pub fn set_identity(&self, at: &RepoAt, name: &str, email: &str) -> Result<(), String> {
+        self.gate(&at.root)?;
+        let (name, email) = (name.trim(), email.trim());
+        if let Some(why) = identity_error(name, email) {
+            return Err(why.into());
+        }
+        for (key, value) in [("user.name", name), ("user.email", email)] {
+            let args = ["config", "--global", "--replace-all", key, value];
+            let out = self.run(&Call::new(&args, &at.root, &LOCAL)).map_err(not_run)?;
+            if out.code != 0 {
+                return Err(failure(&out.stderr, "Git did not keep it"));
+            }
+        }
+        Ok(())
     }
 
     /// The commit itself, of what `now` has staged on the branch it shows. The message goes in on
@@ -618,11 +643,35 @@ fn same_staged(a: &Changes, b: &Changes) -> bool {
     staged(a).eq(staged(b))
 }
 
+/// Why git would not write `name` and `email` into a commit as they are; `None` when they are fine.
+pub fn identity_error(name: &str, email: &str) -> Option<&'static str> {
+    let (name, email) = (name.trim(), email.trim());
+    // git drops these from a name, and a leading dash would be an option of the call.
+    let odd = |text: &str| {
+        text.starts_with('-') || text.contains(['<', '>']) || text.contains(char::is_control)
+    };
+    if name.is_empty() {
+        Some("Enter your name")
+    } else if odd(name) {
+        Some("This name does not work")
+    } else if !email.contains('@') {
+        Some("Enter your email")
+    } else if odd(email) || email.contains(char::is_whitespace) {
+        Some("This email does not work")
+    } else {
+        None
+    }
+}
+
+fn is_nobody(out: &Output) -> bool {
+    out.stderr.contains("Please tell me who you are")
+}
+
 /// What a commit that was refused says: git's own line, else the last lines there are. A hook says
 /// why at its end, and git puts everything a hook prints on its own stderr.
 fn why_no_commit(out: &Output) -> String {
-    if out.stderr.contains("Please tell me who you are") {
-        return "Set your git name and email first".into();
+    if is_nobody(out) {
+        return NO_IDENTITY.into();
     }
     if out.stderr.lines().any(|line| line.starts_with("fatal:") || line.starts_with("error:")) {
         return failure(&out.stderr, "git commit failed");
@@ -654,6 +703,22 @@ mod tests {
 
     fn changed(xy: &str, path: &str) -> String {
         format!("1 {xy} N... 100644 100644 100644 aaa {ID} {path}")
+    }
+
+    #[test]
+    fn a_name_and_an_email_git_would_not_write_as_they_are_are_refused() {
+        assert_eq!(identity_error(" Ada Lovelace ", "ada@example.org"), None);
+        assert_eq!(identity_error(" ", "ada@example.org"), Some("Enter your name"));
+        assert_eq!(identity_error("Ada", "ada"), Some("Enter your email"));
+        for (name, email) in [
+            ("--add", "a@b"),
+            ("Ada <x>", "a@b"),
+            ("A\nb", "a@b"),
+            ("Ada", "a @b"),
+            ("Ada", "-a@b"),
+        ] {
+            assert!(identity_error(name, email).is_some(), "{name:?} {email:?}");
+        }
     }
 
     #[test]

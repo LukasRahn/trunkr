@@ -262,18 +262,16 @@ impl BrowserPane {
                 .into_any_element(),
             false => {
                 let (glyph, tip) = (icons::FOLDER, "Show in folder".into());
-                bar::bar_button("bp-load-show", glyph, tip, true, t.text_dim, t)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        reveal(this, window, cx);
-                    }))
-                    .into_any_element()
+                let show = cx.listener(move |this, _: &Pressed, window, cx| {
+                    reveal(this, window, cx);
+                });
+                bar::bar_button("bp-load-show", glyph, tip, true, t.text_dim, t, show)
             }
         });
         let close = close.then(|| {
-            bar::bar_button("bp-load-close", icons::CLOSE, "Close".into(), true, t.text_dim, t)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.end_download(id, cx);
-                }))
+            let (glyph, tip) = (icons::CLOSE, "Close".into());
+            let end = cx.listener(move |this, _: &Pressed, _, cx| this.end_download(id, cx));
+            bar::bar_button("bp-load-close", glyph, tip, true, t.text_dim, t, end)
         });
         strip(t)
             .id(key("bp-load"))

@@ -23,7 +23,7 @@ use crate::{
     TextField, TextFieldOptions, chrome, hsla, read_on, shadow, ui_font,
 };
 
-actions!(dialog, [Dismiss, Confirm, NextStop, PrevStop]);
+actions!(dialog, [Dismiss, Confirm, Save, NextStop, PrevStop]);
 
 /// The key context of a dialog's card.
 pub const CONTEXT: &str = "UiDialog";
@@ -33,6 +33,7 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("escape", Dismiss, c),
         KeyBinding::new("enter", Confirm, c),
+        KeyBinding::new("secondary-s", Save, c),
         KeyBinding::new("tab", NextStop, c),
         KeyBinding::new("shift-tab", PrevStop, c),
     ]
@@ -67,6 +68,8 @@ pub struct DialogOptions<T> {
     /// button where there is one, else the first. A guarded dialog without a field takes `dismiss`
     /// over its main button.
     pub focus: usize,
+    /// What Ctrl+S chooses, in a question whose answer is to save.
+    pub save: Option<usize>,
     /// What gets the focus on opening instead of a button: a form's first field, so a press beside
     /// the dialog does not close it.
     pub focus_view: Option<FocusHandle>,
@@ -108,6 +111,7 @@ impl<T> DialogOptions<T> {
             choices,
             dismiss: 0,
             focus: main.unwrap_or(0),
+            save: None,
             focus_view: None,
             field: None,
             close_button: false,
@@ -149,6 +153,7 @@ pub struct DialogView {
     choices: Vec<ChoiceView>,
     dismiss: usize,
     focus: usize,
+    save: Option<usize>,
     /// The card itself: not a stop, but what tells whether the focus is inside.
     card_focus: FocusHandle,
     /// The content's scroll, once the card reaches its maximum height.
@@ -311,6 +316,14 @@ impl DialogView {
         self.choose(enter_target(focused, self.focus), false, window, cx);
     }
 
+    /// Ctrl+S is the habit of whoever is asked whether to save.
+    fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        match self.save {
+            Some(index) if !self.waits(window) => self.choose(index, false, window, cx),
+            _ => cx.propagate(),
+        }
+    }
+
     /// A single-line field passes its Enter on (when it is not composing): the default button.
     fn on_field_enter(
         &mut self,
@@ -366,6 +379,7 @@ impl Render for DialogView {
             .track_focus(&self.card_focus)
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(Self::on_confirm))
+            .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_field_enter))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
@@ -588,6 +602,7 @@ fn open<T: Clone + 'static>(
         choices,
         dismiss: opts.dismiss,
         focus: opts.focus,
+        save: opts.save,
         card_focus: cx.focus_handle(),
         scroll: ScrollHandle::new(),
         close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
@@ -778,6 +793,7 @@ pub fn open_card(
         choices: Vec::new(),
         dismiss: 0,
         focus: 0,
+        save: None,
         card_focus: cx.focus_handle(),
         scroll: ScrollHandle::new(),
         close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),

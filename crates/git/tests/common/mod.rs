@@ -9,7 +9,7 @@ use std::process::Command;
 
 use trunkr_config::repair::Platform;
 use trunkr_git::changes::{Changes, Entry};
-use trunkr_git::run::{Call, Failed, Output, Run, Watch, run_git};
+use trunkr_git::run::{Call, Failed, Opts, Output, Run, Watch, run_git};
 use trunkr_git::service::{Git, NewBranch, NewWorktree, RepoAt};
 use trunkr_git::trust::TrustStore;
 
@@ -54,6 +54,17 @@ pub fn service(trusted: &[&Path]) -> Git {
         store.trust(root.to_str().unwrap());
     }
     Git::new(Box::new(run_git), store)
+}
+
+/// git with `file` as the settings of its user, and none of this PC's.
+pub fn with_global(file: &Path) -> Run {
+    let file: &'static str = Box::leak(path(file).to_owned().into_boxed_str());
+    Box::new(move |call| {
+        let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1")];
+        let env: Vec<_> = call.opts.env.iter().copied().chain(own).collect();
+        let opts = Opts { env: Box::leak(env.into_boxed_slice()), ..*call.opts };
+        run_git(&Call { opts: &opts, ..*call })
+    })
 }
 
 /// A new worktree on the new branch `name`, from the branch checked out at `root`.

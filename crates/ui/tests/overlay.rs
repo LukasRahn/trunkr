@@ -1879,6 +1879,8 @@ fn a_long_dialog_is_read_with_the_keyboard(cx: &mut TestAppContext) {
     }
     let (_, cx) = setup(cx);
     cx.update(|window, cx| {
+        // It would still be on its way in while it is measured.
+        motion::set(cx, Motion { mode: Mode::Off, speed: Speed::Normal });
         let mut opts =
             DialogOptions::new("News", vec![Choice::new("Got it", ChoiceKind::Primary, ())]);
         opts.content = Some(cx.new(|_| Long).into());

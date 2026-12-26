@@ -2,9 +2,9 @@
 //! why a file did not open, and the two questions over one being edited (unsaved changes, a newer
 //! version on disk), so a wording or behaviour fix lands in all.
 
-use gpui::{App, Window};
+use gpui::{App, Entity, Window};
 use trunkr_core::workspace_files::Unreadable;
-use trunkr_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, TextInput, open_dialog};
 
 /// Why a file did not open (`readErrorMessage`).
 pub fn unreadable(why: Unreadable) -> &'static str {
@@ -76,8 +76,8 @@ pub enum Leave {
     Stay,
 }
 
-/// The text `name` has unsaved changes and is about to go. Save is the main answer; Esc and a click
-/// beside the question stay.
+/// The text `name` has unsaved changes and is about to go. Save is the main answer, and Ctrl+S is
+/// too; Esc and a click beside the question stay.
 pub fn ask_save(
     name: &str,
     window: &mut Window,
@@ -92,5 +92,16 @@ pub fn ask_save(
     let mut opts = DialogOptions::new(format!("Save changes to “{name}”?"), choices);
     opts.dismiss = 1;
     opts.focus = 2;
+    opts.save = Some(2);
     open_dialog(window, cx, opts, then);
+}
+
+/// Esc in a text that is being written: what is marked in it is no longer. False where nothing is,
+/// and Esc leads out of the text.
+pub fn unmark(text: &Entity<TextInput>, cx: &mut App) -> bool {
+    let marked = text.read(cx).selection();
+    if !marked.is_empty() {
+        text.update(cx, |text, cx| text.select(marked.end..marked.end, cx));
+    }
+    !marked.is_empty()
 }
