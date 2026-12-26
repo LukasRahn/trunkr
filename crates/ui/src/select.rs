@@ -187,6 +187,14 @@ impl Select {
         field.is_some_and(|field| field.is_focused(window))
     }
 
+    /// The entries say something new, each in its place.
+    pub fn relabel(&mut self, options: Vec<SharedString>, cx: &mut Context<Self>) {
+        if options.len() == self.options.len() && options != self.options {
+            self.options = options;
+            cx.notify();
+        }
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }

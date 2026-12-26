@@ -1087,6 +1087,39 @@ pub(super) mod tests {
         assert_eq!(shown, want, "a torn-off pane's menu");
     }
 
+    /// Its row in the sidebar renames it like any other. Its own window has no field for that.
+    #[gpui::test]
+    fn a_torn_off_pane_is_renamed_in_its_row(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        tear_off(&view, 2, cx);
+        let offers = |in_row: bool, cx: &mut VisualTestContext| {
+            let at = point(px(0.), px(0.));
+            let items = cx.update(|_, cx| {
+                view.update(cx, |ws, cx| match in_row {
+                    true => ws.row_menu_items(2, at, cx),
+                    false => ws.header_menu_items(2, at, cx),
+                })
+            });
+            items
+                .iter()
+                .any(|i| matches!(i, MenuItem::Item { label, .. } if label.starts_with("Rename")))
+        };
+        assert_eq!((offers(true, cx), offers(false, cx)), (true, false));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.begin_rename(2, window, cx);
+                assert!(ws.renaming.is_none(), "a field nobody sees");
+                ws.rename_in_row(2, window, cx);
+                assert!(ws.renaming.is_some(), "nothing happens");
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).pane_label(2, cx), "Tests"));
+    }
+
     pub(in crate::workspace) fn tear_off(
         view: &Entity<Workspace>,
         pane: PaneId,

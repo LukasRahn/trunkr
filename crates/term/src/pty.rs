@@ -29,7 +29,8 @@ use trunkr_core::shell::find_in_path;
 use trunkr_pulse::program::{self, Report, program_status};
 use trunkr_pulse::scan::{CAN, Osc, OscScanner};
 use trunkr_pulse::state::{AgentState, shown_state};
-use trunkr_pulse::{Key, PulseInfo, parse_pulse_osc, status_after_key};
+use trunkr_pulse::title::spinner_title;
+use trunkr_pulse::{Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 
 use crate::answer::{Fed, OnceAnswer, Watch};
 use crate::frame::{Frame, frame, frame_with};
@@ -73,6 +74,8 @@ struct Shared {
     /// bytes, which are never dropped.
     replies: mpsc::SyncSender<Vec<u8>>,
     title: Mutex<Option<String>>,
+    /// When the title last began to show that Codex works, in ms since the epoch.
+    spins: Mutex<Option<u64>>,
     size: Mutex<WindowSize>,
     /// The terminal's colours (#815: a theme file's too): the parser thread holds the lock only to
     /// copy them, so it never waits for the UI.
@@ -120,6 +123,7 @@ impl Shared {
             writer,
             replies,
             title: Mutex::new(None),
+            spins: Mutex::new(None),
             size: Mutex::new(size),
             theme: Mutex::new(theme),
             clipboard: Mutex::new(None),
@@ -234,12 +238,23 @@ struct Replay {
     since: u64,
     /// When the first state to come began, as the holder this terminal attached to has it.
     before: Option<u64>,
+    /// When the agent was last put to work, in ms since the epoch. A question in the middle of that
+    /// starts nothing new.
+    worked: Option<u64>,
+}
+
+/// What a chunk's OSCs say of the status ([`Replay::read`]).
+struct Said {
+    line: Option<Told>,
+    report: Option<Told>,
+    /// Some of them said that it works, maybe not the last.
+    works: bool,
 }
 
 impl Replay {
     /// Of a chunk's OSCs, the last Pulse line and the last program report after it that a pane
     /// would take. Read before the terminal is locked.
-    fn read(oscs: &[Osc]) -> (Option<Told>, Option<Told>) {
+    fn read(oscs: &[Osc]) -> Said {
         let last = |number: u16| {
             let mut of = oscs.iter().enumerate().rev().filter(|(_, osc)| osc.number == number);
             of.find_map(|(at, osc)| {
@@ -250,7 +265,8 @@ impl Replay {
         let (line, report) = (last(777), last(7501));
         let line_at = line.as_ref().map(|(at, _)| *at);
         let report = report.filter(|(at, _)| line_at.is_none_or(|line| *at > line));
-        (line.map(|(_, said)| said), report.map(|(_, said)| said))
+        let works = oscs.iter().filter_map(told).any(|info| info.status == Status::Working);
+        Said { line: line.map(|(_, said)| said), report: report.map(|(_, said)| said), works }
     }
 
     /// What [`Replay::read`] found in the next chunk. A line ends what a report before it said:
@@ -258,7 +274,7 @@ impl Replay {
     /// start report decides then, as it does with no line (Ready for a new session at its prompt,
     /// which says nothing until its first prompt; nothing once it ended too), where a replayed
     /// line would be newer than that report and win.
-    fn note(&mut self, (line, report): (Option<Told>, Option<Told>)) {
+    fn note(&mut self, Said { line, report, works }: Said) {
         let was = self.state();
         if let Some(line) = line {
             self.line = (line.1.key != Some(Key::Idle)).then_some(line);
@@ -269,6 +285,10 @@ impl Replay {
             self.reports += 1;
         }
         self.moved(was);
+        // Put to work and through with it in one chunk.
+        if works && !at_work(was) && !at_work(self.state()) {
+            self.worked = Some(epoch_now_ms());
+        }
     }
 
     /// The state a pane shows until the user looked at it.
@@ -284,6 +304,9 @@ impl Replay {
         let before = if self.shown().is_some() { self.before.take() } else { None };
         if now.is_some() && now != was {
             self.since = before.unwrap_or_else(epoch_now_ms);
+        }
+        if now == Some(AgentState::Working) && !at_work(was) {
+            self.worked = Some(self.since);
         }
     }
 
@@ -317,6 +340,11 @@ impl Replay {
     }
 }
 
+/// Whether an agent in `state` is in the middle of a turn.
+fn at_work(state: Option<AgentState>) -> bool {
+    matches!(state, Some(AgentState::Working | AgentState::NeedsYou))
+}
+
 /// The status a pane takes from `osc`: a Pulse line's or a program report's. Its payload
 /// written back frames the same on the other side: the scanner kept no C0 control in it, and no
 /// parser ends an OSC at anything else it holds. (Invalid UTF-8 came back as U+FFFD, which can
@@ -347,7 +375,11 @@ impl EventListener for Listener {
             Event::ColorRequest(index, format) => format(theme_rgb(&shared.theme(), index)),
             Event::TextAreaSizeRequest(format) => format(*shared.size.lock().unwrap()),
             Event::Title(title) => {
-                *shared.title.lock().unwrap() = Some(title);
+                let mut now = shared.title.lock().unwrap();
+                if spinner_title(&title) && !now.as_deref().is_some_and(spinner_title) {
+                    *shared.spins.lock().unwrap() = Some(epoch_now_ms());
+                }
+                *now = Some(title);
                 return;
             }
             Event::ResetTitle => {
@@ -701,7 +733,7 @@ impl Terminal {
                         reporter.changed();
                         // Under the same lock: an attach's first paint and its replay have all of
                         // a chunk or none of it, and the tap the rest.
-                        if status.0.is_some() || status.1.is_some() {
+                        if status.line.is_some() || status.report.is_some() {
                             reporter.replay.lock().unwrap().note(status);
                         }
                         let mut tap = reporter.tap.lock().unwrap();
@@ -808,13 +840,21 @@ impl Terminal {
         Self::start(remote, size, theme, wake, None, false)
     }
 
-    /// Shows `bytes` as if the program had printed them.
+    /// Shows `bytes` as if the program had printed them, a program's report in them too.
     #[cfg(feature = "test-support")]
     pub fn feed_output(&self, bytes: &[u8]) {
+        let found = OscScanner::default().feed(bytes);
+        for osc in found.iter().filter(|osc| osc.number == 7501) {
+            self.shared.take_osc(osc, "");
+        }
         let mut parser: Processor = Processor::new();
         let mut term = self.term.lock();
         parser.advance(&mut *term, bytes);
         self.shared.changed();
+        let status = Replay::read(&found);
+        if status.line.is_some() || status.report.is_some() {
+            self.shared.replay.lock().unwrap().note(status);
+        }
     }
 
     /// What the user sent since the last call.
@@ -968,6 +1008,16 @@ impl Terminal {
     pub fn state_since(&self) -> Option<(AgentState, u64)> {
         let replay = self.shared.replay.lock().unwrap();
         Some((replay.state()?, replay.since))
+    }
+
+    /// When the agent here was last put to work (ms since the epoch), over by now or not: by the time
+    /// that came out of the pty, however late anybody looks. As it reports itself, or as Codex's
+    /// title says it (`by_title`).
+    pub fn worked_since(&self, by_title: bool) -> Option<u64> {
+        if by_title {
+            return *self.shared.spins.lock().unwrap();
+        }
+        self.shared.replay.lock().unwrap().worked
     }
 
     /// Which program report the status a pane on this terminal shows is, while that is a
@@ -2116,6 +2166,30 @@ mod tests {
         replay.note(Replay::read(&[pulse(ASKS)]));
         assert!(replay.since > 1_000_000, "a new state kept the old start");
         assert_eq!(attached(String::new()).state_since(), None);
+    }
+
+    /// A turn is timed by what came out of the pty: a question in it starts none, and one that began
+    /// and ended in one chunk counts too.
+    #[test]
+    fn a_turn_is_timed_as_it_comes_out_of_the_pty() {
+        let mut replay = replay(&[&[pulse(DONE)]]);
+        assert_eq!(replay.worked, None);
+        let mut hear = |oscs: &[Osc]| {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            replay.note(Replay::read(oscs));
+            replay.worked
+        };
+        let first = hear(&[pulse(WORKING)]).expect("it works");
+        assert_eq!(hear(&[pulse(ASKS)]), Some(first));
+        assert_eq!(hear(&[pulse(WORKING)]), Some(first));
+        assert_eq!(hear(&[pulse(DONE)]), Some(first), "it is over, and began when it began");
+        let second = hear(&[pulse(WORKING), pulse(DONE)]).unwrap();
+        assert!(second > first, "one that nobody saw");
+        assert!(hear(&[pulse(WORKING)]).unwrap() > second);
+
+        let titled = read_all("\x1b]0;\u{2819} shop\x07\x1b]0;\u{2839} shop\x07\x1b]0;shop\x07");
+        assert!(titled.worked_since(true).is_some() && titled.worked_since(false).is_none());
+        assert_eq!(read_all("\x1b]0;shop\x07").worked_since(true), None);
     }
 
     /// #857: what is replayed is what a pane shows: the last line it takes, and a program's report

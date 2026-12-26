@@ -196,7 +196,7 @@ mod tests {
             r.whole(403, "application/json", "", r#"{"message": "Not for\nthis app"}"#);
         });
         assert_eq!(why, Verdict::Refused(Some("It refused: Not for this app".into())));
-        assert_eq!(said(None, |_, r| r.status(404)).line(), "Answers with an error (HTTP 404)");
+        assert_eq!(said(None, |_, r| r.status(500)).line(), "Answers with an error (HTTP 500)");
         let page = said(None, |_, r| r.whole(200, "text/html", "", "<html>"));
         assert_eq!(page.line(), "Answers, but not as an MCP server");
         let gone = {

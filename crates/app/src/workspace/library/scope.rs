@@ -8,7 +8,9 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::Kind;
 use trunkr_core::library_scope::{ForProjects, Scope};
 use trunkr_core::mcp_targets::way;
-use trunkr_ui::{Button, ButtonVariant, Checkbox, ScrollArea, chrome, cut_text, hsla, segmented};
+use trunkr_ui::{
+    Button, ButtonVariant, Checkbox, Problem, ScrollArea, chrome, cut_text, hsla, segmented,
+};
 
 use super::field_label;
 use crate::workspace::Workspace;
@@ -210,6 +212,8 @@ pub(super) struct ScopePick {
     kind: Option<Kind>,
     places: Vec<Place>,
     open: bool,
+    /// Why it cannot be kept so, until it is changed.
+    pub(super) refused: Problem,
     scroll: ScrollHandle,
 }
 
@@ -221,21 +225,37 @@ impl ScopePick {
         cx: &mut App,
     ) -> Entity<Self> {
         let places = Place::to_choose(places, &scope);
-        cx.new(|_| ScopePick { scope, kind, places, open: false, scroll: ScrollHandle::new() })
+        let (refused, scroll) = (Problem::default(), ScrollHandle::new());
+        cx.new(|_| ScopePick { scope, kind, places, open: false, refused, scroll })
     }
 
     fn agents(&self, cx: &App) -> Vec<(&'static str, &'static str)> {
         agents(self.kind, &self.scope, cx)
     }
 
+    /// The choice, if somebody gets the entry; else the reason shows under what has to be changed.
+    pub(super) fn chosen(&mut self, cx: &mut Context<Self>) -> Option<Scope> {
+        let Some(why) = self.problem(cx) else { return Some(self.scope.clone()) };
+        self.refused.set(why);
+        self.open = true;
+        cx.notify();
+        None
+    }
+
+    fn set(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.refused.clear();
+        cx.notify();
+    }
+
     /// Why the entry cannot be kept so: nobody would get it.
-    pub(super) fn problem(&self, cx: &App) -> Option<&'static str> {
+    fn problem(&self, cx: &App) -> Option<&'static str> {
         let choice = self.kind.is_none();
         if choice && !self.agents(cx).iter().any(|(id, _)| self.scope.for_agent(id)) {
-            return Some("Choose at least one agent.");
+            return Some("Choose at least one agent");
         }
         let nowhere = any_local(&self.places) && nowhere(&self.scope, &self.places);
-        nowhere.then_some("Choose at least one project.")
+        nowhere.then_some("Choose at least one project")
     }
 
     /// "All agents · All projects", or what of them.
@@ -252,7 +272,11 @@ impl ScopePick {
             return who;
         }
         let projects = Scope { agents_off: Default::default(), ..self.scope.clone() };
-        let projects = narrower(self.kind, &projects, &self.places, cx);
+        let mut gets = local(&self.places).filter(|p| self.scope.in_project(&p.ids));
+        let projects = match (&self.scope.projects, gets.next(), gets.next()) {
+            (ForProjects::Only(_), Some(one), None) => Some(format!("Only {}", one.name)),
+            _ => narrower(self.kind, &projects, &self.places, cx),
+        };
         format!("{who} \u{b7} {}", projects.as_deref().unwrap_or("All projects"))
     }
 
@@ -263,8 +287,9 @@ impl ScopePick {
         }
         let boxes = agents.into_iter().enumerate().map(|(at, (id, name))| {
             let toggle = cx.listener(move |this, on: &bool, _, cx| {
-                this.scope.set_agent(id, *on);
-                cx.notify();
+                let mut next = this.scope.clone();
+                next.set_agent(id, *on);
+                this.set(next, cx);
             });
             let on = self.scope.for_agent(id);
             let boxed = Checkbox::new(("lib-scope-agent", at), on).title(name).dense();
@@ -281,10 +306,7 @@ impl ScopePick {
         }
         let this = cx.weak_entity();
         let set = move |scope: Scope, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| {
-                this.scope = scope;
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.set(scope, cx));
         };
         let choice = project_choice(&self.scope, &self.places, Some(&self.scroll), t, set);
         Some(div().child(field_label("Projects", t)).child(choice))
@@ -321,6 +343,13 @@ impl Render for ScopePick {
             let agents = self.agent_boxes(&t, cx);
             boxes.children(agents).children(self.project_boxes(&t, cx))
         });
-        div().flex().flex_col().gap(px(tokens::SPACE_MD)).children(head).children(open)
+        let refused = self.refused.is_set().then(|| self.refused.line(&t).mb(px(0.0)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_MD))
+            .children(head)
+            .children(open)
+            .children(refused)
     }
 }

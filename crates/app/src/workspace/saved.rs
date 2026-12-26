@@ -18,7 +18,7 @@ use trunkr_core::pane_names::{clamp_pane_name, free_pane_name};
 use trunkr_core::path_links::{
     commit_tree_cwds, is_network_path, missing_keys, remap_tree_cwds, set_path_link,
 };
-use trunkr_core::projects::{self, Place};
+use trunkr_core::projects::{self, Place, names};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
@@ -28,9 +28,10 @@ use trunkr_core::tree::{
 };
 use trunkr_core::wizard::{saved_panes, ssh_ref_json};
 use trunkr_core::workspaces::{self, MAX_PANES};
-use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt};
+use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt_saying};
 
-use super::{EditWorkspace, Message, NewWorkspacePane, OpenWorkspace, Workspace};
+use super::projects::home;
+use super::{EditWorkspace, Kept, Message, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
 use crate::launch::Launcher;
 use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
@@ -62,12 +63,6 @@ fn saved_config(cx: &App) -> Option<Map<String, Value>> {
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-pub(super) fn names(config: &Map<String, Value>, except: Option<&str>) -> Vec<String> {
-    let list = config.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
-    let others = list.iter().filter(|w| except.is_none_or(|id| text(w, "id") != id));
-    others.map(|w| text(w, "name").to_owned()).collect()
 }
 
 /// A fresh id for a saved workspace, an SSH profile or group: a random UUID.
@@ -104,7 +99,7 @@ impl Workspace {
         let error = saved_config(cx)
             .and_then(|config| workspaces::linked_tab_name_error(&config, id, name));
         if let Some(message) = error {
-            self.say(Message::failed("Project", message), cx);
+            self.say(Message::failed("Saved tab", message), cx);
             return;
         }
         self.tabs.rename_tab(index, name);
@@ -187,6 +182,8 @@ impl Workspace {
             Some(t) if leaves > max => first_leaves(&t, max),
             t => t,
         };
+        // Closed since the start: its agents go on with what they talked about.
+        let closed = self.tabs.closed_workspace(id);
         let opened = match tree {
             Some(tree) => {
                 self.tabs.open_saved(Tab { tree: remap_tree_cwds(&tree, canonical, &root), ..tab })
@@ -210,7 +207,8 @@ impl Workspace {
             .collect();
         // On a server every pane says itself where it runs.
         let here = there.is_none().then_some(root.as_str());
-        if self.start_tab(opened, here, before, front, window, cx).is_empty() {
+        let kept = closed.map(|closed| self.kept_for(closed, &opened)).unwrap_or_default();
+        if self.start_tab(opened, kept, here, before, front, window, cx).is_empty() {
             return;
         }
         if let Some(place) = there.and_then(|at| Place::on(&at.profile, &at.folder, &at.folder)) {
@@ -249,11 +247,13 @@ impl Workspace {
     /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its
     /// own folder or else `root`, and shows the first. Each starts on a thread of its own
     /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
-    /// shown again, or Home when no tab is left. Not in `front`: the tab opens behind what the user
-    /// looks at, who may be typing there. The panes.
+    /// shown again, or Home when no tab is left. `kept`: what comes back with a pane closed before.
+    /// Not in `front`: the tab opens behind what the user looks at, who may be typing there. The
+    /// panes.
     pub(super) fn start_tab(
         &mut self,
         ids: Vec<PaneId>,
+        mut kept: HashMap<PaneId, Kept>,
         root: Option<&str>,
         before: usize,
         front: bool,
@@ -267,7 +267,12 @@ impl Workspace {
             if let Some(root) = root {
                 launch.cwd.get_or_insert_with(|| PathBuf::from(root));
             }
-            self.start_pane(id, launch, window, cx);
+            let Kept { talk, queued } = kept.remove(&id).unwrap_or_default();
+            self.queue_again(id, &queued);
+            self.start_pane_on(id, launch, None, talk, window, cx);
+            if !queued.is_empty() {
+                self.refresh_queue(id, cx);
+            }
         }
         if !front {
             self.tabs.select(before);
@@ -410,7 +415,8 @@ impl Workspace {
                     continue;
                 };
                 let tree = commit_tree_cwds(tree, open_root.as_deref(), &canonical);
-                next = workspaces::sync_layout(&next, id, &tree, title);
+                next = projects::rename_tab(&next, id, title, self.leads_project(id));
+                next = workspaces::sync_layout(&next, id, &tree);
             }
             next
         });
@@ -500,10 +506,22 @@ impl Workspace {
             validate: Some(validate),
         };
         let this = cx.entity().downgrade();
-        prompt(window, cx, opts, move |name, window, cx| {
+        let says = self.becomes_project(pane, cx).map(Into::into);
+        prompt_saying(window, cx, says, opts, move |name, window, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |ws, cx| ws.save_tab_as(pane, &name, window, cx));
         });
+    }
+
+    /// What saving the tab that holds `pane` makes beside a saved tab, where it is in no project.
+    fn becomes_project(&self, pane: PaneId, cx: &App) -> Option<&'static str> {
+        let index = self.tabs.tab_of(pane).filter(|&index| self.place_of_tab(index).is_none())?;
+        let root = self.active_cwd(&self.tabs.tab(index)?.tree);
+        let config = saved_config(cx).unwrap_or_default();
+        Some(match projects::leads_new(&config, &root, &home(), cfg!(windows)) {
+            true => "Its folder becomes a project.",
+            false => "It becomes a project of its own.",
+        })
     }
 
     /// Its tree is the layout. Its folder is the checkout it belongs to, wherever its shells are
@@ -537,6 +555,8 @@ impl Workspace {
         self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
         self.tabs.rename_tab(index, name);
         self.remember_layout(&id);
+        // Its row went elsewhere.
+        self.sidebar.look_again();
         cx.notify();
     }
 
@@ -721,7 +741,7 @@ impl Workspace {
         let _ = add_saved(&w, &folder, cx);
         let here = there.is_none().then_some(folder.as_str());
         let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.start_tab(opened, here, before, clicked, window, cx)
+            this.start_tab(opened, HashMap::new(), here, before, clicked, window, cx)
         };
         let started = match clicked {
             true => start(self, window, cx),
@@ -751,7 +771,7 @@ impl Workspace {
         config::confirm_typed(cx, &s.shown_command, &s.start_command);
         let typed = s.panes.iter().filter(|pane| pane.typed).map(|pane| pane.command.as_str());
         config::confirm_commands(cx, typed);
-        let (name, shell) = (text(entry, "name"), text(entry, "shell"));
+        let shell = text(entry, "shell");
         // The tree of an open tab is its tab's, which saves it by itself.
         let open = self.tabs.tab_of_workspace(&s.id).is_some();
         let mut tree = self.layout_of(&s.id, entry);
@@ -764,11 +784,11 @@ impl Workspace {
             tree = set_leaf_meta(&tree, &pane.leaf, &patch);
         }
         config::update(cx, |c| {
-            let next = workspaces::edit(c, &s.id, name, Some(&s.start_command), Some(shell));
+            let next = workspaces::edit(c, &s.id, Some(&s.start_command), Some(shell));
             if s.panes.is_empty() || open {
                 return next;
             }
-            workspaces::sync_layout(&next, &s.id, &tree, name)
+            workspaces::sync_layout(&next, &s.id, &tree)
         });
         self.close_wizard(window, cx);
     }
@@ -803,7 +823,8 @@ impl Workspace {
             self.forget_pane(pane, cx);
         }
         self.tabs.select(index);
-        if !self.start_tab(new, Some(root.as_str()), before, true, window, cx).is_empty() {
+        let kept = HashMap::new();
+        if !self.start_tab(new, kept, Some(root.as_str()), before, true, window, cx).is_empty() {
             self.remember_layout(id);
         }
         cx.notify();
@@ -813,7 +834,8 @@ impl Workspace {
 /// The new entry `w` on `folder` in the config, unless the list is full.
 fn add_saved(w: &Value, folder: &str, cx: &mut App) -> Result<(), &'static str> {
     let Some(config) = saved_config(cx) else { return Ok(()) };
-    let next = with_recent(projects::save_entry(&config, w, cfg!(windows))?, folder);
+    let w = projects::named_by_folder(&config, w, folder, &home(), cfg!(windows));
+    let next = with_recent(projects::save_entry(&config, &w, cfg!(windows))?, folder);
     config::update(cx, |_| next);
     Ok(())
 }
@@ -972,6 +994,33 @@ pub(super) mod tests {
         });
         rename(cx, "  alpha  ");
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "alpha"));
+    }
+
+    /// WHEN the tab a project was named after, or its only pane, gets another name THEN the project
+    /// keeps its own, also in the config other devices read; Rename on the project leaves the tab.
+    #[gpui::test]
+    fn a_saved_tab_and_its_project_are_renamed_apart(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        let called = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let project = ws.projects.built.iter().find(|p| p.id == "a").unwrap();
+                let entry = ws.workspace_name(0, cx).unwrap();
+                (project.name.clone(), entry, ws.tabs.title(0).to_owned())
+            })
+        };
+        let names = |project: &str, tab: &str| (project.into(), tab.into(), tab.into());
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.rename_pane(1, "npm run dev", cx)));
+        assert_eq!(called(cx), names("Alpha", "npm run dev"));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.rename_project("a", "Web shop", window, cx))
+        });
+        assert_eq!(called(cx), names("Web shop", "npm run dev"));
+        // A name in use is refused, as the saved tab's it was typed for.
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.rename_pane(1, "Beta", cx)));
+        assert_eq!(called(cx), names("Web shop", "npm run dev"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).messages()[0].0, "Saved tab"));
     }
 
     #[gpui::test]

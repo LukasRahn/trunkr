@@ -64,6 +64,9 @@ pub fn folder_candidates(
         if !seen.insert(path_key(folder, windows)) || !path.is_dir() || git.is_file() {
             continue;
         }
+        if has_no_files(path) {
+            continue;
+        }
         let repo = git.is_dir();
         if repo || !checkouts.iter().any(|checkout| inside(folder, checkout, windows)) {
             found.push(Candidate { folder: folder.clone(), repo, added: false });
@@ -189,6 +192,18 @@ pub struct CloneAddress {
 }
 
 pub const NOT_AN_ADDRESS: &str = "An address begins with https:// or git@";
+/// Said of a repository that others clone, a "bare" one: nobody can work in it.
+pub const NO_FILES: &str = "This repository has no files. Clone it from its server.";
+
+/// Whether `folder` is such a repository: what git keeps lies in it openly, not in its `.git`.
+pub fn has_no_files(folder: &Path) -> bool {
+    let is_git_of_another = folder.file_name().is_some_and(|name| name == ".git");
+    !is_git_of_another
+        && folder.join("HEAD").is_file()
+        && ["objects", "refs"].iter().all(|part| folder.join(part).is_dir())
+        && !folder.join(".git").exists()
+}
+
 /// Said of a folder's path: only what is elsewhere is cloned.
 pub const A_FOLDER: &str =
     concat!("This is a folder on ", crate::here!(), ". Use Add project for it.");

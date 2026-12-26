@@ -23,10 +23,9 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::picker::{
     ActionDef, ActionState, Entry, Favorite, OpenPane, Row, SshGroup, SshProfile, Target,
     available_actions, build_entries, move_selection, parse_query, push_mru, rows,
-    ssh_backspace_fill, start_selection,
+    ssh_backspace_fill, start_selection, without_favorite,
 };
 use trunkr_core::projects::Project;
-use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::{self, Destination, SshRef, parse_destination};
 use trunkr_core::wizard::ssh_ref_json;
 use trunkr_pulse::state::AgentState;
@@ -39,14 +38,13 @@ use trunkr_ui::{
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
 use crate::workspace::library;
-use crate::workspace::projects::{ShowProject, ShowWorktree};
+use crate::workspace::projects::{ShowProject, ShowWorktree, shown_folder};
 use crate::workspace::{
-    AddProject, AddServer, CloneRepository, ClosePane, CloseTab, ConnectServer, EvenPanes,
-    FindInPane, FlipSplit, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject,
-    NewAgent, NewSavedTab, NewTab, NewWorktree, OpenBlockPane, OpenFolder, OpenHome, OpenMessages,
-    OpenSettings, OpenSsh, OpenWorkspace, RemoveWorktree, RenamePane, RenameProject, RenameTab,
-    ReopenTab, ShowPane, ShowSetting, ShowSideTab, SplitBrowser, SplitDown, SplitRight, StartAgain,
-    SwitchBranch, SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar, WriteCommit,
+    AddProject, AddServer, CloneRepository, ConnectServer, FindInPane, GitFetch, GitHistory,
+    GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh,
+    OpenWorkspace, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab, ShowPane,
+    ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit,
+    row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -145,11 +143,9 @@ impl Picker {
         let home = trunkr_config::paths::home_dir().unwrap_or_default();
         let hosts = crate::launch::config_hosts(&home);
         crate::agents::look_if_old(cx);
-        // The default agent first, as Enter on "New agent" takes the first row.
-        let first = crate::agents::default_agent(cx).map(|def| def.id);
-        let found = crate::agents::found(cx).iter().map(|(def, _)| (def.id, def.name));
-        let (mut agents, others): (Vec<_>, Vec<_>) = found.partition(|(id, _)| Some(*id) == first);
-        agents.extend(others);
+        // Enter on "New agent" takes the first row.
+        let agents = crate::agents::to_start(cx).unwrap_or_default();
+        let agents: Vec<_> = agents.into_iter().map(|def| (def.id, def.name)).collect();
         let none = Config::default();
         let config = cx.try_global::<AppConfig>().map_or(&none, |file| &file.0.config);
         let lists = Lists {
@@ -160,15 +156,7 @@ impl Picker {
             actions: &actions,
             panes,
         };
-        let mut entries = entries(config, &lists, what);
-        // Every block a pane can show, beside the active pane (#940): only with a tab to open in.
-        if what == For::Everything && state.has_tab {
-            let blocks: Vec<(String, String)> = crate::workspace::pane_blocks()
-                .iter()
-                .map(|b| (b.id().to_owned(), b.name().to_owned()))
-                .collect();
-            entries.extend(trunkr_core::picker::block_pane_entries(&blocks));
-        }
+        let entries = entries(config, &lists, what);
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, query, cx);
             input.set_placeholder(what.placeholder().into(), cx);
@@ -319,7 +307,7 @@ impl Picker {
         let (label, detail) = (entry.label.clone(), entry.detail.clone());
         let tip = match &entry.target {
             // Its row names the project; where it is stands nowhere else.
-            Target::Checkout { folder, .. } => visible_name(folder),
+            Target::Checkout { folder, .. } => shown_folder(folder),
             _ if detail.is_empty() => label.clone(),
             _ => detail.clone(),
         };
@@ -328,6 +316,9 @@ impl Picker {
         let mut row = PickerRow::new(("picker-row", at), label).selected(self.selected == Some(at));
         if !detail.is_empty() {
             row = row.path(detail);
+        }
+        if let Target::Folder { path, fav: true } = &entry.target {
+            row = row.end(self.remove_button(at, path.clone(), &t, cx));
         }
         if let Some(chord) = self.chord_of(entry, cx) {
             let chord = div().text_size(px(tokens::UI_FONT_XS)).child(chord);
@@ -347,6 +338,7 @@ impl Picker {
         }
         // Both lines are cut off with …: the tooltip has the whole of it.
         let row = div()
+            .group(ROW)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -355,6 +347,35 @@ impl Picker {
             )
             .child(row);
         Tip::new(("picker-tip", at), tip, row).into_any_element()
+    }
+
+    /// × on a favorite's row, while the pointer is on that: nothing adds one any more.
+    fn remove_button(
+        &self,
+        at: usize,
+        path: String,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = row_button(("picker-remove", at), icons::CLOSE, t)
+            .debug_selector(move || format!("picker-remove-{at}"))
+            // The press alone would pick the row under it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.remove_favorite(&path, cx);
+            }));
+        let button = Tip::new(("picker-remove-tip", at), "Remove from list", button);
+        div().invisible().group_hover(ROW, |s| s.visible()).child(button).into_any_element()
+    }
+
+    /// The favorite at `path` goes, on every device that syncs them.
+    fn remove_favorite(&mut self, path: &str, cx: &mut Context<Self>) {
+        crate::config::update(cx, |config| without_favorite(config, path));
+        let is =
+            |e: &Entry| matches!(&e.target, Target::Folder { path: at, fav } if *fav && at == path);
+        self.entries.retain(|entry| !is(entry));
+        self.refilter(cx);
     }
 
     /// The keys that do what `entry` does, as they are set now.
@@ -521,7 +542,6 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
         Target::Action { id, .. } => action_for(id),
         Target::Pane { id, .. } => Some(Box::new(ShowPane { id: *id })),
         Target::Setting { page, row } => Some(Box::new(ShowSetting { page, row: *row })),
-        Target::BlockPane { block } => Some(Box::new(OpenBlockPane { block: block.clone() })),
         Target::Ssh { reference, .. } => {
             let (target, name) = (ssh_ref_json(reference), entry.tab_name().to_owned());
             let action: Box<dyn Action> = match what {
@@ -533,12 +553,10 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
     }
 }
 
-/// The app's action for a picker action; `None` for the ones whose target is not in the app yet,
-/// which the picker then does not list: the side panels' tabs (#27, #28), and the flagged ones.
+/// The app's action for a picker action: a shortcut's own, or what is only a row here. `None`: this
+/// build has none, and the picker does not list it.
 fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
-        "new-tab" => Box::new(NewTab),
-        "new-worktree" => Box::new(NewWorktree),
         "add-project" => Box::new(AddProject),
         "clone-repository" => Box::new(CloneRepository),
         "connect-server" => Box::new(ConnectServer),
@@ -550,18 +568,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "restart" | "reconnect" => Box::new(StartAgain),
         "rename-tab" => Box::new(RenameTab),
         "rename-pane" => Box::new(RenamePane),
-        "messages" => Box::new(OpenMessages),
-        "close-tab" => Box::new(CloseTab),
-        "reopen-tab" => Box::new(ReopenTab),
-        "split-row" => Box::new(SplitRight),
-        "split-col" => Box::new(SplitDown),
-        "close-pane" => Box::new(ClosePane),
-        "maximize" => Box::new(ToggleMaximize),
-        "even" => Box::new(EvenPanes),
-        "flip-split" => Box::new(FlipSplit),
+        // Its shortcut is the terminal's alone.
         "find" => Box::new(FindInPane),
-        "sidebar" => Box::new(ToggleSidebar),
-        "side-panel" => Box::new(ToggleSidePanel),
         "git" => Box::new(ShowSideTab { tab: "git".into() }),
         "commit" => Box::new(WriteCommit),
         "git-pull" => Box::new(GitPull),
@@ -572,8 +580,6 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "git-switch" => Box::new(SwitchBranch),
         "memory" => Box::new(ShowSideTab { tab: "memory".into() }),
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
-        "home" => Box::new(OpenHome),
-        "settings" => Box::new(OpenSettings),
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
         "browser-pane" => Box::new(SplitBrowser),
@@ -582,7 +588,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "library-skills" => Box::new(library::OpenSkills),
         "library-plugins" => Box::new(library::OpenPlugins),
         "library-import" => Box::new(library::ImportServers),
-        _ => return None,
+        id => return Some(crate::key_action(KeyAction::from_id(id)?)?.0),
     };
     Some(action)
 }
@@ -711,16 +717,6 @@ mod tests {
         let (key, label) = ("pane:7".into(), "x".into());
         let entry = Entry { key, label, detail: String::new(), target };
         assert!(entry_action(&entry, For::Everything).unwrap().partial_eq(&ShowPane { id: 7 }));
-    }
-
-    /// #940: "Open <block> as a pane" opens that block beside the active pane.
-    #[test]
-    fn a_block_pane_row_opens_that_block_beside() {
-        let target = Target::BlockPane { block: "files".into() };
-        let (key, label) = ("block-pane:files".into(), "Open Files as a pane".into());
-        let entry = Entry { key, label, detail: String::new(), target };
-        let want = crate::workspace::OpenBlockPane { block: "files".into() };
-        assert!(entry_action(&entry, For::Everything).unwrap().partial_eq(&want));
     }
 
     #[test]

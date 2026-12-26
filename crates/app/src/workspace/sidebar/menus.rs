@@ -3,17 +3,22 @@
 //! this row.
 
 use gpui::ClipboardItem;
+use trunkr_core::agents::AgentDef;
 use trunkr_core::layout::panes;
+use trunkr_core::own_login;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{Place, Saved, Trouble, branch_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::SshRef;
 use trunkr_git::service::Disk;
+use trunkr_git::status::tag_text;
+use trunkr_pulse::Agent;
 
 use super::projects::{RowMenu, locked};
 use super::*;
 use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
+use crate::workspace::accounts::room_label;
 use crate::workspace::pane_agent::NewAgent;
 use crate::workspace::projects::{agents_there, on_disk};
 use crate::workspace::{ConnectServer, EditWorkspace, ReopenTab};
@@ -37,6 +42,30 @@ pub(in crate::workspace) fn item(
     })
 }
 
+/// What starts `def` in `place`, under `account` ([`NewAgent`]).
+fn starts(
+    def: &AgentDef,
+    account: Option<String>,
+    place: Option<&Place>,
+    cx: &Context<Workspace>,
+) -> impl Fn(&mut Window, &mut App) + use<> {
+    let (this, place) = (cx.weak_entity(), place.cloned());
+    let action = NewAgent { id: Some(def.id.into()), account };
+    move |window, cx| {
+        let _ = this.update(cx, |ws, cx| ws.new_agent_in(&action, place.clone(), window, cx));
+    }
+}
+
+fn start_row(
+    label: impl Into<SharedString>,
+    def: &AgentDef,
+    account: Option<String>,
+    place: Option<&Place>,
+    cx: &Context<Workspace>,
+) -> MenuItem {
+    MenuItem::item(label, starts(def, account, place, cx))
+}
+
 fn copy(label: &'static str, text: String) -> MenuItem {
     MenuItem::item(label, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -44,31 +73,123 @@ fn copy(label: &'static str, text: String) -> MenuItem {
 }
 
 impl Workspace {
-    /// The agents to start, each a new tab in `place` (`None`: in no project): the installed ones, on
-    /// a server those it has and one row with the rest, for one that was not found.
+    /// The agents to start, each a new tab in `place` (`None`: in no project), as a menu of its own.
     pub(in crate::workspace) fn agent_items(
         &self,
         place: Option<&Place>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
-        let there = place.and_then(Place::server);
-        if there.is_none() {
-            crate::agents::look_if_old(cx);
+        if let Some(place) = place.filter(|place| place.server().is_some()) {
+            return self.agents_on_server(place, cx);
         }
-        let agent = |def: &'static trunkr_core::agents::AgentDef| {
-            let place = place.cloned();
-            let action = NewAgent { id: Some(def.id.into()), account: None };
-            let act: Act =
-                Box::new(move |ws, window, cx| ws.new_agent_in(&action, place.clone(), window, cx));
-            item(def.name, act, cx)
+        let agents = match self.agents_here(cx) {
+            Ok(agents) => agents,
+            Err(none) => return none,
         };
-        let Some((place, there)) = place.zip(there) else {
-            return crate::agents::found(cx).iter().map(|(def, _)| agent(def)).collect();
+        let mut items: Vec<_> =
+            agents.into_iter().map(|def| self.agent_row(def, place, cx)).collect();
+        items.extend([MenuItem::Separator, self.agent_settings(cx)]);
+        items
+    }
+
+    /// The agents installed here, the default one first; without any the rows that say so.
+    fn agents_here(&self, cx: &mut Context<Self>) -> Result<Vec<&'static AgentDef>, Vec<MenuItem>> {
+        crate::agents::look_if_old(cx);
+        let says = |line: &'static str| MenuItem::item(line, |_, _| {}).disabled();
+        match crate::agents::to_start(cx) {
+            None => Err(vec![says("Looking for agents\u{2026}")]),
+            Some(none) if none.is_empty() => {
+                Err(vec![says("No agents found"), self.agent_settings(cx)])
+            }
+            Some(agents) => Ok(agents),
+        }
+    }
+
+    fn agent_settings(&self, cx: &mut Context<Self>) -> MenuItem {
+        MenuItem::item("Agent settings", self.accounts_page(cx))
+    }
+
+    /// The row that starts `def` in `place`. One with several accounts has them in a list beside it;
+    /// the row itself takes the default one, which it names.
+    fn agent_row(
+        &self,
+        def: &'static AgentDef,
+        place: Option<&Place>,
+        cx: &mut Context<Self>,
+    ) -> MenuItem {
+        let accounts = self.accounts_to_start(def);
+        let Some((_, default)) = accounts.first() else {
+            return start_row(def.name, def, None, place, cx);
         };
+        let place = place.cloned();
+        let start = starts(def, None, place.as_ref(), cx);
+        self.accounts_list(def.name, vec![def], false, place, cx)
+            .right(tag_text(default))
+            .chooses(start)
+    }
+
+    /// The row `label` with a list beside it: the accounts of `agents` to start one in `place` under,
+    /// each with what is left of its plan. `named`: a row says which agent it is.
+    fn accounts_list(
+        &self,
+        label: &'static str,
+        agents: Vec<&'static AgentDef>,
+        named: bool,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) -> MenuItem {
+        let several = agents.iter().filter(|def| !self.accounts_to_start(def).is_empty());
+        let several = several.filter_map(|def| Agent::from_name(def.id)).collect();
+        let rows = move |ws: &Self, cx: &mut Context<Self>| {
+            let mut rows: Vec<_> = agents
+                .iter()
+                .flat_map(|def| ws.account_rows(def, named, place.as_ref(), cx))
+                .collect();
+            rows.extend([MenuItem::Separator, ws.agent_settings(cx)]);
+            rows
+        };
+        self.plans_submenu(label, several, rows, cx)
+    }
+
+    /// A row for each account to start `def` under, or one for the login it has.
+    fn account_rows(
+        &self,
+        def: &'static AgentDef,
+        named: bool,
+        place: Option<&Place>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        let accounts = self.accounts_to_start(def);
+        if accounts.is_empty() {
+            return vec![start_row(def.name, def, None, place, cx)];
+        }
+        let row = |(id, name): (String, String)| {
+            let own = id.is_empty();
+            // A name too long for the menu is whole in the tip.
+            let tip = if own { own_login::which(def.name) } else { name.clone() };
+            let left = room_label(def.id, (!own).then_some(id.as_str()), None, cx);
+            let label = if named { format!("{} \u{b7} {name}", def.name) } else { name };
+            let row = start_row(label, def, Some(id), place, cx).tip(tip);
+            match left {
+                Some(left) => row.right(left),
+                None => row,
+            }
+        };
+        accounts.into_iter().map(row).collect()
+    }
+
+    /// The agents on the server `place` is on, the default one first, by the login they have there,
+    /// and one row with the rest, for one that was not found.
+    fn agents_on_server(&self, place: &Place, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some(there) = place.server() else { return Vec::new() };
         let all = agents_there(servers::agents(&there.profile, cx).as_deref());
         let (found, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, at)| at.is_some());
+        let found = crate::agents::default_first(found, |(def, _)| def.id, cx);
         let tip = "Agents on a server use the login they have there";
-        let mut items: Vec<_> = found.iter().map(|(def, _)| agent(def).tip(tip)).collect();
+        let row = |(def, _): &(&'static AgentDef, _)| {
+            start_row(def.name, def, None, Some(place), cx).tip(tip)
+        };
+        let mut items: Vec<_> = found.iter().map(row).collect();
         if !found.is_empty() && !others.is_empty() {
             let name = self.server_of(place).and_then(|there| there.name.clone());
             let act: Act = Box::new(move |_, window, cx| {
@@ -91,11 +212,17 @@ impl Workspace {
         if away {
             return MenuItem::item("New agent", |_, _| {}).disabled();
         }
-        let agents = self.agent_items(Some(place), cx);
-        if agents.is_empty() {
-            return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
+        if place.server().is_some() {
+            let agents = self.agents_on_server(place, cx);
+            if agents.is_empty() {
+                return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
+            }
+            return MenuItem::submenu("New agent", agents);
         }
-        MenuItem::submenu("New agent", agents)
+        match self.agents_here(cx) {
+            Ok(agents) => self.accounts_list("New agent", agents, true, Some(place.clone()), cx),
+            Err(none) => MenuItem::submenu("New agent", none),
+        }
     }
 
     fn terminal_item(&self, place: Option<&Place>, cx: &Context<Self>) -> MenuItem {
@@ -151,12 +278,34 @@ impl Workspace {
         items
     }
 
-    fn start_items(&self, place: Option<Place>, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let mut items = self.agent_items(place.as_ref(), cx);
-        if items.len() > AGENTS {
-            let more = items.split_off(AGENTS - 1);
-            items.push(MenuItem::submenu("More agents", more));
+    /// The agents' part of [`Self::start_items`], no longer than [`AGENTS`] rows.
+    fn start_agent_items(&self, place: Option<&Place>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        if let Some(place) = place.filter(|place| place.server().is_some()) {
+            let mut items = self.agents_on_server(place, cx);
+            if items.len() > AGENTS {
+                let more = items.split_off(AGENTS - 1);
+                items.push(MenuItem::submenu("More agents", more));
+            }
+            return items;
         }
+        let mut agents = match self.agents_here(cx) {
+            Ok(agents) => agents,
+            Err(mut none) => {
+                none.push(MenuItem::Separator);
+                return none;
+            }
+        };
+        let more = if agents.len() > AGENTS { agents.split_off(AGENTS - 1) } else { Vec::new() };
+        let mut items: Vec<_> =
+            agents.into_iter().map(|def| self.agent_row(def, place, cx)).collect();
+        if !more.is_empty() {
+            items.push(self.accounts_list("More agents", more, true, place.cloned(), cx));
+        }
+        items
+    }
+
+    fn start_items(&self, place: Option<Place>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let mut items = self.start_agent_items(place.as_ref(), cx);
         let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let terminal = self.terminal_item(place.as_ref(), cx);
         items.push(match chord.chord(KeyAction::NewTab) {
@@ -263,7 +412,7 @@ impl Workspace {
             items.push(MenuItem::Separator);
         }
         items.extend([
-            item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
+            item("Rename\u{2026}", on(Workspace::ask_rename_project), cx),
             item(
                 hide,
                 Box::new(move |ws, window, cx| ws.hide_project(&hide_id, !hidden, window, cx)),
@@ -372,7 +521,7 @@ impl Workspace {
         vec![
             item("Open", on(Workspace::open_or_focus), cx),
             MenuItem::Separator,
-            item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
+            item("Rename\u{2026}", on(Workspace::ask_rename_saved), cx),
             item(
                 "Edit commands\u{2026}",
                 Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
@@ -491,7 +640,9 @@ mod tests {
                 let red = if danger { " (red)" } else { "" };
                 format!("{label}{right}{off}{red}")
             }
-            MenuItem::Submenu { label, .. } => label.to_string(),
+            MenuItem::Submenu { label, right, .. } => {
+                label.to_string() + &right.map(|r| format!(" [{r}]")).unwrap_or_default()
+            }
             MenuItem::Separator => "--".into(),
             _ => "?".into(),
         };
@@ -512,6 +663,79 @@ mod tests {
         let row = row.unwrap_or_else(|| panic!("no {label}"));
         cx.update(|window, cx| row(window, cx));
         cx.run_until_parked();
+    }
+
+    /// The menus that start an agent have the default one in front. A row takes the account new panes
+    /// get, and names it where there are several: those are in the list beside it, with what is left.
+    #[gpui::test]
+    fn an_agent_starts_under_the_account_you_pick(cx: &mut TestAppContext) {
+        use crate::agents::{Agents, plans_read};
+        use crate::workspace::failover::tests::setup;
+        use trunkr_pulse::accounts::{Limit, Usage};
+        use trunkr_pulse::failover::Candidate;
+        let (view, cx, two) = setup(cx);
+        let find = |id: &str| trunkr_core::agents::find(id).unwrap();
+        let settings = "Agent settings";
+        let look = |agents: &[&str], looked_at: Option<u64>, cx: &mut gpui::VisualTestContext| {
+            let found = agents.iter().map(|id| (find(id), "echo")).collect();
+            cx.update(|_, cx| cx.set_global(Agents { found, looked_at }));
+            change(&view, cx, |ws, _, cx| read(ws.agent_items(None, cx)))
+        };
+        assert_eq!(look(&[], None, cx), ["Looking for agents\u{2026} (off)"]);
+        let now = Some(trunkr_ui::mono_ms());
+        assert_eq!(look(&[], now, cx), ["No agents found (off)", settings]);
+        let all = ["claude", "codex", "opencode", "gemini", "copilot"];
+        cx.update(|_, cx| {
+            crate::config::set_setting(cx, "defaultAgent", json!("codex"));
+            crate::config::set_setting(cx, "defaultClaudeAccountId", json!("w"));
+        });
+        change(&view, cx, |ws, _, cx| ws.launcher.reload(&cx.global::<AppConfig>().0.config));
+        let own = trunkr_core::own_login::OWN_LOGIN;
+        let rows = look(&all, now, cx);
+        assert_eq!(rows[0], format!("Codex [{own}]"));
+        assert_eq!(rows[1..3], ["Claude Code [Work]", "OpenCode"]);
+        assert_eq!(rows[3..], ["Gemini CLI", "GitHub Copilot", "--", settings]);
+        let start = change(&view, cx, |ws, _, cx| read(ws.start_agent_items(None, cx)));
+        assert_eq!(start[..3], rows[..3]);
+        assert_eq!(start[3..], ["More agents"]);
+
+        let limit = |pct| Limit { key: "five_hour".into(), pct, resets_at: None };
+        let read_now = |key: &str, pct| Candidate {
+            key: key.into(),
+            signed_in: true,
+            allowed: true,
+            identity: None,
+            has_provider: true,
+            usage: Some(Usage {
+                at: trunkr_core::clock::epoch_now_ms() as f64,
+                limits: vec![limit(pct)],
+                resets: Vec::new(),
+            }),
+        };
+        cx.update(|_, cx| plans_read(&[read_now("p", 60), read_now("claude:system", 100)], cx));
+        let list = |named, cx: &mut gpui::VisualTestContext| {
+            change(&view, cx, |ws, _, cx| ws.account_rows(find("claude"), named, None, cx))
+        };
+        let rows = list(false, cx);
+        let full = format!("{own} [full]");
+        assert_eq!(read(rows.clone()), ["Work", &full, "Play [40 % left]"]);
+        assert_eq!(read(list(true, cx))[0], "Claude Code \u{b7} Work");
+
+        // Each start notes the folder of its account; the agent's own login has none.
+        let under = |started: usize, cx: &mut gpui::VisualTestContext| {
+            crate::workspace::failover::tests::until(cx, "the agent", |_| {
+                two.starts.lock().unwrap().len() == started
+            });
+            two.starts.lock().unwrap().last().unwrap().profile.clone()
+        };
+        pick(rows.clone(), own, cx);
+        assert_eq!(under(1, cx), None);
+        pick(rows, "Play", cx);
+        assert!(under(2, cx).is_some_and(|folder| folder.ends_with("p")));
+        let row = change(&view, cx, |ws, _, cx| ws.agent_items(None, cx).swap_remove(1));
+        let MenuItem::Submenu { on_select: Some(usual), .. } = row else { panic!("no choice") };
+        cx.update(|window, cx| usual(window, cx));
+        assert!(under(3, cx).is_some_and(|folder| folder.ends_with("w")));
     }
 
     /// A worktree can be removed from the rows of a repository the user trusted, but for the

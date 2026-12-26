@@ -36,7 +36,7 @@ const LISTED_IN: Duration = Duration::from_secs(10);
 /// How many folders a refusal lists.
 const FOLDERS: usize = 20;
 /// The line of a message about what an agent opened without a click of the user's.
-pub(super) const BY_AGENT: &str = "An agent wants to show you this";
+pub(super) const BY_AGENT: &str = "An agent opened this";
 
 /// Where a pane's agent works, as its status says it.
 #[derive(Default)]
@@ -793,32 +793,26 @@ mod tests {
         assert_eq!(stands(&view, cx), (Some(0), None, own.clone()));
     }
 
-    /// In a worktree named after what its agent does the agent's row says who it is; its header
-    /// keeps the name, and another pane there moves nobody's.
+    /// In a worktree named after what its agent does the agent goes by that name in its row too, as
+    /// in its header, and another pane there by what it is.
     #[gpui::test]
-    fn a_row_does_not_say_its_worktrees_name_again(cx: &mut TestAppContext) {
+    fn an_agent_goes_by_one_name_also_in_a_worktree_of_that_name(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let [own, fix] = &folders(&root, ["shop", "fix"]);
         repository(&[own.clone(), fix.clone()], true, cx);
         let tabs = [(1, "Tab 1", fix), (2, "Tab 2", fix), (3, "Tab 3", own)];
         let tabs = tabs.map(|(pane, title, folder)| tab(pane, title, folder, None)).to_vec();
         let (view, cx) = window(shop(own), tabs, cx);
-        let rows = change(&view, cx, |ws, _, cx| {
+        change(&view, cx, |ws, _, cx| {
             ws.projects.kept.topic_mut(fix, WINDOWS).name = Some("Fix login".into());
             ws.refresh_projects(cx);
             ws.name_pane_by(1, "Fix login", "title", Some(SID));
             ws.name_pane_by(3, "Fix login", "user", None);
-            assert_eq!(ws.pane_label(1, cx), "Fix login");
-            let rows = [1, 2, 3].map(|pane| ws.row_label(pane, cx));
-            // The user's own word for the pane stands in its row, whatever it says.
-            ws.name_pane_by(1, "Login", "user", None);
-            ws.name_pane_by(1, "Fix login", "user", None);
-            assert_eq!(ws.row_label(1, cx), ("Fix login".into(), None));
-            rows
+            assert_eq!([1, 3].map(|pane| ws.pane_label(pane, cx)), ["Fix login"; 2]);
+            assert_eq!(ws.tab_label(0, cx), "Fix login");
+            // Nothing else there reads as it does: no number.
+            let shell = ws.pane_label(2, cx);
+            assert!(shell != "Fix login" && !shell.contains('('), "{shell}");
         });
-        let (named, other, elsewhere) = (&rows[0], &rows[1], &rows[2]);
-        assert_eq!(named.1.as_deref(), Some("Fix login"));
-        assert!(other.0.starts_with(&*named.0) && other.0 != named.0, "{rows:?}");
-        assert_eq!(elsewhere, &("Fix login".into(), None));
     }
 }

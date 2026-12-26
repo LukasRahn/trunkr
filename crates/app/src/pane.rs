@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementInputHandler, Entity,
@@ -20,7 +20,7 @@ use trunkr_core::agents::TitleRule;
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
-    model_switch_input, model_switch_sequence,
+    has_unsent, model_switch_input, model_switch_sequence,
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::command_name;
@@ -1278,6 +1278,11 @@ impl TerminalView {
         self.draft.get()
     }
 
+    /// Whether such words still stand in Claude's prompt: they end with the pane.
+    pub fn has_unsent(&self) -> bool {
+        self.has_draft() && has_unsent(&self.terminal.screen_rows())
+    }
+
     #[cfg(test)]
     pub fn set_draft(&self, draft: bool) {
         self.draft.set(draft);
@@ -1356,12 +1361,8 @@ impl TerminalView {
     /// sets the window's title.
     #[cfg(test)]
     pub(crate) fn hear(&mut self, report: &str, title: &str, cx: &mut Context<Self>) {
-        if let Some(program::Report::Status(info)) = program::parse(report)
-            && let Some(info) = program_status(*info, self.pulse.as_ref())
-        {
-            self.program_says(info, cx);
-        }
-        self.feed_output(format!("\x1b]0;{title}\x07").as_bytes());
+        self.feed_output(format!("\x1b]7501;{report}\x1b\\\x1b]0;{title}\x07").as_bytes());
+        self.take_program(cx);
         self.take_title(cx);
     }
 
@@ -1388,6 +1389,13 @@ impl TerminalView {
     pub fn since(&self, state: AgentState) -> Option<u64> {
         let told = self.terminal.state_since().filter(|&(shown, _)| shown == state);
         told.map(|(_, since)| since)
+    }
+
+    /// When the last turn began of the agent whose status is `info`, as it came out of the terminal: on
+    /// a busy computer that is read long after.
+    pub fn turn_began(&self, info: &PulseInfo) -> Option<SystemTime> {
+        let began = self.terminal.worked_since(info.agent == Agent::Codex)?;
+        Some(SystemTime::UNIX_EPOCH + Duration::from_millis(began))
     }
 
     /// The Pulse lines the shell printed since the last batch, each a status in turn. With Pulse

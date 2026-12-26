@@ -20,7 +20,7 @@ pub(super) fn accounts(agent: &str, cx: &App) -> Vec<Value> {
 }
 
 /// Whether an account can be called `name` beside those of `list` and the agent's own login; else why not.
-fn check_name(name: &str, list: &[Value]) -> Result<(), String> {
+pub(super) fn check_name(name: &str, list: &[Value]) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a name".into());

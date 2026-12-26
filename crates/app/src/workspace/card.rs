@@ -755,7 +755,7 @@ impl Workspace {
             items.extend([MenuItem::item(label, again), MenuItem::Separator]);
         }
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
-        // Nor has it the header field a rename types into.
+        // Its header there takes no name either, only its row here does.
         let detached = self.detached.panes.contains_key(&pane);
         if detached {
             items.push(MenuItem::item(
@@ -766,7 +766,7 @@ impl Workspace {
         // A browser pane's title is the page's, and only a terminal tears off into a window of its
         // own.
         let terminal = self.panes.contains_key(&pane);
-        if terminal && !detached {
+        if terminal && (in_row || !detached) {
             let this = this.clone();
             let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));
@@ -860,9 +860,9 @@ impl Workspace {
         if let Some(agent) = self.agent_of(pane, cx)
             && let Some(value) = self.account_value(pane, cx)
         {
-            let list = self.account_list(pane, cx);
             let label = format!("{} account", agent.name.trim_end_matches(" Code"));
-            restarts.push(MenuItem::submenu(label, list).right(tag_text(&value)));
+            let row = self.account_menu(label, agent.id, pane, cx);
+            restarts.push(row.right(tag_text(&value)));
         }
         if let Some(value) = self.connection_value(pane) {
             let list = self.connection_list(pane, cx);

@@ -515,7 +515,7 @@ pub(super) fn render_ssh_ended(
     let message =
         div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.text)).child(look.message);
     let said = div().max_w(px(480.0)).text_center().child(match look.detail {
-        Some(detail) => Tip::new(("ssh-why", id), detail, message).into_any_element(),
+        Some(detail) => Tip::new(("ssh-why", id), detail, message).above().into_any_element(),
         None => message.into_any_element(),
     });
     let overlay = div()

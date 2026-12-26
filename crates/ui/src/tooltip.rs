@@ -255,8 +255,7 @@ pub struct Tip {
     said: Said,
     child: AnyElement,
     style: StyleRefinement,
-    cut: bool,
-    column: Option<Column>,
+    how: How,
     chrome: Option<ChromeTheme>,
 }
 
@@ -295,7 +294,7 @@ impl Tip {
 
     fn says(id: ElementId, said: Said, child: AnyElement) -> Self {
         let style = StyleRefinement::default();
-        Tip { id, said, child, style, cut: false, column: None, chrome: None }
+        Tip { id, said, child, style, how: How::default(), chrome: None }
     }
 
     /// Draws the tooltip in `t`, not the window's chrome (#815, as [`InfoTip::chrome`]).
@@ -307,14 +306,20 @@ impl Tip {
     /// The tooltip stands beside `column` (where the list its element is in was drawn), level with
     /// the element, so it covers none of the rows.
     pub fn beside(mut self, column: &Rc<Cell<Bounds<Pixels>>>) -> Self {
-        self.column = Some(column.clone());
+        self.how.column = Some(column.clone());
+        self
+    }
+
+    /// The tooltip stands above the element, clear of what is under it.
+    pub fn above(mut self) -> Self {
+        self.how.above = true;
         self
     }
 
     /// Shows only while the text does not fit: the child is the tip's text, cut with "…" by this
     /// box (see [`cut_text`]).
     pub fn when_cut(mut self) -> Self {
-        self.cut = true;
+        self.how.cut = true;
         self
     }
 }
@@ -351,14 +356,7 @@ impl RenderOnce for Tip {
                 click_state.update(cx, |s, _| s.clock.escape());
                 cx.notify(view);
             })
-            .child(reporter(
-                self.id.clone(),
-                self.said,
-                state,
-                false,
-                How { cut: self.cut, column: self.column, above: false },
-                self.chrome,
-            ));
+            .child(reporter(self.id.clone(), self.said, state, false, self.how, self.chrome));
         let mut wrapper = div();
         *wrapper.style() = self.style;
         wrapper.id(self.id.clone()).relative().child(self.child).child(over)

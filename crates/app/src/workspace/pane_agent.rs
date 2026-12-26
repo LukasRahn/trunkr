@@ -21,7 +21,7 @@ use crate::pane::{LIST_AGE, TerminalView, lately};
 use crate::servers;
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
-/// the user is in. Under `account`, else the one its new panes get.
+/// the user is in. Under `account` (`""`: the agent's own login), else the one its new panes get.
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct NewAgent {
@@ -202,7 +202,7 @@ impl Workspace {
         };
         let folder = place.as_ref().map(|at| PathBuf::from(&at.folder));
         let folder = folder.or_else(|| Some(self.panes.get(&self.active)?.cwd.clone()));
-        let account = action.account.clone().or_else(|| self.launcher.default_account(def.id));
+        let account = self.account_to_start(def, action.account.as_deref());
         let folder = folder.unwrap_or_default();
         let launch = self.launcher.agent_launch(def, account.as_deref(), &folder);
         self.open_tab_at(launch, place, window, cx);

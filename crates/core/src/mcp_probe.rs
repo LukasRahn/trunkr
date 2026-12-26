@@ -146,11 +146,34 @@ pub enum Verdict {
     Refused(Option<String>),
     /// It did not: why.
     Failed(String),
+    /// Its program could not be started.
+    NoStart {
+        why: String,
+        /// The system's own words, in the language of the system.
+        said: String,
+    },
 }
 
 impl Verdict {
     pub fn ok(&self) -> bool {
-        !matches!(self, Verdict::Failed(_) | Verdict::Refused(_))
+        !matches!(self, Verdict::Failed(_) | Verdict::Refused(_) | Verdict::NoStart { .. })
+    }
+
+    /// Program `name`, which `e` is said of.
+    pub fn no_start(name: &str, e: &std::io::Error) -> Verdict {
+        let why = match e.kind() {
+            std::io::ErrorKind::NotFound => not_found(name),
+            _ => format!("Could not start {name}"),
+        };
+        Verdict::NoStart { why, said: one_line(&e.to_string()) }
+    }
+
+    /// What there is to say besides its line, for a tooltip.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Verdict::NoStart { said, .. } => Some(said),
+            _ => None,
+        }
     }
 
     /// The row's line.
@@ -163,9 +186,14 @@ impl Verdict {
             Verdict::Answers => "Answers".into(),
             Verdict::SignIn => "Needs sign-in".into(),
             Verdict::Refused(_) => "Refuses the stored key".into(),
-            Verdict::Failed(why) => why.clone(),
+            Verdict::Failed(why) | Verdict::NoStart { why, .. } => why.clone(),
         }
     }
+}
+
+/// Program `name` is not on this computer.
+pub fn not_found(name: &str) -> String {
+    format!("Program not found: {name}")
 }
 
 /// Why a program's test ended without its tools: `said` is the last the app heard of it (its
@@ -192,6 +220,7 @@ pub fn address_verdict(status: u16) -> Verdict {
         401 | 403 => Verdict::SignIn,
         // It is there and speaks HTTP; what it thinks of a request without a session is its own.
         200..=299 | 400 | 405 | 406 => Verdict::Answers,
+        404 => Verdict::Failed("Nothing at this address (404). Check the path.".into()),
         other => Verdict::Failed(format!("Answers with an error (HTTP {other})")),
     }
 }
@@ -298,7 +327,13 @@ mod tests {
         assert_eq!(address_verdict(401), Verdict::SignIn);
         assert_eq!(address_verdict(403), Verdict::SignIn);
         assert_eq!(address_verdict(0).line(), "No answer");
-        assert_eq!(address_verdict(404).line(), "Answers with an error (HTTP 404)");
+        // What the system says of a program is in the system's language: only a tooltip has it.
+        let away = std::io::Error::new(std::io::ErrorKind::NotFound, "Pfad nicht gefunden");
+        let away = Verdict::no_start("srv", &away);
+        assert_eq!((away.line().as_str(), away.ok()), ("Program not found: srv", false));
+        assert_eq!(away.detail(), Some("Pfad nicht gefunden"));
+        let nothing = "Nothing at this address (404). Check the path.";
+        assert_eq!(address_verdict(404).line(), nothing);
         assert_eq!(address_verdict(502).line(), "Answers with an error (HTTP 502)");
         assert!(Verdict::SignIn.ok() && Verdict::Answers.ok() && !address_verdict(0).ok());
     }

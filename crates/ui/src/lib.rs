@@ -49,8 +49,8 @@ pub use button::{Button, ButtonVariant, IconButton, IconKind, Pressable, Pressed
 pub use checkbox::Checkbox;
 pub use dialog::{
     CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
-    PromptContent, PromptOptions, Validate, agree, agree_later, confirm, open_card, open_dialog,
-    open_dialog_handle, open_work, prompt,
+    OneField, PromptOptions, Validate, agree, agree_later, confirm, one_field, open_card,
+    open_dialog, open_dialog_handle, open_work, prompt, prompt_saying,
 };
 pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_at, flash_by, flash_refused, flash_result};
@@ -70,7 +70,7 @@ pub use popup::{Place, Popup};
 pub use problem::Problem;
 pub use read_text::ReadText;
 pub use scroll::{
-    GUTTER, ScrollArea, UniformScroll, offset_for_thumb, page, show_row, thumb_metrics,
+    GUTTER, ScrollArea, UniformScroll, offset_for_thumb, read_on, show_row, thumb_metrics,
 };
 pub use segmented::{Segmented, segmented};
 pub use select::{OptionLine, Select, SelectEvent, step, typeahead_char};

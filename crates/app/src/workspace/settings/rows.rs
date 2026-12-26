@@ -187,6 +187,12 @@ impl From<&'static str> for Line {
     }
 }
 
+impl From<String> for Line {
+    fn from(text: String) -> Self {
+        Line { text: text.into(), wrong: false, why: None }
+    }
+}
+
 impl Line {
     pub(super) fn wrong(text: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
         Line { text: text.into(), wrong: true, why: Some(why.into()) }
@@ -195,11 +201,12 @@ impl Line {
 
 /// A label with its ⓘ, and its line under it.
 pub(super) fn label_block(
-    label: &'static str,
+    label: impl Into<SharedString>,
     line: Option<impl Into<Line>>,
     info: Option<(&'static str, &'static str)>,
     t: &ChromeTheme,
 ) -> Div {
+    let label = label.into();
     // A click on the ⓘ is for its tip, not for a row that toggles on a click (#610).
     let tip = info.map(|(id, text)| {
         let stop = |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
@@ -213,7 +220,7 @@ pub(super) fn label_block(
         .items_center()
         .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text))
-        .child(label)
+        .child(label.clone())
         .children(tip);
     // Too narrow for it beside the control, the line ends in "…" and shows whole on hover (#960).
     let line = line.map(Into::into).map(|Line { text, wrong, why }| {
@@ -235,18 +242,19 @@ pub(super) fn label_block(
 
 /// `label` on the left, `ctrl` on the right.
 pub(in crate::workspace) fn row(
-    label: &'static str,
+    label: impl Into<SharedString>,
     line: Option<impl Into<Line>>,
     info: Option<(&'static str, &'static str)>,
     ctrl: impl IntoElement,
     t: &ChromeTheme,
 ) -> AnyElement {
+    let label = label.into();
     let name = info.map(|(id, _)| id);
     row_box()
         .when_some(name, trunkr_ui::explained_row)
         .justify_between()
         .gap(px(tokens::SPACE_XL))
-        .child(label_block(label, line, info, t))
+        .child(label_block(label.clone(), line, info, t))
         .child(
             div()
                 .flex_none()

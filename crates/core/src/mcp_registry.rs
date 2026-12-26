@@ -566,7 +566,7 @@ mod tests {
             (false, false, "https://api.2kw.ai")
         );
         // It installs like any entry: the key is asked for, and kept apart.
-        assert_eq!(plan(&found, &[]), Err("AI_2KW_API_KEY is needed.".into()));
+        assert_eq!(plan(&found, &[]).unwrap_err().why, "AI_2KW_API_KEY is needed.");
         let typed = [("AI_2KW_API_KEY".to_owned(), "sk-1".to_owned())];
         let Planned::Program { secrets, env, .. } = plan(&found, &typed).unwrap() else { panic!() };
         assert_eq!(secrets, [("AI_2KW_API_KEY".to_owned(), "sk-1".to_owned())]);

@@ -95,7 +95,9 @@ impl Workspace {
     }
 
     pub(super) fn with_list_keys(&self, list: Div, cx: &mut Context<Self>) -> Div {
-        list.track_focus(&self.sidebar.keys.focus).on_key_down(cx.listener(Self::list_key))
+        list.track_focus(&self.sidebar.keys.focus)
+            .on_key_down(cx.listener(Self::list_key))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sidebar.by_hand.set(true)))
     }
 
     /// The list's ring comes and goes with the keyboard.
@@ -160,6 +162,7 @@ impl Workspace {
             return;
         }
         cx.stop_propagation();
+        self.sidebar.by_hand.set(true);
         if key == RowKey::Leave {
             return self.keys_home(window, cx);
         }
@@ -269,9 +272,8 @@ impl Workspace {
 
     fn rename_row(&mut self, row: &RowIs, window: &mut Window, cx: &mut Context<Self>) {
         match row {
-            RowIs::Place(RowMenu::Project(id)) | RowIs::Saved(id) => {
-                self.ask_rename_entry(id, window, cx)
-            }
+            RowIs::Place(RowMenu::Project(id)) => self.ask_rename_project(id, window, cx),
+            RowIs::Saved(id) => self.ask_rename_saved(id, window, cx),
             RowIs::Place(RowMenu::Checkout(_, folder)) => {
                 self.ask_rename_checkout(folder, window, cx)
             }

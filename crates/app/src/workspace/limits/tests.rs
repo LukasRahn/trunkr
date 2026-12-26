@@ -243,6 +243,48 @@ fn codexs_own_file_says_what_ended_its_turn(cx: &mut TestAppContext) {
     assert!(!is_full("codex:system", cx), "it works there again");
 }
 
+/// On a busy computer a pane's output is read late: a turn counts from when Codex said that it began,
+/// and one that was over by then is looked up all the same.
+#[gpui::test]
+fn a_codex_that_is_heard_late_stands_at_its_limit(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    let pane = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
+    let says = |report: &str, title: &str, cx: &mut Cx| {
+        let output = format!("\x1b]7501;{report}\x1b\\\x1b]0;{title}\x07");
+        cx.update(|_, cx| pane.read(cx).feed_output(output.as_bytes()));
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let forget = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().pulse.forget_told())
+        })
+    };
+    says("state=working", "\u{2819} shop", cx);
+    let late = SystemTime::now();
+    hears(&view, "state=working", "\u{2819} shop", cx);
+    let began = cx.update(|_, cx| view.read(cx).panes[&2].agent.codex_began);
+    assert!(began.is_some_and(|began| began < late), "it began as it was read");
+    let file = begin(THREAD, &home, &two.work);
+    end(&file, None);
+    forget(cx);
+    hears(&view, "state=done", "shop", cx);
+    assert_eq!(state(&view, cx), Some(AgentState::Done));
+
+    let (until, resets) = reset(2);
+    says("state=working", "\u{2819} shop", cx);
+    end(&file, Some(until));
+    forget(cx);
+    hears(&view, "state=error", "shop", cx);
+    let said = format!("Limit reached. {resets}");
+    assert_eq!(lines(&view, cx).first(), Some(&said), "not that it stopped with an error");
+    assert!(is_full("codex:system", cx));
+    // Another word of its rest is no turn.
+    let looks = cx.update(|_, cx| view.read(cx).panes[&2].limit.looks);
+    hears(&view, "state=idle", "shop", cx);
+    assert_eq!(cx.update(|_, cx| view.read(cx).panes[&2].limit.looks), looks);
+}
+
 /// Of two Codex in one folder nobody can tell which is in the pane: only that their account is full.
 #[gpui::test]
 fn a_limit_of_one_of_several_codex_holds_no_pane(cx: &mut TestAppContext) {

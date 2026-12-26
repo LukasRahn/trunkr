@@ -1879,6 +1879,79 @@ fn the_keys_go_into_a_submenu_and_back(cx: &mut TestAppContext) {
     assert_eq!(picked.get(), 2, "the keys were not at the first of the late rows");
 }
 
+/// WHEN a submenu's row is a choice of its own THEN a click or Enter takes it, and Right opens its
+/// list, whose mark stays where it is as the rows come anew.
+#[gpui::test]
+fn a_submenus_row_can_be_a_choice(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let at = point(px(200.0), px(100.0));
+    let ran: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let answer: Rc<RefCell<Option<SubmenuHandle>>> = Rc::default();
+    let usual = || {
+        let (ran, asked) = (ran.clone(), answer.clone());
+        let list = MenuItem::submenu_lazy("Agent", move |handle, _, _| {
+            asked.replace(Some(handle));
+        });
+        vec![list.chooses(move |_, _| ran.borrow_mut().push("the usual one"))]
+    };
+    open_at(cx, at, usual());
+    keys(cx, "down enter");
+    assert_eq!(ran.take(), ["the usual one"]);
+    assert!(cx.debug_bounds("menu").is_none(), "the menu stayed open");
+    open_at(cx, at, usual());
+    let row = bounds(cx, "menu-row-0").center();
+    click(cx, row);
+    assert_eq!(ran.take(), ["the usual one"]);
+    assert!(cx.debug_bounds("menu").is_none(), "the menu stayed open");
+
+    open_at(cx, at, usual());
+    keys(cx, "right");
+    let handle = answer.take().expect("its rows were not asked for");
+    let rows = |cx: &mut VisualTestContext| {
+        let rows = vec![noting(&ran, "Work"), noting(&ran, "Play"), noting(&ran, "Home")];
+        cx.update(|window, cx| handle.ready(rows, window, cx));
+        frame(cx);
+    };
+    rows(cx);
+    keys(cx, "down");
+    rows(cx);
+    keys(cx, "enter");
+    assert_eq!(ran.take(), ["Play"], "the mark moved as the rows came again");
+}
+
+/// WHEN a dialog has more than fits THEN Page Up, Page Down, Home and End read on in it.
+#[gpui::test]
+fn a_long_dialog_is_read_with_the_keyboard(cx: &mut TestAppContext) {
+    struct Long;
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().h(px(4000.0)).debug_selector(|| "long".into())
+        }
+    }
+    let (_, cx) = setup(cx);
+    cx.update(|window, cx| {
+        let mut opts =
+            DialogOptions::new("News", vec![Choice::new("Got it", ChoiceKind::Primary, ())]);
+        opts.content = Some(cx.new(|_| Long).into());
+        open_dialog(window, cx, opts, |_, _, _| {});
+    });
+    frame(cx);
+    let top = |cx: &mut VisualTestContext, strokes: &str| {
+        keys(cx, strokes);
+        bounds(cx, "long").top()
+    };
+    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.0);
+    let start = top(cx, "home");
+    let page = top(cx, "pagedown");
+    assert!(page < start, "Page Down did nothing");
+    assert!(top(cx, "pagedown") < page);
+    assert!(near(top(cx, "pageup"), page), "Page Up is not the way back");
+    let end = top(cx, "end");
+    assert!(end < page, "End did nothing");
+    assert!(near(top(cx, "pagedown"), end), "End is not the end");
+    assert!(near(top(cx, "home"), start), "Home is not the beginning");
+}
+
 /// A button that opens a menu where the pointer is, as every opener asks for it.
 struct KeyButton {
     overlay: Entity<OverlayHost>,

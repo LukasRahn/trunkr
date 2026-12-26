@@ -74,6 +74,11 @@ impl Places {
     }
 }
 
+/// The file `agent` reads its servers from, as a line names it.
+pub fn shown(cx: &App, agent: &str) -> Option<String> {
+    Some(places(cx)?.shown(trunkr_core::mcp_targets::file_of(agent)?))
+}
+
 /// The user's yes for `agent`'s file.
 pub fn allowed(cx: &App, agent: &str) -> bool {
     let list = crate::config::settings(cx).and_then(|s| s.get(ALLOWED_KEY)?.as_array());
