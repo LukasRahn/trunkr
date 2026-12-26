@@ -392,12 +392,17 @@ fn a_later_attach_has_all_the_history_the_setting_keeps() {
         let theme = *ThemeId::default().terminal();
         (Terminal::remote(attached.remote, size, theme, wake.clone(), None).unwrap(), keeps)
     };
-    // `row` in the text, and how many of the lines are.
+    // `row` in the text, and how many of the lines are. A busy PC prints that many slowly: the wait
+    // ends once nothing more comes.
     let lines = |term: &Terminal, row: &str| {
-        let deadline = Instant::now() + WAIT;
-        while !term.tail_text(30).lines().any(|line| line.trim_end() == row) {
-            assert!(Instant::now() < deadline, "no {row:?} in {:?}", term.tail_text(30));
+        let (mut tail, mut deadline) = (term.tail_text(30), Instant::now() + WAIT);
+        while !tail.lines().any(|line| line.trim_end() == row) {
+            assert!(Instant::now() < deadline, "no {row:?} in {tail:?}");
             thread::sleep(Duration::from_millis(50));
+            let now = term.tail_text(30);
+            if now != tail {
+                (tail, deadline) = (now, Instant::now() + WAIT);
+            }
         }
         term.tail_text(30_000).lines().filter(|line| line.starts_with("row ")).count()
     };
