@@ -6,6 +6,9 @@ use serde_json::{Map, Value};
 /// The longest path a server's folder may have, in bytes.
 const MAX_FOLDER: usize = 4096;
 
+/// What [`ServerPlace::text`] starts with.
+const THERE: &str = "ssh:";
+
 /// A folder on a server, as a project's entry names it: `profile` is an SSH profile's id. It may
 /// have arrived by a sync, so it is only ever made by a check of the folder ([`folder_ok`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -17,8 +20,23 @@ pub struct ServerPlace {
 impl ServerPlace {
     /// `folder` on the server of `profile`. `None`: no profile, or a folder that cannot be one.
     pub fn new(profile: &str, folder: &str) -> Option<ServerPlace> {
-        (!profile.is_empty() && folder_ok(folder))
+        // Of a `:/` in it nobody could tell where the folder begins ([`ServerPlace::text`]).
+        (!profile.is_empty() && !profile.contains(":/") && folder_ok(folder))
             .then(|| ServerPlace { profile: profile.into(), folder: folder.into() })
+    }
+
+    /// The place as one text, which stands wherever a project's or a checkout's folder does. It is
+    /// no path of this device, so whatever takes it for one finds nothing here, never the wrong
+    /// folder.
+    pub fn text(&self) -> String {
+        format!("{THERE}{}:{}", self.profile, self.folder)
+    }
+
+    /// The place [`ServerPlace::text`] wrote; `None`: a folder of this device.
+    pub fn of_text(text: &str) -> Option<ServerPlace> {
+        let rest = text.strip_prefix(THERE)?;
+        let at = rest.find(":/")?;
+        ServerPlace::new(&rest[..at], &rest[at + 1..])
     }
 
     /// The `server` of a project's entry.
@@ -99,6 +117,19 @@ mod tests {
         let tree = place.at("/srv/api.worktrees/x").unwrap();
         assert_eq!((tree.profile.as_str(), tree.folder.as_str()), ("p1", "/srv/api.worktrees/x"));
         assert_eq!(place.at("../x"), None);
+    }
+
+    /// The text stands where a folder does.
+    #[test]
+    fn a_place_goes_through_its_text() {
+        for folder in ["/", "/srv/api", "/home/me/a:/b", "/home/Me/a\\b"] {
+            let place = ServerPlace::new("p1", folder).unwrap();
+            assert_eq!(ServerPlace::of_text(&place.text()), Some(place), "{folder}");
+        }
+        for here in ["", "/srv/api", "C:\\srv\\api", "ssh:p1", "ssh::/srv", "ssh:p1:/a/../b"] {
+            assert_eq!(ServerPlace::of_text(here), None, "{here}");
+        }
+        assert_eq!(ServerPlace::new("a:/b", "/srv"), None);
     }
 
     /// The text ssh gets holds only what every login shell reads the same way, and nothing of the

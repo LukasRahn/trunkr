@@ -1,11 +1,14 @@
 //! The right panel's Files tab: the active workspace's folder as a tree that reads a folder level
 //! when it opens, file operations on its rows' menu, and the file a click opens, as a document over
 //! the panes ([`doc`]). The folder comes from the workspace id, never from the view: its root on
-//! this device, or a folder picked here in the system's dialog for the session. Every file
-//! operation is `trunkr_core::workspace_files`', behind its guards, and runs off the UI thread: a
-//! big folder deleted or a slow share stalls no window. While the panel shows or a file is open,
-//! the folder and the file are looked at again every two seconds, and an open file with nothing
-//! unsaved follows the disk.
+//! this device, a folder picked here in the system's dialog for the session, or one on a server.
+//! Every file operation is one of [`Files`], behind its guards, and runs off the UI thread: a big
+//! folder deleted or a slow share stalls no window. While the panel shows or a file is open, the
+//! folder and the file are looked at again every two seconds, on a server every ten, and an open
+//! file with nothing unsaved follows the disk.
+//!
+//! A server's files are there while its connection stands ([`servers::link`]): the panel then asks
+//! for them once it shows ([`Reach`]). What was read stays while a lost connection is tried again.
 
 pub(crate) mod doc;
 
@@ -13,27 +16,31 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
     FocusHandle, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
     ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::FileStamp;
-use trunkr_core::workspace_files::{
-    FileError, FileList, FileText, create_file, create_folder, delete, files_root, list_dir,
-    on_disk, read_file, rename, safe_resolve, safe_resolve_real,
-};
+use trunkr_core::home::inside;
+use trunkr_core::server_place::ServerPlace;
+use trunkr_core::sftp::{posix_join, visible_name};
+use trunkr_core::workspace_files::{FileError, FileList, FileText, files_root, safe_resolve};
+use trunkr_sftp::{Files, Fs};
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
-    Problem, PromptOptions, ScrollArea, Tip, chrome, confirm, hsla, open_dialog, open_menu, prompt,
+    Button, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
+    Problem, PromptOptions, ScrollArea, Size, Tip, chrome, confirm, cut_text, flash_refused, hsla,
+    open_dialog, open_menu, prompt,
 };
 
 use crate::config::AppConfig;
 use crate::editor_dialogs::{ask_discard, unreadable};
+use crate::git_panel::{Help, Off, PATIENCE, middle, off_line, running};
 use crate::icons;
+use crate::servers::{self, Link, Reached, Servers};
 use crate::workspace::Message;
 use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
@@ -70,6 +77,103 @@ fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
 
+/// The Files key of a project's or a checkout's folder: of one on a server its
+/// [`ServerPlace::text`], else its [`pane_folder_key`].
+pub fn folder_key(folder: &str) -> Option<String> {
+    match ServerPlace::of_text(folder) {
+        Some(place) => Some(place.text()),
+        None => pane_folder_key(Path::new(folder)),
+    }
+}
+
+/// A folder the panel shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Root {
+    Here(PathBuf),
+    There(ServerPlace),
+}
+
+impl Root {
+    fn is_there(&self) -> bool {
+        matches!(self, Root::There(_))
+    }
+
+    /// The folder, or its entry `rel`, as its own system writes it.
+    fn path(&self, rel: &str) -> String {
+        match self {
+            Root::Here(root) => {
+                let path = safe_resolve(root, rel).filter(|_| !rel.is_empty());
+                path.as_ref().unwrap_or(root).to_string_lossy().into_owned()
+            }
+            Root::There(at) if rel.is_empty() => at.folder.clone(),
+            Root::There(at) => posix_join(&at.folder, rel),
+        }
+    }
+
+    /// Its last part.
+    fn name(&self) -> Option<String> {
+        match self {
+            Root::Here(root) => root.file_name().map(|name| name.to_string_lossy().into_owned()),
+            Root::There(at) => {
+                at.folder.rsplit('/').find(|part| !part.is_empty()).map(str::to_owned)
+            }
+        }
+    }
+
+    /// Whether its entry `rel` lies in `folder`, which may be a [`ServerPlace::text`].
+    fn is_in(&self, rel: &str, folder: &str) -> bool {
+        match (self, ServerPlace::of_text(folder)) {
+            (Root::Here(_), None) => inside(&self.path(rel), folder, cfg!(windows)),
+            (Root::There(at), Some(of)) => {
+                at.profile == of.profile && below(&self.path(rel), &of.folder).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// How often it is looked at again.
+    fn every(&self) -> Duration {
+        if self.is_there() { POLL_THERE } else { POLL }
+    }
+}
+
+/// `path` of a server from its folder `folder`. `None`: it is not below it.
+fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    path.strip_prefix(folder.trim_end_matches('/'))?.strip_prefix('/')
+}
+
+/// The way to the files of a server's folder.
+#[derive(Default)]
+enum Reach {
+    /// Nothing asked for it yet, or it is gone.
+    #[default]
+    Closed,
+    Opening {
+        _waits: Task<()>,
+    },
+    Open(Arc<dyn Fs>),
+    /// Why there is none.
+    Failed(String),
+}
+
+/// Where the caret goes in a file that opens.
+#[derive(Clone, Copy, Debug)]
+enum Spot {
+    /// A line and a column, from 1.
+    At(u32, Option<u32>),
+    /// The first mark of a conflict.
+    Mark,
+}
+
+impl Spot {
+    fn show(self, doc: &mut FileDoc, cx: &mut Context<FileDoc>) {
+        match self {
+            Spot::At(line, col) => doc.go_to(line, col, cx),
+            Spot::Mark => doc.go_to_mark(cx),
+        }
+    }
+}
+
 /// How tall a row of the tree is, what it keeps free at the panel's edges, how much further in each
 /// level begins, and the side of a folder's chevron.
 const ROW: f32 = 30.0;
@@ -81,6 +185,10 @@ const FOLD: f32 = 14.0;
 // shortcut: a poll of the open folders, not a file system watcher (none is in Cargo.lock); a
 // watcher once trees get deep enough for the listing to cost.
 const POLL: Duration = Duration::from_secs(2);
+/// The same on a server.
+const POLL_THERE: Duration = Duration::from_secs(10);
+/// How long the way to a server's files must have stood to be opened again at once.
+const STOOD: Duration = Duration::from_secs(5);
 
 /// The tree's notes: one short line each, the rest in their tooltip ([`note_tip`]).
 /// A plain tab's pane with no folder here (#485): an SSH pane, a browser pane.
@@ -179,7 +287,8 @@ fn tidy_rel_path(value: &str) -> String {
 }
 
 /// What is wrong with a typed path (`validateRelPath`); the file operations check it again.
-fn check_rel_path(value: &str) -> Result<(), SharedString> {
+/// `there`: it is one of a server, which has fewer rules for a name.
+fn check_rel_path(value: &str, there: bool) -> Result<(), SharedString> {
     if tidy_rel_path(value).is_empty() {
         return Err("Enter a name".into());
     }
@@ -189,7 +298,10 @@ fn check_rel_path(value: &str) -> Result<(), SharedString> {
     if value.split(['/', '\\']).any(|part| part == "..") {
         return Err("Path can’t contain “..”".into());
     }
-    if value.contains([':', '*', '?', '"', '<', '>', '|']) {
+    if there && value.contains('\\') {
+        return Err("Use / between folders".into());
+    }
+    if !there && value.contains([':', '*', '?', '"', '<', '>', '|']) {
         return Err("Path contains invalid characters".into());
     }
     Ok(())
@@ -219,9 +331,9 @@ enum Leave {
 /// What a poll reads off the UI thread: the open folders, and the open file if it changed.
 struct Look {
     generation: u64,
-    root: PathBuf,
+    files: Files,
     dirs: Vec<String>,
-    file: Option<(PathBuf, String, FileStamp)>,
+    file: Option<(String, FileStamp)>,
 }
 
 struct Seen {
@@ -229,30 +341,30 @@ struct Seen {
     listings: Vec<(String, Option<FileList>)>,
     /// The open file read anew, with the version the editor showed when the poll looked.
     file: Option<(String, FileStamp, FileText)>,
+    /// The way to the server's files broke: what was read says nothing.
+    lost: bool,
 }
 
 impl Look {
     fn run(self) -> Seen {
-        let listings = read_levels(&self.root, self.dirs);
+        let files = self.files;
+        let read = |dir: String| {
+            let list = files.list(&dir);
+            (dir, list)
+        };
+        let listings = self.dirs.into_iter().map(read).collect();
         // The file is read only when its version moved.
-        let file = self.file.and_then(|(root, path, seen)| {
-            let abs = on_disk(&safe_resolve_real(&root, &path)?);
-            let now = std::fs::metadata(abs).ok().map(|m| FileStamp::of(&m))?;
-            (now != seen).then(|| read_file(&root, &path).ok()).flatten().map(|f| (path, seen, f))
+        let file = self.file.and_then(|(path, seen)| {
+            let moved = files.stamp(&path)? != seen;
+            let file = moved.then(|| files.read(&path).ok()).flatten()?;
+            Some((path, seen, file))
         });
-        Seen { generation: self.generation, listings, file }
+        Seen { generation: self.generation, listings, file, lost: files.closed() }
     }
 }
 
-/// Each of `dirs` as it is now under `root`.
-fn read_levels(root: &Path, dirs: Vec<String>) -> Vec<(String, Option<FileList>)> {
-    dirs.into_iter()
-        .map(|dir| {
-            let list = list_dir(root, &dir);
-            (dir, list)
-        })
-        .collect()
-}
+/// Said of a file git names.
+pub(crate) const OUTSIDE: &str = "It is outside the folder Files shows";
 
 /// An action asked for in one folder, answered while the panel shows another.
 const FOLDER_CHANGED: &str = "The folder changed: nothing done";
@@ -262,9 +374,15 @@ pub struct FilesPanel {
     name: Option<String>,
     /// The folder shown: the workspace's own on this device or one picked here; `None` without
     /// a saved workspace, or with one whose folder this device does not know.
-    root: Option<PathBuf>,
+    root: Option<Root>,
     /// The workspace's own folder here, to tell a picked one from it (⌂).
-    home: Option<PathBuf>,
+    home: Option<Root>,
+    /// The way to the files, of a folder on a server.
+    reach: Reach,
+    /// When that opened last.
+    reached: Option<Instant>,
+    /// The first read of a server's folder takes longer than a moment.
+    slow: bool,
     listings: HashMap<String, Option<FileList>>,
     expanded: HashSet<String>,
     /// Bumped with every new folder and every change made here: a read started before it is
@@ -272,6 +390,8 @@ pub struct FilesPanel {
     generation: u64,
     /// Bumped with every file asked to open and every new folder: an older read is dropped.
     load_seq: u64,
+    /// The file that is being read to open.
+    loading: Option<String>,
     /// Held by each create, rename and delete while it runs, so a second one (the same big folder
     /// deleted again) meets the disk the first one left.
     // shortcut: one lock for all of them; a rename waits behind a long delete elsewhere.
@@ -326,10 +446,14 @@ impl FilesPanel {
             name: None,
             root: None,
             home: None,
+            reach: Reach::Closed,
+            reached: None,
+            slow: false,
             listings: HashMap::new(),
             expanded: HashSet::new(),
             generation: 0,
             load_seq: 0,
+            loading: None,
             ops: Arc::default(),
             switch_gen: 0,
             shown: false,
@@ -343,12 +467,132 @@ impl FilesPanel {
     }
 
     /// The folder workspace `id` shows here, and its own folder without a picked one.
-    fn roots(&self, id: &str, cx: &App) -> (Option<PathBuf>, Option<PathBuf>) {
+    fn roots(&self, id: &str, cx: &App) -> (Option<Root>, Option<Root>) {
+        if let Some(there) = ServerPlace::of_text(id).map(Root::There) {
+            return (Some(there.clone()), Some(there));
+        }
         let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else {
             return (None, None);
         };
         let own = files_root(config, id, &HashMap::new()).or_else(|| pane_folder(id));
-        (effective_root(id, cx), own)
+        (effective_root(id, cx).map(Root::Here), own.map(Root::Here))
+    }
+
+    /// The files of the folder shown. `None`: there is no folder, or no way to its server now.
+    fn files(&self) -> Option<Files> {
+        match (self.root.as_ref()?, &self.reach) {
+            (Root::Here(folder), _) => Some(Files::Here(folder.clone())),
+            (Root::There(at), Reach::Open(fs)) => {
+                Some(Files::There { fs: fs.clone(), root: at.folder.clone() })
+            }
+            (Root::There(_), _) => None,
+        }
+    }
+
+    /// Why the folder's files are out of reach. `None`: they are not, or it is a folder of this
+    /// device.
+    fn off(&self, cx: &App) -> Option<Off> {
+        let Some(Root::There(at)) = &self.root else { return None };
+        off_line(&at.profile, cx).or_else(|| match &self.reach {
+            Reach::Open(_) => None,
+            Reach::Failed(why) => Some(Off::NoConnection(why.clone())),
+            Reach::Closed | Reach::Opening { .. } => {
+                Some(Off::Connecting(servers::name(&at.profile, cx).unwrap_or_default()))
+            }
+        })
+    }
+
+    /// Opens the way to the files of a server's folder, once its connection stands and they are
+    /// needed. One that failed is tried again only `by_hand`: ssh may ask its questions then.
+    fn reach_out(&mut self, by_hand: bool, cx: &mut Context<Self>) {
+        let Some(Root::There(at)) = &self.root else {
+            self.reach = Reach::Closed;
+            return;
+        };
+        let id = at.profile.clone();
+        let connected = servers::link(&id, cx) == Link::On;
+        let stands = match &self.reach {
+            Reach::Open(fs) => !fs.closed(),
+            Reach::Opening { .. } | Reach::Failed(_) => !by_hand,
+            Reach::Closed => false,
+        };
+        if connected && stands {
+            return;
+        }
+        self.reach = Reach::Closed;
+        cx.notify();
+        if !connected {
+            self.reached = None;
+            return;
+        }
+        if !self.shown && !self.doc.read(cx).is_open() {
+            return;
+        }
+        // One that ends as soon as it is up is left to the next look, not opened in a row.
+        let now = cx.background_executor().now();
+        if !by_hand && self.reached.is_some_and(|at| now.duration_since(at) < STOOD) {
+            return;
+        }
+        let answer = match by_hand {
+            true => servers::files(&id, cx),
+            false => servers::files_quietly(&id, cx),
+        };
+        if let Ok(reached) = answer.try_recv() {
+            return self.reached(reached, cx);
+        }
+        let _waits = cx.spawn(async move |this, cx| {
+            // The server is forgotten, with who waited for it.
+            let Ok(reached) = answer.recv().await else { return };
+            let _ = this.update(cx, |this, cx| this.reached(reached, cx));
+        });
+        self.reach = Reach::Opening { _waits };
+    }
+
+    fn reached(&mut self, reached: Reached, cx: &mut Context<Self>) {
+        cx.notify();
+        match reached {
+            Err(why) => self.reach = Reach::Failed(why),
+            Ok(fs) => {
+                self.reach = Reach::Open(fs);
+                self.reached = Some(cx.background_executor().now());
+                // What was lost with the last one works again.
+                self.problem.clear();
+                if let Some(files) = self.files() {
+                    self.doc.update(cx, |doc, cx| doc.go_over(files, cx));
+                }
+                self.refresh(cx);
+                self.wait_to_say(cx);
+            }
+        }
+    }
+
+    /// The connection to a server came up, dropped or was given up.
+    pub fn servers_changed(&mut self, cx: &mut Context<Self>) {
+        self.reach_out(false, cx);
+        cx.notify();
+    }
+
+    /// "Reading…" shows only when the first read of a server's folder takes longer than a moment.
+    fn wait_to_say(&mut self, cx: &mut Context<Self>) {
+        self.slow = false;
+        let reached = self.reached;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reached == reached && !this.listings.contains_key("") {
+                    this.slow = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Nothing can be done in the folder: its server is out of reach.
+    fn say_off(&mut self, cx: &mut Context<Self>) {
+        if let Some(off) = self.off(cx) {
+            self.failed(off.line(), cx);
+        }
     }
 
     /// Moves to another workspace (or none). Unsaved changes in the open file are asked about
@@ -357,8 +601,8 @@ impl FilesPanel {
         &mut self,
         workspace: Option<String>,
         name: Option<String>,
-        root: Option<PathBuf>,
-        home: Option<PathBuf>,
+        root: Option<Root>,
+        home: Option<Root>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -423,21 +667,27 @@ impl FilesPanel {
         &mut self,
         workspace: Option<String>,
         name: Option<String>,
-        root: Option<PathBuf>,
-        home: Option<PathBuf>,
+        root: Option<Root>,
+        home: Option<Root>,
         cx: &mut Context<Self>,
     ) {
         self.workspace = workspace;
         self.name = name;
         self.root = root;
         self.home = home;
+        self.reach = Reach::Closed;
+        self.reached = None;
+        self.slow = false;
         self.generation += 1;
         self.load_seq += 1;
+        self.loading = None;
         self.listings.clear();
         self.expanded.clear();
         self.problem.clear();
         self.close_now(cx);
         self.refresh(cx);
+        self.reach_out(false, cx);
+        self.poll = None;
         self.watch(cx);
         cx.notify();
     }
@@ -454,33 +704,34 @@ impl FilesPanel {
 
     /// Reads `dirs` off the UI thread; they are taken in unless a change made here came first.
     fn read_dirs(&self, dirs: Vec<String>, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else { return };
-        let generation = self.generation;
-        let read = cx.background_executor().spawn(async move { read_levels(&root, dirs) });
+        let Some(files) = self.files() else { return };
+        let look = Look { generation: self.generation, files, dirs, file: None };
+        let read = cx.background_executor().spawn(async move { look.run() });
         cx.spawn(async move |this, cx| {
-            let listings = read.await;
-            let seen = Seen { generation, listings, file: None };
+            let seen = read.await;
             let _ = this.update(cx, |this, cx| this.seen(seen, cx));
         })
         .detach();
     }
 
-    /// Looks again every [`POLL`] while the panel shows or a file is open; stops otherwise. While the
-    /// app is behind another it waits: the next look after that sees what came meanwhile.
+    /// Looks again every [`Root::every`] while the panel shows or a file is open; stops otherwise.
+    /// While the app is behind another it waits: the next look after that sees what came meanwhile.
     fn watch(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.root.is_some() && (self.shown || self.doc.read(cx).is_open());
-        if !wanted {
+        let wanted = self.shown || self.doc.read(cx).is_open();
+        let Some(every) = self.root.as_ref().filter(|_| wanted).map(Root::every) else {
             self.poll = None;
             return;
-        }
+        };
         if self.poll.is_some() {
             return;
         }
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL).await;
+                cx.background_executor().timer(every).await;
                 let look = |this: &mut Self, cx: &mut Context<Self>| {
-                    cx.active_window().and_then(|_| this.look(cx))
+                    cx.active_window()?;
+                    this.reach_out(false, cx);
+                    this.look(cx)
                 };
                 let Ok(look) = this.update(cx, look) else { break };
                 let Some(look) = look else { continue };
@@ -493,9 +744,13 @@ impl FilesPanel {
     }
 
     fn look(&self, cx: &App) -> Option<Look> {
-        let root = self.root.clone()?;
         let file = self.doc.read(cx).clean_file();
-        Some(Look { generation: self.generation, root, dirs: self.open_dirs(), file })
+        Some(Look {
+            generation: self.generation,
+            files: self.files()?,
+            dirs: self.open_dirs(),
+            file,
+        })
     }
 
     /// The root and every open folder.
@@ -508,6 +763,9 @@ impl FilesPanel {
     fn seen(&mut self, seen: Seen, cx: &mut Context<Self>) {
         if seen.generation != self.generation {
             return;
+        }
+        if seen.lost {
+            return self.reach_out(false, cx);
         }
         for (dir, list) in seen.listings {
             // A folder closed meanwhile keeps nothing.
@@ -550,8 +808,8 @@ impl FilesPanel {
     /// The document's row: its name, the whole path on the tooltip.
     fn report(&self, front: bool, cx: &mut Context<Self>) {
         let Some(path) = self.doc.read(cx).path().map(str::to_owned) else { return };
-        let title = path.rsplit('/').next().unwrap_or(&path).to_owned();
-        cx.emit(DocEvent::Open { title, tip: path, front });
+        let title = visible_name(path.rsplit('/').next().unwrap_or(&path));
+        cx.emit(DocEvent::Open { title, tip: visible_name(&path), front });
     }
 
     /// Opens `rel` in the editor; the open file's unsaved changes are asked about first.
@@ -559,44 +817,39 @@ impl FilesPanel {
         self.open_file_at(rel, None, window, cx);
     }
 
-    /// [`open_file`](Self::open_file), the caret then on line `at.0` (column `at.1`).
+    /// [`open_file`](Self::open_file), the caret then at `at`.
     fn open_file_at(
         &mut self,
         rel: String,
-        at: Option<(u32, Option<u32>)>,
+        at: Option<Spot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Already open: it comes to the front, as a click that did nothing would read as dead.
         if self.doc.read(cx).path() == Some(rel.as_str()) {
-            if let Some((line, col)) = at {
-                self.doc.update(cx, |doc, cx| doc.go_to(line, col, cx));
+            if let Some(at) = at {
+                self.doc.update(cx, |doc, cx| at.show(doc, cx));
             }
             return self.report(true, cx);
         }
         if let Some(path) = self.unsaved(cx) {
             let this = cx.weak_entity();
-            return ask_discard(&path, window, cx, move |window, cx| {
+            return ask_discard(&visible_name(&path), window, cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.load(rel, at, window, cx));
             });
         }
         self.load(rel, at, window, cx);
     }
 
-    fn load(
-        &mut self,
-        rel: String,
-        at: Option<(u32, Option<u32>)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.root.clone() else { return };
+    fn load(&mut self, rel: String, at: Option<Spot>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.files() else { return self.say_off(cx) };
         self.load_seq += 1;
+        self.loading = Some(rel.clone());
         self.problem.clear();
         cx.notify();
         let seq = self.load_seq;
-        let (at_root, path) = (root.clone(), rel.clone());
-        let read = cx.background_executor().spawn(async move { read_file(&at_root, &path) });
+        let (from, path) = (files.clone(), rel.clone());
+        let read = cx.background_executor().spawn(async move { from.read(&path) });
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -604,18 +857,25 @@ impl FilesPanel {
                 if this.load_seq != seq {
                     return;
                 }
+                this.loading = None;
                 let file = match read {
                     Ok(file) => file,
-                    Err(why) => return this.failed(unreadable(why), cx),
+                    Err(no) => {
+                        this.reach_out(false, cx);
+                        let why = no.message.unwrap_or_else(|| unreadable(no.why).into());
+                        return this.refuse(why, window, cx);
+                    }
                 };
                 // Typed into the file shown meanwhile: asked about first, and read again.
                 if this.doc.read(cx).is_dirty() {
                     return this.open_file_at(rel, at, window, cx);
                 }
+                // The way to a server's files may be another one since.
+                let files = this.files().unwrap_or(files);
                 this.doc.update(cx, |doc, cx| {
-                    doc.show(root, rel, file, cx);
-                    if let Some((line, col)) = at {
-                        doc.go_to(line, col, cx);
+                    doc.show(files, rel, file, cx);
+                    if let Some(at) = at {
+                        at.show(doc, cx);
                     }
                 });
                 this.report(true, cx);
@@ -647,8 +907,58 @@ impl FilesPanel {
             self.refresh(cx);
         }
         self.reveal(&rel, cx);
-        self.open_file_at(rel, line.map(|line| (line, col)), window, cx);
+        self.open_file_at(rel, line.map(|line| Spot::At(line, col)), window, cx);
         cx.notify();
+    }
+
+    /// The file `path` of the git checkout in `root`, on the server of the folder shown, as
+    /// [`open_at`](Self::open_at) opens one; `at_mark`: at the first mark of a conflict. git writes
+    /// the checkout's folder with its links followed.
+    pub fn open_there(
+        &mut self,
+        id: &str,
+        root: String,
+        path: String,
+        at_mark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.root.clone().filter(|_| self.workspace.as_deref() == Some(id));
+        let Some(Root::There(place)) = shown else { return };
+        if let Some(off) = off_line(&place.profile, cx) {
+            return self.refuse(off.line(), window, cx);
+        }
+        // Nothing may have needed the files yet.
+        let answer = servers::files(&place.profile, cx);
+        let (file, folder) = (posix_join(&root, &path), place.folder.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(reached) = answer.recv().await else { return };
+            let fs = reached.clone().ok();
+            let looked = cx.background_executor().spawn(async move {
+                let real = fs?.realpath(&folder);
+                let rel = below(&file, &folder).or_else(|| below(&file, real.as_deref().ok()?));
+                rel.map(str::to_owned)
+            });
+            let rel = looked.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.root != Some(Root::There(place)) {
+                    return;
+                }
+                if let Err(why) = &reached {
+                    this.refuse(why, window, cx);
+                }
+                if this.files().is_none() {
+                    this.reached(reached, cx);
+                }
+                if this.files().is_none() {
+                    return;
+                }
+                let Some(rel) = rel else { return this.refuse(OUTSIDE, window, cx) };
+                this.reveal(&rel, cx);
+                this.open_file_at(rel, at_mark.then_some(Spot::Mark), window, cx);
+            });
+        })
+        .detach();
     }
 
     /// The open file's path while it has unsaved changes: what quitting would lose.
@@ -659,14 +969,20 @@ impl FilesPanel {
 
     /// [`Self::unsaved`], where the file lies in `folder`.
     pub fn unsaved_in(&self, folder: &str, cx: &App) -> Option<String> {
-        self.unsaved(cx).filter(|_| self.doc.read(cx).is_in(folder))
+        self.unsaved(cx).filter(|_| self.doc_in(folder, cx))
     }
 
     /// `folder` goes, as the user agreed: the open file closes with it, unsaved changes and all.
     pub fn forget_in(&mut self, folder: &str, cx: &mut Context<Self>) {
-        if self.doc.read(cx).is_in(folder) {
+        if self.doc_in(folder, cx) {
             self.close_now(cx);
         }
+    }
+
+    /// Whether the open file lies in `folder`: it closes before the panel shows another root.
+    fn doc_in(&self, folder: &str, cx: &App) -> bool {
+        let open = self.doc.read(cx).path();
+        open.zip(self.root.as_ref()).is_some_and(|(path, root)| root.is_in(path, folder))
     }
 
     #[cfg(test)]
@@ -678,7 +994,7 @@ impl FilesPanel {
     fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.unsaved(cx) else { return self.close_now(cx) };
         let this = cx.weak_entity();
-        ask_discard(&path, window, cx, move |_, cx| {
+        ask_discard(&visible_name(&path), window, cx, move |_, cx| {
             let _ = this.update(cx, |this, cx| this.close_now(cx));
         });
     }
@@ -707,7 +1023,7 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.root.is_none() {
+        if self.files().is_none() {
             return;
         }
         type Op = fn(&mut FilesPanel, String, &mut Window, &mut Context<FilesPanel>);
@@ -751,21 +1067,33 @@ impl FilesPanel {
     fn new_file(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
         let (this, asked) = (cx.weak_entity(), self.root.clone());
         let hint = if base.is_empty() { "e.g. notes.md or src/notes.md" } else { "name.ext" };
-        ask_path(&base, "New file", hint, window, cx, move |rel, window, cx| {
+        let there = self.root.as_ref().is_some_and(Root::is_there);
+        ask_path(&base, "New file", hint, there, window, cx, move |rel, window, cx| {
             let _ = this.update(cx, |this, cx| this.create(rel, false, asked, window, cx));
         });
     }
 
     fn new_folder(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
         let (this, asked) = (cx.weak_entity(), self.root.clone());
-        ask_path(&base, "New folder", "folder name", window, cx, move |rel, window, cx| {
+        let there = self.root.as_ref().is_some_and(Root::is_there);
+        ask_path(&base, "New folder", "folder name", there, window, cx, move |rel, window, cx| {
             let _ = this.update(cx, |this, cx| this.create(rel, true, asked, window, cx));
         });
     }
 
-    fn failed(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.problem.set(why);
+    /// `why` may hold what a server said.
+    fn failed(&mut self, why: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.problem.set(visible_name(why.as_ref()));
         cx.notify();
+    }
+
+    /// [`failed`](Self::failed), said at the press where nobody sees the panel: the file was asked
+    /// for from the tab Git.
+    fn refuse(&mut self, why: impl AsRef<str>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.shown {
+            true => self.failed(why, cx),
+            false => flash_refused(window, cx, visible_name(why.as_ref())),
+        }
     }
 
     /// Runs file operation `op` on the folder shown, off the UI thread; a refusal is said
@@ -775,10 +1103,10 @@ impl FilesPanel {
     /// success, unless the panel shows another folder by then.
     fn run(
         &mut self,
-        asked: Option<PathBuf>,
+        asked: Option<Root>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        op: impl FnOnce(&Path) -> Result<(), FileError> + Send + 'static,
+        op: impl FnOnce(&Files) -> Result<(), FileError> + Send + 'static,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(root) = self.root.clone() else { return };
@@ -787,16 +1115,20 @@ impl FilesPanel {
         if asked.as_ref() != Some(&root) {
             return self.failed(FOLDER_CHANGED, cx);
         }
-        let (ops, at) = (self.ops.clone(), root.clone());
+        let Some(files) = self.files() else { return self.say_off(cx) };
+        let ops = self.ops.clone();
         let task = cx.background_executor().spawn(async move {
             let _one = ops.lock().unwrap_or_else(PoisonError::into_inner);
-            op(&at)
+            op(&files)
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
             let _ = this.update_in(cx, |this, window, cx| match done {
                 // Said even where the panel moved on: what the user asked for did not happen.
-                Err(e) => this.failed(e.to_string(), cx),
+                Err(e) => {
+                    this.reach_out(false, cx);
+                    this.failed(e.to_string(), cx);
+                }
                 Ok(()) if this.root.as_ref() == Some(&root) => then(this, window, cx),
                 Ok(()) => {}
             });
@@ -809,13 +1141,13 @@ impl FilesPanel {
         &mut self,
         rel: String,
         folder: bool,
-        asked: Option<PathBuf>,
+        asked: Option<Root>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = rel.clone();
-        let op = move |root: &Path| {
-            if folder { create_folder(root, &path) } else { create_file(root, &path) }
+        let op = move |files: &Files| {
+            if folder { files.create_folder(&path) } else { files.create_file(&path) }
         };
         self.run(asked, window, cx, op, move |this, window, cx| {
             this.reveal(&rel, cx);
@@ -832,8 +1164,9 @@ impl FilesPanel {
     /// Rename or move a file or folder; the open file follows it (`renameEntry`).
     fn rename_entry(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
         let same = from.clone();
+        let there = self.root.as_ref().is_some_and(Root::is_there);
         let validate = Rc::new(move |to: &str| -> Result<(), SharedString> {
-            check_rel_path(to)?;
+            check_rel_path(to, there)?;
             if tidy_rel_path(to) == same { Err("Enter a different path".into()) } else { Ok(()) }
         });
         let opts = PromptOptions {
@@ -855,12 +1188,12 @@ impl FilesPanel {
         &mut self,
         from: String,
         to: String,
-        asked: Option<PathBuf>,
+        asked: Option<Root>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (a, b) = (from.clone(), to.clone());
-        let op = move |root: &Path| rename(root, &a, &b);
+        let op = move |files: &Files| files.rename(&a, &b);
         self.run(asked, window, cx, op, move |this, _, cx| {
             let open = this.doc.read(cx).path().and_then(|p| moved(p, &from, &to));
             if let Some(path) = open {
@@ -873,12 +1206,10 @@ impl FilesPanel {
         });
     }
 
-    /// The entry's whole path on this disk, to the clipboard (#583).
+    /// The entry's whole path on its disk, to the clipboard (#583).
     fn copy_path(&mut self, rel: String, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.root.as_deref().and_then(|root| safe_resolve(root, &rel)) else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(path.to_string_lossy().into_owned()));
+        let Some(root) = &self.root else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(root.path(&rel)));
     }
 
     fn delete_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -890,11 +1221,12 @@ impl FilesPanel {
     }
 
     fn ask_delete(&mut self, path: String, dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = visible_name(&path);
         let (title, body) = if dir {
-            let body = format!("“{path}” and everything inside it will be permanently deleted.");
+            let body = format!("“{shown}” and everything inside it will be permanently deleted.");
             ("Delete folder?", body)
         } else {
-            ("Delete file?", format!("“{path}” will be permanently deleted."))
+            ("Delete file?", format!("“{shown}” will be permanently deleted."))
         };
         let (this, asked) = (cx.weak_entity(), self.root.clone());
         confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
@@ -907,12 +1239,12 @@ impl FilesPanel {
     fn remove(
         &mut self,
         path: String,
-        asked: Option<PathBuf>,
+        asked: Option<Root>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let at = path.clone();
-        let op = move |root: &Path| delete(root, &at);
+        let op = move |files: &Files| files.delete(&at);
         self.run(asked, window, cx, op, move |this, _, cx| {
             // An open file was it, or inside it.
             this.close_under(&path, cx);
@@ -998,7 +1330,9 @@ impl FilesPanel {
             }
             Row::Entry { rel, name, dir, depth, open } => (rel, name, *dir, *depth, *open),
         };
-        let active = !dir && open == Some(rel.as_str());
+        // The file that is on its way shows as open already: a server may take a while.
+        let coming = self.loading.as_deref();
+        let active = !dir && coming.or(open) == Some(rel.as_str());
         // A file's name begins below those of the folders beside it.
         let pad = depth as f32 * IN + 8.0 + if dir { 0.0 } else { FOLD + 4.0 };
         let (click, menu) = (rel.clone(), rel.clone());
@@ -1025,7 +1359,7 @@ impl FilesPanel {
             .when(active, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
             .children(chevron)
-            .child(trunkr_ui::cut_text(("files-row-name", ix), name.clone()))
+            .child(cut_text(("files-row-name", ix), visible_name(name)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if dir {
                     this.toggle(&click, cx);
@@ -1058,7 +1392,16 @@ impl FilesPanel {
         if self.root.is_none() {
             return note(NO_FOLDER);
         }
+        // What was read stays while the server is on its way back.
+        let off = self.off(cx);
+        if let Some(off) = off.filter(|off| !off.passes() || !self.was_read()) {
+            return self.render_off(&off, t, cx).into_any_element();
+        }
         match self.listings.get("") {
+            None if self.slow => {
+                let reads = running("files-reading", "Reading\u{2026}", t, cx);
+                return middle().text_size(px(tokens::UI_FONT_SM)).child(reads).into_any_element();
+            }
             None => return div().into_any_element(),
             Some(None) => return note(UNREADABLE),
             Some(Some(list)) if list.entries.is_empty() => return note(EMPTY),
@@ -1072,6 +1415,48 @@ impl FilesPanel {
             .collect();
         ScrollArea::new("files-tree", &self.scroll).children(rows).into_any_element()
     }
+
+    /// The folder itself was read since it shows.
+    fn was_read(&self) -> bool {
+        matches!(self.listings.get(""), Some(Some(_)))
+    }
+
+    /// Why the files of a server are out of reach, and what helps, as the tab Git says it.
+    fn render_off(&self, off: &Off, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let path = self.root.as_ref().map(|root| root.path("")).unwrap_or_default();
+        let line: SharedString = off.line().into();
+        let line = match off.tip(&path) {
+            Some(tip) => Tip::new("files-off", tip, line).truncate(),
+            None => cut_text("files-off", line),
+        };
+        let line = line.max_w_full().text_color(hsla(t.text_faint));
+        let button = match off.help() {
+            Some(Help::Connect | Help::TryAgain) => {
+                let press = cx.listener(|this, _: &Pressed, _, cx| this.connect(cx));
+                Some(Button::new("files-connect", "Connect").on_press(press))
+            }
+            Some(Help::Cancel) => {
+                let press = cx.listener(|this, _: &Pressed, _, cx| {
+                    if let Some(Root::There(at)) = &this.root {
+                        Servers::disconnect(&at.profile, cx);
+                    }
+                });
+                Some(Button::new("files-cancel", "Cancel").on_press(press))
+            }
+            Some(Help::Trust) | None => None,
+        };
+        let button = button.map(|button| button.size(Size::Compact));
+        middle().text_size(px(tokens::UI_FONT_SM)).child(line).children(button)
+    }
+
+    /// Connects the server of the folder, or only the way to its files where it is connected.
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(Root::There(at)) = &self.root else { return };
+        match servers::link(&at.profile, cx) {
+            Link::On => self.reach_out(true, cx),
+            _ => Servers::connect(&at.profile, cx),
+        }
+    }
 }
 
 /// A name for a new entry in folder `base` (`promptRelPath`); `then` gets its path from the root.
@@ -1079,18 +1464,22 @@ fn ask_path(
     base: &str,
     title: &str,
     placeholder: &str,
+    there: bool,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(String, &mut Window, &mut App) + 'static,
 ) {
-    let title = if base.is_empty() { title.to_owned() } else { format!("{title} in {base}") };
+    let title = match base {
+        "" => title.to_owned(),
+        _ => format!("{title} in {}", visible_name(base)),
+    };
     let opts = PromptOptions {
         title: title.into(),
         initial: SharedString::default(),
         placeholder: placeholder.into(),
         ok_label: "Create".into(),
         cancel_label: "Cancel".into(),
-        validate: Some(Rc::new(check_rel_path)),
+        validate: Some(Rc::new(move |name: &str| check_rel_path(name, there))),
     };
     let base = base.to_owned();
     prompt(window, cx, opts, move |name, window, cx| {
@@ -1116,13 +1505,14 @@ impl SideTabView for FilesPanel {
     }
 
     fn set_context(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>) {
+        let came = context.shown && !self.shown;
         self.shown = context.shown;
         let (root, home) = match &context.files {
             Some(id) => self.roots(id, cx),
             None => (None, None),
         };
         // A loose tab's pane folder (#485) is named after the folder.
-        let folder = || home.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned());
+        let folder = || home.as_ref()?.name();
         let name = context.name.clone().or_else(folder);
         if context.files != self.workspace || root != self.root {
             self.switch(context.files.clone(), name, root, home, window, cx);
@@ -1131,6 +1521,11 @@ impl SideTabView for FilesPanel {
             self.home = home;
             // The same folder, on another branch perhaps.
             self.name = name;
+            self.reach_out(false, cx);
+            // The next look at a server is a while away.
+            if came && self.root.as_ref().is_some_and(Root::is_there) {
+                self.refresh(cx);
+            }
         }
         self.watch(cx);
         cx.notify();
@@ -1156,6 +1551,7 @@ impl Render for FilesPanel {
             let this = this.clone();
             move |_, _, cx| {
                 let _ = this.update(cx, |this, cx| {
+                    this.reach_out(false, cx);
                     this.refresh(cx);
                     cx.notify();
                 });
@@ -1182,17 +1578,26 @@ impl Render for FilesPanel {
                     .items_center()
                     .gap(px(tokens::SPACE_XS))
                     .pl(px(tokens::SPACE_SM))
-                    .when(self.root.is_some(), |d| {
+                    .when(self.files().is_some(), |d| {
                         d.child(Tip::new("files-new-tip", "New file", new_file))
                     })
                     .child(Tip::new("files-refresh-tip", "Refresh", refresh)),
             );
         let picked = self.root.is_some() && self.root != self.home;
         let pathbar = self.root.as_ref().map(|root| {
-            let path = root.display().to_string();
+            let path = visible_name(&root.path(""));
             let home = IconButton::svg("files-home", IconKind::Nav, icons::HOME)
                 .on_press(cx.listener(|this, _: &Pressed, window, cx| this.reset_root(window, cx)));
-            let tip = format!("{path}\nClick to change folder");
+            let server = match root {
+                Root::There(at) => Some(servers::name(&at.profile, cx).unwrap_or_default()),
+                Root::Here(_) => None,
+            };
+            let tip = match &server {
+                Some(name) => format!("On {name}: {path}"),
+                None => format!("{path}\nClick to change folder"),
+            };
+            let choose =
+                cx.listener(|this, _: &ClickEvent, window, cx| this.choose_root(window, cx));
             let folder = div()
                 .id("files-root")
                 .flex_1()
@@ -1200,14 +1605,12 @@ impl Render for FilesPanel {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis_start()
-                .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
-                .hover(|s| s.text_color(hsla(t.text)))
                 .child(path)
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.choose_root(window, cx)),
-                );
+                .when(server.is_none(), |d| {
+                    d.cursor_pointer().hover(|s| s.text_color(hsla(t.text))).on_click(choose)
+                });
             div()
                 .flex()
                 .flex_none()
@@ -1220,6 +1623,11 @@ impl Render for FilesPanel {
                 .when(picked, |d| {
                     d.child(Tip::new("files-home-tip", "Back to the project's folder", home))
                 })
+        });
+        let stale = self.off(cx).filter(|off| off.passes() && self.was_read()).map(|off| {
+            let line = cut_text("files-stale", format!("Not up to date: {}", off.line()));
+            let line = line.px(px(tokens::SPACE_MD)).text_color(hsla(t.warning));
+            line.flex_none().text_size(px(tokens::UI_FONT_XS))
         });
         let tree = div()
             .id("files-tree-area")
@@ -1246,6 +1654,7 @@ impl Render for FilesPanel {
             .child(header)
             .children(self.problem.row("files-problem", &t, close))
             .children(pathbar)
+            .children(stale)
             .child(tree)
     }
 }
@@ -1299,7 +1708,7 @@ mod tests {
     fn a_typed_path_has_one_spelling() {
         assert_eq!(tidy_rel_path("notes\\todo.md"), "notes/todo.md");
         assert_eq!(tidy_rel_path("./a//b/./c/"), "a/b/c");
-        assert!(check_rel_path("./").is_err());
+        assert!(check_rel_path("./", false).is_err());
         // The open file follows its folder, whichever slash it was typed with.
         let open = tidy_rel_path("notes\\todo.md");
         assert_eq!(moved(&open, "notes", "done").as_deref(), Some("done/todo.md"));
@@ -1556,15 +1965,19 @@ mod tests {
 
     #[test]
     fn a_typed_path_stays_inside_the_folder() {
-        assert!(check_rel_path("src/notes.md").is_ok());
-        assert!(check_rel_path("").is_err());
-        assert!(check_rel_path("/etc/passwd").is_err());
-        assert!(check_rel_path("\\x").is_err());
-        assert!(check_rel_path("a/../../b").is_err());
-        assert!(check_rel_path("..").is_err());
-        assert!(check_rel_path("a..b/c").is_ok());
-        assert!(check_rel_path("C:/x").is_err());
-        assert!(check_rel_path("a|b").is_err());
+        assert!(check_rel_path("src/notes.md", false).is_ok());
+        assert!(check_rel_path("", false).is_err());
+        assert!(check_rel_path("/etc/passwd", false).is_err());
+        assert!(check_rel_path("\\x", false).is_err());
+        assert!(check_rel_path("a/../../b", false).is_err());
+        assert!(check_rel_path("..", false).is_err());
+        assert!(check_rel_path("a..b/c", false).is_ok());
+        assert!(check_rel_path("C:/x", false).is_err());
+        assert!(check_rel_path("a|b", false).is_err());
+        // A server has its own names, and one separator.
+        for (path, fine) in [("a|b: c?", true), ("a/../b", false), ("/a", false), ("a\\b", false)] {
+            assert_eq!(check_rel_path(path, true).is_ok(), fine, "{path}");
+        }
     }
 
     #[test]

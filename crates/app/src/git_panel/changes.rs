@@ -772,11 +772,9 @@ impl GitPanel {
         } else {
             items.push(item("Open diff", why_no_diff(&entry), Self::open_diff));
         }
-        items.push(item(
-            "Open file",
-            why_not_open(&entry, group, &checkout),
-            |this, _, entry, window, cx| this.open_file(entry, window, cx),
-        ));
+        items.push(item("Open file", why_not_open(&entry, group), |this, _, entry, window, cx| {
+            this.open_file(entry, window, cx)
+        }));
         match group {
             Group::Conflicts => {}
             Group::Staged => items.push(item("Unstage", bad_name, |this, _, entry, window, cx| {
@@ -852,7 +850,7 @@ impl GitPanel {
     pub(super) fn open_file(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let group = if entry.is_unstaged() { Group::Changes } else { Group::Staged };
         let Some(at) = self.checkout().cloned() else { return };
-        if let Some(why) = why_not_open(entry, group, &at) {
+        if let Some(why) = why_not_open(entry, group) {
             return flash_refused(window, cx, why);
         }
         let (path, marks) = (entry.path.clone(), entry.conflict.is_some());
@@ -877,8 +875,8 @@ fn why_no_diff(entry: &Entry) -> Option<&'static str> {
     }
 }
 
-/// Why the file of a row of the checkout `at` cannot be opened, as far as the row says.
-pub(super) fn why_not_open(entry: &Entry, group: Group, at: &RepoAt) -> Option<&'static str> {
+/// Why the file of a row cannot be opened, as far as the row says.
+pub(super) fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> {
     let gone = match group {
         Group::Staged => entry.index == 'D' && !entry.is_unstaged(),
         Group::Changes => entry.tree == 'D',
@@ -889,7 +887,7 @@ pub(super) fn why_not_open(entry: &Entry, group: Group, at: &RepoAt) -> Option<&
         EntryKind::Folder => Some("This is a folder"),
         EntryKind::Submodule => Some("This is a repository of its own"),
         EntryKind::File if gone => Some("This file is deleted"),
-        EntryKind::File => (at.disk != Disk::Here).then_some(NOT_ON_A_SERVER),
+        EntryKind::File => None,
     }
 }
 

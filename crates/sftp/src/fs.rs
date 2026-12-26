@@ -94,12 +94,20 @@ pub trait Fs: Send + Sync {
         false
     }
 
+    /// The way to this side is gone for good (a host's connection ended).
+    fn closed(&self) -> bool {
+        false
+    }
+
     /// At most `limit` entries of folder `dir`.
     fn list(&self, dir: &str, limit: usize) -> Result<Listing>;
     /// Follows links; `None` when nothing is there (or a broken link).
     fn stat(&self, p: &str) -> Result<Option<FsStat>>;
     /// Never follows a link; `None` when nothing is there.
     fn lstat(&self, p: &str) -> Result<Option<FsStat>>;
+    /// Where `p` really is, every link on the way followed. [`ErrorKind::NotFound`] when nothing is
+    /// there; a host may also answer for a last part that is missing.
+    fn realpath(&self, p: &str) -> Result<String>;
     fn mkdir(&self, p: &str) -> Result<()>;
     /// Fails with [`ErrorKind::Exists`] when anything is at `to`: the transfer engine relies on
     /// exactly that as its re-check before it puts a finished file in place, so the look at `to`
@@ -659,6 +667,19 @@ impl Fs for LocalFs {
         }
     }
 
+    fn realpath(&self, p: &str) -> Result<String> {
+        self.assert_abs(p)?;
+        let real = fs::canonicalize(p).map_err(|e| local_error(e, p))?;
+        let not_utf8 = |_| Error::new(ErrorKind::Invalid, format!("Not a UTF-8 path: {p}"));
+        let real = real.into_os_string().into_string().map_err(not_utf8)?;
+        // Windows answers in its literal namespace, which nothing else here speaks.
+        Ok(match (real.strip_prefix(r"\\?\UNC\"), real.strip_prefix(r"\\?\")) {
+            (Some(share), _) if self.windows => format!(r"\\{share}"),
+            (_, Some(drive)) if self.windows => drive.to_owned(),
+            _ => real,
+        })
+    }
+
     fn mkdir(&self, p: &str) -> Result<()> {
         self.assert_abs(p)?;
         fs::create_dir(p).map_err(|e| local_error(e, p))
@@ -1047,6 +1068,10 @@ impl Fs for RemoteFs {
         self.windows_host
     }
 
+    fn closed(&self) -> bool {
+        self.session.closed().is_some()
+    }
+
     fn list(&self, dir: &str, limit: usize) -> Result<Listing> {
         self.assert_abs(dir)?;
         let path = self.normalize(dir);
@@ -1142,6 +1167,11 @@ impl Fs for RemoteFs {
     fn lstat(&self, p: &str) -> Result<Option<FsStat>> {
         self.assert_abs(p)?;
         absent(self.session.lstat(p))
+    }
+
+    fn realpath(&self, p: &str) -> Result<String> {
+        self.assert_abs(p)?;
+        self.session.realpath(p)
     }
 
     fn mkdir(&self, p: &str) -> Result<()> {

@@ -273,6 +273,9 @@ impl Fs for Odd {
         self.lstats.fetch_add(1, Ordering::Relaxed);
         self.inner.lstat(p)
     }
+    fn realpath(&self, p: &str) -> Result<String> {
+        self.inner.realpath(p)
+    }
     fn mkdir(&self, p: &str) -> Result<()> {
         self.inner.mkdir(p)
     }
@@ -805,6 +808,9 @@ impl Fs for Deep {
     }
     fn lstat(&self, p: &str) -> Result<Option<FsStat>> {
         self.inner.lstat(p)
+    }
+    fn realpath(&self, p: &str) -> Result<String> {
+        self.inner.realpath(p)
     }
     fn mkdir(&self, p: &str) -> Result<()> {
         self.inner.mkdir(p)

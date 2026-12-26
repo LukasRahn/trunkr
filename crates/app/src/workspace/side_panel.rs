@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -146,8 +146,7 @@ pub struct SideContext {
     /// Memory's bucket is profile × project.
     pub folder: Option<PathBuf>,
     pub account: Option<String>,
-    /// What Files shows: that folder's key, while it is on this device ([`Workspace::files_id`],
-    /// #485).
+    /// What Files shows: that folder's key ([`Workspace::files_id`], #485).
     pub files: Option<String>,
     /// What Git shows; the other tabs are not told.
     pub git: GitWhere,
@@ -403,14 +402,17 @@ impl Workspace {
     }
 
     /// What pane `id`'s files are under: its tab's checkout, else, in a loose tab, the folder its
-    /// shell started in (#485). `None` for an SSH pane in a loose tab, whose folder is on another
-    /// machine, and for a pane in no tab.
+    /// shell started in (#485). `None` for an SSH pane in a loose tab that names no folder of its
+    /// server, and for a pane in no tab.
     pub(super) fn files_id(&self, id: PaneId) -> Option<String> {
         if let Some(place) = self.place_of_pane(id) {
-            return crate::files_panel::pane_folder_key(Path::new(&place.folder));
+            return crate::files_panel::folder_key(&place.folder);
         }
         self.tab_index_of_pane(id)?;
-        let pane = self.panes.get(&id).filter(|p| p.launch.ssh.is_none())?;
+        let pane = self.panes.get(&id)?;
+        if pane.launch.ssh.is_some() {
+            return pane.launch.server_place().map(|there| there.text());
+        }
         crate::files_panel::pane_folder_key(&pane.cwd)
     }
 
@@ -593,7 +595,7 @@ impl Workspace {
             return SideContext {
                 shown,
                 name: Some(label(&self.projects.built, spot)),
-                files: crate::files_panel::pane_folder_key(&folder),
+                files: crate::files_panel::folder_key(&place.folder),
                 folder: Some(folder).filter(|f| !f.as_os_str().is_empty()),
                 // Without a tab there, the account a new one would take.
                 account: match self.on_empty_place() {

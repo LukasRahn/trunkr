@@ -24,7 +24,7 @@ use crate::servers::{self, Link};
 
 /// Why the tab shows one line in place of the changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Off {
+pub(crate) enum Off {
     /// Nothing is open.
     Nowhere,
     /// The pane is on another machine, and nobody knows where.
@@ -58,7 +58,7 @@ pub(super) enum Off {
 
 /// The one button beside the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Help {
+pub(crate) enum Help {
     TryAgain,
     Trust,
     Connect,
@@ -81,12 +81,12 @@ impl Off {
     }
 
     /// Whether the next look may well find something: what the tab shows stays until then.
-    pub(super) fn passes(&self) -> bool {
+    pub(crate) fn passes(&self) -> bool {
         matches!(self, Off::NoAnswer | Off::Failed(_) | Off::Connecting(_))
     }
 
     /// The line.
-    pub(super) fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             Off::Nowhere => "No folder open".into(),
             Off::Elsewhere => "This pane is on a server".into(),
@@ -111,7 +111,7 @@ impl Off {
     }
 
     /// What its tooltip adds, for the folder `path`.
-    pub(super) fn tip(&self, path: &str) -> Option<String> {
+    pub(crate) fn tip(&self, path: &str) -> Option<String> {
         let shown = || visible_name(path);
         match self {
             Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) | Off::NoGitOn(_) => {
@@ -134,7 +134,7 @@ impl Off {
         }
     }
 
-    pub(super) fn help(&self) -> Option<Help> {
+    pub(crate) fn help(&self) -> Option<Help> {
         match self {
             Off::NoAnswer | Off::Failed(_) | Off::NoGitOn(_) => Some(Help::TryAgain),
             Off::Offline(_) | Off::NoConnection(_) => Some(Help::Connect),
@@ -145,8 +145,8 @@ impl Off {
     }
 }
 
-/// Why git cannot be asked on the server of SSH profile `id`. `None`: it is connected.
-pub(super) fn off_line(id: &str, cx: &App) -> Option<Off> {
+/// Why nothing can be asked on the server of SSH profile `id`. `None`: it is connected.
+pub(crate) fn off_line(id: &str, cx: &App) -> Option<Off> {
     let Some(name) = servers::name(id, cx) else { return Some(Off::NoServer) };
     match servers::link(id, cx) {
         Link::On => None,

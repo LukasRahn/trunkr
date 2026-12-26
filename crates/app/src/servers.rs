@@ -1,5 +1,5 @@
 //! The one lasting connection to each server ([`trunkr_remote`]), app-wide, and the git and the gh
-//! that go over it.
+//! that go over it. Beside it one for the server's files, once something needs them ([`files`]).
 //!
 //! Only a click connects, and only then ssh's questions come up, as dialogs of the main window. One
 //! that dropped is tried again by itself, while something of that server is in view and ssh has
@@ -12,18 +12,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Global, WindowHandle};
+use async_channel::{Receiver, Sender};
+use gpui::{App, AppContext as _, Global, WindowHandle};
 use serde_json::Value;
 use trunkr_askpass::{Prompter, tether};
 use trunkr_config::paths::SERVER_TRUST_FILE;
 use trunkr_core::sftp::visible_name;
-use trunkr_core::ssh::{connection_of, hidden_command, profile_destination};
+use trunkr_core::ssh::{SshRef, connection_of, hidden_command, profile_destination};
 use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, exit_reason_from_log};
 use trunkr_git::github::Gh;
 use trunkr_git::run::{Call, Failed, GH_ENV, Output, Run, UNTRUSTED_REPO_ARGS, Watch};
 use trunkr_git::service::Git;
 use trunkr_git::trust::ServerTrust;
 use trunkr_remote::{Ended, Program, Request, Runner, StartError, loop_command};
+use trunkr_sftp::fs::RemoteFs;
 
 use crate::config;
 use crate::ssh_ask::{self, Questions};
@@ -36,6 +38,7 @@ const TICK: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_secs(60);
 
 const LOGIN_NEEDED: &str = "Login needed";
+const NOT_CONNECTED: &str = "Not connected";
 
 /// Where the connection to a server is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +72,7 @@ struct Attempt {
     /// ssh had a question that got no answer: there was nobody to ask, or the user cancelled it.
     unanswered: AtomicBool,
     /// Nobody waits for it any more.
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
 }
 
 impl Attempt {
@@ -89,6 +92,66 @@ impl Attempt {
     }
 }
 
+/// The files of a server, or one line that says why there is no way to them.
+pub type Reached = Result<Arc<RemoteFs>, String>;
+
+/// The way to a server's files: an SFTP connection of its own.
+#[derive(Default)]
+struct Files {
+    open: Option<Arc<RemoteFs>>,
+    /// Its ssh on its way up.
+    opening: Option<Arc<Attempt>>,
+    /// Who waits for it.
+    waits: Vec<Sender<Reached>>,
+    /// The user connected the server by a click, and its files were not asked for since.
+    clicked: bool,
+    /// What a test puts in ssh's place.
+    #[cfg(test)]
+    fake: Option<Reached>,
+}
+
+impl Files {
+    /// The connection, while it stands.
+    fn standing(&self) -> Option<Arc<RemoteFs>> {
+        self.open.clone().filter(|fs| fs.session().closed().is_none())
+    }
+
+    fn end(&mut self) {
+        if let Some(attempt) = self.opening.take() {
+            attempt.stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(fs) = self.open.take() {
+            fs.session().disconnect();
+        }
+        self.tell(&Err(NOT_CONNECTED.into()));
+    }
+
+    fn tell(&mut self, reached: &Reached) {
+        for waits in self.waits.drain(..) {
+            let _ = waits.try_send(reached.clone());
+        }
+    }
+
+    /// What became of `attempt`.
+    fn answered(&mut self, attempt: &Arc<Attempt>, reached: Reached) {
+        // Given up meanwhile, and maybe begun anew: what came up goes again.
+        if !self.opening.as_ref().is_some_and(|now| Arc::ptr_eq(now, attempt)) {
+            if let Ok(fs) = reached {
+                fs.session().disconnect();
+            }
+            return;
+        }
+        self.opening = None;
+        let reached = reached.map_err(|why| match attempt.unanswered.load(Ordering::SeqCst) {
+            true if attempt.automatic => LOGIN_NEEDED.into(),
+            true => NOT_CONNECTED.into(),
+            false => why,
+        });
+        self.open = reached.as_ref().ok().cloned();
+        self.tell(&reached);
+    }
+}
+
 /// A server, by one way to connect to it.
 struct Server {
     link: Link,
@@ -101,6 +164,7 @@ struct Server {
     attempt: Option<Arc<Attempt>>,
     /// Since when nothing open needs it.
     idle: Option<Instant>,
+    files: Files,
 }
 
 impl Server {
@@ -119,6 +183,7 @@ impl Server {
             ladder: Reconnect::default(),
             attempt: None,
             idle: None,
+            files: Files::default(),
         }
     }
 
@@ -130,6 +195,7 @@ impl Server {
         if let Some(runner) = lock(&self.line).take() {
             runner.close();
         }
+        self.files.end();
         self.link = link;
     }
 
@@ -280,6 +346,95 @@ pub fn gh(id: &str, cx: &mut App) -> Arc<Gh> {
     on(id, cx, |server| server.gh.clone())
 }
 
+/// The files of server `id`, over a connection that stays open beside the lasting one, and ends
+/// with it. By the user's click only: ssh may ask its questions.
+pub fn files(id: &str, cx: &mut App) -> Receiver<Reached> {
+    files_by(id, true, cx)
+}
+
+/// [`files`] with no click on them. ssh may ask only if the user connected the server by one, and
+/// its files are needed for the first time since.
+pub fn files_quietly(id: &str, cx: &mut App) -> Receiver<Reached> {
+    let clicked = on(id, cx, |server| std::mem::take(&mut server.files.clicked));
+    files_by(id, clicked, cx)
+}
+
+fn files_by(id: &str, by_hand: bool, cx: &mut App) -> Receiver<Reached> {
+    let (tell, told) = async_channel::bounded(1);
+    let runs = on(id, cx, |server| {
+        let files = &mut server.files;
+        #[cfg(test)]
+        if let Some(fake) = &files.fake {
+            let _ = tell.try_send(fake.clone());
+            return true;
+        }
+        if let Some(fs) = files.standing() {
+            let _ = tell.try_send(Ok(fs));
+            return true;
+        }
+        files.waits.push(tell);
+        // One that may not ask gives way to a click.
+        files.opening.as_ref().is_some_and(|attempt| !(by_hand && attempt.automatic))
+    });
+    if !runs {
+        let id = id.to_owned();
+        // The click may be in the main window's own update, and its launcher is asked.
+        cx.defer(move |cx| open_files(&id, by_hand, cx));
+    }
+    told
+}
+
+/// Starts the ssh for the files of server `id`.
+fn open_files(id: &str, by_hand: bool, cx: &mut App) {
+    let attempt = Arc::new(Attempt { automatic: !by_hand, ..Attempt::default() });
+    on(id, cx, |server| {
+        if let Some(before) = server.files.opening.replace(attempt.clone()) {
+            before.stop.store(true, Ordering::SeqCst);
+        }
+    });
+    let mut ssh = match files_start(id, &attempt, cx) {
+        Ok(ssh) => ssh,
+        Err(why) => return on(id, cx, |server| server.files.answered(&attempt, Err(why))),
+    };
+    let ends = attempt.stop.clone();
+    let opened = cx.background_spawn(async move {
+        // Held until the login is through or failed.
+        let lease = lease_or_no_questions(&mut ssh);
+        let bind = |pid| {
+            if let Some(lease) = &lease {
+                lease.bind(pid);
+            }
+        };
+        let (program, args, env) = (&ssh.program, &ssh.args, &ssh.env);
+        let session = trunkr_sftp::connect::start_until(program, args, env, Some(ends), bind)?;
+        let home = session.realpath(".").unwrap_or_else(|_| "/".into());
+        Ok::<_, trunkr_sftp::Error>(Arc::new(RemoteFs::with_home(session, &home)))
+    });
+    let id = id.to_owned();
+    cx.spawn(async move |cx| {
+        let opened = opened.await.map_err(|e| e.message);
+        cx.update(|cx| on(&id, cx, |server| server.files.answered(&attempt, opened)));
+    })
+    .detach();
+}
+
+fn files_start(
+    id: &str,
+    attempt: &Arc<Attempt>,
+    cx: &mut App,
+) -> Result<crate::launch::SftpStart, String> {
+    let name = name(id, cx).ok_or("Server not on this device")?;
+    let by_hand = match attempt.automatic {
+        true => None,
+        false => Some(ssh_ask::main_prompter(name, cx).ok_or(NOT_CONNECTED)?),
+    };
+    let prompter = attempt.prompter(by_hand);
+    let main = cx.try_global::<Servers>().ok_or(NOT_CONNECTED)?.main;
+    let (to, profiles) = (SshRef::Profile { id: id.into() }, config::ssh_profiles(cx));
+    let made = main.update(cx, |ws, _, _| ws.sftp_start(&to, &profiles, prompter));
+    made.unwrap_or_else(|_| Err("The main window is closed".into()))
+}
+
 /// `of` the server `id`; of one never connected where this device does not know it.
 fn on<T>(id: &str, cx: &mut App, of: impl FnOnce(&mut Server) -> T) -> T {
     match profile(id, cx).filter(|_| cx.has_global::<Servers>()) {
@@ -334,6 +489,7 @@ impl Servers {
             if !busy {
                 start(&id, Some(prompter), cx);
             }
+            on(&id, cx, |server| server.files.clicked = true);
         });
     }
 
@@ -471,6 +627,11 @@ impl Servers {
         });
         changed(cx);
     }
+
+    /// From here on whoever asks for the files of server `id` gets `reached`. No ssh is behind it.
+    pub(crate) fn fake_files(id: &str, reached: Reached, cx: &mut App) {
+        on(id, cx, |server| server.files.fake = Some(reached));
+    }
 }
 
 #[cfg(test)]
@@ -553,6 +714,39 @@ mod tests {
             server.answered(Err(StartError::Ended(ended(REFUSED))), "build-box", Instant::now());
             assert_eq!(server.link, link);
         }
+    }
+
+    /// The files ask as the connection does, and whoever waits for them hears of every end.
+    #[test]
+    fn the_files_of_a_server_say_why_they_are_out_of_reach() {
+        let user = |answer: Option<&'static str>| -> Option<Prompter> {
+            Some(Arc::new(move |_: &str, _: &str| answer.map(str::to_owned)))
+        };
+        let cases = [
+            (None, Some(LOGIN_NEEDED)),
+            (user(None), Some(NOT_CONNECTED)),
+            (user(Some("yes")), Some(REFUSED)),
+        ];
+        let mut server = server();
+        for (by_hand, says) in cases {
+            let attempt = Arc::new(Attempt { automatic: by_hand.is_none(), ..Attempt::default() });
+            attempt.prompter(by_hand)("Password:", "");
+            let (tell, told) = async_channel::bounded(1);
+            server.files.waits.push(tell);
+            server.files.opening = Some(attempt.clone());
+            // One from before it says nothing.
+            server.files.answered(&Arc::default(), Err("Old".into()));
+            assert!(told.try_recv().is_err());
+            server.files.answered(&attempt, Err(REFUSED.into()));
+            assert_eq!(told.try_recv().unwrap().err().as_deref(), says);
+        }
+        let (tell, told) = async_channel::bounded(1);
+        let attempt = Arc::new(Attempt::default());
+        server.files.waits.push(tell);
+        server.files.opening = Some(attempt.clone());
+        server.end(Link::Held);
+        assert!(attempt.stop.load(Ordering::SeqCst), "its ssh ends");
+        assert_eq!(told.try_recv().unwrap().err().as_deref(), Some(NOT_CONNECTED));
     }
 
     #[test]

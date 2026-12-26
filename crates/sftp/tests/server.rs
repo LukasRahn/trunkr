@@ -7,7 +7,7 @@ use trunkr_core::names;
 
 use trunkr_core::sftp::Kind;
 use trunkr_sftp::connect::start;
-use trunkr_sftp::{ErrorKind, Fs, LocalFs, RemoteFs};
+use trunkr_sftp::{ErrorKind, Files, Fs, LocalFs, RemoteFs};
 
 fn server() -> Option<PathBuf> {
     let candidates = [
@@ -118,6 +118,72 @@ fn both_sides_do_the_same() {
     let Some(fs) = remote() else { return };
     let dir = tempfile::tempdir().unwrap();
     exercise(&fs, &remote_path(dir.path()));
+}
+
+/// What the tab Files does in a folder, and what came of each step.
+fn work_in(files: &Files) -> Vec<String> {
+    use trunkr_core::file_stamp::{FileStamp, SaveExpect};
+    use trunkr_core::text_eol::Eol;
+    let mut said = Vec::new();
+    let mut say = |what: &str, came: String| said.push(format!("{what}: {came}"));
+    let list = |rel: &str| {
+        let list = files.list(rel)?;
+        let name = |e: trunkr_core::workspace_files::FileEntry| {
+            if e.dir { format!("{}/", e.name) } else { e.name }
+        };
+        Some(list.entries.into_iter().map(name).collect::<Vec<_>>())
+    };
+    let new = SaveExpect::Stamp(FileStamp::Absent);
+    say("nothing yet", format!("{:?}", list("")));
+    say("deep file", format!("{:?}", files.create_file("src/lib/b.txt")));
+    say("again", format!("{:?}", files.create_file("src/lib/b.txt")));
+    say("folder over it", format!("{:?}", files.create_folder("src/lib/b.txt")));
+    say("folder", format!("{:?}", files.create_folder("src/Zed")));
+    say("under a file", format!("{}", files.create_file("src/lib/b.txt/c").is_err()));
+    say("save new", format!("{}", files.write("src/a.txt", "a\nb\n", Eol::Crlf, new).is_ok()));
+    let read = files.read("src/a.txt").unwrap();
+    say("read", format!("{:?} {:?}", read.content, read.eol));
+    say("same", format!("{}", files.stamp("src/a.txt") == Some(read.stamp)));
+    say("save as new", format!("{:?}", files.write("src/a.txt", "x", Eol::Lf, new).err()));
+    let over = SaveExpect::Stamp(read.stamp);
+    let wrote = files.write("src/a.txt", "a, longer\n", Eol::Lf, over).unwrap();
+    say("moved on", format!("{}", files.stamp("src/a.txt") == Some(wrote) && wrote != read.stamp));
+    say("too late", format!("{:?}", files.write("src/a.txt", "x", Eol::Lf, over).err()));
+    say("no folder", format!("{}", files.write("no/a.txt", "x", Eol::Lf, new).is_err()));
+    say("list", format!("{:?} {:?} {:?}", list(""), list("src"), list("src/lib")));
+    say("no list", format!("{:?} {:?}", list("src/a.txt"), list("gone")));
+    say("read none", format!("{:?} {:?}", files.read("gone"), files.read("src")));
+    say("move over", format!("{:?}", files.rename("src/a.txt", "src/lib/b.txt")));
+    say("move none", format!("{:?}", files.rename("gone", "src/x")));
+    say("move", format!("{:?}", files.rename("src/a.txt", "docs/new/a.txt")));
+    say("move into itself", format!("{}", files.rename("docs", "docs/new/docs").is_err()));
+    say("delete", format!("{:?} {:?}", files.delete("src"), files.delete("src")));
+    say("left", format!("{:?} {:?}", list(""), list("docs/new")));
+    said
+}
+
+#[test]
+fn the_files_of_a_folder_do_the_same_on_a_server_as_here() {
+    let here = tempfile::tempdir().unwrap();
+    let expected = work_in(&Files::Here(here.path().to_owned()));
+    assert!(expected.iter().any(|line| line == "left: Some([\"docs/\"]) Some([\"a.txt\"])"));
+    let Some(fs) = remote() else { return };
+    let there = tempfile::tempdir().unwrap();
+    let session = fs.session().clone();
+    let root = remote_path(there.path());
+    let files = Files::There { fs: std::sync::Arc::new(fs), root };
+    assert_eq!(work_in(&files), expected);
+    assert!(!files.closed());
+    session.disconnect();
+    assert_eq!(files.list(""), None);
+    // The thread that reads the server's answers sees its end.
+    for _ in 0..500 {
+        if files.closed() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the end of the connection is not known");
 }
 
 #[test]

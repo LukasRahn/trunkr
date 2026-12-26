@@ -19,11 +19,12 @@ use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::projects::{GitState, Project, Trouble};
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::operation::first_mark;
 use trunkr_git::preflight;
 use trunkr_git::run::run_git;
-use trunkr_git::service::{Disk, Git, NOT_ON_A_SERVER, NoRoot, PaneRoot, RepoAt, Trust};
+use trunkr_git::service::{Disk, Git, NoRoot, PaneRoot, RepoAt, Trust};
 use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
 use trunkr_pulse::state::AgentState;
@@ -31,6 +32,7 @@ use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
 
 use super::Workspace;
 use super::side_panel::{GitWhere, SideTab, SideTabView};
+use crate::files_panel::OUTSIDE;
 use crate::git_panel::Wanted;
 use crate::servers::Servers;
 
@@ -231,6 +233,8 @@ pub(crate) fn branch_check() -> CheckText {
     Rc::new(|name: &str| validate_branch_name(name).map_or(Ok(()), |why| Err(why.into())))
 }
 
+/// Said where a file is to open and the tab Files has none.
+const NO_FILES: &str = "Files shows no folder here";
 /// Said when the pane went to another folder while the question was up.
 const TRUST_CHANGED: &str = "The folder changed. Try again";
 
@@ -534,6 +538,10 @@ impl Workspace {
     /// The connection to a server came up, dropped or was given up.
     pub(crate) fn servers_changed(&mut self, cx: &mut Context<Self>) {
         self.tell_git_panel(cx);
+        if let Some(files) = self.files.clone() {
+            // Who changed it may be the panel itself.
+            cx.defer(move |cx| files.update(cx, |files, cx| files.servers_changed(cx)));
+        }
         cx.notify();
     }
 
@@ -742,14 +750,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if at.disk != Disk::Here {
-            return flash_refused(window, cx, NOT_ON_A_SERVER);
+        let context = self.side_context(SideTab::Files);
+        let id = context.files.clone();
+        if let Disk::Server(profile) = &at.disk {
+            let there = id.as_deref().and_then(ServerPlace::of_text);
+            let files =
+                self.files.clone().filter(|_| there.is_some_and(|t| *t.profile == **profile));
+            let (Some(id), Some(files)) = (id, files) else {
+                return flash_refused(window, cx, NO_FILES);
+            };
+            return files.update(cx, |files, cx| {
+                files.set_context(&context, window, cx);
+                files.open_there(&id, at.root, path, at_mark, window, cx);
+            });
         }
         let root = at.root;
-        let id = self.side_context(SideTab::Files).files;
         let under = id.as_deref().and_then(|id| crate::files_panel::effective_root(id, cx));
         let (Some(id), Some(under)) = (id, under) else {
-            return flash_refused(window, cx, "Files shows no folder here");
+            return flash_refused(window, cx, NO_FILES);
         };
         let look = move |_: &Git| {
             if !Path::new(&root).join(&path).is_file() {
@@ -758,7 +776,7 @@ impl Workspace {
             let real = preflight::real(&under);
             let folders = [under.to_string_lossy(), real.to_string_lossy()];
             let below = folders.iter().find_map(|folder| below(&root, &path, folder));
-            let below = below.ok_or("It is outside the folder Files shows")?;
+            let below = below.ok_or(OUTSIDE)?;
             Ok((below, at_mark.then(|| first_mark(&root, &path)).flatten()))
         };
         self.in_background(window, cx, look, move |ws, found, window, cx| {
@@ -799,7 +817,6 @@ mod tests {
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::sync::Mutex;
-    use trunkr_core::server_place::ServerPlace;
     use trunkr_git::run::{Call, Failed, Output};
     use trunkr_git::trust::ServerTrust;
     use trunkr_pulse::Status;
@@ -807,6 +824,7 @@ mod tests {
     use crate::servers::Link;
     use crate::workspace::side_panel::SideContext;
 
+    mod files;
     mod pulls;
 
     type Calls = Arc<Mutex<Vec<String>>>;

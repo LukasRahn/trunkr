@@ -21,7 +21,7 @@ use crate::fs::{Fs, FsStat};
 /// The Files editor's ceiling.
 pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 
-fn stamp_of(st: &FsStat) -> FileStamp {
+pub(crate) fn stamp_of(st: &FsStat) -> FileStamp {
     FileStamp::new(st.mtime_ms.unwrap_or(f64::NAN), st.size)
 }
 
