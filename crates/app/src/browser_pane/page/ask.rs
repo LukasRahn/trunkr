@@ -226,7 +226,7 @@ pub(super) fn certificates(
             if near.as_ref().is_some_and(|shown| trust::is_passed(&store, shown)) {
                 return args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
             }
-            if url == judge.under_way() && !begun.shows.get() {
+            if begun.is_for(&url, &judge.under_way()) {
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                 args.ErrorStatus(&mut status)?;
                 let why = certificate_why(status).unwrap_or(CertificateWhy::Invalid);
