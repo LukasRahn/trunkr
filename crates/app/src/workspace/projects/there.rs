@@ -100,7 +100,13 @@ impl There {
         }
     }
 
-    /// The folder `path` there: `me@build.example · /home/me/work/api`.
+    /// The folder `path` there, by the server's name: `build-box · /home/me/work/api`.
+    pub fn place(&self, path: &str) -> String {
+        let folder = visible_name(path);
+        self.name.as_ref().map_or(folder.clone(), |name| format!("{name} \u{b7} {folder}"))
+    }
+
+    /// The same by how it is reached: `me@build.example · /home/me/work/api`.
     pub fn folder(&self, path: &str) -> String {
         match self.to.is_empty() {
             true => visible_name(path),
@@ -866,5 +872,6 @@ mod tests {
         let why = there(Link::Failed(refused.into())).why();
         assert_eq!(why, Some(("Not reachable".into(), Some(refused.into()))));
         assert_eq!(there(Link::On).folder("/srv/api"), "me@b \u{b7} /srv/api");
+        assert_eq!(there(Link::On).place("/srv/api"), "build-box \u{b7} /srv/api");
     }
 }

@@ -1865,7 +1865,8 @@ impl Workspace {
             _ => "",
         };
         if !busy.is_empty() {
-            let text = format!("{} {busy} Closing ends it.", self.pane_label(id, cx));
+            let name = self.pane_label(id, cx);
+            let text = format!("\u{201c}{name}\u{201d} {busy} Closing ends it.");
             let this = cx.entity().downgrade();
             let answer = move |close: bool, window: &mut Window, cx: &mut gpui::App| {
                 if close {

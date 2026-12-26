@@ -129,7 +129,7 @@ impl Workspace {
         });
         let line = match (trouble.filter(|_| away), &there) {
             (Some(trouble), _) => trouble.tip(&shown_folder(&folder), false),
-            (None, Some(there)) => there.folder(&on_disk(&folder).1),
+            (None, Some(there)) => there.place(&on_disk(&folder).1),
             (None, None) => shown_folder(&folder),
         };
         // How its server is reached, while it is not.

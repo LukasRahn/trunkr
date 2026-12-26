@@ -56,6 +56,10 @@ pub(super) struct Hit {
     pub(super) place: String,
 }
 
+fn page(cat: Cat) -> Hit {
+    Hit { cat: Some(cat), row: None, label: cat.label(), place: cat.description().into() }
+}
+
 /// What `query` finds among the pages listed now: pages by name and line, then rows by label, line and
 /// ⓘ, then shortcuts by name and agent tools by either name and what they do.
 pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
@@ -64,12 +68,7 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
     let mut hits: Vec<Hit> = cats
         .iter()
         .filter(|c| index::matches(query, &[c.label(), c.description()]))
-        .map(|&cat| Hit {
-            cat: Some(cat),
-            row: None,
-            label: cat.label(),
-            place: cat.description().into(),
-        })
+        .map(|&cat| page(cat))
         .collect();
     for r in index::search(query) {
         if !row_shown(r.id, cx) {
@@ -118,9 +117,17 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
 const IN_PICKER: usize = 8;
 
 /// What Ctrl+K finds in Settings for `query`: as Settings' own search, but for the Library, which
-/// has its actions there.
+/// has its actions there. The word itself finds the pages, and beside another one nothing more.
 pub(crate) fn found_settings(query: &str, cx: &App) -> Vec<Entry> {
-    let found = hits(query, cx).into_iter().filter_map(|hit| {
+    let is_word = |word: &str| word.len() >= 4 && "settings".starts_with(&word.to_lowercase());
+    let (word, rest): (Vec<&str>, Vec<&str>) =
+        query.split_whitespace().partition(|word| is_word(word));
+    let query = &rest.join(" ");
+    let hits = match rest.is_empty() && !word.is_empty() {
+        true => SettingsPanel::cats(cx).into_iter().map(page).collect(),
+        false => hits(query, cx),
+    };
+    let found = hits.into_iter().filter_map(|hit| {
         let page = hit.cat?.label();
         let key = format!("setting:{page}/{}", hit.row.unwrap_or_default());
         let detail = match hit.row {
@@ -135,7 +142,7 @@ pub(crate) fn found_settings(query: &str, cx: &App) -> Vec<Entry> {
         })
     });
     let (named, said): (Vec<_>, Vec<_>) =
-        found.partition(|entry| index::matches(query, &[&entry.label]));
+        found.partition(|entry| rest.is_empty() || index::matches(query, &[&entry.label]));
     named.into_iter().chain(said).take(IN_PICKER).collect()
 }
 

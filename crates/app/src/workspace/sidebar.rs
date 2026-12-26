@@ -922,7 +922,7 @@ pub(super) fn body<E: IntoElement>(
     let marked = mark.is_some();
     let says = says.map(|says| {
         let says = div().flex().flex_none().items_center().h_full().child(says);
-        says.max_w(gpui::relative(0.55))
+        says.max_w(gpui::relative(0.65))
     });
     let rest = div()
         .size_full()

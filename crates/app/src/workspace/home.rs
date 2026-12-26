@@ -47,9 +47,6 @@ mod calendar;
 
 pub(super) use calendar::worked_folders;
 
-/// Where a project can be.
-const HERE_OR_THERE: &str = concat!("A folder on ", trunkr_core::here!(), " or a server");
-
 /// How many recent folders the column lists, and how many the config keeps (`addRecent`).
 const RECENTS: usize = 20;
 const WINDOWS: bool = cfg!(windows);
@@ -757,7 +754,7 @@ impl Home {
                     .child(concat!(
                         "A folder on ",
                         trunkr_core::here!(),
-                        ", with its terminals, agents and branches"
+                        " or a server, with its terminals, agents and branches"
                     )),
             )
             .child(div().mt(px(tokens::SPACE_XL)).child(add))
@@ -778,8 +775,8 @@ impl Home {
             actions = actions.child(hovering("resume", resume, action_look(t)));
         }
         let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
-        let add =
-            row("add-project", icons::PLUS, "Add project", HERE_OR_THERE).on_click(ask(AddProject));
+        let add = row("add-project", icons::PLUS, "Add project", "Here or on a server")
+            .on_click(ask(AddProject));
         let clone = row("clone", icons::BRANCH, "Clone repository", "From an address")
             .on_click(ask(CloneRepository));
         let terminal = row("terminal", icons::SHELL, "Empty terminal", "In your home folder")
