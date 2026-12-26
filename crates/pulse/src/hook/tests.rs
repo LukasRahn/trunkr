@@ -54,7 +54,7 @@ impl Pane {
     }
 
     fn hook(&self) -> Hook {
-        Hook::new(|name| self.env.get(name).cloned(), PathBuf::from("no-home"))
+        Hook::new(|name| self.env.get(name).cloned(), Some("no-home".into()))
     }
 
     fn now(&self) -> u64 {
@@ -543,9 +543,13 @@ fn a_pane_of_the_former_app_is_its_own_hooks_while_that_runs() {
 #[test]
 fn outside_a_pane_nothing_is_read_and_nothing_said() {
     let nowhere = pane();
-    let hook = Hook::new(|name| (name == "CLAUDE_CONFIG_DIR").then(|| "x".into()), "h".into());
-    let said = hook.answer(Some("stop"), || panic!("read"), || panic!("asked"), || panic!("ran"));
-    assert_eq!(said, SILENT);
+    // Nor in one whose agent has no folder of its own: neither named nor in a home.
+    for (var, home) in [("CLAUDE_CONFIG_DIR", Some("h".into())), (names::PANE_ID_VAR, None)] {
+        let hook = Hook::new(|name| (name == var).then(|| "x".into()), home);
+        let said =
+            hook.answer(Some("stop"), || panic!("read"), || panic!("asked"), || panic!("ran"));
+        assert_eq!(said, SILENT);
+    }
     // An empty variable is none.
     let empty = nowhere.with(names::PANE_ID_VAR, "");
     assert_eq!(empty.raw(Some("stop"), "{}"), SILENT);

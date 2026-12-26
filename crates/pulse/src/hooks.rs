@@ -458,7 +458,10 @@ pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) ->
         all_out &= update(dir, remove).is_ok();
     }
     if all_out {
-        let _ = fs::remove_file(hook_path(claude_dir));
+        let hook = hook_path(claude_dir);
+        let _ = fs::remove_file(&hook);
+        // What an update moved out of the way while it ran.
+        sweep_orphan_tmps(&hook);
     }
     Ok(())
 }
@@ -945,10 +948,13 @@ mod tests {
         let root = dir.path().join("claude-profiles");
         let removed = root.join("gone");
         enable(&claude, std::slice::from_ref(&removed)).unwrap();
+        // The one an update moved out of the way while it ran.
+        let old = format!("{MARKER}{}.{}.1.tmp", std::env::consts::EXE_SUFFIX, std::process::id());
+        fs::write(claude.join(MARKER).join(old), "older").unwrap();
         // Out of the config: only its folder on disk still names the hook.
         disable(&claude, &[], &root).unwrap();
         assert!(!has(&read_settings(&removed).unwrap()));
-        assert!(!hook_path(&claude).exists());
+        assert_eq!(fs::read_dir(claude.join(MARKER)).unwrap().count(), 0);
         // One on disk that cannot be read may still name it: the copy stays.
         enable(&claude, std::slice::from_ref(&removed)).unwrap();
         fs::write(settings_file(&removed), "{nope").unwrap();
@@ -991,6 +997,7 @@ mod tests {
         let hook = hook_path(Path::new("h"));
         assert_eq!(hook, Path::new("h").join(names::PULSE_DIR).join(name));
         assert!(is_hook(&hook) && !is_hook(Path::new("/app/trunkr-askpass")));
+        assert!(is_hook(Path::new("/h/trunkr-pulse/trunkr-pulse (deleted)")));
     }
 
     /// A path every shell reads as it is starts without one, or bare in a Claude Code that knows no

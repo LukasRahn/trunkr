@@ -162,15 +162,18 @@ fn safe_id(id: String) -> String {
 impl Hook {
     /// As this process was started.
     pub fn here() -> Hook {
-        Hook::new(|name| std::env::var_os(name), agents_home().unwrap_or_default())
+        Hook::new(|name| std::env::var_os(name), agents_home())
     }
 
-    /// `var` reads the environment; `home` is the home folder as Claude Code finds it.
-    pub fn new(var: impl Fn(&str) -> Option<OsString>, home: PathBuf) -> Hook {
+    /// `var` reads the environment; `home` is the home folder as Claude Code finds it. Without a
+    /// folder of Claude Code's it is as outside a pane: its files would go into the user's project.
+    pub fn new(var: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> Hook {
         let set = |name: &str| var(name).filter(|value| !value.is_empty());
+        let named = set("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let base = named.or_else(|| Some(home?.join(".claude")));
         Hook {
-            base: set("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), PathBuf::from),
-            pane: Pane::from(set),
+            pane: base.as_ref().and_then(|_| Pane::from(set)),
+            base: base.unwrap_or_default(),
             api_key: set("ANTHROPIC_API_KEY").is_some(),
         }
     }
