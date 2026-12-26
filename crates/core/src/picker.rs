@@ -13,6 +13,7 @@ use crate::layout::PaneId;
 use crate::projects::{Project, Saved, branch_name, checkout_name, place_at};
 use crate::sftp::visible_name;
 use crate::ssh::{Destination, SshRef, adhoc_allowed, parse_destination};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 /// What Enter on an entry opens.
@@ -48,10 +49,6 @@ pub enum Target {
     /// An installed agent to start where the user is, by its id. Listed with the actions.
     NewAgent {
         id: String,
-    },
-    /// A block to open as a pane beside the active one (#940), by its id. Listed with the actions.
-    BlockPane {
-        block: String,
     },
     /// A page of Settings, or a row on one, by its id there.
     Setting {
@@ -114,9 +111,7 @@ impl Entry {
             Target::Checkout { .. } => Kind::Checkout,
             Target::Ssh { .. } => Kind::Server,
             Target::Setting { .. } => Kind::Setting,
-            Target::Action { .. } | Target::NewAgent { .. } | Target::BlockPane { .. } => {
-                Kind::Action
-            }
+            Target::Action { .. } | Target::NewAgent { .. } => Kind::Action,
             Target::Pane { .. } => Kind::Pane,
         }
     }
@@ -131,7 +126,6 @@ impl Entry {
         match &self.target {
             Target::Action { keywords, .. } => (keywords, true),
             Target::NewAgent { .. } => (AGENT_KEYWORDS, true),
-            Target::BlockPane { .. } => (BLOCK_PANE_KEYWORDS, true),
             Target::Pane { beside, .. } => (beside, false),
             // Its row says `~`: a whole path that was pasted finds it too.
             Target::Folder { path, .. } => (path, false),
@@ -262,6 +256,16 @@ impl Kind {
             Kind::Pane => "Panes",
         }
     }
+}
+
+/// `config` without the favorite at `path`. No list the user adds to: what is there came with an
+/// older version, and can go.
+pub fn without_favorite(config: &Map<String, Value>, path: &str) -> Map<String, Value> {
+    let mut next = config.clone();
+    if let Some(favorites) = next.get_mut("favorites").and_then(Value::as_array_mut) {
+        favorites.retain(|f| f.get("path").and_then(Value::as_str) != Some(path));
+    }
+    next
 }
 
 pub struct Favorite {
@@ -478,18 +482,6 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
 
 /// What else finds an agent's "New agent: …".
 const AGENT_KEYWORDS: &str = "start run chat";
-
-/// What else finds a block's "Open … as a pane".
-const BLOCK_PANE_KEYWORDS: &str = "block pane beside split";
-
-/// The blocks a pane can show (#940), `(id, name)`: `Open <name> as a pane`, among the actions.
-pub fn block_pane_entries(blocks: &[(String, String)]) -> Vec<Entry> {
-    let entry_of = |(id, name): &(String, String)| {
-        let target = Target::BlockPane { block: id.clone() };
-        entry(format!("block-pane:{id}"), format!("Open {name} as a pane"), String::new(), target)
-    };
-    blocks.iter().map(entry_of).collect()
-}
 
 /// The ad-hoc entry for the text after `@`, or `None` when that text is no destination main
 /// would connect to (whitespace, a control character, a flag-looking host or user, a bad port,
@@ -855,7 +847,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 44] = [
+pub static ACTIONS: [ActionDef; 62] = [
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -948,6 +940,24 @@ pub static ACTIONS: [ActionDef; 44] = [
         Needs::Nothing,
         Some(Flag::PortForwards),
     ),
+    act("next-waiting", "Next waiting agent", "needs you question", Needs::Nothing, None),
+    act("prompts", "Prompts", "saved text library", Needs::Tab, None),
+    act("next-session", "Next tab", "switch", Needs::Tab, None),
+    act("prev-session", "Previous tab", "switch", Needs::Tab, None),
+    act("next-worktree", "Next worktree", "switch branch", Needs::Project, None),
+    act("prev-worktree", "Previous worktree", "switch branch", Needs::Project, None),
+    act("next-pane", "Next pane", "switch", Needs::Tab, None),
+    act("prev-pane", "Previous pane", "switch", Needs::Tab, None),
+    act("project-list", "Go to projects", "sidebar keyboard", Needs::Nothing, None),
+    act("panel-keys", "Go to the right panel", "sidebar keyboard", Needs::Nothing, None),
+    act("focus-left", "Focus left", "pane", Needs::Flip, None),
+    act("focus-right", "Focus right", "pane", Needs::Flip, None),
+    act("focus-up", "Focus up", "pane", Needs::Flip, None),
+    act("focus-down", "Focus down", "pane", Needs::Flip, None),
+    act("swap-left", "Swap left", "pane move", Needs::Flip, None),
+    act("swap-right", "Swap right", "pane move", Needs::Flip, None),
+    act("swap-up", "Swap up", "pane move", Needs::Flip, None),
+    act("swap-down", "Swap down", "pane move", Needs::Flip, None),
 ];
 
 /// What decides which actions are worth offering.
@@ -1089,7 +1099,7 @@ mod tests {
             Target::SavedTab { .. } => "saved",
             Target::Checkout { .. } => "worktree",
             Target::Ssh { .. } => "ssh",
-            Target::Action { .. } | Target::NewAgent { .. } | Target::BlockPane { .. } => "action",
+            Target::Action { .. } | Target::NewAgent { .. } => "action",
             Target::Setting { .. } => "setting",
             Target::Pane { .. } => "pane",
         }
@@ -1804,13 +1814,25 @@ mod tests {
         assert!(!own_folder.contains(&"remove-worktree"));
     }
 
-    /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.
+    /// What a shortcut does stands here too, all but what needs no command: this list, the
+    /// clipboard, and the shortcut that brings the window up.
     #[test]
-    fn blocks_open_as_panes_from_the_actions() {
-        let blocks = [("sftp".to_owned(), "SFTP".to_owned())];
-        let entries = block_pane_entries(&blocks);
-        assert_eq!(entries[0].target, Target::BlockPane { block: "sftp".into() });
-        let found = shape(&rows(&entries, ">sftp", &[]));
-        assert_eq!(found, ["# Actions", "action:Open SFTP as a pane"]);
+    fn what_a_shortcut_does_is_an_action() {
+        let missing = crate::keybindings::ACTIONS.iter().map(|def| def.id);
+        let missing: Vec<&str> =
+            missing.filter(|id| !ACTIONS.iter().any(|action| action.id == *id)).collect();
+        assert_eq!(missing, ["launcher", "copy", "paste", "bring-to-front"]);
+    }
+
+    #[test]
+    fn a_favorite_can_go() {
+        let config = serde_json::json!({"favorites": [
+            {"label": "a", "path": "/a"}, {"label": "b", "path": "/b", "id": "x"}, 3]});
+        let next = without_favorite(config.as_object().unwrap(), "/a");
+        assert_eq!(
+            next["favorites"],
+            serde_json::json!([{"label": "b", "path": "/b", "id": "x"}, 3])
+        );
+        assert_eq!(without_favorite(&next, "/c"), next);
     }
 }

@@ -69,8 +69,6 @@ pub(crate) use settings::{found_settings, page_failed};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
-pub use block_pane::OpenBlockPane;
-pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
 pub use messages::{Message, say, say_in_main};
 pub use pane_agent::NewAgent;
@@ -3220,7 +3218,6 @@ impl Workspace {
             .on_action(cx.listener(Self::open_port_forwards))
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
-            .on_action(cx.listener(Self::open_block_pane_action))
             .map(|d| self.with_library(d, cx))
             .when(cfg!(debug_assertions), |d| {
                 #[cfg(debug_assertions)]
