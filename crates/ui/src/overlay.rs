@@ -52,9 +52,13 @@ const POINTER: f32 = 16.0;
 /// Everything in the window inherits the chrome's font: gpui's own default is a family Linux
 /// does not have, which fails its lookup on every layout.
 pub fn window_root(content: impl IntoElement, overlay: &Entity<OverlayHost>) -> gpui::Div {
-    let root = div().capture_key_up(|_, _, cx| {
-        cx.default_global::<Held>().keys.release(mono_ms());
-    });
+    let root = div()
+        .capture_key_up(|_, _, cx| {
+            cx.default_global::<Held>().keys.release(mono_ms());
+            let_go(cx);
+        })
+        // macOS says nothing of a key let go under Cmd.
+        .on_modifiers_changed(|_, _, cx| let_go(cx));
     root.relative().size_full().font_family(ui_font()).child(content).child(overlay.clone())
 }
 
@@ -168,6 +172,12 @@ impl Global for Held {}
 /// Whether the key being acted on is held down and only repeats itself.
 pub fn key_held(cx: &App) -> bool {
     cx.try_global::<Held>().is_some_and(|held| held.now)
+}
+
+/// What comes next is no repeat of the key pressed last. `keys` stays: on X11 it alone tells whether
+/// the next press is one.
+fn let_go(cx: &mut App) {
+    cx.default_global::<Held>().now = false;
 }
 
 /// The keys go elsewhere, or came from there: the next one pressed is not held.
@@ -842,9 +852,12 @@ impl Render for OverlayHost {
             |_, _, _| (),
             |_, _, window, _| {
                 window.on_mouse_event(|e: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && let Some(host) = OverlayHost::for_window(window, cx)
-                    {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    // A key let go in a web page is not heard of here.
+                    let_go(cx);
+                    if let Some(host) = OverlayHost::for_window(window, cx) {
                         host.update(cx, |h, _| h.pressed(e));
                     }
                 });
