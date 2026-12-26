@@ -1221,8 +1221,11 @@ impl BrowserPane {
         self.with_page(|p| p.back());
     }
 
-    /// Reload past what is kept of the page.
-    fn hard_reload(&mut self, _: &mut Context<Self>) {
+    /// Reload past what is kept of the page; nothing is of an address that failed.
+    fn hard_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.front_shown().error.is_some() {
+            return self.reload_front(window, cx);
+        }
         #[cfg(page)]
         if let Some(page) = self.front_page().filter(|_| !self.shown.url.is_empty()) {
             page.hard_reload();
@@ -2134,7 +2137,7 @@ mod tests {
         // The first address of a pane fails.
         pane.update(cx, |p, _| p.shown.url.clear());
         assert_eq!(copies(cx).as_deref(), Some(failed));
-        let rows = ["Copy address", "Open in your browser", "-", "Search with"];
+        let rows = ["Copy address", "Open in your browser", "Hard reload", "-", "Search with"];
         assert_eq!(more_in(&pane, 900.0, cx), rows);
     }
 
@@ -2658,9 +2661,18 @@ mod tests {
             assert_eq!((p.bar_url(), p.state.url.as_str()), (site, local));
             assert!(!p.shows_page());
 
-            // Again: the error stays until a page is there, and the leaf has no token.
-            p.reload(window, cx);
-            assert!(p.shown.error.is_some() && p.asked.is_some());
+            // Again: the error stays until a page is there, and the leaf has no token. Past what
+            // is kept too: the page before is still in the engine.
+            for hard in [false, true] {
+                p.asked = None;
+                if hard {
+                    p.hard_reload(window, cx)
+                } else {
+                    p.reload(window, cx)
+                }
+                assert_eq!(p.asked.as_ref().map(|asked| asked.url.as_str()), Some(site));
+                assert!(p.shown.error.is_some());
+            }
             p.on_page(PageEvent::Loading(site.into()), window, cx);
             p.fake = page_at(site, "Example");
             p.on_page(PageEvent::Commit, window, cx);

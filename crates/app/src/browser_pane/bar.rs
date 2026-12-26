@@ -601,12 +601,11 @@ impl BrowserPane {
             let open = move |_: &mut Window, cx: &mut App| crate::pane::open_link(&url, cx);
             items.push(MenuItem::item("Open in your browser", open));
         }
-        if self.shown.url.is_empty() {
-            return items;
+        if !self.shown.url.is_empty() || self.front_shown().error.is_some() {
+            let hard = Some(PageKey::HardReload);
+            items.push(act("Hard reload", hard, |p, window, cx| p.hard_reload(window, cx)));
         }
-        let hard = Some(PageKey::HardReload);
-        items.push(act("Hard reload", hard, |p, _, cx| p.hard_reload(cx)));
-        if DEV_TOOLS {
+        if DEV_TOOLS && !self.shown.url.is_empty() {
             items.push(act("Developer tools", Some(PageKey::DevTools), |p, _, _| p.dev_tools()));
         }
         items
@@ -690,7 +689,7 @@ impl BrowserPane {
             .on_action(cx.listener(|this, _: &ReloadPage, window, cx| {
                 this.reload_by_user(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &HardReload, _, cx| this.hard_reload(cx)))
+            .on_action(cx.listener(|this, _: &HardReload, window, cx| this.hard_reload(window, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.step_zoom(true, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.step_zoom(false, cx)))
             .on_action(cx.listener(|this, _: &ActualSize, _, cx| {
