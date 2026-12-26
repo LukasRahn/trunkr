@@ -16,7 +16,7 @@ use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
 use crate::workspace::pane_agent::NewAgent;
 use crate::workspace::projects::{agents_there, on_disk};
-use crate::workspace::{EditWorkspace, OpenPicker};
+use crate::workspace::{ConnectServer, EditWorkspace};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
 /// keeps to a dozen rows.
@@ -45,7 +45,7 @@ fn copy(label: &'static str, text: String) -> MenuItem {
 
 impl Workspace {
     /// The agents to start, each a new tab in `place` (`None`: in no project): the installed ones, on
-    /// a server those it has.
+    /// a server those it has and one row with the rest, for one that was not found.
     pub(in crate::workspace) fn agent_items(
         &self,
         place: Option<&Place>,
@@ -62,12 +62,28 @@ impl Workspace {
                 Box::new(move |ws, window, cx| ws.new_agent_in(&action, place.clone(), window, cx));
             item(def.name, act, cx)
         };
-        let Some(there) = there else {
+        let Some((place, there)) = place.zip(there) else {
             return crate::agents::found(cx).iter().map(|(def, _)| agent(def)).collect();
         };
-        let found = agents_there(servers::agents(&there.profile, cx).as_deref()).into_iter();
-        let tip = "Agents on a server use the login they have there.";
-        found.filter(|(_, at)| at.is_some()).map(|(def, _)| agent(def).tip(tip)).collect()
+        let all = agents_there(servers::agents(&there.profile, cx).as_deref());
+        let (found, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, at)| at.is_some());
+        let tip = "Agents on a server use the login they have there";
+        let mut items: Vec<_> = found.iter().map(|(def, _)| agent(def).tip(tip)).collect();
+        if !found.is_empty() && !others.is_empty() {
+            let name = self.server_of(place).and_then(|there| there.name.clone());
+            let act: Act = Box::new(move |_, window, cx| {
+                let head = name.as_deref().map(|name| format!("Not found on {name}"));
+                let head = head.unwrap_or("Not found there".into());
+                let rows = others.iter().map(|(def, _)| MenuItem::item(def.name, |_, _| {}));
+                let rows = std::iter::once(MenuItem::Caption(head.into()))
+                    .chain(rows.map(MenuItem::disabled))
+                    .collect();
+                let at = window.mouse_position();
+                trunkr_ui::open_menu(window, cx, trunkr_ui::MenuFamily::Context, at, rows);
+            });
+            items.push(item("Others\u{2026}", act, cx));
+        }
+        items
     }
 
     /// "New agent" of a project's or a checkout's menu. `away`: its folder cannot be worked in.
@@ -104,7 +120,8 @@ impl Workspace {
         let profile = at.profile.clone();
         let link = match there.link {
             Link::On | Link::Connecting | Link::Retry { .. } => {
-                item("Disconnect", Box::new(move |_, _, cx| Servers::disconnect(&profile, cx)), cx)
+                let act: Act = Box::new(move |_, _, cx| Servers::disconnect(&profile, cx));
+                item("Disconnect Git and files", act, cx)
             }
             Link::Off | Link::Failed(_) | Link::Held => {
                 item("Connect", Box::new(move |_, _, cx| Servers::connect(&profile, cx)), cx)
@@ -115,7 +132,7 @@ impl Workspace {
             let host = Host { to, label: name.clone(), folder: Some(at.folder.clone()) };
             ws.open_sftp_to(Some(host), window, cx);
         });
-        let link = link.tip("Its terminals and agents run on there either way");
+        let link = link.tip("Its terminals and agents run on either way");
         let browse = item("Browse files\u{2026}", browse, cx).tip("Copy files to and from there");
         vec![link, browse, item("Change server\u{2026}", change, cx)]
     }
@@ -150,9 +167,9 @@ impl Workspace {
             if let Some(at) = at.clone() {
                 ws.go_to_place(at, window, cx);
             }
-            ws.open_picker(&OpenPicker { query: "@".into() }, window, cx);
+            ws.connect_server(&ConnectServer, window, cx);
         });
-        items.push(item("SSH\u{2026}", act, cx));
+        items.push(item("Connect to a server\u{2026}", act, cx));
         items.push(MenuItem::Separator);
         let Some(place) = place else {
             let act: Act = Box::new(|ws, window, cx| ws.new_saved_tab(None, window, cx));
@@ -371,19 +388,8 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_tab_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let items = self.tab_menu(pane, cx);
-        trunkr_ui::open_menu(window, cx, MenuFamily::Context, at, items);
-    }
-
     /// The menu of the tab of no project that holds `pane`.
-    fn tab_menu(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    pub(super) fn tab_menu(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let on = |f: fn(&mut Workspace, PaneId, &mut Window, &mut Context<Workspace>)| -> Act {
             Box::new(move |ws, window, cx| f(ws, pane, window, cx))
         };

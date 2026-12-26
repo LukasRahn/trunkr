@@ -690,7 +690,8 @@ impl ProfileForm {
 fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     let storage = data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
     let storage = storage.filter(SafeStorage::is_available).ok_or_else(|| {
-        "This computer has no secure storage, so the password cannot be kept".to_owned()
+        concat!(trunkr_core::here!(Begin), " has no secure storage, so the password cannot be kept")
+            .to_owned()
     })?;
     encrypt_secret(&storage, password, "Enter a password").map_err(|e| e.to_string())
 }

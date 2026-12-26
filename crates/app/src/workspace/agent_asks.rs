@@ -27,7 +27,6 @@ use trunkr_core::agent_tools::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::confirmed_commands::fingerprint;
-use trunkr_core::dialog::close_tab_question;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{self, Dir, PaneId, TabKey};
 use trunkr_core::path_links::{is_network_path, path_issues};
@@ -1022,8 +1021,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         Card::CloseTab { title, workspace, live, .. } => {
             let what = if *workspace { "saved tab" } else { "tab" };
-            let ends = close_tab_question(title, *live).map(|(_, body)| body);
-            let lines = plain(ends.into_iter().collect());
+            let lines = plain(trunkr_core::dialog::ends(*live).into_iter().collect());
             (format!("Close {what} {}?", visible_name(title)), lines, "Close")
         }
         // What it starts with whole and as it is, as the other agent works from all of it.
@@ -2202,7 +2200,8 @@ impl Workspace {
                 }
                 if self.tabs.tab_of_workspace(id).is_none() && self.folder_missing(id, cx).is_some()
                 {
-                    return Err("Not opened: its folder is not on this PC".into());
+                    let why = concat!("Not opened: its folder is not on ", trunkr_core::here!());
+                    return Err(why.into());
                 }
                 self.open_or_focus(id, window, cx);
                 if self.tabs.tab_of_workspace(id).is_none() {
@@ -5503,10 +5502,18 @@ pub(super) mod tests {
             (ws.tab_label(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
-        // A title the user typed: the card says it.
+        // A title the user typed is the name of a pane alone in there; beside another one the card
+        // says both.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx));
-        assert_eq!(from, ("From Fix login".into(), Some("in Backend".into())));
+        let from = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx))
+        };
+        assert_eq!(from(cx), ("From Backend".into(), None));
+        change(&view, cx, |ws, _, _| {
+            let beside = trunkr_core::layout::Dir::Row;
+            assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()))
+        });
+        assert_eq!(from(cx), ("From Fix login".into(), Some("in Backend".into())));
     }
 
     /// #557: a card sits inside its pane while that is on screen with room for it. Behind a
@@ -7941,7 +7948,11 @@ pub(super) mod tests {
             until: Instant::now(),
         };
         let (_, lines, _) = card_text(&card);
-        let said = "Port 9000 on web-1 \u{2192} reaches localhost:3000 on this PC.";
+        let said = concat!(
+            "Port 9000 on web-1 \u{2192} reaches localhost:3000 on ",
+            trunkr_core::here!(),
+            "."
+        );
         assert_eq!(lines, [said, "Host box", "User me"]);
     }
 
@@ -10496,7 +10507,10 @@ steps"
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let said = ws.messages();
-            assert_eq!((said.len(), said[0].1.as_str()), (1, "An agent changed its About"));
+            assert_eq!(
+                (said.len(), said[0].1.as_str()),
+                (1, "An agent changed what it says about this project")
+            );
             let news = ws.messages.bell.news();
             assert_eq!((news.len(), &news[0].target), (1, &Target::About("w1".into())));
         });

@@ -114,15 +114,8 @@ fn remove(
 
 /// `2 agents and 1 terminal in it end.`; `None`: nothing runs there.
 fn what_ends(agents: usize, terminals: usize) -> Option<String> {
-    let count = |n: usize, one: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {one}s")),
-    };
-    let all: Vec<String> =
-        [count(agents, "agent"), count(terminals, "terminal")].into_iter().flatten().collect();
     let end = if agents + terminals == 1 { "ends" } else { "end" };
-    (!all.is_empty()).then(|| format!("{} in it {end}.", all.join(" and ")))
+    trunkr_core::dialog::what_runs(agents, terminals).map(|what| format!("{what} in it {end}."))
 }
 
 /// What the question says over the list of what is lost.

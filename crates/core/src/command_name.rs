@@ -377,8 +377,8 @@ mod tests {
         }
         assert_eq!(name(&[r"\??\C:\WINDOWS\system32\conhost.exe", "0x4"]), None);
         assert_eq!(name(&[]), None);
-        let long = name(&["a-program-with-a-name", "and-a-long-first-word", "x"]);
-        assert_eq!(long.as_deref(), Some("a-program-with-a-name"));
+        let long = name(&["a-program-with-a-name", "a-long-first-word", "and-second-word"]);
+        assert_eq!(long.as_deref(), Some("a-program-with-a-name a-long-first-word"));
     }
 
     #[test]

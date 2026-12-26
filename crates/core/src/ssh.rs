@@ -926,7 +926,7 @@ pub struct MenuChoice {
 }
 
 /// This device as a place a pane runs on, beside the SSH targets.
-pub const THIS_PC: &str = "This PC";
+pub const THIS_PC: &str = crate::here!(Begin);
 
 /// A pane's target menu: this device, the pane's own ad-hoc destination (in no list, so
 /// listed as itself), then every target. `current`: the leaf's `ssh`.
@@ -1011,7 +1011,7 @@ pub fn switch_confirm(
     let Some(target) = target else {
         return (
             "Back to local terminal".into(),
-            format!("This restarts the terminal on this PC. {ends}"),
+            format!("This restarts the terminal on {}. {ends}", crate::here!()),
             "Restart terminal".into(),
         );
     };
@@ -2238,11 +2238,14 @@ mod ref_tests {
         let local = menu_choices(None, &targets);
         assert_eq!(
             names(&local),
-            [("This PC".into(), true), ("web".into(), false), ("box".into(), false)]
+            [(crate::here!(Begin).into(), true), ("web".into(), false), ("box".into(), false)]
         );
         assert_eq!(local[1].target, Some(json!({"kind": "profile", "id": "p1"})));
         let on_web = menu_choices(Some(&json!({"kind": "profile", "id": "p1"})), &targets);
-        assert_eq!(names(&on_web)[..2], [("This PC".into(), false), ("web".into(), true)]);
+        assert_eq!(
+            names(&on_web)[..2],
+            [(crate::here!(Begin).into(), false), ("web".into(), true)]
+        );
         let adhoc = json!({"kind": "adhoc", "host": "h", "user": "u"});
         let typed = menu_choices(Some(&adhoc), &targets);
         assert_eq!(typed[1], MenuChoice { target: Some(adhoc), name: "u@h".into(), current: true });

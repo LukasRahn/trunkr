@@ -225,7 +225,8 @@ impl Render for InstallForm {
         let t = *chrome(cx);
         let address = matches!(self.entry.run, EntryRun::Url(_));
         let older = matches!(&self.entry.run, EntryRun::Url(url) if library::is_sse(url));
-        let caption = if address { "Connects to" } else { "Runs on this computer" };
+        let caption =
+            if address { "Connects to" } else { concat!("Runs on ", trunkr_core::here!()) };
         let keys = self.entry.inputs.iter().any(|i| i.secret);
         let was = match &self.job {
             Job::Update(server) => Some(server.shown()),

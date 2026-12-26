@@ -1503,7 +1503,7 @@ impl Column {
             "local",
             icons::FOLDER,
             "Local files",
-            "This device",
+            trunkr_core::here!(Begin),
             t,
             cx,
             |c, _, cx| c.show_local(None, cx),

@@ -195,7 +195,7 @@ impl Workspace {
             (RowKey::Menu, _) => {
                 let under = row.at.get();
                 let at = point(under.left() + px(row.left), under.bottom());
-                self.open_row_menu(&row.is, at, window, cx);
+                self.open_menu_of(&row.is, at, window, cx);
             }
             _ => {}
         }
@@ -274,18 +274,14 @@ impl Workspace {
             RowIs::Place(RowMenu::Checkout(_, folder)) => {
                 self.ask_rename_checkout(folder, window, cx)
             }
-            RowIs::Pane(id) => {
-                // Its name is typed over its header.
-                self.pick_pane_row(*id, false, window, cx);
-                self.begin_rename(*id, window, cx);
-            }
+            RowIs::Pane(id) => self.rename_in_row(*id, window, cx),
             RowIs::Tab(first) => self.begin_rename_tab(*first, window, cx),
             RowIs::Pending(_) | RowIs::Hidden | RowIs::More(_) => {}
         }
     }
 
     /// As a right-click on it, below its row.
-    fn open_row_menu(
+    fn open_menu_of(
         &mut self,
         row: &RowIs,
         at: Point<Pixels>,
@@ -296,12 +292,8 @@ impl Workspace {
             RowIs::Place(menu) => self.place_menu(menu, cx),
             RowIs::Saved(id) => self.saved_menu(id, cx),
             RowIs::Pending(key) => self.pending_menu(*key, cx),
-            RowIs::Pane(id) => {
-                self.open_pane_row_menu(*id, at, window, cx);
-                // Which made it the active one: the list keeps the keyboard all the same.
-                return window.focus(&self.sidebar.keys.focus, cx);
-            }
-            RowIs::Tab(first) => return self.open_tab_menu(*first, at, window, cx),
+            RowIs::Pane(id) => self.row_menu_items(*id, at, cx),
+            RowIs::Tab(first) => self.tab_menu(*first, cx),
             RowIs::Hidden | RowIs::More(_) => return,
         };
         open_menu(window, cx, MenuFamily::Context, at, items);

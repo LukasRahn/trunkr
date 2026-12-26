@@ -788,7 +788,8 @@ impl Workspace {
     }
 
     /// The bell's list: who needs the user now, longest wait first, then the news, which are read
-    /// from here on. Its rows are those of the click, so none moves under the pointer.
+    /// from here on. One who needs the user stands there alone, with what it needs now. Its rows are
+    /// those of the click, so none moves under the pointer.
     fn bell_items(&mut self, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let (now, t) = (mono_ms(), *trunkr_ui::chrome(cx));
         let this = cx.entity().downgrade();
@@ -818,7 +819,10 @@ impl Workspace {
         if !needing.is_empty() {
             items.push(MenuItem::Caption(AgentState::NeedsYou.word().into()));
         }
-        for id in needing {
+        let news = self.messages.bell.news();
+        let says_it_now = |target: &Target| pane_of(target).is_some_and(|id| needing.contains(&id));
+        let news: Vec<_> = news.iter().filter(|e| !says_it_now(&e.target)).collect();
+        for id in needing.iter().copied() {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
             let line = self.limit_line(id).unwrap_or_else(line);
@@ -827,7 +831,6 @@ impl Workspace {
             let held = self.held_ms(id, now).unwrap_or(0);
             items.push(row(Kind::NeedsYou, target, said, held, false));
         }
-        let news = self.messages.bell.news();
         if !news.is_empty() {
             items.push(MenuItem::Caption("Earlier".into()));
             items.extend(news.iter().map(|e| {

@@ -88,7 +88,9 @@ impl Workspace {
             if more {
                 let this = this.clone();
                 let all = move |window: &mut Window, cx: &mut gpui::App| {
-                    let _ = this.update(cx, |ws, cx| ws.toggle_picker("@", Some(pane), window, cx));
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.toggle_picker("", crate::picker::For::Pane(pane), window, cx)
+                    });
                 };
                 let tip = "Those from Settings and from your SSH config";
                 items.push(MenuItem::item("All servers\u{2026}", all).tip(tip));

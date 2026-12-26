@@ -635,6 +635,8 @@ pub struct TerminalView {
     /// The binary its pty runs, which a dropped path is quoted for (`file_paste`).
     program: Option<PathBuf>,
     focus: FocusHandle,
+    /// The last key pressed while the pane had the keyboard.
+    pressed: Option<String>,
     fonts: Rc<Fonts>,
     font_size: f32,
     /// A size of this pane's own (per-pane zoom); `None` = it follows the global size.
@@ -841,6 +843,7 @@ impl TerminalView {
             // A drag's release may never come here once the pane lost the keys (a tab switch, the
             // window in the back): it must not scroll on by itself (#893).
             this.end_drag();
+            this.pressed = None;
             if this.composing.take().is_some() {
                 cx.notify();
             }
@@ -857,6 +860,7 @@ impl TerminalView {
             terminal: Rc::new(terminal),
             program,
             focus,
+            pressed: None,
             fonts: Rc::new(fonts),
             font_size,
             font_override: None,
@@ -1625,6 +1629,13 @@ impl TerminalView {
         }
         self.restart_blink();
         let keystroke = &event.keystroke;
+        // A key held down since before the pane had the keyboard types nothing here: the Enter that
+        // went to the pane in Ctrl+K would answer what its agent asks.
+        if !event.is_held {
+            self.pressed = Some(keystroke.key.clone());
+        } else if self.pressed.as_ref() != Some(&keystroke.key) {
+            return cx.stop_propagation();
+        }
         // Zoom is no binding: the printed key with the app modifier.
         let primary = if cfg!(target_os = "macos") {
             keystroke.modifiers.platform

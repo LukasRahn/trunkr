@@ -12,9 +12,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FillOptions, MouseButton, MouseDownEvent,
-    MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, Render, Stateful, Task, WeakEntity,
-    Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, FillOptions, MouseButton, MouseDownEvent,
+    MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, Render, Task, WeakEntity, Window, canvas,
+    div, point, prelude::*, px,
 };
 use serde_json::json;
 use trunkr_core::cat::{self, Agent, AgentState, Cat, Gap, Inputs, Mark, Paint, Picture, Rng};
@@ -23,7 +23,7 @@ use trunkr_core::flags::Flags;
 use trunkr_core::layout;
 use trunkr_core::sound::Sound;
 use trunkr_pulse::Status;
-use trunkr_ui::{MenuFamily, MenuItem, hsla, motion};
+use trunkr_ui::{MenuFamily, MenuItem, Tip, hsla, motion};
 
 use super::{GUTTER, Workspace};
 use crate::config::set_setting;
@@ -290,15 +290,11 @@ impl CatView {
 
     /// The box around her own shape, which takes her clicks and stops them: the window's drag
     /// area and whatever lies under her get none.
-    fn hit_box(&self, [x, y, w, h]: [f32; 4], cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
+    fn hit_box(&self, [x, y, w, h]: [f32; 4], cx: &mut Context<Self>) -> Tip {
+        let her = div()
             .id("title-bar-cat")
             .debug_selector(|| "title-bar-cat".into())
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
+            .size_full()
             .occlude()
             .cursor_pointer()
             // A press never takes the keyboard from where the user types.
@@ -324,7 +320,13 @@ impl CatView {
                     cx.stop_propagation();
                     this.menu(e.position, window, cx);
                 }),
-            )
+            );
+        Tip::new("title-bar-cat-tip", "Your cat. Click to pet it.", her)
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
     }
 }
 

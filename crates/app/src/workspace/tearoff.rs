@@ -20,7 +20,7 @@ use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
 
 use super::Workspace;
 use super::card::{
-    header_button, header_icon, header_name, header_named, name_and_hint, render_hint,
+    cut_line, header_button, header_icon, header_name, header_named, name_and_hint, render_hint,
 };
 use super::failover::{CountLook, render_count};
 use super::hints::HintKind;
@@ -242,7 +242,8 @@ impl PaneWindow {
             Some(h) => (h.kind, h.colour, h.hint, h.mark),
             None => (PaneMark::Icon(icons::SHELL), None, None, None),
         };
-        let row = header_icon(kind, colour, t).child(header_name(pane, self.name.clone()));
+        let row = header_icon(kind, colour, t)
+            .child(header_name(pane).child(cut_line(self.name.clone())));
         let named = header_named(pane, self.name.clone(), row, workspace.clone());
         let hint = hint.map(|hint| render_hint(pane, hint, t));
         let (name, hint) = name_and_hint(named, hint);
@@ -303,26 +304,6 @@ impl Workspace {
         } else {
             self.activate(pane, window, cx);
         }
-    }
-
-    /// A sidebar pane row's right-click (#578): the pane's own menu, its tab brought up and the
-    /// pane made active first, as the rows act on the active pane; a torn-off pane's as it is.
-    pub(super) fn open_pane_row_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.detached.panes.contains_key(&pane) {
-            self.select_tab_of(pane, window, cx);
-            // Behind another one's maximize it would act unseen: the layout comes back (#610).
-            if self.maximized_in_tab().is_some_and(|m| m != pane) {
-                self.restore();
-            }
-            self.activate(pane, window, cx);
-        }
-        self.open_header_menu(pane, at, window, cx);
     }
 
     pub(super) fn start_header_drag(
@@ -864,7 +845,7 @@ pub(super) mod tests {
             })
         };
         let at = point(px(10.), px(10.));
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_pane_row_menu(2, at, window, cx)));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.row_menu_items(2, at, cx)));
         cx.run_until_parked();
         alone(cx, "its row's menu");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.switch_model(2, "sonnet", window, cx)));
@@ -884,21 +865,32 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
-    /// #610: the row menu of a pane hidden behind a maximized one brings the layout back first,
-    /// so the pane its rows act on is on screen; the maximized pane's own row keeps it maximized.
+    /// #610: a menu on the row of a pane that is not on screen changes nothing until something is
+    /// picked in it: then the layout comes back first, so the pane it acts on is seen.
     #[gpui::test]
     fn a_row_menu_behind_a_maximized_pane_restores_the_layout(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let at = point(px(10.), px(10.));
-        cx.update(|window, cx| {
+        let pick = cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.maximized.insert(1);
-                ws.open_pane_row_menu(1, at, window, cx);
-                assert!(ws.maximized.contains(&1), "its own row undid its maximize");
-                ws.open_pane_row_menu(2, at, window, cx);
-                assert!(!ws.maximized.contains(&1), "pane 2 stayed hidden behind pane 1");
-                assert_eq!(ws.active, 2);
+                let items = ws.row_menu_items(2, at, cx);
+                assert!(ws.maximized.contains(&1), "the menu alone undid the maximize");
+                assert_eq!(ws.active, 1);
+                items.into_iter().find_map(|item| match item {
+                    MenuItem::Item { label, on_select, .. } if label == "Split right" => {
+                        Some(on_select)
+                    }
+                    _ => None,
+                })
             })
+        });
+        let pick = pick.expect("no Split right in the row's menu");
+        cx.update(|window, cx| {
+            pick(window, cx);
+            let ws = view.read(cx);
+            assert!(!ws.maximized.contains(&1), "pane 2 stayed hidden behind pane 1");
+            assert_eq!(ws.tabs.count(), 1);
         });
     }
 
@@ -988,15 +980,16 @@ pub(super) mod tests {
             detail: Some("Delete 3 files in the build folders?".into()),
             ..Default::default()
         };
+        tear_off(&view, 2, cx);
+        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
+        // Pressed before the agent asked: from then on Close asks as well.
+        own.update(cx, |_, window, cx| view.update(cx, |ws, cx| ws.close_press(2, window, cx)))
+            .unwrap();
         cx.update(|_, cx| {
             let pane = view.read(cx).panes[&2].view.clone();
             pane.update(cx, |pane, cx| pane.set_status(asking, cx));
         });
         cx.run_until_parked();
-        tear_off(&view, 2, cx);
-        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
-        own.update(cx, |_, window, cx| view.update(cx, |ws, cx| ws.close_press(2, window, cx)))
-            .unwrap();
         let mut win = VisualTestContext::from_window(own.into(), &cx.cx);
         let draw = |win: &mut VisualTestContext| {
             win.update(|window, cx| {

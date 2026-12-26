@@ -7,7 +7,6 @@
 
 use serde_json::{Map, Value, json};
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::pane_names::{clamp_pane_name, free_pane_name, is_first_name, name_note};
@@ -341,14 +340,6 @@ pub fn is_new_title(title: &str) -> bool {
     })
 }
 
-/// The name of a tab after the first of its `panes` panes.
-pub fn and_more(first: &str, panes: usize) -> Cow<'_, str> {
-    match panes {
-        0 | 1 => first.into(),
-        n => format!("{first} +{}", n - 1).into(),
-    }
-}
-
 impl Tabs {
     /// No tab: a start with nothing to come back to, whose window shows Home.
     pub fn empty() -> Tabs {
@@ -510,6 +501,14 @@ impl Tabs {
         }
     }
 
+    /// Takes tab `index`'s title away: it goes by its panes ([`Tabs::given_title`]). A saved one keeps
+    /// it, which is the name of its entry.
+    pub fn untitle(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.workspace_id.is_none()) {
+            tab.title = new_title(index);
+        }
+    }
+
     /// Gives `pane` a session colour (a `#rrggbb` of [`crate::pane_names::SESSION_COLORS`]), or none.
     pub fn set_color(&mut self, pane: PaneId, color: Option<&str>) {
         let value = color.map_or(Value::Null, Value::from);
@@ -665,8 +664,7 @@ impl Tabs {
 
     /// The title of tab `index` where somebody gave it one: the user's, or the saved workspace's it
     /// shows. `None` for one that still has the title a new tab gets ([`is_new_title`]): that is
-    /// named as its first pane is, "Web +1" with one more in it ([`and_more`]), so one thing has one
-    /// name wherever it shows (#976).
+    /// named as its first pane is, so one thing has one name wherever it shows (#976).
     pub fn given_title(&self, index: usize) -> Option<&str> {
         let tab = self.tabs.get(index)?;
         (tab.workspace_id.is_some() || !is_new_title(&tab.title)).then_some(&*tab.title)
@@ -1274,13 +1272,14 @@ mod tests {
     fn a_plain_tab_has_no_title_until_somebody_gives_it_one() {
         let mut tabs = Tabs::new(&plain(&[1]));
         assert_eq!((tabs.given_title(0), tabs.title(0)), (None, "Tab 1"));
-        assert_eq!(and_more("Web", 1), "Web");
-        assert_eq!(and_more("Web", 3), "Web +2");
         tabs.open_tab(3, &none());
         assert!(tabs.rename_tab(1, "Backend"));
         assert_eq!(tabs.given_title(1), Some("Backend"));
+        tabs.untitle(1);
+        assert_eq!(tabs.given_title(1), None);
         tabs.open_tab(4, &none());
         tabs.set_workspace(2, Some(("ws1".into(), "/w".into())));
+        tabs.untitle(2);
         assert_eq!(tabs.given_title(2), Some("Tab 3"));
         assert_eq!(tabs.given_title(9), None);
     }

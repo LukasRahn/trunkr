@@ -1,6 +1,7 @@
 //! How the title bar and the tab strip fit the window. In the bar nothing folds: the free stretch
-//! gives way first, then Ctrl+K's button becomes an icon. In the strip the chips shrink first, and
-//! those that still do not fit go into one `+N` menu.
+//! gives way first, then Ctrl+K's button becomes an icon. In the strip each chip is as wide as its
+//! name; once they do not fit the longest names are cut first, and those chips that still do not fit
+//! go into one `+N` menu.
 
 /// The free stretch the search pill leaves at least, so the window stays movable by its bar.
 pub const SPACE_MIN: f32 = 48.0;
@@ -11,12 +12,13 @@ pub const GAP: f32 = 2.0;
 pub const SEARCH_PILL: f32 = 210.0;
 pub const SEARCH_ICON: f32 = 28.0;
 
-/// A tab's chip: never narrower, not even alone beside `+N` in the narrowest strip, and never wider.
-pub const CHIP_MIN: f32 = 72.0;
-pub const CHIP_MAX: f32 = 200.0;
-/// The room a chip needs for some letters of its name beside its icon and the ×: without it, chips
-/// fold.
-pub const CHIP_FIT: f32 = 96.0;
+/// The widest a tab's chip gets.
+pub const CHIP_MAX: f32 = 320.0;
+/// The least a chip whose name is cut keeps before one of them goes into `+N`: room for some eight
+/// letters. One with a shorter name never has it cut.
+pub const CHIP_MIN: f32 = 108.0;
+/// The same for the chip in front.
+pub const CHIP_FRONT: f32 = 136.0;
 /// The `+N` button.
 pub const MORE: f32 = 44.0;
 
@@ -30,27 +32,45 @@ pub fn search_pill(space: f32) -> bool {
     space + SEARCH_ICON >= SEARCH_PILL + SPACE_MIN
 }
 
-/// How many of `count` chips a strip `avail` wide shows: all of them while each has room for its
-/// name, else as many as do beside the `+N` button.
-pub fn chips(count: usize, avail: f32) -> usize {
-    let each = CHIP_FIT + GAP;
-    if count as f32 * each <= avail {
-        return count;
+/// The chips a strip `avail` wide shows, in their order, and how wide each is. `wants`: how wide each
+/// is with its whole name; `front`: the one in front, which never folds. While there is room each has
+/// up to `spare` more, for the button that comes under the pointer.
+pub fn chips(wants: &[f32], front: Option<usize>, spare: f32, avail: f32) -> Vec<(usize, f32)> {
+    let want = |i: usize| wants[i].min(CHIP_MAX);
+    let least = |i: usize| want(i).min(if Some(i) == front { CHIP_FRONT } else { CHIP_MIN });
+    let sum =
+        |shown: &[usize], of: &dyn Fn(usize) -> f32| shown.iter().map(|&i| of(i)).sum::<f32>();
+    let room = |shown: &[usize]| {
+        let more = if shown.len() < wants.len() { MORE + GAP } else { 0.0 };
+        avail - more - GAP * shown.len() as f32
+    };
+    let mut shown: Vec<usize> = (0..wants.len()).collect();
+    if sum(&shown, &least) > room(&shown) {
+        shown = vec![front.unwrap_or(0)];
+        for i in (0..wants.len()).filter(|i| *i != shown[0]).collect::<Vec<_>>() {
+            shown.push(i);
+            if sum(&shown, &least) > room(&shown) {
+                shown.pop();
+                break;
+            }
+        }
+        shown.sort_unstable();
     }
-    let fit = ((avail - MORE - GAP) / each).floor().max(1.0) as usize;
-    fit.min(count)
-}
-
-/// Which of `count` chips are drawn when `shown` fit: the first ones, the last of them replaced by
-/// the `active` one when that would fold.
-pub fn drawn(count: usize, shown: usize, active: Option<usize>) -> Vec<usize> {
-    let mut drawn: Vec<usize> = (0..shown.min(count)).collect();
-    if let Some(active) = active.filter(|a| (shown..count).contains(a))
-        && let Some(last) = drawn.last_mut()
-    {
-        *last = active;
+    let room = room(&shown);
+    let left = room - sum(&shown, &want);
+    if left >= 0.0 {
+        let more = (left / shown.len().max(1) as f32).min(spare).floor();
+        return shown.into_iter().map(|i| (i, want(i) + more)).collect();
     }
-    drawn
+    // The width at which the longest are cut, so that all of them fit.
+    let (mut low, mut high) = (0.0, CHIP_MAX);
+    for _ in 0..16 {
+        let cut = (low + high) / 2.0;
+        let fits = sum(&shown, &|i| want(i).min(cut).max(least(i))) <= room;
+        if fits { low = cut } else { high = cut }
+    }
+    let width = |i: usize| want(i).min(low.floor()).max(least(i)).min(room);
+    shown.into_iter().map(|i| (i, width(i))).collect()
 }
 
 #[cfg(test)]
@@ -68,31 +88,37 @@ mod tests {
         assert!(search_pill(edge) && !search_pill(edge - 1.0));
     }
 
-    /// Whatever the width, the chips at their least and the `+N` button stay inside it, down to one
-    /// chip, and none folds while they all fit.
+    /// Whatever the width, the chips and the `+N` button stay inside it, down to one chip, the one in
+    /// front among them.
     #[test]
     fn the_chips_never_run_out_of_the_strip() {
-        for avail in (120..1600).step_by(7) {
-            let avail = avail as f32;
-            assert_eq!(chips(0, avail), 0);
-            for count in 1..30 {
-                let shown = chips(count, avail);
-                assert!((1..=count).contains(&shown), "{count} in {avail}: {shown}");
-                let more = if shown < count { MORE + GAP } else { 0.0 };
-                let used = shown as f32 * (CHIP_MIN + GAP) + more;
-                assert!(used <= avail, "{count} in {avail}: {used}");
-                let all = count as f32 * (CHIP_FIT + GAP) <= avail;
-                assert_eq!(shown == count, all, "{count} in {avail}");
+        assert_eq!(chips(&[], None, 28.0, 600.0), []);
+        let wants: Vec<f32> = (0..30).map(|i| 60.0 + (i * 37 % 300) as f32).collect();
+        for avail in (120..1600).step_by(7).map(|avail| avail as f32) {
+            for count in 1..wants.len() {
+                let front = count / 2;
+                let shown = chips(&wants[..count], Some(front), 28.0, avail);
+                let more = if shown.len() < count { MORE + GAP } else { 0.0 };
+                let used: f32 = shown.iter().map(|(_, width)| width + GAP).sum::<f32>() + more;
+                assert!(used <= avail + 0.01, "{count} in {avail}: {used}");
+                assert!(shown.iter().any(|(i, _)| *i == front), "{count} in {avail}");
+                assert!(shown.is_sorted_by_key(|(i, _)| *i));
             }
         }
     }
 
     #[test]
-    fn the_active_chip_is_always_drawn() {
-        assert_eq!(drawn(5, 5, Some(4)), [0, 1, 2, 3, 4]);
-        assert_eq!(drawn(5, 3, Some(1)), [0, 1, 2]);
-        assert_eq!(drawn(5, 3, Some(4)), [0, 1, 4]);
-        assert_eq!(drawn(5, 3, None), [0, 1, 2]);
-        assert_eq!(drawn(0, 0, None), [0usize; 0]);
+    fn a_name_is_cut_only_where_there_is_no_room_for_it() {
+        let wide = [250.0, 90.0, 400.0];
+        let shown = |avail| chips(&wide, Some(1), 28.0, avail);
+        assert_eq!(shown(1000.0), [(0, 278.0), (1, 118.0), (2, 348.0)]);
+        // The longest first, and a short one never.
+        assert_eq!(shown(596.0), [(0, 250.0), (1, 90.0), (2, 250.0)]);
+        assert_eq!(shown(321.0), [(0, 112.0), (1, 90.0), (2, 112.0)]);
+        // Then the last one folds, unless it is the one in front.
+        assert_eq!(shown(300.0).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1]);
+        let last = chips(&wide, Some(2), 28.0, 300.0);
+        assert_eq!(last.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 2]);
+        assert!(last[1].1 >= CHIP_FRONT, "{last:?}");
     }
 }

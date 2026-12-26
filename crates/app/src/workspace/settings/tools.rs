@@ -43,7 +43,11 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
         "Files and pages",
         &[
             ("open_file", "Open a file", "Shows a file at a line."),
-            ("open_url", "Open a page", "Allow is for pages of this computer. Websites ask."),
+            (
+                "open_url",
+                "Open a page",
+                concat!("Allow is for pages of ", trunkr_core::here!(), ". Websites ask."),
+            ),
             ("read_page", "Read a page", "Reads a page's title, address and console."),
             ("page_picture", "See a page", "Gets a picture of a page."),
         ],

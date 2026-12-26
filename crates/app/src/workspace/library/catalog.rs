@@ -148,8 +148,8 @@ impl Offer {
 /// Where an MCP server is: at `url`, or a program of this computer.
 pub(super) fn whereabouts(url: Option<&str>) -> &'static str {
     match url {
-        None => "Runs on this computer",
-        Some(url) if is_local_url(url) => "In an app on this computer",
+        None => concat!("Runs on ", trunkr_core::here!()),
+        Some(url) if is_local_url(url) => concat!("In an app on ", trunkr_core::here!()),
         Some(_) => "On the internet",
     }
 }

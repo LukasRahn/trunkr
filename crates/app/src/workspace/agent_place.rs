@@ -761,7 +761,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let [own, fix] = &folders(&root, ["shop", "fix"]);
         repository(&[own.clone(), fix.clone()], true, cx);
-        let tabs = vec![tab(1, "1", fix, None), tab(2, "2", fix, None), tab(3, "3", own, None)];
+        let tabs = [(1, "Tab 1", fix), (2, "Tab 2", fix), (3, "Tab 3", own)];
+        let tabs = tabs.map(|(pane, title, folder)| tab(pane, title, folder, None)).to_vec();
         let (view, cx) = window(shop(own), tabs, cx);
         let rows = change(&view, cx, |ws, _, cx| {
             ws.projects.kept.topic_mut(fix, WINDOWS).name = Some("Fix login".into());

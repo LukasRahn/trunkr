@@ -2,7 +2,6 @@ use std::path::Path;
 
 use gpui::{Entity, TestAppContext};
 use serde_json::{Value, json};
-use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_pulse::Key;
 use trunkr_pulse::limits::claude_hit;
 use trunkr_pulse::state::AgentState;
@@ -127,12 +126,9 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     // Work is full too, and the agent's own login still is.
     meet(&view, &to, "row-2", first + 3_600_000, cx);
     assert_eq!(card(&view, 1, cx), None);
-    let line = format!(
-        "All accounts are full. {OWN_LOGIN} resets first, at{}",
-        &resets["Resets at".len()..]
-    );
+    let line = format!("All Claude Code accounts are full until{}", &resets["Resets at".len()..]);
     let said = news(&view, cx)[0].clone();
-    assert_eq!(said, ("Claude Code".to_owned(), line));
+    assert_eq!(said, ("fix".to_owned(), line), "by the pane's own name");
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     pass(COUNT * 2, cx);
     assert_eq!(leaf_account(&view, 1, cx), "w");

@@ -1271,6 +1271,30 @@ fn search_finds_the_agent_rows_and_skips_a_sync_that_is_not_there(cx: &mut gpui:
     });
 }
 
+/// Ctrl+K for "settings" lists the pages, not the rows that have the word in what they explain, and
+/// the word beside another one changes nothing.
+#[gpui::test]
+fn ctrl_k_finds_the_pages_by_the_word_settings(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|_, cx| {
+        let found = |query: &str| -> Vec<String> {
+            found_settings(query, cx).into_iter().map(|entry| entry.label).collect()
+        };
+        let pages: Vec<_> = SettingsPanel::cats(cx).iter().map(|cat| cat.label()).collect();
+        assert_eq!(found("Settings"), pages);
+        assert_eq!(found("sett"), pages);
+        assert_eq!(found("theme")[0], "Theme");
+        // The heading over them says that they are Settings.
+        let below = |query: &str| found_settings(query, cx).swap_remove(0).detail;
+        assert_eq!(
+            (below("settings"), below("theme")),
+            (String::new(), "Appearance \u{b7} Theme".into())
+        );
+        assert_eq!(found("settings theme"), found("theme"));
+        assert!(found("  ").is_empty());
+    });
+}
+
 /// A hit on what this device syncs unfolds the areas, which are folded otherwise.
 #[gpui::test]
 fn a_search_for_a_synced_area_unfolds_the_areas(cx: &mut gpui::TestAppContext) {

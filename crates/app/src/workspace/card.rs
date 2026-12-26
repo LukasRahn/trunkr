@@ -22,11 +22,14 @@ use trunkr_ui::{MenuFamily, MenuItem, Tip, chrome, hsla, open_dropdown};
 use super::hints::HintKind;
 use super::pulse::mark_room;
 use super::{
-    CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, Renamed, SplitBrowser, Workspace,
-    failover, ssh_exit,
+    CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, RenameAt, Renamed, SplitBrowser,
+    Workspace, failover, ssh_exit,
 };
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
+
+/// Between two of a header's buttons.
+const BUTTON_GAP: f32 = 2.0;
 
 /// The room between a header's edge and what is in it.
 const HEADER_PAD: f32 = 8.0;
@@ -332,7 +335,9 @@ impl Workspace {
         // Where the armed close's own button lies.
         let close = frame.header_h - HEADER_PAD + ICON_GAP + kept;
         let hint = self.hint_of(id).map(|hint| render_hint(id, hint, t));
-        let (name, hint) = name_and_hint(self.render_name(id, kind, title, t, cx), hint);
+        let buttons = self.buttons_room(id, look, &frame) + beside + kept;
+        let named = self.render_name(id, kind, title, buttons, t, cx);
+        let (name, hint) = name_and_hint(named, hint);
         div()
             .id(("header", id))
             .group(HEADER)
@@ -368,7 +373,8 @@ impl Workspace {
 
     /// Whether pane `id`'s name is being typed.
     pub(super) fn renames(&self, id: PaneId) -> bool {
-        self.renaming.as_ref().is_some_and(|r| r.what == Renamed::Pane(id))
+        let here = |r: &Rename| r.what == Renamed::Pane(id) && r.at == RenameAt::Header;
+        self.renaming.as_ref().is_some_and(here)
     }
 
     /// A right-click on a pane's header (a terminal's, a browser's, an agent's): the pane comes
@@ -382,6 +388,17 @@ impl Workspace {
             this.open_header_menu(id, event.position, window, cx);
             cx.stop_propagation();
         })
+    }
+
+    /// Whether pane `id`'s header has the button that maximizes it: its tab has other panes.
+    fn maximizes(&self, id: PaneId) -> bool {
+        self.maximized_in_tab() == Some(id) || layout::panes(self.tabs.active()).len() > 1
+    }
+
+    /// What pane `id`'s header buttons take.
+    fn buttons_room(&self, id: PaneId, look: CardLook, frame: &FrameMetrics) -> f32 {
+        let count = if look.armed { 1 } else { 2 + usize::from(self.maximizes(id)) } as f32;
+        count * header_side(frame) + (count - 1.0) * BUTTON_GAP
     }
 
     /// The header's buttons, left of the state's mark: ⋯, which opens the menu a right-click on the
@@ -410,8 +427,7 @@ impl Workspace {
                 }))
         });
         let maximized = self.maximized_in_tab() == Some(id);
-        let others = maximized || layout::panes(self.tabs.active()).len() > 1;
-        let maximize = (others && !look.armed).then(|| {
+        let maximize = (self.maximizes(id) && !look.armed).then(|| {
             let tip = if maximized { "Restore panes" } else { "Maximize pane" };
             let tip = keys.labeled(tip, KeyAction::Maximize);
             header_button(("max", id), icons::MAXIMIZE, tip, frame, t).on_click(cx.listener(
@@ -449,7 +465,7 @@ impl Workspace {
             .pr(px(kept))
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(BUTTON_GAP))
             .overflow_hidden()
             .bg(hsla(t.bg))
             .children(ground)
@@ -477,12 +493,14 @@ impl Workspace {
 
     /// The icon, in the pane's own colour when it has one, and the name: the inline field while it
     /// is being renamed, else `title`, which a double-click on a terminal's renames. Resting on
-    /// them says what the header leaves out.
+    /// them says what the header leaves out. While the header's buttons show, the name is cut
+    /// before them: they and the mark take `buttons` px of the header's end.
     fn render_name(
         &self,
         id: PaneId,
         kind: PaneMark,
         title: SharedString,
+        buttons: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -498,7 +516,24 @@ impl Workspace {
                 .child(field.clone());
             return row.child(field).into_any_element();
         }
-        let name = header_name(id, title.clone()).when(self.panes.contains_key(&id), |d| {
+        let card = self.drags.pane_bounds.get(&id).map(|spot| spot.bounds.get().size.width);
+        let taken = 2.0 * HEADER_PAD + HEADER_ICON + 2.0 * ICON_GAP + buttons;
+        let most = card
+            .map_or(px(f32::MAX), |card| (card - trunkr_ui::line() * 2.0 - px(taken)).max(px(0.0)));
+        let open = self.header_menu_open(id, cx);
+        let whole = cut_line(title.clone());
+        let short = cut_line(title.clone()).absolute().top_0().left_0().w_full().max_w(most);
+        let name = header_name(id)
+            .relative()
+            .child(match open {
+                true => whole.invisible(),
+                false => whole.group_hover(HEADER, |s| s.invisible()),
+            })
+            .child(match open {
+                true => short,
+                false => short.invisible().group_hover(HEADER, |s| s.visible()),
+            });
+        let name = name.when(self.panes.contains_key(&id), |d| {
             d.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     this.begin_rename(id, window, cx);
@@ -572,6 +607,27 @@ impl Workspace {
         at: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
+        self.pane_menu(pane, at, false, cx)
+    }
+
+    /// [`Self::header_menu_items`] for the pane's row in the sidebar, whose tab may not be on screen:
+    /// what is done to the pane brings it up first, and it is renamed in its row.
+    pub(super) fn row_menu_items(
+        &self,
+        pane: PaneId,
+        at: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        self.pane_menu(pane, at, true, cx)
+    }
+
+    fn pane_menu(
+        &self,
+        pane: PaneId,
+        at: gpui::Point<Pixels>,
+        in_row: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
         let this = cx.entity().downgrade();
         let chords = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let chord = |action| chords.chord(action).map(str::to_owned);
@@ -587,6 +643,9 @@ impl Workspace {
             let this = this.clone();
             move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| {
+                    if in_row {
+                        ws.pick_pane_row(pane, false, window, cx);
+                    }
                     if ws.detached.panes.contains_key(&pane)
                         || layout::contains(ws.tabs.active(), pane)
                     {
@@ -601,6 +660,9 @@ impl Workspace {
             let this = this.clone();
             move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| {
+                    if in_row {
+                        ws.pick_pane_row(pane, false, window, cx);
+                    }
                     if layout::contains(ws.tabs.active(), pane) {
                         ws.activate(pane, window, cx);
                         f(ws, window, cx);
@@ -633,10 +695,17 @@ impl Workspace {
         // own.
         let terminal = self.panes.contains_key(&pane);
         if terminal && !detached {
-            items.push(MenuItem::item(
-                "Rename\u{2026}",
-                on(|ws, pane, _, window, cx| ws.begin_rename(pane, window, cx)),
-            ));
+            let this = this.clone();
+            let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));
+            };
+            items.push(match in_row {
+                true => MenuItem::item("Rename\u{2026}", in_its_row),
+                false => MenuItem::item(
+                    "Rename\u{2026}",
+                    on(|ws, pane, _, window, cx| ws.begin_rename(pane, window, cx)),
+                ),
+            });
         }
         items.push(MenuItem::submenu("Colour", vec![MenuItem::swatches(colours, pick)]));
         if !detached {
@@ -662,7 +731,9 @@ impl Workspace {
                 ));
             }
             let mut arrange = Vec::new();
-            if layout::panes(self.tabs.active()).len() > 1 {
+            let tab = self.tabs.tab_of(pane).and_then(|index| self.tabs.tab(index));
+            let tree = tab.map_or(self.tabs.active(), |tab| &tab.tree);
+            if layout::panes(tree).len() > 1 {
                 let even = MenuItem::item(
                     "Even out panes",
                     lay(|ws, window, cx| ws.even_panes(&EvenPanes, window, cx)),
@@ -670,7 +741,7 @@ impl Workspace {
                 .tip("Reset every divider in this tab to an even split");
                 arrange.push(with_chord(even, KeyAction::Even));
             }
-            if tree::can_flip_split(self.tabs.active(), &layout::leaf_id(pane)) {
+            if tree::can_flip_split(tree, &layout::leaf_id(pane)) {
                 let tip = "Turn the split this pane sits in: side-by-side \u{2194} stacked";
                 let flip = MenuItem::item(
                     "Flip split",
@@ -825,17 +896,18 @@ pub(super) fn header_icon(kind: PaneMark, colour: Option<Rgba>, t: &ChromeTheme)
     div().flex().items_center().min_w(px(0.0)).child(icon)
 }
 
-/// The name after a header's icon, cut where it does not fit.
-pub(super) fn header_name(id: PaneId, title: SharedString) -> Stateful<Div> {
+/// The place of the name after a header's icon.
+pub(super) fn header_name(id: PaneId) -> Stateful<Div> {
     div()
         .id(("pane-title", id))
         .debug_selector(move || format!("pane-title-{id}"))
         .ml(px(ICON_GAP))
         .min_w(px(0.0))
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .text_ellipsis()
-        .child(title)
+}
+
+/// A name on one line, cut where it does not fit.
+pub(super) fn cut_line(name: SharedString) -> Div {
+    div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name)
 }
 
 /// A header's icon and name (`row`). Resting on them says what the header leaves out
@@ -929,6 +1001,11 @@ fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     }
 }
 
+/// How wide and high a pane header's button is: the header's height less 8 px (#1189).
+fn header_side(frame: &FrameMetrics) -> f32 {
+    frame.header_h - 8.0
+}
+
 /// A pane header's button. A press on it is a click, never the start of a header drag.
 pub(super) fn header_button(
     id: impl Into<ElementId>,
@@ -937,8 +1014,7 @@ pub(super) fn header_button(
     frame: &FrameMetrics,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
-    // The header's buttons are its height less 8 px (#1189).
-    let side = frame.header_h - 8.0;
+    let side = header_side(frame);
     let id = id.into();
     let tip_id = ElementId::Name(format!("{id:?}-tip").into());
     div()
@@ -1268,9 +1344,12 @@ mod tests {
                 let list = ws.account_list(1, cx);
                 assert_eq!(labels(&list), [OWN_LOGIN, "Work", "Agent settings"]);
                 assert_eq!(checked(&list), [OWN_LOGIN]);
-                assert_eq!(ws.connection_value(1).as_deref(), Some("This PC"));
+                assert_eq!(ws.connection_value(1).as_deref(), Some(trunkr_core::here!(Begin)));
                 ws.panes.get_mut(&1).unwrap().launch.shell = Some("pwsh".into());
-                assert_eq!(ws.connection_value(1).as_deref(), Some("This PC \u{b7} pwsh"));
+                assert_eq!(
+                    ws.connection_value(1).as_deref(),
+                    Some(concat!(trunkr_core::here!(Begin), " \u{b7} pwsh"))
+                );
                 let pane = ws.panes.get_mut(&1).unwrap();
                 pane.launch.ssh = Some(serde_json::json!({"host": "h"}));
                 pane.ssh_label = Some("h".into());

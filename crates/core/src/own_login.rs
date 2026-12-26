@@ -2,13 +2,7 @@
 //! computer, not to an account added in Settings. In the config it is no account at all.
 
 /// Its name.
-pub const OWN_LOGIN: &str = if cfg!(windows) {
-    "This PC's login"
-} else if cfg!(target_os = "macos") {
-    "This Mac's login"
-} else {
-    "This computer's login"
-};
+pub const OWN_LOGIN: &str = concat!(crate::here!(Begin), "'s login");
 
 /// Which login that is, for `agent` as the user reads its name.
 pub fn which(agent: &str) -> String {

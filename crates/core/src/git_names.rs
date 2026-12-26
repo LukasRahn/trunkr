@@ -2,6 +2,7 @@
 //! `trunkr_git`.
 
 use crate::js::js_space;
+use crate::pane_names::says_little;
 use crate::sftp::is_device_name;
 use std::path::{Path, PathBuf};
 
@@ -93,8 +94,9 @@ pub fn worktree_slug(branch: &str) -> String {
 const TOPIC_BRANCH_LEN: usize = 40;
 
 /// The branch a topic becomes ("Fix the login redirect": `fix-the-login-redirect`): its words in
-/// lower case, plain ASCII, cut after a whole one. `None` where nothing is left of it, or that is
-/// still no branch: a topic is text from outside.
+/// lower case, plain ASCII, cut after a whole one that says something ("add-a-coupon-field", never
+/// "add-a-coupon-field-to-the"). `None` where nothing is left of it, or that is still no branch: a
+/// topic is text from outside.
 pub fn topic_branch(topic: &str) -> Option<String> {
     let mut plain = String::new();
     for c in topic.chars().flat_map(char::to_lowercase) {
@@ -115,6 +117,9 @@ pub fn topic_branch(topic: &str) -> Option<String> {
             slug.push('-');
             slug.push_str(word);
         } else {
+            while let Some((rest, _)) = slug.rsplit_once('-').filter(|(_, w)| says_little(w)) {
+                slug.truncate(rest.len());
+            }
             break;
         }
     }
@@ -246,7 +251,9 @@ mod tests {
         assert_eq!(branch("  Don\u{2019}t (re)load #12! ").as_deref(), Some("dont-re-load-12"));
         assert_eq!(branch("Größe der Café-Liste").as_deref(), Some("groesse-der-cafe-liste"));
         let long = "Rework the settings page so that every section can be found";
-        assert_eq!(branch(long).as_deref(), Some("rework-the-settings-page-so-that-every"));
+        assert_eq!(branch(long).as_deref(), Some("rework-the-settings-page"));
+        let whole = "Move the login to";
+        assert_eq!(branch(whole).as_deref(), Some("move-the-login-to"), "nothing was cut");
         assert_eq!(branch(&"x".repeat(60)).map(|b| b.len()), Some(TOPIC_BRANCH_LEN));
         for nothing in ["", "  ", "\u{65e5}\u{672c}", "--", "\u{1b}\u{202e}"] {
             assert_eq!(branch(nothing), None, "{nothing:?}");

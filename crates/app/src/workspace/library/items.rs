@@ -131,7 +131,7 @@ fn runs_code(t: &ChromeTheme) -> Div {
         .debug_selector(|| "lib-runs-code".into())
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.warning))
-        .child("It runs code on this computer, with your rights.")
+        .child(concat!("It runs code on ", trunkr_core::here!(), ", with your rights."))
 }
 
 /// `line` of what an entry brings in everyday words, the line itself on hover where that is another;

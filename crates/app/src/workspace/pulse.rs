@@ -652,6 +652,7 @@ impl Workspace {
                 open.push(OpenPane {
                     id,
                     name: self.pane_label(id, cx).to_string(),
+                    agent: self.agent_of(id, cx).map_or("", |agent| agent.name).to_owned(),
                     tab: self.tab_label(index, cx).to_string(),
                     place: match self.spot_of_tab(index) {
                         Some(_) => self.place_label(id, cx),
@@ -811,6 +812,17 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
+    /// Pane `id` waits on the user since `ms` before now.
+    fn waited(view: &Entity<Workspace>, id: PaneId, ms: i64, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let wait = ws.panes.get_mut(&id).unwrap().pulse.wait.as_mut().expect("no wait");
+                wait.since -= ms;
+                cx.notify();
+            })
+        });
+    }
+
     /// What pane `id`'s mark says, and nothing for no mark.
     fn state(
         view: &Entity<Workspace>,
@@ -820,27 +832,33 @@ pub(super) mod tests {
         cx.update(|_, cx| view.read(cx).pane_state(id, cx))
     }
 
-    /// #534: in the narrowest sidebar a pane that needs the user keeps the start of its name beside
-    /// its wait and its mark, with its window's icon too, and the row ends inside the sidebar.
+    /// #534: a pane that needs the user says how long beside its mark. Where the sidebar is too narrow
+    /// for that and its name, the time goes and the name has its room, and the mark stays inside the
+    /// row, with the window's icon too.
     #[gpui::test]
     fn a_waiting_panes_row_keeps_its_name(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
         ask_approval(&view, 2, cx);
-        let narrowest = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH;
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(narrowest)));
-        let look = |icon: f32, least: f32, cx: &mut VisualTestContext| {
+        waited(&view, 2, 2 * 60_000, cx);
+        let look = |width: f32, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(width)));
             draw(cx);
             let row = cx.debug_bounds("pane-row-2").expect("the pane's row is drawn");
             let age = cx.debug_bounds("pane-row-age-2").expect("no time in its row");
             let mark = cx.debug_bounds("pane-row-mark-2").expect("no mark in its row");
-            // Before the name: the row's inset, the icon and a gap; after it another gap.
-            let name = age.left() - row.left() - px(74.0 + icon);
-            assert!(name >= px(least), "the name got {name:?}: {row:?} {age:?}");
-            assert!(age.right() < mark.left() && mark.right() <= row.right(), "{row:?} {mark:?}");
+            assert!(
+                mark.left() > row.center().x && mark.right() <= row.right(),
+                "{row:?} {mark:?}"
+            );
+            // One that has no room is on a line of its own below the row, which cuts it off.
+            let shows = age.top() < row.bottom();
+            assert!(!shows || age.right() < mark.left(), "{age:?} {mark:?}");
+            shows
         };
-        look(0.0, 40.0, cx);
+        let narrowest = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH;
+        assert_eq!((look(narrowest, cx), look(400.0, cx)), (false, true));
         super::super::tearoff::tests::tear_off(&view, 2, cx);
-        look(24.0, 30.0, cx);
+        assert_eq!((look(narrowest, cx), look(400.0, cx)), (false, true), "in its own window");
     }
 
     /// What the tooltip says once the pointer has rested at `at`; `None`: there is none.
@@ -940,7 +958,7 @@ pub(super) mod tests {
     }
 
     /// Each state is one mark in the pane's row and its header, and an idle agent has none; only one
-    /// that needs the user says how long.
+    /// that needs the user says how long, from its first minute on.
     #[gpui::test]
     fn a_state_is_one_mark_in_the_row_and_the_header(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
@@ -956,11 +974,53 @@ pub(super) mod tests {
         set_status(&view, 2, Status::Working, cx);
         assert_eq!(shown(cx), [true, true, false], "at work");
         set_status(&view, 2, Status::Waiting, cx);
+        assert_eq!(shown(cx), [true, true, false], "waiting since now");
+        waited(&view, 2, 60_000, cx);
         assert_eq!(shown(cx), [true; 3], "waiting");
         set_status(&view, 2, Status::Done, cx);
         assert_eq!(shown(cx), [true, true, false], "done");
         set_status(&view, 2, Status::Exited, cx);
         assert_eq!(shown(cx), [false; 3], "ended");
+    }
+
+    /// The mark that calls the user opens its agent, however often it is clicked: it stays under the
+    /// pointer, and the × has a place of its own. That one ends an agent which waits or works only
+    /// with the user's yes.
+    #[gpui::test]
+    fn the_mark_of_a_waiting_agent_is_no_close(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 2);
+        ask_approval(&view, 2, cx);
+        draw(cx);
+        let bounds = |what: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(what).unwrap_or_else(|| panic!("{what} is not drawn"))
+        };
+        let mark = bounds("pane-row-mark-2", cx);
+        cx.simulate_mouse_move(mark.center(), None, gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(bounds("pane-row-mark-2", cx), mark, "it moved from under the pointer");
+        let close = bounds("pane-row-close-2", cx);
+        assert!(close.right() <= mark.left(), "{close:?} {mark:?}");
+        let look = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let asked = ws.overlay.read(cx).top_dialog_title(cx).map(|title| title.to_string());
+                (ws.active, ws.panes.contains_key(&2), ws.close_arm.pane, asked)
+            })
+        };
+        for _ in 0..2 {
+            click_on("pane-row-mark-2", cx);
+            assert_eq!(look(cx), (2, true, None, None));
+        }
+        let asked = Some("Close pane?".to_owned());
+        for status in [Status::Waiting, Status::Working] {
+            set_status(&view, 2, status, cx);
+            cx.simulate_mouse_move(mark.center(), None, gpui::Modifiers::none());
+            click_on("pane-row-close-2", cx);
+            assert_eq!(look(cx), (2, true, None, asked.clone()), "{status:?}");
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert_eq!(look(cx), (2, true, None, None), "{status:?}");
+        }
     }
 
     /// #753: a state says how long it has held; another word for the same state (another tool)

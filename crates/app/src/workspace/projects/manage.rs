@@ -38,13 +38,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(project) = self.project_of_entry(id) else { return };
-        let (name, id, folder) = (project.name.clone(), id.to_owned(), project.folder.clone());
+        let (id, folder) = (id.to_owned(), project.folder.clone());
         // A sync can bring one, or point its server at another machine.
         let (_, path) = on_disk(&folder);
         let there = self.projects.there(project);
         let which = there.map_or_else(|| visible_name(&path), |there| there.folder(&path));
         let this = cx.weak_entity();
-        ask_trust(&name, which, window, cx, move |window, cx| {
+        ask_trust(which, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
         });
     }
@@ -344,20 +344,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(project) = self.project_of_entry(id) else { return };
-        let title = format!("Remove \u{201c}{}\u{201d} from Trunkr?", visible_name(&project.name));
-        let mut body = match self.projects.there(project) {
-            Some(_) => "The folder and its worktrees stay on the server.".to_owned(),
-            None => "The folder and its worktrees stay on disk.".to_owned(),
+        let what = match project.checkouts.iter().skip(1).any(|c| !c.gone) {
+            true => "Its files and worktrees",
+            false => "Its files",
         };
+        let place = if self.projects.there(project).is_some() { "the server" } else { "disk" };
+        let name = visible_name(&project.name);
+        let mut body = format!("\u{201c}{name}\u{201d} leaves Trunkr. {what} stay on {place}.");
+        let everywhere = crate::sync::everywhere(cx);
         let saved = project.checkouts.iter().flat_map(|c| &c.saved).filter(|s| !s.bare).count();
         match saved {
             0 => {}
             1 if project.entries.len() == 1 => {}
-            1 => body += " Its saved tab is deleted on every device.",
-            _ => body += &format!(" Its {saved} saved tabs are deleted on every device."),
+            1 => body += &format!(" Its saved tab is deleted{everywhere}."),
+            _ => body += &format!(" Its {saved} saved tabs are deleted{everywhere}."),
         }
         let (this, ids) = (cx.weak_entity(), project.entries.clone());
-        confirm(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
+        confirm(window, cx, "Remove project?", body, "Remove", "Cancel", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |ws, cx| ws.remove_entries(&ids, window, cx));
             }
@@ -375,14 +378,22 @@ impl Workspace {
         let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
         let Some(entry) = config.and_then(|c| workspaces::find(c, id)) else { return };
         let name = visible_name(entry["name"].as_str().unwrap_or_default());
-        let title = format!("Delete saved tab \u{201c}{name}\u{201d}?");
-        let body = "It is deleted on every device. Files on disk stay.";
+        let everywhere = crate::sync::everywhere(cx);
+        let body = format!("\u{201c}{name}\u{201d} is deleted{everywhere}. Your files stay.");
         let (this, id) = (cx.weak_entity(), id.to_owned());
-        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| ws.delete_saved(id, window, cx));
-            }
-        });
+        confirm(
+            window,
+            cx,
+            "Delete saved tab?",
+            body,
+            "Delete",
+            "Cancel",
+            move |yes, window, cx| {
+                if yes {
+                    let _ = this.update(cx, |ws, cx| ws.delete_saved(id, window, cx));
+                }
+            },
+        );
     }
 
     pub(super) fn delete_saved(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,7 +493,11 @@ impl Workspace {
                 if there {
                     cx.open_with_system(Path::new(&folder));
                 } else {
-                    flash_refused(window, cx, "The folder is not on this PC");
+                    flash_refused(
+                        window,
+                        cx,
+                        concat!("The folder is not on ", trunkr_core::here!()),
+                    );
                 }
             });
         })

@@ -564,6 +564,11 @@ pub fn shown(cx: &App) -> Option<SyncShown> {
     state(cx).and_then(copy::shown)
 }
 
+/// Where else what is deleted here goes too: nowhere, unless sync is on.
+pub fn everywhere(cx: &App) -> &'static str {
+    if shown(cx).is_some() { " on every device" } else { "" }
+}
+
 /// The account's server answers again after a refresh it had not answered, the status online all
 /// along (#547): a round, as a sign-in starts one. Sync has no timer of its own, so its "Sync
 /// offline" would otherwise stand until the next focus or change.

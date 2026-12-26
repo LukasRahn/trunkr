@@ -1,4 +1,4 @@
-//! "About…" of a saved workspace's menu (#1091): its short note for the agents started there, as
+//! "About this project…" of a project's menu (#1091): its short note for the agents started there, as
 //! a plain text field the user reads and edits. The agents keep it current through
 //! `update_workspace_about`; what they hear of it at their start is `trunkr_core::workspace_about`.
 
@@ -37,7 +37,8 @@ impl Render for AboutForm {
         let t = *chrome(cx);
         let (line, colour) = match &self.error {
             Some(error) => (error.clone(), t.danger),
-            None => ("For this project's agents. Synced.".into(), t.text_faint),
+            None if crate::sync::shown(cx).is_some() => ("Synced".into(), t.text_faint),
+            None => (SharedString::default(), t.text_faint),
         };
         div().flex().flex_col().child(div().mb(px(8.0)).child(self.area.clone())).child(
             div()
@@ -66,13 +67,13 @@ pub(super) fn about_problem(text: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// "About…" of saved workspace `id`'s menu, with the workspace's About in this build.
+    /// "About this project…" of saved workspace `id`'s menu, with the workspace's About in this build.
     pub(super) fn about_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
         if !Flags::this_build().workspace_about {
             return None;
         }
         let (id, this) = (id.to_owned(), cx.weak_entity());
-        Some(MenuItem::item("About\u{2026}", move |window, cx| {
+        Some(MenuItem::item("About this project\u{2026}", move |window, cx| {
             let _ = this.update(cx, |_, cx| ask_about(&id, window, cx));
         }))
     }
@@ -98,7 +99,8 @@ impl Workspace {
             let said = if still { Ok("Undone") } else { Err("Not undone: it changed since") };
             flash_result(window, cx, said);
         };
-        let said = Message::news(name, "An agent changed its About").at(Target::About(id));
+        let said = Message::news(name, "An agent changed what it says about this project")
+            .at(Target::About(id));
         self.say(said.action("Undo", undo), cx);
     }
 }
@@ -150,7 +152,8 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
         ok
     }));
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
-    let mut opts = DialogOptions::new(format!("About {name}"), vec![cancel, save]);
+    let mut opts = DialogOptions::new("About this project", vec![cancel, save]);
+    opts.body = Some("Every agent that starts here reads this".into());
     opts.content = Some(form.clone().into());
     opts.close_button = true;
     opts.focus = 1;
@@ -167,7 +170,7 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
             return;
         }
         let title = "Discard unsaved changes?";
-        let body = format!("The About of “{name}” has changes you haven’t saved.");
+        let body = format!("What you wrote about “{name}” is not saved yet.");
         confirm(window, cx, title, body, "Discard", "Keep editing", move |discard, window, cx| {
             if !discard {
                 show(&id, name, form, window, cx);
@@ -216,7 +219,7 @@ mod tests {
         })
     }
 
-    /// The menu's About… dialog, its field holding `text` when the user presses Save.
+    /// The menu's dialog, its field holding `text` when the user presses Save.
     fn save(view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) -> usize {
         let form = cx.update(|window, cx| ask_about("a", window, cx)).expect("a dialog");
         let area = cx.update(|_, cx| form.read(cx).area.clone());
@@ -292,7 +295,7 @@ mod tests {
             let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
             title.map(|t| t.to_string())
         };
-        let (about_net, ask) = (Some("About Net"), Some("Discard unsaved changes?"));
+        let (about_net, ask) = (Some("About this project"), Some("Discard unsaved changes?"));
         // Unchanged: closed at once.
         cx.update(|window, cx| ask_about("a", window, cx)).expect("a dialog");
         draw(cx);

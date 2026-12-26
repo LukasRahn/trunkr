@@ -63,7 +63,7 @@ impl Render for PartView {
             }
             Part::Strip => {
                 let t = *chrome(cx);
-                keeps_keys(ws.render_tab_strip(&t, cx)).into_any_element()
+                keeps_keys(ws.render_tab_strip(&t, window, cx)).into_any_element()
             }
             // It fades in when it is shown, as the sidebar does.
             Part::SidePanel => {

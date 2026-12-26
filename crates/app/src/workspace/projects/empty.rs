@@ -2,13 +2,13 @@
 //! be started in it, and its saved tabs. Nothing starts by itself. One on a server says where that is
 //! and how it is connected.
 
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::projects::{Trouble, label};
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, Pressed, cut_text, hsla, menu_anchor, open_dropdown,
-    pressable, stepping_in,
+    Align, Button, ButtonVariant, MenuFamily, Pressed, Tip, cut_text, hsla, menu_anchor,
+    open_dropdown, pressable, stepping_in,
 };
 
 use super::{on_disk, shown_folder};
@@ -128,15 +128,18 @@ impl Workspace {
         });
         let line = match (trouble.filter(|_| away), &there) {
             (Some(trouble), _) => trouble.tip(&shown_folder(&folder), false),
-            (None, Some(there)) => there.folder(&on_disk(&folder).1),
+            (None, Some(there)) => there.place(&on_disk(&folder).1),
             (None, None) => shown_folder(&folder),
         };
         // How its server is reached, while it is not.
         let link = there.filter(|there| !away && !there.is_on());
-        let link = link.map(|there| there.why().unwrap_or_else(|| there.says()));
-        let link = link.map(|says| {
-            cut_text("empty-link", says)
-                .flex_none()
+        let link = link.map(|there| there.why().unwrap_or(("Connecting\u{2026}".into(), None)));
+        let link = link.map(|(says, all)| {
+            let line = match all {
+                Some(all) => Tip::new("empty-link", all, SharedString::from(says)).truncate(),
+                None => cut_text("empty-link", says),
+            };
+            line.flex_none()
                 .max_w_full()
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
