@@ -2281,12 +2281,10 @@ mod tests {
         drawn_wide(&host, 900.0, cx);
         cx.simulate_input("mara");
         // The user's name leads on to the password.
+        pane.update(cx, |p, _| p.asking.up_for(trunkr_ui::GUARD));
         cx.simulate_keystrokes("enter");
         cx.simulate_input("right");
-        pane.update(cx, |p, _| {
-            assert_eq!(p.answered, []);
-            p.asking.up_for(trunkr_ui::GUARD);
-        });
+        pane.update(cx, |p, _| assert_eq!(p.answered, []));
         cx.simulate_keystrokes("enter");
         pane.update_in(cx, |p, window, cx| {
             assert_eq!(p.answered, [(AskId(2), true)]);

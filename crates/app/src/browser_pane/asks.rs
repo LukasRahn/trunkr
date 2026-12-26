@@ -361,8 +361,11 @@ impl BrowserPane {
             .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
             .font_family(ui_font())
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let mut fields = this.asking.fields.iter();
                 match e.keystroke.key.as_str() {
                     "escape" => this.decide(false, window, cx),
+                    // The field has said it already ([`Self::next_ask`]).
+                    "enter" if fields.any(|f| f.focus_handle(cx).is_focused(window)) => {}
                     "enter" => this.decide(true, window, cx),
                     _ => return,
                 }
