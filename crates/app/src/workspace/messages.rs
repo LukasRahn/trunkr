@@ -566,8 +566,6 @@ impl Workspace {
             .debug_selector(move || format!("message-{index}"))
             .relative()
             .occlude()
-            // Its button goes with the press: the keyboard stays where it is.
-            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .w_full()
             .flex()
             .gap(px(10.0))
