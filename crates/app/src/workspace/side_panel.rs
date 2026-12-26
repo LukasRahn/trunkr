@@ -32,8 +32,8 @@ use trunkr_ui::{HoverLook, flash_refused, hovering, hsla};
 
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
-    FocusUp, GUTTER, NextPane, PaneId, PrevPane, SplitDown, SplitRight, SwapDown, SwapLeft,
-    SwapRight, SwapUp, ToggleMaximize, Workspace,
+    FocusUp, GUTTER, NewTab, NextPane, PaneId, PrevPane, ReopenTab, SplitDown, SplitRight,
+    SwapDown, SwapLeft, SwapRight, SwapUp, ToggleMaximize, Workspace,
 };
 use crate::config::AppConfig;
 use crate::pane::PathContext;
@@ -520,7 +520,8 @@ impl Workspace {
 
     /// While a document covers the panes, the pane chords reach nothing (the key is still
     /// swallowed), and the close-tab chord closes the document, not the tab under it. Capture
-    /// listeners: they come before the chords' own.
+    /// listeners: they come before the chords' own. First of all, a chord that closes or starts
+    /// something acts once a press: held down, it does not go on to the next pane or tab.
     pub(super) fn guard_docs(&self, d: Div, cx: &mut Context<Self>) -> Div {
         fn stand_down<A: Action>(d: Div, cx: &mut Context<Workspace>) -> Div {
             d.capture_action(cx.listener(|this, _: &A, _, cx| {
@@ -529,6 +530,19 @@ impl Workspace {
                 }
             }))
         }
+        fn once<A: Action>(d: Div, cx: &mut Context<Workspace>) -> Div {
+            d.capture_action(cx.listener(|this, _: &A, _, cx| {
+                if this.key_held {
+                    cx.stop_propagation();
+                }
+            }))
+        }
+        let d = once::<ClosePane>(d, cx);
+        let d = once::<CloseTab>(d, cx);
+        let d = once::<NewTab>(d, cx);
+        let d = once::<ReopenTab>(d, cx);
+        let d = once::<SplitRight>(d, cx);
+        let d = once::<SplitDown>(d, cx);
         let d = d.capture_action(cx.listener(|this, _: &CloseTab, window, cx| {
             let Some(kind) = this.side.front() else { return };
             cx.stop_propagation();

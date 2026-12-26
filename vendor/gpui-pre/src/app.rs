@@ -3482,6 +3482,10 @@ pub struct KeystrokeEvent {
     /// even when this is [`InputPreference::CharacterInput`].
     pub input_preference: InputPreference,
 
+    /// Trunkr: the key is held down and this is only its auto-repeat
+    /// ([`crate::KeyDownEvent::is_held`]). Interceptors alone are told.
+    pub is_held: bool,
+
     /// The action that was resolved for the keystroke, if any
     pub action: Option<Box<dyn Action>>,
 

@@ -61,9 +61,11 @@ pub(super) fn listen(
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
+        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
         unsafe {
             args.KeyEventKind(&mut kind)?;
             args.VirtualKey(&mut key)?;
+            args.PhysicalKeyStatus(&mut status)?;
         }
         let downs =
             [COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN];
@@ -79,7 +81,7 @@ pub(super) fn listen(
         let win = held(VK_LWIN) || held(VK_RWIN);
         let stroke = spelled(&name, held(VK_CONTROL), held(VK_MENU), shift, win);
         if chords.borrow().contains(&stroke) {
-            tell.send(PageEvent::Key(stroke));
+            tell.send(PageEvent::Key(stroke, status.WasKeyDown.as_bool()));
             unsafe { args.SetHandled(true)? };
         }
         Ok(())

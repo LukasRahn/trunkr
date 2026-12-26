@@ -56,8 +56,9 @@ pub enum PageEvent {
     /// One of them shows, in an engine that does not count them, or not so many.
     #[cfg_attr(windows, allow(dead_code))]
     Finds,
-    /// A keystroke the page does not get ([`Chords`]), as `keystroke_of` spells it.
-    Key(String),
+    /// A keystroke the page does not get ([`Chords`]), as `keystroke_of` spells it, and whether
+    /// that is only the repeat of a key held down.
+    Key(String, bool),
     /// The user asks for the menu of what is under the mouse, where the engine shows none itself.
     #[cfg_attr(not(windows), allow(dead_code))]
     Menu(PageMenu),
