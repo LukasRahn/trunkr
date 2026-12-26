@@ -491,6 +491,7 @@ impl Page {
         window.set_accept_focus(true);
         window.add(&view);
         window.realize();
+        hear_keys(&window, false);
         let xid = window
             .window()
             // SAFETY: a realized GDK window of the X11 backend, alive while `window` is.
@@ -513,8 +514,10 @@ impl Page {
         // A click on the page, or on its inspector, gives it the keyboard: nothing else does, the
         // window is unmanaged.
         let (tell, mark, conn) = (guard.clone(), focused.clone(), kit.x11.clone());
+        let hears = window.clone();
         let takes_keys = Rc::new(move || {
             if !mark.replace(true) {
+                hear_keys(&hears, true);
                 let _ = conn.set_input_focus(InputFocus::PARENT, xid, x11rb::CURRENT_TIME);
                 let _ = conn.flush();
                 tell.send(PageEvent::Focus(true));
@@ -541,7 +544,8 @@ impl Page {
         }
         let keys = Rc::new(RefCell::new(HeldKeys::default()));
         let (tell, mark, down) = (guard.clone(), focused.clone(), keys.clone());
-        window.connect_focus_out_event(move |_, _| {
+        window.connect_focus_out_event(move |window, _| {
+            hear_keys(window, false);
             down.borrow_mut().forget();
             if mark.replace(false) {
                 tell.send(PageEvent::Focus(false));
@@ -790,6 +794,7 @@ impl Page {
             // SAFETY: as in [`Page::open`]: the window is realized as long as the page lives.
             .map(|w| unsafe { gdk_x11_window_get_xid(w.to_glib_none().0) } as u32);
         if let Some(xid) = xid.filter(|_| !self.focused.replace(true)) {
+            hear_keys(&self.window, true);
             let _ = self.kit.x11.set_input_focus(InputFocus::PARENT, xid, x11rb::CURRENT_TIME);
             let _ = self.kit.x11.flush();
             self.view.grab_focus();
@@ -801,6 +806,7 @@ impl Page {
     /// page, so the app takes it back itself.
     pub fn release_keys(&self) {
         if self.focused.replace(false) {
+            hear_keys(&self.window, false);
             let (x11, parent) = (&self.kit.x11, self.kit.parent);
             let _ = x11.set_input_focus(InputFocus::PARENT, parent, x11rb::CURRENT_TIME);
             let _ = x11.flush();
@@ -899,6 +905,18 @@ fn wish_of(action: &NavigationAction) -> Wish {
         clicked: action.is_user_gesture(),
         background: ctrl || action.mouse_button() == MIDDLE,
     }
+}
+
+/// Whether keys may come to the page's `window`. X11 gives them to the window under the pointer, not
+/// to the one around it that has the keyboard: a page that has not got it must not ask for any.
+fn hear_keys(window: &gtk::Window, hears: bool) {
+    use gtk::gdk::EventMask;
+
+    let Some(window) = window.window() else { return };
+    let mut events = window.events();
+    events.set(EventMask::KEY_PRESS_MASK | EventMask::KEY_RELEASE_MASK, hears);
+    window.set_events(events);
+    window.display().flush();
 }
 
 /// A key press as gpui spells it on X11: the key, and it with what is held beside it.
