@@ -15,7 +15,7 @@ pub fn unreadable(why: Unreadable) -> &'static str {
         Unreadable::Encoding => "Not UTF-8: not opened",
         Unreadable::TooLarge => "File too large to open",
         Unreadable::Missing => "File not found",
-        Unreadable::Error => "Couldn’t open the file",
+        Unreadable::Error => "Could not open the file",
     }
 }
 

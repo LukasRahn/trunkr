@@ -4,7 +4,7 @@
 use gpui::{Action, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use trunkr_core::home::same_path;
+use trunkr_core::home::{inside, same_path};
 use trunkr_core::projects::{Place, Project};
 use trunkr_ui::flash_refused;
 
@@ -107,6 +107,14 @@ impl Workspace {
         let there =
             |p: &&Project| p.checkouts.iter().any(|c| same_path(&c.folder, folder, WINDOWS));
         self.projects.built.iter().find(there)
+    }
+
+    /// Whether `folder` is in a project of the window. One that holds the home folder tells
+    /// nothing: nearly every folder is in it.
+    pub(in crate::workspace) fn in_a_project(&self, folder: &str) -> bool {
+        let mut roots = self.projects.built.iter().flat_map(|p| &p.checkouts).map(|c| &c.folder);
+        let holds = |folder: &str, root: &str| inside(folder, root, WINDOWS);
+        roots.any(|root| holds(folder, root) && !holds(&self.projects.home, root))
     }
 
     /// The id of the project the user is in.

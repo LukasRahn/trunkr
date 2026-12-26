@@ -145,7 +145,7 @@ pub fn ask(
         if window.window_handle().downcast::<Workspace>().is_none() {
             flash(window, cx, prompt.clone());
         }
-        say(window, cx, Message::news("SSH", prompt));
+        say(window, cx, Message::news("Server", prompt));
         return false;
     }
     let yes_no = hint == "confirm" || prompt.to_lowercase().contains("(yes/no");
