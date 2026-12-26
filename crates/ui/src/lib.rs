@@ -50,7 +50,7 @@ pub use checkbox::Checkbox;
 pub use dialog::{
     CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
     PromptContent, PromptOptions, Validate, agree, agree_later, confirm, open_card, open_dialog,
-    open_dialog_handle, open_work, prompt,
+    open_dialog_handle, open_work, prompt, prompt_saying,
 };
 pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_at, flash_by, flash_refused, flash_result};

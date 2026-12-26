@@ -879,6 +879,17 @@ pub fn prompt(
     opts: PromptOptions,
     on_close: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
 ) {
+    prompt_saying(window, cx, None, opts, on_close);
+}
+
+/// [`prompt`] with a line over the field: what comes of it beyond the name.
+pub fn prompt_saying(
+    window: &mut Window,
+    cx: &mut App,
+    says: Option<SharedString>,
+    opts: PromptOptions,
+    on_close: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+) {
     let PromptOptions { title, initial, placeholder, ok_label, cancel_label, validate } = opts;
     let field = cx.new(|cx| {
         let opts = TextFieldOptions { initial, placeholder, ..TextFieldOptions::default() };
@@ -908,6 +919,7 @@ pub fn prompt(
     }
     let mut opts =
         DialogOptions::new(title, vec![Choice::new(cancel_label, ChoiceKind::Normal, false), ok]);
+    opts.body = says;
     opts.content = Some(content.into());
     opts.close_button = true;
     opts.focus = 1;

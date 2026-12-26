@@ -28,7 +28,7 @@ use trunkr_core::tree::{
 };
 use trunkr_core::wizard::{saved_panes, ssh_ref_json};
 use trunkr_core::workspaces::{self, MAX_PANES};
-use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt};
+use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt_saying};
 
 use super::projects::home;
 use super::{EditWorkspace, Kept, Message, NewWorkspacePane, OpenWorkspace, Workspace};
@@ -480,10 +480,22 @@ impl Workspace {
             validate: Some(validate),
         };
         let this = cx.entity().downgrade();
-        prompt(window, cx, opts, move |name, window, cx| {
+        let says = self.becomes_project(pane, cx).map(Into::into);
+        prompt_saying(window, cx, says, opts, move |name, window, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |ws, cx| ws.save_tab_as(pane, &name, window, cx));
         });
+    }
+
+    /// What saving the tab that holds `pane` makes beside a saved tab, where it is in no project.
+    fn becomes_project(&self, pane: PaneId, cx: &App) -> Option<&'static str> {
+        let index = self.tabs.tab_of(pane).filter(|&index| self.place_of_tab(index).is_none())?;
+        let root = self.active_cwd(&self.tabs.tab(index)?.tree);
+        let config = saved_config(cx).unwrap_or_default();
+        Some(match projects::leads_new(&config, &root, &home(), cfg!(windows)) {
+            true => "Its folder becomes a project.",
+            false => "It becomes a project of its own.",
+        })
     }
 
     /// Its tree is the layout. Its folder is the checkout it belongs to, wherever its shells are

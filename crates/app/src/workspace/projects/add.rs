@@ -112,8 +112,9 @@ struct AddDialog {
     selected: Option<usize>,
     /// The typed path up to the name the rows complete, while the text is a path.
     lead: Option<String>,
-    /// Whether the typed path is a folder; `None` while the disk is asked, or for no path.
-    there: Option<bool>,
+    /// Whether the typed path can be a project, else why not; `None` while the disk is asked, or for
+    /// no path.
+    there: Option<Result<(), &'static str>>,
     /// Counts the looks at the disk: the answer of an older one is dropped.
     seq: u64,
     checking: bool,
@@ -204,7 +205,8 @@ impl AddDialog {
         let Some(base) = base.filter(|base| !is_network_path(&base.dir)) else {
             self.lead = None;
             // One on the network is taken as typed.
-            self.there = Some(self.typed_folder(text).is_some_and(|path| is_network_path(&path)));
+            let on_network = self.typed_folder(text).filter(|path| is_network_path(path));
+            self.there = Some(on_network.map(|_| ()).ok_or(GONE));
             return self.offers.clear();
         };
         if self.lead.is_none() {
@@ -216,7 +218,7 @@ impl AddDialog {
         let (named, begun) = (prefix.to_lowercase(), !prefix.is_empty());
         let typed = self.typed_folder(text);
         let look = cx.background_executor().spawn(async move {
-            let there = typed.is_some_and(|path| Path::new(&path).is_dir());
+            let there = typed.map_or(Err(GONE), |path| usable(Path::new(&path)));
             (subfolders(&dir, &prefix), there)
         });
         cx.spawn(async move |this, cx| {
@@ -270,7 +272,7 @@ impl AddDialog {
         if self.on_server(cx) {
             return self.server.read(cx).can_take();
         }
-        self.selected.is_some() || self.there == Some(true)
+        self.selected.is_some() || self.there == Some(Ok(()))
     }
 
     /// The marked row, else the path as it was typed.
@@ -290,7 +292,7 @@ impl AddDialog {
         }
         match self.typed_folder(&text) {
             Some(folder) => self.check(folder, window, cx),
-            None => self.refuse(cx),
+            None => self.refuse(GONE, cx),
         }
     }
 
@@ -302,7 +304,8 @@ impl AddDialog {
         }
     }
 
-    /// Hands `folder` on if it is there. One on the network is taken as typed, never looked at.
+    /// Hands `folder` on if it can be a project. One on the network is taken as typed, never looked
+    /// at.
     fn check(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
         if is_network_path(&folder) {
             return self.hand_on(vec![folder], window, cx);
@@ -311,7 +314,7 @@ impl AddDialog {
         self.seq += 1;
         let seq = self.seq;
         let path = folder.clone();
-        let look = cx.background_executor().spawn(async move { Path::new(&path).is_dir() });
+        let look = cx.background_executor().spawn(async move { usable(Path::new(&path)) });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let there = look.await;
@@ -320,15 +323,18 @@ impl AddDialog {
                     return;
                 }
                 this.checking = false;
-                if there { this.hand_on(vec![folder], window, cx) } else { this.refuse(cx) }
+                match there {
+                    Ok(()) => this.hand_on(vec![folder], window, cx),
+                    Err(why) => this.refuse(why, cx),
+                }
             });
         })
         .detach();
     }
 
-    fn refuse(&mut self, cx: &mut Context<Self>) {
+    fn refuse(&mut self, why: &'static str, cx: &mut Context<Self>) {
         self.offers.clear();
-        (self.selected, self.there) = (None, Some(false));
+        (self.selected, self.there) = (None, Some(Err(why)));
         cx.notify();
     }
 
@@ -441,7 +447,9 @@ impl AddDialog {
         }
         let text = self.text(cx);
         let note = match &self.folders {
-            _ if self.there == Some(false) => GONE,
+            _ if self.there.is_some_and(|there| there.is_err()) => {
+                self.there.and_then(Result::err).unwrap_or_default()
+            }
             _ if is_path_text(&text, WINDOWS) => "",
             None => "",
             Some(_) if text.trim().is_empty() => "Type a path, or try Browse\u{2026}",
@@ -497,34 +505,36 @@ impl Render for AddDialog {
     }
 }
 
+/// Whether `folder` can be a project, as the disk says, else why not.
+fn usable(folder: &Path) -> Result<(), &'static str> {
+    match folder.is_dir() {
+        false => Err(GONE),
+        true if has_no_files(folder) => Err(NO_FILES),
+        true => Ok(()),
+    }
+}
+
 /// What a folder is, as the disk and git say.
 #[derive(Debug, PartialEq)]
 enum Found {
-    Gone,
-    Home,
+    /// Nothing that can be a project, and why.
+    Not(&'static str),
     /// `untrusted`: it is a repository the user has not vouched for.
-    Own {
-        folder: String,
-        untrusted: bool,
-    },
+    Own { folder: String, untrusted: bool },
     /// It belongs to the repository in `whole`: a folder in it, or a worktree of it.
-    Part {
-        folder: String,
-        untrusted: bool,
-        whole: String,
-    },
+    Part { folder: String, untrusted: bool, whole: String },
 }
 
 fn look_into(git: &Git, folder: &str, home: &str) -> Found {
     if same_path(folder, home, WINDOWS) {
-        return Found::Home;
+        return Found::Not(HOME);
     }
     let own = |folder: String, untrusted| Found::Own { folder, untrusted };
     if is_network_path(folder) {
         return own(folder.to_owned(), false);
     }
-    if !Path::new(folder).is_dir() {
-        return Found::Gone;
+    if let Err(why) = usable(Path::new(folder)) {
+        return Found::Not(why);
     }
     // As the disk spells it: its name becomes the project's.
     let real = preflight::real(Path::new(folder)).to_string_lossy().into_owned();
@@ -697,8 +707,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match found {
-            Found::Gone => flash_refused(window, cx, GONE),
-            Found::Home => flash_refused(window, cx, HOME),
+            Found::Not(why) => flash_refused(window, cx, why),
             Found::Own { folder, untrusted } => {
                 if let Err(why) = self.add_folder(&folder, untrusted, &mut adding, window, cx) {
                     flash_refused(window, cx, why);
@@ -839,8 +848,7 @@ impl Workspace {
         let projects = ids.iter().filter_map(|id| self.project_of_entry(id));
         let (ids, names): (Vec<(String, String)>, Vec<String>) =
             projects.map(|p| ((p.id.clone(), p.folder.clone()), visible_name(&p.name))).unzip();
-        let title = "Are these folders yours, or from somebody you trust?";
-        let body = format!("{}\n{}", names.join(", "), projects::TRUST_WHY);
+        let (title, body) = projects::trust_question(&names);
         let this = cx.weak_entity();
         agree_later(window, cx, title, body, "Trust", "Not now", move |yes, window, cx| {
             if yes {
@@ -919,8 +927,8 @@ mod tests {
     }
 
     /// What the user is asked of one folder with git in it, and of several.
-    const ONE: &str = "Is this folder yours, or from somebody you trust?";
-    const ALL: &str = "Are these folders yours, or from somebody you trust?";
+    const ONE: &str = "Trust this folder?";
+    const ALL: &str = "Trust these folders?";
 
     fn add(view: &Entity<Workspace>, folders: &[&String], cx: &mut VisualTestContext) {
         let folders = folders.iter().map(|folder| folder.to_string()).collect();
@@ -1084,7 +1092,11 @@ mod tests {
     #[gpui::test]
     fn what_cannot_be_a_project_says_why(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
-        let [shop, docs] = &folders(&root, ["shop", "docs"]);
+        let [shop, docs, bare] = &folders(&root, ["shop", "docs", "shop.git"]);
+        for part in ["objects", "refs"] {
+            std::fs::create_dir(Path::new(bare).join(part)).unwrap();
+        }
+        std::fs::write(Path::new(bare).join("HEAD"), "ref: refs/heads/main\n").unwrap();
         untrusted(&[], cx);
         let (view, cx) = window(json!([]), vec![tab(1, "1", "/elsewhere", None)], cx);
         let drop = |path: &str, cx: &mut VisualTestContext| {
@@ -1102,6 +1114,7 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         assert_eq!(drop(file.to_str().unwrap(), cx).as_deref(), Some("Drop a folder, not a file"));
         assert_eq!(drop(&home(), cx).as_deref(), Some(HOME));
+        assert_eq!(drop(bare, cx).as_deref(), Some(NO_FILES));
         assert!(listed(&view, cx).is_empty());
         drop(shop, cx);
         assert_eq!(listed(&view, cx), [row("shop", shop)]);

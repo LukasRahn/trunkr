@@ -64,6 +64,9 @@ pub fn folder_candidates(
         if !seen.insert(path_key(folder, windows)) || !path.is_dir() || git.is_file() {
             continue;
         }
+        if has_no_files(path) {
+            continue;
+        }
         let repo = git.is_dir();
         if repo || !checkouts.iter().any(|checkout| inside(folder, checkout, windows)) {
             found.push(Candidate { folder: folder.clone(), repo, added: false });

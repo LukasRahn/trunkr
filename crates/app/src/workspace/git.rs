@@ -17,7 +17,7 @@ use trunkr_config::repair::Platform;
 use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{GitState, Project, TRUST_WHY};
+use trunkr_core::projects::{GitState, Project, trust_question};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::operation::first_mark;
@@ -247,8 +247,7 @@ pub(super) fn ask_trust(
     cx: &mut App,
     yes: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let title = "Is this folder yours, or from somebody you trust?";
-    let body = format!("{which}\n{TRUST_WHY}");
+    let (title, body) = trust_question(&[which]);
     let answer = move |agreed: bool, window: &mut Window, cx: &mut App| {
         if agreed {
             yes(window, cx);

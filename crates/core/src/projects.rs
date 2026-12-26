@@ -820,6 +820,16 @@ pub enum Trouble {
 pub const TRUST_WHY: &str =
     "Git runs programs that a folder brings along, so it stays off until you trust it";
 
+/// The question whether the user vouches for `folders`, as they are called: its title and its text.
+pub fn trust_question(folders: &[String]) -> (&'static str, String) {
+    let (title, ask) = match folders {
+        [_] => ("Trust this folder?", "Is it yours"),
+        _ => ("Trust these folders?", "Are they yours"),
+    };
+    let names = folders.join(", ");
+    (title, format!("{ask}, or from somebody you trust? {TRUST_WHY}.\n{names}"))
+}
+
 /// Why nothing of a project shows whose server's profile is not here.
 pub const NO_SERVER: &str = concat!("Its server is not set up on ", crate::here!());
 

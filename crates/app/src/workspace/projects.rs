@@ -26,6 +26,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::tree::{all_leaves, normalize_tree};
 use trunkr_core::workspaces;
+use trunkr_git::service::Disk;
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
@@ -130,6 +131,14 @@ pub(super) fn home() -> String {
 /// it that would draw lines of its own.
 pub(crate) fn shown_folder(folder: &str) -> String {
     visible_name(&short_path(folder, &home(), cfg!(windows)))
+}
+
+/// [`shown_folder`] where the folder may be one of a server: that one's path, as the server has it.
+fn shown_path(folder: &str) -> String {
+    match on_disk(folder) {
+        (Disk::Here, path) => shown_folder(&path),
+        (Disk::Server(_), path) => visible_name(&path),
+    }
 }
 
 fn facts<'a>(tab: &'a Tab, folder: Option<&'a str>) -> TabFacts<'a> {
