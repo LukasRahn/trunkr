@@ -130,8 +130,8 @@ fn agree(cx: Cx) {
 
 /// The dialog for a server of the user's own, filled in.
 fn custom_form(name: &str, target: &str, cx: Cx) -> Entity<CustomForm> {
-    let form =
-        cx.update(|window, cx| dialogs::ask_custom(Scope::default(), Vec::new(), window, cx));
+    let form = cx
+        .update(|window, cx| dialogs::ask_custom(Scope::default(), Vec::new(), |_| {}, window, cx));
     draw(cx);
     cx.update(|_, cx| CustomForm::fill(&form, name, target, cx));
     form
@@ -663,8 +663,43 @@ fn a_projects_library_installs_for_that_project(cx: &mut gpui::TestAppContext) {
     draw(cx);
     agree(cx);
     let scope = installed(cx).remove(0).scope;
-    let gets = ["docs", "shop", "new"].map(|id| scope.in_project(&[id.to_owned()]));
-    assert_eq!(gets, [true, false, false]);
+    let gets = |scope: &Scope| ["docs", "shop", "new"].map(|id| scope.in_project(&[id.to_owned()]));
+    assert_eq!(gets(&scope), [true, false, false]);
+    // What another app has too, but for that app's own agent.
+    let apps =
+        vec![other_app(OtherApp::ClaudeCode, json!({"notes": {"command": "uvx", "args": ["n"]}}))];
+    cx.update(|window, cx| {
+        let (scope, places) = (page.read(cx).start_scope(cx), page.read(cx).places(cx));
+        dialogs::ask_import_of(apps, scope, places, |_| {}, window, cx)
+    });
+    assert!(drawn(cx, "lib-scope"), "nothing says whom they are for");
+    agree(cx);
+    let scope = installed(cx).remove(1).scope;
+    assert_eq!(gets(&scope), [true, false, false]);
+    assert!(!scope.for_agent("claude") && scope.for_agent("codex"));
+}
+
+/// A server of the user's own is in no list: once it is added its row shows, wherever it was asked
+/// for and whatever was searched, as that says how it does.
+#[gpui::test]
+fn what_no_list_has_shows_once_it_is_added(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
+    go(&page, Part::Skills, cx);
+    search(&page, "pdf", cx);
+    cx.update(|window, cx| page.update(cx, |page, cx| page.ask_custom(window, cx)));
+    draw(cx);
+    press(cx, "escape");
+    assert_eq!(dialogs(&view, cx), 0);
+    assert_eq!(cx.update(|_, cx| page.read(cx).part), Part::Skills, "nothing was added");
+    cx.update(|window, cx| page.update(cx, |page, cx| page.ask_custom(window, cx)));
+    draw(cx);
+    cx.simulate_input("Mine");
+    press(cx, "tab");
+    cx.simulate_input("no-such-mcp-runner-here");
+    agree(cx);
+    assert_eq!((dialogs(&view, cx), installed(cx).len()), (0, 1));
+    assert_eq!(cx.update(|_, cx| page.read(cx).part), Part::Installed);
+    assert!(drawn(cx, "lib-mine-server-mine"), "the search hides it");
 }
 
 /// #631: a server's Test says on its row what came of it. An edit forgets it, also while it runs:
@@ -766,7 +801,7 @@ fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestApp
     // A custom server's edit: its own dialog, its name and command filled in.
     let mine = installed(cx).remove(1);
     let form = cx.update(|window, cx| {
-        dialogs::custom_dialog(Some(mine), Scope::default(), Vec::new(), window, cx)
+        dialogs::custom_dialog(Some(mine), Scope::default(), Vec::new(), |_| {}, window, cx)
     });
     draw(cx);
     cx.update(|_, cx| {
@@ -808,7 +843,9 @@ fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
         ),
         other_app(OtherApp::Cursor, json!({"keyed": keyed, "linear": linear})),
     ];
-    let form = cx.update(|window, cx| dialogs::ask_import_of(apps, window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::ask_import_of(apps, Scope::default(), Vec::new(), |_| {}, window, cx)
+    });
     assert!(drawn(cx, "mcp-import"));
     assert!(drawn(cx, "mcp-import-0-1") && drawn(cx, "mcp-import-2-0"));
     cx.update(|_, cx| {
@@ -842,7 +879,9 @@ fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
     }
     // One with a variable is sealed or refused, never stored in the clear (no keystore here).
     let keyed = other_app(OtherApp::Cursor, json!({"keyed": keyed}));
-    let form = cx.update(|window, cx| dialogs::ask_import_of(vec![keyed], window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::ask_import_of(vec![keyed], Scope::default(), Vec::new(), |_| {}, window, cx)
+    });
     draw(cx);
     press(cx, "enter");
     let stored = cx.update(|_, cx| library::to_setting(&app::servers(cx)).to_string());
@@ -1449,7 +1488,10 @@ fn a_project_on_a_server_is_named_and_not_chosen(cx: &mut gpui::TestAppContext) 
 #[gpui::test]
 fn an_import_of_nothing_says_so(cx: &mut gpui::TestAppContext) {
     let (view, _page, cx) = library(cx);
-    cx.update(|window, cx| dialogs::ask_import_of(Vec::new(), window, cx));
+    cx.update(|window, cx| {
+        dialogs::ask_import_of(Vec::new(), Scope::default(), Vec::new(), |_| {}, window, cx)
+    });
+    assert!(!drawn(cx, "lib-scope"), "nobody gets nothing");
     assert!(drawn(cx, "mcp-import-none") && !drawn(cx, "button:dialog-choice-1"));
     press(cx, "enter");
     assert_eq!(dialogs(&view, cx), 0);

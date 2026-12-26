@@ -665,9 +665,7 @@ impl LibraryPage {
             let import = Button::new("lib-import-found", label);
             tagged(
                 "lib-import-found",
-                import.on_press(|_, window, cx| {
-                    dialogs::ask_import(window, cx);
-                }),
+                import.on_press(cx.listener(|page, _, window, cx| page.ask_import(window, cx))),
             )
         });
         let buttons = div()

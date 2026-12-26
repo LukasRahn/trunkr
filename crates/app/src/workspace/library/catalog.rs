@@ -428,13 +428,13 @@ impl LibraryPage {
         div().grid().grid_cols(columns).gap(px(GAP)).children(cards)
     }
 
-    /// What an installed server's card says of its test in this run: that it runs, or what came of
-    /// it, and whether that is bad.
+    /// What an installed server's card says of how it does, in the words of its row under
+    /// Installed, and whether that is bad: once it was tested in this run, or where it does not work.
     pub(super) fn tested(&self, mine: Option<&Mine>, cx: &App) -> Option<(String, bool)> {
         let Mine::Server(id) = mine? else { return None };
-        cx.try_global::<McpTests>()?.of(id)?;
+        let tested = cx.try_global::<McpTests>().is_some_and(|tests| tests.of(id).is_some());
         let state = self.state_of(&server_of(id, cx)?, cx);
-        Some((state.line, state.bad))
+        (tested || state.bad).then_some((state.line, state.bad))
     }
 
     /// An entry's card: its name and whom it is from, Install or how that goes, and what it does
@@ -455,10 +455,17 @@ impl LibraryPage {
                 .try_global::<Lists>()
                 .and_then(|lists| lists.install_of(item.kind, &item.id).cloned()),
         };
+        let tested = self.tested(mine.as_ref(), cx);
+        let broken = tested.as_ref().is_some_and(|(_, bad)| *bad);
         let action = match &install {
             Some(None) => Button::new(SharedString::from(format!("lib-busy-{key}")), "Installing")
                 .size(Size::Compact)
                 .busy(true)
+                .into_any_element(),
+            _ if broken => div()
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.warning))
+                .child("Not working")
                 .into_any_element(),
             _ if installed => div()
                 .flex()
@@ -522,7 +529,7 @@ impl LibraryPage {
         let lacks = lacks.filter(|_| !installed).map(lacks_line);
         let warning = install.flatten().or(lacks).map(|why| (why, true));
         let needs = offer.needs().filter(|_| !unreviewed).map(|needs| (needs, false));
-        let note = self.tested(mine.as_ref(), cx).or(warning).or(needs);
+        let note = tested.or(warning).or(needs);
         let note = note.map(|(text, bad)| {
             cut_text(SharedString::from(format!("lib-note-{key}")), text)
                 .text_size(px(tokens::UI_FONT_XS))

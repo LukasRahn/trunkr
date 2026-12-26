@@ -472,7 +472,24 @@ impl LibraryPage {
     }
 
     fn ask_custom(&self, window: &mut Window, cx: &mut Context<Self>) {
-        dialogs::ask_custom(self.start_scope(cx), self.places(cx), window, cx);
+        let (scope, places) = (self.start_scope(cx), self.places(cx));
+        dialogs::ask_custom(scope, places, Self::show_added(cx), window, cx);
+    }
+
+    fn ask_import(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (scope, places) = (self.start_scope(cx), self.places(cx));
+        dialogs::ask_import(scope, places, Self::show_added(cx), window, cx);
+    }
+
+    /// A server that is in no list has only its row here, which says whether it works.
+    fn show_added(cx: &Context<Self>) -> impl FnOnce(&mut App) + 'static {
+        let page = cx.weak_entity();
+        move |cx| {
+            let _ = page.update(cx, |page, cx| {
+                page.search.update(cx, |search, cx| search.set_text("", cx));
+                page.go(Part::Installed, cx);
+            });
+        }
     }
 
     fn ask_remove(&self, mine: &Mine, window: &mut Window, cx: &mut Context<Self>) {
@@ -510,7 +527,10 @@ impl LibraryPage {
         let custom = MenuItem::item("Custom MCP server\u{2026}", move |window, cx| {
             let _ = page.update(cx, |page, cx| page.ask_custom(window, cx));
         });
-        let import = MenuItem::item("Import MCP servers\u{2026}", dialogs::ask_import);
+        let page = cx.weak_entity();
+        let import = MenuItem::item("Import MCP servers\u{2026}", move |window, cx| {
+            let _ = page.update(cx, |page, cx| page.ask_import(window, cx));
+        });
         let items = vec![
             custom.tip("A command or an address of your own"),
             import.tip("What other apps have here: Claude Code, Codex, Cursor and more"),
@@ -844,7 +864,7 @@ impl Workspace {
             ws.show_library(Some(Part::Plugins), window, cx);
         }))
         .on_action(cx.listener(|ws, _: &ImportServers, window, cx| {
-            ws.in_library(None, |_, window, cx| dialogs::ask_import(window, cx), window, cx);
+            ws.in_library(None, |page, window, cx| page.ask_import(window, cx), window, cx);
         }))
         .on_action(cx.listener(|ws, _: &AddServer, window, cx| {
             ws.in_library(None, |page, window, cx| page.ask_custom(window, cx), window, cx);
