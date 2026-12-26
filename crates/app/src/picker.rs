@@ -1,5 +1,5 @@
 //! The Ctrl+K picker: one field over one list of folders and favorites, projects with their saved
-//! tabs and worktrees, SSH targets, agents and actions. What it lists and in which order is
+//! tabs and worktrees, servers, agents, actions and Settings. What it lists and in which order is
 //! `trunkr_core::picker`; this is the card, the keys and the mouse. It lies over the window beside
 //! the workspace's content, so no workspace chord acts while it has the keys. A choice closes it and
 //! hands the workspace an action to run.
@@ -8,19 +8,20 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful,
-    Subscription, WeakFocusHandle, Window, actions, div, prelude::*, px, relative,
+    Action, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful, Subscription,
+    WeakFocusHandle, Window, actions, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::PaneId;
 use trunkr_core::picker::{
     ActionDef, ActionState, Entry, Favorite, OpenPane, Row, SshGroup, SshProfile, Target,
-    available_actions, build_entries, move_selection, push_mru, rows, ssh_backspace_fill,
-    start_selection,
+    available_actions, build_entries, move_selection, parse_query, push_mru, rows,
+    ssh_backspace_fill, start_selection,
 };
 use trunkr_core::projects::Project;
 use trunkr_core::sftp::visible_name;
@@ -38,11 +39,12 @@ use crate::icons::{self, PaneMark};
 use crate::workspace::library;
 use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
-    AddProject, CloneRepository, ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, GitFetch,
-    GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, NewTab,
-    NewWorktree, OpenBlockPane, OpenFolder, OpenHome, OpenSettings, OpenSsh, OpenWorkspace,
-    ReopenTab, ShowPane, ShowSideTab, SplitBrowser, SplitDown, SplitRight, SwitchBranch,
-    SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar, WriteCommit,
+    AddProject, AddServer, CloneRepository, ClosePane, CloseTab, ConnectServer, EvenPanes,
+    FindInPane, FlipSplit, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject,
+    NewAgent, NewSavedTab, NewTab, NewWorktree, OpenBlockPane, OpenFolder, OpenHome, OpenSettings,
+    OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSetting, ShowSideTab, SplitBrowser, SplitDown,
+    SplitRight, SwitchBranch, SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar,
+    WriteCommit,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -50,12 +52,30 @@ actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
 const CONTEXT: &str = "Picker";
 /// PageUp/PageDown step: about one screenful of the 320 px list.
 const PAGE: isize = 8;
-const PLACEHOLDER: &str = "Search…  (@ SSH, > actions)";
+const PLACEHOLDER: &str = "Search\u{2026}  (@ servers, > actions)";
 
-/// The field's placeholder: a pane's "All SSH targets…" lists nothing but SSH targets (#610).
-fn placeholder(switch: Option<PaneId>) -> &'static str {
-    if switch.is_some() { "Search SSH targets\u{2026}" } else { PLACEHOLDER }
+/// What the picker is up for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// Ctrl+K: everything.
+    Everything,
+    /// "Connect to a server": the servers, to open one where the user is.
+    Servers,
+    /// A pane's "All SSH targets…" (#606): the servers, and a pick switches this pane.
+    Pane(PaneId),
 }
+
+impl For {
+    /// The field's placeholder: it names what is searched (#610).
+    fn placeholder(self) -> &'static str {
+        match self {
+            For::Everything => PLACEHOLDER,
+            For::Servers => "Connect to a server\u{2026}",
+            For::Pane(_) => "Search servers\u{2026}",
+        }
+    }
+}
+
 /// The recently picked entries, most recent first. Device-local, not in the
 /// config: the config syncs, this is this machine's habit.
 const MRU_FILE: &str = "picker-recent.json";
@@ -97,8 +117,7 @@ pub struct Picker {
     scroll: ScrollHandle,
     /// Where the focus was before the picker took it.
     restore: Option<WeakFocusHandle>,
-    /// A pane's "All SSH targets…" (#606): SSH targets only, and a pick switches this pane.
-    switch: Option<PaneId>,
+    what: For,
     /// As the panes' sidebar rows show them (#990).
     marks: PaneMarks,
     _events: Subscription,
@@ -107,14 +126,13 @@ pub struct Picker {
 impl EventEmitter<PickerEvent> for Picker {}
 
 impl Picker {
-    /// Opens on `query` (Home's SSH row passes `@`) and takes the keyboard. `state` says which
-    /// actions apply now; `switch`: see the field.
+    /// Opens on `query` and takes the keyboard. `state` says which actions apply now.
     pub fn new(
         query: &str,
         state: &ActionState,
         projects: &[Project],
         panes: &[OpenPane],
-        switch: Option<PaneId>,
+        what: For,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -138,9 +156,9 @@ impl Picker {
             actions: &actions,
             panes,
         };
-        let mut entries = entries(config, &lists, switch.is_some());
+        let mut entries = entries(config, &lists, what);
         // Every block a pane can show, beside the active pane (#940): only with a tab to open in.
-        if switch.is_none() && state.has_tab {
+        if what == For::Everything && state.has_tab {
             let blocks: Vec<(String, String)> = crate::workspace::pane_blocks()
                 .iter()
                 .map(|b| (b.id().to_owned(), b.name().to_owned()))
@@ -149,7 +167,7 @@ impl Picker {
         }
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, query, cx);
-            input.set_placeholder(placeholder(switch).into(), cx);
+            input.set_placeholder(what.placeholder().into(), cx);
             input
         });
         let restore = window.focused(cx).map(|h| h.downgrade());
@@ -164,7 +182,7 @@ impl Picker {
             navigated: false,
             scroll: ScrollHandle::new(),
             restore,
-            switch,
+            what,
             marks: HashMap::new(),
             _events: events,
         };
@@ -202,15 +220,31 @@ impl Picker {
         }
     }
 
+    /// What the field says, as [`rows`] reads it: servers alone need no `@`.
+    fn query(&self, cx: &App) -> String {
+        let typed = self.input.read(cx).text();
+        match self.what {
+            For::Servers | For::Pane(_) if !typed.trim_start().starts_with('@') => {
+                format!("@{typed}")
+            }
+            _ => typed.to_string(),
+        }
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).text();
-        self.rows = rows(&self.entries, &query, &self.mru);
+        let query = self.query(cx);
+        let mut all = self.entries.clone();
+        if self.what == For::Everything {
+            all.extend(crate::workspace::found_settings(&query, cx));
+        }
+        self.rows = rows(&all, &query, &self.mru);
         self.select(start_selection(&self.rows, &query), cx);
     }
 
     fn select(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         self.selected = at;
-        if let Some(at) = at {
+        // The last one stands under the list.
+        if let Some(at) = at.filter(|&at| matches!(self.rows[at], Row::Entry(_))) {
             self.scroll.scroll_to_item(at);
         }
         cx.notify();
@@ -246,10 +280,7 @@ impl Picker {
     /// to edit, instead of deleting one character. Taken before the field sees it; any other
     /// Backspace goes on to the field.
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        let entry = match self.selected.map(|at| &self.rows[at]) {
-            Some(Row::Entry(entry)) => Some(entry),
-            _ => None,
-        };
+        let entry = self.selected.and_then(|at| self.rows[at].entry());
         let input = self.input.read(cx);
         let fill = ssh_backspace_fill(entry, self.navigated, input.caret_at_end(), &input.text());
         let Some(fill) = fill else { return };
@@ -259,20 +290,23 @@ impl Picker {
     }
 
     fn choose_at(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(Row::Entry(entry)) = self.rows.get(at) else { return };
-        let entry = entry.clone();
+        let Some(row) = self.rows.get(at) else { return };
+        let Some(entry) = row.entry().cloned() else { return };
         // An ad-hoc destination is built from the typed text and is in no list: its key could
         // never come back, it would only push a real entry out. Nor does a pane's id outlive
-        // the run.
-        let once = matches!(
-            entry.target,
-            Target::Ssh { reference: SshRef::Adhoc(_), .. } | Target::Pane { .. }
-        );
+        // the run, and what is only found by typing has no place among them.
+        let once = matches!(row, Row::Last(_))
+            || matches!(
+                entry.target,
+                Target::Ssh { reference: SshRef::Adhoc(_), .. }
+                    | Target::Pane { .. }
+                    | Target::Setting { .. }
+            );
         if !once {
             self.mru = push_mru(&self.mru, &entry.key);
             save_mru(cx, &self.mru);
         }
-        cx.emit(PickerEvent::Closed(entry_action(&entry, self.switch)));
+        cx.emit(PickerEvent::Closed(entry_action(&entry, self.what)));
     }
 
     fn entry_row(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -285,14 +319,22 @@ impl Picker {
             _ => detail.clone(),
         };
         let label = if fav { format!("★ {label}") } else { label };
+        let t = *chrome(cx);
         let mut row = PickerRow::new(("picker-row", at), label).selected(self.selected == Some(at));
         if !detail.is_empty() {
             row = row.path(detail);
         }
+        if let Some(chord) = self.chord_of(entry, cx) {
+            let chord = div().text_size(px(tokens::UI_FONT_XS)).child(chord);
+            row = row.end(chord.text_color(hsla(t.text_faint)).into_any_element());
+        }
+        if matches!(self.rows[at], Row::Last(_)) {
+            let plus = icons::icon(icons::PLUS, 14.0).text_color(hsla(t.text_faint));
+            row = row.lead(plus.into_any_element());
+        }
         if let Target::Pane { id, .. } = &entry.target
             && let Some(&(mark, state)) = self.marks.get(id)
         {
-            let t = *chrome(cx);
             row = row.lead(mark.draw(14.0, t.text_faint));
             if let Some(state) = state {
                 row = row.end(crate::workspace::state_mark(state, t.bg_elev, 7.0, &t));
@@ -308,6 +350,13 @@ impl Picker {
             )
             .child(row);
         Tip::new(("picker-tip", at), tip, row).into_any_element()
+    }
+
+    /// The keys that do what `entry` does, as they are set now.
+    fn chord_of(&self, entry: &Entry, cx: &App) -> Option<String> {
+        let Target::Action { id, .. } = entry.target else { return None };
+        let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+        keys.chord(KeyAction::from_id(id)?).map(str::to_owned)
     }
 
     /// Each open pane's icon and its agent's state, which its row in the list shows (#990).
@@ -327,38 +376,26 @@ impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let focused = self.input.read(cx).is_focused(window);
-        let list: Vec<AnyElement> = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(at, row)| match row {
-                Row::Heading(title) => heading(title, at == 0, t.text_faint).into_any_element(),
-                Row::Entry(entry) => self.entry_row(at, entry, cx),
-            })
-            .collect();
-        let add = div()
-            .id("picker-add")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .h(px(tokens::SIDE_ROW_H))
-            .mt(px(8.0))
-            .px(px(8.0))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-            .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                cx.emit(PickerEvent::Closed(Some(Box::new(AddProject))));
-            }))
-            .child(icons::icon(icons::PLUS, 14.0).text_color(hsla(t.text_faint)))
-            .child("Add project…");
-        // It stands in the list already, among the actions.
-        let listed = self.rows.iter().any(
-            |row| matches!(row, Row::Entry(entry) if matches!(entry.target, Target::Action { id: "add-project", .. })),
-        );
+        let (mut list, mut last) = (Vec::new(), None);
+        for (at, row) in self.rows.iter().enumerate() {
+            match row {
+                Row::Heading(title) => {
+                    list.push(heading(title, at == 0, t.text_faint).into_any_element())
+                }
+                Row::Entry(entry) => list.push(self.entry_row(at, entry, cx)),
+                Row::Last(entry) => last = Some(self.entry_row(at, entry, cx)),
+            }
+        }
+        if list.is_empty() {
+            let nothing = parse_query(&self.query(cx)).1.is_empty() && self.what != For::Everything;
+            let line = if nothing { "No servers yet" } else { "Nothing found" };
+            let line = div().px(px(8.0)).py(px(6.0)).child(line);
+            list.push(
+                line.text_size(px(tokens::UI_FONT_SM))
+                    .text_color(hsla(t.text_faint))
+                    .into_any_element(),
+            );
+        }
         let card = div()
             .id("picker")
             .key_context(CONTEXT)
@@ -374,7 +411,7 @@ impl Render for Picker {
             )
             .child(field_box(&self.input, focused, &t))
             .child(list_box("picker-list", &self.scroll, list))
-            .when(self.switch.is_none() && !listed, |card| card.child(add));
+            .children(last.map(|last| div().flex_none().mt(px(8.0)).child(last)));
         place_card(card, "picker-in", window, cx)
     }
 }
@@ -458,8 +495,8 @@ pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
 }
 
 /// What choosing `entry` runs. An ad-hoc SSH tab is named after its destination, not after its
-/// "Connect to …" row. With `switch`, an SSH target switches that pane instead of opening a tab.
-fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>> {
+/// "Connect to …" row. Up for a pane, a server switches that one instead of opening a tab.
+fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
     match &entry.target {
         Target::Folder { path, .. } => Some(Box::new(OpenFolder { path: path.clone() })),
         Target::Project { id } => Some(Box::new(ShowProject { id: id.clone() })),
@@ -470,12 +507,13 @@ fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>
         Target::NewAgent { id } => Some(Box::new(NewAgent { id: Some(id.clone()), account: None })),
         Target::Action { id, .. } => action_for(id),
         Target::Pane { id, .. } => Some(Box::new(ShowPane { id: *id })),
+        Target::Setting { page, row } => Some(Box::new(ShowSetting { page, row: *row })),
         Target::BlockPane { block } => Some(Box::new(OpenBlockPane { block: block.clone() })),
         Target::Ssh { reference, .. } => {
             let (target, name) = (ssh_ref_json(reference), entry.tab_name().to_owned());
-            let action: Box<dyn Action> = match switch {
-                Some(pane) => Box::new(SwitchPaneSsh { pane, target, name }),
-                None => Box::new(OpenSsh { target, name }),
+            let action: Box<dyn Action> = match what {
+                For::Pane(pane) => Box::new(SwitchPaneSsh { pane, target, name }),
+                _ => Box::new(OpenSsh { target, name }),
             };
             Some(action)
         }
@@ -490,6 +528,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "new-worktree" => Box::new(NewWorktree),
         "add-project" => Box::new(AddProject),
         "clone-repository" => Box::new(CloneRepository),
+        "connect-server" => Box::new(ConnectServer),
+        "add-server" => Box::new(AddServer),
         "new-saved-tab" => Box::new(NewSavedTab),
         "hide-project" => Box::new(HideProject),
         "close-tab" => Box::new(CloseTab),
@@ -539,9 +579,8 @@ struct Lists<'a> {
     panes: &'a [OpenPane],
 }
 
-/// The entries of the config and of `lists`. `ssh_only`: a pane's "All SSH targets…" (#606), which
-/// lists nothing else.
-fn entries(config: &Config, lists: &Lists, ssh_only: bool) -> Vec<Entry> {
+/// The entries of the config and of `lists` for a picker up for `what`: servers alone, or all.
+fn entries(config: &Config, lists: &Lists, what: For) -> Vec<Entry> {
     let list = |key: &str| config.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let text = |v: &Value, key: &str| String::from(v[key].as_str().unwrap_or_default());
     let favorites: Vec<Favorite> = list("favorites")
@@ -588,9 +627,11 @@ fn entries(config: &Config, lists: &Lists, ssh_only: bool) -> Vec<Entry> {
         actions: lists.actions,
         panes: lists.panes,
     });
-    if ssh_only {
-        all.retain(|e| matches!(e.target, Target::Ssh { .. }));
-    }
+    all.retain(|e| match e.target {
+        _ if what == For::Everything => true,
+        Target::Action { id, .. } => what == For::Servers && id == "add-server",
+        _ => matches!(e.target, Target::Ssh { .. }),
+    });
     all
 }
 
@@ -643,10 +684,11 @@ mod tests {
 
     #[test]
     fn a_pane_row_goes_to_that_pane() {
-        let target = Target::Pane { id: 7, needs_you: false, tab: String::new() };
+        let (agent, beside) = Default::default();
+        let target = Target::Pane { id: 7, needs_you: false, agent, beside };
         let (key, label) = ("pane:7".into(), "x".into());
         let entry = Entry { key, label, detail: String::new(), target };
-        assert!(entry_action(&entry, None).unwrap().partial_eq(&ShowPane { id: 7 }));
+        assert!(entry_action(&entry, For::Everything).unwrap().partial_eq(&ShowPane { id: 7 }));
     }
 
     /// #940: "Open <block> as a pane" opens that block beside the active pane.
@@ -656,7 +698,7 @@ mod tests {
         let (key, label) = ("block-pane:files".into(), "Open Files as a pane".into());
         let entry = Entry { key, label, detail: String::new(), target };
         let want = crate::workspace::OpenBlockPane { block: "files".into() };
-        assert!(entry_action(&entry, None).unwrap().partial_eq(&want));
+        assert!(entry_action(&entry, For::Everything).unwrap().partial_eq(&want));
     }
 
     #[test]
@@ -682,7 +724,7 @@ mod tests {
         });
         let hosts = ["bastion".to_owned()];
         let lists = Lists { projects: &projects, hosts: &hosts, ..Lists::default() };
-        let all = entries(&config, &lists, false);
+        let all = entries(&config, &lists, For::Everything);
         let lines: Vec<(&str, &str)> =
             all.iter().map(|e| (e.label.as_str(), e.detail.as_str())).collect();
         assert_eq!(
@@ -696,16 +738,9 @@ mod tests {
             ]
         );
         // A pane's "All SSH targets…" (#606): its SSH targets only.
-        let ssh = entries(&config, &lists, true);
+        let ssh = entries(&config, &lists, For::Pane(7));
         let labels: Vec<&str> = ssh.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(labels, ["core", "bastion"]);
-    }
-
-    /// #610: a pane's "All SSH targets…" names what it searches; Ctrl+K keeps its prefixes.
-    #[test]
-    fn the_target_pickers_field_speaks_of_ssh_targets_only() {
-        assert_eq!(placeholder(Some(7)), "Search SSH targets\u{2026}");
-        assert_eq!(placeholder(None), PLACEHOLDER);
     }
 
     /// #606: in a pane's "All SSH targets…", a pick switches that pane; it opens no tab.
@@ -716,10 +751,10 @@ mod tests {
         else {
             unreachable!()
         };
-        let profile = &entries(&config, &Lists::default(), true)[0];
+        let profile = &entries(&config, &Lists::default(), For::Pane(7))[0];
         let target = json!({"kind": "profile", "id": "p1"});
         let want = SwitchPaneSsh { pane: 7, target, name: "core".into() };
-        assert!(entry_action(profile, Some(7)).unwrap().partial_eq(&want));
+        assert!(entry_action(profile, For::Pane(7)).unwrap().partial_eq(&want));
     }
 
     #[test]
@@ -729,12 +764,12 @@ mod tests {
         else {
             unreachable!()
         };
-        let profile = &entries(&config, &Lists::default(), false)[0];
+        let profile = &entries(&config, &Lists::default(), For::Everything)[0];
         let want = OpenSsh { target: json!({"kind": "profile", "id": "p1"}), name: "core".into() };
-        assert!(entry_action(profile, None).unwrap().partial_eq(&want));
+        assert!(entry_action(profile, For::Everything).unwrap().partial_eq(&want));
         // Typed in, not "Connect to u@127.0.0.1:1".
         let adhoc = trunkr_core::picker::adhoc_entry("u@127.0.0.1:1").unwrap();
-        let action = entry_action(&adhoc, None).unwrap();
+        let action = entry_action(&adhoc, For::Everything).unwrap();
         let open = action.as_any().downcast_ref::<OpenSsh>().unwrap();
         assert_eq!(open.name, "u@127.0.0.1:1");
     }
@@ -744,7 +779,8 @@ mod tests {
     fn a_projects_rows_run_the_sidebars_own() {
         let run = |target: Target| {
             let (key, label) = ("k".into(), "x".into());
-            entry_action(&Entry { key, label, detail: String::new(), target }, None).unwrap()
+            entry_action(&Entry { key, label, detail: String::new(), target }, For::Everything)
+                .unwrap()
         };
         let id = || "w1".to_owned();
         assert!(run(Target::Project { id: id() }).partial_eq(&ShowProject { id: id() }));

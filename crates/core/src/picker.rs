@@ -1,7 +1,7 @@
 //! The Ctrl+K picker (#16): one list for everything a user opens by name — folders and favorites,
-//! projects with their saved tabs and worktrees, SSH profiles and `~/.ssh/config` aliases, actions,
-//! and the panes open now (#276). Pure: which entries exist, which rows a query shows in which
-//! order, and how the keyboard moves over them.
+//! projects with their saved tabs and worktrees, servers (SSH profiles and `~/.ssh/config`
+//! aliases), actions, the pages and rows of Settings, and the panes open now (#276). Pure: which
+//! entries exist, which rows a query shows in which order, and how the keyboard moves over them.
 //!
 //! An SSH entry carries a reference (a profile id or a config alias) and a display line, never
 //! connection data. The one exception is the ad-hoc entry, `@user@host:port`: it carries that
@@ -53,13 +53,37 @@ pub enum Target {
     BlockPane {
         block: String,
     },
-    /// An open pane; `needs_you`: it is blocked on the user. `tab`: the title of its tab, which
-    /// finds it too.
+    /// A page of Settings, or a row on one, by its id there.
+    Setting {
+        page: &'static str,
+        row: Option<&'static str>,
+    },
+    /// An open pane; `needs_you`: it is blocked on the user. `agent`: what runs in it, empty for
+    /// none, a name of the pane as good as its own. `beside`: its state and its tab, which find it
+    /// too.
     Pane {
         id: PaneId,
         needs_you: bool,
-        tab: String,
+        agent: String,
+        beside: String,
     },
+}
+
+/// How well an entry answers what was typed, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// It is called that.
+    Name,
+    /// Words of its name begin so.
+    Words,
+    /// Its name has it somewhere.
+    Part,
+    /// Its row says it, or what finds it beside that.
+    Row,
+    /// A word of ours finds it.
+    Ours,
+    /// Its name has but the letters. It is listed, but never what Enter does.
+    Loose,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,9 +109,11 @@ impl Entry {
     fn kind(&self) -> Kind {
         match self.target {
             Target::Folder { .. } => Kind::Folder,
-            Target::Project { .. } | Target::SavedTab { .. } => Kind::Project,
+            Target::Project { .. } => Kind::Project,
+            Target::SavedTab { .. } => Kind::Saved,
             Target::Checkout { .. } => Kind::Checkout,
-            Target::Ssh { .. } => Kind::Ssh,
+            Target::Ssh { .. } => Kind::Server,
+            Target::Setting { .. } => Kind::Setting,
             Target::Action { .. } | Target::NewAgent { .. } | Target::BlockPane { .. } => {
                 Kind::Action
             }
@@ -106,7 +132,7 @@ impl Entry {
             Target::Action { keywords, .. } => (keywords, true),
             Target::NewAgent { .. } => (AGENT_KEYWORDS, true),
             Target::BlockPane { .. } => (BLOCK_PANE_KEYWORDS, true),
-            Target::Pane { tab, .. } => (tab, false),
+            Target::Pane { beside, .. } => (beside, false),
             // Its row says `~`: a whole path that was pasted finds it too.
             Target::Folder { path, .. } => (path, false),
             // Once more after its project's name: "shop header" finds it as "header shop" does.
@@ -120,32 +146,107 @@ impl Entry {
         parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
     }
 
-    /// Whether each of `words` (in small letters) stands in its row as it was typed. One of our own
-    /// words beside the row counts once it is there whole or to its fourth letter: until then
-    /// nobody sees why the row is listed ("hor" is no "horizontal" yet).
-    fn says(&self, words: &[String]) -> bool {
+    /// How well it answers `text`; `None`: not at all. One of our own words beside the row counts
+    /// once it is there whole or to its fourth letter: until then nobody sees why the row is listed
+    /// ("hor" is no "horizontal" yet).
+    fn fit(&self, text: &str) -> Option<Fit> {
+        if matches!(self.target, Target::Ssh { reference: SshRef::Adhoc(_), .. }) {
+            return Some(Fit::Name);
+        }
+        let slashes = |text: &str| text.to_lowercase().replace('\\', "/");
+        let typed = slashes(text);
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        if words.is_empty() {
+            return None;
+        }
+        let label = self.label.to_lowercase();
+        let agent = match &self.target {
+            Target::Pane { agent, .. } => agent.to_lowercase(),
+            _ => String::new(),
+        };
+        let whole = words.join(" ");
+        if whole == label.trim_end_matches('\u{2026}') || whole == agent {
+            return Some(Fit::Name);
+        }
+        let name = format!("{label} {agent}");
+        if words.iter().all(|word| begins_a_word(&name, word)) {
+            return Some(Fit::Words);
+        }
+        if words.iter().all(|word| name.contains(word)) {
+            return Some(Fit::Part);
+        }
         let (beside, ours) = self.beside();
-        let beside = beside.to_lowercase();
-        let row = format!("{} {}", self.label, self.detail).to_lowercase();
-        words.iter().all(|word| {
-            let is_ours = |one: &str| {
-                one == word || word.chars().count() >= 4 && one.starts_with(word.as_str())
-            };
-            row.contains(word.as_str())
-                || !ours && beside.contains(word.as_str())
-                || ours && beside.split_whitespace().any(is_ours)
-        })
+        let beside = slashes(beside);
+        let row = format!("{name} {}", slashes(&self.detail));
+        let is_ours = |word: &str| {
+            let long = word.chars().count() >= 4;
+            ours && beside
+                .split_whitespace()
+                .any(|one| one == word || long && one.starts_with(word))
+        };
+        if words.iter().all(|word| row.contains(word) || !ours && beside.contains(word)) {
+            return Some(Fit::Row);
+        }
+        // What Settings found in a line under a row or behind its ⓘ is not in the entry.
+        let setting = matches!(self.target, Target::Setting { .. });
+        if setting || words.iter().all(|word| row.contains(word) || is_ours(word)) {
+            return Some(Fit::Ours);
+        }
+        (has_letters(&label, &typed) || has_letters(&agent, &typed)).then_some(Fit::Loose)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Whether a word of `name` begins with `word`.
+fn begins_a_word(name: &str, word: &str) -> bool {
+    let begins = |(at, _): (usize, &str)| {
+        name[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric())
+    };
+    name.match_indices(word).any(begins)
+}
+
+/// Whether the letters `typed` begin words of `name`, in their order ("newt": new worktree), or lie
+/// close together in one word that begins with the first of them ("setings").
+fn has_letters(name: &str, typed: &str) -> bool {
+    let typed: Vec<char> = typed.chars().filter(|c| !c.is_whitespace()).collect();
+    let words: Vec<Vec<char>> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.chars().collect())
+        .collect();
+    // Which of the first letters typed the words so far can begin with.
+    let mut reached = vec![false; typed.len() + 1];
+    reached[0] = true;
+    for word in &words {
+        for at in (0..typed.len()).rev().filter(|&at| reached[at]).collect::<Vec<_>>() {
+            let same = typed[at..].iter().zip(word).take_while(|(a, b)| a == b).count();
+            reached[at + 1..=at + same].fill(true);
+        }
+    }
+    let close = |word: &Vec<char>| {
+        let mut rest = typed.iter().peekable();
+        let end = word.iter().take_while(|c| rest.next_if_eq(c).is_some() || rest.peek().is_some());
+        let end = end.count();
+        word[0] == typed[0] && rest.peek().is_none() && end <= typed.len() * 2
+    };
+    match typed.len() {
+        0 | 1 => false,
+        2 => reached[2],
+        count => reached[count] || words.iter().any(close),
+    }
+}
+
+/// In the order in which kinds that answer a query as well as each other stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
-    Folder,
-    Project,
-    Checkout,
-    Ssh,
-    Action,
     Pane,
+    Action,
+    Setting,
+    Project,
+    Saved,
+    Checkout,
+    Folder,
+    /// Last: Enter on one connects to it.
+    Server,
 }
 
 impl Kind {
@@ -153,9 +254,11 @@ impl Kind {
         match self {
             Kind::Folder => "Folders",
             Kind::Project => "Projects",
+            Kind::Saved => "Saved tabs",
             Kind::Checkout => "Worktrees",
-            Kind::Ssh => "SSH",
+            Kind::Server => "Servers",
             Kind::Action => "Actions",
+            Kind::Setting => "Settings",
             Kind::Pane => "Panes",
         }
     }
@@ -181,6 +284,8 @@ pub struct SshGroup {
 pub struct OpenPane {
     pub id: PaneId,
     pub name: String,
+    /// The agent that runs in it; empty for none.
+    pub agent: String,
     pub tab: String,
     /// Its project and checkout, or its folder in a tab of no project.
     pub place: String,
@@ -244,10 +349,14 @@ fn entry(key: String, label: String, detail: String, target: Target) -> Entry {
 
 /// The projects, those the sidebar shows first, then their saved tabs, then their worktrees. What
 /// was a workspace of its own is found by its name: as the project it leads, or as a saved tab.
-fn project_entries(projects: &[Project], home: &str, windows: bool, out: &mut Vec<Entry>) {
+fn project_entries(src: &Sources, out: &mut Vec<Entry>) {
+    let Sources { projects, home, windows, ssh_profiles, .. } = *src;
     let (shown, hidden): (Vec<_>, Vec<_>) = projects.iter().partition(|p| !p.hidden);
     for p in shown.into_iter().chain(hidden) {
         let folder = visible_name(&short_path(&p.folder, home, windows));
+        // One on a server says on which.
+        let on = p.server().and_then(|at| ssh_profiles.iter().find(|s| s.id == at.profile));
+        let folder = on.map_or(folder.clone(), |s| format!("{} \u{b7} {folder}", s.name));
         // A hidden one (#1228) is listed too: opening by name is how it stays within reach.
         let detail = if p.hidden { format!("Hidden \u{b7} {folder}") } else { folder };
         let target = Target::Project { id: p.id.clone() };
@@ -304,7 +413,7 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
         let target = Target::Folder { path: p.clone(), fav: false };
         out.push(entry(format!("folder:{p}"), label_from_cwd(p), short(p), target));
     }
-    project_entries(src.projects, src.home, src.windows, &mut out);
+    project_entries(src, &mut out);
     let mut profiles = HashSet::new();
     for p in src.ssh_profiles {
         if !profiles.insert(p.id.as_str()) {
@@ -345,9 +454,19 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
         out.push(entry(format!("action:{}", a.id), a.name.into(), String::new(), target));
     }
     for p in src.panes {
-        let parts = [p.state, p.place.as_str()];
-        let detail = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let target = Target::Pane { id: p.id, needs_you: p.needs_you, tab: p.tab.clone() };
+        // What its name does not say yet.
+        let named = p.name.to_lowercase();
+        let agent = Some(&p.agent).filter(|agent| !named.contains(&agent.to_lowercase()));
+        let tab = Some(&p.tab).filter(|tab| **tab != p.name && !p.place.contains(tab.as_str()));
+        let parts = [agent, Some(&p.place), tab].into_iter().flatten();
+        let parts: Vec<&str> = parts.map(String::as_str).filter(|part| !part.is_empty()).collect();
+        let detail = parts.join(" \u{b7} ");
+        let target = Target::Pane {
+            id: p.id,
+            needs_you: p.needs_you,
+            agent: p.agent.clone(),
+            beside: format!("{} {}", p.state, p.tab),
+        };
         out.push(entry(format!("pane:{}", p.id), p.name.clone(), detail, target));
     }
     out
@@ -405,6 +524,18 @@ pub fn parse_query(raw: &str) -> (Scope, &str) {
 pub enum Row {
     Heading(&'static str),
     Entry(Entry),
+    /// What is offered under all of them, apart: to add what is not there yet.
+    Last(Entry),
+}
+
+impl Row {
+    /// What Enter opens; none for a heading.
+    pub fn entry(&self) -> Option<&Entry> {
+        match self {
+            Row::Heading(_) => None,
+            Row::Entry(entry) | Row::Last(entry) => Some(entry),
+        }
+    }
 }
 
 fn section(title: &'static str, entries: Vec<Entry>) -> Vec<Row> {
@@ -426,71 +557,98 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 
 /// The rows to show for a query.
 /// - Empty: the panes blocked on the user, recently used (up to [`RECENT_MAX`]), then favorites,
-///   projects, SSH, folders and the other panes. No actions: twenty commands would bury what a
-///   user opens; they are one `>` away. No worktrees but those used recently: agents leave dozens.
+///   projects, saved tabs, servers, folders and the other panes. No actions: twenty commands would
+///   bury what a user opens; they are one `>` away. No worktrees but those used recently: agents
+///   leave dozens.
 /// - A prefix alone (`>` or `@`): that one section, recently used first.
-/// - Text: what says each word of it, or holds its letters where nothing does, over every kind in
-///   scope. Hits stand under their kind's heading, the section with the best hit first and best
-///   first inside each, a blocked pane before any other.
+/// - Text: what answers it, over every kind in scope, the best first ([`Fit`]); what has but its
+///   letters only where nothing does better. Hits stand under their kind's heading, the section
+///   with the best hit first and best first inside each.
 ///
-/// No entry is listed twice, and no heading stands without an entry under it.
+/// Under an empty query and an `@` one stands what adds a project or a server ([`Row::Last`]). No
+/// entry is listed twice, and no heading stands without an entry under it.
 pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     let (scope, text) = parse_query(raw_query);
-    let in_scope: Vec<Entry> = entries
+    let in_scope: Vec<&Entry> = entries
         .iter()
         .filter(|e| match scope {
             Scope::All => true,
             Scope::Action => e.kind() == Kind::Action,
-            Scope::Ssh => e.kind() == Kind::Ssh,
+            Scope::Ssh => e.kind() == Kind::Server,
         })
-        .cloned()
         .collect();
+    let last = match scope {
+        Scope::All if text.is_empty() => "add-project",
+        Scope::Ssh => "add-server",
+        _ => "",
+    };
+    let is_last = |e: &&Entry| matches!(e.target, Target::Action { id, .. } if id == last);
+    let last = entries.iter().find(is_last).cloned().map(Row::Last);
 
     if text.is_empty() {
-        match scope {
-            Scope::Action => return section(Kind::Action.title(), by_recency(in_scope, mru)),
-            Scope::Ssh => return section(Kind::Ssh.title(), by_recency(in_scope, mru)),
-            Scope::All => {}
+        let of = |kind: Kind| -> Vec<Entry> {
+            in_scope.iter().filter(|e| e.kind() == kind).map(|e| (*e).clone()).collect()
+        };
+        let all_of = |kind: Kind| section(kind.title(), by_recency(of(kind), mru));
+        let mut out = match scope {
+            Scope::Action => all_of(Kind::Action),
+            Scope::Ssh => all_of(Kind::Server),
+            Scope::All => Vec::new(),
+        };
+        if scope != Scope::All {
+            out.extend(last);
+            return out;
         }
+        let blocked: Vec<Entry> =
+            in_scope.iter().filter(|e| e.needs_you()).map(|e| (*e).clone()).collect();
         let mut recent: Vec<Entry> = Vec::new();
         for k in mru {
             if let Some(e) = in_scope.iter().find(|e| e.key == *k)
                 && !recent.iter().any(|r| r.key == e.key)
             {
-                recent.push(e.clone());
+                recent.push((*e).clone());
             }
             if recent.len() >= RECENT_MAX {
                 break;
             }
         }
-        let rest: Vec<&Entry> =
-            in_scope.iter().filter(|e| !recent.iter().any(|r| r.key == e.key)).collect();
         let is_fav = |e: &Entry| matches!(e.target, Target::Folder { fav: true, .. });
-        let of = |kind: Kind| -> Vec<Entry> {
-            let wanted = |e: &&&Entry| e.kind() == kind && !is_fav(e) && !e.needs_you();
-            rest.iter().filter(wanted).map(|e| (*e).clone()).collect()
+        let is_new = |e: &Entry| !e.needs_you() && !recent.iter().any(|r| r.key == e.key);
+        let rest = |kind: Kind| -> Vec<Entry> {
+            of(kind).into_iter().filter(|e| is_new(e) && !is_fav(e)).collect()
         };
-        let favs: Vec<Entry> = rest.iter().filter(|e| is_fav(e)).map(|e| (*e).clone()).collect();
-        let blocked = in_scope.iter().filter(|e| e.needs_you()).cloned().collect();
-        let mut out = section(NEEDS_YOU, blocked);
-        out.extend(section("Recent", recent));
+        let favs = of(Kind::Folder).into_iter().filter(|e| is_new(e) && is_fav(e)).collect();
+        out.extend(section(NEEDS_YOU, blocked));
+        out.extend(section("Recent", recent.clone()));
         out.extend(section("Favorites", favs));
-        out.extend(section(Kind::Project.title(), of(Kind::Project)));
-        out.extend(section(Kind::Ssh.title(), of(Kind::Ssh)));
-        out.extend(section(Kind::Folder.title(), of(Kind::Folder)));
-        out.extend(section(Kind::Pane.title(), of(Kind::Pane)));
+        for kind in [Kind::Project, Kind::Saved, Kind::Server, Kind::Folder, Kind::Pane] {
+            out.extend(section(kind.title(), rest(kind)));
+        }
+        out.extend(last);
         return out;
     }
 
-    // Rows that say what was typed leave no room for those that only hold its letters.
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    let mut in_scope = in_scope;
-    if in_scope.iter().any(|e| e.says(&words)) {
-        in_scope.retain(|e| e.says(&words));
+    let mut hits: Vec<(Fit, &Entry)> =
+        in_scope.iter().filter_map(|e| Some((e.fit(text)?, *e))).collect();
+    let clear = hits.iter().any(|(fit, _)| *fit != Fit::Loose);
+    if clear {
+        hits.retain(|(fit, _)| *fit != Fit::Loose);
     }
-    let mut hits = fuzzy_filter(in_scope, text, Entry::search_key);
+    // A setting that is but an action's name says no more than the action.
+    let actions: Vec<String> = hits
+        .iter()
+        .filter(|(_, e)| e.kind() == Kind::Action)
+        .map(|(_, e)| e.label.to_lowercase())
+        .collect();
+    hits.retain(|(_, e)| e.kind() != Kind::Setting || !actions.contains(&e.label.to_lowercase()));
+    hits.sort_by_cached_key(|(fit, e)| {
+        let at = |text_of: String| words_at(&units(&text_of), text);
+        let tight = at(e.label.clone()).or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
+        (*fit, e.kind(), !e.needs_you(), std::cmp::Reverse(tight))
+    });
+    let mut hits: Vec<Entry> = hits.into_iter().map(|(_, e)| e.clone()).collect();
     if scope == Scope::Ssh {
-        with_adhoc(&mut hits, text, entries);
+        with_adhoc(&mut hits, clear, text, entries);
     }
     let mut order: Vec<Kind> = Vec::new();
     for h in &hits {
@@ -498,24 +656,18 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
             order.push(h.kind());
         }
     }
-    order
-        .into_iter()
-        .flat_map(|kind| {
-            let mut of_kind: Vec<Entry> =
-                hits.iter().filter(|h| h.kind() == kind).cloned().collect();
-            of_kind.sort_by_key(|e| !e.needs_you());
-            section(kind.title(), of_kind)
-        })
-        .collect()
+    let of = |kind: Kind| hits.iter().filter(|h| h.kind() == kind).cloned().collect();
+    order.iter().flat_map(|&kind| section(kind.title(), of(kind))).chain(last).collect()
 }
 
 /// Adds the ad-hoc entry to an `@` query's hits. It leads the SSH section when the text can
-/// only be a destination (it names a user or a port) or nothing else matched. A bare word that
+/// only be a destination (it names a user or a port) or nothing else matched it (`clear`). A bare
+/// word that
 /// also matches something puts it last, so "type part of the name, press Enter" keeps opening the
 /// saved profile with its key and password. Not offered at all for a bare word that is a config
 /// alias, nor for the exact destination of a saved profile (Backspace on that profile's row
 /// produces that text, and Enter must then still open the profile).
-fn with_adhoc(hits: &mut Vec<Entry>, text: &str, entries: &[Entry]) {
+fn with_adhoc(hits: &mut Vec<Entry>, clear: bool, text: &str, entries: &[Entry]) {
     let Some(adhoc) = adhoc_entry(text) else { return };
     let Target::Ssh { reference: SshRef::Adhoc(d), dest } = &adhoc.target else { return };
     let profile_dests: Vec<&str> = entries
@@ -540,7 +692,7 @@ fn with_adhoc(hits: &mut Vec<Entry>, text: &str, entries: &[Entry]) {
     // the local user name): offered, but after the profile.
     let host_part = |p: &str| p[p.rfind('@').map_or(0, |i| i + 1)..].to_string();
     let same_host = d.user.is_none() && profile_dests.iter().any(|&p| host_part(p) == *dest);
-    if (explicit && !same_host) || hits.is_empty() {
+    if (explicit && !same_host) || !clear {
         hits.insert(0, adhoc);
     } else {
         hits.push(adhoc);
@@ -562,29 +714,29 @@ pub fn ssh_backspace_fill(
     (navigated && caret_at_end && fill != value).then_some(fill)
 }
 
-/// The first row that can be selected (an entry, never a heading).
-pub fn first_selectable(rows: &[Row]) -> Option<usize> {
-    rows.iter().position(|r| matches!(r, Row::Entry(_)))
-}
-
-/// Where the selection starts: the first entry, but with nothing typed the first that is no
-/// blocked pane. Ctrl+K, Enter keeps opening what it always opened; landing on a permission prompt
-/// instead, the next keys would answer it. The blocked panes stay one press of Up away.
+/// Where the selection starts: the first entry, so Ctrl+K and Enter goes to the first agent that
+/// waits. Nowhere where that has but the letters of what was typed: Enter then does nothing, above
+/// all it connects to no server.
 pub fn start_selection(rows: &[Row], raw_query: &str) -> Option<usize> {
-    let calm = |r: &Row| matches!(r, Row::Entry(e) if !e.needs_you());
-    let typed = !parse_query(raw_query).1.is_empty();
-    rows.iter().position(calm).filter(|_| !typed).or_else(|| first_selectable(rows))
+    let text = parse_query(raw_query).1;
+    if text.is_empty() {
+        return rows.iter().position(|row| row.entry().is_some());
+    }
+    let first = rows.iter().position(|row| matches!(row, Row::Entry(_)))?;
+    let fit = rows[first].entry().and_then(|entry| entry.fit(text));
+    fit.filter(|fit| *fit != Fit::Loose).map(|_| first)
 }
 
 /// Moves the selection `delta` entries (±1 for the arrows, ±a page), stepping over headings and
-/// clamping at both ends: never wrapping, never landing on a heading.
+/// clamping at both ends: never wrapping, never landing on a heading. From nowhere it goes to the
+/// first.
 pub fn move_selection(rows: &[Row], selected: Option<usize>, delta: isize) -> Option<usize> {
-    let is_entry = |i: &usize| matches!(rows[*i], Row::Entry(_));
-    let entries: Vec<usize> = (0..rows.len()).filter(is_entry).collect();
+    let entries: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].entry().is_some()).collect();
     let last = entries.len().checked_sub(1)?;
-    let at = entries.iter().position(|&i| Some(i) == selected).unwrap_or(0);
-    let to = at.saturating_add_signed(delta).min(last);
-    Some(entries[to])
+    let Some(at) = entries.iter().position(|&i| Some(i) == selected) else {
+        return Some(entries[0]);
+    };
+    Some(entries[at.saturating_add_signed(delta).min(last)])
 }
 
 /// `key` at the front of the recent-use list, once, capped at [`MRU_MAX`].
@@ -697,7 +849,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 37] = [
+pub static ACTIONS: [ActionDef; 39] = [
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -708,11 +860,13 @@ pub static ACTIONS: [ActionDef; 37] = [
         Needs::Nothing,
         None,
     ),
+    act("connect-server", "Connect to a server\u{2026}", "ssh host remote", Needs::Nothing, None),
+    act("add-server", "Add server\u{2026}", "ssh host profile remote new", Needs::Nothing, None),
     act("new-saved-tab", "New saved tab\u{2026}", "workspace layout grid", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
     act("split-row", "Split right", "side by side vertical", Needs::Tab, None),
-    act("split-col", "Split down", "top / bottom horizontal", Needs::Tab, None),
+    act("split-col", "Split down", "top/bottom horizontal", Needs::Tab, None),
     act("close-pane", "Close pane", "", Needs::Tab, None),
     act("maximize", "Maximize pane", "zoom restore", Needs::Tab, None),
     act("even", "Even out panes", "tidy panes equal sizes", Needs::Tab, None),
@@ -725,9 +879,15 @@ pub static ACTIONS: [ActionDef; 37] = [
         Some(Flag::BrowserPane),
     ),
     act("find", "Find", "search in terminal", Needs::Tab, None),
-    act("sidebar", "Toggle sidebar", "", Needs::Nothing, None),
-    act("side-panel", "Toggle right sidebar", "side panel git files memory", Needs::Nothing, None),
-    act("git", "Git", "changes stage branch side panel", Needs::Nothing, None),
+    act("sidebar", "Show or hide the sidebar", "toggle", Needs::Nothing, None),
+    act(
+        "side-panel",
+        "Show or hide the right panel",
+        "toggle side panel sidebar git files memory",
+        Needs::Nothing,
+        None,
+    ),
+    act("git", "Git panel", "changes stage branch side panel", Needs::Nothing, None),
     act("commit", "Commit", "git message changes", Needs::Nothing, None),
     act("git-pull", "Pull", "git remote", Needs::Nothing, None),
     act("git-push", "Push", "git remote publish branch", Needs::Nothing, None),
@@ -879,7 +1039,8 @@ mod tests {
 
     fn pane(id: PaneId, name: &str, state: &'static str) -> OpenPane {
         let (name, tab, place) = (name.into(), "Tests".into(), "Backend · fix/api".into());
-        OpenPane { id, name, tab, place, state, needs_you: state == NEEDS_YOU }
+        let agent = "Codex".into();
+        OpenPane { id, name, agent, tab, place, state, needs_you: state == NEEDS_YOU }
     }
 
     impl Fixture {
@@ -909,6 +1070,7 @@ mod tests {
             Target::Checkout { .. } => "worktree",
             Target::Ssh { .. } => "ssh",
             Target::Action { .. } | Target::NewAgent { .. } | Target::BlockPane { .. } => "action",
+            Target::Setting { .. } => "setting",
             Target::Pane { .. } => "pane",
         }
     }
@@ -917,6 +1079,7 @@ mod tests {
         let line = |r: &Row| match r {
             Row::Heading(title) => format!("# {title}"),
             Row::Entry(e) => format!("{}:{}", kind(e), e.label),
+            Row::Last(e) => format!("+ {}", e.label),
         };
         rows.iter().map(line).collect()
     }
@@ -924,7 +1087,7 @@ mod tests {
     fn entries_of(rows: &[Row]) -> Vec<Entry> {
         let entry = |r: &Row| match r {
             Row::Entry(e) => Some(e.clone()),
-            Row::Heading(_) => None,
+            _ => None,
         };
         rows.iter().filter_map(entry).collect()
     }
@@ -1017,7 +1180,7 @@ mod tests {
         assert_eq!(rows_of, want);
         assert_eq!(labelled(&entries, "Backend").target, Target::Project { id: "w1".into() });
         assert_eq!(labelled(&entries, "Review").target, Target::SavedTab { id: "w4".into() });
-        assert_eq!(shape(&rows(&entries, "dev server", &[])), ["# Projects", "saved:Dev server"]);
+        assert_eq!(shape(&rows(&entries, "dev server", &[])), ["# Saved tabs", "saved:Dev server"]);
     }
 
     /// Worktrees come up once something is typed, by branch, by the name the user gave one or by
@@ -1060,6 +1223,15 @@ mod tests {
         assert_eq!(actions[1..3], ["action:New agent: Claude Code", "action:New agent: Codex"]);
         let found = entries_of(&rows(&entries, "codex", &[]));
         assert_eq!(found[0].target, Target::NewAgent { id: "codex".into() });
+        // One that runs stands before a new one, whatever its pane is called.
+        f.panes = vec![pane(3, "Coupon codes", "Working"), pane(4, "Codex", "")];
+        let entries = f.entries();
+        let found = shape(&rows(&entries, "codex", &[]));
+        let want = ["# Panes", "pane:Coupon codes", "pane:Codex", "# Actions"];
+        assert_eq!(found[..4], want);
+        // Its second line says what its name does not.
+        assert_eq!(labelled(&entries, "Coupon codes").detail, "Codex · Backend · fix/api · Tests");
+        assert_eq!(labelled(&entries, "Codex").detail, "Backend · fix/api · Tests");
     }
 
     #[test]
@@ -1119,13 +1291,14 @@ mod tests {
             "# Projects",
             "project:Website",
             "project:Backend",
-            "# SSH",
+            "# Servers",
             "ssh:core-sw01",
             "ssh:edge-fw",
             "ssh:bastion",
             "# Folders",
             "folder:lib",
             "folder:scratch",
+            "+ Add project…",
         ];
         assert_eq!(shape(&rows(&fixture().entries(), "", &[])), want);
     }
@@ -1142,12 +1315,13 @@ mod tests {
             "folder:trunkr",
             "# Projects",
             "project:Website",
-            "# SSH",
+            "# Servers",
             "ssh:core-sw01",
             "ssh:bastion",
             "# Folders",
             "folder:lib",
             "folder:scratch",
+            "+ Add project…",
         ];
         assert_eq!(shape(&rows(&fixture().entries(), "", &recent)), want);
     }
@@ -1172,7 +1346,7 @@ mod tests {
         (f.favorites, f.profiles, f.hosts) = (vec![], vec![], vec![]);
         let shown = shape(&rows(&f.entries(), "", &[]));
         assert!(!shown.contains(&"# Favorites".to_string()));
-        assert!(!shown.contains(&"# SSH".to_string()));
+        assert!(!shown.contains(&"# Servers".to_string()));
     }
 
     #[test]
@@ -1187,35 +1361,62 @@ mod tests {
         // A key listed twice ranks by its last place.
         let twice = mru(&["action:settings", "action:home", "action:settings"]);
         assert_eq!(entries_of(&rows(&entries, ">", &twice))[0].key, "action:home");
-        let ssh = ["# SSH", "ssh:core-sw01", "ssh:edge-fw", "ssh:bastion"];
+        let add = "+ Add server…";
+        let ssh = ["# Servers", "ssh:core-sw01", "ssh:edge-fw", "ssh:bastion", add];
         assert_eq!(shape(&rows(&entries, "@", &[])), ssh);
         // A bare word is also offered as an ad-hoc host, after the real hits.
-        let edge = ["# SSH", "ssh:edge-fw", "ssh:Connect to edge"];
+        let edge = ["# Servers", "ssh:edge-fw", "ssh:Connect to edge", "+ Add server…"];
         assert_eq!(shape(&rows(&entries, "@edge", &[])), edge);
-        assert_eq!(shape(&rows(&entries, "@datacenter", &[]))[..2], ["# SSH", "ssh:core-sw01"]);
+        assert_eq!(shape(&rows(&entries, "@datacenter", &[]))[..2], ["# Servers", "ssh:core-sw01"]);
         assert!(entries_of(&rows(&entries, ">trunkr", &[])).iter().all(|e| kind(e) == "action"));
         assert!(entries_of(&rows(&entries, "@settings", &[])).iter().all(|e| kind(e) == "ssh"));
     }
 
-    /// The selection stays off a blocked pane until the user asks for one (#276): by the arrows,
-    /// or by typing.
+    /// Ctrl+K and Enter goes to the first agent that waits.
     #[test]
-    fn the_selection_starts_past_a_blocked_pane() {
+    fn the_selection_starts_on_the_first_row() {
         let mut f = fixture();
-        // Named so that no action matches what is typed for it.
         f.panes = vec![pane(2, "Reviewer", NEEDS_YOU)];
         let entries = f.entries();
         let list = rows(&entries, "", &mru(&["ws:w1"]));
-        let start = start_selection(&list, "").unwrap();
-        assert_eq!(start, 3, "{list:?}");
-        assert_eq!(move_selection(&list, Some(start), -1), Some(1));
-        let typed = rows(&entries, "reviewer", &[]);
-        let at = start_selection(&typed, "reviewer").unwrap();
-        assert!(matches!(&typed[at], Row::Entry(e) if e.label == "Reviewer"));
-        // Nothing else to start on.
-        let alone = vec![Row::Heading(NEEDS_YOU), typed[at].clone()];
-        assert_eq!(start_selection(&alone, ""), Some(1));
+        assert_eq!(start_selection(&list, ""), Some(1));
+        assert_eq!(list[1].entry().unwrap().label, "Reviewer");
         assert_eq!(start_selection(&[], ""), None);
+    }
+
+    /// What answers a query best comes first and is what Enter takes; what has but the letters of
+    /// it is listed, and Enter does nothing, above all no connection.
+    #[test]
+    fn enter_takes_only_what_says_what_was_typed() {
+        let mut f = fixture();
+        f.projects.push(project("w3", "Commit rules", "/code/rules"));
+        f.projects.push(project("w4", "Customer portal: internationalisation", "/code/portal"));
+        f.profiles = vec![profile("p1", "New server", "n.lan", None, None)];
+        let setting = |label: &str, row| {
+            let target = Target::Setting { page: "Appearance", row };
+            entry(format!("setting:{label}"), label.into(), "Settings".into(), target)
+        };
+        let mut entries = f.entries();
+        entries.push(setting("Theme", Some("set-theme")));
+        entries.push(setting("Settings", None));
+        let first = |query: &str| {
+            let shown = rows(&entries, query, &[]);
+            let at = start_selection(&shown, query);
+            at.map(|at| shown[at].entry().unwrap().label.clone())
+        };
+        assert_eq!(first("commit").as_deref(), Some("Commit"), "an action over a project");
+        assert_eq!(first("git panel").as_deref(), Some("Git panel"));
+        assert_eq!(first("git").as_deref(), Some("Git panel"));
+        assert_eq!(first("theme").as_deref(), Some("Theme"), "not Fetch");
+        assert_eq!(first("server").as_deref(), Some("Add server…"), "the connection last");
+        assert_eq!(first("new server").as_deref(), Some("New server"), "it is called that");
+        assert!(rows(&entries, "rename", &[]).is_empty());
+        // Listed for its initials, and for Enter to do nothing.
+        assert_eq!(shape(&rows(&entries, "nese", &[])), ["# Servers", "ssh:New server"]);
+        assert_eq!(first("nese"), None);
+        // A page of Settings that is an action too is listed once.
+        assert_eq!(shape(&rows(&entries, "settings", &[]))[..2], ["# Actions", "action:Settings"]);
+        assert!(!shape(&rows(&entries, "settings", &[])).contains(&"setting:Settings".into()));
     }
 
     /// A blocked pane leads the list with nothing typed (#276). With none blocked the list opens
@@ -1226,11 +1427,11 @@ mod tests {
         f.panes = vec![pane(1, "Quiet", ""), pane(2, "Agent", NEEDS_YOU)];
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[..4], ["# Needs you", "pane:Agent", "# Recent", "project:Backend"]);
-        assert_eq!(shown[shown.len() - 2..], ["# Panes", "pane:Quiet"]);
+        assert_eq!(shown[shown.len() - 3..shown.len() - 1], ["# Panes", "pane:Quiet"]);
         f.panes.remove(1);
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[0], "# Recent");
-        assert_eq!(shown[shown.len() - 2..], ["# Panes", "pane:Quiet"]);
+        assert_eq!(shown[shown.len() - 3..shown.len() - 1], ["# Panes", "pane:Quiet"]);
     }
 
     #[test]
@@ -1238,12 +1439,11 @@ mod tests {
         let mut f = fixture();
         f.panes = vec![pane(1, "worker a", "Done"), pane(2, "worker b", NEEDS_YOU)];
         let entries = f.entries();
-        for query in ["worker", "worker tests", "fix/api", "needs you", "needs api"] {
+        for query in ["worker", "worker tests", "fix/api", "codex", "needs you", "needs api"] {
             let hits = entries_of(&rows(&entries, query, &[]));
             let panes: Vec<&Entry> = hits.iter().filter(|e| kind(e) == "pane").collect();
             assert_eq!(panes[0].label, "worker b", "{query}");
         }
-        assert_eq!(labelled(&entries, "worker a").detail, "Done · Backend · fix/api");
         assert!(entries_of(&rows(&entries, "@", &[])).iter().all(|e| kind(e) == "ssh"));
         assert!(entries_of(&rows(&entries, ">", &[])).iter().all(|e| kind(e) == "action"));
     }
@@ -1254,7 +1454,7 @@ mod tests {
         let mut headings: Vec<String> =
             shape(&rows(&entries, "e", &[])).into_iter().filter(|s| s.starts_with("# ")).collect();
         headings.sort();
-        assert_eq!(headings, ["# Actions", "# Folders", "# Projects", "# SSH"]);
+        assert_eq!(headings, ["# Actions", "# Folders", "# Projects", "# Servers"]);
         assert_eq!(entries_of(&rows(&entries, "core", &[]))[0].label, "core-sw01");
         assert_eq!(
             shape(&rows(&entries, "tidy", &[]))[..2],
@@ -1270,8 +1470,8 @@ mod tests {
         finds("tidy panes", "Even out panes");
         finds("split top/bottom", "Split down");
         finds("split side by side", "Split right");
-        finds("toggle side panel", "Toggle right sidebar");
-        finds("git", "Git");
+        finds("toggle right sidebar", "Show or hide the right panel");
+        finds("git", "Git panel");
         finds("find in terminal", "Find");
         assert_eq!(shape(&rows(&entries, "trunkr", &[]))[0], "# Folders");
         assert!(shape(&rows(&entries, "settings", &[])).contains(&"action:Settings".to_string()));
@@ -1283,9 +1483,9 @@ mod tests {
         let shown = rows(&fixture().entries(), "", &[]);
         let at: Vec<usize> =
             (0..shown.len()).filter(|&i| matches!(shown[i], Row::Entry(_))).collect();
-        let last = *at.last().unwrap();
-        assert_eq!(first_selectable(&shown), Some(1));
-        assert_eq!(first_selectable(&[]), None);
+        // Under the last one stands "Add project…", which the arrows reach too.
+        let last = *at.last().unwrap() + 1;
+        assert!(matches!(shown[last], Row::Last(_)));
         // Row 1 is the favorite, row 2 the Projects heading, row 3 the first project.
         assert_eq!(move_selection(&shown, Some(1), 1), Some(3));
         assert_eq!(move_selection(&shown, Some(3), -1), Some(1));
@@ -1294,10 +1494,10 @@ mod tests {
         assert_eq!(move_selection(&shown, Some(1), 3), Some(at[3]));
         assert_eq!(move_selection(&shown, Some(1), 100), Some(last));
         assert_eq!(move_selection(&shown, Some(last), -100), Some(1));
-        assert_eq!(move_selection(&shown, None, 1), Some(at[1]));
-        // From a heading or a stale index: counted from the first entry.
-        assert_eq!(move_selection(&shown, Some(0), 1), Some(at[1]));
-        assert_eq!(move_selection(&shown, Some(999), 1), Some(at[1]));
+        // From nowhere, a heading or a stale index: to the first entry.
+        assert_eq!(move_selection(&shown, None, 1), Some(at[0]));
+        assert_eq!(move_selection(&shown, Some(0), 1), Some(at[0]));
+        assert_eq!(move_selection(&shown, Some(999), 1), Some(at[0]));
         assert_eq!(move_selection(&[], Some(0), 1), None);
     }
 
@@ -1320,8 +1520,8 @@ mod tests {
     fn a_user_or_port_makes_the_adhoc_entry_lead() {
         let entries = fixture().entries();
         let shown = rows(&entries, "@root@core-sw02", &[]);
-        let want = ["# SSH", "ssh:Connect to root@core-sw02", "ssh:core-sw01"];
-        assert_eq!(shape(&shown), want);
+        assert_eq!(shape(&shown)[..2], ["# Servers", "ssh:Connect to root@core-sw02"]);
+        assert_eq!(start_selection(&shown, "@root@core-sw02"), Some(1));
         let d = Destination { host: "core-sw02".into(), user: Some("root".into()), port: None };
         assert_eq!(adhoc_ref(&shown), Some(d));
         let shown = rows(&entries, "@10.0.0.9:2200", &[]);
@@ -1333,10 +1533,12 @@ mod tests {
     #[test]
     fn a_bare_word_leads_only_without_hits_and_an_alias_is_not_doubled() {
         let entries = fixture().entries();
-        assert_eq!(shape(&rows(&entries, "@newbox", &[])), ["# SSH", "ssh:Connect to newbox"]);
-        let edge = ["# SSH", "ssh:edge-fw", "ssh:Connect to edge"];
+        let add = "+ Add server…";
+        let newbox = shape(&rows(&entries, "@newbox", &[]));
+        assert_eq!(newbox, ["# Servers", "ssh:Connect to newbox", add]);
+        let edge = ["# Servers", "ssh:edge-fw", "ssh:Connect to edge", "+ Add server…"];
         assert_eq!(shape(&rows(&entries, "@edge", &[])), edge);
-        assert_eq!(shape(&rows(&entries, "@bastion", &[])), ["# SSH", "ssh:bastion"]);
+        assert_eq!(shape(&rows(&entries, "@bastion", &[])), ["# Servers", "ssh:bastion", add]);
     }
 
     #[test]
@@ -1442,7 +1644,8 @@ mod tests {
             let target = Target::Action { id: a.id, keywords: a.keywords };
             entry(format!("action:{id}"), a.name.into(), String::new(), target)
         };
-        let target = Target::Pane { id: 1, needs_you: false, tab: "Tab".into() };
+        let beside = "Tab".into();
+        let target = Target::Pane { id: 1, needs_you: false, agent: String::new(), beside };
         let horst = entry("pane:1".into(), "Horst".into(), "shop".into(), target);
         let entries = [action("split-col"), action("git-pull"), action("git"), horst];
         let found = |query: &str| -> Vec<String> {
@@ -1450,9 +1653,10 @@ mod tests {
         };
         assert_eq!(found("hor"), ["Horst"]);
         assert_eq!(found("hori"), ["Split down"]);
-        assert_eq!(found("git"), ["Git", "Pull"], "a whole word is enough");
+        assert_eq!(found("git"), ["Git panel", "Pull"], "a whole word is enough");
         assert_eq!(found("pull git"), ["Pull"]);
-        assert_eq!(found("spdn"), ["Split down"], "letters alone, where nothing says it");
+        assert_eq!(found("spdo"), ["Split down"], "the beginnings of its words");
+        assert_eq!(found("splt"), ["Split down"], "a letter left out");
     }
 
     /// #161: a real match on a long key can score below zero and is still a match.

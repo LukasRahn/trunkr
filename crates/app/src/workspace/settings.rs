@@ -63,6 +63,7 @@ pub(super) use rows::{
     card, cards, check, fold_box, fold_row, heading, icheck, irow, more, note_row, row, row_box,
     section, spot, value,
 };
+pub(crate) use search::found_settings;
 use search::hits;
 #[cfg(test)]
 pub(super) use tools::seal_allow;
