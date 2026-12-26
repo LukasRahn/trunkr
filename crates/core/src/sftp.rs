@@ -14,6 +14,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::iter::Peekable;
 
+/// What the user sees it called: its window, its pane and its messages.
+pub const NAME: &str = "Copy files";
+
+/// What opens it, in every menu and in Ctrl+K.
+pub const OPEN: &str = "Copy files (SFTP)\u{2026}";
+
 /// What an entry is, lstat-style: a symlink is a `Link`, and [`Entry::link_to`] says where to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

@@ -16,8 +16,9 @@ const MAX_SYSTEM: usize = 40;
 /// How the loop began.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Greeting {
-    /// It is there, and the bytes behind its line.
-    Ready(System, Vec<u8>),
+    /// It is there: what the server runs on, its time in Unix seconds if it said one, and the bytes
+    /// behind the line.
+    Ready(System, Option<i64>, Vec<u8>),
     NoTemp,
     /// Too much came without it.
     Noise,
@@ -32,8 +33,11 @@ pub(crate) fn greeting(came: &[u8]) -> Option<Greeting> {
         match line.trim_end_matches('\r').strip_prefix(MARK) {
             Some("no-tmp") => return Some(Greeting::NoTemp),
             Some(rest) => {
-                if let Some(system) = rest.strip_prefix("1 ") {
-                    return Some(Greeting::Ready(system_named(system), came[at..].to_vec()));
+                if let Some((time, system)) =
+                    rest.strip_prefix("1 ").and_then(|r| r.split_once(' '))
+                {
+                    let (system, time) = (system_named(system), time.parse().ok());
+                    return Some(Greeting::Ready(system, time, came[at..].to_vec()));
                 }
             }
             None => {}
@@ -137,15 +141,19 @@ mod tests {
 
     #[test]
     fn the_loop_is_found_behind_what_a_server_prints_first() {
-        let ready = |rest: &[u8]| Some(Greeting::Ready(System::Linux, rest.to_vec()));
-        assert_eq!(greeting(b"\ntrunkr-runner 1 Linux\n"), ready(b""));
-        assert_eq!(greeting(b"Hi $USER\r\ntrunkr-runner 1 Linux\r\n1 0"), ready(b"1 0"));
-        assert_eq!(greeting(b"echo trunkr-runner 1 Linux\ntrunkr-runner 1 Lin"), None);
+        let ready = |time, rest: &[u8]| Some(Greeting::Ready(System::Linux, time, rest.to_vec()));
+        assert_eq!(greeting(b"\ntrunkr-runner 1 1790000000 Linux\n"), ready(Some(1790000000), b""));
+        let behind = greeting(b"Hi $USER\r\ntrunkr-runner 1 17 Linux\r\n1 0");
+        assert_eq!(behind, ready(Some(17), b"1 0"));
+        assert_eq!(greeting(b"echo trunkr-runner 1 1 Linux\ntrunkr-runner 1 1 Lin"), None);
+        // A server whose `date` knows no seconds.
+        assert_eq!(greeting(b"trunkr-runner 1  Linux\n"), ready(None, b""));
+        assert_eq!(greeting(b"trunkr-runner 1 %s Linux\n"), ready(None, b""));
         assert_eq!(greeting(b"\ntrunkr-runner no-tmp\n"), Some(Greeting::NoTemp));
         assert_eq!(greeting(&[b'x'; MAX_BEFORE + 1]), Some(Greeting::Noise));
         assert_eq!(greeting("x\n".repeat(MAX_BEFORE).as_bytes()), Some(Greeting::Noise));
-        let odd = greeting(b"trunkr-runner 1 MINGW64_NT\x1b[2J\n");
-        let Some(Greeting::Ready(System::Other(name), _)) = odd else { panic!("{odd:?}") };
+        let odd = greeting(b"trunkr-runner 1 1 MINGW64_NT\x1b[2J\n");
+        let Some(Greeting::Ready(System::Other(name), ..)) = odd else { panic!("{odd:?}") };
         assert!(!name.contains('\x1b') && name.starts_with("MINGW64_NT"), "{name}");
     }
 
