@@ -88,14 +88,14 @@ impl Workspace {
         );
     }
 
-    /// Help's and Settings' "What's new": every bundled release, no "Updated from".
+    /// Help's "What's new".
     pub(super) fn show_whats_new_action(
         &mut self,
         _: &ShowWhatsNew,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        show_whats_new(CHANGELOG.iter().collect(), None, window, cx);
+        show_all_news(window, cx);
     }
 
     /// Premium, once per account on this device (#695). Not in a scripted run, which does not own
@@ -108,6 +108,11 @@ impl Workspace {
             self.say(Message::news("Premium", line).at(Target::Page("Account")), cx);
         }
     }
+}
+
+/// "What's new" as Help and Settings open it: every bundled release, no "Updated from".
+pub(super) fn show_all_news(window: &mut Window, cx: &mut App) {
+    show_whats_new(CHANGELOG.iter().collect(), None, window, cx);
 }
 
 /// "What's new in Trunkr X" (`showWhatsNew`), from `from` when it is an update. Nothing to show
@@ -125,6 +130,7 @@ fn show_whats_new(
     let got_it = Choice::new("Got it", ChoiceKind::Primary, ());
     let mut opts = DialogOptions::new(format!("What's new in Trunkr {VERSION}"), vec![got_it]);
     opts.content = Some(notes.into());
+    opts.close_button = true;
     opts.width = 560.0;
     open_dialog(window, cx, opts, |_, _, _| {});
 }
