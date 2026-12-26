@@ -43,13 +43,9 @@ fn copy(label: &'static str, text: String) -> MenuItem {
     })
 }
 
-fn is_off(item: &MenuItem) -> bool {
-    matches!(item, MenuItem::Item { disabled: true, .. })
-}
-
 impl Workspace {
-    /// The agents to start, each a new tab in `place` (`None`: in no project): the installed ones; on
-    /// a server all of them, those it does not have greyed out.
+    /// The agents to start, each a new tab in `place` (`None`: in no project): the installed ones, on
+    /// a server those it has.
     pub(in crate::workspace) fn agent_items(
         &self,
         place: Option<&Place>,
@@ -69,13 +65,9 @@ impl Workspace {
         let Some(there) = there else {
             return crate::agents::found(cx).iter().map(|(def, _)| agent(def)).collect();
         };
-        let name = servers::name(&there.profile, cx).unwrap_or_default();
-        let row = |(def, command): (_, Option<_>)| match command {
-            Some(_) => agent(def).tip("Agents on a server use the login they have there."),
-            None => agent(def).disabled().right("Not found").tip(format!("Not found on {name}")),
-        };
-        let found = servers::agents(&there.profile, cx);
-        agents_there(found.as_deref()).into_iter().map(row).collect()
+        let found = agents_there(servers::agents(&there.profile, cx).as_deref()).into_iter();
+        let tip = "Agents on a server use the login they have there.";
+        found.filter(|(_, at)| at.is_some()).map(|(def, _)| agent(def).tip(tip)).collect()
     }
 
     /// "New agent" of a project's or a checkout's menu. `away`: its folder cannot be worked in.
@@ -84,7 +76,7 @@ impl Workspace {
             return MenuItem::item("New agent", |_, _| {}).disabled();
         }
         let agents = self.agent_items(Some(place), cx);
-        if agents.iter().all(is_off) {
+        if agents.is_empty() {
             return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
         }
         MenuItem::submenu("New agent", agents)
@@ -136,11 +128,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
         let mut items = self.agent_items(place.as_ref(), cx);
-        let usable = items.iter().take_while(|item| !is_off(item)).count();
-        if items.len() > AGENTS || usable < items.len() {
-            let more = items.split_off(usable.min(AGENTS - 1));
-            let label = if usable == 0 { "Agents" } else { "More agents" };
-            items.push(MenuItem::submenu(label, more));
+        if items.len() > AGENTS {
+            let more = items.split_off(AGENTS - 1);
+            items.push(MenuItem::submenu("More agents", more));
         }
         let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let terminal = self.terminal_item(place.as_ref(), cx);

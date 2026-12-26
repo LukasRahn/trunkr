@@ -589,6 +589,8 @@ impl Workspace {
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
             .when(goes, |d| d.cursor_pointer().hover(move |s| s.border_color(pointed)))
+            // A press never moves the keyboard here: its button goes with the message.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_hover(cx.listener(move |ws, on: &bool, _, cx| ws.hover_message(id, *on, cx)))
             .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                 if let Some(card) = ws.take_message(id, cx) {
@@ -1170,6 +1172,9 @@ mod tests {
         }
         assert_eq!(*pressed.borrow(), ["two"]);
         assert_eq!(at("message-0", cx), Some(below), "the second one moved");
+        // The button that went with its message had not taken the keyboard along.
+        let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).focus_handle().clone());
+        assert!(cx.update(|window, _| pane.is_focused(window)), "the keyboard went elsewhere");
         // The next one begins the column anew, under the title bar.
         tell(&view, Message::news("three", "Discarded"), cx);
         assert!(at("message-0", cx).expect("the third").top() < below.top());

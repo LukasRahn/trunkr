@@ -504,8 +504,7 @@ mod tests {
             ws.agent_items(Some(&Place::here(&place, &place)), cx)
         });
         let agents: Vec<_> = agents.iter().filter_map(read).collect();
-        assert_eq!(agents.len(), AGENTS.len());
-        assert!(!agents[0].1 && agents[1..].iter().all(|(_, off)| *off), "{agents:?}");
+        assert_eq!(agents, [("Codex".to_owned(), false)], "what it lacks is no row");
     }
 
     /// The label of a menu's row, and whether it is greyed out.
