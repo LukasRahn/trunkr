@@ -96,7 +96,8 @@ impl Message {
         self.at(Target::Pane(layout::leaf_id(id)))
     }
 
-    /// A button on it. News with one answers what the user just did (Undo): the bell keeps none.
+    /// A button on it. News with one that leads nowhere answers what the user just did (Undo): the
+    /// bell keeps none.
     pub fn action(
         self,
         label: &'static str,
@@ -205,7 +206,7 @@ impl Workspace {
         let pane = pane_of(&m.target);
         let place = pane.map(|id| self.place_label(id, cx)).unwrap_or_default();
         let by_pane = pane.is_some_and(|id| *self.pane_label(id, cx) == *m.title);
-        let listed = m.kind != Kind::News || m.action.is_none();
+        let listed = m.kind != Kind::News || m.action.is_none() || m.target != Target::None;
         let (bell, read) = (&mut self.messages.bell, m.counted);
         let entry = listed
             .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, read, now));
@@ -386,6 +387,7 @@ impl Workspace {
             Target::None => {}
             Target::Pane(leaf) => self.show_pane_of(leaf, window, cx),
             Target::Page(name) => self.open_settings_page(name, window, cx),
+            Target::About(id) => drop(super::about::ask_about(id, window, cx)),
         }
     }
 

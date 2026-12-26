@@ -77,6 +77,35 @@ pub const BUNDLED: &str = include_str!("mcp_catalog.json");
 /// What a catalog entry may run: a package runner, never a program of its own naming.
 pub const RUNNERS: [&str; 3] = ["npx", "uvx", "docker"];
 
+/// Whether `package`, as `runner` (one of [`RUNNERS`]) takes it, names one version: what runs is
+/// then what the user agreed to, whatever its publisher releases later. An image's tag can still be
+/// pushed again, only a digest cannot.
+pub(crate) fn pinned(runner: &str, package: &str) -> bool {
+    let version = |version: &str, parts: usize| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".+-".contains(c);
+        let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+        let mut numbers = version.split(['-', '+']).next().unwrap_or_default().split('.');
+        version.starts_with(|c: char| c.is_ascii_digit())
+            && version.chars().all(plain)
+            && (0..parts).all(|_| numbers.next().is_some_and(number))
+    };
+    match runner {
+        // All three numbers: npm reads fewer as the newest of a line.
+        "npx" => {
+            package.rsplit_once('@').is_some_and(|(name, v)| !name.is_empty() && version(v, 3))
+        }
+        "uvx" => {
+            let named = package.split_once("==").or_else(|| package.split_once('@'));
+            named.is_some_and(|(_, v)| version(v, 0))
+        }
+        _ => {
+            let image = package.rsplit('/').next().unwrap_or_default();
+            let tag = image.split_once(':').map(|(_, tag)| tag);
+            package.contains("@sha256:") || tag.is_some_and(|t| !t.is_empty() && t != "latest")
+        }
+    }
+}
+
 pub(crate) const MAX_ID: usize = 40;
 pub(crate) const MAX_NAME: usize = 40;
 pub(crate) const MAX_DESCRIPTION: usize = 120;
@@ -886,7 +915,7 @@ fn plan_keeping(
         EntryRun::Program { command, args } => (command.clone(), args.clone()),
     };
     let typed = |key: &str| values.iter().find(|(k, _)| k == key).map(|(_, v)| v.trim());
-    let (mut fills, mut dropped) = (Vec::new(), Vec::new());
+    let (mut fills, mut dropped, mut unset) = (Vec::new(), Vec::new(), Vec::new());
     let (mut env, mut secrets) = (Vec::new(), Vec::new());
     for input in &entry.inputs {
         let value = typed(&input.key).filter(|v| !v.is_empty()).unwrap_or(&input.default);
@@ -904,19 +933,40 @@ fn plan_keeping(
             // An optional argument left empty: what names it goes.
             (true, true) => dropped.push(place),
             (true, false) => fills.push((place, value)),
-            (false, true) => {}
+            (false, true) => unset.push(input.key.as_str()),
             (false, false) if input.secret => secrets.push((input.key.clone(), value.to_owned())),
             (false, false) => env.push((input.key.clone(), value.to_owned())),
         }
     }
     // Each argument from its template, in one pass: what was typed is never filled again, and an
     // argument goes only where its template names an empty one.
-    let args = args
+    let args = without_unset(&args, |key| unset.contains(&key))
         .iter()
         .filter(|a| !dropped.iter().any(|place| a.contains(place.as_str())))
         .map(|a| fill(a, &fills))
         .collect();
     Ok(Planned::Program { command, args, env, secrets })
+}
+
+/// `args` without the `-e KEY` of each variable that is `unset`: docker gives the container its own
+/// value of such a one, so a field left empty would hand on a key of the pane.
+fn without_unset(args: &[String], unset: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for arg in args {
+        match out.last() {
+            Some(flag) if flag == "-e" && unset(arg) => drop(out.pop()),
+            _ => out.push(arg.clone()),
+        }
+    }
+    out
+}
+
+/// [`without_unset`] for the variables of `entry` that `server`, installed from it, has no value
+/// of.
+fn as_installed(entry: &Entry, server: &Server, args: &[String]) -> Vec<String> {
+    let set = stored_variables(server);
+    let asked = |key: &str| entry.inputs.iter().any(|i| !i.arg && i.key == key);
+    without_unset(args, |key| asked(key) && !set.iter().any(|k| k == key))
 }
 
 /// What the install dialog shows before the user agrees, as it would run with `values`: each
@@ -1010,7 +1060,9 @@ fn values_read(entry: &Entry, server: &Server, loose: bool) -> Vec<(String, Stri
     };
     let optional = |key: &str| entry.inputs.iter().any(|i| i.key == key && !i.required);
     let of = |key: &str, arg: bool| entry.inputs.iter().any(|i| i.key == key && i.arg == arg);
-    let args = read_args(template, args, &optional, loose).unwrap_or_default();
+    let (template, args) =
+        (as_installed(entry, server, template), as_installed(entry, server, args));
+    let args = read_args(&template, &args, &optional, loose).unwrap_or_default();
     let args = args.into_iter().filter(|(key, _)| of(key, true));
     let plain = |key: &str| entry.inputs.iter().any(|i| i.key == key && !i.secret && !i.arg);
     args.chain(env.iter().filter(|(key, _)| plain(key)).cloned()).collect()
@@ -1043,7 +1095,8 @@ pub fn update_of<'a>(catalog: &'a Catalog, server: &Server) -> Option<&'a Entry>
             plain.inputs.retain(|i| i.arg);
             let planned = plan(&plain, &typed_values(entry, server));
             new == command
-                && matches!(planned, Ok(Planned::Program { args: made, .. }) if made == *args)
+                && matches!(planned, Ok(Planned::Program { args: made, .. })
+                    if as_installed(entry, server, &made) == as_installed(entry, server, args))
         }
         _ => false,
     };
@@ -1423,8 +1476,9 @@ pub fn failed_start(
 /// What a helper is to do for a server it was started for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spawn {
-    /// Become this program.
-    Program { command: String, args: Vec<String>, env: Vec<(String, String)> },
+    /// Become this program. `listed`: it is a list's, which the user agreed to as the list names
+    /// it: the folder it starts in and the agent's account have no part in it ([`ACCOUNT_KEY`]).
+    Program { command: String, args: Vec<String>, env: Vec<(String, String)>, listed: bool },
     /// Speak to the server at this address for the agent, each message with these headers. `until`:
     /// from then on (in ms since the epoch) they are to be asked for anew.
     Http { url: String, headers: Vec<(String, String)>, until: Option<u64> },
@@ -1443,8 +1497,8 @@ impl Spawn {
             Value::Object(pairs.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
         };
         let told = match self {
-            Spawn::Program { command, args, env } => {
-                json!({"command": command, "args": args, "env": object(env)})
+            Spawn::Program { command, args, env, listed } => {
+                json!({"command": command, "args": args, "env": object(env), LISTED: listed})
             }
             Spawn::Http { url, headers, until } => {
                 json!({"url": url, "headers": object(headers), "until": until})
@@ -1469,15 +1523,28 @@ pub enum Access {
     Unreached,
 }
 
+/// The variable an account with an API key puts into its agent's pane. It is the agent's: a server
+/// from a list gets it only where the user entered one for that server.
+pub const ACCOUNT_KEY: &str = "ANTHROPIC_API_KEY";
+
+/// npx's option for the folder it takes for the project's ([`spawn_reply`]).
+pub const NPX_FOLDER: &str = "--prefix";
+
 /// What a helper asking for a server is told ([`SPAWN`]), as JSON ([`parse_spawn`]): the command,
 /// its arguments and its variables, or the address and its headers, with the keys opened by `open`
 /// and the token of its sign-in (`access`, which also hears of a token the server refused), or that
 /// there is nothing to run here; or, as an error, why it does not start (a key that cannot be
 /// read). `args`: [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
+///
+/// `npx` is a folder with nothing in it. npm reads the settings, the packages and the programs of
+/// the project it starts in, which a cloned repository brings along, so there an `.npmrc` would
+/// decide what runs with the user's key. A list's server gets npx with that folder for the
+/// project's; the server itself still works in the agent's.
 pub fn spawn_reply(
     servers: &[Server],
     project: &[String],
     args: &Value,
+    npx: &Path,
     open: impl Fn(&str) -> Option<String>,
     access: impl Fn(&Server, Option<&str>) -> Access,
 ) -> Outcome {
@@ -1496,11 +1563,15 @@ pub fn spawn_reply(
         keys.push((key.clone(), value));
     }
     let spawn = match &server.run {
-        Run::Program { command, args, env, .. } => Spawn::Program {
-            command: command.clone(),
-            args: args.clone(),
-            env: env.iter().cloned().chain(keys).collect(),
-        },
+        Run::Program { command, args, env, .. } => {
+            let listed = server.catalog.is_some();
+            let mut args = args.clone();
+            if listed && command == "npx" {
+                args.splice(0..0, [NPX_FOLDER.into(), npx.to_string_lossy().into_owned()]);
+            }
+            let env = env.iter().cloned().chain(keys).collect();
+            Spawn::Program { command: command.clone(), args, env, listed }
+        }
         Run::Url { url, .. } => {
             let mut lasts = None;
             let access = match server.signs_in() {
@@ -1529,6 +1600,8 @@ pub fn spawn_reply(
 
 /// The key of an answer that there is nothing to run ([`Spawn::Nothing`]).
 const NOTHING: &str = "nothing";
+/// The key of a program that is a list's ([`Spawn::Program`]).
+const LISTED: &str = "listed";
 /// The key of an answer that a sign-in is missing ([`Spawn::SignIn`]).
 const SIGN_IN: &str = "signIn";
 
@@ -1546,7 +1619,8 @@ pub fn parse_spawn(reply: &str) -> Option<Spawn> {
         return Some(Spawn::Http { url, headers, until: doc.get("until").and_then(Value::as_u64) });
     }
     let command = text(&doc, "command").filter(|c| !c.is_empty())?.to_owned();
-    Some(Spawn::Program { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")? })
+    let listed = doc.get(LISTED).and_then(Value::as_bool).unwrap_or_default();
+    Some(Spawn::Program { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")?, listed })
 }
 
 /// What removing Trunkr's own tools costs, for the dialog that asks: each line one thing that
@@ -1738,29 +1812,21 @@ mod tests {
     /// was reviewed, not what a package's publisher pushed since (#630).
     #[test]
     fn every_package_of_the_bundled_catalog_is_pinned() {
-        fn exact(version: &str) -> bool {
-            let version = version.strip_prefix('v').unwrap_or(version);
-            version.starts_with(|c: char| c.is_ascii_digit())
-                && version.chars().all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
+        let npm = |word: &str| pinned("npx", word);
+        let pypi = |word: &str| pinned("uvx", word);
+        let image = |word: &str| pinned("docker", word);
+        assert!(npm("x@1.2.3") && npm("@a/x@4.0.0-beta.8"));
+        for loose in ["@playwright/mcp", "x@latest", "x@1", "x@1.2", "x@1.2.x", "@1.2.3", "x@next"]
+        {
+            assert!(!npm(loose), "{loose}");
         }
-        let npm = |word: &str| {
-            let at = word.rfind('@').filter(|&at| at > 0);
-            at.is_some_and(|at| exact(&word[at + 1..]))
-        };
-        let pypi = |word: &str| {
-            let (_, version) =
-                word.split_once("==").or_else(|| word.split_once('@')).unwrap_or_default();
-            exact(version)
-        };
-        let image = |word: &str| {
-            let last = word.rsplit('/').next().unwrap_or_default();
-            word.contains("@sha256:") || last.split_once(':').is_some_and(|(_, tag)| exact(tag))
-        };
-        assert!(!npm("@playwright/mcp@latest") && !npm("@playwright/mcp") && npm("x@1.2.3"));
-        assert!(!pypi("mcp-server-git") && pypi("mcp-server-git==1.0") && !image("a/b:latest"));
+        assert!(pypi("mcp-server-git==1.0") && pypi("x@0.0.1a8"));
+        assert!(!pypi("mcp-server-git") && !pypi("x@latest"));
+        assert!(image("ghcr.io/a/b:v2.2.0") && image("a/b@sha256:0f"));
+        assert!(!image("a/b:latest") && !image("localhost:5000/b") && !image("a/b"));
         for entry in bundled().entries {
             let EntryRun::Program { command, args } = &entry.run else { continue };
-            let pinned = match (command.as_str(), args.first().map(String::as_str)) {
+            let fixed = match (command.as_str(), args.first().map(String::as_str)) {
                 ("npx", _) => args.iter().find(|a| !a.starts_with('-')).is_some_and(|a| npm(a)),
                 ("uvx", Some("--from")) => args.get(1).is_some_and(|a| pypi(a)),
                 ("uvx", _) => args.first().is_some_and(|a| pypi(a)),
@@ -1780,13 +1846,14 @@ mod tests {
                             }
                         }
                     }
-                    found.is_some_and(image)
+                    // Stricter than a found server's: a number, not a name that moves.
+                    found.is_some_and(|w| image(w) && w.contains(|c: char| c.is_ascii_digit()))
                 }
                 // Docker's own command (its MCP Toolkit): no package of the list's naming.
                 ("docker", _) => true,
                 _ => false,
             };
-            assert!(pinned, "{} runs a package that is not pinned: {}", entry.id, entry.line());
+            assert!(fixed, "{} runs a package that is not pinned: {}", entry.id, entry.line());
         }
     }
 
@@ -2266,6 +2333,39 @@ mod tests {
         assert_eq!(opencode_config("h", false, &[]), None);
     }
 
+    /// The app's answer to a helper, with a folder of its own for npx.
+    fn spawn_reply(
+        servers: &[Server],
+        project: &[String],
+        args: &Value,
+        open: impl Fn(&str) -> Option<String>,
+        access: impl Fn(&Server, Option<&str>) -> Access,
+    ) -> Outcome {
+        super::spawn_reply(servers, project, args, Path::new("/data/npx"), open, access)
+    }
+
+    /// npx takes an empty folder for the project's when a list's server starts, whose key a
+    /// repository would get otherwise; the user's own command and another runner stay as they are.
+    #[test]
+    fn a_lists_npx_reads_nothing_of_the_project() {
+        let open = |_: &str| Some(format!("{SEAL_TAG}k"));
+        let told = |command: &str, catalog: Option<&str>| {
+            let mut server = program("obsidian");
+            server.catalog = catalog.map(str::to_owned);
+            let Run::Program { command: runs, .. } = &mut server.run else { panic!() };
+            *runs = command.into();
+            let told = spawn_reply(&[server], &[], &spawn_args("obsidian"), open, without);
+            let Some(Spawn::Program { args, listed, .. }) = parse_spawn(&told.text) else {
+                panic!("{}", told.text)
+            };
+            (args.join(" "), listed)
+        };
+        let apart = "--prefix /data/npx -y obsidian-mcp".to_owned();
+        assert_eq!(told("npx", Some("obsidian")), (apart, true));
+        assert_eq!(told("uvx", Some("obsidian")), ("-y obsidian-mcp".to_owned(), true));
+        assert_eq!(told("npx", None), ("-y obsidian-mcp".to_owned(), false));
+    }
+
     /// The helper's question: the command with its keys opened, only for a server that is
     /// installed and switched on.
     #[test]
@@ -2282,8 +2382,9 @@ mod tests {
         let env = [("HOST", "127.0.0.1"), ("API_KEY", "opened-k")];
         let runs = Spawn::Program {
             command: "npx".into(),
-            args: vec!["-y".into(), "obsidian-mcp".into()],
+            args: ["--prefix", "/data/npx", "-y", "obsidian-mcp"].map(str::to_owned).to_vec(),
             env: env.map(|(key, value)| (key.to_owned(), value.to_owned())).to_vec(),
+            listed: true,
         };
         assert_eq!(parse_spawn(&told.text), Some(runs));
         // An address, for an agent that gets it through the helper; one of the older kind is not.
@@ -2491,6 +2592,44 @@ mod tests {
             assert_eq!(said(id), None, "{id}");
         }
         assert_eq!(failed_start(&servers, &shop, &json!({"why": "x"})), None);
+    }
+
+    /// docker hands a container its own value of a variable that is only named: a field left empty
+    /// is not named, one filled in is, and an edit and the look for updates still know the server.
+    #[test]
+    fn a_field_left_empty_hands_no_key_of_the_pane_to_a_container() {
+        let list = entry(&json!({
+            "id": "team", "name": "Team", "description": "D.", "category": "Tools",
+            "command": "docker",
+            "args": ["run", "-i", "--rm", "-e", "TEAM_KEY", "-e", "ANTHROPIC_API_KEY", "acme/x:1.0", "{room}"],
+            "inputs": [
+                {"key": "TEAM_KEY", "label": "Key", "secret": true, "required": true},
+                {"key": "ANTHROPIC_API_KEY", "label": "Claude's key", "secret": true},
+                {"key": "room", "label": "Room", "arg": true, "required": true},
+            ],
+        }))
+        .unwrap();
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let typed = |keys: &[(&str, &str)]| -> Vec<(String, String)> {
+            keys.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        let one = [("TEAM_KEY", "k"), ("room", "ops")];
+        let blank = plan(&list, &typed(&one)).unwrap();
+        assert_eq!(blank.line(), "docker run -i --rm -e TEAM_KEY acme/x:1.0 ops");
+        assert!(!preview(&list, &typed(&one)).contains("ANTHROPIC_API_KEY"));
+        let server = blank.server("team".into(), "Team".into(), Some("team".into()), seal).unwrap();
+        let both = plan(&list, &typed(&[one[0], one[1], ("ANTHROPIC_API_KEY", "a")])).unwrap();
+        let whole = "docker run -i --rm -e TEAM_KEY -e ANTHROPIC_API_KEY acme/x:1.0 ops";
+        assert_eq!(both.line(), whole);
+        let catalog = Catalog { updated: String::new(), entries: vec![list.clone()] };
+        assert_eq!(update_of(&catalog, &server), None);
+        assert_eq!(edit_entry(&catalog, &server), Some(&list));
+        // Entered later, with the stored key kept.
+        let next =
+            edited(&list, &typed(&[one[1], ("ANTHROPIC_API_KEY", "a")]), &server, seal).unwrap();
+        assert_eq!(edit_target(&next), whole);
+        assert_eq!(next.secrets().len(), 2);
+        assert_eq!(update_of(&catalog, &next), None);
     }
 
     /// 1.10: nothing the list installs has an update at once, whatever was typed.

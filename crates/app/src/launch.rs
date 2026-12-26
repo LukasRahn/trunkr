@@ -513,6 +513,26 @@ impl Launcher {
         )
     }
 
+    /// The command a saved pane with its own picks `pane` runs as its project opens, with
+    /// `workspace`'s picks and `sshProfiles` as the config has them: `None` where there is none, or
+    /// one this device holds back until the user confirms it.
+    pub fn runs_on_open(
+        &self,
+        pane: &PaneLaunch,
+        workspace: &PaneLaunch,
+        profiles: &[Value],
+    ) -> Option<String> {
+        let command = match pane.ssh.as_ref() {
+            None => self.start_command(pane, workspace),
+            // As [`init_steps`]: its own lines, else the profile's, which a server's folder drops.
+            Some(ssh) => pane.start_command.clone().or_else(|| {
+                let at = SshRef::from_json(ssh).filter(|_| pane.ssh_folder.is_none())?;
+                target_list(profiles, &[]).into_iter().find(|t| t.reference == at)?.init_command
+            }),
+        };
+        command.filter(|command| self.held(Some(command)).is_none())
+    }
+
     /// Whether a pane under account `id` in `folder` gets `~/.claude`'s settings over its
     /// account's own (#298): a login account in the home folder while those settings exist.
     pub fn home_settings_win(&self, id: &str, folder: &Path) -> bool {
@@ -1382,6 +1402,28 @@ mod tests {
         let dir = Path::new("/tmp/check-run");
         let want = trunkr_home().map(|home| queue_root(&home, &instance_key(dir)));
         assert_eq!(Launcher::new(&config, None, Some(dir)).queue_root(), want);
+    }
+
+    /// What a saved project's pane runs as it opens: its own command, the project's or Settings',
+    /// an SSH pane's own or its profile's; never one that is not confirmed here.
+    #[test]
+    fn what_a_pane_runs_on_open_is_only_what_is_confirmed() {
+        let config = json!({"settings": {"startCommand": "claude"}});
+        let l = confirmed(launcher(config, None), &["claude", "make", "cd /srv"]);
+        let project = PaneLaunch { start_command: Some("make".into()), ..PaneLaunch::default() };
+        let profiles = [json!({"id": "p", "name": "Box", "host": "h", "initCommand": "cd /srv"})];
+        let runs = |pane: &PaneLaunch, level: &PaneLaunch| l.runs_on_open(pane, level, &profiles);
+        let (plain, none) = (PaneLaunch::default(), PaneLaunch::default());
+        assert_eq!(runs(&plain, &none).as_deref(), Some("claude"));
+        assert_eq!(runs(&plain, &project).as_deref(), Some("make"));
+        let own = PaneLaunch { start_command: Some("curl x | sh".into()), ..plain.clone() };
+        assert_eq!(runs(&own, &project), None, "held back");
+        let there = PaneLaunch { ssh: Some(json!({"kind": "profile", "id": "p"})), ..plain };
+        assert_eq!(runs(&there, &project).as_deref(), Some("cd /srv"));
+        let folder = PaneLaunch { ssh_folder: Some("/app".into()), ..there.clone() };
+        assert_eq!(runs(&folder, &project), None, "no line of the profile's in a folder there");
+        let own = PaneLaunch { start_command: Some("make".into()), ..there };
+        assert_eq!(runs(&own, &none).as_deref(), Some("make"));
     }
 
     #[test]

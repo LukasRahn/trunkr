@@ -28,6 +28,8 @@ pub enum Target {
     Pane(String),
     /// A page of Settings, by its name.
     Page(&'static str),
+    /// The About of a project or a saved tab, by its entry's id.
+    About(String),
 }
 
 /// The longest title and line shown, in UTF-16 units; the views cut to what fits.
