@@ -205,7 +205,8 @@ impl Workspace {
         self.edit_leaf(id, |tabs| tabs.set_starter(id, Some(by)));
         // The user looks at the empty view of that very checkout, which is empty no more. Not while
         // they are in a page or type somewhere, a commit message perhaps.
-        let looks = self.page.is_none() && self.focus.is_focused(window) && self.on_empty_place();
+        let keys = self.focus.is_focused(window) || self.empty_focus.contains_focused(window, cx);
+        let looks = self.page.is_none() && keys && self.on_empty_place();
         let index = self.tab_index_of_pane(id).filter(|_| looks);
         if index.is_some_and(|index| self.spot_of_tab(index) == self.chosen_spot()) {
             self.select_tab_of(id, window, cx);

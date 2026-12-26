@@ -2,12 +2,13 @@
 //! be started in it, and its saved tabs. Nothing starts by itself. One on a server says where that is
 //! and how it is connected.
 
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::projects::{Trouble, label};
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, cut_text, hsla, menu_anchor, open_dropdown,
+    Align, Button, ButtonVariant, MenuFamily, Pressed, cut_text, hsla, menu_anchor, open_dropdown,
+    pressable, stepping_in,
 };
 
 use super::{on_disk, shown_folder};
@@ -90,7 +91,7 @@ impl Workspace {
         let saved = saved.into_iter().enumerate().map(|(i, saved)| {
             let id = saved.id.clone();
             let name = visible_name(&saved.name);
-            let open = cx.listener(move |ws, _: &ClickEvent, window, cx| {
+            let open = cx.listener(move |ws, _: &Pressed, window, cx| {
                 ws.open_or_focus(&id, window, cx);
             });
             let row = div()
@@ -104,12 +105,10 @@ impl Workspace {
                 .h(px(tokens::ROW_H))
                 .px(px(tokens::SPACE_SM))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                .cursor_pointer()
                 .hover(|s| s.bg(hsla(t.hover)))
-                .on_click(open)
                 .child(icon(icons::SAVED, 14.0).flex_none().text_color(hsla(t.text_faint)))
                 .child(cut_text(("empty-saved-name", i), name));
-            row.into_any_element()
+            pressable(("empty-saved", i), row, tokens::RADIUS_XS, open).into_any_element()
         });
         let saved: Vec<AnyElement> = saved.collect();
         let saved = (!saved.is_empty()).then(|| {
@@ -142,7 +141,9 @@ impl Workspace {
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
         });
-        let view = div()
+        // One view with one thing to do: Enter begins with the first button, and the arrows go on.
+        let view = stepping_in(div(), &self.empty_focus)
+            .track_focus(&self.empty_focus)
             .debug_selector(|| "empty-checkout".into())
             .size_full()
             .flex()
@@ -213,5 +214,38 @@ mod tests {
             assert!(!ws.on_empty_place());
         });
         assert!(cx.debug_bounds("empty-checkout").is_none());
+    }
+    /// It works by key: the keyboard is at its first button, the arrows go on from row to row, and
+    /// Enter opens.
+    #[gpui::test]
+    fn the_empty_view_works_by_key(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, notes] = &folders(&root, ["shop", "notes"]);
+        let entry = json!({"id": "server", "name": "Server", "rootCwd": shop,
+            "startCommand": "echo hi", "grid": {"rows": 1, "cols": 1}});
+        let (view, cx) = window(json!([entry]), vec![tab(1, "Notes", notes, None)], cx);
+        cx.update(|window, _| window.activate_window());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        change(&view, cx, |ws, window, cx| ws.choose(Place::here(shop, shop), window, cx));
+        draw(cx);
+        cx.simulate_keystrokes("up");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(
+                ws.tabs.tab_of_workspace("server").is_some(),
+                "Enter did not open the last row"
+            );
+        });
     }
 }

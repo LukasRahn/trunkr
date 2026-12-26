@@ -495,10 +495,9 @@ impl Workspace {
     pub(super) fn show_empty(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_page();
         self.side.send_back();
-        self.browser_keys_back(None, cx);
         self.projects.chosen = Some(place);
         self.projects.keeps = true;
-        window.focus(&self.focus, cx);
+        window.focus(&self.empty_focus, cx);
         cx.notify();
     }
 
