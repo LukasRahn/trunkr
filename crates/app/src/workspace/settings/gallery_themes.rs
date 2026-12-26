@@ -245,8 +245,8 @@ fn found_line(
         .child(div().text_color(hsla(t.text)).child(found))
         .child("\u{b7}")
         .child(list)
-        .child(info_tip(tip.0, tip.1));
-    div()
+        .child(info_tip(tip.0, tip.1).of_row(tag.clone()));
+    trunkr_ui::explained_row(div(), tag.clone())
         .debug_selector(move || tag.clone())
         .mt(px(8.0))
         .mx(px(2.0))

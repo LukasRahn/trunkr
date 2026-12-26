@@ -80,6 +80,8 @@ pub(crate) struct TipText {
     pub text: SharedString,
     pub width: f32,
     pub column: Option<Bounds<Pixels>>,
+    /// Over its element instead of below it.
+    pub above: bool,
 }
 
 /// A tooltip being shown: whose it is, what it says, where its element is.
@@ -111,6 +113,8 @@ pub struct OverlayHost {
     /// The top dialog's card, by the dialog's id, as last drawn.
     card: Option<(u64, Bounds<Pixels>)>,
     tip: Option<TipShown>,
+    /// Whose tooltip a key took away: it stays away until its element has none to show.
+    hushed: Option<ElementId>,
     menu: Option<MenuState>,
     menu_seq: usize,
     /// The menu button the window's last press landed on (`menu::menu_anchor`), the edge its
@@ -566,6 +570,10 @@ impl OverlayHost {
             let Some(host) = host else { return };
             let chosen = host.update(cx, |h, cx| {
                 (h.last_press, h.key_press) = (None, None);
+                if let Some(tip) = h.tip.take() {
+                    h.hushed = Some(tip.owner);
+                    cx.notify();
+                }
                 menu.then(|| h.menu_key(&e.keystroke, window, cx))
             });
             if let Some(chosen) = chosen {
@@ -668,6 +676,10 @@ impl OverlayHost {
         chrome: Option<ChromeTheme>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.hushed.as_ref() == Some(owner) {
+            self.hushed = self.hushed.take().filter(|_| says.is_some());
+            return false;
+        }
         let mine = self.tip.as_ref().is_some_and(|t| &t.owner == owner);
         // Of tips inside each other the innermost wins: it reports first in a frame (a name cut
         // with "…" inside a card with a tooltip of its own).
@@ -743,6 +755,7 @@ impl OverlayHost {
                 let line = 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0;
                 Place::Column { of: tip.anchor, column, gap: GAP, line }
             }
+            None if tip.says.above => Place::Above(tip.anchor.origin - gpui::point(px(0.0), px(GAP))),
             None => Place::Beside(tip.anchor, GAP),
         };
         // Beside a column it breaks its lines rather than cover the column for want of room.

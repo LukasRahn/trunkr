@@ -206,7 +206,7 @@ pub(super) fn label_block(
         // A name of its own: rows like Run on open index their chips by the row's id.
         let info = div().id(SharedString::from(format!("{id}-info")));
         let info = info.debug_selector(move || format!("{id}-info"));
-        info.flex_none().on_click(stop).child(info_tip(id, text))
+        info.flex_none().on_click(stop).child(info_tip(id, text).of_row(id))
     });
     let title = div()
         .flex()
@@ -241,7 +241,9 @@ pub(in crate::workspace) fn row(
     ctrl: impl IntoElement,
     t: &ChromeTheme,
 ) -> AnyElement {
+    let name = info.map(|(id, _)| id);
     row_box()
+        .when_some(name, trunkr_ui::explained_row)
         .justify_between()
         .gap(px(tokens::SPACE_XL))
         .child(label_block(label, line, info, t))
@@ -314,8 +316,8 @@ pub(super) struct Spots {
 
 impl gpui::Global for Spots {}
 
-/// Row `id`: where it is drawn goes to [`Spots`] (a search scrolls there), and it is tinted
-/// while a search just went to it.
+/// Row `id`: where it is drawn goes to [`Spots`] (a search scrolls there), it is tinted while a
+/// search just went to it, and its ⓘ shows while the keys are in it.
 pub(in crate::workspace) fn spot(id: &'static str, el: impl IntoElement) -> AnyElement {
     let probe = gpui::canvas(
         move |bounds, _, cx| {
@@ -334,7 +336,7 @@ pub(in crate::workspace) fn spot(id: &'static str, el: impl IntoElement) -> AnyE
     .top_0()
     .left_0()
     .size_full();
-    div()
+    trunkr_ui::explained_row(div(), id)
         .relative()
         .debug_selector(move || format!("row-{id}"))
         .child(el)

@@ -1,6 +1,7 @@
 //! Tooltips in the app's look instead of the system's grey one: 300 ms after the pointer arrives,
-//! at once when an ⓘ gets the keyboard focus, gone on leaving, on losing focus and on Esc, and a
-//! hover tooltip on a click too (Chromium's `title` does that), until the pointer comes back. The
+//! at once when an ⓘ, or the row it explains, gets the keyboard, gone on leaving, on losing focus
+//! and on any key (it would lie over what the key opens), and a hover tooltip on a click too
+//! (Chromium's `title` does that), until the pointer comes back. The
 //! timing is `trunkr_core::timers::TooltipClock`; the tooltip itself is drawn by the window's
 //! overlay layer.
 //!
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Entity, EntityId, InteractiveText, KeyDownEvent, Pixels,
+    AnyElement, App, Bounds, ElementId, Entity, EntityId, InteractiveText, KeyContext, Pixels,
     SharedString, StyleRefinement, StyledText, Window, canvas, div, prelude::*, px, svg,
 };
 use trunkr_core::chrome::ChromeTheme;
@@ -34,6 +35,8 @@ use crate::{chrome, focus_visible, hsla};
 struct TipState {
     clock: TooltipClock,
     focused: bool,
+    /// Drawn before, so there is a frame to ask where the keyboard is.
+    drawn: bool,
 }
 
 fn state_id(id: &ElementId) -> ElementId {
@@ -63,6 +66,15 @@ type MakeText = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString
 /// Where a column of rows was drawn last.
 type Column = Rc<Cell<Bounds<Pixels>>>;
 
+/// When a tooltip shows and where: only while its text does not fit (`cut`), beside a `column`,
+/// `above` its element.
+#[derive(Default)]
+struct How {
+    cut: bool,
+    column: Option<Column>,
+    above: bool,
+}
+
 /// What a tooltip says.
 #[derive(Clone)]
 enum Said {
@@ -83,14 +95,14 @@ pub fn overflows(text: &str, bounds: Bounds<Pixels>, window: &Window) -> bool {
 
 /// Reports to the overlay layer, after layout, whether this tooltip shows and where. Pinned to the
 /// element's corner: without insets it would sit below the element's content (its static
-/// position), and the tooltip placed above that would cover the element. `cut`: only while the
-/// text does not fit; `column`: it stands beside that. One with nothing to say does not show.
+/// position), and the tooltip placed above that would cover the element. One with nothing to say
+/// does not show.
 fn reporter(
     owner: ElementId,
     said: Said,
     state: Entity<TipState>,
     keyboard_focus: bool,
-    (cut, column): (bool, Option<Column>),
+    How { cut, column, above }: How,
     chrome: Option<ChromeTheme>,
 ) -> impl IntoElement {
     canvas(
@@ -112,7 +124,7 @@ fn reporter(
             let view = window.current_view();
             let column = column.as_ref().map(|column| column.get());
             let width = if column.is_some() { COLUMN_WIDTH } else { width };
-            let tip = visible.then_some(TipText { text, width, column });
+            let tip = visible.then_some(TipText { text, width, column, above });
             if let Some(host) = OverlayHost::for_window(window, cx)
                 && host.update(cx, |h, cx| h.report_tip(&owner, tip, bounds, view, chrome, cx))
             {
@@ -138,11 +150,19 @@ pub struct InfoTip {
     id: ElementId,
     text: SharedString,
     focus: Option<gpui::FocusHandle>,
+    row: Option<SharedString>,
     chrome: Option<ChromeTheme>,
 }
 
 pub fn info_tip(id: impl Into<ElementId>, text: impl Into<SharedString>) -> InfoTip {
-    InfoTip { id: id.into(), text: text.into(), focus: None, chrome: None }
+    InfoTip { id: id.into(), text: text.into(), focus: None, row: None, chrome: None }
+}
+
+/// Marks `el` as the row `name`: an ⓘ made [`InfoTip::of_row`] explains what has the keyboard in it.
+pub fn explained_row<E: InteractiveElement>(el: E, name: impl Into<SharedString>) -> E {
+    let mut context = KeyContext::default();
+    context.add(name);
+    el.key_context(context)
 }
 
 impl InfoTip {
@@ -150,6 +170,13 @@ impl InfoTip {
     /// yes keeps the base theme's colours).
     pub fn chrome(mut self, t: ChromeTheme) -> Self {
         self.chrome = Some(t);
+        self
+    }
+
+    /// The ⓘ of a row ([`explained_row`]) with a control in it: Tab goes to that control alone, and
+    /// what the ⓘ says shows while it is there.
+    pub fn of_row(mut self, name: impl Into<SharedString>) -> Self {
+        self.row = Some(name.into());
         self
     }
 
@@ -163,11 +190,23 @@ impl InfoTip {
 impl RenderOnce for InfoTip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
-        let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let state = window.use_keyed_state(state_id(&self.id), cx, |_, _| TipState::default());
-        let keyboard = focus_visible(&focus, window);
+        let (focus, keyboard) = match &self.row {
+            Some(row) => {
+                // gpui has no context to tell before the window's first frame.
+                let drawn = state.update(cx, |s, _| std::mem::replace(&mut s.drawn, true));
+                let there = drawn
+                    && window.last_input_was_keyboard()
+                    && window.context_stack().iter().any(|context| context.contains(row));
+                (None, there)
+            }
+            None => {
+                let focus = self.focus.unwrap_or_else(|| own_focus(&self.id, window, cx));
+                let keyboard = focus_visible(&focus, window);
+                (Some(focus), keyboard)
+            }
+        };
         let hover_state = state.clone();
-        let esc_state = state.clone();
         let view = window.current_view();
         // An SVG, not the ⓘ character: Linux fonts often lack it (#530). An SVG takes its own
         // colour, so the hover reaches it through the group.
@@ -180,7 +219,7 @@ impl RenderOnce for InfoTip {
         div()
             .id(self.id.clone())
             .group("info-tip")
-            .track_focus(&focus)
+            .when_some(focus, |d, focus| d.track_focus(&focus))
             .relative()
             .flex()
             .items_center()
@@ -192,19 +231,14 @@ impl RenderOnce for InfoTip {
                     repaint_after_delay(view, cx);
                 }
             })
-            .on_key_down(move |e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    esc_state.update(cx, |s, _| s.clock.escape());
-                    cx.notify(view);
-                }
-            })
             .child(icon)
             .child(reporter(
                 self.id,
                 Said::Text(self.text),
                 state,
                 keyboard,
-                (false, None),
+                // What it explains goes on below it, which stays readable.
+                How { above: self.row.is_some(), ..How::default() },
                 self.chrome,
             ))
     }
@@ -322,7 +356,7 @@ impl RenderOnce for Tip {
                 self.said,
                 state,
                 false,
-                (self.cut, self.column),
+                How { cut: self.cut, column: self.column, above: false },
                 self.chrome,
             ));
         let mut wrapper = div();

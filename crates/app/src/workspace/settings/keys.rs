@@ -83,7 +83,7 @@ impl SettingsPanel {
             let press = cx.listener(|this, _, _, cx| this.reset_chords(cx));
             let foot = foot
                 .child(button("set-keys-reset", reset.label).on_press(press))
-                .children(reset.tip.map(|tip| info_tip("set-keys-info", tip)));
+                .children(reset.tip.map(|tip| info_tip("set-keys-info", tip).of_row(reset.id)));
             page.child(spot(reset.id, foot))
         } else if self.chords_before.is_some() {
             // Here and not as a message, which would lie under Settings.
@@ -187,6 +187,7 @@ impl SettingsPanel {
                             "Works from any app. Pressed while Trunkr is in front, it \
                              minimizes it.",
                         )
+                        .of_row(action.def().id)
                     }))
                     .children(refused.map(|why| {
                         div()

@@ -98,7 +98,9 @@ pub use theme::{
     Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font, link,
     mono_font, set_chrome, shadow, term_font, ui_font,
 };
-pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text, overflows};
+pub use tooltip::{
+    InfoTip, LinkText, Tip, cut_text, explained_row, info_tip, link_text, overflows,
+};
 
 /// The two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px, the
 /// settings).
