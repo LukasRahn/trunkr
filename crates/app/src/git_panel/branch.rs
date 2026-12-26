@@ -25,6 +25,7 @@ use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::servers::{self, Servers};
 use crate::workspace::onboarding::probe;
+use crate::workspace::projects::shown_folder_on;
 use crate::workspace::side_panel::GitWhere;
 use crate::workspace::{BUTTON, branch_check, git_on, nav_button};
 
@@ -328,7 +329,7 @@ impl GitPanel {
         let went =
             self.workspace.update(cx, |ws, cx| ws.choose_checkout(&disk, folder, window, cx));
         if !went.unwrap_or(false) {
-            let line = format!("It is checked out in {}", visible_name(folder));
+            let line = format!("It is checked out in {}", shown_folder_on(&disk, folder));
             self.tell(Err(&line), window, cx);
         }
     }

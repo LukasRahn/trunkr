@@ -7,7 +7,7 @@ use trunkr_account::AuthStatus;
 use trunkr_account::copy::address_unconfirmed;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
-use trunkr_core::keybindings::{Group, actions_for};
+use trunkr_core::keybindings::{Action as KeyAction, Group, actions_for};
 use trunkr_core::picker::{Entry, Target};
 use trunkr_core::settings_index as index;
 use trunkr_ui::{HoverLook, hovering, hsla};
@@ -132,8 +132,9 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
 /// How many of Settings' own finds Ctrl+K lists.
 const IN_PICKER: usize = 8;
 
-/// What Ctrl+K finds in Settings for `query`: as Settings' own search, but for the Library, which
-/// has its actions there. The word itself finds the pages, and beside another one nothing more.
+/// What Ctrl+K finds in Settings for `query`: as Settings' own search, but for the Library and the
+/// shortcuts, which are actions there. The word itself finds the pages, and beside another one
+/// nothing more.
 pub(crate) fn found_settings(query: &str, cx: &App) -> Vec<Entry> {
     let is_word = |word: &str| word.len() >= 4 && "settings".starts_with(&word.to_lowercase());
     let (word, rest): (Vec<&str>, Vec<&str>) =
@@ -143,7 +144,8 @@ pub(crate) fn found_settings(query: &str, cx: &App) -> Vec<Entry> {
         true => SettingsPanel::cats(cx).into_iter().map(page).collect(),
         false => hits(query, cx),
     };
-    let found = hits.into_iter().filter_map(|hit| {
+    let shortcut = |hit: &Hit| hit.row.is_some_and(|id| KeyAction::from_id(id).is_some());
+    let found = hits.into_iter().filter(|hit| !shortcut(hit)).filter_map(|hit| {
         let page = hit.cat?.label();
         let key = format!("setting:{page}/{}", hit.row.unwrap_or_default());
         // They stand under the heading "Settings": a page has no more to say.

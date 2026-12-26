@@ -87,15 +87,25 @@ pub fn model_switch_input<S: AsRef<str>>(rows: &[S]) -> SwitchInput {
     let row = |i: usize| rows[i].as_ref();
     let Some(composer) = composer_row(rows) else { return SwitchInput::Refuse };
     let Some(note) = composer.checked_sub(2) else { return SwitchInput::Refuse };
-    let shown = row(composer).trim_start_matches('❯').trim();
+    let nothing = row(composer).trim_start_matches('❯').trim().is_empty();
     let held = row(note).trim_end().ends_with(STASH_NOTE);
-    let empty = shown.is_empty() || shown.starts_with(PLACEHOLDER);
-    let one_row = composer + 1 < rows.len() && is_rule(row(composer + 1));
-    match (shown.is_empty(), held) {
+    match (nothing, held) {
         (false, false) => SwitchInput::Stash,
-        _ if empty && one_row => SwitchInput::Clear,
+        _ if is_empty_at(rows, composer) => SwitchInput::Clear,
         _ => SwitchInput::Refuse,
     }
+}
+
+/// Whether the composer in row `at` is empty, and no taller than that row.
+fn is_empty_at<S: AsRef<str>>(rows: &[S], at: usize) -> bool {
+    let shown = rows[at].as_ref().trim_start_matches('❯').trim();
+    let empty = shown.is_empty() || shown.starts_with(PLACEHOLDER);
+    empty && rows.get(at + 1).is_some_and(|below| is_rule(below.as_ref()))
+}
+
+/// Whether Claude Code's composer on the screen's `rows` holds a prompt not sent yet.
+pub fn has_unsent<S: AsRef<str>>(rows: &[S]) -> bool {
+    composer_row(rows).is_some_and(|at| !is_empty_at(rows, at))
 }
 
 /// Where Claude Code's composer is on the screen's `rows`: the lowest row that starts with its
@@ -411,6 +421,14 @@ mod tests {
     }
 
     /// #510: what a line is typed into only while it is there, below its rule.
+    #[test]
+    fn a_prompt_not_sent_yet_is_told_from_an_empty_composer() {
+        let unsent = |composer: &[&str]| has_unsent(&bottom("", composer));
+        assert!(unsent(&["❯ fix the login"]) && unsent(&["❯ ", "  a second line"]));
+        assert!(!unsent(&["❯ "]) && !unsent(&["❯ Try \"how do I log an error?\""]));
+        assert!(!has_unsent(&["❯ git status", "  ⎿  clean"]), "no composer");
+    }
+
     #[test]
     fn the_composer_is_the_lowest_marked_row_under_a_rule() {
         assert_eq!(composer_row(&bottom("", &["❯ my draft", "  more"])), Some(4));

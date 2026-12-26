@@ -1,5 +1,6 @@
 //! A block's pane (#940): a leaf with `block` shows that block instead of a terminal, and never
-//! gets a shell. The main window draws a block in one visible place at a time: the pane "Show
+//! gets a shell. Nothing opens one any more: the ones saved before draw until they are closed. The
+//! main window draws a block in one visible place at a time: the pane "Show
 //! here" picked, else the first pane of the tab drawn that shows it. The sidebar and the right panel
 //! leave it out meanwhile; a second visible pane of the same block says where it shows. A pane in a
 //! tab at the back draws nothing.
@@ -7,26 +8,15 @@
 use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, StyleRefinement, Window, div, prelude::*, px};
-use schemars::JsonSchema;
-use serde::Deserialize;
 use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::flags::Flags;
-use trunkr_core::layout::{self, Dir, PaneId};
-use trunkr_core::shell::PaneLaunch;
+use trunkr_core::layout::{self, PaneId};
 use trunkr_core::window_layout::{Block, is_block_leaf, pane_block};
 use trunkr_ui::{Button, ButtonVariant, Pressed, chrome, cut_text, flash_refused, hsla};
 
 use super::Workspace;
 use super::side_panel::SideTab;
 use crate::icons;
-
-/// The picker's "Open <block> as a pane" (`--actions workspace::OpenBlockPane={"block":"files"}`):
-/// the block in a new pane beside the active one.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, gpui::Action)]
-#[action(namespace = workspace)]
-pub struct OpenBlockPane {
-    pub block: String,
-}
 
 /// Where the blocks that panes show draw now.
 #[derive(Default)]
@@ -172,34 +162,18 @@ impl Workspace {
         self.side_body(tab)
     }
 
-    pub(super) fn open_block_pane_action(
-        &mut self,
-        action: &OpenBlockPane,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match Block::from_id(&action.block).filter(|b| pane_blocks().contains(b)) {
-            Some(block) => self.open_block_pane(block, window, cx),
-            None => log::error!("workspace::OpenBlockPane: no pane shows {:?}", action.block),
-        }
-    }
-
-    /// "Open as pane": `block` in a new pane beside the active one, which no shell ever
-    /// runs in. Nothing on Home, where no tab has panes.
+    /// `block` in a new pane beside the active one, as a session from before has it.
+    #[cfg(test)]
     pub(super) fn open_block_pane(
         &mut self,
         block: Block,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if layout::panes(self.tabs.active()).is_empty() {
-            return;
-        }
+        let (row, launch) = (layout::Dir::Row, trunkr_core::shell::PaneLaunch::default());
         self.restore();
         let id = self.tabs.next_pane_id();
-        if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
-            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
-        }
+        assert!(self.tabs.split(self.active, row, id, &launch));
         self.tabs.set_block(id, block);
         self.activate(id, window, cx);
     }
@@ -247,7 +221,7 @@ pub(super) fn stays(block: Block) -> Option<&'static str> {
 }
 
 /// The blocks a pane can show in this build: port forwards only with their flag.
-pub(crate) fn pane_blocks() -> Vec<Block> {
+fn pane_blocks() -> Vec<Block> {
     let mut blocks = vec![
         Block::Memory,
         Block::Files,
@@ -300,7 +274,7 @@ mod tests {
     use super::super::Workspace;
     use super::super::areas::tests::{draw, window};
     use super::super::side_panel::SideTab;
-    use super::{OpenBlockPane, pane_blocks, stays};
+    use super::{pane_blocks, stays};
     use serde_json::json;
     use trunkr_ui::MenuItem;
 
@@ -327,14 +301,7 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Memory)));
         draw(cx);
         assert!(drawn("side-tab-files".into(), cx), "its place shows first");
-        // The picker's way: the action, from the workspace's keys.
-        cx.update(|window, cx| {
-            let focus = view.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.dispatch_action(OpenBlockPane { block: "files".into() });
-        draw(cx);
-        let pane = cx.update(|_, cx| view.read(cx).active);
+        let pane = open_block(&view, Block::Files, cx);
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.block_of(pane), Some(Block::Files));

@@ -45,7 +45,11 @@ fn with_list(config: &Config, workspaces: Vec<Value>) -> Config {
 }
 
 /// Every workspace with `id` changed by `change`, the others as they are.
-fn map_one(config: &Config, id: &str, change: impl Fn(&mut Map<String, Value>)) -> Config {
+pub(crate) fn map_one(
+    config: &Config,
+    id: &str,
+    change: impl Fn(&mut Map<String, Value>),
+) -> Config {
     let mapped = list(config)
         .iter()
         .map(|w| {
@@ -160,9 +164,12 @@ pub fn set_hidden(config: &Config, ids: &[String], hidden: bool) -> Result<Confi
 }
 
 /// `id` without a layout of its own, which leaves the project its first entry stands for: one plain
-/// terminal, no command and no shell.
+/// terminal, no command and no shell, called as the project is.
 pub fn clear_layout(config: &Config, id: &str) -> Config {
     map_one(config, id, |w| {
+        if let Some(name) = w.shift_remove(crate::projects::PROJECT_NAME) {
+            w.insert("name".into(), name);
+        }
         for key in ["tree", "startCommand", "shell"] {
             w.shift_remove(key);
         }
@@ -220,29 +227,61 @@ pub fn remove(config: &Config, id: &str) -> Config {
     workspace_about::prune(&with_list(config, kept))
 }
 
-/// The workspace's saved layout and name replaced, without what is of this window alone.
-pub fn sync_layout(config: &Config, id: &str, tree: &Node, name: &str) -> Config {
+/// Entries that were removed, so that they can come back: each with its place in the list, and its
+/// About.
+#[derive(Clone, Debug, Default)]
+pub struct Taken {
+    entries: Vec<(usize, Value)>,
+    about: Vec<(String, String)>,
+}
+
+impl Taken {
+    /// Entries `ids` as `config` has them.
+    pub fn of(config: &Config, ids: &[String]) -> Self {
+        let there = |w: &Value| id_of(w).is_some_and(|id| ids.iter().any(|gone| gone == id));
+        let entries = list(config).iter().enumerate().filter(|(_, w)| there(w));
+        let about = |id: &String| Some((id.clone(), workspace_about::text(config, id)?.to_owned()));
+        Taken {
+            entries: entries.map(|(at, w)| (at, w.clone())).collect(),
+            about: ids.iter().filter_map(about).collect(),
+        }
+    }
+
+    /// `config` with them where they were. One that is there again (a sync) stays as it is. An
+    /// error: the list is full by now.
+    pub fn put_back(&self, config: &Config) -> Result<Config, &'static str> {
+        let mut all = list(config).to_vec();
+        for (at, w) in &self.entries {
+            if !all.iter().any(|there| id_of(there) == id_of(w)) {
+                all.insert((*at).min(all.len()), w.clone());
+            }
+        }
+        if all.len() > MAX_WORKSPACES {
+            return Err(FULL);
+        }
+        let next = with_list(config, all);
+        let untold = |id: &str| workspace_about::text(&next, id).is_none();
+        let about: Vec<_> = self.about.iter().filter(|(id, _)| untold(id)).collect();
+        Ok(about.into_iter().fold(next, |c, (id, text)| workspace_about::set(&c, id, text)))
+    }
+}
+
+/// The workspace's saved layout replaced, without what is of this window alone.
+pub fn sync_layout(config: &Config, id: &str, tree: &Node) -> Config {
     let tree = kept_tree(tree);
     map_one(config, id, |w| {
         w.insert("tree".into(), tree.clone());
-        w.insert("name".into(), name.into());
     })
 }
 
-/// A saved workspace edited: `name` (trimmed) always; `start_command` (trimmed) and `shell` set
-/// when given and non-empty, dropped otherwise. The folder is no part of it (#1219): it is synced,
-/// while a folder is per device, so a folder change is a re-link ([`crate::path_links`]).
-pub fn edit(
-    config: &Config,
-    id: &str,
-    name: &str,
-    start_command: Option<&str>,
-    shell: Option<&str>,
-) -> Config {
+/// A saved workspace edited: `start_command` (trimmed) and `shell` set when given and non-empty,
+/// dropped otherwise. Its name is [`crate::projects::rename_tab`]'s. The folder is no part of it
+/// (#1219): it is synced, while a folder is per device, so a folder change is a re-link
+/// ([`crate::path_links`]).
+pub fn edit(config: &Config, id: &str, start_command: Option<&str>, shell: Option<&str>) -> Config {
     let start = start_command.map(str::trim).filter(|s| !s.is_empty());
     let shell = shell.filter(|s| !s.is_empty());
     map_one(config, id, |w| {
-        w.insert("name".into(), name.trim().into());
         for (key, value) in [("startCommand", start), ("shell", shell)] {
             match value {
                 Some(v) => {
@@ -323,11 +362,8 @@ pub fn restart_after_move(runs_in: Option<&str>, root: Option<&str>) -> bool {
 /// keep their names; a case-only rename of this one is allowed. Plain tabs have no constraint.
 pub fn linked_tab_name_error(config: &Config, id: Option<&str>, name: &str) -> Option<String> {
     let id = id?;
-    let others: Vec<&str> = list(config)
-        .iter()
-        .filter(|w| id_of(w) != Some(id))
-        .filter_map(|w| w.get("name").and_then(Value::as_str))
-        .collect();
+    let others = crate::projects::names(config, Some(id));
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
     validate_unique_name(name, &others, "saved tab")
 }
 
@@ -447,9 +483,9 @@ mod tests {
     /// A new `startCommand` and `shell` go last, in that order, as the spread puts them.
     #[test]
     fn edit_appends_new_keys_in_spread_order() {
-        let out = edit(&cfg(vec![ws("a", 1)]), "a", "N", Some("npm test"), Some("pwsh"));
-        let want = with(ws("a", 1), "name", json!("N"));
-        let want = with(with(want, "startCommand", json!("npm test")), "shell", json!("pwsh"));
+        let out = edit(&cfg(vec![ws("a", 1)]), "a", Some("npm test"), Some("pwsh"));
+        let want =
+            with(with(ws("a", 1), "startCommand", json!("npm test")), "shell", json!("pwsh"));
         same(&list(&out)[0], &want);
     }
 
@@ -537,17 +573,17 @@ mod tests {
     }
 
     #[test]
-    fn sync_layout_sets_tree_and_name_without_session_ids() {
+    fn sync_layout_sets_the_tree_without_session_ids() {
         let c = cfg(vec![ws("a", 1), ws("b", 1)]);
-        let out = sync_layout(&c, "a", &tree_with_sessions(), "Alpha 2");
+        let out = sync_layout(&c, "a", &tree_with_sessions());
         let a = find(&out, "a").unwrap();
-        assert_eq!(a["name"], "Alpha 2");
+        assert_eq!(a["name"], "a");
         let want = json!({"type": "split", "id": "s", "direction": "row", "sizes": [0.5, 0.5],
             "children": [{"type": "leaf", "id": "p1", "cwd": "C:\\x"},
                          {"type": "leaf", "id": "p2", "name": "Anna"}]});
         same(&a["tree"], &want);
         same(find(&out, "b").unwrap(), &ws("b", 1));
-        assert_eq!(sync_layout(&c, "zzz", &json!({"type": "leaf", "id": "x"}), "X"), c);
+        assert_eq!(sync_layout(&c, "zzz", &json!({"type": "leaf", "id": "x"})), c);
     }
 
     /// #1224: a workspace's tree syncs, so a session id from this device never goes into it.
@@ -611,22 +647,21 @@ mod tests {
     }
 
     #[test]
-    fn edit_changes_name_command_and_shell_but_never_the_folder() {
+    fn edit_changes_command_and_shell_but_never_the_folder() {
         let tree = json!({"type": "leaf", "id": "p", "cwd": "C:\\code\\web\\src"});
         let w0 = with(with(ws("a", 5), "tree", tree.clone()), "startCommand", json!("npm run dev"));
         let c = cfg(vec![w0.clone()]);
-        let out = edit(&c, "a", "  New  ", Some("  npm test "), Some("wsl"));
+        let out = edit(&c, "a", Some("  npm test "), Some("wsl"));
         let a = find(&out, "a").unwrap();
-        assert_eq!(a["name"], "New");
         assert_eq!(a["startCommand"], "npm test");
         assert_eq!((a["shell"].clone(), a["tree"].clone()), (json!("wsl"), tree));
         assert_eq!(a["rootCwd"], "C:\\x");
-        let cleared = edit(&out, "a", "New", Some("   "), None);
+        let cleared = edit(&out, "a", Some("   "), None);
         let a = find(&cleared, "a").unwrap().as_object().unwrap();
         assert!(!a.contains_key("startCommand") && !a.contains_key("shell"));
-        assert_eq!(edit(&c, "zzz", "X", None, None), c);
-        let plain = edit(&cfg(vec![ws("b", 1)]), "b", "X", None, None);
-        same(&list(&plain)[0], &with(ws("b", 1), "name", json!("X")));
+        assert_eq!(edit(&c, "zzz", None, None), c);
+        let plain = edit(&cfg(vec![ws("b", 1)]), "b", None, None);
+        same(&list(&plain)[0], &ws("b", 1));
     }
 
     #[test]
@@ -642,8 +677,8 @@ mod tests {
             let key = if is_hidden(&w) { "hidden" } else { "pinned" };
             assert_eq!(find(&touch(&c, "a", 9), "a").unwrap()[key], true);
             let leaf = json!({"type": "leaf", "id": "p"});
-            assert_eq!(find(&sync_layout(&c, "a", &leaf, "N"), "a").unwrap()[key], true);
-            assert_eq!(find(&edit(&c, "a", "N", Some(""), None), "a").unwrap()[key], true);
+            assert_eq!(find(&sync_layout(&c, "a", &leaf), "a").unwrap()[key], true);
+            assert_eq!(find(&edit(&c, "a", Some(""), None), "a").unwrap()[key], true);
         }
     }
 
@@ -702,5 +737,27 @@ mod tests {
         for v in [json!("yes"), json!(1), json!(false), json!(null)] {
             assert_eq!(flags(&with(pinned_ws("x", 0), "hidden", v.clone())), (false, true), "{v}");
         }
+    }
+
+    /// What was removed comes back at its place, with its About, and what came meanwhile stays.
+    #[test]
+    fn a_removed_entry_comes_back_where_it_was() {
+        let entry = |id: &str| json!({"id": id, "name": id, "rootCwd": "/w"});
+        let four = ["a", "b", "c", "d"].map(entry);
+        let config = json!({"workspaces": four});
+        let config = workspace_about::set(config.as_object().unwrap(), "b", "Payments");
+        let ids = ["b".to_owned(), "c".to_owned()];
+        let taken = Taken::of(&config, &ids);
+        let without = ids.iter().fold(config.clone(), |c, id| remove(&c, id));
+        assert_eq!(taken.put_back(&without).unwrap(), config);
+
+        let other = upsert(&without, &entry("new"));
+        let ids =
+            |c: &Config| list(c).iter().filter_map(id_of).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(ids(&taken.put_back(&other).unwrap()), ["a", "b", "c", "d", "new"]);
+        assert_eq!(taken.put_back(&config).unwrap(), config, "a sync was first");
+        let many: Vec<_> = (0..MAX_WORKSPACES).map(|n| entry(&n.to_string())).collect();
+        let full = json!({"workspaces": many});
+        assert_eq!(taken.put_back(full.as_object().unwrap()), Err(FULL));
     }
 }
