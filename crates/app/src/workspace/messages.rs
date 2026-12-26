@@ -14,7 +14,7 @@ use gpui::{
     Pixels, Point, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*,
     px, radians, relative,
 };
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::Channel;
 use trunkr_pulse::bell::{self, Bell, Card, Column, Kind, Stack, Target};
@@ -831,10 +831,11 @@ impl Workspace {
     ) -> Option<Div> {
         self.open.settings.as_ref()?;
         let at = self.messages.bell_at.get();
-        // On the bar's own ground: the bell's colour was made for that, not for the dim.
-        let over = div().absolute().left(at.left()).top(at.top()).bg(hsla(t.ground));
-        let over = over.rounded(trunkr_ui::rpx(tokens::RADIUS_XS));
-        (!at.is_empty()).then(|| over.child(self.bell_button(t, cx)))
+        // It covers the bell under the dim, and reads on that as the window's buttons do.
+        let [ground, hover] = [t.ground, t.hover].map(|colour| BACKDROP.over(colour));
+        let dimmed = ChromeTheme { ground, hover, text_dim: t.text, ..*t };
+        let over = div().absolute().left(at.left()).top(at.top());
+        (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed, cx)))
     }
 
     /// The bell's list: who needs the user now, longest wait first, then the news, which are read

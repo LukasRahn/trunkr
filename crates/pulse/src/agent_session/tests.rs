@@ -569,9 +569,10 @@ fn the_age_is_read_from_the_file_itself() {
 fn a_session_records_what_each_agent_did() {
     let seen = LeftState { state: AgentState::Done, since: 90_000, seen: true };
     let works = LeftState { state: AgentState::Working, since: 80_000, seen: false };
-    let tree = json!({"type": "split", "a": {"type": "leaf", "id": "pane-1", "cwd": "/w"},
-        "b": {"type": "leaf", "id": "pane-2", "cwd": "/w", "agentState": {"is": "done"}},
-        "c": {"type": "leaf", "id": "pane-3", "cwd": "/w"}});
+    let tree = json!({"type": "split", "id": "split-4", "direction": "row", "children": [
+        {"type": "leaf", "id": "pane-1", "cwd": "/w"},
+        {"type": "leaf", "id": "pane-2", "cwd": "/w", "agentState": {"is": "done"}},
+        {"type": "leaf", "id": "pane-3", "cwd": "/w"}]});
     let tree = with_left_states(&tree, &|id| match id {
         "pane-1" => Some(seen),
         "pane-3" => Some(works),

@@ -404,11 +404,11 @@ impl ChromeTheme {
         self.accent.mix(away, 0.9)
     }
 
-    /// Under the word on a delete button while the pointer is on it: a little of its red. At rest it
-    /// has only a line of that round it, in every theme, so it is never taken for the main button,
-    /// which is filled.
+    /// Under the word on a delete button while the pointer is on it: a trace of its red, as the word
+    /// must still read on it. At rest it has only a line of that round it, in every theme, so it is
+    /// never taken for the main button, which is filled.
     pub fn danger_hover(&self) -> Rgba {
-        self.danger.with_alpha(0.12)
+        self.danger.with_alpha(0.06)
     }
 
     /// The line round a delete button.
@@ -620,7 +620,7 @@ mod tests {
     fn derived_colours_are_mixed_as_named() {
         assert_eq!(G.button().over(G.bg_elev), Rgba::hex(0x33363b));
         assert_eq!(G.primary_hover(), Rgba::hex(0xfd6848));
-        assert_eq!(G.danger_hover(), G.danger.with_alpha(0.12));
+        assert_eq!(G.danger_hover(), G.danger.with_alpha(0.06));
         assert_eq!(G.ring(), Rgba::hexa(0xe6e6e6, 0.57));
         assert_eq!(G.selection(), Rgba::hexa(0xe6e6e6, 0.22));
         assert_eq!(G.link(), (G.text, Rgba::hexa(0xe6e6e6, 0.4)));

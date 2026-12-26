@@ -2033,9 +2033,7 @@ mod tests {
         let sizes = |tabs: &Tabs| tree::sizes(tabs.active());
         close(&mut tabs, 2);
         assert_eq!((panes(tabs.active()), tabs.closed_panes()), (vec![1, 3], vec![2]));
-        let named = serde_json::json!({"cwd": "/elsewhere"});
-        tabs.tabs[0].tree =
-            tree::set_leaf_meta(tabs.active(), &leaf_id(3), named.as_object().unwrap());
+        tabs.set_folder(3, "/elsewhere");
         assert_eq!(tabs.reopen(), Some(vec![2]));
         assert_eq!((panes(tabs.active()), sizes(&tabs)), (vec![1, 2, 3], vec![0.2, 0.5, 0.3]));
         assert_eq!(tabs.leaf(3).unwrap()["cwd"], "/elsewhere", "the other pane's news is lost");
