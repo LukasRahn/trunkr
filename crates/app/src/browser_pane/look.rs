@@ -59,6 +59,9 @@ pub(super) struct Seen {
     /// A test's console and picture, in place of an engine's.
     #[cfg(test)]
     fake: (Vec<String>, Option<Vec<u8>>),
+    /// Its page has another site in a frame.
+    #[cfg(test)]
+    fake_frame: bool,
 }
 
 impl Seen {
@@ -95,9 +98,22 @@ impl BrowserPane {
         self.seen.opened = is_here(url).then(|| origin_of(url));
     }
 
-    /// Whether the agent that opened the pane needs no yes for the page at `look`.
-    pub(crate) fn is_agents(&self, look: &Look) -> bool {
-        is_here(&look.url) && self.seen.opened.as_ref() == Some(&look.place())
+    /// Whether the agent that opened the pane needs no yes for the page at `look`, or for a
+    /// `picture` of it. That shows what other sites have in it too, where the user may be signed in.
+    pub(crate) fn is_agents(&self, look: &Look, picture: bool) -> bool {
+        let opened = is_here(&look.url) && self.seen.opened.as_ref() == Some(&look.place());
+        opened && !(picture && self.frames_others())
+    }
+
+    fn frames_others(&self) -> bool {
+        #[cfg(test)]
+        if self.seen.fake_frame {
+            return true;
+        }
+        #[cfg(page)]
+        return self.page.as_ref().is_some_and(|page| page.frames_others());
+        #[cfg(not(page))]
+        false
     }
 
     /// Where the page is now; `None` while the pane is on none.
@@ -154,10 +170,12 @@ impl BrowserPane {
         })
     }
 
-    /// `page_picture`'s PNG of the page of `place`, as it shows now.
+    /// `page_picture`'s PNG of the page of `place`, as it shows now. `agreed`: on the user's yes,
+    /// else only while it needs none.
     pub(crate) fn picture_for_agent(
         &self,
         place: &str,
+        agreed: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<u8>, &'static str>> {
         let (place, pages) = (place.to_owned(), self.seen.pages);
@@ -171,8 +189,12 @@ impl BrowserPane {
         cx.spawn(async move |this, cx| {
             let _looks = looks;
             let png = picture.await.ok().flatten().flatten();
-            let look = this.read_with(cx, |this, _| this.look_again(&place, pages));
-            look.unwrap_or(Err(CHANGED))?;
+            let may = this.read_with(cx, |this, _| {
+                let look = this.look_again(&place, pages)?;
+                let may = agreed || look.is_file() || this.is_agents(&look, true);
+                may.then_some(()).ok_or(CHANGED)
+            });
+            may.unwrap_or(Err(CHANGED))?;
             png.ok_or(NO_PICTURE)
         })
     }
@@ -212,6 +234,12 @@ impl BrowserPane {
     #[cfg(not(page))]
     fn shot(&self) -> impl Future<Output = Option<Option<Vec<u8>>>> + use<> {
         async { None }
+    }
+
+    /// The page of a test has another site in a frame.
+    #[cfg(test)]
+    pub(crate) fn frames_another_site(&mut self) {
+        self.seen.fake_frame = true;
     }
 
     /// The page [`TestEngine`] has for what is asked for: there at once.

@@ -7118,6 +7118,28 @@ pub(super) mod tests {
         let png = said.picture.expect("the picture");
         assert_eq!(std::fs::read(&png).unwrap(), b"png");
         assert!(png.starts_with(&folder), "{png:?}");
+        // Its own page at once, but for one with another site in a frame: the user may be signed
+        // in there. What the page says has nothing of that site.
+        clicked.update(cx, |p, _| p.opened_for_agent(first));
+        let heard = asked(&view, see(1, named(0), true), cx);
+        let said = heard.recv_timeout(Duration::from_secs(5)).expect("an answer");
+        assert!(!said.is_error && said.text.starts_with("The page"), "{said:?}");
+        let taken = clicked.update(cx, |p, cx| {
+            let taken = p.picture_for_agent("http://localhost:5173", false, cx);
+            p.frames_another_site();
+            taken
+        });
+        assert_eq!(
+            cx.foreground_executor().block_test(taken),
+            Err("The page changed"),
+            "a frame came late"
+        );
+        assert_eq!(done(&view, see(1, named(0), true), cx), Outcome::ok(CARD_UP));
+        click("No", cx);
+        assert!(!done(&view, see(1, named(0), false), cx).is_error);
+        // The user goes elsewhere and back: it is theirs again.
+        clicked.update(cx, |p, cx| p.on_test_page("https://example.com/", says, cx));
+        clicked.update(cx, |p, cx| p.on_test_page(first, says, cx));
 
         // No setting an agent could write lets it through, only the tool's own sealed Allow.
         let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());

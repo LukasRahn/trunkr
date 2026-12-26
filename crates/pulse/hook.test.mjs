@@ -7,8 +7,9 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const HOOK = path.join(import.meta.dirname, 'hook.cjs')
+const HOOK = fileURLToPath(new URL('hook.cjs', import.meta.url))
 
 function tmp(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-hook-'))

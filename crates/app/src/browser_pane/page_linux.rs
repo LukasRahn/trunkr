@@ -73,6 +73,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
 
+use super::data::delete_store;
 use super::guard::{
     Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run, Wish,
 };
@@ -354,7 +355,7 @@ impl Emptier {
 /// shared one now.
 pub fn forget_claude(folder: &Path) {
     let old = folder.join("claude");
-    std::thread::spawn(move || std::fs::remove_dir_all(old));
+    std::thread::spawn(move || delete_store(&old));
 }
 
 /// Where a page goes: the window's logical pixels and gpui's scale, and its zoom.
@@ -564,6 +565,11 @@ impl Page {
     /// Its downloads are another pane's from here on.
     pub fn loads_go_to(&self, loads: &Rc<Loads>) {
         self.guard.loads_go_to(loads);
+    }
+
+    /// Whether it has something of a site in it that is not on this computer.
+    pub fn frames_others(&self) -> bool {
+        self.guard.frames_others()
     }
 
     /// The address of the page shown, by what came: a script never changes its host.
@@ -918,6 +924,9 @@ fn decide(
     }
     let redirect = if action.is_redirect() { Redirect::Yes } else { Redirect::No };
     notes.clicked.set(wish.clicked);
+    if action.navigation_type() == NavigationType::BackForward {
+        guard.goes_back();
+    }
     let link = action.navigation_type() == NavigationType::LinkClicked;
     if link && wish.clicked && wish.background && redirect == Redirect::No {
         decision.ignore();
@@ -1178,7 +1187,7 @@ fn asks_login(guard: &Rc<Guard>, request: &webkit2gtk::AuthenticationRequest) {
     });
     let Some(ask) = ask else { return request.cancel() };
     let request = request.clone();
-    guard.ask_user(ask, false, move |answer| {
+    guard.ask_user(ask, guard.is_coming(), move |answer| {
         let Answer::Login { user, password } = answer else { return request.cancel() };
         let given = Credential::new(&user, &password, CredentialPersistence::ForSession);
         let raw: *const webkit::WebKitCredential = given.to_glib_none().0;

@@ -34,16 +34,28 @@ source for now ([Linux packaging](ci/linux/README.md)).
 
 ## Build from source
 
+With Rust from [rustup](https://rustup.rs), which fetches the right version by itself. On Linux
+install these first (the names are Debian's and Ubuntu's):
+
+```sh
+sudo apt-get install git build-essential pkg-config libxkbcommon-x11-dev libx11-xcb-dev \
+  libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy mesa-vulkan-drivers
+```
+
+Then, in the folder of the source:
+
 ```sh
 node scripts/conpty.mjs target/debug target/release        # Windows: Microsoft's pseudoconsole, once
 cargo build --release -p trunkr_askpass -p trunkr_holder   # the helpers, once
-cargo run --release -p trunkr     # Windows, Linux
+cargo run --release -p trunkr                              # Windows
+cargo run --release -p trunkr --features webkit            # Linux; without the feature it has no browser panes
 cargo run --release -p trunkr --features gpui_platform/runtime_shaders,gpui_platform/font-kit   # macOS without Xcode
 ```
 
 The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH
-passwords) and `trunkr-holder` (terminals that outlive the app). Tests, the UI gallery, the
-data folder and measuring: [docs/development.md](docs/development.md).
+passwords) and `trunkr-holder` (terminals that outlive the app). A release build takes a while
+and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
+[docs/development.md](docs/development.md).
 
 <details>
 <summary>Keys</summary>

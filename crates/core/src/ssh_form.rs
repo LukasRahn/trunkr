@@ -310,14 +310,14 @@ pub fn remove_profile_text(name: &str, in_groups: usize) -> (String, String) {
     (format!("Remove SSH profile \u{201c}{name}\u{201d}?"), body)
 }
 
-/// A profile row's second line: `user@host:port`, and a lock while a password is stored.
+/// A profile row's second line: `user@host:port`, and whether a password is stored.
 pub fn profile_meta(p: &Value) -> String {
-    let lock = if p.get("passwordEnc").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
-        " \u{b7} \u{1f512}"
+    let stored = if p.get("passwordEnc").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+        " \u{b7} password stored"
     } else {
         ""
     };
-    format!("{}{lock}", ssh::profile_destination(p))
+    format!("{}{stored}", ssh::profile_destination(p))
 }
 
 /// A group row's second line: how many panes, whose, and how many members this device lacks.
@@ -574,7 +574,7 @@ mod tests {
             assert_eq!(ssh_tmux::keep_alive(saved), ssh_tmux::keep_alive(p), "{id}");
         }
         assert!(draft_from_profile(&list[0]).keep_alive);
-        assert_eq!(profile_meta(&list[0]), "h:2222 \u{b7} \u{1f512}");
+        assert_eq!(profile_meta(&list[0]), "h:2222 \u{b7} password stored");
         // A port ssh cannot read is shown as it is, and the dialog refuses it.
         let bad = draft_from_profile(&json!({"host": "h", "port": "22x"}));
         assert_eq!(bad.port, "22x");
@@ -709,7 +709,7 @@ mod tests {
     #[test]
     fn the_rows_say_where_and_what() {
         let p = json!({"id": "a", "name": "web", "host": "h", "user": "ops", "port": 2222, "passwordEnc": "x"});
-        assert_eq!(profile_meta(&p), "ops@h:2222 \u{b7} \u{1f512}");
+        assert_eq!(profile_meta(&p), "ops@h:2222 \u{b7} password stored");
         assert_eq!(profile_meta(&json!({"host": "h"})), "h");
         let profiles = vec![json!({"id": "a", "name": "A"}), json!({"id": "b", "name": "B"})];
         let g = json!({"memberIds": ["b", "gone", "a"]});

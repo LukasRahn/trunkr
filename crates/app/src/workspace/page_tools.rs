@@ -1,8 +1,8 @@
 //! `read_page` and `page_picture`: an agent looks at a page in a browser pane, its console or its
 //! picture. A page the user may be signed in to is shown on their click, or on the tool's own
 //! sealed Allow; an HTML file, and a page of this computer they opened on this agent's card, whose
-//! text said so, need none. What the page says stands between marks: it is never an instruction,
-//! and nothing of it is run or followed here.
+//! text said so, need none, but for a picture with another site in a frame. What the page says
+//! stands between marks: it is never an instruction, and nothing of it is run or followed here.
 
 use gpui::{App, Context, Task};
 use trunkr_core::agent_tools::Outcome;
@@ -103,7 +103,8 @@ impl Workspace {
         let Some(look) = view.look() else {
             return self.refuse(pane, &reply, format!("No page is open in pane \"{name}\"."));
         };
-        let own = self.pages_opened_by(pane).any(|id| id == browser) && view.is_agents(&look);
+        let own =
+            self.pages_opened_by(pane).any(|id| id == browser) && view.is_agents(&look, picture);
         let free = own || look.is_file();
         if picture && let Err(why) = window_picture::pages(cx) {
             return self.refuse(pane, &reply, why);
@@ -167,7 +168,8 @@ impl Workspace {
                 return;
             }
             Ok(folder) => {
-                (view.update(cx, |view, cx| view.picture_for_agent(&ask.place, cx)), folder)
+                let agreed = agreed.is_some();
+                (view.update(cx, |view, cx| view.picture_for_agent(&ask.place, agreed, cx)), folder)
             }
             Err(why) => (Task::ready(Err(why)), Default::default()),
         };

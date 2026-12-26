@@ -326,6 +326,9 @@ pub struct BrowserPane {
     /// The store that page is in, where a test cares.
     #[cfg(all(test, page))]
     fake_store: Option<Store>,
+    /// That page has the keyboard.
+    #[cfg(all(test, page))]
+    fake_keys: bool,
     #[cfg(test)]
     answered: Vec<(trunkr_core::page_asks::AskId, bool)>,
     _subscriptions: Vec<Subscription>,
@@ -484,6 +487,8 @@ impl BrowserPane {
             fake: None,
             #[cfg(all(test, page))]
             fake_store: None,
+            #[cfg(all(test, page))]
+            fake_keys: false,
             #[cfg(test)]
             answered: Vec::new(),
             _subscriptions: vec![submit, found, noted, focused, blurred, own, front],
@@ -511,6 +516,9 @@ impl BrowserPane {
         self.made = match () {
             // Where no page can be, `open` says why (#487).
             _ if !cfg!(page) => self.open(window, cx),
+            // A test's pages need neither X11 nor a sandbox.
+            #[cfg(all(test, page))]
+            _ if cx.has_global::<look::TestEngine>() => self.open(window, cx),
             // Behind the ways in, the pane refuses too: without the flag no page is made. Under
             // Wayland the flag is off too, and the page says why.
             _ if !Flags::this_build().browser_pane && !page_session(window) => {
@@ -594,7 +602,9 @@ impl BrowserPane {
             return Made::Off(NO_PARENT.into());
         };
         static OLDER: std::sync::Once = std::sync::Once::new();
-        OLDER.call_once(|| page::forget_claude(&folder));
+        OLDER.call_once(|| {
+            page::forget_claude(&folder);
+        });
         let (tx, rx) = async_channel::unbounded();
         let (known, loads) = (self.known.clone(), &self.loads);
         let chords = cx.try_global::<bar::PageKeys>().map(|keys| keys.chords.clone());
@@ -723,7 +733,8 @@ impl BrowserPane {
             PageEvent::Leave(url) => {
                 self.navigate(&url, window, cx);
             }
-            PageEvent::NewTab { url, background } => self.open_in_tab(&url, background, cx),
+            PageEvent::NewTab { url, background } => self.page_opens(&url, background, cx),
+            PageEvent::InTab(url) => self.open_in_tab(&url, false, cx),
             PageEvent::Outside(url) => crate::pane::open_link(&url, cx),
             PageEvent::Popup(page, events) => self.open_popup(Some(*page), events, window, cx),
             PageEvent::PopupBlocked(url) => self.popup_blocked(&url),
@@ -733,7 +744,7 @@ impl BrowserPane {
             PageEvent::Ask(id, ..) if self.popup.is_some() => {
                 self.tell(vec![id], trunkr_core::page_asks::Answer::No);
             }
-            PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
+            PageEvent::Ask(id, ask, by_user) => self.on_ask(id, ask, by_user, window, cx),
             PageEvent::Found { at, of } => self.set_found(Some(Found { at, of }), cx),
             PageEvent::Finds => self.set_found(None, cx),
             PageEvent::Key(stroke) => self.key_from_page(&stroke, window, cx),
@@ -1195,6 +1206,7 @@ impl BrowserPane {
         self.with_page(|p| p.forward());
     }
 
+    #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_under_error() {
             self.shown.error = None;
@@ -1345,6 +1357,7 @@ impl BrowserPane {
             }
             _ => None,
         };
+        #[cfg_attr(not(page), allow(clippy::single_match))]
         match again.filter(|(url, _)| !url.is_empty()) {
             Some((url, typed)) => self.ask(url, typed, false, window, cx),
             None => {
@@ -1424,6 +1437,10 @@ impl BrowserPane {
     }
 
     pub(crate) fn page_has_keys(&self) -> bool {
+        #[cfg(all(test, page))]
+        if self.fake_keys {
+            return true;
+        }
         #[cfg(page)]
         let has = {
             let popup = self.popup.as_ref().and_then(|popup| popup.page.as_ref());
@@ -1521,8 +1538,11 @@ impl BrowserPane {
         let card = self.render_card(window, cx);
         // On top of the page: it gets none of the mouse meant for that.
         let under = self.covered || card.is_some() || self.rows.is_some();
-        // While a log-in is asked for, the engine has a blank page in the old one's place.
-        let login = matches!(self.asking.front(), Some(trunkr_core::page_asks::Ask::Login { .. }));
+        // While the page that loads asks for a log-in, the engine has a blank one in the old one's
+        // place.
+        let comes = self.popup.as_ref().map_or(&self.under_way, |popup| &popup.under_way);
+        let login = matches!(self.asking.front(), Some(trunkr_core::page_asks::Ask::Login { .. }))
+            && comes.is_some();
         let show = self.shows_page() && !login && (LIES_UNDER || !under);
         let device = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
@@ -2085,6 +2105,38 @@ mod tests {
         cx.update(|_, cx| assert!(host.read(cx).overlay.read(cx).menu_open(), "no Reload"));
     }
 
+    /// More copies and opens the address the bar shows, one that failed too. What works on a page
+    /// is not there without one.
+    #[gpui::test]
+    fn more_hands_on_the_address_that_failed(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let failed = "https://b.example/x";
+        let copies = |cx: &mut VisualTestContext| {
+            let rows =
+                pane.update(cx, |p, cx| p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0, picks()), cx));
+            let copy = rows.into_iter().find_map(|row| match row {
+                MenuItem::Item { label, on_select, .. } if label == "Copy address" => {
+                    Some(on_select)
+                }
+                _ => None,
+            });
+            cx.update(|window, cx| copy.expect("the row")(window, cx));
+            cx.read_from_clipboard().and_then(|copied| copied.text())
+        };
+        assert_eq!(copies(cx).as_deref(), Some("http://localhost:5173/"));
+        pane.update_in(cx, |p, window, cx| {
+            p.under_way = Some(failed.into());
+            p.failed(Why::Load(LoadError::Refused), window, cx);
+        });
+        assert_eq!(copies(cx).as_deref(), Some(failed));
+        // The first address of a pane fails.
+        pane.update(cx, |p, _| p.shown.url.clear());
+        assert_eq!(copies(cx).as_deref(), Some(failed));
+        let rows = ["Copy address", "Open in your browser", "-", "Search with"];
+        assert_eq!(more_in(&pane, 900.0, cx), rows);
+    }
+
     /// The zoom is the site's: it stays with its host and port, shows in the bar while the page is
     /// not whole, and is written to this device's settings.
     #[gpui::test]
@@ -2118,7 +2170,7 @@ mod tests {
         Ask::Permission { origin: page.clone(), page, kind: Permission::Camera }
     }
 
-    fn alert(text: &str) -> Ask {
+    pub(super) fn alert(text: &str) -> Ask {
         Ask::Dialog {
             origin: "http://localhost:5173".into(),
             kind: DialogKind::Alert,
@@ -2234,12 +2286,10 @@ mod tests {
         drawn_wide(&host, 900.0, cx);
         cx.simulate_input("mara");
         // The user's name leads on to the password.
+        pane.update(cx, |p, _| p.asking.up_for(trunkr_ui::GUARD));
         cx.simulate_keystrokes("enter");
         cx.simulate_input("right");
-        pane.update(cx, |p, _| {
-            assert_eq!(p.answered, []);
-            p.asking.up_for(trunkr_ui::GUARD);
-        });
+        pane.update(cx, |p, _| assert_eq!(p.answered, []));
         cx.simulate_keystrokes("enter");
         pane.update_in(cx, |p, window, cx| {
             assert_eq!(p.answered, [(AskId(2), true)]);
@@ -2445,6 +2495,7 @@ mod tests {
             assert_eq!(p.title().as_deref(), Some("Port forwards"));
             assert!(!offers(p, cx), "a file is nothing the system browser is given");
             p.files = None;
+            (p.asked, p.shown.error) = (None, None);
             p.shown.url = "http://localhost:5173/".into();
             assert!(offers(p, cx));
         });

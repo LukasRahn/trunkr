@@ -29,7 +29,7 @@
 //! WebView2's apartment; a callback only sends a [`PageEvent`].
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -54,6 +54,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::cdp;
+use super::data::delete_store;
 use super::guard::{Chords, Done, Guard, Known, Loads, PageEvent, PageState, Redirect};
 use super::trust;
 
@@ -175,11 +176,19 @@ impl Emptier {
     }
 }
 
+/// The profile claude.ai had for itself in older versions.
+const CLAUDE_PROFILE: &str = "browser-claude";
+
+/// Where the runtime, with its files in `folder`, keeps the profile `name`.
+fn profile_folder(folder: &Path, name: &str) -> PathBuf {
+    folder.join("EBWebView").join(format!("WV2Profile_{name}"))
+}
+
 /// Deletes the profile claude.ai had for itself in older versions: its pages are in the shared one
-/// now. A folder that is in use or gone stays as it is.
-pub fn forget_claude(folder: &Path) {
-    let old = folder.join("EBWebView").join("browser-claude");
-    std::thread::spawn(move || std::fs::remove_dir_all(old));
+/// now.
+pub fn forget_claude(folder: &Path) -> std::thread::JoinHandle<()> {
+    let old = profile_folder(folder, CLAUDE_PROFILE);
+    std::thread::spawn(move || delete_store(&old))
 }
 
 /// Switches on the engine's own guard of this computer and its network, which WebView2 leaves off.
@@ -198,7 +207,7 @@ const OWN_NETWORK_RULE: &str = "--enable-features=msWebViewAllowLocalNetworkAcce
 fn load_nothing_ahead(folder: &Path, store: &Store) -> std::io::Result<()> {
     /// Chromium's `NetworkPredictionOptions::kDisabled`.
     const NEVER: i64 = 2;
-    let profile = folder.join("EBWebView").join(format!("WV2Profile_{}", store.windows_profile()));
+    let profile = profile_folder(folder, &store.windows_profile());
     let file = profile.join("Preferences");
     let mut kept: Map<String, Value> = match std::fs::read(&file) {
         Ok(text) => serde_json::from_slice(&text)?,
@@ -308,6 +317,11 @@ impl Page {
     /// Its downloads are another pane's from here on.
     pub fn loads_go_to(&self, loads: &Rc<Loads>) {
         self.guard.loads_go_to(loads);
+    }
+
+    /// Whether it has something of a site in it that is not on this computer.
+    pub fn frames_others(&self) -> bool {
+        self.guard.frames_others()
     }
 
     /// The address of the page shown, by what came: a script never changes its host.
@@ -725,8 +739,8 @@ struct Load {
     certificate: Cell<Option<CertificateWhy>>,
     /// That certificate with its host, where the user may go past it.
     refused: RefCell<Option<trust::Shown>>,
-    /// The user is asked for a log-in. The runtime ends the load meanwhile and begins another with
-    /// the answer.
+    /// The user is asked for a log-in to its address. The runtime ends the load meanwhile and
+    /// begins another with the answer.
     asks_login: Cell<bool>,
     /// The origin the user has given a user and a password for, until a page comes: asked again,
     /// they were wrong.
@@ -742,6 +756,13 @@ impl Load {
         self.stopped.set(false);
         self.certificate.set(None);
         self.refused.take();
+    }
+
+    /// Whether `url` is asked for as its page, on its way to `goes_to`, and not by that page. No
+    /// request has the `#` of an address.
+    fn is_for(&self, url: &str, goes_to: &str) -> bool {
+        let bare = |url: &str| url.split('#').next().map(str::to_owned);
+        !self.shows.get() && bare(url) == bare(goes_to)
     }
 
     /// It is one of a file. Whether its end was told already, as something else: the runtime says
@@ -1061,7 +1082,7 @@ mod tests {
     #[test]
     fn a_profile_loads_nothing_ahead() {
         let folder = tempfile::tempdir().expect("a folder");
-        let profile = folder.path().join("EBWebView").join("WV2Profile_browser-feeds");
+        let profile = profile_folder(folder.path(), "browser-feeds");
         let file = profile.join("Preferences");
         let read = || -> Value {
             serde_json::from_slice(&std::fs::read(&file).expect("the file")).expect("its settings")
@@ -1076,6 +1097,34 @@ mod tests {
         std::fs::write(&file, "{").expect("a broken one");
         assert!(load_nothing_ahead(folder.path(), &Store::Shared).is_err());
         assert_eq!(std::fs::read(&file).expect("left alone"), b"{");
+    }
+
+    /// The old profile of claude.ai goes whole, by the name the runtime gives its folder.
+    #[test]
+    fn the_old_log_in_to_claude_is_deleted() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let profiles = folder.path().join("EBWebView");
+        let (old, kept) =
+            (profiles.join("WV2Profile_browser-claude"), profiles.join("WV2Profile_browser-feeds"));
+        for profile in [&old, &kept] {
+            std::fs::create_dir_all(profile.join("Network")).expect("a profile");
+            std::fs::write(profile.join("Network").join("Cookies"), "a").expect("its cookies");
+        }
+        forget_claude(folder.path()).join().expect("no panic");
+        assert!(!old.exists() && kept.join("Network").join("Cookies").exists());
+        forget_claude(folder.path()).join().expect("nothing to do");
+    }
+
+    /// Only the page that loads is asked for as one: what its script asks for later is not.
+    #[test]
+    fn a_request_is_the_loads_until_its_page_is_there() {
+        let load = Load::default();
+        load.begins(1);
+        let page = "https://shop.example/a?b=c#top";
+        assert!(load.is_for("https://shop.example/a?b=c", page) && load.is_for(page, page));
+        assert!(!load.is_for("https://shop.example/api", page));
+        load.shows.set(true);
+        assert!(!load.is_for("https://shop.example/a?b=c", page));
     }
 
     #[test]

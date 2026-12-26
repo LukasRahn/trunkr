@@ -5,17 +5,18 @@ called `trunkr`, the launcher Trunkr.
 
 ## Build
 
-On Debian/Ubuntu with the app's Linux build dependencies, install the packaging tools:
+On Debian/Ubuntu, with Rust and the packages of the [README](../../README.md#build-from-source):
 
 ```sh
-sudo apt-get install build-essential python3 dpkg-dev
-cargo build --release --locked -p trunkr -p trunkr_askpass -p trunkr_holder
+sudo apt-get install python3 dpkg-dev
+cargo build --release --locked -p trunkr -p trunkr_askpass -p trunkr_holder --features trunkr/webkit
 bash ci/linux/package.sh 0.0.0 "${CARGO_TARGET_DIR:-target}/release" target/linux-package
 ```
 
 Use the app version from `crates/app/Cargo.toml` (currently `0.0.0`). All three release binaries
 are required. The script supports native `amd64` and `arm64` hosts and rejects mismatched ELF
-binaries. It needs no root privileges. Only the binaries and the explicit desktop, icon, licence and
+binaries. The feature `webkit` is the browser panes; a build without it has none and needs no WebKit.
+The script needs no root privileges. Only the binaries and the explicit desktop, icon, licence and
 copyright resources are packaged; no build directory, source tree or developer configuration.
 
 Linked library requirements, including minimum versions, come from `dpkg-shlibdeps`. Graphics
@@ -24,6 +25,16 @@ pane's sandbox (`bubblewrap`, `xdg-dbus-proxy`; without them there is no browser
 additional runtime dependencies. The package targets the distribution used to build it; a build
 on a newer distribution is not promised to run on an older one. A working Vulkan driver is also
 required (e.g. the distribution's Mesa Vulkan package or the GPU vendor's driver).
+
+## Wayland
+
+Trunkr runs in a Wayland session as it is, and draws the window's buttons and edges itself where
+the desktop draws none (GNOME). Its browser panes need X11: there, start it through XWayland to
+have them.
+
+```sh
+WAYLAND_DISPLAY= trunkr
+```
 
 ## Install and remove
 
@@ -97,5 +108,6 @@ or touch a user's configuration.
 
 ## Not checked yet
 
-- A real desktop: X11 and Wayland sessions, and distributions with their graphics drivers.
+- A real desktop with its graphics driver. It was run with Mesa's software driver only: on X11
+  with Openbox, and on Wayland in Weston, which draws no frame around a window.
 - KWallet on a real Plasma desktop (the code follows Chromium's names there).

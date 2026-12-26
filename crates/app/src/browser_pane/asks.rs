@@ -35,6 +35,8 @@ pub(super) struct Asking {
     up: Option<(AskId, Instant)>,
     /// The user refused a visit inward: the page asks no more by itself until the next one.
     no_visits: bool,
+    /// The same of a log-in.
+    no_logins: bool,
     /// The card's keys.
     focus: FocusHandle,
     /// The fields of a card that has some, gone with it.
@@ -49,6 +51,7 @@ impl Asking {
             dialogs: DialogRun::default(),
             up: None,
             no_visits: false,
+            no_logins: false,
             focus: cx.focus_handle(),
             fields: Vec::new(),
             _submits: Vec::new(),
@@ -113,7 +116,7 @@ impl BrowserPane {
         &mut self,
         id: AskId,
         ask: Ask,
-        clicked: bool,
+        by_user: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -122,8 +125,9 @@ impl BrowserPane {
             Ask::Permission { .. } => self.permitted(&ask, cx),
             // A script waits in it, and nobody sees it there.
             Ask::Dialog { .. } => (self.hidden || !self.asking.dialogs.shows(now)).then_some(false),
-            Ask::Inward { .. } => (!clicked && self.asking.no_visits).then_some(false),
-            Ask::External { .. } | Ask::Login { .. } => None,
+            Ask::Inward { .. } => (!by_user && self.asking.no_visits).then_some(false),
+            Ask::Login { .. } => (!by_user && self.asking.no_logins).then_some(false),
+            Ask::External { .. } => None,
         };
         if let Some(yes) = settled {
             return self.tell(vec![id], if yes { Answer::Yes } else { Answer::No });
@@ -135,15 +139,27 @@ impl BrowserPane {
         if self.asking.queue.front_id() != was {
             self.next_ask(window, cx);
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(ASK_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                let late = this.asking.queue.expired(Instant::now());
-                this.tell(late, Answer::No);
-                cx.notify();
-            });
+            let _ = this.update_in(cx, |this, window, cx| this.let_go(Instant::now(), window, cx));
         })
         .detach();
+        cx.notify();
+    }
+
+    /// What nobody has answered by `now` is a no.
+    pub(super) fn let_go(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.asking.queue.front_id();
+        let late = self.asking.queue.expired(now);
+        self.tell(late, Answer::No);
+        if self.asking.queue.front_id() != was {
+            // The card goes, and the keys with it.
+            if self.asking.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            self.next_ask(window, cx);
+            self.keys_to_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -218,7 +234,14 @@ impl BrowserPane {
                 true => self.popup_goes(to),
                 false => self.go(to.clone(), None, window, cx),
             },
-            Ask::Inward { .. } => self.asking.no_visits = true,
+            Ask::Inward { .. } => {
+                self.asking.no_visits = true;
+                self.no_to(|ask| matches!(ask, Ask::Inward { .. }));
+            }
+            Ask::Login { .. } if !yes => {
+                self.asking.no_logins = true;
+                self.no_to(|ask| matches!(ask, Ask::Login { .. }));
+            }
             Ask::External { url, .. } if yes => {
                 if let Some(url) = external_url(url) {
                     cx.open_url(&url);
@@ -237,6 +260,12 @@ impl BrowserPane {
         cx.notify();
     }
 
+    /// The no the user has just said goes for all of its `kind` that wait.
+    fn no_to(&mut self, kind: impl Fn(&Ask) -> bool) {
+        let ids = self.asking.queue.refused(kind);
+        self.tell(ids, Answer::No);
+    }
+
     /// No to everything the page still asks: it goes, or it is not there to see the answer.
     pub(super) fn no_to_all(&mut self, cx: &mut Context<Self>) {
         let ids = self.asking.queue.drain();
@@ -247,11 +276,12 @@ impl BrowserPane {
         cx.notify();
     }
 
-    /// Another page: its dialogs and its visits are its own.
+    /// Another page: its dialogs, its visits and its log-ins are its own.
     #[cfg_attr(not(page), allow(dead_code))]
     pub(super) fn new_page_asks(&mut self) {
         self.asking.dialogs = DialogRun::default();
         self.asking.no_visits = false;
+        self.asking.no_logins = false;
         self.refused = Default::default();
     }
 
@@ -343,8 +373,11 @@ impl BrowserPane {
             .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
             .font_family(ui_font())
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let mut fields = this.asking.fields.iter();
                 match e.keystroke.key.as_str() {
                     "escape" => this.decide(false, window, cx),
+                    // The field has said it already ([`Self::next_ask`]).
+                    "enter" if fields.any(|f| f.focus_handle(cx).is_focused(window)) => {}
                     "enter" => this.decide(true, window, cx),
                     _ => return,
                 }
@@ -395,5 +428,109 @@ impl BrowserPane {
                 )
                 .child(plain_font(card)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{alert, camera, drawn_wide, narrow_pane};
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use trunkr_core::browser_pane::Device;
+
+    /// A log-in the user cancelled is not asked for again by the page's scripts, nor are those that
+    /// wait behind it; the page that loads next asks again.
+    #[gpui::test]
+    fn a_cancelled_log_in_is_not_asked_for_again(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let login = |realm: &str| Ask::Login {
+            origin: "http://localhost:5173".into(),
+            realm: realm.into(),
+            again: false,
+        };
+        pane.update_in(cx, |p, window, cx| {
+            p.on_ask(AskId(1), login("a"), false, window, cx);
+            p.on_ask(AskId(2), login("b"), false, window, cx);
+            p.on_ask(AskId(3), alert("Saved"), false, window, cx);
+            p.decide(false, window, cx);
+            assert_eq!(p.answered, [1, 2].map(|id| (AskId(id), false)));
+            assert!(matches!(p.asking.front(), Some(Ask::Dialog { .. })), "another question");
+            p.no_to_all(cx);
+            p.answered.clear();
+            p.on_ask(AskId(4), login("c"), false, window, cx);
+            assert_eq!(p.answered, [(AskId(4), false)]);
+            p.on_ask(AskId(5), login("d"), true, window, cx);
+            assert!(p.asking.has_card(), "the page that loads wants one");
+            p.no_to_all(cx);
+            p.new_page_asks();
+            p.on_ask(AskId(6), login("c"), false, window, cx);
+            assert!(p.asking.has_card(), "another page");
+        });
+    }
+
+    /// Block is for every address the page wants to go to on this computer.
+    #[gpui::test]
+    fn a_blocked_visit_blocks_those_that_wait(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        pane.update_in(cx, |p, window, cx| {
+            for id in 1..4 {
+                let to = format!("http://localhost:3000/{id}");
+                let ask = Ask::Inward { from: "https://evil.example/".into(), to };
+                p.on_ask(AskId(id), ask, false, window, cx);
+            }
+            p.decide(false, window, cx);
+            assert_eq!(p.answered, [1, 2, 3].map(|id| (AskId(id), false)));
+            assert!(p.asking.front().is_none());
+        });
+    }
+
+    /// The card behind a question that ran out has its own fields, and what was typed into the one
+    /// before goes to nobody.
+    #[gpui::test]
+    fn a_question_that_ran_out_leaves_the_next_its_own_fields(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let local = "http://localhost:5173";
+        let moment = || std::thread::sleep(Duration::from_millis(5));
+        let first_two = |first: Ask, second: Ask, cx: &mut VisualTestContext| {
+            pane.update_in(cx, |p, window, cx| {
+                p.answered.clear();
+                window.focus(&p.focus, cx);
+                p.on_ask(AskId(1), first, false, window, cx);
+                moment();
+                let late = Instant::now() + trunkr_core::page_asks::ASK_FOR;
+                moment();
+                p.on_ask(AskId(2), second, false, window, cx);
+                late
+            })
+        };
+        let login = Ask::Login { origin: local.into(), realm: String::new(), again: false };
+        let late = first_two(camera("https://example.com"), login.clone(), cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.let_go(late, window, cx);
+            assert_eq!(p.answered, [(AskId(1), false)]);
+            assert_eq!(p.asking.fields.len(), 2);
+            assert!(p.asking.fields[0].focus_handle(cx).is_focused(window));
+            p.no_to_all(cx);
+        });
+        let kind = DialogKind::Prompt("Summer".into());
+        let prompt = Ask::Dialog { origin: local.into(), kind, text: "Name".into() };
+        let late = first_two(login, prompt, cx);
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_input("mara");
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.asking.fields[0].read(cx).text(cx), "mara");
+            p.let_go(late, window, cx);
+            let [field] = &p.asking.fields[..] else { panic!("the prompt has one field") };
+            assert_eq!(field.read(cx).text(cx), "Summer");
+            assert!(field.focus_handle(cx).is_focused(window), "the card before had the keys");
+        });
+        drawn_wide(&host, 900.0, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.let_go(late + Duration::from_secs(60), window, cx);
+            assert!(p.asking.fields.is_empty() && p.focus.is_focused(window));
+        });
     }
 }

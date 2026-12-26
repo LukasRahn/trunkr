@@ -1386,7 +1386,7 @@ impl Workspace {
         let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
         let named = match &ssh_label {
             Some(server) => server.clone().into(),
-            None => names::shell_name(kind, std::env::var("SHELL").ok().as_deref()),
+            None => names::shell_name(kind, || self.launcher.shell_spec(kind).file),
         };
         let shows_command = ssh_label.is_none() && kind != ShellKind::Wsl;
         view.update(cx, |view, _| view.goes_by_command(shows_command));
@@ -3052,6 +3052,7 @@ impl Render for Workspace {
         let content = self.with_settings(content);
         let root = trunkr_ui::window_root(content, &self.overlay)
             .capture_key_down(cx.listener(Self::way_back_key));
+        let ws = cx.weak_entity();
         self.with_hud(root, cx)
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
@@ -3066,7 +3067,9 @@ impl Render for Workspace {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))
             })
             // Last, so they lie over everything.
-            .children(crate::window_chrome::window_buttons(window, &t))
+            .children(crate::window_chrome::frame(window, &t, move |window, cx| {
+                ws.update(cx, |ws, cx| ws.should_close(window, cx)).unwrap_or(true)
+            }))
             .into_any_element()
     }
 }

@@ -7,6 +7,8 @@
 //! its title. That can change at any time, and two panes can be the same, so agents call a pane by
 //! its handle ([`Workspace::pane_handle`]).
 
+use std::path::PathBuf;
+
 use gpui::{App, Context, SharedString};
 use trunkr_core::agent_tools::title_pane_name;
 use trunkr_core::agents::{AGENTS, of_line};
@@ -22,12 +24,13 @@ use super::Workspace;
 /// How many former names of a pane its agents still find it by.
 const FORMER: usize = 8;
 
-/// A shell at rest, by the name it goes by. `login`: the user's own shell, where the kind leaves it
+/// A shell at rest, by the name it goes by. `own`: the user's own shell, where the kind leaves it
 /// to the system.
-pub(super) fn shell_name(kind: ShellKind, login: Option<&str>) -> SharedString {
-    let own = || login.and_then(|path| path.rsplit('/').next()).filter(|name| !name.is_empty());
+pub(super) fn shell_name(kind: ShellKind, own: impl FnOnce() -> PathBuf) -> SharedString {
     match kind {
-        ShellKind::System if !cfg!(windows) => own().unwrap_or("zsh").to_owned().into(),
+        ShellKind::System if !cfg!(windows) => {
+            own().file_name().unwrap_or_default().to_string_lossy().into_owned().into()
+        }
         ShellKind::System | ShellKind::Pwsh | ShellKind::Powershell => "PowerShell".into(),
         ShellKind::Cmd => "Command Prompt".into(),
         ShellKind::Wsl => "WSL".into(),

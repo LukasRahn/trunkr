@@ -10,7 +10,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-These are what CI runs. On a Mac without Xcode, build the helpers alone
+These are what CI runs. On Linux add `--features trunkr/webkit` to build, test and clippy for the
+browser panes; the packages it needs are in the README. On a Mac without Xcode, build the helpers alone
 (`-p trunkr_askpass -p trunkr_holder`) and the app with the features in the README: the
 workspace build compiles gpui's shaders with Xcode's `metal`.
 
