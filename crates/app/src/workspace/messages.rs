@@ -63,8 +63,9 @@ const BAR_LEAST: f32 = 200.0;
 const BAR_MOST: f32 = 480.0;
 /// The characters of a place's name that stand before what is said in the bell's list.
 const HOME_FITS: usize = 20;
-/// As little of the names before it as a line keeps.
-const PLACE_LEAST: f32 = 56.0;
+/// Names of so many characters a line never cuts, and as little of longer ones as it keeps.
+const PLACE_FITS: usize = 16;
+const PLACE_LEAST: f32 = 72.0;
 const BAR_GAP: f32 = 6.0;
 
 /// The pane a message is about.
@@ -711,6 +712,9 @@ impl Workspace {
         let cut = || div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis();
         let line = cut().child(join([if place.is_empty() { "" } else { ":" }, &line], " "));
         let place = (!place.is_empty()).then(|| {
+            if place.chars().count() <= PLACE_FITS {
+                return div().flex_none().whitespace_nowrap().child(place);
+            }
             // What its box has left over beside "…" is before it, not before the colon.
             let mut place = cut().min_w(px(PLACE_LEAST)).text_right().child(place);
             place.style().flex_shrink = Some(1000.0);
