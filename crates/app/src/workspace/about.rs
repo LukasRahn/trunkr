@@ -8,12 +8,13 @@ use gpui::{App, Context, Entity, Focusable, SharedString, Window, div, prelude::
 use trunkr_core::chrome::tokens;
 use trunkr_core::flags::Flags;
 use trunkr_core::workspace_about::{self, MAX_BYTES};
+use trunkr_pulse::bell::Target;
 use trunkr_ui::{
-    AreaLook, Choice, ChoiceKind, DialogOptions, MenuItem, TextArea, chrome, confirm, hsla,
-    open_dialog,
+    AreaLook, Choice, ChoiceKind, DialogOptions, MenuItem, TextArea, chrome, confirm, flash_result,
+    hsla, open_dialog,
 };
 
-use super::Workspace;
+use super::{Message, Workspace};
 use crate::config::AppConfig;
 
 /// The dialog's content: the field, and under it what is wrong with the text or a faint hint.
@@ -74,6 +75,31 @@ impl Workspace {
         Some(MenuItem::item("About\u{2026}", move |window, cx| {
             let _ = this.update(cx, |_, cx| ask_about(&id, window, cx));
         }))
+    }
+
+    /// An agent saved `text` as the About of `id` (`name`), over `before`. Every agent started there
+    /// from now on hears it, so the user is told: a click shows the About, and Undo brings `before`
+    /// back while it is still what that agent saved.
+    pub(super) fn say_about_changed(
+        &mut self,
+        id: String,
+        name: String,
+        before: Option<String>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let of = id.clone();
+        let undo = move |_: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+            let still = config.and_then(|c| workspace_about::text(c, &of)) == Some(text.as_str());
+            if still {
+                save_about(&of, before.as_deref().unwrap_or_default(), cx);
+            }
+            let said = if still { Ok("Undone") } else { Err("Not undone: it changed since") };
+            flash_result(window, cx, said);
+        };
+        let said = Message::news(name, "An agent changed its About").at(Target::About(id));
+        self.say(said.action("Undo", undo), cx);
     }
 }
 
