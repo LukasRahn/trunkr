@@ -28,7 +28,7 @@ use trunkr_ui::{
 };
 
 use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, ask_conflict};
+use crate::editor_dialogs::{Conflict, ask_over};
 use crate::find_bar::{FindPress, find_bar};
 use crate::icons;
 use crate::theme::ActiveTheme;
@@ -91,6 +91,8 @@ struct Open {
     stamp: FileStamp,
     /// The text as last read or saved, as the editor holds it.
     saved: SharedString,
+    /// What the last save sent, where it broke off: the file may have a part of it.
+    cut_off: Option<String>,
 }
 
 /// What a write came to.
@@ -194,7 +196,8 @@ impl FileDoc {
         let lang = Lang::for_path(&path);
         let FileText { eol, stamp, mixed_eol, .. } = file;
         let files = files.into();
-        self.open = Some(Open { files, path, lang, eol, mixed_eol, bom, stamp, saved });
+        let cut_off = None;
+        self.open = Some(Open { files, path, lang, eol, mixed_eol, bom, stamp, saved, cut_off });
         self.problem.clear();
         self.opened += 1;
         self.dirty = false;
@@ -303,6 +306,7 @@ impl FileDoc {
             open.bom = bom;
             open.stamp = file.stamp;
             open.saved = saved;
+            open.cut_off = None;
         }
         self.dirty = false;
         self.colour(cx);
@@ -310,7 +314,8 @@ impl FileDoc {
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).content();
-        self.dirty = self.open.as_ref().is_some_and(|o| o.saved != text);
+        // Half a save on the server is not what was read, whatever the text is by now.
+        self.dirty = self.open.as_ref().is_some_and(|o| o.saved != text || o.cut_off.is_some());
         self.colour(cx);
     }
 
@@ -341,18 +346,28 @@ impl FileDoc {
         let (files, path, eol) = (open.files.clone(), open.path.clone(), open.eol);
         let expect = expect.unwrap_or(SaveExpect::Stamp(open.stamp));
         let content = if open.bom { format!("{BOM}{text}") } else { text.to_string() };
-        let opened = self.opened;
+        let (opened, cut_off) = (self.opened, open.cut_off.clone());
         self.saving = true;
         self.problem.clear();
         cx.notify();
-        let written = cx
-            .background_executor()
-            .spawn(async move { files.write(&path, &content, eol, expect) });
+        let written = cx.background_executor().spawn(async move {
+            // What came of a save that broke off is the user's own: this one goes over it.
+            let left = cut_off.filter(|_| expect != SaveExpect::Overwrite);
+            let left = left.and_then(|sent| files.left_of(&path, &sent, eol));
+            let expect = left.map_or(expect, SaveExpect::Stamp);
+            (files.write(&path, &content, eol, expect), content)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let written = written.await;
+            let (written, content) = written.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 let same = this.opened == opened;
+                if let (true, Err(FileError::CutOff(_)), Some(open)) =
+                    (same, &written, &mut this.open)
+                {
+                    open.cut_off = Some(content);
+                    this.dirty = true;
+                }
                 let done = written.map(|stamp| {
                     // Closed or another file shown meanwhile: the write still happened, but
                     // what is shown now is not what it wrote.
@@ -360,6 +375,7 @@ impl FileDoc {
                         open.stamp = stamp;
                         open.mixed_eol = false;
                         open.saved = text.clone();
+                        open.cut_off = None;
                         this.dirty = this.input.read(cx).content() != text.as_str();
                     }
                 });
@@ -443,8 +459,9 @@ impl FileDoc {
 
     fn ask_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path().unwrap_or_default().to_owned();
+        let cut_off = self.open.as_ref().is_some_and(|open| open.cut_off.is_some());
         let this = cx.weak_entity();
-        ask_conflict(&visible_name(&path), window, cx, move |choice, window, cx| {
+        ask_over(&visible_name(&path), cut_off, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |doc, cx| doc.resolve(choice, &path, window, cx));
         });
     }
@@ -909,6 +926,42 @@ mod doc_tests {
         cx.run_until_parked();
         assert_eq!(problem(cx), None);
         assert!(!cx.update(|_, cx| doc.read(cx).is_dirty()));
+    }
+
+    /// A save that lost its connection left a stump on the server. The next one goes over it with no
+    /// question, and over nobody else's text.
+    #[gpui::test]
+    fn a_save_goes_over_what_the_last_one_left_half_written(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("one\n", cx);
+        let file = dir.path().join("a.txt");
+        let root = dir.path().to_str().unwrap().to_owned();
+        let there = Files::There { fs: std::sync::Arc::new(trunkr_sftp::LocalFs::default()), root };
+        cx.update(|_, cx| {
+            doc.update(cx, |d, cx| {
+                d.go_over(there, cx);
+                d.open.as_mut().unwrap().cut_off = Some("long one\n".into());
+                // Back at the text as it was read: the stump is still there.
+                d.type_text("x", cx);
+                d.input.update(cx, |input, cx| input.set_text("one\n", cx));
+                d.edited(cx);
+                assert!(d.is_dirty() && d.clean_file().is_none());
+                d.type_text("my ", cx);
+            })
+        });
+        let save = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| doc.update(cx, |d, cx| d.save(window, cx)));
+            cx.run_until_parked();
+            std::fs::read_to_string(&file).unwrap()
+        };
+        std::fs::write(&file, "theirs\n").unwrap();
+        assert_eq!(save(cx), "theirs\n", "somebody else's text");
+        assert!(cx.update(|_, cx| doc.read(cx).is_dirty()));
+        std::fs::write(&file, "long").unwrap();
+        assert_eq!(save(cx), "one\nmy ");
+        cx.update(|_, cx| {
+            let d = doc.read(cx);
+            assert!(!d.is_dirty() && d.open.as_ref().unwrap().cut_off.is_none());
+        });
     }
 
     /// A continuation for `save_then` and whether it ran.
