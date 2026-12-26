@@ -185,6 +185,39 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     assert!(began.elapsed() < Duration::from_secs(40), "none ran its minute");
 }
 
+/// A hook, or an ssh it waits for, is another process than git: it ends with it. Not with Git's `sh`
+/// on Windows, whose groups end at a program of Windows' own.
+#[cfg(unix)]
+#[test]
+fn what_a_program_started_ends_with_it() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let run = start(&tools, tmp.path());
+    let late = out.path().join("late");
+    let hook = format!("alias.w=!sh -c 'sleep 3; echo x >\"{}\"'; true", there(&late));
+    let began = Instant::now();
+    let limit = Duration::from_millis(500);
+    let w = ["-c", &hook, "w"];
+    assert_eq!(run.run(&Request { limit, ..ask(&w, "/") }), Err(Failed::TimedOut));
+    assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+    thread::sleep(Duration::from_secs(5).saturating_sub(began.elapsed()));
+    assert!(!late.exists(), "it ran on");
+}
+
+/// What a program leaves running (`git maintenance`) writes into no answer after its own.
+#[test]
+fn an_answer_has_nothing_of_what_ran_before() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let run = start(&tools, tmp.path());
+    let leaves = ["-c", "alias.w=!(sleep 1; echo late; echo late >&2) & echo now", "w"];
+    assert_eq!(said(run.run(&ask(&leaves, "/"))), "now\n");
+    let next = ["-c", "alias.w=!sleep 2; echo next", "w"];
+    let out = run.run(&ask(&next, "/")).unwrap();
+    assert_eq!((out.stdout, out.stderr), (b"next\n".to_vec(), Vec::new()));
+}
+
 #[test]
 fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     let Some(tools) = tools() else { return };

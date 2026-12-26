@@ -25,22 +25,27 @@ d=$(mktemp -d 2>/dev/null) || d=$(mktemp -d /tmp/trunkr.XXXXXX 2>/dev/null) || {
 trap 'rm -rf "$d"' EXIT
 trap 'exit 1' HUP INT PIPE TERM
 
+# What puts a program into a group of its own. Without it the shell does, where it can.
+o=
+command -v setsid >/dev/null 2>&1 && o=setsid
+
 # The word $1 as it was, into v. The `_` at its end keeps a line break there.
 word() {
   v=$(printf %b_ "${1#_}")
   v=${v%_}
 }
 
-# Ends the program that runs: git takes its locks back on the first signal.
+# Ends the program that runs with all it started (a hook, an ssh): git takes its locks back on the
+# first signal. Where there is no such group it is the program alone.
 end() {
   [ -s "$d/pid" ] || return
   read -r q <"$d/pid"
-  kill "$q"
+  kill -TERM "-$q" || kill -TERM "$q"
   for v in 1 2 3; do
-    kill -0 "$q" || return
+    kill -0 "-$q" || kill -0 "$q" || return
     sleep 1
   done
-  kill -9 "$q"
+  kill -9 "-$q" || kill -9 "$q"
 }
 
 # One request: number, most bytes to send, whether the end of them, stdin or `-`, folder, program,
@@ -49,7 +54,8 @@ end() {
 job() {
   n=$1 m=$2 t=$3 i=$4 f=$5 g=$6 e=$7
   shift 7
-  [ -d "$d" ] || mkdir -m 700 "$d"
+  # What an ended one left running still has the files of its own time.
+  rm -f "$d/in" "$d/out" "$d/err"
   case $i in
     -) i=/dev/null ;;
     *)
@@ -87,7 +93,7 @@ job() {
           *) q="$q command -v $v >/dev/null 2>&1 && echo $v;" ;;
         esac
       done
-      "${SHELL:-sh}" -lic "echo trunkr-agents; $q echo trunkr-agents-end" <"$i" >"$d/out" 2>"$d/err" &
+      set -- "${SHELL:-sh}" -lic "echo trunkr-agents; $q echo trunkr-agents-end"
       ;;
     git|gh|tmux)
       case $(command -v "$g") in
@@ -98,11 +104,14 @@ job() {
           ;;
       esac
       [ "$g" = gh ] && unset @GH@
-      "$g" "$@" <"$i" >"$d/out" 2>"$d/err" &
+      set -- "$g" "$@"
       ;;
     *) return ;;
   esac
+  [ "$o" ] || set -m 2>/dev/null
+  $o "$@" <"$i" >"$d/out" 2>"$d/err" &
   p=$!
+  [ "$o" ] || set +m
   echo "$p" >"$d/pid"
   wait "$p"
   c=$?
