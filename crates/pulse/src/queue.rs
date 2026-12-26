@@ -187,22 +187,19 @@ fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
 }
 
 /// The same on Windows, where two that delete a file at once are both told that they did: here only
-/// one can open it to delete it, which happens as it is closed. The app may read it meanwhile.
+/// one can open it to delete it, which happens as it is closed. It can still be read meanwhile. Of a
+/// link the link goes, never the file it names.
 #[cfg(windows)]
 fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
-    use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ};
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ,
+        DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
     let mut open = fs::OpenOptions::new();
     open.access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ);
-    match open.custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(file) {
-        Ok(mut file) => {
-            let mut text = Vec::new();
-            file.read_to_end(&mut text).ok().map(|_| Some(text))
-        }
+    match open.custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).open(file) {
+        Ok(_ours) => Some(fs::read(file).ok()),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => None,
         Err(_) => Some(None),
     }
@@ -275,6 +272,27 @@ mod tests {
         for bad in ["", "..", "a/b", "a\\b", "a.b", long.as_str()] {
             assert_eq!(pane_dir(root, bad), None, "{bad}");
         }
+    }
+
+    /// A link in the queue goes, the file it names stays.
+    #[test]
+    fn a_link_takes_no_file_along() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        let root = tempfile::tempdir().unwrap();
+        let (dir, notes) = (root.path().join("p1"), root.path().join("notes.txt"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(&notes, "my notes").unwrap();
+        let link = dir.join(next_entry_name(&[], "abcdef"));
+        // Windows lets a user make links only in developer mode.
+        if symlink(&notes, &link).is_err() && cfg!(windows) {
+            return;
+        }
+        assert_eq!(take(&dir).as_deref(), Some("my notes"));
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(&notes).unwrap(), b"my notes");
     }
 
     /// Every event has a process of its own, and two can come at the same moment.
