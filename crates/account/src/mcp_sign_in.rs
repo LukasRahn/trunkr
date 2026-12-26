@@ -165,6 +165,20 @@ fn document(url: &str) -> Result<Option<Value>, String> {
     Ok(there.then(|| heard.json()).filter(Value::is_object))
 }
 
+/// The first document at one of `addresses`; `None`: there is none. An error: none was found, and one
+/// of them may have it in a while.
+fn first_document(addresses: impl IntoIterator<Item = String>) -> Result<Option<Value>, String> {
+    let mut none = Ok(None);
+    for from in addresses {
+        match document(&from) {
+            Ok(None) => {}
+            Ok(found) => return Ok(found),
+            later => none = later,
+        }
+    }
+    none
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
@@ -249,13 +263,14 @@ pub fn discover(url: &str) -> Result<Option<Offer>, String> {
     let known = "/.well-known/oauth-protected-resource";
     let path = at.path().trim_end_matches('/');
     let beside = [format!("{place}{known}{path}"), format!("{place}{known}")];
-    let mut server = None;
-    for from in named.into_iter().chain(beside) {
-        server = document(&from)?;
-        if server.is_some() {
-            break;
-        }
-    }
+    let names = named.is_some();
+    let server = first_document(named.into_iter().chain(beside));
+    let doors_here = match &server {
+        // Some that are older than these documents have an error for every path they do not know.
+        Err(_) if !open && !names => doors(&place, near).unwrap_or_default(),
+        _ => None,
+    };
+    let server = if doors_here.is_some() { None } else { server? };
     // One that greets everybody may want a sign-in for its tools, and says so there.
     if open && server.is_none() {
         return Ok(None);
@@ -270,7 +285,10 @@ pub fn discover(url: &str) -> Result<Option<Offer>, String> {
         None => (at.to_string(), None),
     };
     let issuer = issuer.unwrap_or(place);
-    let doors = doors(&issuer, near)?.ok_or(ITSELF)?;
+    let doors = match doors_here {
+        Some(doors) => doors,
+        None => doors(&issuer, near)?.ok_or(ITSELF)?,
+    };
     let door = |name: &str| text(&doors, name).map(|to| safe(to, near)).transpose();
 
     let (Some(page), Some(token)) = (door("authorization_endpoint")?, door("token_endpoint")?)
@@ -323,13 +341,12 @@ fn doors(issuer: &str, near: Reach) -> Result<Option<Value>, String> {
     if !path.is_empty() {
         from.push(format!("{place}{path}{openid}"));
     }
-    for from in from {
-        if let Some(doors) = document(&from)? {
-            let own = text(&doors, "issuer").is_some_and(|own| same_issuer(own, issuer));
-            return if own { Ok(Some(doors)) } else { Err(OTHER_ISSUER.into()) };
-        }
+    let doors = first_document(from)?;
+    let own = |doors: &Value| text(doors, "issuer").is_some_and(|own| same_issuer(own, issuer));
+    if doors.as_ref().is_some_and(|doors| !own(doors)) {
+        return Err(OTHER_ISSUER.into());
     }
-    Ok(None)
+    Ok(doors)
 }
 
 /// Two spellings of one: some end theirs with a slash in one place and not in the other.
@@ -504,6 +521,9 @@ impl Attempt {
         let tokens =
             ask_token(&self.offer.token, &self.client, &fields).map_err(|no| match no {
                 No::Answer => format!("{} can't be reached", host(&self.offer.token)),
+                No::Refused(status) => {
+                    format!("{} refused (HTTP {status})", host(&self.offer.token))
+                }
                 No::Grant | No::Client => NOT_FINISHED.to_owned(),
             })?;
         Ok(SignIn {
@@ -564,6 +584,9 @@ impl Tokens {
 enum No {
     /// No answer, or none that says anything.
     Answer,
+    /// A refusal with this HTTP status that does not say what for: nothing it was shown is over by
+    /// that.
+    Refused(u16),
     /// What was shown for it does not count (any more).
     Grant,
     /// The sign-in does not know this app (any more).
@@ -593,14 +616,15 @@ fn ask_token(url: &str, client: &Client, fields: &[(&str, &str)]) -> Result<Toke
     let (fields, own) = signed(client, fields);
     let heard = send(url, &With::Form(&fields, own), 0);
     let heard = heard.filter(|heard| !passing(heard.status())).ok_or(No::Answer)?;
-    let given = (200..300).contains(&heard.status());
+    let status = heard.status();
+    let given = (200..300).contains(&status);
     let said = heard.json();
     match text(&said, "error") {
         Some("temporarily_unavailable" | "server_error" | "slow_down") => Err(No::Answer),
         Some("invalid_client" | "unauthorized_client") => Err(No::Client),
         Some(_) => Err(No::Grant),
         None if given => tokens(&said).ok_or(No::Answer),
-        None => Err(No::Answer),
+        None => Err(No::Refused(status)),
     }
 }
 

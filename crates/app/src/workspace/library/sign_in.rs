@@ -1,6 +1,6 @@
 //! Signing in to a server at an address: what it wants is asked first, the card says who wants the
-//! user to sign in where, and only on their click the browser opens there. The card goes once the
-//! sign-in is kept, and the server's row says the rest.
+//! user to sign in, and where else that is, and only on their click the browser opens there. The card
+//! goes once the sign-in is kept, and the server's row says the rest.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -160,12 +160,7 @@ impl SignInCard {
         let server = host(&self.server.line());
         match &self.step {
             Step::Asking => (format!("Asking {server}\u{2026}"), false),
-            Step::Agree(offer) => {
-                // Where the browser goes, unless that is the server itself.
-                let with = Some(offer.host()).filter(|at| *at != server);
-                let with = with.map(|at| format!(" with {at}")).unwrap_or_default();
-                (format!("{server} wants you to sign in{with}."), false)
-            }
+            Step::Agree(offer) => (agree_line(&server, &offer.host()), false),
             Step::Opening => ("Opening your browser\u{2026}".into(), false),
             Step::Away(_) => ("Finish in your browser".into(), false),
             Step::Over(why) => (why.clone(), why != ITSELF),
@@ -220,6 +215,15 @@ impl Render for SignInCard {
             .gap(px(tokens::SPACE_LG))
             .child(line)
             .child(self.buttons(cx))
+    }
+}
+
+/// What the user agrees to when `server` has them sign in at `at`. A server names any place it likes
+/// for that, and the page there speaks of Trunkr alone: who can act there afterwards is said here.
+pub(super) fn agree_line(server: &str, at: &str) -> String {
+    match server == at {
+        true => format!("{server} wants you to sign in."),
+        false => format!("{server} gets what you allow at {at}."),
     }
 }
 
