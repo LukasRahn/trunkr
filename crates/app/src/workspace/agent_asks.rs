@@ -85,7 +85,7 @@ pub(super) fn add_to_codex() -> Result<(bool, String), String> {
     Ok((written.changed, written.file.display().to_string()))
 }
 
-/// The card's width: the update notice's.
+/// The card's width at its pane: the update notice's. In the stack it is a message's.
 const CARD_WIDTH: f32 = 268.0;
 /// The least room a row's label takes (#740), so the values of Host, User and Key file start in one
 /// column.
@@ -93,7 +93,7 @@ const LABEL_WIDTH: f32 = 60.0;
 /// Room left of and below the cards for their shadow (`SHADOW_POPOVER`), inside the scroll area.
 const SHADOW_ROOM: f32 = 72.0;
 /// How far the stack at the top right reaches into the window, without its shadow's room.
-const STACK_WIDTH: f32 = CARD_WIDTH + 12.0 + GUTTER;
+const STACK_WIDTH: f32 = super::messages::WIDTH + 12.0 + GUTTER;
 /// The least height a card has in the stack for its text to scroll in, in however low a window.
 const MIN_STACKED: f32 = 200.0;
 /// Between a card at its pane (#557) and the pane's frame.
@@ -1804,10 +1804,12 @@ impl Workspace {
         self.asks.iter().any(|a| a.pane == pane && !a.seen.borrow().whole())
     }
 
-    /// Who a card in the stack is from: its pane ("From …"), and while another tab is on screen the
-    /// project and the tab it is in ("in Shop \u{b7} Cart", #557).
+    /// Who a card in the stack is from: its pane ("From …"), and while another tab, a page or
+    /// Settings is on screen the project and the tab it is in ("in Shop \u{b7} Cart", #557).
     fn ask_from(&self, ask: &AgentAsk, cx: &App) -> (String, Option<String>) {
-        let tab = self.tabs.tab_of(ask.pane).filter(|&tab| tab != self.tabs.active_index());
+        let covered = self.page.is_some() || self.open.settings.is_some();
+        let here = |&tab: &usize| tab == self.tabs.active_index() && !covered;
+        let tab = self.tabs.tab_of(ask.pane).filter(|tab| !here(tab));
         // As the sidebar names it (#976).
         let tab = tab.map(|tab| visible_name(&self.tab_label(tab, cx)));
         // A pane's name can be an agent's: shown as it is.
@@ -3969,6 +3971,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let pane = ask.pane;
+        let width = if from.is_some() { super::messages::WIDTH } else { CARD_WIDTH };
         // #815: a question for a yes keeps the base theme's colours under a theme file.
         let base = crate::theme::asking_chrome(cx);
         let t = &base;
@@ -4110,7 +4113,7 @@ impl Workspace {
             // A press never moves the keyboard here: it stays where the user types, and no key
             // can press a button afterwards. The click still answers.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
-            .w(px(CARD_WIDTH))
+            .w(px(width))
             .px(px(16.0))
             .py(px(14.0))
             .bg(hsla(t.bg_elev))
@@ -4257,7 +4260,8 @@ impl Workspace {
         // The first in the column at the top right, over the messages.
         let right = self.asks_right(window);
         let end = f32::from(window.viewport_size().width) - right;
-        let top = self.column_top(end - CARD_WIDTH - 12.0, end, window, cx) - super::messages::GAP;
+        let top = self.column_top(end - super::messages::WIDTH - 12.0, end, window, cx)
+            - super::messages::GAP;
         let height = window.viewport_size().height - px(top);
         // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
         // no click (the panes under it keep theirs), and the cards where they always were.
@@ -5485,6 +5489,7 @@ pub(super) mod tests {
             ws.open_settings(&super::super::settings::OpenSettings, window, cx)
         });
         assert!(!at_pane(&view, cx), "under Settings");
+        assert!(from(cx).1.is_some(), "its tab is not on screen");
         change(&view, cx, |ws, _, _| ws.open.settings = None);
         assert!(at_pane(&view, cx));
         change(&view, cx, |ws, window, cx| {

@@ -33,9 +33,11 @@ use crate::{find_bar, icons};
 
 /// A message's width and the least it takes beside the side panel, its room from the edge, and the
 /// one to what is over it.
-const WIDTH: f32 = 320.0;
+pub(super) const WIDTH: f32 = 320.0;
 const LEAST: f32 = 220.0;
 const EDGE: f32 = 12.0;
+/// How far from the window's right edge they stand: [`EDGE`] from that of the panes.
+const RIGHT: f32 = 8.0 + EDGE;
 pub(super) const GAP: f32 = Column::GAP;
 /// How high the head of a document over the panes is, with its buttons.
 const DOC_HEAD: f32 = 40.0;
@@ -64,14 +66,12 @@ pub struct Message {
     target: Target,
     action: Option<(&'static str, Run)>,
     key: Option<&'static str>,
-    /// The bell counts what it is about already.
-    counted: bool,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
-        Message { kind, title, line, target: Target::None, action: None, key: None, counted: false }
+        Message { kind, title, line, target: Target::None, action: None, key: None }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -80,6 +80,16 @@ impl Message {
 
     pub fn failed(title: impl Into<String>, line: impl Into<String>) -> Self {
         Self::new(Kind::Failed, title, line)
+    }
+
+    /// Pane `id` needs the user. It stands in the bell for as long as that lasts, not in its news.
+    pub(super) fn waits(id: PaneId, title: impl Into<String>, line: impl Into<String>) -> Self {
+        Self::new(Kind::NeedsYou, title, line).pane(id)
+    }
+
+    /// Its title and its line.
+    pub(super) fn words(&self) -> (String, String) {
+        (self.title.clone(), self.line.clone())
     }
 
     /// Where a click on it goes.
@@ -100,11 +110,6 @@ impl Message {
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         Message { action: Some((label, Rc::new(run))), ..self }
-    }
-
-    /// Its pane needs the user, who finds it among those in the bell: it is no news beside that.
-    pub(super) fn counted(self) -> Self {
-        Message { counted: true, ..self }
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
@@ -202,10 +207,14 @@ impl Workspace {
         let pane = pane_of(&m.target);
         let place = pane.map(|id| self.place_label(id, cx)).unwrap_or_default();
         let by_pane = pane.is_some_and(|id| *self.pane_label(id, cx) == *m.title);
-        let listed = m.kind != Kind::News || m.action.is_none() || m.target != Target::None;
-        let (bell, read) = (&mut self.messages.bell, m.counted);
+        let listed = match m.kind {
+            Kind::NeedsYou => false,
+            Kind::News => m.action.is_none() || m.target != Target::None,
+            Kind::Done | Kind::Failed => true,
+        };
+        let bell = &mut self.messages.bell;
         let entry = listed
-            .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, read, now));
+            .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, false, now));
         entry.filter(|_| by_pane).into_iter().for_each(|entry| bell.goes_by_pane(entry));
         let mut card = Card::new(m.kind, m.target, &m.title, &m.line);
         card.by_pane = by_pane;
@@ -617,7 +626,7 @@ impl Workspace {
         let room = f32::from(panes.size.width) >= LEAST + 2.0 * EDGE;
         // The gutter alone is no panel, and a page or Settings has the whole width.
         let over = self.page.is_some() || self.open.settings.is_some();
-        if !over && room && beside > 2.0 * EDGE { beside + EDGE } else { EDGE }
+        if !over && room && beside > 2.0 * EDGE { beside + EDGE } else { RIGHT }
     }
 
     /// The same for the agents' questions, whose stack keeps the edge's room itself.
@@ -629,7 +638,7 @@ impl Workspace {
     /// where they are.
     fn messages_column(&self, window: &Window) -> (f32, f32) {
         let (width, right) = (f32::from(window.viewport_size().width), self.cards_right(window));
-        let wide = match right > EDGE {
+        let wide = match right > RIGHT {
             true => WIDTH.min(f32::from(self.panes_area().size.width) - 2.0 * EDGE),
             false => WIDTH,
         };
