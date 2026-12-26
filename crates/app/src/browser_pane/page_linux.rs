@@ -73,6 +73,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
 
+use super::data::delete_store;
 use super::guard::{
     Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run, Wish,
 };
@@ -354,7 +355,7 @@ impl Emptier {
 /// shared one now.
 pub fn forget_claude(folder: &Path) {
     let old = folder.join("claude");
-    std::thread::spawn(move || std::fs::remove_dir_all(old));
+    std::thread::spawn(move || delete_store(&old));
 }
 
 /// Where a page goes: the window's logical pixels and gpui's scale, and its zoom.

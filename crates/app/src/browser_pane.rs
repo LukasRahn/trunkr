@@ -599,7 +599,9 @@ impl BrowserPane {
             return Made::Off(NO_PARENT.into());
         };
         static OLDER: std::sync::Once = std::sync::Once::new();
-        OLDER.call_once(|| page::forget_claude(&folder));
+        OLDER.call_once(|| {
+            page::forget_claude(&folder);
+        });
         let (tx, rx) = async_channel::unbounded();
         let (known, loads) = (self.known.clone(), &self.loads);
         let chords = cx.try_global::<bar::PageKeys>().map(|keys| keys.chords.clone());

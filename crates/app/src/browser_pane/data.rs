@@ -47,6 +47,17 @@ pub fn forget(store: &Store, cx: &mut App) {
     asks::forget_permissions(store, cx);
 }
 
+/// Deletes the folder of a store no page is in any more. One that is gone already is fine.
+#[cfg(page)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(super) fn delete_store(folder: &std::path::Path) {
+    if let Err(e) = std::fs::remove_dir_all(folder)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("browser pane: an old store stays: {e}");
+    }
+}
+
 impl BrowserPane {
     /// The store a page of `url` in this pane is in.
     pub(super) fn store_for(&self, url: &str) -> Store {
