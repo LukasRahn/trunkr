@@ -26,11 +26,26 @@ pub enum Place {
     /// middle of its first line, `line` below its top, on the element's; with no room on either
     /// side, as `Beside`.
     Column { of: Bounds<Pixels>, column: Bounds<Pixels>, gap: f32, line: f32 },
-    /// A menu hanging off the button it was opened by (#674): below it if it fits, else above,
-    /// this edge on the button's.
+    /// A menu hanging off the button it was opened by (#674), or off the row a key asked for it in:
+    /// below it if it fits, else above, this edge on the button's; with room on neither side beside
+    /// it.
     Dropdown(Bounds<Pixels>, Align),
     /// A submenu: beside its `menu`, level with its `row` (right, else left).
     Submenu { menu: Bounds<Pixels>, row: Bounds<Pixels> },
+}
+
+/// The menu of a right-click.
+impl From<Point<Pixels>> for Place {
+    fn from(at: Point<Pixels>) -> Self {
+        Place::At(at)
+    }
+}
+
+/// The menu a key asked for in this row, which stays in view.
+impl From<Bounds<Pixels>> for Place {
+    fn from(row: Bounds<Pixels>) -> Self {
+        Place::Dropdown(row, Align::Left)
+    }
 }
 
 fn rect(b: Bounds<Pixels>) -> Rect {

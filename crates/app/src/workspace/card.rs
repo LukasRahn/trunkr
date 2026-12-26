@@ -628,8 +628,11 @@ impl Workspace {
         }
         let Some(spot) = self.drags.pane_bounds.get(&self.active) else { return };
         let (card, high) = (spot.bounds.get(), px(crate::theme::frame(cx).header_h));
-        let at = gpui::point(card.right() - high * 2.0, card.top() + high);
-        self.open_header_menu(self.active, at, window, cx);
+        let header = gpui::Bounds::new(card.origin, gpui::size(card.size.width, high));
+        let items = self.header_menu_items(self.active, header.bottom_right(), cx);
+        let under = (header, trunkr_ui::Align::Right);
+        trunkr_ui::open_dropdown_off(window, cx, MenuFamily::Floating, under, items);
+        self.note_header_menu(self.active, cx);
     }
 
     /// The pane's menu, under its More button or at a right-click on its header
@@ -643,7 +646,11 @@ impl Workspace {
     ) {
         let items = self.header_menu_items(pane, at, cx);
         open_dropdown(window, cx, MenuFamily::Floating, at, items);
-        // Its header in this window keeps its buttons while the menu is open.
+        self.note_header_menu(pane, cx);
+    }
+
+    /// `pane`'s header in this window keeps its buttons while its menu is open.
+    fn note_header_menu(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let open = self.overlay.read(cx).open_menu_id();
         let here = !self.detached.panes.contains_key(&pane);
         self.menu_of = open.filter(|_| here).map(|menu| (pane, menu));

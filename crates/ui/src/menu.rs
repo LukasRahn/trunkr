@@ -500,11 +500,11 @@ pub fn open_menu(
     window: &Window,
     cx: &mut App,
     family: MenuFamily,
-    at: Point<Pixels>,
+    at: impl Into<Place>,
     items: Vec<MenuItem>,
 ) {
     if let Some(host) = OverlayHost::for_window(window, cx) {
-        host.update(cx, |h, cx| h.open_menu(family, Place::At(at), items, cx));
+        host.update(cx, |h, cx| h.open_menu(family, at.into(), items, cx));
     }
 }
 

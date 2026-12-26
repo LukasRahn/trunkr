@@ -1108,7 +1108,7 @@ impl MemoryPanel {
         &self,
         slug: String,
         from: BucketRef,
-        at: gpui::Point<gpui::Pixels>,
+        at: impl Into<trunkr_ui::Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

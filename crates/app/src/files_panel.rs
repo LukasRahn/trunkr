@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
-    Point, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    FocusHandle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::FileStamp;
@@ -31,8 +31,8 @@ use trunkr_core::sftp::{posix_join, visible_name};
 use trunkr_core::workspace_files::{FileError, FileList, FileText, files_root, safe_resolve};
 use trunkr_sftp::{Files, Fs};
 use trunkr_ui::{
-    Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, Problem, PromptOptions, RowKey,
-    ScrollArea, Size, Tip, chrome, confirm, cut_text, flash_refused, hsla, open_dropdown,
+    Button, IconButton, IconKind, MenuFamily, MenuItem, Place, Pressed, Problem, PromptOptions,
+    RowKey, ScrollArea, Size, Tip, chrome, confirm, cut_text, flash_refused, hsla, open_dropdown,
     open_menu, prompt, tabbing_in,
 };
 
@@ -1092,7 +1092,7 @@ impl FilesPanel {
     fn row_menu(
         &mut self,
         row: Option<(String, bool)>,
-        at: Point<Pixels>,
+        at: impl Into<Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

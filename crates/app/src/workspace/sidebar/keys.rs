@@ -193,8 +193,9 @@ impl Workspace {
             }
             (RowKey::Rename, _) => self.rename_row(&row.is, window, cx),
             (RowKey::Menu, _) => {
-                let under = row.at.get();
-                let at = point(under.left() + px(row.left), under.bottom());
+                let at = row.at.get();
+                let from = point(at.left() + px(row.left), at.top());
+                let at = Bounds::from_corners(from, at.bottom_right());
                 self.open_menu_of(&row.is, at, window, cx);
             }
             _ => {}
@@ -280,11 +281,11 @@ impl Workspace {
         }
     }
 
-    /// As a right-click on it, below its row.
+    /// As a right-click on it, hanging off its row.
     fn open_menu_of(
         &mut self,
         row: &RowIs,
-        at: Point<Pixels>,
+        at: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -292,7 +293,7 @@ impl Workspace {
             RowIs::Place(menu) => self.place_menu(menu, cx),
             RowIs::Saved(id) => self.saved_menu(id, cx),
             RowIs::Pending(key) => self.pending_menu(*key, cx),
-            RowIs::Pane(id) => self.row_menu_items(*id, at, cx),
+            RowIs::Pane(id) => self.row_menu_items(*id, at.bottom_left(), cx),
             RowIs::Tab(first) => self.tab_menu(*first, cx),
             RowIs::Hidden | RowIs::More(_) => return,
         };
