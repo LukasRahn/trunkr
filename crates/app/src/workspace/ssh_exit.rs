@@ -236,7 +236,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match press {
-            Press::Now => self.restart_ended(id, true, window, cx),
+            Press::Now => {
+                self.restart_ended(id, true, window, cx);
+                // The tries go on, but it was a click on this pane.
+                self.activate_unless_detached(id, window, cx);
+            }
             Press::Stop => self.stop_reconnect(id, cx),
             Press::Again => self.restart_ended(id, false, window, cx),
         }
