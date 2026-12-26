@@ -127,8 +127,7 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let (_, resets) = reset(3);
     meet(&view, &to, "row-2", first + 3_600_000, cx);
     assert_eq!(card(&view, 1, cx), None);
-    let line =
-        format!("All accounts are full. System resets first, at{}", &resets["Resets at".len()..]);
+    let line = format!("All Claude Code accounts are full until{}", &resets["Resets at".len()..]);
     let said = news(&view, cx)[0].clone();
     assert_eq!(said, ("Claude Code".to_owned(), line));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));

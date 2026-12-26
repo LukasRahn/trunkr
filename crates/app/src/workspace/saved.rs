@@ -14,6 +14,7 @@ use gpui::{App, Context, Entity, PathPromptOptions, Subscription, Window, prelud
 use serde_json::{Map, Value};
 use trunkr_core::home::add_recent;
 use trunkr_core::layout::{PaneId, Tab, leaf_id, pane_of};
+use trunkr_core::pane_names::{clamp_pane_name, free_pane_name};
 use trunkr_core::path_links::{
     commit_tree_cwds, is_network_path, missing_keys, remap_tree_cwds, set_path_link,
 };
@@ -27,7 +28,7 @@ use trunkr_core::tree::{
 };
 use trunkr_core::wizard::{saved_panes, ssh_ref_json};
 use trunkr_core::workspaces::{self, MAX_PANES};
-use trunkr_ui::{CheckText, PromptOptions, flash, flash_refused, prompt};
+use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt};
 
 use super::{EditWorkspace, Message, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
@@ -89,6 +90,7 @@ impl Workspace {
         self.split(trunkr_core::layout::Dir::Row, window, cx);
     }
 
+    /// The user names the tab holding `pane`, and with it the pane where it is alone in there.
     /// Validate against the current config at commit time, including workspaces added while
     /// the inline field was open. A refusal leaves both the tab and its saved name intact.
     pub(super) fn rename_workspace_tab(
@@ -106,6 +108,9 @@ impl Workspace {
             return;
         }
         self.tabs.rename_tab(index, name);
+        if self.panes_in_tab(index) == [pane] {
+            self.name_pane_by(pane, name, "user", None);
+        }
     }
 
     pub(super) fn open_workspace_action(
@@ -432,9 +437,8 @@ impl Workspace {
         .detach();
     }
 
-    /// The tab holding `pane` becomes a saved one. The first of a project is the layout of the
-    /// project's own entry and goes by its name; any other asks for one, which no other has. Cancel
-    /// leaves it a plain tab.
+    /// The tab holding `pane` becomes a saved one, under a name no other has: the user is asked, with
+    /// the tab's own in the field. Cancel leaves it a plain tab.
     pub(super) fn prompt_save_tab(
         &mut self,
         pane: PaneId,
@@ -446,13 +450,14 @@ impl Workspace {
         if linked != Some(false) {
             return;
         }
-        if let Some(lead) = self.bare_lead(pane) {
-            return self.fill_lead(pane, &lead, window, cx);
-        }
         if saved_config(cx).is_some_and(|c| workspaces::is_full(&c)) {
             return flash_refused(window, cx, workspaces::FULL);
         }
         let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
+        let shown = self.tabs.tab_of(pane).map(|index| self.tab_label(index, cx));
+        let shown = visible_name(&clamp_pane_name(&shown.unwrap_or_default()));
+        let taken = |name: &str| existing.iter().any(|t| t.to_lowercase() == name.to_lowercase());
+        let initial = free_pane_name(&shown, taken);
         let validate: CheckText = Rc::new(move |name: &str| {
             let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
             match workspaces::validate_unique_name(name, &existing, "saved tab") {
@@ -462,7 +467,7 @@ impl Workspace {
         });
         let opts = PromptOptions {
             title: "Save tab".into(),
-            initial: "".into(),
+            initial: initial.into(),
             placeholder: "e.g. Frontend, Agents, Server…".into(),
             ok_label: "Save".into(),
             cancel_label: "Cancel".into(),
@@ -473,37 +478,6 @@ impl Workspace {
             let Some(name) = name else { return };
             let _ = this.update(cx, |ws, cx| ws.save_tab_as(pane, &name, window, cx));
         });
-    }
-
-    /// The entry the project of `pane`'s tab stands on, while it is a plain terminal that no tab
-    /// shows and stands for the folder the tab belongs to.
-    fn bare_lead(&self, pane: PaneId) -> Option<String> {
-        let (project, checkout) = self.spot_of_tab(self.tabs.tab_of(pane)?)?;
-        let project = self.projects.built.get(project)?;
-        let bare = |saved: &projects::Saved| saved.bare && saved.id == project.id;
-        let free = self.tabs.tab_of_workspace(&project.id).is_none();
-        (free && project.checkouts[checkout].saved.iter().any(bare)).then(|| project.id.clone())
-    }
-
-    /// The tab holding `pane` as the layout of the bare entry `lead`, which keeps everything else.
-    fn fill_lead(&mut self, pane: PaneId, lead: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.workspace_root(lead, cx) else { return };
-        let Some(config) = saved_config(cx) else { return };
-        let Some(entry) = workspaces::find(&config, lead) else { return };
-        let (name, canonical) = (text(entry, "name"), text(entry, "rootCwd"));
-        let Some(index) = self.tabs.tab_of(pane) else { return };
-        let Some(tree) = self.tabs.tab(index).map(|tab| tab.tree.clone()) else { return };
-        self.tabs.set_workspace(index, Some((lead.to_owned(), root.clone())));
-        self.tabs.rename_tab(index, name);
-        let tree = commit_tree_cwds(&tree, Some(&root), canonical);
-        let now = epoch_now_ms();
-        config::update(cx, |c| {
-            workspaces::touch(&workspaces::sync_layout(c, lead, &tree, name), lead, now)
-        });
-        self.remember_layout(lead);
-        self.refresh_projects(cx);
-        flash(window, cx, format!("Saved in \u{201c}{}\u{201d}", visible_name(name)));
-        cx.notify();
     }
 
     /// Its tree is the layout. Its folder is the checkout it belongs to, wherever its shells are

@@ -193,10 +193,9 @@ impl Workspace {
             Next::Full { first, until } => {
                 self.leave_switch(pane, cx);
                 if agents::all_full(agent, until, cx) {
-                    let first = first.map(|(i, at)| (self.account_label(id(i).as_deref()), at));
-                    let line =
-                        full_line(first.as_ref().map(|(name, at)| (name.as_str(), *at)), now);
-                    self.tell_limit(pane, agent_name(stop.hit.agent), line, window, cx);
+                    let until = first.map(|(_, at)| at);
+                    let line = full_line(&agent_name(stop.hit.agent), until, now);
+                    self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
                 }
             }
             Next::Alone => {

@@ -1,20 +1,22 @@
 //! What a pane and a tab are called, for every place that says it: the sidebar, the strip, the
-//! headers, Ctrl+K, messages, cards, a torn-off window, and the agents' tools.
+//! headers, Ctrl+K, the bell, messages, cards, a torn-off window, and the agents' tools.
 //!
-//! A pane goes by the name somebody gave it: its user, its agent (`name_pane`), the title of the
-//! conversation in it, the server it is on ([`trunkr_core::layout::given_name`]). Without one it goes
-//! by what it is: an agent by its product, a shell by the command it runs or by itself, a page by
-//! its title. That can change at any time, and two panes can be the same, so agents call a pane by
-//! its handle ([`Workspace::pane_handle`]).
+//! A pane goes by the name somebody gave it: the title of its tab, where it is alone in it, then its
+//! own, from its user, its agent (`name_pane`), the title of the conversation in it or the server it
+//! is on ([`trunkr_core::layout::given_name`]). Without one it goes by what it is: an agent by its
+//! product, a shell by the command it runs or by itself, a page by its title. Those that read the same
+//! in one checkout are counted from the second on ([`Numbers`]). What a pane runs can change at any
+//! time, so agents call it by its handle ([`Workspace::pane_handle`]).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{App, Context, SharedString};
 use trunkr_core::agent_tools::title_pane_name;
 use trunkr_core::agents::{AGENTS, of_line};
 use trunkr_core::browser_pane::is_browser_leaf;
-use trunkr_core::layout::{self, PaneId, and_more, given_name, number_of};
-use trunkr_core::pane_names::{free_pane_name, handle};
+use trunkr_core::layout::{self, PaneId, given_name, number_of};
+use trunkr_core::pane_names::{clamp_pane_name, free_pane_name, handle};
 use trunkr_core::shell::ShellKind;
 use trunkr_core::tree::{Node, all_leaves, id_of};
 use trunkr_core::window_layout::{Block, is_block_leaf, pane_block};
@@ -45,6 +47,61 @@ fn same(a: &str, b: &str) -> bool {
 /// Whether a pane with leaf `leaf` shows a block, and which one this version knows.
 fn block_of(leaf: Option<&Node>) -> Option<Option<Block>> {
     leaf.filter(|leaf| is_block_leaf(leaf)).map(pane_block)
+}
+
+/// Which of the panes that read the same in one checkout is which: "PowerShell", "PowerShell (2)".
+/// One keeps its number while it lives, so no name changes because another pane opens or closes, and
+/// a shell has its own again once its command is over.
+#[derive(Default)]
+pub(super) struct Numbers(HashMap<PaneId, Held>);
+
+#[derive(Default)]
+struct Held {
+    /// The folder of the checkout it counts in; empty for the tabs of none.
+    place: String,
+    /// The numbers it has, by the name each goes with: of now, and at rest.
+    names: Vec<(SharedString, u32)>,
+}
+
+/// A pane among those it stands beside.
+struct Beside {
+    pane: PaneId,
+    name: SharedString,
+    /// Somebody gave it the name: it has no number, and nobody else goes by the name alone.
+    given: bool,
+    /// What it is called once its command is over.
+    at_rest: Option<SharedString>,
+}
+
+impl Numbers {
+    fn of(&self, pane: PaneId, place: &str, name: &str) -> Option<u32> {
+        let held = self.0.get(&pane).filter(|held| held.place == place)?;
+        held.names.iter().find(|(own, _)| same(own, name)).map(|(_, n)| *n)
+    }
+
+    /// Counts the panes of the checkout at `place`, in the order the sidebar has them.
+    fn count(&mut self, place: &str, panes: &[Beside]) {
+        self.0.retain(|id, held| held.place != place || panes.iter().any(|p| p.pane == *id));
+        for p in panes {
+            let held = self.0.entry(p.pane).or_default();
+            if held.place != place {
+                *held = Held { place: place.to_owned(), names: Vec::new() };
+            }
+            let at_rest = |name: &str| p.at_rest.as_ref().is_some_and(|rest| same(rest, name));
+            held.names.retain(|(name, _)| !p.given && same(name, &p.name) || at_rest(name));
+        }
+        for p in panes.iter().filter(|p| !p.given) {
+            if self.of(p.pane, place, &p.name).is_some() {
+                continue;
+            }
+            let given = panes.iter().any(|other| other.given && same(&other.name, &p.name));
+            let taken = |n| {
+                n == 1 && given || panes.iter().any(|q| self.of(q.pane, place, &p.name) == Some(n))
+            };
+            let n = (1..).find(|&n| !taken(n)).unwrap_or(1);
+            self.0.entry(p.pane).or_default().names.push((p.name.clone(), n));
+        }
+    }
 }
 
 impl Workspace {
@@ -99,91 +156,107 @@ impl Workspace {
         }
     }
 
-    /// What pane `pane` with leaf `leaf` is called, without a number where another one beside it is
-    /// the same.
-    fn plain_label(&self, pane: PaneId, leaf: Option<&Node>, cx: &App) -> SharedString {
-        // A block is what it shows, whatever its leaf says.
-        let given = leaf.and_then(given_name).filter(|_| block_of(leaf).is_none());
-        given.map_or_else(|| self.by_itself(pane, leaf, cx), |name| name.to_owned().into())
+    /// The name pane `pane` goes by where somebody gave it one: the title of the tab it is alone in,
+    /// else its own. A block is what it shows, whatever its leaf says.
+    fn somebodys_name(&self, pane: PaneId) -> Option<&str> {
+        if let Some(index) = self.titled_alone(pane) {
+            return self.tabs.given_title(index);
+        }
+        let leaf = self.leaf(pane)?;
+        given_name(leaf).filter(|_| block_of(Some(leaf)).is_none())
     }
 
-    /// What pane `pane` is called wherever the user reads it. Two under one checkout in the sidebar
-    /// that nobody named and that would read the same have their number, which is the one in their
-    /// handle.
-    ///
-    /// Every row, tab and header asks in every frame, so the window's panes are gone through once.
-    pub(super) fn pane_label(&self, pane: PaneId, cx: &App) -> SharedString {
-        let leaf = self.leaf(pane);
-        let label = self.plain_label(pane, leaf, cx);
-        if leaf.and_then(given_name).is_some() || block_of(leaf).is_some() {
-            return label;
-        }
-        let twin = |own: usize| {
-            let reads_the_same = |tab: usize| {
-                self.leaves_in_tab(tab).any(|(other, leaf)| {
-                    other != pane && same(&self.plain_label(other, Some(leaf), cx), &label)
-                })
-            };
-            // Where a tab belongs costs more to ask than what its panes are called.
-            let beside = |tab: usize| tab == own || self.spot_of_tab(tab) == self.spot_of_tab(own);
-            (0..self.tabs.count()).any(|tab| reads_the_same(tab) && beside(tab))
+    /// The tab pane `pane` is alone in, where that has a title of its own.
+    fn titled_alone(&self, pane: PaneId) -> Option<usize> {
+        let index = self.tab_index_of_pane(pane)?;
+        self.tabs.given_title(index)?;
+        (self.leaves_in_tab(index).count() == 1).then_some(index)
+    }
+
+    /// Whether pane `pane` has the name of its worktree, and not from its user: its row stands below
+    /// that name and says who works on it.
+    fn says_its_worktree(&self, pane: PaneId) -> bool {
+        let named = || {
+            if self.titled_alone(pane).is_some() {
+                return None;
+            }
+            let given = given_name(self.leaf(pane).filter(|leaf| !layout::user_named(leaf))?)?;
+            let spot = self.spot_of_tab(self.tab_index_of_pane(pane)?).filter(|spot| spot.1 > 0)?;
+            let name = self.projects.built.get(spot.0)?.checkouts[spot.1].name.as_deref()?;
+            same(name, given).then_some(())
         };
-        match leaf.and_then(number_of).filter(|_| self.tab_index_of_pane(pane).is_some_and(twin)) {
-            Some(number) => format!("{label} {number}").into(),
-            None => label,
+        named().is_some()
+    }
+
+    /// What pane `pane` is, with its number where another one of its checkout is the same.
+    ///
+    /// Every row, tab and header asks in every frame: what was counted holds until the pane reads
+    /// otherwise.
+    fn numbered(&self, pane: PaneId, cx: &App) -> SharedString {
+        let label = self.by_itself(pane, self.leaf(pane), cx);
+        let block = self.shows_block(pane).is_some();
+        let Some(index) = self.tab_index_of_pane(pane).filter(|_| !block) else { return label };
+        let spot = self.spot_of_tab(index);
+        let checkout = spot.and_then(|(p, c)| self.projects.built.get(p)?.checkouts.get(c));
+        let place = checkout.map_or("", |checkout| checkout.folder.as_str());
+        let known = self.numbers.borrow().of(pane, place, &label);
+        let number = known.or_else(|| {
+            let tabs = (0..self.tabs.count()).filter(|&tab| self.spot_of_tab(tab) == spot);
+            let panes = tabs.flat_map(|tab| self.leaves_in_tab(tab));
+            let beside: Vec<Beside> = panes.map(|(id, leaf)| self.beside(id, leaf, cx)).collect();
+            let mut numbers = self.numbers.borrow_mut();
+            numbers.count(place, &beside);
+            numbers.of(pane, place, &label)
+        });
+        match number {
+            None | Some(1) => label,
+            Some(n) => format!("{label} ({n})").into(),
         }
+    }
+
+    fn beside(&self, pane: PaneId, leaf: &Node, cx: &App) -> Beside {
+        let given = self.somebodys_name(pane).filter(|_| !self.says_its_worktree(pane));
+        Beside {
+            pane,
+            given: given.is_some() || block_of(Some(leaf)).is_some(),
+            name: match given {
+                Some(name) => name.to_owned().into(),
+                None => self.by_itself(pane, Some(leaf), cx),
+            },
+            at_rest: self.panes.get(&pane).map(|p| p.shell.clone()),
+        }
+    }
+
+    /// What pane `pane` is called wherever the user reads it.
+    pub(super) fn pane_label(&self, pane: PaneId, cx: &App) -> SharedString {
+        let given = self.somebodys_name(pane).map(|name| name.to_owned().into());
+        given.unwrap_or_else(|| self.numbered(pane, cx))
     }
 
     /// What pane `pane`'s row in the sidebar says, and all of it where that is less. The rows of a
     /// worktree stand below what is worked on there: a pane of that name says who works on it.
-    /// Another one that would read the same has its number, here only, so nobody's name moves.
     pub(super) fn row_label(&self, pane: PaneId, cx: &App) -> (SharedString, Option<SharedString>) {
         let label = self.pane_label(pane, cx);
-        let says_so = |pane: PaneId| {
-            // The user's own word stands, whatever it says.
-            let leaf = self.leaf(pane).filter(|leaf| !layout::user_named(leaf))?;
-            let given = given_name(leaf)?;
-            let spot = self.spot_of_tab(self.tab_index_of_pane(pane)?).filter(|spot| spot.1 > 0)?;
-            let checkout = &self.projects.built.get(spot.0)?.checkouts[spot.1];
-            checkout.name.as_deref().filter(|name| same(name, given)).map(|_| spot)
-        };
-        if says_so(pane).is_some() {
-            return (self.by_itself(pane, self.leaf(pane), cx), Some(label));
-        }
-        let spot = self.tab_index_of_pane(pane).and_then(|index| self.spot_of_tab(index));
-        let reads_the_same = |other: PaneId, leaf: &Node| {
-            says_so(other) == spot && same(&self.by_itself(other, Some(leaf), cx), &label)
-        };
-        let number = self.leaf(pane).filter(|leaf| given_name(leaf).is_none()).and_then(number_of);
-        match number.filter(|_| spot.is_some_and(|spot| spot.1 > 0)) {
-            Some(number) if self.leaves_but(pane).any(|(id, leaf)| reads_the_same(id, leaf)) => {
-                (format!("{label} {number}").into(), None)
-            }
-            _ => (label, None),
+        match self.says_its_worktree(pane) {
+            true => (self.numbered(pane, cx), Some(label)),
+            false => (label, None),
         }
     }
 
-    /// What tab `index` is called: as somebody titled it, else as its only pane, or after its first
-    /// one, "Web +1" with one more in it.
+    /// What tab `index` is called: as somebody titled it, else as its only pane, or its first one.
     pub(super) fn tab_label(&self, index: usize, cx: &App) -> SharedString {
         if let Some(title) = self.tabs.given_title(index) {
             return title.to_owned().into();
         }
-        // Those out in windows of their own are not in it, unless all of them are.
-        let there = self.tabs.tab(index).map_or(0, |tab| layout::panes(&tab.tree).len());
-        match self.panes_in_tab(index)[..] {
-            [only] => self.pane_label(only, cx),
-            [first, ..] => {
-                let first = self.plain_label(first, self.leaf(first), cx);
-                and_more(&first, there.max(1)).into_owned().into()
-            }
-            [] => self.tabs.title(index).to_owned().into(),
+        match self.panes_in_tab(index).first() {
+            Some(&first) => self.pane_label(first, cx),
+            None => self.tabs.title(index).to_owned().into(),
         }
     }
 
     /// Whether pane `pane` goes by the title of the page in it.
     fn goes_by_page(&self, pane: PaneId) -> bool {
-        self.is_browser(pane) && self.given_name(pane).is_none()
+        self.is_browser(pane) && self.somebodys_name(pane).is_none()
     }
 
     /// As [`Self::pane_label`], for an agent. A page's title is what the page says, and tells what
@@ -200,10 +273,7 @@ impl Workspace {
         let first = self.panes_in_tab(index).first().copied();
         let page = first.filter(|_| self.tabs.given_title(index).is_none());
         match page.filter(|&pane| self.goes_by_page(pane)) {
-            Some(page) => {
-                let there = self.tabs.tab(index).map_or(0, |tab| layout::panes(&tab.tree).len());
-                and_more(&self.pane_handle(page, cx), there.max(1)).into_owned()
-            }
+            Some(page) => self.pane_handle(page, cx),
             None => self.tab_label(index, cx).to_string(),
         }
     }
@@ -229,9 +299,10 @@ impl Workspace {
     /// What a card calls pane `pane`: what its header does, or its handle where somebody gave
     /// another pane the same name.
     pub(super) fn name_on_card(&self, pane: PaneId, cx: &App) -> String {
+        let label = self.pane_label(pane, cx);
         match self.given_name(pane) {
-            Some(_) => self.pane_handle(pane, cx),
-            None => self.pane_label(pane, cx).to_string(),
+            Some(own) if *own == *label => self.pane_handle(pane, cx),
+            _ => label.to_string(),
         }
     }
 
@@ -270,9 +341,16 @@ impl Workspace {
         changed
     }
 
-    /// The user names pane `pane`: blank, it goes back to what it is called by itself.
+    /// The user names pane `pane`: blank, it goes back to what it is called by itself. Alone in a tab
+    /// with a title, the two have one name.
     pub(super) fn rename_pane(&mut self, pane: PaneId, typed: &str, cx: &mut Context<Self>) {
-        if !typed.trim().is_empty() {
+        let titled = self.titled_alone(pane);
+        if let Some(index) = titled.filter(|_| typed.trim().is_empty()) {
+            self.tabs.untitle(index);
+        }
+        if titled.is_some() && !typed.trim().is_empty() {
+            self.rename_workspace_tab(pane, &clamp_pane_name(typed), cx);
+        } else if !typed.trim().is_empty() {
             self.name_pane_by(pane, typed, "user", None);
         } else if self.unname_pane(pane) {
             let server = self.panes.get(&pane).and_then(|p| p.named_after()).map(str::to_owned);
@@ -476,30 +554,36 @@ mod tests {
         });
     }
 
+    fn runs_none(ws: &mut Workspace, pane: PaneId, cx: &mut Context<Workspace>) {
+        let pane = ws.panes[&pane].view.clone();
+        pane.update(cx, |pane, cx| pane.runs_for_test(None, cx));
+    }
+
     /// Nobody named it: a shell goes by what it runs, else by itself, an agent by its product, and
-    /// two that would read the same have a number. The handle agents call it by says none of that.
+    /// those that would read the same are counted from the second on. A name once shown stays, and
+    /// the handle agents call it by says none of that.
     #[gpui::test]
     fn a_pane_is_called_by_what_it_is(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let numbered = |n: u64| format!("{} {n}", SHELL.1);
-        assert_eq!(labels(&view, cx), [1, 2, 3].map(numbered));
+        let numbered = |n: u64| format!("{} ({n})", SHELL.1);
+        assert_eq!(labels(&view, cx), [SHELL.1.into(), numbered(2), numbered(3)]);
         let plain = [1, 2, 3].map(|n| format!("Terminal {n}"));
         assert_eq!(handles(&view, cx), plain);
         let tab = |cx: &mut VisualTestContext| change(&view, cx, |ws, _, cx| ws.tab_label(0, cx));
-        assert_eq!(tab(cx), format!("{} +2", SHELL.1));
+        assert_eq!(tab(cx), SHELL.1);
 
         runs(&view, 1, Some("npm run dev"), cx);
         runs(&view, 2, Some("codex"), cx);
-        assert_eq!(labels(&view, cx), ["npm run dev", "Codex", SHELL.1]);
+        assert_eq!(labels(&view, cx), ["npm run dev".into(), "Codex".into(), numbered(3)]);
         assert_eq!(handles(&view, cx), plain, "a command changed what agents call it");
-        assert_eq!(tab(cx), "npm run dev +2");
+        assert_eq!(tab(cx), "npm run dev");
         runs(&view, 1, None, cx);
         change(&view, cx, |ws, _, cx| {
             let info = PulseInfo { status: Status::Idle, ..PulseInfo::default() };
             let pane = ws.panes[&2].view.clone();
             pane.update(cx, |pane, cx| pane.set_status(info, cx));
         });
-        assert_eq!(labels(&view, cx), [numbered(1), "Claude Code".into(), numbered(3)]);
+        assert_eq!(labels(&view, cx), [SHELL.1.into(), "Claude Code".into(), numbered(3)]);
         assert_eq!(handles(&view, cx)[1], "Claude Code 2");
         // By what it was called before too, by its name, and never by one that two have.
         change(&view, cx, |ws, _, cx| {
@@ -507,7 +591,8 @@ mod tests {
             for name in ["terminal 2", "Claude Code 2", "claude code"] {
                 assert_eq!(called(name), Ok(2), "{name}");
             }
-            assert_eq!(called(SHELL.1), Err(false));
+            assert_eq!(called(SHELL.1), Ok(1));
+            assert_eq!(called(&numbered(3)), Ok(3));
             assert_eq!(called("Terminal 4"), Err(false));
             assert!(
                 ws.name_taken(1, "claude code 2", cx) && !ws.name_taken(2, "claude code 2", cx)
@@ -516,7 +601,7 @@ mod tests {
     }
 
     /// Two tabs of one checkout stand under each other in the sidebar and beside each other in the
-    /// strip: what reads the same there has its number too.
+    /// strip: what reads the same there has its number too, and keeps it when the others go.
     #[gpui::test]
     fn two_tabs_of_one_checkout_never_read_the_same(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -527,24 +612,56 @@ mod tests {
             ws.tabs.open_tab(4, &PaneLaunch::default());
             start(ws, 4, None, window, cx);
         });
-        assert_eq!(tab(1, cx), format!("{} 4", SHELL.1));
+        let fourth = format!("{} (4)", SHELL.1);
+        assert_eq!(tab(1, cx), fourth);
         for pane in 1..=3 {
             runs(&view, pane, Some("npm run dev"), cx);
         }
-        assert_eq!(tab(1, cx), SHELL.1);
+        assert_eq!(tab(1, cx), fourth);
         runs(&view, 4, Some("npm run dev"), cx);
-        assert_eq!(tab(1, cx), "npm run dev 4");
+        assert_eq!(tab(1, cx), "npm run dev (4)");
+        // A new one takes the first number nobody has.
+        change(&view, cx, |ws, window, cx| {
+            ws.close_pane(2, window, cx);
+            runs_none(ws, 4, cx);
+            ws.tabs.open_tab(5, &PaneLaunch::default());
+            start(ws, 5, None, window, cx);
+        });
+        assert_eq!((tab(1, cx), tab(2, cx)), (fourth, format!("{} (2)", SHELL.1)));
     }
 
-    /// A pane in a window of its own is still one of its tab's: its number stays, while the tab
-    /// counts only those in it.
+    /// A pane alone in a tab with a title has that one name everywhere, whichever of the two the user
+    /// renames; once it is not alone, each has its own again.
+    #[gpui::test]
+    fn a_pane_alone_in_a_named_tab_has_its_name(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.tabs.open_tab(4, &PaneLaunch::default());
+            start(ws, 4, None, window, cx);
+            let names = |ws: &Workspace, cx: &App| {
+                [ws.pane_label(4, cx), ws.row_label(4, cx).0, ws.tab_label(1, cx)]
+            };
+            ws.rename_workspace_tab(4, "Logs", cx);
+            assert_eq!(names(ws, cx), ["Logs"; 3]);
+            ws.rename_pane(4, "Tests", cx);
+            assert_eq!(names(ws, cx), ["Tests"; 3]);
+            ws.tabs.split(4, Dir::Row, 5, &PaneLaunch::default());
+            start(ws, 5, None, window, cx);
+            assert_eq!(names(ws, cx), ["Tests"; 3], "a pane beside it");
+            assert_ne!(ws.pane_label(5, cx), "Tests");
+            ws.close_pane(5, window, cx);
+            ws.rename_pane(4, "", cx);
+            assert!(names(ws, cx).iter().all(|name| name.starts_with(SHELL.1)));
+        });
+    }
+
+    /// A pane in a window of its own is still one of its tab's: its number stays.
     #[gpui::test]
     fn a_pane_in_a_window_of_its_own_keeps_its_number(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         crate::workspace::tearoff::tests::tear_off(&view, 2, cx);
-        assert_eq!(labels(&view, cx), [1, 2, 3].map(|n| format!("{} {n}", SHELL.1)));
-        let tab = change(&view, cx, |ws, _, cx| ws.tab_label(0, cx));
-        assert_eq!(tab, format!("{} +1", SHELL.1));
+        let numbered = |n: u64| format!("{} ({n})", SHELL.1);
+        assert_eq!(labels(&view, cx), [SHELL.1.into(), numbered(2), numbered(3)]);
     }
 
     /// The user's name stands over all others; an empty one brings back what the pane is called by
@@ -554,7 +671,7 @@ mod tests {
         let (view, cx) = window(cx);
         change(&view, cx, |ws, _, cx| ws.converse(1, "a", Some("Fix login"), cx));
         change(&view, cx, |ws, _, cx| ws.converse(2, "b", Some("Fix login"), cx));
-        assert_eq!(labels(&view, cx), ["Fix login", "Fix login (2)", SHELL.1]);
+        assert_eq!(labels(&view, cx)[..2], ["Fix login", "Fix login (2)"]);
         assert_eq!(handles(&view, cx), ["Fix login", "Fix login (2)", "Terminal 3"]);
         let field = |typed: &str, cx: &mut VisualTestContext| {
             change(&view, cx, |ws, window, cx| ws.begin_rename(1, window, cx));

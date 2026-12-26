@@ -308,13 +308,13 @@ pub fn reset_line(until: Option<u64>, now: u64) -> String {
     }
 }
 
-/// What is said at `now` when every account is full: which one resets `first`, by its name.
-pub fn full_line(first: Option<(&str, u64)>, now: u64) -> String {
-    let first = first.filter(|(_, at)| *at > now);
-    let time = first.and_then(|(name, at)| Some((name, time_label(at as f64, now as f64)?)));
-    match time {
-        Some((name, time)) => format!("All accounts are full. {name} resets first, at {time}"),
-        None => "All accounts are full. Reset time unknown".into(),
+/// What is said at `now` when every account of `agent` is full: until the first one resets at
+/// `until`, where that is known.
+pub fn full_line(agent: &str, until: Option<u64>, now: u64) -> String {
+    let until = until.filter(|&until| until > now);
+    match until.and_then(|until| time_label(until as f64, now as f64)) {
+        Some(time) => format!("All {agent} accounts are full until {time}"),
+        None => format!("All {agent} accounts are full"),
     }
 }
 
@@ -567,9 +567,9 @@ mod tests {
         let label = |key| memory.marks.of(key, NOW).unwrap().until_label(NOW);
         let time = time_label((NOW + HOUR) as f64, NOW as f64).unwrap();
         assert_eq!((label("a"), label("b")), (Some(format!("until {time}")), None));
-        let said = format!("All accounts are full. Work resets first, at {time}");
-        assert_eq!(full_line(Some(("Work", NOW + HOUR)), NOW), said);
-        let unknown = "All accounts are full. Reset time unknown";
-        assert_eq!([None, Some(("Work", NOW))].map(|first| full_line(first, NOW)), [unknown; 2]);
+        let said = format!("All Codex accounts are full until {time}");
+        assert_eq!(full_line("Codex", Some(NOW + HOUR), NOW), said);
+        let unknown = "All Codex accounts are full";
+        assert_eq!([None, Some(NOW)].map(|until| full_line("Codex", until, NOW)), [unknown; 2]);
     }
 }

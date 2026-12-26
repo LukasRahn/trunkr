@@ -652,6 +652,7 @@ impl Workspace {
                 open.push(OpenPane {
                     id,
                     name: self.pane_label(id, cx).to_string(),
+                    agent: self.agent_of(id, cx).map_or("", |agent| agent.name).to_owned(),
                     tab: self.tab_label(index, cx).to_string(),
                     place: match self.spot_of_tab(index) {
                         Some(_) => self.place_label(id, cx),
