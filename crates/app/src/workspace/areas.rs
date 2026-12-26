@@ -7,7 +7,8 @@ use gpui::{
     AnyElement, Context, Div, Entity, MouseDownEvent, StyleRefinement, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::sidebar::fit_side_columns;
+use trunkr_core::layout::{self, Rect};
+use trunkr_core::sidebar::{fit_side_columns, panel_over};
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{chrome, hsla};
 
@@ -68,13 +69,17 @@ impl Workspace {
         let column = column.capture_any_mouse_down(
             cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_over(window, cx)),
         );
+        let room = Rect { x: 0.0, y: 0.0, w: middle, h: 1.0 };
+        let panes = layout::rects(self.tabs.active(), room).into_iter();
+        let starts = panes.map(|(_, at)| at.x).filter(|_| across > 1);
+        let width = panel_over(middle, width, starts);
         let area = self.cached_part(Part::SidePanel, own.w_full().h_full(), cx);
         let over = div()
             .absolute()
             .top(px(tab_strip::HEIGHT))
             .right(px(GUTTER))
             .bottom(px(GUTTER))
-            .w(px(width.min(middle)))
+            .w(px(width))
             .occlude()
             .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .border(trunkr_ui::line())

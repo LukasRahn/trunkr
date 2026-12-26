@@ -20,6 +20,8 @@ pub const PANEL_UNSET: f32 = PANEL_WIDTHS[0].1;
 pub const MIN_TERMINAL_WIDTH: f32 = 240.0;
 /// What the panel leaves every pane: where one would get less, it lies over them.
 pub const MIN_PANE_WIDTH: f32 = 280.0;
+/// Less than this of a pane beside a panel that lies over it is only letters cut in half.
+const STRIP: f32 = 64.0;
 
 pub fn clamp_sidebar_width(w: f32) -> f32 {
     w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
@@ -85,6 +87,16 @@ pub fn panel_beside(
     let panes = across.max(1) as f32 * (MIN_PANE_WIDTH + divider) - divider;
     let room = row - sidebar.map_or(0.0, |width| width + divider) - divider - panes;
     (room >= panel.min(PANEL_UNSET)).then(|| panel.min(room))
+}
+
+/// How wide a panel of width `panel` is while it lies over the panes, whose room is `middle`: as far as
+/// the next pane, where only a strip of one would show beside it. `starts`: where the panes begin in
+/// that room.
+pub fn panel_over(middle: f32, panel: f32, starts: impl IntoIterator<Item = f32>) -> f32 {
+    let left = middle - panel;
+    // Never all of the room: a press beside the panel takes it away.
+    let strip = starts.into_iter().filter(|at| *at > 0.0 && *at < left && *at + STRIP > left);
+    (middle - strip.fold(left, f32::min)).min(middle)
 }
 
 /// The widths to draw the sidebar and the panel at (`None`: hidden, which takes no room and
@@ -211,6 +223,15 @@ mod tests {
         assert_eq!(beside(900.0, 500.0, 1), Some(364.0));
         assert_eq!(beside(800.0, 220.0, 1), Some(220.0));
         assert_eq!(panel_beside(588.0, None, 300.0, 8.0, 1), Some(300.0));
+    }
+
+    #[test]
+    fn a_panel_over_the_panes_leaves_no_strip_of_one() {
+        assert_eq!(panel_over(640.0, 300.0, [0.0, 320.0]), 320.0);
+        assert_eq!(panel_over(640.0, 300.0, [0.0, 200.0]), 300.0, "enough of it to read");
+        assert_eq!(panel_over(640.0, 330.0, [0.0, 320.0]), 330.0, "it begins under the panel");
+        assert_eq!(panel_over(340.0, 300.0, [0.0]), 300.0, "nothing to press beside it");
+        assert_eq!(panel_over(280.0, 300.0, [0.0]), 280.0);
     }
 
     #[test]
