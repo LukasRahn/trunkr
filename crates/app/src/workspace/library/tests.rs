@@ -1112,8 +1112,15 @@ fn an_update_shows_both_commands_and_keeps_what_was_entered(cx: &mut gpui::TestA
     let _ = page;
 }
 
+/// What this computer lacks, by its name for the user, whatever the tests run on.
+fn lacks(needs: &[&'static str], cx: Cx) {
+    cx.update(|_, cx| cx.global_mut::<McpCatalog>().missing = needs.to_vec());
+    draw(cx);
+}
+
 /// A server that did not start in a pane says why on its row, over an older good test of it, until
-/// it starts again. One that is not installed here says nothing.
+/// it starts again: where what it runs with is not on this computer, that is why, and the row leads
+/// to it. One that is not installed here says nothing.
 #[gpui::test]
 fn a_failed_start_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
     let (_view, page, cx) = library(cx);
@@ -1132,6 +1139,9 @@ fn a_failed_start_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert_eq!((state(cx).line.as_str(), state(cx).bad), (why, true));
     assert!(drawn(cx, "lib-retest-server-time"));
+    lacks(&["uv"], cx);
+    assert_eq!((state(cx).line, state(cx).bad), (lacks_line("uv"), true));
+    assert!(drawn(cx, "lib-get-server-time") && !drawn(cx, "lib-retest-server-time"));
     said.try_send(("time".into(), None)).unwrap();
     cx.run_until_parked();
     assert_eq!((state(cx).line.as_str(), state(cx).bad), ("Works \u{b7} 2 tools", false));

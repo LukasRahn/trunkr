@@ -116,17 +116,15 @@ pub fn open(cx: &mut App) {
 
 /// The runners this computer lacks, looked for on a thread of its own: a dead share on PATH
 /// would hold the window up. Again at each Test and whenever the Library opens: the user may have
-/// just installed one.
+/// just installed one. A test's window has them all, but what the test puts into
+/// [`McpCatalog::missing`]: never what the computer it runs on has.
 pub fn look_for_runners(cx: &mut App) {
-    if !cx.has_global::<McpCatalog>() {
+    if cfg!(test) || !cx.has_global::<McpCatalog>() {
         return;
     }
     let (tx, rx) = async_channel::bounded(1);
     let look = move || drop(tx.send_blocking(missing()));
-    if cfg!(test) {
-        // Here: a test's scheduler fails on a thread that wakes it.
-        look();
-    } else if thread::Builder::new().name("mcp-runners".into()).spawn(look).is_err() {
+    if thread::Builder::new().name("mcp-runners".into()).spawn(look).is_err() {
         return;
     }
     cx.spawn(async move |cx| {
