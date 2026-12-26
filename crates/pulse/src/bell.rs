@@ -446,16 +446,23 @@ impl<A> Stack<A> {
 
     /// Picks who is on screen: in the column the least one gives way first ([`Card::weight`]), the
     /// oldest of those, so among three that failed plain news does not come up at all; as the one
-    /// line the newest. One under the pointer is the last to go. The others go, or wait.
+    /// line the newest. The newest with a button has a place even among what holds (questions),
+    /// which comes back after its time: nothing else says that there is an Undo. One under the
+    /// pointer is the last to go. The others go, or wait.
     fn settle(&mut self, now: u64) {
         let (most, line) = match self.room {
             Room::Column(most) => (most, false),
             Room::Line => (1, true),
             Room::None => (0, false),
         };
+        let button = self.cards.iter().rposition(|c| c.weight() == 2);
         let mut by_rank: Vec<_> = self.cards.iter().enumerate().collect();
         by_rank.sort_by_key(|&(i, c)| {
-            let weight = if line { 0 } else { c.weight() };
+            let weight = match c.weight() {
+                _ if line => 0,
+                _ if Some(i) == button => 4,
+                weight => weight,
+            };
             std::cmp::Reverse((c.clock.hovered(), weight, i))
         });
         self.shown = by_rank.into_iter().take(most).map(|(_, c)| c.id).collect();
@@ -727,6 +734,29 @@ mod tests {
         // Questions stand in the same column: less room.
         stack.set_room(Room::Column(1), 15);
         assert_eq!(shown(&stack), ["g"]);
+    }
+
+    /// WHEN questions of three panes that are not on screen fill the column and the user removes
+    /// something THEN its Undo takes the oldest one's place for its time, and a second Undo the
+    /// first one's, not one more question's.
+    #[test]
+    fn an_undo_has_a_place_among_questions_that_stay() {
+        let mut stack = Stack::default();
+        for leaf in ["a", "b", "c"] {
+            stack.show(Card { key: Some(leaf.into()), ..card(Kind::NeedsYou, leaf) }, 0);
+        }
+        let undo = |title: &str| Card::<()> {
+            action: Some(("Undo".into(), ())),
+            ..Card::new(Kind::News, Target::None, title, "Removed")
+        };
+        stack.show(undo("one"), 1_000);
+        assert_eq!(shown(&stack), ["b", "c", "one"]);
+        stack.show(undo("two"), 2_000);
+        assert_eq!(shown(&stack), ["b", "c", "two"]);
+        assert_eq!(expired(&mut stack, 14_000), ["two"]);
+        assert_eq!(shown(&stack), ["b", "c", "one"], "it had not shown for all of its time");
+        assert_eq!(expired(&mut stack, 26_000), ["one"]);
+        assert_eq!(shown(&stack), ["a", "b", "c"]);
     }
 
     /// The one line in the title bar: the newest shows, what the bell has gives way for good, and
