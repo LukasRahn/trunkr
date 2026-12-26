@@ -30,8 +30,8 @@ use trunkr_core::ssh::SshRef;
 use trunkr_core::window_layout::Block;
 use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
 use trunkr_ui::{
-    Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton, IconKind,
-    OverlayHost, Pressed, Tip, chrome, flash_refused, hsla, open_dialog, ui_font,
+    Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
+    IconKind, OverlayHost, Pressed, Tip, chrome, flash_refused, hsla, open_dialog_handle, ui_font,
 };
 
 pub use column::{Column, Place, bindings as column_bindings};
@@ -150,6 +150,8 @@ pub struct SftpWindow {
     ask_rx: Receiver<Question>,
     /// A question's dialog is up: the next waits.
     asking: bool,
+    /// The one about a taken name, and whether its transfer was cancelled meanwhile.
+    conflict: Option<(CardHandle, Arc<AtomicBool>)>,
     transfer_scroll: gpui::ScrollHandle,
     overlay: Entity<OverlayHost>,
     focus: FocusHandle,
@@ -337,6 +339,7 @@ impl SftpWindow {
             ask_tx,
             ask_rx,
             asking: false,
+            conflict: None,
             transfer_scroll: gpui::ScrollHandle::new(),
             overlay,
             focus,
@@ -376,8 +379,8 @@ impl SftpWindow {
             if tx.send(question).is_err() {
                 return (ConflictAction::Cancel, false);
             }
-            // The transfer may be cancelled while its question is up: then it stops waiting (the
-            // dialog's answer, when it comes, goes nowhere).
+            // The transfer may be cancelled while its question is up: then it stops waiting, and the
+            // dialog goes with the next tick.
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(answer) => return answer,
@@ -541,6 +544,13 @@ impl SftpWindow {
     // ---- the tick -----------------------------------------------------------------------------
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nobody waits for that answer any more: the question goes, and the next one comes.
+        if let Some((card, _)) =
+            self.conflict.take_if(|(_, cancelled)| cancelled.load(Ordering::Relaxed))
+        {
+            card.close(window, cx);
+            self.asking = false;
+        }
         if !self.asking
             && let Ok(q) = self.ask_rx.try_recv()
         {
@@ -582,8 +592,10 @@ impl SftpWindow {
             }
             // Asked no more.
             Question::Conflict { cancelled, .. } if cancelled.load(Ordering::Relaxed) => {}
-            Question::Conflict { name, dest, is_dir, answer, .. } => {
-                self.ask_conflict(name, dest, is_dir, answer, window, cx)
+            Question::Conflict { name, dest, is_dir, answer, cancelled } => {
+                let card = self.ask_conflict(name, dest, is_dir, answer, window, cx);
+                self.asking = card.is_some();
+                self.conflict = card.map(|card| (card, cancelled));
             }
         }
     }
@@ -596,8 +608,7 @@ impl SftpWindow {
         answer: Sender<(ConflictAction, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.asking = true;
+    ) -> Option<CardHandle> {
         let all = cx.new(|_| ApplyToAll(false));
         // Esc and Enter skip: the one answer that loses nothing and lets the rest run on.
         // Replace, the destructive one, sits away from the primary corner.
@@ -621,14 +632,14 @@ impl SftpWindow {
         // #926: it comes mid-transfer, also behind another app; Replace overwrites.
         opts.guarded = true;
         let this = cx.weak_entity();
-        open_dialog(window, cx, opts, move |action, _, cx| {
+        open_dialog_handle(window, cx, opts, move |action, _, cx| {
             let for_all = all.read(cx).0 && !matches!(action, ConflictAction::Cancel);
             let _ = answer.send((action, for_all));
             let _ = this.update(cx, |w, cx| {
-                w.asking = false;
+                (w.asking, w.conflict) = (false, None);
                 cx.notify();
             });
-        });
+        })
     }
 
     // ---- drawing ------------------------------------------------------------------------------

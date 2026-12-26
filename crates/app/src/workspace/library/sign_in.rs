@@ -65,6 +65,7 @@ pub(super) fn ask(server: Server, window: &mut Window, cx: &mut App) {
         content: view.clone().into(),
         focus,
         width: WIDTH,
+        form: false,
         can_dismiss: None,
         close_button: true,
     };

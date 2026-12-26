@@ -19,6 +19,8 @@ one.
   gives its accessibility adapter, and `VisualTestContext::simulate_a11y_activation` connects a
   client as a screen reader or a dictation app would; `Window::debug_a11y_tree_json` then shows
   the tree.
+- `KeystrokeEvent::is_held` tells a keystroke interceptor that a key is held down, as the key event
+  itself does: a chord that closes something counts once per press.
 - Each change in the code is marked with a `Trunkr:` comment.
 
 A path crate has no source, so two checks see it differently: `ci/notices/check.sh` lets

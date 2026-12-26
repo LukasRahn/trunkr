@@ -567,6 +567,9 @@ impl Workspace {
         self.project_changed(project, cx);
         self.tell_git_panel(cx);
         crate::git_panel::forget_notes(folder, cx);
+        if let Some(git) = &self.git_panel {
+            git.update(cx, |git, cx| git.forget_drafts(folder, cx));
+        }
         // Its saved tabs stay, in a folder that is no more.
         self.refresh_missing(cx);
         cx.notify();

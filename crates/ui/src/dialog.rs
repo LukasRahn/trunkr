@@ -1,7 +1,8 @@
 //! Dialogs: a dimmed backdrop, a card with title, text, optional content and buttons on the right.
-//! Esc, a click on the backdrop and the ✕ dismiss; Enter takes the focused button or the default
-//! one; Tab stays inside; only the top dialog acts; the focus goes back where it was. The safety
-//! rule (no destructive dismissal or default) is `trunkr_core::dialog::check_safe_defaults`.
+//! Esc, a click on the backdrop and the ✕ dismiss, but no click beside a form: what was typed in it
+//! would be gone. Enter takes the focused button or the default one; Tab stays inside; only the top
+//! dialog acts; the focus goes back where it was. The safety rule (no destructive dismissal or
+//! default) is `trunkr_core::dialog::check_safe_defaults`.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -63,7 +64,8 @@ pub struct DialogOptions<T> {
     pub dismiss: usize,
     /// What Enter chooses, and the button focused on opening unless `focus_view` is set.
     pub focus: usize,
-    /// What gets the focus on opening instead of a button (a form's first field).
+    /// What gets the focus on opening instead of a button: a form's first field, so a press beside
+    /// the dialog does not close it.
     pub focus_view: Option<FocusHandle>,
     pub close_button: bool,
     /// The card's whole width: 440 for a question, up to 560 for a form.
@@ -144,6 +146,8 @@ pub struct DialogView {
     /// The content's scroll, once the card reaches its maximum height.
     scroll: ScrollHandle,
     close: Option<FocusHandle>,
+    /// It has fields: a press beside it closes nothing.
+    form: bool,
     width: f32,
     pub(crate) chrome: Option<ChromeTheme>,
     on_close: Option<OnClose>,
@@ -476,7 +480,7 @@ impl Render for DialogView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.held(window) {
+                    if !this.form && !this.held(window) {
                         this.choose(this.dismiss, true, window, cx)
                     }
                 }),
@@ -563,6 +567,7 @@ fn open<T: Clone + 'static>(
             focus: cx.focus_handle().tab_stop(true),
         })
         .collect();
+    let form = opts.focus_view.is_some();
     let first = opts.focus_view.unwrap_or_else(|| choices[opts.focus].focus.clone());
     let view = cx.new(|cx| DialogView {
         id,
@@ -576,6 +581,7 @@ fn open<T: Clone + 'static>(
         card_focus: cx.focus_handle(),
         scroll: ScrollHandle::new(),
         close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
+        form,
         width: opts.width,
         chrome: opts.chrome,
         on_close: Some(Box::new(move |i, window, cx| on_close(values[i].clone(), window, cx))),
@@ -620,6 +626,8 @@ pub struct CardOptions {
     pub focus: FocusHandle,
     /// The card's whole width, as [`DialogOptions::width`].
     pub width: f32,
+    /// It has fields: a press beside the card does not close it.
+    pub form: bool,
     pub can_dismiss: Option<CanDismiss>,
     /// The ✕; without it, and with `can_dismiss` saying no, only the content closes the card.
     pub close_button: bool,
@@ -716,6 +724,7 @@ pub fn open_card(
         card_focus: cx.focus_handle(),
         scroll: ScrollHandle::new(),
         close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
+        form: opts.form,
         width: opts.width,
         chrome: None,
         on_close: Some(Box::new(move |_, window, cx| on_dismiss(window, cx))),
