@@ -1081,8 +1081,14 @@ pub(super) mod tests {
             .filter(|(label, _)| label != "Git")
             .collect();
         // It never started here, so what starts it comes first.
-        let want =
-            ["Retry", "Bring back to the tab", "Colour", "Copy path", "Connection", "Close pane"];
+        let want = [
+            "Try again",
+            "Bring back to the tab",
+            "Colour",
+            "Copy path",
+            "Connection",
+            "Close pane",
+        ];
         let want = want.map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }

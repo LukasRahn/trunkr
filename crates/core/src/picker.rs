@@ -934,8 +934,8 @@ pub static ACTIONS: [ActionDef; 64] = [
     ),
     act(
         "sftp",
-        "SFTP browser",
-        "transfer upload download ssh files",
+        crate::sftp::OPEN,
+        "transfer upload download ssh files browser",
         Needs::Nothing,
         Some(Flag::Sftp),
     ),

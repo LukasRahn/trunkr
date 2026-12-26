@@ -8,8 +8,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, Pixels, Point,
-    Render, Stateful, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
+    AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, Pixels,
+    Point, Render, Stateful, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -18,6 +18,7 @@ use trunkr_core::port_forward::{self as pf, Field, Kind, PortForward};
 use trunkr_core::ssh::{SshRef, label as server_label, target_list};
 use trunkr_core::ssh_form::parse_port;
 use trunkr_core::window_layout::Block;
+use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
     Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, confirm, cut_text,
@@ -46,6 +47,8 @@ pub(in crate::workspace) struct ForwardsEditor {
     draft: Option<Draft>,
     /// Every forward's state when the rows were last drawn: a change draws them again.
     shown: Vec<Status>,
+    /// How often "New forward" led back to the one not added yet: its "not saved" flashes.
+    nudged: usize,
     /// The page's width inside its border when it was last drawn (#675): narrower than the list
     /// and the editor side by side, the list goes over the editor, as wide as it.
     width: Rc<Cell<f32>>,
@@ -68,7 +71,7 @@ struct Draft {
     server: Option<Entity<Select>>,
     /// The servers the select offers, as stored (`{"kind": "profile", …}`), and their names.
     servers: Vec<(Value, String)>,
-    /// Add was pressed while it could not be added: what is wrong shows from then on.
+    /// Add was pressed while it could not be added: an empty field is wrong from then on.
     tried: bool,
     /// What it was when it opened (#894): one that differs now has edits a switch would drop.
     opened: Value,
@@ -144,12 +147,33 @@ impl Draft {
         v
     }
 
-    /// A new forward before a port is typed or Add pressed: nothing is wrong with it yet (#675).
-    fn untouched(&self, cx: &App) -> bool {
-        self.id.is_none()
-            && !self.tried
-            && text_of(&self.host_port, cx).is_empty()
-            && Some(&port_value(&text_of(&self.port, cx))) == self.opened.get("port")
+    fn field(&self, field: Field) -> Option<&Entity<TextField>> {
+        match field {
+            Field::Name => Some(&self.name),
+            Field::Port => Some(&self.port),
+            Field::Host => Some(&self.host),
+            Field::HostPort => Some(&self.host_port),
+            Field::Server => None,
+        }
+    }
+
+    /// What stops it, and at which field. A new forward's empty field is not wrong before Add was
+    /// pressed (#675): the user may not have come to it yet.
+    fn wrong(&self, cx: &App) -> Option<(Option<Field>, String)> {
+        let (at, why) = pf::check(&self.to_json(cx)).err()?;
+        let field = at.and_then(|at| self.field(at));
+        let empty = field.is_none_or(|field| text_of(field, cx).is_empty());
+        (self.id.is_some() || self.tried || !empty).then_some((at, why))
+    }
+
+    /// The field that is wrong has the red border, and no other.
+    fn mark_wrong(&self, cx: &mut App) {
+        let wrong = self.wrong(cx).and_then(|(at, _)| at);
+        for at in [Field::Name, Field::Port, Field::Host, Field::HostPort] {
+            if let Some(field) = self.field(at) {
+                field.clone().update(cx, |field, cx| field.set_invalid(wrong == Some(at), cx));
+            }
+        }
     }
 
     /// Whether something was changed since it opened or was last saved (#894).
@@ -161,6 +185,16 @@ impl Draft {
         let at = self.server.as_ref()?.read(cx).selected();
         self.servers.get(at)
     }
+}
+
+/// Asks whether the open forward's changes may go.
+pub(super) fn ask_discard(
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    let body = "The open forward's changes are not saved.";
+    confirm(window, cx, "Unsaved changes", body, "Discard", "Cancel", then);
 }
 
 impl ForwardsEditor {
@@ -181,6 +215,7 @@ impl ForwardsEditor {
             selected: None,
             draft: None,
             shown: states(cx),
+            nudged: 0,
             width: Rc::new(Cell::new(f32::MAX)),
             _subs: subs,
         };
@@ -198,8 +233,16 @@ impl ForwardsEditor {
             masked: false,
         };
         let field = cx.new(|cx| TextField::new(opts, cx));
-        cx.subscribe(&field, |_, _, _: &TextFieldEvent, cx| cx.notify()).detach();
+        cx.subscribe(&field, |this, _, _: &TextFieldEvent, cx| this.changed(cx)).detach();
         field
+    }
+
+    /// The open forward is another one now: what is wrong with it shows.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &self.draft {
+            d.mark_wrong(cx);
+        }
+        cx.notify();
     }
 
     /// The editor on `raw` (an entry, or a new one's defaults).
@@ -214,15 +257,15 @@ impl ForwardsEditor {
             Some("socks") => Kind::Socks,
             _ => Kind::Local,
         };
-        let host_hint = if kind == Kind::Remote { "localhost" } else { "db" };
+        let host_hint = if kind == Kind::Remote { "localhost" } else { "e.g. db" };
         let mut draft = Draft {
             id,
             base: raw.clone(),
             kind,
             name: Self::field("Name", &text("name"), cx),
-            port: Self::field("8080", &text("port"), cx),
+            port: Self::field("e.g. 8080", &text("port"), cx),
             host: Self::field(host_hint, &text("host"), cx),
-            host_port: Self::field("5432", &text("hostPort"), cx),
+            host_port: Self::field("e.g. 5432", &text("hostPort"), cx),
             server: None,
             servers: Vec::new(),
             tried: false,
@@ -232,7 +275,8 @@ impl ForwardsEditor {
         Self::set_servers(&mut draft, raw.get("ssh").filter(|r| !r.is_null()), cx);
         draft.opened = draft.to_json(cx);
         self.draft = Some(draft);
-        cx.notify();
+        self.nudged = 0;
+        self.changed(cx);
     }
 
     /// `d`'s server picker on `stored` (none: the first server there is).
@@ -251,7 +295,7 @@ impl ForwardsEditor {
         d.server = (!servers.is_empty()).then(|| {
             let labels = servers.iter().map(|(_, l)| l.clone().into()).collect();
             let select = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
-            d._subs.push(cx.subscribe(&select, |_, _, _: &SelectEvent, cx| cx.notify()));
+            d._subs.push(cx.subscribe(&select, |this, _, _: &SelectEvent, cx| this.changed(cx)));
             select
         });
         d.servers = servers;
@@ -298,13 +342,37 @@ impl ForwardsEditor {
         false
     }
 
-    /// The new forward not added yet, if one is open, takes the keys: "New forward" shows it
-    /// instead of starting another.
-    fn focus_new(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The new forward not added yet, if one is open, takes the keys, and its "not saved" flashes:
+    /// "New forward" shows it instead of starting another.
+    fn focus_new(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(d) = self.draft.as_ref().filter(|d| d.id.is_none()) else { return false };
         let name = d.name.focus_handle(cx);
         window.focus(&name, cx);
+        self.nudged += 1;
+        cx.notify();
         true
+    }
+
+    /// Whether the open forward has changes that are not saved.
+    pub(super) fn has_edits(&self, cx: &App) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.edited(cx))
+    }
+
+    /// The open forward's name, while it has changes that a quit would lose.
+    fn unsaved(&self, cx: &App) -> Option<String> {
+        let d = self.draft.as_ref().filter(|d| d.edited(cx))?;
+        Some(text_of(&d.name, cx)).filter(|name| !name.is_empty()).or(Some("New forward".into()))
+    }
+
+    /// The open forward's changes go: it is again as it is stored, and one not added yet is gone.
+    pub(super) fn drop_edits(&mut self, cx: &mut Context<Self>) {
+        let id = self.draft.take().and_then(|d| d.id);
+        self.selected = None;
+        let first = || forwards(cx).first().and_then(id_of).map(str::to_owned);
+        if let Some(id) = id.or_else(first) {
+            self.select(id, cx);
+        }
+        cx.notify();
     }
 
     /// `then` once the open forward's edits may go (#894): at once when it has none, else after
@@ -315,24 +383,15 @@ impl ForwardsEditor {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if !self.draft.as_ref().is_some_and(|d| d.edited(cx)) {
+        if !self.has_edits(cx) {
             return then(self, window, cx);
         }
         let me = cx.weak_entity();
-        let body = "The open forward's changes are not saved.";
-        confirm(
-            window,
-            cx,
-            "Unsaved changes",
-            body,
-            "Discard",
-            "Cancel",
-            move |yes, window, cx| {
-                if yes {
-                    let _ = me.update(cx, |e, cx| then(e, window, cx));
-                }
-            },
-        );
+        ask_discard(window, cx, move |yes, window, cx| {
+            if yes {
+                let _ = me.update(cx, |e, cx| then(e, window, cx));
+            }
+        });
     }
 
     /// A click on forward `id`'s row: the one open stays, edits and all; another opens once the
@@ -372,6 +431,8 @@ impl ForwardsEditor {
         if let Some(d) = &self.draft {
             let name = d.name.focus_handle(cx);
             window.focus(&name, cx);
+            // The first letter typed takes the place of "New forward".
+            d.name.update(cx, |field, cx| field.select_all(cx));
         }
     }
 
@@ -379,7 +440,7 @@ impl ForwardsEditor {
         if let Some(d) = &mut self.draft {
             d.kind = kind;
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Saves the editor into `settings.portForwards`. A forward that is on starts again with what
@@ -390,9 +451,16 @@ impl ForwardsEditor {
             return page_failed(TITLE, "Changed on another device", window, cx);
         }
         let Some(d) = &mut self.draft else { return };
-        let Ok(mut f) = pf::parse(&d.to_json(cx)) else {
-            d.tried = true;
-            return cx.notify();
+        let mut f = match pf::check(&d.to_json(cx)) {
+            Ok(f) => f,
+            Err((at, _)) => {
+                d.tried = true;
+                if let Some(field) = at.and_then(|at| d.field(at)) {
+                    let keys = field.focus_handle(cx);
+                    window.focus(&keys, cx);
+                }
+                return self.changed(cx);
+            }
         };
         let id = d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         f.id = id.clone();
@@ -476,7 +544,7 @@ impl ForwardsEditor {
             rows = rows.child(self.render_row(i, raw, status, &profiles, t, cx));
         }
         let rows = match self.draft.as_ref().filter(|d| d.id.is_none()) {
-            Some(d) => rows.child(unsaved_row(d, t, cx)),
+            Some(d) => rows.child(self.unsaved_row(d, t, cx)),
             None if list.is_empty() => rows.child(
                 div()
                     .p(px(tokens::SPACE_SM))
@@ -516,7 +584,8 @@ impl ForwardsEditor {
     ) -> AnyElement {
         let id = id_of(raw).unwrap_or_default().to_owned();
         let selected = self.selected.as_deref() == Some(id.as_str());
-        let row = forward_row(i, raw, &status, profiles, t)
+        let edited = selected && self.has_edits(cx);
+        let row = forward_row(i, raw, &status, profiles, edited, t)
             .when(selected, |d| d.bg(hsla(t.bg_active)))
             .when(!selected, |d| d.hover(|d| d.bg(hsla(t.hover_on(t.bg_elev)))));
         let pick = cx.listener(move |this, _, window, cx| this.pick(id.clone(), window, cx));
@@ -524,13 +593,18 @@ impl ForwardsEditor {
     }
 }
 
+/// The word on a forward that is not stored as it stands.
+const NOT_SAVED: &str = "not saved";
+
 /// A forward's row as Settings' list and a pane show it (#940): its name, what it does
-/// or why it cannot run, its state's dot and its switch.
+/// or why it cannot run, its state's dot and its switch. `edited`: the editor has changes to it that
+/// are not saved.
 fn forward_row(
     i: usize,
     raw: &Value,
     status: &Status,
     profiles: &[Value],
+    edited: bool,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
     let id = id_of(raw).unwrap_or_default().to_owned();
@@ -596,8 +670,16 @@ fn forward_row(
                 .child(
                     div()
                         .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(if usable { t.text_dim } else { t.danger }))
-                        .child(cut_text(("pf-line", i), line)),
+                        .text_color(hsla(match (edited, usable) {
+                            (true, _) => t.warning,
+                            (false, true) => t.text_dim,
+                            (false, false) => t.danger,
+                        }))
+                        .when(edited, |d| d.debug_selector(|| "pf-edited".into()))
+                        .child(cut_text(
+                            ("pf-line", i),
+                            if edited { NOT_SAVED.into() } else { line },
+                        )),
                 ),
         )
         .children(dot)
@@ -626,11 +708,11 @@ impl ForwardsEditor {
         };
         let json = d.to_json(cx);
         let server = d.picked(cx).map_or("the server", |(_, l)| l.as_str()).to_owned();
-        let (said, bad) = match pf::parse(&json) {
-            Ok(f) => (pf::sentence(&f, &server), false),
-            Err(_) if d.untouched(cx) => (String::new(), false),
-            Err(why) => (why, true),
-        };
+        let wrong = d.wrong(cx);
+        let bad = wrong.is_some();
+        let said = wrong.map(|(_, why)| why).unwrap_or_else(|| {
+            pf::parse(&json).map(|f| pf::sentence(&f, &server)).unwrap_or_default()
+        });
         // The sentence wraps in the editor's width; the button for its address goes under it.
         let sentence = div()
             .flex()
@@ -659,7 +741,8 @@ impl ForwardsEditor {
         let save = Button::new("pf-save", if new { "Add" } else { "Save" })
             .size(Size::Compact)
             .variant(ButtonVariant::Primary)
-            .disabled(bad)
+            // Lit only when there is something to save. What stops it a press leads to.
+            .disabled(!(new || d.edited(cx)))
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.save(window, cx)));
         let name = div()
             .flex()
@@ -772,15 +855,15 @@ fn fields_row(d: &Draft, t: &ChromeTheme) -> Div {
         .gap(px(4.0))
         .child(div().flex_1().min_w(px(40.0)).child(d.host.clone()))
         .child(div().text_color(hsla(t.text_dim)).child(":"))
-        .child(small(&d.host_port, 56.0));
-    let port = small(&d.port, 60.0);
+        .child(small(&d.host_port, 76.0));
+    let port = small(&d.port, 76.0);
     let col = |title: &'static str, body: Div| {
         div().flex().flex_col().gap(px(4.0)).child(label(title, t)).child(body)
     };
     // A port and the server are as wide as their fields (the select is 150 px at least); where
     // it leads takes the rest, and the last column goes under the others in a narrow editor.
     let narrow = |c: Div| c.flex_none().w(px(76.0));
-    let wide = |c: Div| c.flex_1().min_w(px(124.0));
+    let wide = |c: Div| c.flex_1().min_w(px(144.0));
     let server = col("Server", server).flex_none().w(px(150.0));
     let (first, last) = match d.kind {
         Kind::Local => (narrow(col("Local port", port)), wide(col("Target", target))),
@@ -815,41 +898,52 @@ fn hole_of(r: &Value, cx: &App) -> String {
     }
 }
 
-/// The new forward's row, open and marked until it is added.
-fn unsaved_row(d: &Draft, t: &ChromeTheme, cx: &App) -> AnyElement {
-    let name = Some(text_of(&d.name, cx)).filter(|n| !n.is_empty());
-    let line = pf::parse(&d.to_json(cx)).map(|f| pf::summary(&f)).unwrap_or_default();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(tokens::SPACE_SM))
-        .p(px(tokens::SPACE_SM))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-        .bg(hsla(t.bg_active))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(tokens::UI_FONT_MD))
-                .child(cut_text("pf-new-name", name.unwrap_or_else(|| "New forward".into())))
-                .child(
-                    div()
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_dim))
-                        .child(cut_text("pf-new-line", line)),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(|| "pf-unsaved".into())
-                .flex_none()
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.warning))
-                .child("not saved"),
-        )
-        .into_any_element()
+impl ForwardsEditor {
+    /// The new forward's row, open and marked until it is added.
+    fn unsaved_row(&self, d: &Draft, t: &ChromeTheme, cx: &App) -> AnyElement {
+        let mark = div()
+            .debug_selector(|| "pf-unsaved".into())
+            .flex_none()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.warning))
+            .child(NOT_SAVED);
+        let mark = match self.nudged {
+            0 => mark.into_any_element(),
+            nudged => {
+                let twice = motion::animation(cx, 900, Curve::LINEAR);
+                let flash = |mark: Div, d: f32| {
+                    mark.opacity((d * 2.0 * std::f32::consts::TAU).cos() * 0.4 + 0.6)
+                };
+                mark.with_animation(("pf-nudged", nudged), twice, flash).into_any_element()
+            }
+        };
+        let name = Some(text_of(&d.name, cx)).filter(|n| !n.is_empty());
+        let line = pf::parse(&d.to_json(cx)).map(|f| pf::summary(&f)).unwrap_or_default();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .p(px(tokens::SPACE_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .bg(hsla(t.bg_active))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(tokens::UI_FONT_MD))
+                    .child(cut_text("pf-new-name", name.unwrap_or_else(|| "New forward".into())))
+                    .child(
+                        div()
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .text_color(hsla(t.text_dim))
+                            .child(cut_text("pf-new-line", line)),
+                    ),
+            )
+            .child(mark)
+            .into_any_element()
+    }
 }
 
 /// The three kinds, a sentence each; `current` gets its ✓ (the open forward's ⋯).
@@ -1021,7 +1115,7 @@ impl Workspace {
         let rows = list.iter().enumerate().map(|(i, raw)| {
             let id = id_of(raw).unwrap_or_default();
             let status = cx.try_global::<PortForwards>().map_or(Status::Off, |p| p.status(id));
-            forward_row(i, raw, &status, &profiles, t)
+            forward_row(i, raw, &status, &profiles, false, t)
         });
         let rows = ScrollArea::new("forwards-column-list", &self.forwards_scroll).children(rows);
         column
@@ -1061,6 +1155,11 @@ impl Workspace {
         MenuItem::item(name, move |window, cx| {
             let _ = ws.update(cx, |ws, cx| ws.open_forwards_page(window, cx));
         })
+    }
+
+    /// The port forward being edited, while that is not saved.
+    pub(in crate::workspace) fn unsaved_forward(&self, cx: &App) -> Option<String> {
+        self.forwards_editor(cx)?.read(cx).unsaved(cx)
     }
 
     /// The port forwards' editor, while Settings is open and its page was shown.
@@ -1122,6 +1221,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::SettingsPanel;
     use super::*;
     use gpui::{SharedString, TestAppContext, VisualTestContext};
     use std::sync::mpsc::{self, Receiver};
@@ -1439,11 +1539,20 @@ mod tests {
         assert_eq!(answer, Ok(None), "the question waited for a window that is gone");
     }
 
+    /// `then` with the open Settings, and what that started settled.
+    fn settings(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        then: impl FnOnce(&mut SettingsPanel, &mut Context<SettingsPanel>),
+    ) {
+        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+        cx.update(|_, cx| panel.update(cx, then));
+        cx.run_until_parked();
+    }
+
     /// Settings closed as Esc or a click beside it closes it.
     fn close_settings(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.close(cx)));
-        cx.run_until_parked();
+        settings(view, cx, |p, cx| p.close(cx));
         assert_eq!(settings_page(view, cx), None, "Settings did not close");
     }
 
@@ -1495,16 +1604,18 @@ mod tests {
             moved["port"] = json!(port);
             cx.update(|_, cx| crate::config::set_setting(cx, "portForwards", json!([moved])));
         };
-        // Typed, closed, opened again: still there.
+        // Typed, and Settings closed: the question keeps both when the answer is Cancel.
         cx.update(|_, cx| {
             first.update(cx, |e, cx| {
                 let d = e.draft.as_ref().expect("the forward is open");
                 d.port.update(cx, |f, cx| f.set_text("7070", cx));
             })
         });
-        close_settings(&view, cx);
+        settings(&view, cx, |p, cx| p.close(cx));
+        assert!(open_and_asked(&first, cx).1, "what was typed goes without a word");
+        click("button:dialog-choice-0", cx);
         let again = editor(&view, cx);
-        assert_eq!(again.entity_id(), first.entity_id(), "what was typed went with Settings");
+        assert_eq!(again.entity_id(), first.entity_id(), "Settings closed on Cancel");
         assert_eq!(port(&again, cx).as_deref(), Some("7070"));
         // A sync moves it while the page is open: Save keeps the new port and shows it.
         sync(9090, cx);
@@ -1523,10 +1634,9 @@ mod tests {
             assert_eq!(stored(cx), Some(json!(p)), "a Save of one's own was refused");
         }
         // Moved again while another page shows: back on the page, the new port.
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Terminal, cx)));
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Terminal, cx));
         sync(9191, cx);
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Servers, cx)));
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Servers, cx));
         assert_eq!(port(&again, cx).as_deref(), Some("9191"));
         // Deleted elsewhere: Save does not add it again.
         cx.update(|_, cx| crate::config::set_setting(cx, "portForwards", json!([])));
@@ -1707,6 +1817,84 @@ mod tests {
         type_name(&win, "Mine", cx);
         cx.update(|window, cx| win.update(cx, |w, cx| w.pick("b2".into(), window, cx)));
         assert_eq!(open_and_asked(&win, cx), (None, true), "a new forward's edits ask too");
+    }
+
+    /// Every way off the page asks first while the open forward has changes, once however often it
+    /// is tried: Cancel stays with them, Discard drops them and goes.
+    #[gpui::test]
+    fn leaving_the_page_with_unsaved_edits_asks_once(cx: &mut TestAppContext) {
+        let (view, cx) = main_on(two(), cx);
+        cx.simulate_resize(gpui::size(px(1400.0), px(1100.0)));
+        let win = editor(&view, cx);
+        let name = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| text_of(&win.read(cx).draft.as_ref().unwrap().name, cx))
+        };
+        let dialogs = |cx: &mut VisualTestContext| {
+            let overlay = overlay(cx);
+            cx.update(|_, cx| overlay.read(cx).dialog_count())
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("pf-edited").is_none(), "marked before anything was typed");
+        type_name(&win, "Renamed", cx);
+        assert!(cx.debug_bounds("pf-edited").is_some(), "the row does not say it is not saved");
+        // Another page, then Esc on top of it: one question.
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Terminal, cx));
+        assert_eq!((settings_page(&view, cx), dialogs(cx)), (Some(Cat::Servers), 1));
+        settings(&view, cx, |p, cx| p.close(cx));
+        assert_eq!(dialogs(cx), 1, "a second question over the first");
+        click("button:dialog-choice-0", cx);
+        assert_eq!((settings_page(&view, cx), dialogs(cx)), (Some(Cat::Servers), 0));
+        assert_eq!(name(cx), "Renamed", "Cancel dropped it");
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Terminal, cx));
+        click("button:dialog-choice-1", cx);
+        assert_eq!(settings_page(&view, cx), Some(Cat::Terminal), "Discard did not go on");
+        assert_eq!(name(cx), "DB", "what was discarded is still there");
+        // Nothing to lose: nothing is asked.
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Servers, cx));
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Terminal, cx));
+        assert_eq!((settings_page(&view, cx), dialogs(cx)), (Some(Cat::Terminal), 0));
+        // Closed on Discard, the keys are the window's again.
+        settings(&view, cx, |p, cx| p.show_cat(Cat::Servers, cx));
+        type_name(&win, "Again", cx);
+        settings(&view, cx, |p, cx| p.close(cx));
+        click("button:dialog-choice-1", cx);
+        assert_eq!(settings_page(&view, cx), None, "Settings stayed");
+        let keys = cx.update(|window, cx| view.read(cx).focus.contains_focused(window, cx));
+        assert!(keys, "the keyboard went nowhere");
+    }
+
+    /// Add goes to the field it cannot do without, and "New forward" to the one that is open.
+    #[gpui::test]
+    fn add_goes_to_the_field_that_stops_it(cx: &mut TestAppContext) {
+        let (view, cx) = main_on(two(), cx);
+        cx.simulate_resize(gpui::size(px(1400.0), px(1100.0)));
+        let win = editor(&view, cx);
+        cx.update(|window, cx| win.update(cx, |w, cx| w.new_draft(Kind::Local, window, cx)));
+        draw(cx);
+        let set = |of: fn(&Draft) -> &Entity<TextField>, to: &str, cx: &mut VisualTestContext| {
+            let field = cx.update(|_, cx| of(win.read(cx).draft.as_ref().unwrap()).clone());
+            cx.update(|_, cx| field.update(cx, |f, cx| f.set_text(to, cx)));
+        };
+        let at = |of: fn(&Draft) -> &Entity<TextField>, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                of(win.read(cx).draft.as_ref().unwrap()).focus_handle(cx).is_focused(window)
+            })
+        };
+        let wrong = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| win.read(cx).draft.as_ref().unwrap().wrong(cx).unwrap())
+        };
+        click("button:pf-save", cx);
+        let why = "Enter a target, for example localhost";
+        assert_eq!(wrong(cx), (Some(Field::Host), why.to_owned()));
+        assert!(at(|d| &d.host, cx), "not at the target");
+        set(|d| &d.host, "localhost", cx);
+        click("button:pf-save", cx);
+        let why = "Enter the target's port, for example 5432";
+        assert_eq!(wrong(cx), (Some(Field::HostPort), why.to_owned()));
+        assert!(at(|d| &d.host_port, cx), "not at the target's port");
+        click("pf-new", cx);
+        assert!(!menu_open(cx), "a second new forward over the open one");
+        assert!(at(|d| &d.name, cx), "New forward left the open one without the keyboard");
     }
 
     /// #894: with no edits, switching and a new forward ask nothing.

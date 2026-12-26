@@ -57,7 +57,7 @@ struct Library {
     starts: (Sender<ServerStart>, Receiver<ServerStart>),
     /// The sign-ins to the servers at an address, shared with the Library.
     sign_ins: Option<Arc<SignIns>>,
-    /// The data folder, where the servers' npx finds its empty folder.
+    /// The data folder, where the servers have their folders.
     data: PathBuf,
 }
 
@@ -748,8 +748,8 @@ fn handler(
             let access = |server: &Server, refused: Option<&str>| {
                 mcp_sign_in::access(library.sign_ins.as_deref(), server, refused)
             };
-            let npx = crate::mcp_library::npx_folder(&library.data);
-            let told = mcp_library::spawn_reply(&servers, &project, args, &npx, open, access);
+            let folders = |server: &Server| crate::mcp_library::folders(&library.data, server);
+            let told = mcp_library::spawn_reply(&servers, &project, args, folders, open, access);
             let start = match mcp_library::parse_spawn(&told.text) {
                 Some(Spawn::Program { .. } | Spawn::Http { .. }) => Some(None),
                 Some(Spawn::SignIn(_)) => Some(Some(Verdict::SignIn)),

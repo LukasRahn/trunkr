@@ -1,11 +1,13 @@
 //! What a pane's conversation is about, in its agent's own words: the title each agent keeps of it.
 //! Claude Code writes it into the transcript, Codex into its own records
 //! (`trunkr_pulse::codex::title_of`); both are looked at while the conversation has none yet, so the
-//! name is there early in a long first turn. OpenCode's comes with its status. The title names the
+//! name is there early in a long first turn. OpenCode's comes with its status. On a server nobody reads
+//! records: there it is the title Claude Code gives its terminal, which tmux hands on. It names the
 //! pane ([`Workspace::name_from_title`]) and the worktree its agent works in
 //! ([`Workspace::follow_topics`]).
 //!
-//! A title is text from outside. shortcut: any program of the user's can write those records, so one
+//! A title is text from outside. shortcut: any program of the user's can write those records (or, on
+//! a server, that title), so one
 //! pane's agent could give another pane its title (never a pane the user named). Bind it to the pane
 //! once agents are seen doing that.
 
@@ -18,7 +20,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex::title_of;
 use trunkr_pulse::context::ContextReader;
-use trunkr_pulse::{Agent, PulseInfo, Status};
+use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
 use super::{Workspace, context};
 
@@ -96,10 +98,56 @@ impl Workspace {
         if p.agent.remembered.as_ref() != Some(thread) || p.agent.title.as_ref() == Some(&title) {
             return;
         }
+        self.is_called(pane, title, cx);
+    }
+
+    fn is_called(&mut self, pane: PaneId, title: String, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
         p.agent.title = Some(title);
         self.name_from_title(pane);
         self.follow_topics(cx);
         cx.notify();
+    }
+
+    /// Pane `pane`, in a folder of a server, has the new status `info`. That does not say which
+    /// conversation its Claude Code is in, so the tmux session it runs in stands for it: both go on
+    /// while the connection or this app is gone. A start in it is another conversation.
+    pub(super) fn follow_there(&mut self, pane: PaneId, info: &PulseInfo, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        let there = p.launch.server_place().zip(p.launch.ssh_session.clone());
+        // The connection ended, and nothing there.
+        let Some((at, session)) = there.filter(|_| info.status != Status::Exited) else { return };
+        let runs = info.agent == Agent::Claude && info.key != Some(Key::Idle);
+        let starts = runs && info.key == Some(Key::Ready);
+        if !runs || starts {
+            p.agent.there = None;
+            p.agent.over = p.agent.title.take().or(p.agent.over.take());
+            self.name_is_about(pane, None);
+        }
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| runs && p.agent.there.is_none()) else {
+            return;
+        };
+        p.agent.there = Some(session.clone());
+        p.agent.began = Some((Instant::now(), at.text().into()));
+        self.name_is_about(pane, Some(&session));
+        self.follow_topics(cx);
+        self.title_there(pane, cx);
+        cx.notify();
+    }
+
+    /// The terminal's title of pane `pane` says another topic, or may be read from now on. The one of
+    /// the conversation before stands there until the next one has its own.
+    pub(super) fn title_there(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        let says = p.view.read(cx).claude_topic().map(str::to_owned);
+        if p.agent.over != says {
+            p.agent.over = None;
+        }
+        let new =
+            says.filter(|says| p.agent.there.is_some() && p.agent.over.as_ref() != Some(says));
+        if let Some(title) = new.filter(|new| p.agent.title.as_ref() != Some(new)) {
+            self.is_called(pane, title, cx);
+        }
     }
 
     /// Looks for the title of pane `pane`'s conversation in its agent's records: once soon, and on

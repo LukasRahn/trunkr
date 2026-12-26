@@ -440,7 +440,9 @@ impl Workspace {
         if there.is_empty() {
             return self.close_and_remove(target, shown, window, cx);
         }
-        let ends = there.iter().map(|(profile, id)| servers::end_terminal(profile, id, cx));
+        let end =
+            |(profile, id): &(String, String)| servers::end_terminal(profile, id, &target.name, cx);
+        let ends = there.iter().map(end);
         let ends: Vec<Task<bool>> = ends.collect();
         cx.spawn_in(window, async move |this, cx| {
             let mut all = true;

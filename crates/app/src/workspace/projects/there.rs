@@ -185,6 +185,17 @@ impl Workspace {
         self.projects.servers.get(&place.server()?.profile)
     }
 
+    /// What the step on the checkout in `folder` waits for, while that is another one's end on the same
+    /// server: "Waiting for the push in Shop".
+    pub(crate) fn waits_in(&self, folder: &str, cx: &App) -> Option<String> {
+        let at = ServerPlace::of_text(folder)?;
+        let (what, there) = servers::waits_for(&at.profile, &at.folder, cx)?;
+        let project = ServerPlace::new(&at.profile, &there)
+            .and_then(|there| Some(self.project_with(&there.text())?.name.clone()));
+        let name = project.unwrap_or_else(|| there.rsplit('/').next().unwrap_or_default().into());
+        Some(format!("Waiting for {what} in {}", visible_name(&name)))
+    }
+
     /// Whether a terminal here is connected to server `profile`.
     pub(in crate::workspace) fn is_live_on(&self, profile: &str) -> bool {
         self.panes.iter().any(|(id, pane)| {
@@ -249,7 +260,7 @@ impl Workspace {
                 }
                 continue;
             }
-            let ended = servers::end_terminal(&at.profile, &session, cx);
+            let ended = servers::end_terminal(&at.profile, &session, &title, cx);
             cx.spawn(async move |this, cx| {
                 if ended.await || over {
                     return;
@@ -446,6 +457,14 @@ mod tests {
 
     /// [`git`], which writes down what it is asked.
     fn git_seen(seen: Arc<std::sync::Mutex<Vec<String>>>) -> Git {
+        let git = untrusted(seen);
+        let root = PaneRoot { root: API.into(), reported: false };
+        assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
+        git
+    }
+
+    /// [`git_seen`] before the user vouched for the repository.
+    fn untrusted(seen: Arc<std::sync::Mutex<Vec<String>>>) -> Git {
         let run = move |call: &Call| {
             seen.lock().unwrap().push(call.args.join(" "));
             let trees = format!(
@@ -463,10 +482,7 @@ mod tests {
             };
             Ok::<_, Failed>(Output { stdout, ..Output::default() })
         };
-        let git = Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1");
-        let root = PaneRoot { root: API.into(), reported: false };
-        assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
-        git
+        Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1")
     }
 
     fn link(link: Link, git: Option<Git>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -530,31 +546,87 @@ mod tests {
         );
     }
 
-    /// The git there with one branch, which makes a worktree on `work-1`. It answers nothing while
-    /// the connection is `lost`.
+    /// After a restart the agent's terminal was back on its server, and Git and Files beside it said
+    /// that nothing was connected.
+    #[gpui::test]
+    fn git_and_files_go_along_with_a_terminal_that_logged_in(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![there(1, "p1", API)], cx);
+        crate::workspace::ssh_exit::wait_until_ended(&view, cx);
+        runs(&view, 1, cx);
+        change(&view, cx, |ws, window, cx| {
+            let tab = crate::workspace::ShowSideTab { tab: "git".into() };
+            ws.show_side_tab(&tab, window, cx)
+        });
+        let says = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
+        };
+        let logs_in = |cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| {
+                ws.ssh_panes.remove(&1);
+                ws.panes.get_mut(&1).unwrap().logged_in = false;
+                ws.panes[&1].view.read(cx).feed_output(b"\x1b[?1049l");
+                ws.look_for_logins(cx);
+                assert!(ws.servers_logged_in().is_empty(), "ssh still asks");
+                // tmux takes the screen.
+                ws.panes[&1].view.read(cx).feed_output(b"\x1b[?1049h");
+                ws.look_for_logins(cx);
+                assert_eq!(ws.servers_logged_in().len(), 1);
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| servers::link("p1", cx))
+        };
+        // No ssh starts for the host in these tests: it was tried.
+        assert_eq!(says(cx), ["Not connected to build-box"]);
+        assert!(matches!(logs_in(cx), Link::Failed(_)), "nothing connects");
+        // What needs an answer waits for a click, and does not deny the terminal beside it.
+        let needs = Link::Failed(servers::LOGIN_NEEDED.into());
+        link(needs, None, cx);
+        assert_eq!(says(cx), ["Git and files are not connected yet"]);
+        // The user's own Disconnect stands.
+        link(Link::Held, None, cx);
+        assert_eq!(logs_in(cx), Link::Held);
+    }
+
+    /// The git there with one branch, which makes a worktree in `work-1` and renames its branch. It
+    /// answers nothing while the connection is `lost`.
     fn makes_worktrees(lost: Arc<AtomicBool>) -> Git {
-        let made = AtomicBool::new(false);
+        let made = std::sync::Mutex::new(None::<String>);
         let run = move |call: &Call| {
             let has = |arg: &str| call.args.contains(&arg);
             let id = "1".repeat(40);
+            let mut made = made.lock().unwrap();
             let mut trees = format!("worktree {API}\0HEAD {id}\0branch refs/heads/main\0\0");
-            if made.load(SeqCst) {
+            if let Some(branch) = made.as_ref() {
                 let new = format!("worktree {API}.worktrees/work-1\0HEAD {id}\0");
-                trees += &format!("{new}branch refs/heads/work-1\0\0");
+                trees += &format!("{new}branch refs/heads/{branch}\0\0");
             }
+            let branch = |name: &str, here: bool| {
+                let here = if here { "*" } else { " " };
+                format!("refs/heads/{name}\0{here}\0{id}{}1\0\n", "\0".repeat(7))
+            };
             let stdout = match () {
                 _ if lost.load(SeqCst) => return Err(Failed::Spawn),
                 _ if has("--show-toplevel") => format!("{}\ntrue\n", call.cwd),
+                _ if has("--git-dir") && call.cwd != API => {
+                    format!("{API}/.git/worktrees/work-1\n{API}/.git\n")
+                }
                 _ if has("--git-dir") => format!("{API}/.git\n").repeat(2),
                 _ if has("--version") => return Err(Failed::NoFolder),
                 _ if has("add") => {
-                    made.store(true, SeqCst);
+                    *made = Some("work-1".into());
                     String::new()
                 }
+                _ if has("-m") => {
+                    *made = call.args.last().map(|name| (*name).to_owned());
+                    String::new()
+                }
+                // No branch follows another.
+                _ if has("--get") => return Ok(Output { code: 1, ..Output::default() }),
                 _ if has("worktree") => trees,
                 _ if has("--verify") => id,
                 _ if has("for-each-ref") => {
-                    format!("refs/heads/main\0 \0{id}{}1\0\n", "\0".repeat(7))
+                    let new = made.as_ref().map(|name| branch(name, call.cwd != API));
+                    branch("main", call.cwd == API) + &new.unwrap_or_default()
                 }
                 _ => String::new(),
             };
@@ -566,22 +638,116 @@ mod tests {
         git
     }
 
-    /// Nobody hears what an agent there works on, so it names no worktree: its branch does.
+    /// The tab Git went on saying that the folder is not trusted, up to ten seconds after the yes.
     #[gpui::test]
-    fn a_worktree_there_goes_by_its_branch(cx: &mut TestAppContext) {
+    fn a_project_the_user_vouched_for_shows_in_the_tab_git_at_once(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        link(Link::On, Some(untrusted(Arc::default())), cx);
+        click("project-api", cx);
+        change(&view, cx, |ws, window, cx| {
+            let tab = crate::workspace::ShowSideTab { tab: "git".into() };
+            ws.show_side_tab(&tab, window, cx)
+        });
+        let says = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
+        };
+        assert_eq!(says(cx), ["Git is off here"]);
+        click("button:git-trust", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(says(cx), [""; 0], "it has its changes, of which there are none");
+    }
+
+    /// The dialog of a new worktree there while only `agent` is installed, Enter pressed in it, and
+    /// what its name's field said before.
+    fn new_work<'a>(
+        agent: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, String, &'a mut VisualTestContext) {
         let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
         link(Link::On, Some(makes_worktrees(Arc::default())), cx);
-        cx.update(|_, cx| Servers::fake_agents("p1", &["claude"], cx));
+        cx.update(|_, cx| Servers::fake_agents("p1", &[agent], cx));
         cx.run_until_parked();
         change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
         let lines = shown(cx);
-        assert!(has(&lines, "Branch name"), "{lines:?}");
         assert!(has(&lines, "/home/me/work/api.worktrees/work-1"), "{lines:?}");
+        let field =
+            ["Named by its agent", "Branch name"].into_iter().find(|says| has(&lines, says));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        (view, field.unwrap_or_default().to_owned(), cx)
+    }
+
+    /// Nobody hears what another agent there works on, so it names no worktree: its branch does.
+    #[gpui::test]
+    fn a_worktree_there_goes_by_its_branch(cx: &mut TestAppContext) {
+        let (_view, field, cx) = new_work("codex", cx);
+        assert_eq!(field, "Branch name");
         let lines = shown(cx);
         assert!(has(&lines, "work-1"), "{lines:?}");
         assert!(!has(&lines, trunkr_core::projects::NEW_WORK), "{lines:?}");
+    }
+
+    /// A Claude Code there tells what it works on in its terminal's title: that is its pane's name,
+    /// its worktree's and the branch's, as here. What it ended with is not the next one's.
+    #[gpui::test]
+    fn claude_code_there_names_its_pane_and_worktree(cx: &mut TestAppContext) {
+        let (view, field, cx) = new_work("claude", cx);
+        assert_eq!(field, "Named by its agent");
+        assert!(has(&shown(cx), trunkr_core::projects::NEW_WORK), "{:?}", shown(cx));
+        crate::workspace::projects::clone::tests::until(&view, cx, |ws| ws.active != 1);
+        let pane = cx.update(|_, cx| view.read(cx).active);
+        let titled = |title: &str, cx: &mut VisualTestContext| {
+            let title = Some(title.to_owned());
+            change(&view, cx, |ws, _, cx| {
+                ws.panes[&pane].view.update(cx, |view, cx| view.titled(title, cx))
+            });
+            cx.run_until_parked();
+        };
+        let says = |line: &str, cx: &mut VisualTestContext| {
+            let info = trunkr_pulse::parse_pulse_osc(&format!("trunkr;{line}")).unwrap();
+            change(&view, cx, |ws, _, cx| {
+                ws.panes[&pane].view.update(cx, |view, cx| view.set_status(info, cx))
+            });
+            cx.run_until_parked();
+        };
+        let (ready, works) =
+            (r#"{"k":"ready","label":"Ready"}"#, r#"{"k":"thinking","label":"Working"}"#);
+        let name = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).pane_label(pane, cx).to_string())
+        };
+        // Nobody says yet that this is Claude Code's.
+        titled("\u{2733} Some program", cx);
+        assert_eq!(name(cx), "Claude Code");
+        titled("\u{2733} Claude Code", cx);
+        says(ready, cx);
+        says(works, cx);
+        assert_eq!(name(cx), "Claude Code");
+        titled("\u{2802} Fix the\u{202e} login", cx);
+        assert_eq!(name(cx), "Fix the login");
+        let lines = shown(cx);
+        assert!(has(&lines, "Fix the login"), "{lines:?}");
+        assert!(!has(&lines, trunkr_core::projects::NEW_WORK), "{lines:?}");
+        let branch = |cx: &mut VisualTestContext| {
+            let git = cx.update(|_, cx| servers::git("p1", cx));
+            git.branches(API).unwrap().all.last().unwrap().name.clone()
+        };
+        let named = |ws: &Workspace| ws.projects.kept.topics[0].1.branch.is_none();
+        crate::workspace::projects::clone::tests::until(&view, cx, named);
+        assert_eq!(branch(cx), "fix-the-login");
+
+        // Another conversation: the title still says the one before, until it has its own.
+        says(r#"{"k":"idle","label":"Idle"}"#, cx);
+        says(ready, cx);
+        assert_eq!(name(cx), "Claude Code");
+        titled("\u{2733} Write the tests", cx);
+        assert_eq!(name(cx), "Write the tests");
+        let kept = cx.update(|_, cx| view.read(cx).projects.kept.topics[0].1.name.clone());
+        assert_eq!(kept.as_deref(), Some("Fix the login"), "the first one names the worktree");
+        // The user's own name stands.
+        change(&view, cx, |ws, _, cx| ws.rename_pane(pane, "Mine", cx));
+        titled("\u{2733} Search", cx);
+        assert_eq!(name(cx), "Mine");
     }
 
     /// WHEN the connection is lost just as the dialog opens THEN it says so and Try again asks once

@@ -37,6 +37,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::home::same_path;
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Counts};
 use trunkr_git::graph::Oid;
@@ -284,6 +285,10 @@ pub struct GitPanel {
     front: bool,
     /// Counts the folders looked at: an answer about an earlier one is dropped.
     epoch: u64,
+    /// The user vouched for the folder, which is being written down. And how often that began or was
+    /// done: git's "not trusted" from before says nothing any more.
+    vouching: bool,
+    vouched: u64,
     /// Ends the read that runs.
     watch: Watch,
     refresher: Refresher,
@@ -426,6 +431,8 @@ impl GitPanel {
             cleaned: HashSet::new(),
             front: window.is_window_active(),
             epoch: 0,
+            vouching: false,
+            vouched: 0,
             watch: Watch::default(),
             refresher: Refresher::default(),
             owed: false,
@@ -735,6 +742,7 @@ impl GitPanel {
         self.owed = false;
         self.watch = Watch::default();
         let (watch, epoch, writes) = (self.watch.clone(), self.epoch, self.writes);
+        let vouched = self.vouched;
         let (git, began) = (git_on(&disk, cx), mono_ms());
         let found = cx.background_executor().spawn({
             let (git, watch) = (git.clone(), watch.clone());
@@ -748,6 +756,10 @@ impl GitPanel {
                     return None;
                 }
                 this.read_to = writes;
+                let old = this.vouching || this.vouched != vouched;
+                if old && matches!(found, Err(Off::Untrusted { .. })) {
+                    return None;
+                }
                 this.take(found, cx)
             });
             let Ok(took) = took else { return };
@@ -1202,13 +1214,30 @@ impl GitPanel {
 
     /// The server is connected: that it was not is no longer why nothing shows.
     fn back_on_line(&mut self, cx: &mut Context<Self>) {
-        let State::Off(Off::Offline(_) | Off::Connecting(_) | Off::NoConnection(_)) = self.state
-        else {
+        use Off::{Connecting, NoConnection, NotYet, Offline};
+        if !matches!(
+            &self.state,
+            State::Off(Offline(_) | NotYet(_) | Connecting(_) | NoConnection(_))
+        ) {
             return;
-        };
+        }
         self.state = State::Reading;
         self.slow = true;
         cx.notify();
+    }
+
+    /// The user vouched for the folder on screen; `done`: that is written down, or was refused.
+    pub(crate) fn vouched(&mut self, done: bool, cx: &mut Context<Self>) {
+        self.vouching = !done;
+        self.vouched += 1;
+        if matches!(self.state, State::Off(Off::Untrusted { .. })) {
+            self.state = State::Reading;
+            self.slow = true;
+            cx.notify();
+        }
+        if done {
+            self.look_again(cx);
+        }
     }
 
     fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1228,6 +1257,16 @@ impl GitPanel {
         if let GitWhere::Server(place) = &self.at {
             what(&place.profile, cx);
         }
+    }
+
+    /// What the job of the checkout `at` waits for: another one that takes long on the same server.
+    fn render_waits(&self, at: &RepoAt, t: &ChromeTheme, cx: &App) -> Option<Div> {
+        let Disk::Server(profile) = &at.disk else { return None };
+        self.job()?;
+        let folder = ServerPlace::new(profile, &at.root)?.text();
+        let line = self.workspace.upgrade()?.read(cx).waits_in(&folder, cx)?;
+        let line = cut_text("git-waits-for", line).max_w_full().text_color(hsla(t.text_dim));
+        Some(div().flex_none().px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_SM)).child(line))
     }
 
     /// Why the rows are from an earlier read.
@@ -1373,6 +1412,7 @@ impl Render for GitPanel {
         let problem = self.problem.row("git-problem", &t, close).map(keeps_keys);
         let mut body = body
             .child(tabbed_last(self.render_branch(open, &t, cx)))
+            .children(self.render_waits(&open.at, &t, cx))
             .children(problem.map(tabbed_last))
             .children(self.render_operation(open, &t, cx))
             .child(tabbed_last(self.render_parts(open, &t, cx)));

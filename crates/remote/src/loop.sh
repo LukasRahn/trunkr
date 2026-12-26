@@ -144,7 +144,8 @@ job() {
   [ "$b" -gt 0 ] && head -c "$b" "$d/err"
 }
 
-printf '\ntrunkr-runner 1 %s\n' "$(uname -s)"
+# With the server's own time: what tmux tells of its terminals is by that clock.
+printf '\ntrunkr-runner 1 %s %s\n' "$(date +%s 2>/dev/null)" "$(uname -s)"
 # Beside the job, so that the end of the connection, or a `stop`, reaches what runs. The folder is in
 # one that every user of the server writes to: gone or not ours any more (a sweep of /tmp), it is
 # over, and the next connection makes its own.
