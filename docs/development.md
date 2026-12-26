@@ -41,6 +41,29 @@ an installed one takes them (`crates/config/src/rename.rs`).
   gpui and never through the OS.
 - `--window-size 600x400`.
 
+## Scripted runs (Linux)
+
+Four scripts play the whole app in a virtual display and check what came of it:
+
+```sh
+cargo build --workspace --features trunkr/webkit   # a debug build
+play() { xvfb-run -a -s "-screen 0 1280x800x24" bash "ci/$1/run.sh" target/debug/trunkr; }
+play scenarios      # the window: tabs, projects, worktrees, Git, search, Library
+play agent-run      # Claude Code, Codex and OpenCode in panes: status, tools, a hand-off, a limit
+play account-run    # an account from sign-up to deletion, and two devices that sync
+play library-run    # a skill and a plugin installed, and Claude Code has them
+```
+
+Play them in a container or a virtual machine, not in your own session. No run uses a real login:
+each start of the app has a fresh home and talks to fake servers on 127.0.0.1 (ports 8787 to 8794).
+Only npm is asked, for the agents, and GitHub, for the Library's files. They need `xvfb`, `xauth`,
+`imagemagick`, Mesa's Vulkan driver, `git`, `curl`, `python3`, `dbus`, `gnome-keyring` and
+Node.js 22 with npm.
+
+A run ends with exit code 1 when a check failed. Its lines, pictures and logs are in a folder of its
+name where it was started, and the top of its `run.sh` says what is played. A scenario is a text
+file of steps (`ci/scenarios/projects.txt`): `ci/scenarios/run.sh <app> <file>` plays that one alone.
+
 ## The UI gallery
 
 `--gallery` opens every UI building block (buttons, checkboxes, text fields, selects, menus,
