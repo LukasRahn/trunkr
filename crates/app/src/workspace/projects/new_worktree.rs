@@ -36,7 +36,7 @@ use super::pending::{Begin, Words};
 use super::there::NOT_CONNECTED;
 use super::{WINDOWS, agents_there, from_disk, on_disk, with_ui};
 use crate::config::{self, AppConfig};
-use crate::servers;
+use crate::servers::{self, Link, Servers};
 use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
@@ -190,12 +190,14 @@ struct NewDialog {
     /// The look at the disk for the name as it is typed now.
     looks: Watch,
     problem: Problem,
+    /// Why git gave no answer, until it is asked again.
+    unanswered: Option<String>,
     /// Enter came before git's answer.
     early: bool,
     /// The row this dialog is another try for.
     again: Option<u64>,
     card: Option<CardHandle>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl NewDialog {
@@ -243,6 +245,14 @@ impl NewDialog {
                 TextFieldEvent::Submit => this.submit(window, cx),
             }),
             cx.subscribe(&start, |this, _, _: &SelectEvent, cx| this.changed(cx)),
+            // The server is back: git is asked again.
+            cx.observe_global_in::<Servers>(window, |this, window, cx| {
+                let on =
+                    matches!(&this.disk, Disk::Server(id) if servers::link(id, cx) == Link::On);
+                if on && this.unanswered.is_some() {
+                    this.ask_git(window, cx);
+                }
+            }),
         ];
         let mut problem = Problem::default();
         if let Some(why) = why {
@@ -265,6 +275,7 @@ impl NewDialog {
             folder: String::new(),
             looks: Watch::default(),
             problem,
+            unanswered: None,
             early: false,
             again,
             card: None,
@@ -276,7 +287,9 @@ impl NewDialog {
         this
     }
 
-    fn ask_git(&self, window: &Window, cx: &mut Context<Self>) {
+    fn ask_git(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.unanswered = None;
+        cx.notify();
         let (git, root) = (service_on(&self.disk, cx), self.root.clone());
         let look = cx.background_executor().spawn(async move { look(&git, &root) });
         cx.spawn_in(window, async move |this, cx| {
@@ -292,7 +305,7 @@ impl NewDialog {
         let repo = match repo {
             Ok(repo) => repo,
             Err(why) => {
-                self.problem.set(why);
+                self.unanswered = Some(why);
                 return cx.notify();
             }
         };
@@ -417,7 +430,13 @@ impl NewDialog {
         }
         let make = match self.leads_to(cx) {
             // Once git answered.
-            None => return self.early = true,
+            None => {
+                self.early = true;
+                if self.unanswered.is_some() {
+                    self.ask_git(window, cx);
+                }
+                return;
+            }
             Some(Named::Open(folder)) => return self.show(folder.to_owned(), window, cx),
             Some(Named::Barred(there)) => {
                 let why = barred_by(there);
@@ -484,6 +503,11 @@ impl NewDialog {
 
     /// The line under the name: what is wrong with it, else what will happen.
     fn line(&self, leads: Option<Named>, t: &ChromeTheme) -> AnyElement {
+        if let Some(why) = self.unanswered.clone().filter(|_| !self.problem.is_set()) {
+            let mut problem = Problem::default();
+            problem.set(why);
+            return problem.line(t).into_any_element();
+        }
         let says = match leads {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
             None => String::new(),
@@ -510,7 +534,23 @@ impl Render for NewDialog {
         let fill = |el: AnyElement| div().flex_1().min_w(px(0.0)).child(el);
         let from = match &self.from {
             Some(from) => from.clone().into_any_element(),
-            None => div().h(px(tokens::CTL_H)).into_any_element(),
+            // Its box is there at once and says what "Create" waits for.
+            None => {
+                let again = Button::new("worktree-again", "Try again")
+                    .on_press(cx.listener(|this, _, window, cx| this.ask_git(window, cx)));
+                let box_ = div().h(px(tokens::CTL_H)).flex().items_center();
+                match self.unanswered.is_some() {
+                    true => box_.child(again),
+                    false => box_
+                        .px(px(tokens::SPACE_MD))
+                        .border_1()
+                        .border_color(hsla(t.border_soft()))
+                        .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
+                        .text_color(hsla(t.text_faint))
+                        .when(!self.problem.is_set(), |d| d.child("Reading branches\u{2026}")),
+                }
+                .into_any_element()
+            }
         };
         let from = has_base.then(|| field_row("From", &t).child(fill(from)));
         // Nothing starts in a worktree that is only shown.

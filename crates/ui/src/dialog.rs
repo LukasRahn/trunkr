@@ -1,7 +1,8 @@
 //! Dialogs: a dimmed backdrop, a card with title, text, optional content and buttons on the right.
 //! Esc, a click on the backdrop and the ✕ dismiss, but no click beside a form: what was typed in it
-//! would be gone. Enter takes the focused button or the default one; Tab stays inside; only the top
-//! dialog acts; the focus goes back where it was. The safety rule (no destructive dismissal or
+//! would be gone. Enter takes the focused button or the default one: in a question the user opened the
+//! coloured one, where it destroys something or comes unbidden the way out, which then wears its
+//! focus ring from the start. Tab stays inside; only the top dialog acts; the focus goes back where it was. The safety rule (no destructive dismissal or
 //! default) is `trunkr_core::dialog::check_safe_defaults`.
 
 use std::rc::Rc;
@@ -9,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
-    ScrollHandle, SharedString, Task, WeakEntity, WeakFocusHandle, Window, actions, canvas, div,
-    prelude::*, px, relative,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, WeakFocusHandle, Window, actions,
+    canvas, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
@@ -18,7 +19,7 @@ use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_tar
 use crate::motion::{self, Curve, Side};
 use crate::overlay::{OverlayHost, types_for};
 use crate::{
-    Button, ButtonVariant, IconButton, IconKind, Problem, ScrollArea, Size, TextField,
+    Button, ButtonVariant, ForcedState, IconButton, IconKind, Problem, ScrollArea, Size, TextField,
     TextFieldOptions, chrome, hsla, shadow, ui_font,
 };
 
@@ -62,7 +63,9 @@ pub struct DialogOptions<T> {
     pub choices: Vec<Choice<T>>,
     /// What Esc, the backdrop and the ✕ choose.
     pub dismiss: usize,
-    /// What Enter chooses, and the button focused on opening unless `focus_view` is set.
+    /// What Enter chooses, and the button focused on opening unless `focus_view` is set: the main
+    /// button where there is one, else the first. A guarded dialog without a field takes `dismiss`
+    /// over its main button.
     pub focus: usize,
     /// What gets the focus on opening instead of a button: a form's first field, so a press beside
     /// the dialog does not close it.
@@ -93,6 +96,7 @@ const WORK_SAID_AFTER: Duration = Duration::from_secs(1);
 
 impl<T> DialogOptions<T> {
     pub fn new(title: impl Into<SharedString>, choices: Vec<Choice<T>>) -> Self {
+        let main = choices.iter().position(|c| c.kind == ChoiceKind::Primary);
         DialogOptions {
             title: title.into(),
             body: None,
@@ -100,7 +104,7 @@ impl<T> DialogOptions<T> {
             footer: None,
             choices,
             dismiss: 0,
-            focus: 0,
+            focus: main.unwrap_or(0),
             focus_view: None,
             close_button: false,
             width: WIDTH,
@@ -165,6 +169,9 @@ pub struct DialogView {
     guard: Option<Instant>,
     /// It came up while the user typed, and they did not pause since.
     typing: bool,
+    /// The key pressed last is held down: one that opened the dialog answers nothing in it.
+    key_held: bool,
+    _keys: Option<Subscription>,
 }
 
 impl DialogView {
@@ -222,7 +229,8 @@ impl DialogView {
         if !dismissing && self.choices.is_empty() {
             return;
         }
-        if !dismissing && self.held(window) {
+        let repeats = self.key_held && window.last_input_was_keyboard();
+        if !dismissing && (repeats || self.held(window)) {
             return;
         }
         // Its work cannot be taken back: the dialog waits for what comes of it.
@@ -347,7 +355,10 @@ impl Render for DialogView {
         // Never taller than the window less 2 × 40 px: the title, the text and the buttons keep
         // their height, and only the content scrolls.
         let max_height = (view.height - px(80.0)).max(px(0.0));
+        // Enter does not press the coloured button here: that is seen before, not after.
+        let safe = !self.form && self.choices.len() > 1 && self.focus == self.dismiss;
         let buttons = self.choices.iter().enumerate().map(|(i, c)| {
+            let ringed = safe && i == self.focus && c.focus.is_focused(window);
             let variant = match c.kind {
                 ChoiceKind::Normal => ButtonVariant::Standard,
                 ChoiceKind::Primary => ButtonVariant::Primary,
@@ -361,6 +372,7 @@ impl Render for DialogView {
                 .size(Size::Regular)
                 .disabled(self.working.is_some())
                 .focus_handle(&c.focus)
+                .force(if ringed { ForcedState::Focus } else { ForcedState::None })
                 .on_press(cx.listener(move |this, _, window, cx| this.choose(i, false, window, cx)))
         });
         let id = self.id;
@@ -540,6 +552,11 @@ fn open<T: Clone + 'static>(
     work: Option<Work>,
     on_close: impl FnOnce(T, &mut Window, &mut App) + 'static,
 ) -> Option<CardHandle> {
+    let mut opts = opts;
+    let main = opts.choices.get(opts.focus).is_some_and(|c| c.kind == ChoiceKind::Primary);
+    if opts.guarded && opts.focus_view.is_none() && main {
+        opts.focus = opts.dismiss;
+    }
     let specs: Vec<ChoiceSpec> = opts
         .choices
         .iter()
@@ -594,6 +611,8 @@ fn open<T: Clone + 'static>(
         restore,
         guard: guarded.then(Instant::now),
         typing: false,
+        key_held: false,
+        _keys: Some(watch_held(cx)),
     });
     let typing = guarded && types_for(cx).is_some();
     if typing {
@@ -616,6 +635,14 @@ fn open<T: Clone + 'static>(
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));
     window.focus(&keys, cx);
     Some(handle)
+}
+
+/// Tells a dialog, before a key acts, whether it is held down.
+fn watch_held(cx: &mut Context<DialogView>) -> Subscription {
+    let dialog = cx.weak_entity();
+    cx.intercept_keystrokes(move |e, _, cx| {
+        let _ = dialog.update(cx, |d, _| d.key_held = e.is_held);
+    })
 }
 
 /// What had the keys can go with the press on it ("Change…" makes room for what it changes): they
@@ -659,6 +686,17 @@ impl CardHandle {
         view.update(cx, |d, cx| {
             if d.on_close.take().is_some() {
                 d.take_down(window, cx);
+            }
+        });
+    }
+
+    /// Its content became another question, called `title`.
+    pub fn retitle(&self, title: impl Into<SharedString>, cx: &mut App) {
+        let title = title.into();
+        let _ = self.0.update(cx, |d, cx| {
+            if d.title != title {
+                d.title = title;
+                cx.notify();
             }
         });
     }
@@ -752,6 +790,8 @@ pub fn open_card(
         restore,
         guard: None,
         typing: false,
+        key_held: false,
+        _keys: None,
     });
     keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());
@@ -760,7 +800,8 @@ pub fn open_card(
     Some(handle)
 }
 
-/// `[cancel][confirm]`, the confirm button destructive, Cancel focused.
+/// `[cancel][confirm]` for what deletes files or ends work that runs: the confirm button red,
+/// Cancel the one Enter takes. What loses nothing is [`agree`]'s.
 pub fn confirm(
     window: &mut Window,
     cx: &mut App,
@@ -777,8 +818,8 @@ pub fn confirm(
     open_dialog(window, cx, opts, on_close);
 }
 
-/// As [`confirm`], where a yes destroys nothing: it is the main button and not a red one. The no is
-/// focused here too, so nobody agrees with an Enter meant for something else.
+/// As [`confirm`], where a yes destroys nothing: it is the main button and not a red one, and Enter
+/// takes it. Only for a question the user opened.
 pub fn agree(
     window: &mut Window,
     cx: &mut App,
@@ -788,10 +829,35 @@ pub fn agree(
     no: impl Into<SharedString>,
     on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
+    open_dialog(window, cx, main_and_no(title, body, yes, no), on_close);
+}
+
+/// As [`agree`], for a question that only follows on work the user started: they may type elsewhere
+/// by then, so it is guarded, and Enter is the no.
+pub fn agree_later(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    yes: impl Into<SharedString>,
+    no: impl Into<SharedString>,
+    on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    let mut opts = main_and_no(title, body, yes, no);
+    opts.guarded = true;
+    open_dialog(window, cx, opts, on_close);
+}
+
+fn main_and_no(
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    yes: impl Into<SharedString>,
+    no: impl Into<SharedString>,
+) -> DialogOptions<bool> {
     let yes = Choice::new(yes, ChoiceKind::Primary, true);
     let mut opts = DialogOptions::new(title, vec![Choice::new(no, ChoiceKind::Normal, false), yes]);
     opts.body = Some(body.into());
-    open_dialog(window, cx, opts, on_close);
+    opts
 }
 
 /// The field and the error line of a prompt.

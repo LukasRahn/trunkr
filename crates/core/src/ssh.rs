@@ -926,7 +926,7 @@ pub struct MenuChoice {
 }
 
 /// This device as a place a pane runs on, beside the SSH targets.
-pub const THIS_PC: &str = "This PC";
+pub const THIS_PC: &str = crate::here!(Begin);
 
 /// A pane's target menu: this device, the pane's own ad-hoc destination (in no list, so
 /// listed as itself), then every target. `current`: the leaf's `ssh`.
@@ -1002,16 +1002,18 @@ fn raw_destination(v: &Value) -> String {
 
 /// The question before a pane switches target (`sshSwitchConfirm`): title, body and the
 /// confirming button. `target`: the new target's name, `None` back to local; `own_command`: the
-/// pane's own run-on-open lines, which an SSH pane types on the host.
+/// pane's own run-on-open lines, which an SSH pane types on the host; `ends`: what stops with it, if
+/// anything.
 pub fn switch_confirm(
     target: Option<&str>,
     own_command: Option<&str>,
     ends: &str,
 ) -> (String, String, String) {
+    let ends = if ends.is_empty() { String::new() } else { format!(" {ends}") };
     let Some(target) = target else {
         return (
             "Back to local terminal".into(),
-            format!("This restarts the terminal on this PC. {ends}"),
+            format!("This restarts the terminal on {}.{ends}", crate::here!()),
             "Restart terminal".into(),
         );
     };
@@ -1022,7 +1024,7 @@ pub fn switch_confirm(
     };
     (
         "Connect via SSH".into(),
-        format!("This restarts the terminal on \u{201c}{target}\u{201d}. {ends}{typed}"),
+        format!("This restarts the terminal on \u{201c}{target}\u{201d}.{ends}{typed}"),
         "Connect".into(),
     )
 }
@@ -2238,11 +2240,14 @@ mod ref_tests {
         let local = menu_choices(None, &targets);
         assert_eq!(
             names(&local),
-            [("This PC".into(), true), ("web".into(), false), ("box".into(), false)]
+            [(crate::here!(Begin).into(), true), ("web".into(), false), ("box".into(), false)]
         );
         assert_eq!(local[1].target, Some(json!({"kind": "profile", "id": "p1"})));
         let on_web = menu_choices(Some(&json!({"kind": "profile", "id": "p1"})), &targets);
-        assert_eq!(names(&on_web)[..2], [("This PC".into(), false), ("web".into(), true)]);
+        assert_eq!(
+            names(&on_web)[..2],
+            [(crate::here!(Begin).into(), false), ("web".into(), true)]
+        );
         let adhoc = json!({"kind": "adhoc", "host": "h", "user": "u"});
         let typed = menu_choices(Some(&adhoc), &targets);
         assert_eq!(typed[1], MenuChoice { target: Some(adhoc), name: "u@h".into(), current: true });
@@ -2306,6 +2311,8 @@ mod ref_tests {
         let (title, body, ok) = switch_confirm(Some("web"), None, ends);
         assert_eq!((title.as_str(), ok.as_str()), ("Connect via SSH", "Connect"));
         assert_eq!(body, "This restarts the terminal on \u{201c}web\u{201d}. npm run dev stops.");
+        let idle = switch_confirm(Some("web"), None, "").1;
+        assert_eq!(idle, "This restarts the terminal on \u{201c}web\u{201d}.");
         let typed = switch_confirm(Some("web"), Some("htop"), ends).1;
         assert!(typed.ends_with("typed on the server after login."), "{typed}");
         assert!(!switch_confirm(Some("web"), Some("  "), ends).1.contains("typed"));

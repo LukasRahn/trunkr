@@ -416,7 +416,7 @@ const LIMIT: &str = "usage_limit_exceeded";
 /// How the pane's `turn` ended, by the rows Codex wrote about it in its folder `home`. As
 /// [`thread_in`] never on the UI's thread.
 pub fn turn_end(home: &Path, turn: &Turn) -> TurnEnd {
-    let end = |id: &str| last_end(home, id, turn.began);
+    let end = |id: &str| ended(home, id, turn.began).map_or(TurnEnd::Open, |(end, _)| end);
     // The pane's own, which may have begun before the pane was looked at.
     let own = turn.known.as_deref().map_or(TurnEnd::Open, end);
     if own != TurnEnd::Open {
@@ -437,14 +437,10 @@ pub fn turn_end(home: &Path, turn: &Turn) -> TurnEnd {
     some(TurnEnd::Open).or_else(|| some(TurnEnd::Broken)).unwrap_or(TurnEnd::Fine)
 }
 
-/// How the last turn of conversation `id` ended, if that was after `since`; [`TurnEnd::Open`] while
-/// it runs. For a conversation whose turn nobody saw end. As [`thread_in`] never on the UI's thread.
-pub fn last_end(home: &Path, id: &str, since: SystemTime) -> TurnEnd {
-    ended(home, id, since).unwrap_or(TurnEnd::Open)
-}
-
-/// [`last_end`]; `None` for one that still runs or ended before.
-fn ended(home: &Path, id: &str, since: SystemTime) -> Option<TurnEnd> {
+/// How the last turn of conversation `id` ended and when (ms since the epoch); `None` while it runs
+/// or for one that ended before `since`. For a conversation whose turn nobody saw end. As
+/// [`thread_in`] never on the UI's thread.
+pub fn ended(home: &Path, id: &str, since: SystemTime) -> Option<(TurnEnd, u64)> {
     let mut newest = None;
     let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
         if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
@@ -469,21 +465,22 @@ fn ended(home: &Path, id: &str, since: SystemTime) -> Option<TurnEnd> {
     let why = &error["codex_error_info"];
     if why != LIMIT && why.get(LIMIT).is_none() {
         let fine = error.is_null() && kind_of(&last) != "turn_aborted";
-        return Some(if fine { TurnEnd::Fine } else { TurnEnd::Broken });
+        return Some((if fine { TurnEnd::Fine } else { TurnEnd::Broken }, at as u64));
     }
     let spent = events
         .filter(|row| kind_of(row) == "token_count")
         .map(|row| row["payload"]["rate_limits"].clone())
         .find(|limits| limits.is_object());
     let (meter, until) = spent.and_then(|limits| spent_window(&limits, at)).unzip();
-    Some(TurnEnd::Limit(Hit {
+    let hit = Hit {
         agent: Agent::Codex,
         sid: id.to_owned(),
         event: format!("codex:{id}:{at}"),
         meter,
         provider: None,
         until: until.flatten(),
-    }))
+    };
+    Some((TurnEnd::Limit(hit), at as u64))
 }
 
 /// Of the two windows in `limits` the one that is used up, or nearly; of two such the one that

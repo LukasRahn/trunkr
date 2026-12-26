@@ -10,6 +10,7 @@ use gpui::App;
 use trunkr_core::home::same_path;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::sftp::visible_name;
+use trunkr_core::ssh_reconnect::in_words;
 use trunkr_git::changes::Changes;
 use trunkr_git::operation::{Kind, Operation, merge_message};
 use trunkr_git::preflight;
@@ -32,6 +33,8 @@ pub(crate) enum Off {
     /// There is no connection to the server of this name.
     Offline(String),
     Connecting(String),
+    /// It dropped and is tried again.
+    Reconnecting(String),
     /// Why it did not connect.
     NoConnection(String),
     /// This device does not have the server.
@@ -82,7 +85,7 @@ impl Off {
 
     /// Whether the next look may well find something: what the tab shows stays until then.
     pub(crate) fn passes(&self) -> bool {
-        matches!(self, Off::NoAnswer | Off::Failed(_) | Off::Connecting(_))
+        matches!(self, Off::NoAnswer | Off::Failed(_) | Off::Connecting(_) | Off::Reconnecting(_))
     }
 
     /// The line.
@@ -92,14 +95,12 @@ impl Off {
             Off::Elsewhere => "This pane is on a server".into(),
             Off::Offline(name) => format!("Not connected to {name}"),
             Off::Connecting(name) => format!("Connecting to {name}\u{2026}"),
-            // ssh names the host in front of what went wrong: the tooltip has all of it.
-            Off::NoConnection(why) => {
-                let short = why.rsplit(": ").next().unwrap_or(why);
-                visible_name(short.trim_end_matches('.'))
-            }
-            Off::NoServer => "Server not on this device".into(),
+            Off::Reconnecting(name) => format!("Reconnecting to {name}\u{2026}"),
+            // The tooltip has all that ssh said.
+            Off::NoConnection(why) => visible_name(in_words(why)),
+            Off::NoServer => trunkr_core::projects::NO_SERVER.into(),
             Off::Gone => "This folder is gone".into(),
-            Off::NotRepo => "Not a git repository".into(),
+            Off::NotRepo => "This folder has no Git yet".into(),
             Off::NoGit => "git not found".into(),
             Off::NoGitOn(name) => format!("git not found on {name}"),
             Off::OldGit(_) => "Git 2.31 or newer is needed".into(),
@@ -118,7 +119,9 @@ impl Off {
                 None
             }
             Off::Elsewhere => Some("Changes show for a project's folder on a server".into()),
-            Off::Offline(name) | Off::Connecting(name) => Some(format!("On {name}: {}", shown())),
+            Off::Offline(name) | Off::Connecting(name) | Off::Reconnecting(name) => {
+                Some(format!("On {name}: {}", shown()))
+            }
             Off::NoConnection(why) => Some(visible_name(why)),
             Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
@@ -128,8 +131,9 @@ impl Off {
             Off::Outside => Some("Its git files name a path outside this folder".into()),
             Off::Owner => Some(format!("git config --global --add safe.directory \"{}\"", shown())),
             Off::Untrusted { root } => Some(format!(
-                "{}\nA repository can make git run its own commands",
-                visible_name(&native(root))
+                "{}\n{}",
+                visible_name(&native(root)),
+                trunkr_core::projects::TRUST_WHY
             )),
         }
     }
@@ -138,7 +142,7 @@ impl Off {
         match self {
             Off::NoAnswer | Off::Failed(_) | Off::NoGitOn(_) => Some(Help::TryAgain),
             Off::Offline(_) | Off::NoConnection(_) => Some(Help::Connect),
-            Off::Connecting(_) => Some(Help::Cancel),
+            Off::Connecting(_) | Off::Reconnecting(_) => Some(Help::Cancel),
             Off::Untrusted { .. } => Some(Help::Trust),
             _ => None,
         }
@@ -151,7 +155,8 @@ pub(crate) fn off_line(id: &str, cx: &App) -> Option<Off> {
     match servers::link(id, cx) {
         Link::On => None,
         Link::Off | Link::Held => Some(Off::Offline(name)),
-        Link::Connecting | Link::Retry { .. } => Some(Off::Connecting(name)),
+        Link::Connecting => Some(Off::Connecting(name)),
+        Link::Retry { .. } => Some(Off::Reconnecting(name)),
         Link::Failed(why) => Some(Off::NoConnection(why)),
     }
 }
@@ -291,12 +296,9 @@ mod tests {
     #[test]
     fn a_failed_connection_says_what_went_wrong_in_a_few_words() {
         for (why, short) in [
-            (
-                "ssh: connect to host build.example port 22: Connection refused",
-                "Connection refused",
-            ),
-            ("me@build.example: Permission denied (publickey).", "Permission denied (publickey)"),
-            ("Host key verification failed.", "Host key verification failed"),
+            ("ssh: connect to host build.example port 22: Connection refused", "Not reachable"),
+            ("me@build.example: Permission denied (publickey).", "Login failed"),
+            ("Host key verification failed.", "Server not verified"),
             ("Login needed", "Login needed"),
         ] {
             let off = Off::NoConnection(why.into());

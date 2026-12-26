@@ -5,11 +5,11 @@ use crate::bell::Kind;
 use crate::wait::{wait_kind_of, waited_label};
 use crate::{PulseInfo, Status};
 
-/// How long a state has held (#753), as a row says it beside the state: `<1m`, `4m`, `2h`, `3d`.
+/// How long a state has held (#753), as a row says it beside the state: `now`, `4m`, `2h`, `3d`.
 pub fn age(ms: u64) -> String {
     const MIN: u64 = 60_000;
     match ms / MIN {
-        0 => "<1m".into(),
+        0 => "now".into(),
         m if m < 60 => format!("{m}m"),
         m if m < 48 * 60 => format!("{}h", m / 60),
         m => format!("{}d", m / (24 * 60)),
@@ -129,8 +129,8 @@ mod tests {
     fn an_age_says_minutes_then_hours_then_days() {
         let min = 60_000;
         let cases = [
-            (0, "<1m"),
-            (min - 1, "<1m"),
+            (0, "now"),
+            (min - 1, "now"),
             (min, "1m"),
             (4 * min + 59_999, "4m"),
             (59 * min, "59m"),

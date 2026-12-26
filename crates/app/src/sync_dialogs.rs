@@ -23,7 +23,8 @@ use trunkr_sync::manager::{Moved, Note, Secret, SetupError, SyncManager};
 use trunkr_sync::report;
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
-    TextField, Tip, chrome, confirm, flash, flash_refused, hsla, open_card, open_dialog, open_work,
+    TextField, Tip, agree, chrome, confirm, flash, flash_refused, hsla, open_card, open_dialog,
+    open_work,
 };
 use zeroize::Zeroizing;
 
@@ -589,19 +590,22 @@ pub fn disable(window: &mut Window, cx: &mut App) {
         "This device stops syncing and its local vault key is removed. Your synced settings stay \
          in your account and on your other devices. Re-enable by unlocking again."
     };
-    confirm(window, cx, "Disable sync on this device?", body, "Disable sync", "Cancel", {
-        move |ok, _, cx| {
-            if !ok {
-                return end(flow, cx);
-            }
-            let task = sync::run(cx, |m| m.disable());
-            cx.spawn(async move |cx| {
-                task.await;
-                cx.update(|cx| end(flow, cx));
-            })
-            .detach();
+    let (title, yes) = ("Disable sync on this device?", "Disable sync");
+    let answer = move |ok: bool, _: &mut Window, cx: &mut App| {
+        if !ok {
+            return end(flow, cx);
         }
-    });
+        let task = sync::run(cx, |m| m.disable());
+        cx.spawn(async move |cx| {
+            task.await;
+            cx.update(|cx| end(flow, cx));
+        })
+        .detach();
+    };
+    match unreadable {
+        true => confirm(window, cx, title, body, yes, "Cancel", answer),
+        false => agree(window, cx, title, body, yes, "Cancel", answer),
+    }
 }
 
 /// The trust switch. Trust is one-way: only Disable takes it back, and the switch says so.

@@ -27,7 +27,7 @@ use trunkr_core::agent_tools::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::confirmed_commands::fingerprint;
-use trunkr_core::dialog::close_tab_question;
+use trunkr_core::dialog::Ends;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{self, Dir, PaneId, TabKey};
 use trunkr_core::path_links::{is_network_path, path_issues};
@@ -45,7 +45,6 @@ use trunkr_ui::{
 use super::agent_place::Opened;
 use super::{Message, OpenFolder, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
-use crate::window_chrome::TITLE_BAR_HEIGHT;
 use trunkr_pulse::bell::Target;
 
 /// A press on an ask this soon after it was first drawn is not for it: a double click or a held
@@ -86,7 +85,7 @@ pub(super) fn add_to_codex() -> Result<(bool, String), String> {
     Ok((written.changed, written.file.display().to_string()))
 }
 
-/// The card's width: the update notice's.
+/// The card's width at its pane: the update notice's. In the stack it is a message's.
 const CARD_WIDTH: f32 = 268.0;
 /// The least room a row's label takes (#740), so the values of Host, User and Key file start in one
 /// column.
@@ -94,7 +93,7 @@ const LABEL_WIDTH: f32 = 60.0;
 /// Room left of and below the cards for their shadow (`SHADOW_POPOVER`), inside the scroll area.
 const SHADOW_ROOM: f32 = 72.0;
 /// How far the stack at the top right reaches into the window, without its shadow's room.
-const STACK_WIDTH: f32 = CARD_WIDTH + 12.0 + GUTTER;
+const STACK_WIDTH: f32 = super::messages::WIDTH + 12.0 + GUTTER;
 /// The least height a card has in the stack for its text to scroll in, in however low a window.
 const MIN_STACKED: f32 = 200.0;
 /// Between a card at its pane (#557) and the pane's frame.
@@ -186,13 +185,13 @@ enum Card {
         /// Where it is, in another checkout than the asking pane ([`Workspace::place_on_card`]).
         place: Option<Line>,
     },
-    /// The open tab `key` (`title`) with all its panes, `live` of them running, closed as Close
-    /// tab does (#627); `workspace`: it is a saved tab, which stays saved.
+    /// The open tab `key` (`title`) with all its panes, closed as Close tab does (#627), and what
+    /// `ends` with it; `workspace`: it is a saved tab, which stays saved.
     CloseTab {
         key: TabKey,
         title: String,
         workspace: bool,
-        live: usize,
+        ends: Ends,
     },
     /// An agent beside the asking one that continues from the brief at `path` (#443).
     HandOff {
@@ -494,9 +493,13 @@ pub(super) struct AgentAsk {
     /// When it came up or last moved: a press sooner than [`ASK_GUARD`] was meant for what was
     /// under the pointer before.
     shown: Instant,
+    /// When it came up (`mono_ms`), for how long its pane has waited.
+    asked: u64,
     /// Where the last frame drew it (#557): inside its pane, or in the stack at the top right.
     /// None until its first frame.
     at_pane: Option<bool>,
+    /// How far under its pane's top it stands there: below the header, or the open find bar.
+    top: f32,
     /// Measures its text at its pane: what a pane too short for it cut off.
     scroll: gpui::ScrollHandle,
     /// Its text in the stack, where the window is too short for it.
@@ -1018,10 +1021,9 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             lines.extend(place.clone());
             (format!("Close pane {}?", visible_name(name)), lines, "Close")
         }
-        Card::CloseTab { title, workspace, live, .. } => {
+        Card::CloseTab { title, workspace, ends, .. } => {
             let what = if *workspace { "saved tab" } else { "tab" };
-            let ends = close_tab_question(title, *live).map(|(_, body)| body);
-            let lines = plain(ends.into_iter().collect());
+            let lines = plain(ends.said().into_iter().collect());
             (format!("Close {what} {}?", visible_name(title)), lines, "Close")
         }
         // What it starts with whole and as it is, as the other agent works from all of it.
@@ -1544,7 +1546,9 @@ impl Workspace {
             once,
             once_focus,
             shown,
+            asked: trunkr_ui::mono_ms(),
             at_pane: None,
+            top: 0.0,
             scroll: gpui::ScrollHandle::new(),
             stacked: gpui::ScrollHandle::new(),
             needs: None,
@@ -1667,10 +1671,17 @@ impl Workspace {
         let _ = reply.try_send(Outcome::error(why));
     }
 
-    /// Whether pane `id` has a card up (#557): its frame wears a ring meanwhile, so the user
-    /// sees which pane a card at the top right belongs to.
+    /// Whether pane `id` has a card up (#557).
     pub(super) fn asking_pane(&self, id: PaneId) -> bool {
         self.asks.iter().any(|a| a.pane == id)
+    }
+
+    /// The question of pane `id` that only the user can answer, and when it came up (`mono_ms`): the
+    /// pane needs them. A notice that does what it says by itself asks nothing.
+    pub(super) fn question_of(&self, id: PaneId) -> Option<(String, u64)> {
+        let ask = self.asks.iter().find(|a| a.pane == id)?;
+        let asks = !ask.auto && ask.countdown.is_none();
+        asks.then(|| (card_text(&ask.card).0, ask.asked))
     }
 
     /// Whether a card asks to show an agent the page of browser pane `id`.
@@ -1738,6 +1749,20 @@ impl Workspace {
             }
         }
         let mut moved = false;
+        // Under the pane's header, or its open find bar.
+        let header = crate::theme::frame(cx).header_h;
+        let tops: Vec<f32> = self
+            .asks
+            .iter()
+            .map(|ask| {
+                let card = self.drags.pane_bounds.get(&ask.pane).map(|s| s.bounds.get());
+                let find = card.and_then(|card| Some((card, self.find_in(card, window, cx)?)));
+                find.map_or(header, |(card, find)| f32::from(find.bottom() - card.top()))
+            })
+            .collect();
+        for (ask, top) in self.asks.iter_mut().zip(tops) {
+            moved |= std::mem::replace(&mut ask.top, top) != top && ask.at_pane == Some(true);
+        }
         for (ask, at) in self.asks.iter_mut().zip(at_pane) {
             if ask.at_pane.replace(at).is_some_and(|was| was != at) {
                 moved = true;
@@ -1779,16 +1804,23 @@ impl Workspace {
         self.asks.iter().any(|a| a.pane == pane && !a.seen.borrow().whole())
     }
 
-    /// Who a card in the stack is from: its pane ("From …"), and that pane's tab ("in …") while
-    /// another one is on screen (#557).
+    /// Who a card in the stack is from: its pane ("From …"), and while another tab, a page or
+    /// Settings is on screen the project and the tab it is in ("in Shop \u{b7} Cart", #557).
     fn ask_from(&self, ask: &AgentAsk, cx: &App) -> (String, Option<String>) {
-        let tab = self.tabs.tab_of(ask.pane).filter(|&tab| tab != self.tabs.active_index());
+        let covered = self.page.is_some() || self.open.settings.is_some();
+        let here = |&tab: &usize| tab == self.tabs.active_index() && !covered;
+        let tab = self.tabs.tab_of(ask.pane).filter(|tab| !here(tab));
         // As the sidebar names it (#976).
         let tab = tab.map(|tab| visible_name(&self.tab_label(tab, cx)));
         // A pane's name can be an agent's: shown as it is.
         let from = visible_name(&self.pane_label(ask.pane, cx));
+        let project = tab.as_ref().and_then(|_| self.project_of_pane(ask.pane));
         let tab = tab.filter(|tab| !tab.is_empty() && *tab != from);
-        (format!("From {from}"), tab.map(|tab| format!("in {tab}")))
+        let place: Vec<String> = project.into_iter().chain(tab).collect();
+        (
+            format!("From {from}"),
+            (!place.is_empty()).then(|| format!("in {}", place.join(" \u{b7} "))),
+        )
     }
 
     /// The pointer went over pane `pane`'s card, or left it.
@@ -2200,7 +2232,8 @@ impl Workspace {
                 }
                 if self.tabs.tab_of_workspace(id).is_none() && self.folder_missing(id, cx).is_some()
                 {
-                    return Err("Not opened: its folder is not on this PC".into());
+                    let why = concat!("Not opened: its folder is not on ", trunkr_core::here!());
+                    return Err(why.into());
                 }
                 self.open_or_focus(id, window, cx);
                 if self.tabs.tab_of_workspace(id).is_none() {
@@ -2245,9 +2278,10 @@ impl Workspace {
                 let account = self.account_beside(pane, "claude", cx);
                 let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
                 let follow = trunkr_pulse::handoff::continue_line(path, apart);
+                let done = "Started by an agent, with its summary".to_owned();
                 // The click's answer: the message about the pane says why (#394).
                 let (id, opened) = self
-                    .open_successor(pane, account, cwd.clone(), "a new agent", &follow, window, cx)
+                    .open_successor(pane, account, cwd.clone(), done, &follow, window, cx)
                     .map_err(|why| format!("Not started: {why}"))?;
                 // The asking agent's helper (#761): it reads it, sends it more work, waits for it.
                 let cwd = cwd.clone().or_else(|| self.pane_folder(pane)).unwrap_or_default();
@@ -2865,11 +2899,11 @@ impl Workspace {
         let Some((index, key)) = index.and_then(|i| Some((i, self.tabs.tab_key(i)?))) else {
             return self.refuse(pane, &reply, "This pane is in no tab.");
         };
-        let live = self.running_in_tab(index);
+        let ends = self.ends_in(&self.panes_in_tab(index), cx);
         // As the sidebar names it (#976).
         let title = self.tab_label(index, cx).to_string();
         let workspace = self.workspace_name(index, cx).is_some();
-        self.put_card(pane, Card::CloseTab { key, title, workspace, live }, Some(reply), cx);
+        self.put_card(pane, Card::CloseTab { key, title, workspace, ends }, Some(reply), cx);
     }
 
     /// The folder pane `pane`'s agent works in, as its own Pulse says, else where its shell is.
@@ -3938,6 +3972,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let pane = ask.pane;
+        let width = if from.is_some() { super::messages::WIDTH } else { CARD_WIDTH };
         // #815: a question for a yes keeps the base theme's colours under a theme file.
         let base = crate::theme::asking_chrome(cx);
         let t = &base;
@@ -4079,7 +4114,7 @@ impl Workspace {
             // A press never moves the keyboard here: it stays where the user types, and no key
             // can press a button afterwards. The click still answers.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
-            .w(px(CARD_WIDTH))
+            .w(px(width))
             .px(px(16.0))
             .py(px(14.0))
             .bg(hsla(t.bg_elev))
@@ -4162,7 +4197,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let ask = self.asks.iter().find(|a| a.pane == id && a.at_pane == Some(true))?;
-        let top = crate::theme::frame(cx).header_h + AT_PANE_MARGIN;
+        let top = ask.top + AT_PANE_MARGIN;
         // No mouse of its own: around the card the pane keeps its clicks.
         let place = div()
             .absolute()
@@ -4202,8 +4237,13 @@ impl Workspace {
         Some(Bounds::from_corners(gpui::point(at.left() + px(SHADOW_ROOM), at.top()), low))
     }
 
+    /// How many questions are not at their pane.
+    pub(super) fn asks_stacked(&self) -> usize {
+        self.asks.iter().filter(|a| a.at_pane != Some(true)).count()
+    }
+
     /// The open questions that are not at their pane (#557: it is on another tab, hidden or too
-    /// small), one card each, under the title bar at the right. No card is taller than the window
+    /// small), one card each, first in the messages' column ([`Self::column_top`]). No card is taller than the window
     /// ([`Self::ask_card`]); taller together (a 16-pane workspace, several agents), the stack
     /// scrolls, so every button stays in reach.
     pub(super) fn render_agent_asks(
@@ -4218,13 +4258,11 @@ impl Workspace {
         if stacked.is_empty() {
             return None;
         }
-        // Under Settings' header while it is open, clear of its × (#675).
-        // Else beside the side panel, as the messages: its head and its fields stay free.
-        let (top, right) = if self.open.settings.is_some() {
-            (super::settings::HEAD_BOTTOM, 0.0)
-        } else {
-            (TITLE_BAR_HEIGHT, self.asks_right(window))
-        };
+        // The first in the column at the top right, over the messages.
+        let right = self.asks_right(window);
+        let end = f32::from(window.viewport_size().width) - right;
+        let top = self.column_top(end - super::messages::WIDTH - 12.0, end, window, cx)
+            - super::messages::GAP;
         let height = window.viewport_size().height - px(top);
         // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
         // no click (the panes under it keep theirs), and the cards where they always were.
@@ -5412,10 +5450,18 @@ pub(super) mod tests {
             (ws.tab_label(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
-        // A title the user typed: the card says it.
+        // A title the user typed is the name of a pane alone in there; beside another one the card
+        // says both.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx));
-        assert_eq!(from, ("From Fix login".into(), Some("in Backend".into())));
+        let from = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx))
+        };
+        assert_eq!(from(cx), ("From Backend".into(), None));
+        change(&view, cx, |ws, _, _| {
+            let beside = trunkr_core::layout::Dir::Row;
+            assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()))
+        });
+        assert_eq!(from(cx), ("From Fix login".into(), Some("in Backend".into())));
     }
 
     /// #557: a card sits inside its pane while that is on screen with room for it. Behind a
@@ -5452,6 +5498,7 @@ pub(super) mod tests {
             ws.open_settings(&super::super::settings::OpenSettings, window, cx)
         });
         assert!(!at_pane(&view, cx), "under Settings");
+        assert!(from(cx).1.is_some(), "its tab is not on screen");
         change(&view, cx, |ws, _, _| ws.open.settings = None);
         assert!(at_pane(&view, cx));
         change(&view, cx, |ws, window, cx| {
@@ -5573,8 +5620,8 @@ pub(super) mod tests {
     }
 
     /// #688: the messages at the top right go under the agents' questions there, never over them.
-    /// They stay there when a question is answered, so none slips under the click that did it; the
-    /// next message is at the top again.
+    /// They stay there when a question is answered, so none slips under the click that did it, until
+    /// the pointer is away.
     #[gpui::test]
     fn messages_go_under_the_questions(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -5599,7 +5646,7 @@ pub(super) mod tests {
         draw(cx);
         let still = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(still.top() >= card.top(), "it moved under the click: {still:?}");
-        change(&view, cx, |ws, _, cx| ws.say(Message::news("One", "Something else"), cx));
+        cx.simulate_mouse_move(gpui::point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
         draw(cx);
         let card = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(card.top() < no.top(), "it stayed down: {card:?}");
@@ -7850,7 +7897,11 @@ pub(super) mod tests {
             until: Instant::now(),
         };
         let (_, lines, _) = card_text(&card);
-        let said = "Port 9000 on web-1 \u{2192} reaches localhost:3000 on this PC.";
+        let said = concat!(
+            "Port 9000 on web-1 \u{2192} reaches localhost:3000 on ",
+            trunkr_core::here!(),
+            "."
+        );
         assert_eq!(lines, [said, "Host box", "User me"]);
     }
 
@@ -9582,9 +9633,8 @@ steps"
         send(&view, ToolRequest::RunInPane { pane: beside, command, cwd, reply: noreply() }, cx);
         click_of(beside, "Run", cx);
         let stale = asked(&view, close(1, Some("tab 2")), cx);
-        let two = "2 terminals will end.".to_owned();
         let asks = format!("Close tab {}?", shown(cx));
-        assert_eq!(card_up(&view, cx), (asks, plain(vec![two]), "Close"));
+        assert_eq!(card_up(&view, cx).0, asks);
         // Gone before the click: nothing else closes.
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(1, window, cx)));
         click("Close", cx);
@@ -9736,17 +9786,19 @@ steps"
         assert_eq!(after, before, "the Files pane lost its terminal's folder");
     }
 
-    /// #627: a tab's card says how many terminals end with it, and whether it is a saved
-    /// one; a pane's, what the agent started there.
+    /// #627: a tab's card says what ends with it, and whether it is a saved one; a pane's, what the agent started there.
     #[test]
     fn a_close_card_says_what_ends() {
         let key = Tabs::new(&[(1, PaneLaunch::default())]).tab_key(0).unwrap();
-        let tab = |workspace, live| Card::CloseTab { key, title: "Api".into(), workspace, live };
+        let tab = |workspace, working| {
+            let ends = Ends { working, ..Ends::default() };
+            Card::CloseTab { key, title: "Api".into(), workspace, ends }
+        };
         let (title, lines, act) = card_text(&tab(false, 0));
         assert_eq!((title.as_str(), lines.len(), act), ("Close tab Api?", 0, "Close"));
         let (title, lines, _) = card_text(&tab(true, 2));
         assert_eq!(title, "Close saved tab Api?");
-        assert_eq!(lines, ["2 terminals will end."]);
+        assert_eq!(lines, ["2 agents in it are still working."]);
         let pane =
             |command| Card::ClosePane { target: 2, name: "Build".into(), command, place: None };
         assert_eq!(card_text(&pane(None)), ("Close pane Build?".into(), vec![], "Close"));
@@ -9774,7 +9826,7 @@ steps"
         };
         let cards = [
             Card::CreateWorkspace { create, project: None, lines: vec![], profiles: vec![] },
-            Card::CloseTab { key, title: "Api".into(), workspace: true, live: 2 },
+            Card::CloseTab { key, title: "Api".into(), workspace: true, ends: Ends::default() },
             Card::PortForward {
                 id: "f1".into(),
                 name: "DB".into(),
@@ -10405,7 +10457,10 @@ steps"
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let said = ws.messages();
-            assert_eq!((said.len(), said[0].1.as_str()), (1, "An agent changed its About"));
+            assert_eq!(
+                (said.len(), said[0].1.as_str()),
+                (1, "An agent changed what it says about this project")
+            );
             let news = ws.messages.bell.news();
             assert_eq!((news.len(), &news[0].target), (1, &Target::About("w1".into())));
         });

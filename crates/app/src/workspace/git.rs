@@ -17,8 +17,7 @@ use trunkr_config::repair::Platform;
 use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::picker::label_from_cwd;
-use trunkr_core::projects::{GitState, Project, Trouble};
+use trunkr_core::projects::{GitState, Project, TRUST_WHY};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::operation::first_mark;
@@ -27,8 +26,7 @@ use trunkr_git::run::run_git;
 use trunkr_git::service::{Disk, Git, NoRoot, PaneRoot, RepoAt, Trust};
 use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
-use trunkr_pulse::state::AgentState;
-use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
+use trunkr_ui::{CheckText, MenuItem, agree, agree_later, flash_refused};
 
 use super::Workspace;
 use super::projects::from_disk;
@@ -239,23 +237,27 @@ const NO_FILES: &str = "Files shows no folder here";
 /// Said when the pane went to another folder while the question was up.
 const TRUST_CHANGED: &str = "The folder changed. Try again";
 
-/// Asks whether the user vouches for the repository called `name`, and runs `yes` if so. `which`
-/// says its folder, and the server it is on.
+/// Asks whether the user vouches for the repository `which`, its folder and the server it is on, and
+/// runs `yes` if so. `follows`: nobody asked for the question, it follows on something else the user
+/// did.
 pub(super) fn ask_trust(
-    name: &str,
     which: String,
+    follows: bool,
     window: &mut Window,
     cx: &mut App,
     yes: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let title = format!("Trust \u{201c}{}\u{201d}?", visible_name(name));
-    let why = Trouble::Untrusted.tip("", false);
-    let body = format!("{which}\n{why}");
-    agree(window, cx, title, body, "Trust", "Not now", move |agreed, window, cx| {
+    let title = "Is this folder yours, or from somebody you trust?";
+    let body = format!("{which}\n{TRUST_WHY}");
+    let answer = move |agreed: bool, window: &mut Window, cx: &mut App| {
         if agreed {
             yes(window, cx);
         }
-    });
+    };
+    match follows {
+        true => agree_later(window, cx, title, body, "Trust", "Not now", answer),
+        false => agree(window, cx, title, body, "Trust", "Not now", answer),
+    }
 }
 
 impl Workspace {
@@ -589,9 +591,7 @@ impl Workspace {
 
     /// Whether an agent works in the checkout `at`.
     pub(crate) fn agent_works_in(&self, at: &RepoAt, cx: &App) -> bool {
-        self.panes
-            .keys()
-            .any(|&id| self.pane_state(id, cx) == Some(AgentState::Working) && self.is_on(id, at))
+        self.panes.keys().any(|&id| self.agent_works(id, cx) && self.is_on(id, at))
     }
 
     /// Whether pane `id` is in the checkout `at`. Where git has not told its repository (yet), its
@@ -674,7 +674,7 @@ impl Workspace {
         let from = if reported { "The program in this pane reported " } else { "" };
         let which = format!("{from}{}", visible_name(&root));
         let this = cx.entity().downgrade();
-        ask_trust(&label_from_cwd(&root), which, window, cx, move |window, cx| {
+        ask_trust(which, false, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(Disk::Here, root, reported, window, cx));
         });
     }
@@ -696,7 +696,7 @@ impl Workspace {
         let Some(name) = crate::servers::name(profile, cx) else { return };
         let which = format!("On {name}: {}", visible_name(&root));
         let (this, disk) = (cx.weak_entity(), Disk::Server(profile.into()));
-        ask_trust(&label_from_cwd(&root), which, window, cx, move |window, cx| {
+        ask_trust(which, false, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(disk, root, false, window, cx));
         });
     }
@@ -1030,7 +1030,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
         change(&view, cx, |ws, window, cx| ws.select_tab_of(3, window, cx));
-        assert_eq!(says(&view, cx), ["Not a git repository"]);
+        assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
     }
 
     /// Nothing runs in a folder the user did not vouch for, and a click there asks first.
@@ -1046,7 +1046,7 @@ mod tests {
         assert!(!ran("status") && !ran("diff"));
         click("button:git-trust", cx);
         assert_eq!(says(&view, cx), ["Git is off here"], "only a question so far");
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("enter");
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
         // And back.
         let at = |view: &Entity<Workspace>, cx: &App| {
@@ -1089,8 +1089,7 @@ mod tests {
         assert_eq!(says(&view, cx), ["Not connected to build-box"]);
         assert_eq!(link(Link::Connecting, None, cx), ["Connecting to build-box\u{2026}"]);
         let refused = "me@build.example: Permission denied (publickey).";
-        let short = "Permission denied (publickey)";
-        assert_eq!(link(Link::Failed(refused.into()), None, cx), [short]);
+        assert_eq!(link(Link::Failed(refused.into()), None, cx), ["Login failed"]);
 
         let calls = Calls::default();
         let ran = calls.clone();
@@ -1110,7 +1109,7 @@ mod tests {
         assert_eq!(link(Link::On, Some(git), cx), ["Git is off here"]);
         assert!(calls.lock().unwrap().iter().all(|call| call.contains("rev-parse")), "{calls:?}");
         click("button:git-trust", cx);
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("enter");
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
         // Nothing on this disk says that a ref there moved: its git is asked with every read.
         click("git-part-history", cx);
@@ -1123,7 +1122,7 @@ mod tests {
         assert_eq!(looks(), before + 1);
         click("git-part-changes", cx);
         let at = Link::Retry { at: std::time::Instant::now() };
-        let rows = ["Connecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
+        let rows = ["Reconnecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
         assert_eq!(link(at, None, cx), rows);
         assert_eq!(link(Link::Held, None, cx), ["Not connected to build-box"]);
     }
@@ -1713,8 +1712,12 @@ mod tests {
         };
         pull(cx);
         assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));
-        // Cancel, Rebase, Merge.
+        crate::workspace::pulse::tests::activate_window(cx);
+        // Cancel, Rebase, Merge: too soon at first, as it came by itself.
         cx.simulate_keystrokes("tab tab enter");
+        assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));
+        std::thread::sleep(trunkr_ui::GUARD);
+        cx.simulate_keystrokes("enter");
         assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
         pull(cx);
         assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Finish the merge first");

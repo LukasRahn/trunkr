@@ -107,7 +107,7 @@ impl Workspace {
             self.go_to_place(place, window, cx);
         }
         if found.untrusted {
-            self.ask_project_trust(id, window, cx);
+            self.ask_trust_of(id, true, window, cx);
         }
     }
 }

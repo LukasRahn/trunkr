@@ -85,13 +85,13 @@ pub fn confirm_multiline_paste(
         vec![
             Choice::new("Cancel", ChoiceKind::Normal, Answer::Cancel),
             Choice::new("Always paste", ChoiceKind::Normal, Answer::Always),
-            Choice::new("Paste", ChoiceKind::Danger, Answer::Paste),
+            Choice::new("Paste", ChoiceKind::Primary, Answer::Paste),
         ],
     );
     opts.body = Some(body.into());
     opts.content = Some(content.into());
-    opts.dismiss = 0;
-    opts.focus = 0;
+    // The lines run at once: Enter does not send them.
+    opts.focus = opts.dismiss;
     open_dialog(window, cx, opts, on_answer);
 }
 

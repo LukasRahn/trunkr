@@ -367,6 +367,10 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
         if bindings.action("Ctrl+V").is_none() {
             keys.push(KeyBinding::new("ctrl-v", Paste, term));
         }
+        // The key a closed tab comes back with elsewhere, beside the one Settings lists.
+        if bindings.action("Ctrl+Shift+T").is_none() {
+            keys.push(KeyBinding::new("ctrl-shift-t", workspace::ReopenTab, ws));
+        }
     }
     for def in &trunkr_core::keybindings::ACTIONS {
         let Some(k) = stroke_of(&bindings, def.action) else { continue };
@@ -905,6 +909,7 @@ fn start_shells(
                 answers.filter_map(|(id, kept)| Some((id, kept?))).collect()
             })
         });
+    let mut left = trunkr_pulse::agent_session::left_states(config.get("lastLayout"));
     let mut ready = Vec::new();
     let mut shells = Vec::new();
     for id in ids {
@@ -929,7 +934,7 @@ fn start_shells(
                         log::warn!("pane {id}: its agent tools from before do not answer again");
                     }
                     let session = resumes.and_then(|resumes| resumes.session(id));
-                    shells.push((id, launch, shell.resumed(session)));
+                    shells.push((id, launch, shell.resumed(session).left(left.remove(&id))));
                     continue;
                 }
                 Err(e) => log::error!("pane {id}: its holder runs, but no terminal on it: {e:#}"),

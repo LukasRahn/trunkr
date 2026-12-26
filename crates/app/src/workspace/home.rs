@@ -38,7 +38,7 @@ use trunkr_ui::{
 };
 
 use super::sidebar::{BUTTON, ROW, row_button, swap};
-use super::{AddProject, CloneRepository, OpenFolder, OpenHome, OpenPicker, Workspace};
+use super::{AddProject, CloneRepository, ConnectServer, OpenFolder, OpenHome, Workspace};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
@@ -85,8 +85,10 @@ pub(super) const GONE: &str = "That saved tab is gone";
 struct ProjectRow {
     id: String,
     name: String,
-    /// "3 worktrees · ~/code/shop".
+    /// "3 worktrees · ~\\code\\shop", "build-box · /work/api".
     line: String,
+    /// It is on a server.
+    away: bool,
     opened: u64,
     /// Why there is no folder to go to.
     trouble: Option<Trouble>,
@@ -229,10 +231,14 @@ impl Home {
         let row = |at: usize| {
             let project = &built[at];
             let folder = lists::short_path(&project.folder, &self.home_dir, WINDOWS);
+            let server = project.server();
+            let on = server.as_ref().and_then(|at| crate::servers::name(&at.profile, cx));
+            let folder = on.map_or(folder.clone(), |on| format!("{on} \u{b7} {folder}"));
             ProjectRow {
                 id: project.id.clone(),
                 name: visible_name(&project.name),
                 line: visible_name(&lists::project_line(project.checkouts.len(), &folder)),
+                away: server.is_some(),
                 opened: lists::last_opened(config, project),
                 trouble: ws.and_then(|ws| ws.trouble((at, 0))).filter(|t| t.has_no_folder()),
                 open: open.contains(&at),
@@ -694,9 +700,8 @@ impl Home {
                 this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
             },
         ));
-        let ssh = other("home-start-ssh", "SSH").on_press(|_, window, cx| {
-            window.dispatch_action(Box::new(OpenPicker { query: "@".into() }), cx)
-        });
+        let server = other("home-start-ssh", "Connect to a server")
+            .on_press(|_, window, cx| window.dispatch_action(Box::new(ConnectServer), cx));
         let others = div()
             .flex()
             .flex_wrap()
@@ -705,7 +710,7 @@ impl Home {
             .children((tabs > 0).then_some(resume))
             .child(clone)
             .child(terminal)
-            .child(ssh);
+            .child(server);
         let signed_out = crate::account::state(cx).status == trunkr_account::AuthStatus::LoggedOut;
         let account = signed_out.then(|| {
             div()
@@ -746,7 +751,11 @@ impl Home {
                     .text_center()
                     .text_size(px(tokens::UI_FONT_MD))
                     .text_color(hsla(t.text_dim))
-                    .child("A folder on this PC, with its terminals, agents and branches"),
+                    .child(concat!(
+                        "A folder on ",
+                        trunkr_core::here!(),
+                        " or a server, with its terminals, agents and branches"
+                    )),
             )
             .child(div().mt(px(tokens::SPACE_XL)).child(add))
             .child(div().mt(px(tokens::SPACE_LG)).child(others))
@@ -766,7 +775,7 @@ impl Home {
             actions = actions.child(hovering("resume", resume, action_look(t)));
         }
         let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
-        let add = row("add-project", icons::PLUS, "Add project", "A folder on this PC")
+        let add = row("add-project", icons::PLUS, "Add project", "Here or on a server")
             .on_click(ask(AddProject));
         let clone = row("clone", icons::BRANCH, "Clone repository", "From an address")
             .on_click(ask(CloneRepository));
@@ -774,9 +783,8 @@ impl Home {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
             }));
-        // The launcher's own SSH scope: hosts, profiles and ad-hoc user@host in one place.
-        let ssh = row("ssh", icons::SERVER, "SSH", "Connect to a server")
-            .on_click(ask(OpenPicker { query: "@".into() }));
+        let ssh = row("ssh", icons::SERVER, "Connect to a server", "With SSH")
+            .on_click(ask(ConnectServer));
         let actions = actions
             .child(hovering("add-project", add, action_look(t)))
             .child(hovering("clone", clone, action_look(t)))
@@ -971,16 +979,16 @@ impl Home {
                     open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
-            .child(row_icon(t))
+            .child(row_icon(if r.away { icons::SERVER } else { icons::FOLDER }, t))
             .child(body(first, ("home-project-line", ix), r.line.clone(), t));
         let row = hovering(("home-project", ix), row, item_look(selected, t));
         // The texts say themselves whole where they are cut; the card has a word of its own only
         // for a folder that is not there.
         let tip = match r.trouble {
             None => return row.into_any_element(),
-            Some(Trouble::NoServer) => "Its server is not on this device",
+            Some(Trouble::NoServer) => trunkr_core::projects::NO_SERVER,
             Some(Trouble::NotThere) => "The folder is not on its server",
-            Some(_) => "The folder is not on this PC",
+            Some(_) => concat!("The folder is not on ", trunkr_core::here!()),
         };
         Tip::new(("home-project-tip", ix), tip, row).into_any_element()
     }
@@ -991,7 +999,7 @@ impl Home {
         let first = div().flex().items_center().h(px(BUTTON)).child(first);
         let row = item(("home-folder", ix), selected, f.missing, t)
             .on_click(ask(OpenFolder { path: f.path.clone() }))
-            .child(row_icon(t))
+            .child(row_icon(icons::FOLDER, t))
             .child(body(first, ("home-folder-line", ix), f.short.clone(), t));
         let row = hovering(("home-folder", ix), row, item_look(selected, t));
         if !f.missing {
@@ -1089,14 +1097,14 @@ fn action_look(t: &ChromeTheme) -> HoverLook {
 }
 
 /// A list row's folder, the names of both lists in one line behind it.
-fn row_icon(t: &ChromeTheme) -> Div {
+fn row_icon(glyph: &'static [u8], t: &ChromeTheme) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(TILE))
-        .child(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint)))
+        .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
 }
 
 /// A row's two lines: `first` with the name, and `sub` across the whole width, cut short with an

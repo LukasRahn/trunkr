@@ -1,5 +1,5 @@
 //! What a pane itself has to say, as one short line in its header after its name: a copy, an image
-//! on its way to its host, a refusal, the close that wants a second press. It never covers the
+//! on its way to its host, a refusal. It never covers the
 //! terminal, and it is where the pane is, in the main window or in one of its own.
 
 use std::time::Duration;
@@ -28,8 +28,8 @@ pub(super) struct Hints {
 pub(super) enum HintKind {
     Plain,
     Refused,
-    /// The next press closes the pane.
-    Closes,
+    /// The chat goes on in a new one, which the user can stop.
+    Handoff,
 }
 
 impl Workspace {
@@ -77,13 +77,9 @@ impl Workspace {
         self.redraw_header(id, cx);
     }
 
-    /// The hint in pane `id`'s header now: the close that waits for its second press, before all;
-    /// then what a header dragged over it would do; then the answer to the user's last deed, which
-    /// is gone in a moment; then what goes on.
+    /// The hint in pane `id`'s header now: what a header dragged over it would do; then the answer to
+    /// the user's last deed, which is gone in a moment; then what goes on.
     pub(super) fn hint_of(&self, id: PaneId) -> Option<(SharedString, HintKind)> {
-        if self.close_arm.pane == Some(id) {
-            return Some(("Press again to close".into(), HintKind::Closes));
-        }
         // Its name is being typed: nothing beside the field.
         if self.renames(id) {
             return None;
@@ -96,8 +92,8 @@ impl Workspace {
             let kind = if refused { HintKind::Refused } else { HintKind::Plain };
             return Some((text, kind));
         }
-        if self.handoffs.contains(&id) {
-            return Some(("Writing brief\u{2026}".into(), HintKind::Plain));
+        if let Some(said) = self.handoff_hint(id) {
+            return Some((said.into(), HintKind::Handoff));
         }
         hints.and_then(|h| h.doing.last().cloned()).map(|text| (text, HintKind::Plain))
     }

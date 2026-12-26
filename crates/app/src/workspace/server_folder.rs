@@ -91,7 +91,7 @@ impl EventEmitter<FolderEvent> for ServerFolder {}
 fn rows(first: Option<Row>, cx: &gpui::App) -> (Vec<Row>, Vec<SharedString>) {
     let mut all: Vec<(Row, SharedString)> = Vec::new();
     all.extend(first.map(|first| {
-        let says = if first == Row::Here { "This computer" } else { "Pick a server" };
+        let says = if first == Row::Here { trunkr_core::here!(Begin) } else { "Pick a server" };
         (first, says.into())
     }));
     for p in config::ssh_profiles(cx) {

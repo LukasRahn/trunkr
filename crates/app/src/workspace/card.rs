@@ -1,5 +1,4 @@
-//! A pane's card: its frame, which says whether it is active, armed to close, blinking or a drop
-//! target; its header, which is the pane's name and little else, and its menu; what lands on it.
+//! A pane's card: its frame, which says whether it is active, needs the user or is a drop target; its header, which is the pane's name and little else, and its menu; what lands on it.
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, ElementId,
@@ -22,11 +21,16 @@ use trunkr_ui::{MenuFamily, MenuItem, Tip, chrome, hsla, open_dropdown};
 use super::hints::HintKind;
 use super::pulse::mark_room;
 use super::{
-    CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, Renamed, SplitBrowser, Workspace,
-    failover, ssh_exit,
+    CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, RenameAt, Renamed, SplitBrowser,
+    Workspace, failover, ssh_exit,
 };
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
+
+/// Between two of a header's buttons.
+const BUTTON_GAP: f32 = 2.0;
+/// The least width of the button that brings back the panes a maximized one hides.
+const BACK_W: f32 = 72.0;
 
 /// The room between a header's edge and what is in it.
 const HEADER_PAD: f32 = 8.0;
@@ -42,13 +46,12 @@ struct CardLook {
     /// Its pane; it names the lines for the window tests.
     pane: PaneId,
     active: bool,
-    /// A first close press armed it.
-    armed: bool,
     /// What a pane header dragged over it would do there.
     hint: Option<DropZone>,
-    /// The colour its frame blinks in while its agent needs the user.
+    /// The colour its frame blinks in while its agent needs the user, a question of its tools
+    /// included.
     blink: Option<Rgba>,
-    /// A card of its agent's waits for the user's click (#557).
+    /// Such a question waits for the user's click (#557).
     asking: bool,
     /// The pointer is over another pane's card (#557).
     dimmed: bool,
@@ -84,6 +87,9 @@ impl Workspace {
         let count = self
             .count_look(id)
             .map(|count| failover::render_count(count, id, cx.weak_entity(), &t, cx));
+        let waits = self
+            .waits_line(id, cx)
+            .map(|line| failover::render_waits(line, id, cx.weak_entity(), &t));
         let kind = self.pane_mark(id, cx);
         let header = self.render_header(id, look, kind, self.pane_label(id, cx), &t, cx);
         let card = div()
@@ -110,6 +116,7 @@ impl Workspace {
                     .children(ended)
                     .children(count),
             )
+            .children(waits)
             .map(|d| self.card_lines(d, look, &t))
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
@@ -190,30 +197,25 @@ impl Workspace {
     /// How card `id` looks this frame.
     fn card_look(&self, id: PaneId, t: &ChromeTheme, cx: &App) -> CardLook {
         let active = id == self.active;
-        let armed = self.close_arm.pane == Some(id);
         let hint = self.drags.drop_hint.filter(|(p, _)| *p == id).map(|(_, zone)| zone);
         let swap_target = hint == Some(DropZone::Swap);
-        // Blocked on the user, or done and not seen yet: the frame blinks in that colour, the
-        // active one too.
-        let blink = self.blink_color_of(id, cx).filter(|_| !armed && !swap_target);
-        let asking = self.asking_pane(id) && !armed;
+        // It needs the user: the frame blinks in that colour, the active one too. The light frame
+        // is the active pane's alone.
+        let blink = self.blink_color_of(id, cx).filter(|_| !swap_target);
+        let asking = self.question_of(id).is_some();
         // The active pane shows by its frame alone, whatever its session colour (#754): that stays
         // on its header's icon.
-        let border = if armed {
-            t.danger
-        } else if swap_target {
+        let border = if swap_target {
             t.ring()
         } else if let Some(colour) = blink {
             colour
-        } else if asking {
-            t.ring()
         } else if active {
             t.active_frame()
         } else {
             t.border
         };
         let dimmed = self.dimmed_by_card(id);
-        CardLook { pane: id, active, armed, hint, blink, asking, dimmed, border }
+        CardLook { pane: id, active, hint, blink, asking, dimmed, border }
     }
 
     /// What lands on card `id`: a press, which looks at it and makes it the active pane before its
@@ -266,17 +268,17 @@ impl Workspace {
     fn card_lines(&self, card: Stateful<Div>, look: CardLook, t: &ChromeTheme) -> Stateful<Div> {
         let pane = look.pane;
         card
-            // The swap target's 2 px line inside its frame. A pane whose card is up wears it
-            // too (#557): the active pane's 1 px frame is not mistaken for it.
-            .when(look.swap_target() || look.asking, |d| {
-                let ring = inset_line(2.0, t.ring());
-                d.child(ring.debug_selector(move || format!("ask-ring-{pane}")))
-            })
+            // The swap target's 2 px line inside its frame.
+            .when(look.swap_target(), |d| d.child(inset_line(2.0, t.ring())))
             // The blink: a line inside the frame swelling from 1 to 2 px and back (`needs-you`);
             // while it does not run (nothing may move), a still 1 px line in its colour.
-            .when_some(look.blink, |d, colour| match self.blink_swell() {
-                Some(amount) => d.child(inset_line(1.0 + amount, colour.with_alpha(amount))),
-                None => d.child(inset_line(1.0, colour)),
+            .when_some(look.blink, |d, colour| {
+                let line = match self.blink_swell() {
+                    Some(amount) => inset_line(1.0 + amount, colour.with_alpha(amount)),
+                    None => inset_line(1.0, colour),
+                };
+                let asks = look.asking;
+                d.child(line.when(asks, |d| d.debug_selector(move || format!("ask-ring-{pane}"))))
             })
             // The half an edge drop would give the dragged pane, tinted.
             .when_some(
@@ -286,8 +288,6 @@ impl Workspace {
                 }),
                 |d, edge| d.child(edge_preview(edge, t)),
             )
-            // The armed frame's inner line (`box-shadow: inset 0 0 0 1px`).
-            .when(look.armed, |d| d.child(inset_line(1.0, t.danger)))
             // The pointer is over another pane's card: this one steps back.
             .when(look.dimmed, |d| {
                 d.child(ask_dim().debug_selector(move || format!("ask-dim-{pane}")))
@@ -324,15 +324,11 @@ impl Workspace {
         let drag = PaneDrag { pane: id, label: title.clone() };
         let workspace = cx.weak_entity();
         let mark = self.render_mark(id, &frame, t, cx);
-        // A press of a done pane's × takes its mark away: its room stays until the second press, or
-        // the × would go from under the pointer.
-        let kept = mark.is_none() && look.armed && self.close_arm.kept;
-        let kept = if kept { mark_room(&frame) } else { 0.0 };
         let beside = if mark.is_some() { mark_room(&frame) } else { 0.0 };
-        // Where the armed close's own button lies.
-        let close = frame.header_h - HEADER_PAD + ICON_GAP + kept;
-        let hint = self.hint_of(id).map(|hint| render_hint(id, hint, t));
-        let (name, hint) = name_and_hint(self.render_name(id, kind, title, t, cx), hint);
+        let notes = self.header_notes(id, t, cx);
+        let buttons = self.buttons_room(id, &frame) + beside;
+        let named = self.render_name(id, kind, title, buttons, t, cx);
+        let (name, notes) = name_and_hint(named, notes);
         div()
             .id(("header", id))
             .group(HEADER)
@@ -358,17 +354,15 @@ impl Workspace {
             .text_color(hsla(if look.active { t.text } else { t.text_dim }))
             .on_mouse_down(MouseButton::Right, Self::menu_on_right_click(id, cx))
             .child(name)
-            // The close's own button, under the pointer that armed it, stays beside the hint.
-            .child(hint.when(look.armed, |d| d.pr(px(close))))
+            .child(notes)
             .children(mark)
-            .when(!self.renames(id), |d| {
-                d.child(self.header_buttons(id, look, (beside, kept), t, cx))
-            })
+            .when(!self.renames(id), |d| d.child(self.header_buttons(id, beside, t, cx)))
     }
 
     /// Whether pane `id`'s name is being typed.
     pub(super) fn renames(&self, id: PaneId) -> bool {
-        self.renaming.as_ref().is_some_and(|r| r.what == Renamed::Pane(id))
+        let here = |r: &Rename| r.what == Renamed::Pane(id) && r.at == RenameAt::Header;
+        self.renaming.as_ref().is_some_and(here)
     }
 
     /// A right-click on a pane's header (a terminal's, a browser's, an agent's): the pane comes
@@ -384,37 +378,115 @@ impl Workspace {
         })
     }
 
+    /// How many other panes the tab on screen has: only beside them a header maximizes its pane.
+    fn others_in_tab(&self) -> usize {
+        layout::panes(self.tabs.active()).len().saturating_sub(1)
+    }
+
+    /// What pane `id`'s header buttons take.
+    fn buttons_room(&self, id: PaneId, frame: &FrameMetrics) -> f32 {
+        let side = header_side(frame);
+        let maximize = match self.others_in_tab() {
+            0 => 0.0,
+            _ if self.maximized_in_tab() == Some(id) => BACK_W + BUTTON_GAP,
+            _ => side + BUTTON_GAP,
+        };
+        2.0 * side + BUTTON_GAP + maximize
+    }
+
+    /// What a header says after its name: how many prompts wait in the queue, which a click lists,
+    /// and the pane's hint, with a × where it can be stopped. Not beside the field a name is typed
+    /// in.
+    pub(super) fn header_notes(
+        &self,
+        id: PaneId,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let queued = self.queued_said(id).filter(|_| !self.renames(id)).map(|(n, what)| {
+            let says = div()
+                .id(("pane-queued", id))
+                .debug_selector(move || format!("pane-queued-{id}"))
+                .flex_none()
+                .ml(px(8.0))
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_dim))
+                .cursor_pointer()
+                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.open_queue(id, event.position(), window, cx)
+                }))
+                .child(format!("{n} queued"));
+            Tip::new(("pane-queued-tip", id), what, says).flex_none()
+        });
+        let hint = self.hint_of(id);
+        let stops = hint.as_ref().is_some_and(|(_, kind)| *kind == HintKind::Handoff);
+        if queued.is_none() && hint.is_none() {
+            return None;
+        }
+        let stop = stops.then(|| {
+            let cross = icon(icons::CLOSE, 11.0).text_color(hsla(t.text_dim));
+            let button = div()
+                .id(("pane-hint-stop", id))
+                .debug_selector(move || format!("pane-hint-stop-{id}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .ml(px(2.0))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                .cursor_pointer()
+                .hover(|s| s.bg(hsla(t.hover)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop_handoff(id, cx)))
+                .child(cross);
+            Tip::new(("pane-hint-stop-tip", id), "Stop: open no new chat", button).flex_none()
+        });
+        let notes = div().flex().items_center().min_w(px(0.0)).children(queued);
+        Some(notes.children(hint.map(|hint| render_hint(id, hint, t))).children(stop))
+    }
     /// The header's buttons, left of the state's mark: ⋯, which opens the menu a right-click on the
-    /// header opens; maximize, where the tab has other panes; close, a press of the two-press
-    /// close, alone once it is armed. In a box with the header's own ground, over the name where
-    /// that is long. It leaves `beside` px of the header's end to the mark, and keeps `kept` px
-    /// free for one that is not there now.
+    /// header opens; maximize, where the tab has other panes, which stays while the pane hides them,
+    /// with how many; close. In a box with the header's own ground, over the name where that is long.
+    /// It leaves `beside` px of the header's end to the mark.
     fn header_buttons(
         &self,
         id: PaneId,
-        look: CardLook,
-        (beside, kept): (f32, f32),
+        beside: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = &crate::theme::frame(cx);
         let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        let more = (!look.armed).then(|| {
-            header_button(("more", id), icons::MORE, "Menu", frame, t)
-                .debug_selector(move || format!("pane-more-{id}"))
-                .relative()
-                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.activate(id, window, cx);
-                    this.open_header_menu(id, event.position(), window, cx);
-                }))
-        });
+        let open = self.header_menu_open(id, cx);
         let maximized = self.maximized_in_tab() == Some(id);
-        let others = maximized || layout::panes(self.tabs.active()).len() > 1;
-        let maximize = (others && !look.armed).then(|| {
-            let tip = if maximized { "Restore panes" } else { "Maximize pane" };
+        // Beside a button that stays, the others come and go in their places.
+        let on_hover = |button: Stateful<Div>| match maximized && !open {
+            true => button.invisible().group_hover(HEADER, |s| s.visible()),
+            false => button,
+        };
+        let more = header_button(("more", id), icons::MORE, "Menu", frame, t)
+            .debug_selector(move || format!("pane-more-{id}"))
+            .relative()
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.activate(id, window, cx);
+                this.open_header_menu(id, event.position(), window, cx);
+            }));
+        let others = self.others_in_tab();
+        let maximize = (others > 0).then(|| {
+            let tip = if maximized { "Show all panes" } else { "Maximize pane" };
             let tip = keys.labeled(tip, KeyAction::Maximize);
-            header_button(("max", id), icons::MAXIMIZE, tip, frame, t).on_click(cx.listener(
+            let button = match maximized {
+                true => back_to_all(id, others, tip.into(), frame, t),
+                false => header_button(("max", id), icons::MAXIMIZE, tip, frame, t),
+            };
+            button.debug_selector(move || format!("pane-max-{id}")).on_click(cx.listener(
                 move |this, _: &ClickEvent, window, cx| this.maximize_pane(id, window, cx),
             ))
         });
@@ -422,13 +494,9 @@ impl Workspace {
         let close = header_button(("close", id), icons::CLOSE, tip, frame, t)
             .debug_selector(move || format!("pane-close-{id}"))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                let marked = this.pane_state(id, cx).is_some();
-                // The press did not reach the card (no drag from a button), so it activates here.
-                this.activate(id, window, cx);
-                // The second click of a double-click is no confirmation.
+                // The second click of a double-click falls on the pane that took the room.
                 if event.click_count() < 2 {
-                    this.close_press(id, window, cx);
-                    this.close_arm.kept = marked;
+                    this.close_pane_of(id, window, cx);
                 }
             }));
         let right = HEADER_PAD + beside;
@@ -438,7 +506,6 @@ impl Workspace {
             let line = trunkr_ui::line();
             div().absolute().top_0().right(px(-right)).w(card - line - line).h_full().child(fill)
         });
-        let open = self.header_menu_open(id, cx);
         div()
             .debug_selector(move || format!("pane-btns-{id}"))
             .absolute()
@@ -446,17 +513,16 @@ impl Workspace {
             .bottom_0()
             .right(px(right))
             .pl(px(ICON_GAP))
-            .pr(px(kept))
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(BUTTON_GAP))
             .overflow_hidden()
             .bg(hsla(t.bg))
             .children(ground)
-            .when(!open, |d| d.invisible().group_hover(HEADER, |s| s.visible()))
-            .children(more)
+            .when(!open && !maximized, |d| d.invisible().group_hover(HEADER, |s| s.visible()))
+            .child(on_hover(more))
             .children(maximize)
-            .child(close)
+            .child(on_hover(close))
     }
 
     /// Whether the menu open now is pane `id`'s.
@@ -477,12 +543,15 @@ impl Workspace {
 
     /// The icon, in the pane's own colour when it has one, and the name: the inline field while it
     /// is being renamed, else `title`, which a double-click on a terminal's renames. Resting on
-    /// them says what the header leaves out.
+    /// them says what the header leaves out. While the header's buttons show, which they always do
+    /// on a maximized pane, the name is cut before them: they and the mark take `buttons` px of the
+    /// header's end.
     fn render_name(
         &self,
         id: PaneId,
         kind: PaneMark,
         title: SharedString,
+        buttons: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -498,7 +567,25 @@ impl Workspace {
                 .child(field.clone());
             return row.child(field).into_any_element();
         }
-        let name = header_name(id, title.clone()).when(self.panes.contains_key(&id), |d| {
+        let card = self.drags.pane_bounds.get(&id).map(|spot| spot.bounds.get().size.width);
+        let taken = 2.0 * HEADER_PAD + HEADER_ICON + 2.0 * ICON_GAP + buttons;
+        let most = card
+            .map_or(px(f32::MAX), |card| (card - trunkr_ui::line() * 2.0 - px(taken)).max(px(0.0)));
+        let back = self.maximized_in_tab() == Some(id) && self.others_in_tab() > 0;
+        let shown = back || self.header_menu_open(id, cx);
+        let whole = cut_line(title.clone());
+        let short = cut_line(title.clone()).absolute().top_0().left_0().w_full().max_w(most);
+        let name = header_name(id)
+            .relative()
+            .child(match shown {
+                true => whole.invisible(),
+                false => whole.group_hover(HEADER, |s| s.invisible()),
+            })
+            .child(match shown {
+                true => short,
+                false => short.invisible().group_hover(HEADER, |s| s.visible()),
+            });
+        let name = name.when(self.panes.contains_key(&id), |d| {
             d.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     this.begin_rename(id, window, cx);
@@ -552,6 +639,27 @@ impl Workspace {
         at: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
+        self.pane_menu(pane, at, false, cx)
+    }
+
+    /// [`Self::header_menu_items`] for the pane's row in the sidebar, whose tab may not be on screen:
+    /// what is done to the pane brings it up first, and it is renamed in its row.
+    pub(super) fn row_menu_items(
+        &self,
+        pane: PaneId,
+        at: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        self.pane_menu(pane, at, true, cx)
+    }
+
+    fn pane_menu(
+        &self,
+        pane: PaneId,
+        at: gpui::Point<Pixels>,
+        in_row: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
         let this = cx.entity().downgrade();
         let chords = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let chord = |action| chords.chord(action).map(str::to_owned);
@@ -567,6 +675,9 @@ impl Workspace {
             let this = this.clone();
             move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| {
+                    if in_row {
+                        ws.pick_pane_row(pane, false, window, cx);
+                    }
                     if ws.detached.panes.contains_key(&pane)
                         || layout::contains(ws.tabs.active(), pane)
                     {
@@ -581,6 +692,9 @@ impl Workspace {
             let this = this.clone();
             move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| {
+                    if in_row {
+                        ws.pick_pane_row(pane, false, window, cx);
+                    }
                     if layout::contains(ws.tabs.active(), pane) {
                         ws.activate(pane, window, cx);
                         f(ws, window, cx);
@@ -609,14 +723,27 @@ impl Workspace {
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
         // Nor has it the header field a rename types into.
         let detached = self.detached.panes.contains_key(&pane);
+        if detached {
+            items.push(MenuItem::item(
+                "Bring back to the tab",
+                on(|ws, pane, _, _, cx| ws.bring_back(pane, cx)),
+            ));
+        }
         // A browser pane's title is the page's, and only a terminal tears off into a window of its
         // own.
         let terminal = self.panes.contains_key(&pane);
         if terminal && !detached {
-            items.push(MenuItem::item(
-                "Rename\u{2026}",
-                on(|ws, pane, _, window, cx| ws.begin_rename(pane, window, cx)),
-            ));
+            let this = this.clone();
+            let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));
+            };
+            items.push(match in_row {
+                true => MenuItem::item("Rename\u{2026}", in_its_row),
+                false => MenuItem::item(
+                    "Rename\u{2026}",
+                    on(|ws, pane, _, window, cx| ws.begin_rename(pane, window, cx)),
+                ),
+            });
         }
         items.push(MenuItem::submenu("Colour", vec![MenuItem::swatches(colours, pick)]));
         if !detached {
@@ -642,7 +769,9 @@ impl Workspace {
                 ));
             }
             let mut arrange = Vec::new();
-            if layout::panes(self.tabs.active()).len() > 1 {
+            let tab = self.tabs.tab_of(pane).and_then(|index| self.tabs.tab(index));
+            let tree = tab.map_or(self.tabs.active(), |tab| &tab.tree);
+            if layout::panes(tree).len() > 1 {
                 let even = MenuItem::item(
                     "Even out panes",
                     lay(|ws, window, cx| ws.even_panes(&EvenPanes, window, cx)),
@@ -650,7 +779,7 @@ impl Workspace {
                 .tip("Reset every divider in this tab to an even split");
                 arrange.push(with_chord(even, KeyAction::Even));
             }
-            if tree::can_flip_split(self.tabs.active(), &layout::leaf_id(pane)) {
+            if tree::can_flip_split(tree, &layout::leaf_id(pane)) {
                 let tip = "Turn the split this pane sits in: side-by-side \u{2194} stacked";
                 let flip = MenuItem::item(
                     "Flip split",
@@ -680,7 +809,7 @@ impl Workspace {
             )
             .tip("Put a saved prompt into this pane");
             agent.push(with_chord(prompts, KeyAction::Prompts));
-            agent.extend(self.handoff_item(pane, cx));
+            agent.extend(self.continue_item(pane, cx));
         }
         section(agent);
         // Its checkout.
@@ -708,7 +837,7 @@ impl Workspace {
         section(restarts);
         let close = MenuItem::item(
             "Close pane",
-            on(|ws, pane, _, window, cx| ws.close_press(pane, window, cx)),
+            on(|ws, pane, _, window, cx| ws.close_pane_of(pane, window, cx)),
         );
         // A torn-off window has none of the workspace's keys: there Alt+W goes to the shell.
         section(vec![if detached { close } else { with_chord(close, KeyAction::ClosePane) }]);
@@ -805,17 +934,18 @@ pub(super) fn header_icon(kind: PaneMark, colour: Option<Rgba>, t: &ChromeTheme)
     div().flex().items_center().min_w(px(0.0)).child(icon)
 }
 
-/// The name after a header's icon, cut where it does not fit.
-pub(super) fn header_name(id: PaneId, title: SharedString) -> Stateful<Div> {
+/// The place of the name after a header's icon.
+pub(super) fn header_name(id: PaneId) -> Stateful<Div> {
     div()
         .id(("pane-title", id))
         .debug_selector(move || format!("pane-title-{id}"))
         .ml(px(ICON_GAP))
         .min_w(px(0.0))
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .text_ellipsis()
-        .child(title)
+}
+
+/// A name on one line, cut where it does not fit.
+pub(super) fn cut_line(name: SharedString) -> Div {
+    div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name)
 }
 
 /// A header's icon and name (`row`). Resting on them says what the header leaves out
@@ -854,9 +984,8 @@ pub(super) fn render_hint(
     t: &ChromeTheme,
 ) -> Div {
     let colour = match kind {
-        HintKind::Plain => t.text_dim,
+        HintKind::Plain | HintKind::Handoff => t.text_dim,
         HintKind::Refused => t.warning,
-        HintKind::Closes => t.danger,
     };
     div()
         .debug_selector(move || format!("pane-hint-{id}"))
@@ -909,6 +1038,47 @@ fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     }
 }
 
+/// How wide and high a pane header's button is: the header's height less 8 px (#1189).
+fn header_side(frame: &FrameMetrics) -> f32 {
+    frame.header_h - 8.0
+}
+
+/// The maximize button of a pane that hides the `others` of its tab: it says so, and stays.
+fn back_to_all(
+    id: PaneId,
+    others: usize,
+    tip: SharedString,
+    frame: &FrameMetrics,
+    t: &ChromeTheme,
+) -> Stateful<Div> {
+    let row = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(BACK_W))
+        .gap(px(5.0))
+        .px(px(6.0))
+        .h_full()
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(t.text_dim))
+        .group_hover("pane-btn", |s| s.text_color(hsla(t.text)))
+        .child(
+            icon(icons::MAXIMIZE, 14.0)
+                .text_color(hsla(t.text_dim))
+                .group_hover("pane-btn", |s| s.text_color(hsla(t.text))),
+        )
+        .child(format!("{others} more"));
+    div()
+        .id(("max", id))
+        .group("pane-btn")
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex_none()
+        .h(px(header_side(frame)))
+        .rounded(trunkr_ui::rpx(5.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(hsla(t.hover)))
+        .child(Tip::new(("max-tip", id), tip, row).h_full())
+}
 /// A pane header's button. A press on it is a click, never the start of a header drag.
 pub(super) fn header_button(
     id: impl Into<ElementId>,
@@ -917,8 +1087,7 @@ pub(super) fn header_button(
     frame: &FrameMetrics,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
-    // The header's buttons are its height less 8 px (#1189).
-    let side = frame.header_h - 8.0;
+    let side = header_side(frame);
     let id = id.into();
     let tip_id = ElementId::Name(format!("{id:?}-tip").into());
     div()
@@ -1135,12 +1304,13 @@ mod tests {
         );
     }
 
-    /// WHEN a close waits for its second press THEN the header says so, and of its buttons only the
-    /// close is left, where it was.
+    /// WHEN × is pressed on a pane nothing runs in THEN it closes at once, the pane in front stays
+    /// that, and the way back is offered.
     #[gpui::test]
-    fn an_armed_close_leaves_its_own_button_beside_the_hint(cx: &mut TestAppContext) {
-        let (view, cx) = two_panes(cx);
-        let id = cx.update(|_, cx| view.read(cx).active);
+    fn a_close_closes_at_once_and_offers_the_way_back(cx: &mut TestAppContext) {
+        let (view, cx) = crate::workspace::pulse::tests::setup(cx, 2);
+        let front = cx.update(|_, cx| view.read(cx).active);
+        let id = 3 - front;
         draw(cx);
         let name = bounds("pane-title", id, cx).center();
         cx.simulate_mouse_move(name, None, NONE);
@@ -1149,16 +1319,20 @@ mod tests {
         cx.simulate_click(close.center(), NONE);
         cx.run_until_parked();
         draw(cx);
-        let said = cx.update(|_, cx| view.read(cx).hint_of(id));
-        assert_eq!(said, Some(("Press again to close".into(), HintKind::Closes)));
-        assert_eq!(button("more", id, cx), None, "⋯ is still there");
-        assert_eq!(button("close", id, cx), Some(close), "the close moved");
-        assert!(bounds("pane-hint", id, cx).right() <= close.left(), "the close covers the hint");
-        // The second press closes it.
-        cx.simulate_mouse_down(close.center(), MouseButton::Left, NONE);
-        cx.simulate_mouse_up(close.center(), MouseButton::Left, NONE);
+        let state = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let mut panes = ws.panes_in_tab(0);
+                panes.sort_unstable();
+                (panes, ws.active, ws.messages().len())
+            })
+        };
+        assert_eq!(state(cx), (vec![front], front, 1));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.reopen_tab(&crate::workspace::ReopenTab, window, cx))
+        });
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| !view.read(cx).panes.contains_key(&id)), "it did not close");
+        assert_eq!(state(cx).0.len(), 2, "it did not come back");
     }
 
     /// WHEN a pane's name fills its header THEN what the pane has to say still shows whole, and the
@@ -1248,9 +1422,12 @@ mod tests {
                 let list = ws.account_list(1, cx);
                 assert_eq!(labels(&list), [OWN_LOGIN, "Work", "Agent settings"]);
                 assert_eq!(checked(&list), [OWN_LOGIN]);
-                assert_eq!(ws.connection_value(1).as_deref(), Some("This PC"));
+                assert_eq!(ws.connection_value(1).as_deref(), Some(trunkr_core::here!(Begin)));
                 ws.panes.get_mut(&1).unwrap().launch.shell = Some("pwsh".into());
-                assert_eq!(ws.connection_value(1).as_deref(), Some("This PC \u{b7} pwsh"));
+                assert_eq!(
+                    ws.connection_value(1).as_deref(),
+                    Some(concat!(trunkr_core::here!(Begin), " \u{b7} pwsh"))
+                );
                 let pane = ws.panes.get_mut(&1).unwrap();
                 pane.launch.ssh = Some(serde_json::json!({"host": "h"}));
                 pane.ssh_label = Some("h".into());
@@ -1282,19 +1459,29 @@ mod tests {
         assert_eq!(asked, Some(0), "picking the account it runs asked to restart");
     }
 
-    /// #608: a pane whose account was removed runs as System, and Hand off ▸ ticks System as
-    /// Claude account ▸ does.
+    /// #608: a pane whose account was removed runs under this computer's own login: "Continue in a new chat" offers that as
+    /// its own account, and each other one by its name.
     #[gpui::test]
-    fn hand_off_ticks_system_for_a_removed_account(cx: &mut TestAppContext) {
+    fn a_new_chat_offers_the_panes_own_account_and_the_others(cx: &mut TestAppContext) {
         let work = serde_json::json!([{"id": "w", "name": "Work", "kind": "login"}]);
         let (view, cx) = two_panes_with(cx, work);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.panes.get_mut(&2).unwrap().launch.account = Some("gone".into());
-                let list = ws.handoff_choices(2, cx).unwrap();
-                assert_eq!(checked(&list), [OWN_LOGIN]);
+                let labels = |ws: &Workspace, cx: &mut Context<Workspace>| -> Vec<String> {
+                    let items = ws.continue_choices(2, cx).unwrap();
+                    let label = |i: MenuItem| match i {
+                        MenuItem::Item { label, .. } => Some(label.to_string()),
+                        _ => None,
+                    };
+                    items.into_iter().filter_map(label).collect()
+                };
+                assert_eq!(labels(ws, cx), ["Same account", "With Work"]);
                 ws.panes.get_mut(&2).unwrap().launch.account = Some("w".into());
-                assert_eq!(checked(&ws.handoff_choices(2, cx).unwrap()), ["Work"]);
+                assert_eq!(
+                    labels(ws, cx)[1],
+                    format!("With {}", trunkr_core::own_login::inside(OWN_LOGIN))
+                );
             })
         });
     }
@@ -1326,7 +1513,7 @@ mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert!(ws.renaming.is_none(), "Rename typed into a header out of sight");
-            assert_eq!(ws.close_arm.pane, None, "Close pane armed a pane out of sight");
+            assert!(ws.panes.contains_key(&1), "Close pane closed a pane out of sight");
         });
     }
 

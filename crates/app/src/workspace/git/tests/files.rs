@@ -159,7 +159,7 @@ fn files_says_why_a_server_is_out_of_reach(cx: &mut TestAppContext) {
     link(Link::Connecting, cx);
     shows(&["Connecting to build-box\u{2026}", "Cancel"], cx);
     link(Link::Failed("me@build.example: Permission denied (publickey).".into()), cx);
-    shows(&["Permission denied (publickey)", "Connect"], cx);
+    shows(&["Login failed", "Connect"], cx);
     // The server is connected, the way to its files is not.
     hand_out(Err("Login needed".into()), cx);
     link(Link::On, cx);
@@ -293,7 +293,7 @@ fn a_dropped_connection_keeps_what_was_typed(cx: &mut TestAppContext) {
     type_in(&view, "zero ", cx);
     first.session().disconnect();
     retry(cx);
-    shows(&["Not up to date: Connecting to build-box\u{2026}", "notes.md"], cx);
+    shows(&["Not up to date: Reconnecting to build-box\u{2026}", "notes.md"], cx);
     save(cx);
     shows(&["Connection lost"], cx);
     assert_eq!(open(&view, cx), is("notes.md", "zero one\n", true));
@@ -302,7 +302,7 @@ fn a_dropped_connection_keeps_what_was_typed(cx: &mut TestAppContext) {
     hides(&["New file\u{2026}"], cx);
     hand_out(Ok(second), cx);
     link(Link::On, cx);
-    hides(&["Not up to date: Connecting to build-box\u{2026}", "Connection lost"], cx);
+    hides(&["Not up to date: Reconnecting to build-box\u{2026}", "Connection lost"], cx);
     save(cx);
     assert_eq!(open(&view, cx), is("notes.md", "zero one\n", false));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "zero one\n");

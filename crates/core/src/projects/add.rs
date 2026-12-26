@@ -2,11 +2,12 @@
 //! what an address is, and what the new folder may be called.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Config, Project, text};
+use super::{Config, GitState, Project, text};
 use crate::home::{inside, path_key, same_path, short_path};
 use crate::path_links::{
     commit_tree_cwds, effective_path, is_network_path, set_path_link, ws_link_key,
@@ -22,20 +23,28 @@ pub const OFFERED: usize = 8;
 /// How many entries of one folder are looked at for repositories.
 const BESIDE_MAX: usize = 500;
 
-/// A folder of this device that is no project yet.
+/// How far below the home folder repositories are looked for, in how many folders and for how long.
+const BELOW: usize = 3;
+const BELOW_MAX: usize = 3000;
+const BELOW_FOR: Duration = Duration::from_millis(1500);
+
+/// A folder of this device that can be a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub folder: String,
     /// It has a repository of its own.
     pub repo: bool,
+    /// It is a project already.
+    pub added: bool,
 }
 
 /// The folders "Add project" offers: those of `known` that are there (the user's recent folders,
-/// favourites, where agents worked, in that order), then the repositories beside `projects`. None
-/// that is a project already or lies in one, no linked worktree, and never the home folder.
+/// favourites, where agents worked, in that order), then the repositories beside `projects` and
+/// those below the home folder, and at the end the projects themselves. None that lies in a project,
+/// no linked worktree, and never the home folder.
 ///
-/// It reads the disk, so off the UI thread: the known folders, and one level of the folders the
-/// projects are in. A network path is never looked at.
+/// It reads the disk, so off the UI thread: the known folders, one level of the folders the projects
+/// are in, and a few below the home folder. A network path is never looked at.
 pub fn folder_candidates(
     known: &[String],
     projects: &[Project],
@@ -57,7 +66,7 @@ pub fn folder_candidates(
         }
         let repo = git.is_dir();
         if repo || !checkouts.iter().any(|checkout| inside(folder, checkout, windows)) {
-            found.push(Candidate { folder: folder.clone(), repo });
+            found.push(Candidate { folder: folder.clone(), repo, added: false });
         }
     }
     let mut parents = HashSet::new();
@@ -79,17 +88,87 @@ pub fn folder_candidates(
             .collect();
         beside.sort_by_key(|folder| folder.to_lowercase());
         beside.retain(|folder| seen.insert(path_key(folder, windows)));
-        found.extend(beside.into_iter().map(|folder| Candidate { folder, repo: true }));
+        found.extend(beside.into_iter().map(|folder| Candidate {
+            folder,
+            repo: true,
+            added: false,
+        }));
+    }
+    let mut below = repos_below(Path::new(home));
+    below.retain(|folder| seen.insert(path_key(folder, windows)));
+    found.extend(below.into_iter().map(|folder| Candidate { folder, repo: true, added: false }));
+    let theirs = projects.iter().filter(|p| !p.folder.is_empty() && p.server().is_none());
+    found.extend(theirs.map(|p| Candidate {
+        folder: p.folder.clone(),
+        repo: p.git == GitState::Repo,
+        added: true,
+    }));
+    found
+}
+
+/// The repositories in the folders below `home`, the nearest first. Not in a hidden folder or one
+/// the system keeps, nor through a link or in a repository.
+fn repos_below(home: &Path) -> Vec<String> {
+    let since = Instant::now();
+    let (mut found, mut left) = (Vec::new(), BELOW_MAX);
+    let mut level = vec![home.to_owned()];
+    for _ in 0..BELOW {
+        let mut next = Vec::new();
+        for folder in std::mem::take(&mut level) {
+            if left == 0 || since.elapsed() > BELOW_FOR {
+                return found;
+            }
+            left -= 1;
+            let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+            let entries = entries.take(BESIDE_MAX).flatten();
+            let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+            for entry in folders {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !is_a_users(&name) {
+                    continue;
+                }
+                let path = entry.path();
+                let git = path.join(".git");
+                if git.is_dir() {
+                    found.push(path.to_string_lossy().into_owned());
+                } else if !git.exists() {
+                    next.push(path);
+                }
+            }
+        }
+        next.sort();
+        level = next;
     }
     found
 }
 
-/// The first [`OFFERED`] of `all` that fit `query`, the best first; without one the first ones.
+/// Whether a folder called `name` may hold a user's projects. macOS asks the user before an app
+/// reads some of them, which nobody does for a list.
+fn is_a_users(name: &str) -> bool {
+    let kept = ["AppData", "Library", "Applications", "node_modules", "target", "snap", "go"];
+    let asks = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"];
+    let asks = cfg!(target_os = "macos") && asks.contains(&name);
+    !name.starts_with(['.', '$']) && !kept.contains(&name) && !asks
+}
+
+/// The folder new repositories go into where nothing else says so: the first of the usual ones that
+/// is there, else `home`.
+pub fn usual_folder(home: &str) -> String {
+    let usual = ["code", "projects", "source/repos", "repos", "src", "dev", "Documents"];
+    let mut usual =
+        usual.iter().map(|name| Path::new(home).join(name).components().collect::<PathBuf>());
+    let there = usual.find(|folder| folder.is_dir());
+    there.map_or_else(|| home.to_owned(), |folder| folder.to_string_lossy().into_owned())
+}
+
+/// The first [`OFFERED`] of `all` that fit `query`, the best first; without one the first ones that
+/// are no project yet.
 pub fn matching(all: &[Candidate], query: &str, home: &str, windows: bool) -> Vec<Candidate> {
     let key = |c: &Candidate| {
         format!("{} {}", label_from_cwd(&c.folder), short_path(&c.folder, home, windows))
     };
     let mut found = fuzzy_filter(all.to_vec(), query, key);
+    found.retain(|c| !c.added || !query.trim().is_empty());
     found.truncate(OFFERED);
     found
 }
@@ -109,7 +188,10 @@ pub struct CloneAddress {
     pub name: String,
 }
 
-pub const NOT_AN_ADDRESS: &str = "Not an address git can clone";
+pub const NOT_AN_ADDRESS: &str = "An address begins with https:// or git@";
+/// Said of a folder's path: only what is elsewhere is cloned.
+pub const A_FOLDER: &str =
+    concat!("This is a folder on ", crate::here!(), ". Use Add project for it.");
 pub const SIGN_IN: &str = "Leave the sign-in out, git asks for it";
 
 /// The address the user typed: `https://…`, `ssh://…`, `user@host:path`, or `owner/name` for GitHub.
@@ -117,6 +199,11 @@ pub const SIGN_IN: &str = "Leave the sign-in out, git asks for it";
 /// option, no helper (`ext::`), no local path and no sign-in.
 pub fn clone_address(text: &str) -> Result<CloneAddress, &'static str> {
     let text = text.trim();
+    let drive =
+        || matches!(text.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+    if text.starts_with(['/', '~', '.', '\\']) || text.starts_with("file:") || drive() {
+        return Err(A_FOLDER);
+    }
     let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '\'');
     if text.is_empty()
         || text.starts_with('-')
@@ -244,7 +331,7 @@ pub fn save_entry(config: &Config, entry: &Value, windows: bool) -> Result<Confi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projects::{Checkout, GitState};
+    use crate::projects::Checkout;
     use serde_json::json;
 
     /// 9. `clone_address`: accepted forms, and what never reaches git.
@@ -271,13 +358,8 @@ mod tests {
             "shop",
             "ext::sh -c calc",
             "ext::sh",
-            "file:///tmp/shop",
             "http://example.test/acme/shop",
             "git://example.test/acme/shop",
-            "/tmp/shop",
-            "~/shop",
-            "C:\\code\\shop",
-            "../shop",
             "a/b/c",
             "https://example.test",
             "https://example.test/",
@@ -296,6 +378,9 @@ mod tests {
             "acme/shop\n--config",
         ] {
             assert_eq!(of(bad), Err(NOT_AN_ADDRESS), "{bad:?}");
+        }
+        for folder in ["file:///tmp/shop", "/tmp/shop", "~/shop", "C:\\code\\shop", "../shop"] {
+            assert_eq!(of(folder), Err(A_FOLDER), "{folder}");
         }
         for signed in
             ["https://u:p@example.test/x", "https://token@h/x", "ssh://u:p@example.test/x"]
@@ -339,7 +424,18 @@ mod tests {
             let folder = tmp.path().join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
             folder.to_string_lossy().into_owned()
         };
-        for dir in ["home", "shop/.git", "shop/api", "shop.fix", "api/.git", "Web/.git", "notes"] {
+        let dirs = [
+            "home/code/tools/.git",
+            "home/code/tools/vendor/lib/.git",
+            "home/.cache/x/.git",
+            "shop/.git",
+            "shop/api",
+            "shop.fix",
+            "api/.git",
+            "Web/.git",
+            "notes",
+        ];
+        for dir in dirs {
             std::fs::create_dir_all(at(dir)).unwrap();
         }
         std::fs::write(at("shop.fix/.git"), "gitdir: x").unwrap();
@@ -350,12 +446,20 @@ mod tests {
         known.push("//server/share".into());
         let shop = project(&at("shop"));
         let offered = folder_candidates(&known, &[shop], &at("home"), windows);
-        let folder = |folder: &str, repo| Candidate { folder: at(folder), repo };
-        assert_eq!(offered, [folder("notes", false), folder("api", true), folder("Web", true)]);
+        let folder = |folder: &str, repo| Candidate { folder: at(folder), repo, added: false };
+        let below = "home/code/tools";
+        let new =
+            [folder("notes", false), folder("api", true), folder("Web", true), folder(below, true)];
+        assert_eq!(offered[..4], new);
+        let there = Candidate { added: true, ..folder("shop", true) };
+        assert_eq!(offered[4..], std::slice::from_ref(&there)[..]);
 
         let found = matching(&offered, "web", &at("home"), windows);
         assert_eq!(found.first(), Some(&folder("Web", true)));
-        assert_eq!(matching(&offered, "", "", windows), offered);
+        assert_eq!(matching(&offered, "", "", windows), new, "a project only by its name");
+        assert_eq!(matching(&offered, "shop", &at("home"), windows).first(), Some(&there));
+        assert_eq!(usual_folder(&at("home")), at("home/code"));
+        assert_eq!(usual_folder(&at("notes")), at("notes"));
         assert_eq!(matching(&offered, "\u{1f980}", "", windows), []);
     }
 

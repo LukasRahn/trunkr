@@ -33,7 +33,7 @@ use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
     IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip,
-    Validate, chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog,
+    Validate, agree, chrome, cut_text, flash_refused, hsla, info_tip, open_dialog,
     open_dialog_handle,
 };
 
@@ -148,13 +148,13 @@ impl SettingsPanel {
                 let on_it = projects_on(&crate::config::list(cx, "workspaces"), &of);
                 let (title, body) = remove_profile_text(&name, in_groups, &on_it);
                 let of = of.clone();
-                confirm(window, cx, title, body, "Remove server", "Cancel", move |ok, _, cx| {
+                agree(window, cx, title, body, "Remove server", "Cancel", move |ok, _, cx| {
                     if ok {
                         crate::config::update(cx, |c| remove_profile(c, &of));
                     }
                 });
             });
-            items.extend([MenuItem::Separator, remove.danger()]);
+            items.extend([MenuItem::Separator, remove]);
             items
         });
         let id = ("ssh-entry", hash(text(p, "id")));
@@ -184,7 +184,7 @@ impl SettingsPanel {
                 let title = format!("Remove group \u{201c}{name}\u{201d}?");
                 let body = "Its servers stay. Only the group goes away.";
                 let of = of.clone();
-                confirm(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
+                agree(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
                     if ok {
                         let groups = list(cx, "sshGroups");
                         let kept = groups.into_iter().filter(|g| text(g, "id") != of).collect();
@@ -192,7 +192,7 @@ impl SettingsPanel {
                     }
                 });
             });
-            vec![duplicate, MenuItem::Separator, remove.danger()]
+            vec![duplicate, MenuItem::Separator, remove]
         });
         let id = ("ssh-grp-entry", hash(text(g, "id")));
         entry_row(id, text(g, "name"), group_meta(g, profiles), vec![edit], more, t)
@@ -690,7 +690,8 @@ impl ProfileForm {
 fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     let storage = data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
     let storage = storage.filter(SafeStorage::is_available).ok_or_else(|| {
-        "This computer has no secure storage, so the password cannot be kept".to_owned()
+        concat!(trunkr_core::here!(Begin), " has no secure storage, so the password cannot be kept")
+            .to_owned()
     })?;
     encrypt_secret(&storage, password, "Enter a password").map_err(|e| e.to_string())
 }

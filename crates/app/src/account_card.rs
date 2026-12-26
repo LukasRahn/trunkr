@@ -61,7 +61,7 @@ pub fn open(mode: Mode, window: &mut Window, cx: &mut App) {
         window,
         cx,
         CardOptions {
-            title: "Trunkr".into(),
+            title: title_of(mode, Stage::Details).into(),
             content: card.clone().into(),
             focus,
             width: WIDTH,
@@ -135,6 +135,15 @@ fn field(placeholder: &str, masked: bool, cx: &mut App) -> Entity<TextField> {
     })
 }
 
+/// What the card is for, as its title says it.
+fn title_of(mode: Mode, stage: Stage) -> &'static str {
+    match (stage, mode) {
+        (Stage::Forgot | Stage::Reset, _) => "New password",
+        (Stage::Details, Mode::Register) => "Create account",
+        _ => "Sign in",
+    }
+}
+
 impl AccountCard {
     fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let username = field("", false, cx);
@@ -159,6 +168,11 @@ impl AccountCard {
             if signed_in && !this.settled && this.busy.is_none() {
                 this.abandon_totp(cx);
                 this.leave(window, cx);
+            }
+        }));
+        subscriptions.push(cx.observe_self(|this, cx| {
+            if let Some(card) = this.handle.clone() {
+                card.retitle(title_of(this.mode, this.stage), cx);
             }
         }));
         // The provider buttons come when the server names them; an older server names none.
@@ -667,7 +681,7 @@ impl Render for AccountCard {
         let tabs = div().flex().gap(px(8.0)).mb(px(16.0)).when(self.stage == Stage::Details, |d| {
             d.child(tab("auth-tab-login", "Sign in", Mode::Login, cx)).child(tab(
                 "auth-tab-register",
-                "Register",
+                "Create account",
                 Mode::Register,
                 cx,
             ))

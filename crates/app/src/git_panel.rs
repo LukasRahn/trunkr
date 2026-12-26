@@ -45,7 +45,7 @@ use trunkr_git::remote::{SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
-    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, confirm, cut_text,
+    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text,
     flash_at, flash_by, flash_refused, hsla, mono_ms, motion,
 };
 
@@ -854,7 +854,11 @@ impl GitPanel {
         if let State::Open(open) = &mut self.state
             && off.passes()
         {
-            open.stale = Some(off.line());
+            let line = off.line();
+            open.stale = Some(match off {
+                Off::Connecting(_) | Off::Reconnecting(_) => line,
+                _ => format!("Not up to date: {line}"),
+            });
             return;
         }
         // The worktree of a trusted repository gets its trust a moment after git listed it.
@@ -1100,7 +1104,7 @@ impl GitPanel {
         }
         let (this, at) = (cx.weak_entity(), at.clone());
         let title = "An agent is working here";
-        confirm(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
+        agree(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
                     if this.still_at(&at, window, cx) {
@@ -1227,10 +1231,10 @@ impl GitPanel {
         }
     }
 
-    /// "Not up to date": the rows are from an earlier read.
+    /// Why the rows are from an earlier read.
     fn render_stale(&self, open: &Open, t: &ChromeTheme) -> Option<AnyElement> {
         let why = open.stale.as_ref()?;
-        let line = cut_text("git-stale", format!("Not up to date: {why}"));
+        let line = cut_text("git-stale", why.clone());
         let line = line.px(px(tokens::SPACE_MD)).text_color(hsla(t.warning));
         Some(line.flex_none().text_size(px(tokens::UI_FONT_XS)).into_any_element())
     }

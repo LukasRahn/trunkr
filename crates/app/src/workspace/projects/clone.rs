@@ -16,7 +16,7 @@ use trunkr_core::home::{same_path, short_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{
-    Place, clone_address, folder_name_problem, free_folder, parent_of_newest,
+    Place, clone_address, folder_name_problem, free_folder, parent_of_newest, usual_folder,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
@@ -66,7 +66,7 @@ fn usual_parent(
     let kept = || config.get("ui")?.get(INTO)?.as_str().map(str::to_owned);
     let kept = || kept().filter(|into| !into.is_empty());
     let beside = parent_of_newest(config, projects, home, WINDOWS);
-    beside.or_else(kept).unwrap_or_else(|| home.to_owned())
+    beside.or_else(kept).unwrap_or_else(|| usual_folder(home))
 }
 
 /// A field's row in a dialog, before the field: the word for it.
@@ -258,7 +258,12 @@ impl CloneDialog {
             return self.refuse("Choose a folder", into, window, cx);
         };
         if is_network_path(&parent) {
-            return self.refuse("Choose a folder on this PC", into, window, cx);
+            return self.refuse(
+                concat!("Choose a folder on ", trunkr_core::here!()),
+                into,
+                window,
+                cx,
+            );
         }
         let name = self.text(&self.folder, cx);
         if let Some(why) = folder_name_problem(&name) {
@@ -346,7 +351,7 @@ impl Render for CloneDialog {
         let start = Button::new("clone-start", "Clone")
             .variant(ButtonVariant::Primary)
             .size(Size::Regular)
-            .disabled(self.checking)
+            .disabled(self.checking || self.text(&self.address, cx).is_empty())
             .on_press(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         div()
             .flex()

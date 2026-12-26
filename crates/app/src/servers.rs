@@ -537,7 +537,7 @@ fn files_start(
     attempt: &Arc<Attempt>,
     cx: &mut App,
 ) -> Result<crate::launch::SftpStart, String> {
-    let name = name(id, cx).ok_or("Server not on this device")?;
+    let name = name(id, cx).ok_or(trunkr_core::projects::NO_SERVER)?;
     let by_hand = match attempt.automatic {
         true => None,
         false => Some(ssh_ask::main_prompter(name, cx).ok_or(NOT_CONNECTED)?),

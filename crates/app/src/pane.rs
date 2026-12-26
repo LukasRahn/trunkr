@@ -35,7 +35,7 @@ use trunkr_core::timers::CursorBlink;
 use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_core::zoom::{ZoomIntent, zoom_intent};
 use trunkr_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
-use trunkr_pulse::agent_session::Thread;
+use trunkr_pulse::agent_session::{LeftState, Thread};
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
@@ -44,9 +44,12 @@ use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_
 use trunkr_term::link::{Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
 use trunkr_term::{CursorShape, Frame, Style, Terminal, WindowSize};
-use trunkr_ui::{FieldLook, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions, Tip};
+use trunkr_ui::{
+    Choice, ChoiceKind, DialogOptions, FieldLook, Size as UiSize, TextField, TextFieldEvent,
+    TextFieldOptions, Tip,
+};
 
-use crate::find_bar::{FindPress, find_bar};
+use crate::find_bar::{FindPress, Over, find_bar};
 use crate::holders::{Kept, OnHolder};
 use crate::launch::Launch;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
@@ -136,6 +139,8 @@ pub struct Shell {
     on_holder: Option<OnHolder>,
     /// Its program ran on while the app was closed ([`Shell::kept`]).
     pub attached: bool,
+    /// What its agent did when the app was closed.
+    pub left: Option<LeftState>,
 }
 
 impl Shell {
@@ -147,6 +152,11 @@ impl Shell {
     /// This shell, resuming `session`.
     pub fn resumed(self, session: Option<Thread>) -> Shell {
         Shell { resumed: session, ..self }
+    }
+
+    /// This shell, whose agent did `left` when the app was closed.
+    pub fn left(self, left: Option<LeftState>) -> Shell {
+        Shell { left, ..self }
     }
 
     /// A shell started as `launch` says, in `palette`: it answers a program's colour questions
@@ -190,6 +200,7 @@ impl Shell {
             held: launch.held,
             on_holder,
             attached: false,
+            left: None,
         })
     }
 
@@ -213,6 +224,7 @@ impl Shell {
             held: None,
             on_holder: Some(on_holder),
             attached: true,
+            left: None,
         })
     }
 
@@ -256,6 +268,7 @@ impl Shell {
             held: None,
             on_holder: None,
             attached: false,
+            left: None,
         })
     }
 
@@ -290,6 +303,7 @@ impl Shell {
             held: launch.and_then(|l| l.held.clone()),
             on_holder: None,
             attached: false,
+            left: None,
         }
     }
 
@@ -360,6 +374,7 @@ impl Shell {
             held: None,
             on_holder: None,
             attached: false,
+            left: None,
         }
     }
 }
@@ -635,6 +650,8 @@ pub struct TerminalView {
     /// The binary its pty runs, which a dropped path is quoted for (`file_paste`).
     program: Option<PathBuf>,
     focus: FocusHandle,
+    /// The last key pressed while the pane had the keyboard.
+    pressed: Option<String>,
     fonts: Rc<Fonts>,
     font_size: f32,
     /// A size of this pane's own (per-pane zoom); `None` = it follows the global size.
@@ -841,6 +858,7 @@ impl TerminalView {
             // A drag's release may never come here once the pane lost the keys (a tab switch, the
             // window in the back): it must not scroll on by itself (#893).
             this.end_drag();
+            this.pressed = None;
             if this.composing.take().is_some() {
                 cx.notify();
             }
@@ -857,6 +875,7 @@ impl TerminalView {
             terminal: Rc::new(terminal),
             program,
             focus,
+            pressed: None,
             fonts: Rc::new(fonts),
             font_size,
             font_override: None,
@@ -1341,8 +1360,13 @@ impl TerminalView {
     // does not know as one; and a program's after an agent that exited, whose line comes first.
     // Have the holder time what a pane shows if one is missed.
     pub fn held(&self, state: AgentState) -> u64 {
+        self.since(state).map_or(0, |since| epoch_now_ms().saturating_sub(since))
+    }
+
+    /// When `state` began (ms since the epoch), where [`Self::held`] knows it.
+    pub fn since(&self, state: AgentState) -> Option<u64> {
         let told = self.terminal.state_since().filter(|&(shown, _)| shown == state);
-        told.map_or(0, |(_, since)| epoch_now_ms().saturating_sub(since))
+        told.map(|(_, since)| since)
     }
 
     /// The Pulse lines the shell printed since the last batch, each a status in turn. With Pulse
@@ -1625,6 +1649,13 @@ impl TerminalView {
         }
         self.restart_blink();
         let keystroke = &event.keystroke;
+        // A key held down since before the pane had the keyboard types nothing here: the Enter that
+        // went to the pane in Ctrl+K would answer what its agent asks.
+        if !event.is_held {
+            self.pressed = Some(keystroke.key.clone());
+        } else if self.pressed.as_ref() != Some(&keystroke.key) {
+            return cx.stop_propagation();
+        }
         // Zoom is no binding: the printed key with the app modifier.
         let primary = if cfg!(target_os = "macos") {
             keystroke.modifiers.platform
@@ -2232,7 +2263,7 @@ impl TerminalView {
             });
         };
         let field = bar.field.clone();
-        let bar_ui = find_bar("find", field, &bar.searched, bar.count, wide, &t, pressed)
+        let bar_ui = find_bar(Over::Terminal, field, &bar.searched, bar.count, wide, &t, pressed)
             .debug_selector(|| "find-bar".into())
             .absolute()
             .top(px(tokens::SPACE_SM))
@@ -2519,9 +2550,6 @@ impl Render for TerminalView {
                         if let (Some(text), Some(at)) = (&composing, caret.get()) {
                             let font = (&fonts.regular, font_size);
                             paint_composing(text, at, font, &theme, window, cx);
-                        }
-                        if let Some(at) = caret.get() {
-                            trunkr_ui::note_typing(&input_focus, bounds, at, window, cx);
                         }
                         let handler = WeakInput { view: input_view, bounds };
                         window.handle_input(&input_focus, handler, cx);
@@ -2884,8 +2912,17 @@ pub(crate) fn open_markdown_link(label: &str, url: &str, window: &mut Window, cx
         return open_link(&url, cx);
     }
     let title = format!("Open {}?", trunkr_core::browser_pane::host_of(&url));
-    let body = url.clone();
-    trunkr_ui::confirm(window, cx, title, body, "Open", "Cancel", move |yes, _, cx| {
+    let mut opts = DialogOptions::new(
+        title,
+        vec![
+            Choice::new("Cancel", ChoiceKind::Normal, false),
+            Choice::new("Open", ChoiceKind::Primary, true),
+        ],
+    );
+    opts.body = Some(url.clone().into());
+    // The link says one thing and leads to another: Enter does not follow it.
+    opts.focus = opts.dismiss;
+    trunkr_ui::open_dialog(window, cx, opts, move |yes, _, cx| {
         if yes {
             open_link(&url, cx);
         }

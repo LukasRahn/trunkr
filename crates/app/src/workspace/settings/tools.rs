@@ -43,7 +43,11 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
         "Files and pages",
         &[
             ("open_file", "Open a file", "Shows a file at a line."),
-            ("open_url", "Open a page", "Allow is for pages of this computer. Websites ask."),
+            (
+                "open_url",
+                "Open a page",
+                concat!("Allow is for pages of ", trunkr_core::here!(), ". Websites ask."),
+            ),
             ("read_page", "Read a page", "Reads a page's title, address and console."),
             ("page_picture", "See a page", "Gets a picture of a page."),
         ],
@@ -497,16 +501,14 @@ mod tests {
         };
         let on =
             |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| setting(cx, "agentTools", true));
-        for keep in ["enter", "escape"] {
-            toggle(cx);
-            assert_eq!(asked(&view, cx), 1, "off without a question");
-            assert!(on(cx), "off before the answer");
-            cx.simulate_keystrokes(keep);
-            cx.run_until_parked();
-            assert!(on(cx), "{keep} switched them off");
-        }
         toggle(cx);
-        cx.simulate_keystrokes("tab enter");
+        assert_eq!(asked(&view, cx), 1, "off without a question");
+        assert!(on(cx), "off before the answer");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(on(cx), "Esc switched them off");
+        toggle(cx);
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(!on(cx), "Switch off did not");
         toggle(cx);

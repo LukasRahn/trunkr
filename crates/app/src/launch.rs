@@ -115,7 +115,7 @@ pub struct Keep {
 }
 
 /// Why a pane whose folder is not there does not start: its commands would run in the home folder.
-pub const NOT_HERE: &str = "The folder is not on this PC";
+pub const NOT_HERE: &str = concat!("The folder is not on ", trunkr_core::here!());
 
 type Which = Box<dyn Fn(&str) -> Option<PathBuf>>;
 /// Opens a stored secret (`apiKeyEnc`, `passwordEnc`). Shared with askpass, which opens a

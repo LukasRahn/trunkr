@@ -115,8 +115,9 @@ pub fn free_pane_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 /// counts. The header cuts it with "…" and shows it whole on hover.
 pub const MAX_PANE_NAME_LEN: usize = 100;
 
-/// The longest name an agent or a session's title gives a pane: a few words (#1184).
-pub const AGENT_PANE_NAME_LEN: usize = 32;
+/// The longest name an agent or a session's title gives a pane: a short title (#1184), long enough
+/// that the word that matters is in it.
+pub const AGENT_PANE_NAME_LEN: usize = 48;
 
 /// What a rename says when the typed name was longer than a pane name may be (#1184).
 pub const NAME_CUT: &str = "Name cut to 100 characters";
@@ -128,9 +129,28 @@ pub fn clamp_pane_name(raw: &str) -> String {
     clamp_to(raw, MAX_PANE_NAME_LEN)
 }
 
-/// [`clamp_pane_name`] to an agent's [`AGENT_PANE_NAME_LEN`].
+/// [`clamp_pane_name`] to an agent's [`AGENT_PANE_NAME_LEN`]. Where that cuts, it ends with a whole
+/// word that says something, if it has one: what is left reads as a title.
 pub fn clamp_agent_pane_name(raw: &str) -> String {
-    clamp_to(raw, AGENT_PANE_NAME_LEN)
+    let mut cut = clamp_to(raw, AGENT_PANE_NAME_LEN);
+    let rest = &raw.trim()[cut.len()..];
+    let mut inside = rest.starts_with(|c: char| !c.is_whitespace());
+    while let Some((words, last)) = cut.rsplit_once(' ')
+        && !rest.is_empty()
+        && (std::mem::take(&mut inside) || says_little(last))
+    {
+        cut = words.trim_end().to_owned();
+    }
+    cut
+}
+
+/// Whether a name that was cut does not end with `word`: nobody misses it there.
+pub fn says_little(word: &str) -> bool {
+    const SMALL: [&str; 24] = [
+        "a", "an", "and", "are", "as", "at", "by", "every", "for", "from", "in", "into", "is",
+        "of", "on", "or", "so", "that", "the", "their", "to", "when", "which", "with",
+    ];
+    SMALL.iter().any(|small| small.eq_ignore_ascii_case(word))
 }
 
 /// Whether [`clamp_pane_name`] cuts `raw` (#1184): the user is told.
@@ -208,11 +228,22 @@ mod tests {
         assert_eq!(clamp_pane_name("   "), "");
         assert_eq!(clamp_pane_name(&"x".repeat(180)), "x".repeat(MAX_PANE_NAME_LEN));
         // Leading spaces do not eat the budget.
-        assert_eq!(clamp_agent_pane_name(&format!("   {}", "a".repeat(40))), "a".repeat(32));
+        assert_eq!(clamp_agent_pane_name(&format!("   {}", "a".repeat(60))), "a".repeat(48));
         // Counted as JavaScript counts: an emoji is two units, and is never cut in half.
-        assert_eq!(clamp_agent_pane_name(&"😀".repeat(20)), "😀".repeat(16));
-        assert_eq!(clamp_agent_pane_name(&format!("{}😀", "a".repeat(31))), "a".repeat(31));
-        assert_eq!(clamp_agent_pane_name(&"ä".repeat(40)), "ä".repeat(32));
+        assert_eq!(clamp_agent_pane_name(&"😀".repeat(30)), "😀".repeat(24));
+        assert_eq!(clamp_agent_pane_name(&format!("{}😀", "a".repeat(47))), "a".repeat(47));
+        assert_eq!(clamp_agent_pane_name(&"ä".repeat(60)), "ä".repeat(48));
+    }
+
+    #[test]
+    fn an_agents_name_ends_with_a_whole_word() {
+        let long = "Add a coupon field to the checkout and to the order confirmation";
+        assert_eq!(clamp_agent_pane_name(long), "Add a coupon field to the checkout");
+        let fits = "Add a coupon field to the checkout";
+        assert_eq!(clamp_agent_pane_name(fits), fits);
+        // The cut falls right behind a word.
+        let edge = format!("{} b", "a".repeat(48));
+        assert_eq!(clamp_agent_pane_name(&edge), "a".repeat(48));
     }
 
     /// #1184: WHEN a name is too long to keep THEN the user is told, and no trailing

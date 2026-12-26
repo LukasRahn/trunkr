@@ -128,7 +128,7 @@ fn home() -> String {
 
 /// `folder` as the window says it, one spelling everywhere: the home folder as `~`, and nothing in
 /// it that would draw lines of its own.
-pub(super) fn shown_folder(folder: &str) -> String {
+pub(crate) fn shown_folder(folder: &str) -> String {
     visible_name(&short_path(folder, &home(), cfg!(windows)))
 }
 
@@ -400,7 +400,7 @@ impl Workspace {
             _ if self.is_ending(&place.folder) => "It is being removed",
             Some(Trouble::Gone) => "The folder is gone",
             Some(Trouble::Missing) => NOT_HERE,
-            Some(Trouble::NoServer) => "Server not on this device",
+            Some(Trouble::NoServer) => trunkr_core::projects::NO_SERVER,
             Some(Trouble::NotThere) => "The folder is not on the server",
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
         };
@@ -1007,7 +1007,7 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.hide_project("shop", false, window, cx));
         assert_eq!(hidden(cx), [false; 3]);
         change(&view, cx, |ws, window, cx| ws.ask_remove_project("shop", window, cx));
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(hidden(cx), [false]);
         assert_eq!(places(&view, cx), [None]);

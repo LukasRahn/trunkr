@@ -15,7 +15,8 @@ use trunkr_core::projects::{GitState, Place, Project, listing_key, move_to_serve
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_core::ssh::{destination_of, profile_destination};
+use trunkr_core::ssh::{SshRef, destination_of, profile_destination};
+use trunkr_core::ssh_reconnect::in_words;
 use trunkr_git::service::Disk;
 use trunkr_ui::confirm;
 
@@ -26,8 +27,6 @@ use crate::workspace::host_paste::profile_connection;
 use crate::workspace::settings::Cat;
 use crate::workspace::{Message, Workspace};
 
-const OFFLINE: &str = "Offline";
-const CONNECTING: &str = "Connecting\u{2026}";
 /// What nobody can know of a server while it is not connected.
 pub(super) const NOT_CONNECTED: &str = "Not connected";
 
@@ -73,28 +72,41 @@ impl There {
         self.link == Link::On
     }
 
-    /// What stands at the end of the project's row.
-    pub fn says(&self) -> String {
-        match &self.link {
-            Link::On => self.name.clone().unwrap_or_default(),
-            Link::Connecting => CONNECTING.into(),
-            Link::Off | Link::Retry { .. } | Link::Failed(_) | Link::Held => OFFLINE.into(),
-        }
+    /// What stands at the end of the project's row: the server, and how its connection is. Offline
+    /// is one of which nothing is connected; `live`: a terminal there is.
+    pub fn says(&self, live: bool) -> String {
+        let name = self.name.as_deref().unwrap_or_default();
+        let state = match &self.link {
+            Link::Connecting => "connecting\u{2026}",
+            Link::Retry { .. } => "reconnecting\u{2026}",
+            Link::Off | Link::Held | Link::Failed(_) if !live => "offline",
+            Link::On | Link::Off | Link::Held | Link::Failed(_) => return name.into(),
+        };
+        format!("{name} \u{b7} {state}")
     }
 
-    /// Why there is no connection, for the tooltip.
-    pub fn why(&self) -> Option<String> {
-        let name = self.name.as_ref()?;
+    /// Why Git and Files have no connection, and all that ssh said of it.
+    pub fn why(&self) -> Option<(String, Option<String>)> {
+        self.name.as_ref()?;
         match &self.link {
             Link::On | Link::Connecting => None,
-            Link::Off => Some(format!("Not connected to {name}")),
-            Link::Held => Some(format!("Disconnected from {name}")),
-            Link::Retry { .. } => Some(format!("Connection to {name} lost. Trying again")),
-            Link::Failed(why) => Some(visible_name(why)),
+            Link::Off | Link::Held => Some((NOT_CONNECTED.into(), None)),
+            Link::Retry { .. } => Some(("Connection lost. Reconnecting\u{2026}".into(), None)),
+            Link::Failed(why) => {
+                let (short, all) = (visible_name(in_words(why)), visible_name(why));
+                let all = Some(all).filter(|all| *all != short);
+                Some((short, all))
+            }
         }
     }
 
-    /// The folder `path` there: `me@build.example · /home/me/work/api`.
+    /// The folder `path` there, by the server's name: `build-box · /home/me/work/api`.
+    pub fn place(&self, path: &str) -> String {
+        let folder = visible_name(path);
+        self.name.as_ref().map_or(folder.clone(), |name| format!("{name} \u{b7} {folder}"))
+    }
+
+    /// The same by how it is reached: `me@build.example · /home/me/work/api`.
     pub fn folder(&self, path: &str) -> String {
         match self.to.is_empty() {
             true => visible_name(path),
@@ -171,6 +183,16 @@ impl Workspace {
     /// The server `place` is on, where it is on one.
     pub(in crate::workspace) fn server_of(&self, place: &Place) -> Option<&There> {
         self.projects.servers.get(&place.server()?.profile)
+    }
+
+    /// Whether a terminal here is connected to server `profile`.
+    pub(in crate::workspace) fn is_live_on(&self, profile: &str) -> bool {
+        self.panes.iter().any(|(id, pane)| {
+            let to = pane.launch.ssh.as_ref().and_then(SshRef::from_json);
+            let over = pane.refusal.is_some()
+                || self.ssh_panes.get(id).is_some_and(|state| state.ended.is_some());
+            !over && matches!(to, Some(SshRef::Profile { id }) if id == profile)
+        })
     }
 
     /// The user went to `place`: a server it is on gets connected, unless they disconnected it.
@@ -370,6 +392,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use trunkr_core::projects::last_listings;
@@ -472,7 +497,7 @@ mod tests {
 
     /// A tab whose pane `pane` is on the server `profile` in `folder`, in the project in [`API`].
     fn there(pane: PaneId, profile: &str, folder: &str) -> Tab {
-        let mut tab = tab(pane, "claude", "", None);
+        let mut tab = tab(pane, &format!("claude {pane}"), "", None);
         tab.tree = json!({"type": "leaf", "id": format!("pane-{pane}"),
             "ssh": {"kind": "profile", "id": profile}, "sshFolder": folder,
             "sshSession": session(pane)});
@@ -486,13 +511,15 @@ mod tests {
     #[gpui::test]
     fn the_rows_follow_the_connection(cx: &mut TestAppContext) {
         let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
-        assert!(has(&shown(cx), OFFLINE), "{:?}", shown(cx));
+        change(&view, cx, |ws, _, _| ws.sidebar.dragged = Some(400.0));
+        let row = |state: &str| format!("build-box \u{b7} {state}");
+        assert!(has(&shown(cx), &row("offline")), "{:?}", shown(cx));
         cx.update(|_, cx| assert_eq!(servers::link("p1", cx), Link::Off));
-        assert!(has(&link(Link::Connecting, None, cx), CONNECTING));
+        assert!(has(&link(Link::Connecting, None, cx), &row("connecting\u{2026}")));
         let lines = link(Link::On, Some(git()), cx);
         assert!(has(&lines, "build-box") && has(&lines, "fix/login"), "{lines:?}");
         let lines = link(Link::Held, None, cx);
-        assert!(has(&lines, OFFLINE) && has(&lines, "fix/login"), "{lines:?}");
+        assert!(has(&lines, &row("offline")) && has(&lines, "fix/login"), "{lines:?}");
 
         let ui = change(&view, cx, |ws, _, _| ws.session_state().1);
         let kept = last_listings(json!({"ui": ui}).as_object().unwrap());
@@ -503,13 +530,11 @@ mod tests {
         );
     }
 
-    /// Nobody hears what an agent there works on, so it names no worktree: its branch does.
-    #[gpui::test]
-    fn a_worktree_there_goes_by_its_branch(cx: &mut TestAppContext) {
-        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
-        let made = std::sync::atomic::AtomicBool::new(false);
+    /// The git there with one branch, which makes a worktree on `work-1`. It answers nothing while
+    /// the connection is `lost`.
+    fn makes_worktrees(lost: Arc<AtomicBool>) -> Git {
+        let made = AtomicBool::new(false);
         let run = move |call: &Call| {
-            use std::sync::atomic::Ordering::SeqCst;
             let has = |arg: &str| call.args.contains(&arg);
             let id = "1".repeat(40);
             let mut trees = format!("worktree {API}\0HEAD {id}\0branch refs/heads/main\0\0");
@@ -518,6 +543,7 @@ mod tests {
                 trees += &format!("{new}branch refs/heads/work-1\0\0");
             }
             let stdout = match () {
+                _ if lost.load(SeqCst) => return Err(Failed::Spawn),
                 _ if has("--show-toplevel") => format!("{}\ntrue\n", call.cwd),
                 _ if has("--git-dir") => format!("{API}/.git\n").repeat(2),
                 _ if has("--version") => return Err(Failed::NoFolder),
@@ -537,7 +563,14 @@ mod tests {
         let git = Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1");
         let root = PaneRoot { root: API.into(), reported: false };
         assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
-        link(Link::On, Some(git), cx);
+        git
+    }
+
+    /// Nobody hears what an agent there works on, so it names no worktree: its branch does.
+    #[gpui::test]
+    fn a_worktree_there_goes_by_its_branch(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        link(Link::On, Some(makes_worktrees(Arc::default())), cx);
         cx.update(|_, cx| Servers::fake_agents("p1", &["claude"], cx));
         cx.run_until_parked();
         change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
@@ -549,6 +582,24 @@ mod tests {
         let lines = shown(cx);
         assert!(has(&lines, "work-1"), "{lines:?}");
         assert!(!has(&lines, trunkr_core::projects::NEW_WORK), "{lines:?}");
+    }
+
+    /// WHEN the connection is lost just as the dialog opens THEN it says so and Try again asks once
+    /// more, and it asks by itself once the server is back.
+    #[gpui::test]
+    fn a_new_worktree_asks_a_server_that_was_gone_again(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        let lost = Arc::new(AtomicBool::new(false));
+        link(Link::On, Some(makes_worktrees(lost.clone())), cx);
+        lost.store(true, SeqCst);
+        change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
+        assert!(has(&shown(cx), "Try again"), "{:?}", shown(cx));
+        click("button:worktree-again", cx);
+        assert!(has(&shown(cx), "Try again"), "still no answer, and no way on");
+        // It is back, and the connection is told of.
+        lost.store(false, SeqCst);
+        let lines = link(Link::On, None, cx);
+        assert!(has(&lines, "main") && !has(&lines, "Try again"), "{lines:?}");
     }
 
     /// A click on the project connects its server; one the user disconnected stays so until they
@@ -579,9 +630,12 @@ mod tests {
         };
         let api = menu("api", cx);
         let on = |label: &str| api.iter().any(|(is, off)| is == label && !off);
-        for label in
-            ["Terminal on build-box", "New worktree\u{2026}", "Disconnect", "Change server\u{2026}"]
-        {
+        for label in [
+            "Terminal on build-box",
+            "New worktree\u{2026}",
+            "Disconnect Git and files",
+            "Change server\u{2026}",
+        ] {
             assert!(on(label), "{label}: {api:?}");
         }
         assert!(
@@ -606,7 +660,8 @@ mod tests {
             ws.agent_items(Some(&Place::here(&place, &place)), cx)
         });
         let agents: Vec<_> = agents.iter().filter_map(read).collect();
-        assert_eq!(agents, [("Codex".to_owned(), false)], "what it lacks is no row");
+        let rows = [("Codex".to_owned(), false), ("Others\u{2026}".to_owned(), false)];
+        assert_eq!(agents, rows, "what it lacks is behind one row");
     }
 
     /// The label of a menu's row, and whether it is greyed out.
@@ -832,12 +887,23 @@ mod tests {
     #[test]
     fn a_row_says_how_its_server_is_reached() {
         let there = |link| There { name: Some("build-box".into()), to: "me@b".into(), link };
-        let says = |link: Link| (there(link.clone()).says(), there(link).why().is_some());
-        assert_eq!(says(Link::On), ("build-box".into(), false));
-        assert_eq!(says(Link::Connecting), (CONNECTING.into(), false));
-        for link in [Link::Off, Link::Held, Link::Failed("No".into())] {
-            assert_eq!(says(link), (OFFLINE.into(), true));
+        let row = |state: &str| format!("build-box \u{b7} {state}");
+        let again = Link::Retry { at: std::time::Instant::now() };
+        for live in [false, true] {
+            assert_eq!(there(Link::On).says(live), "build-box");
+            assert_eq!(there(Link::Connecting).says(live), row("connecting\u{2026}"));
+            assert_eq!(there(again.clone()).says(live), row("reconnecting\u{2026}"));
         }
+        // No word that a terminal running there would contradict.
+        for link in [Link::Off, Link::Held, Link::Failed("No".into())] {
+            assert_eq!(there(link.clone()).says(false), row("offline"));
+            assert_eq!(there(link.clone()).says(true), "build-box");
+            assert!(there(link).why().is_some());
+        }
+        let refused = "ssh: connect to host build-box port 22: Connection refused";
+        let why = there(Link::Failed(refused.into())).why();
+        assert_eq!(why, Some(("Not reachable".into(), Some(refused.into()))));
         assert_eq!(there(Link::On).folder("/srv/api"), "me@b \u{b7} /srv/api");
+        assert_eq!(there(Link::On).place("/srv/api"), "build-box \u{b7} /srv/api");
     }
 }

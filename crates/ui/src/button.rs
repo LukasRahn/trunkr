@@ -33,6 +33,7 @@ pub enum ButtonVariant {
     #[default]
     Standard,
     Primary,
+    /// Deletes files or ends work: red words in a line, never a fill as the main one has.
     Danger,
     /// No fill, dim text; filled under the mouse.
     Ghost,
@@ -179,7 +180,11 @@ fn look(variant: ButtonVariant, t: &ChromeTheme) -> Look {
     match variant {
         ButtonVariant::Standard => filled(t.button(), t.button_hover(), t.text, regular),
         ButtonVariant::Primary => filled(t.accent, t.primary_hover(), t.accent_contrast, strong),
-        ButtonVariant::Danger => filled(t.danger, t.danger_hover(), t.accent_contrast, strong),
+        ButtonVariant::Danger => Look {
+            line: t.danger_line(),
+            hover_line: t.danger,
+            ..filled(none, t.danger_hover(), t.danger, strong)
+        },
         ButtonVariant::Ghost => {
             Look { fg: t.text_dim, ..filled(none, t.hover_step(), t.text, regular) }
         }
@@ -240,7 +245,7 @@ impl RenderOnce for Button {
         let l = look(self.variant, &t);
         let (h, pad, radius, font) = metrics(self.variant, self.size);
         let link = self.variant == ButtonVariant::Link;
-        let bordered = self.variant == ButtonVariant::Provider;
+        let bordered = matches!(self.variant, ButtonVariant::Provider | ButtonVariant::Danger);
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let enabled = !self.disabled;
@@ -462,6 +467,17 @@ impl RenderOnce for IconButton {
 mod tests {
     use super::*;
     use trunkr_core::palette::ThemeId;
+
+    /// WHEN a button deletes THEN it is no filled one as the main button is, in any theme.
+    #[test]
+    fn a_delete_button_is_never_taken_for_the_main_one() {
+        for id in ThemeId::ALL {
+            let t = id.chrome();
+            let (main, delete) = (look(ButtonVariant::Primary, t), look(ButtonVariant::Danger, t));
+            assert_eq!((main.bg, delete.bg.a), (t.accent, 0.0), "{}", id.id());
+            assert_eq!((delete.fg, main.fg), (t.danger, t.accent_contrast), "{}", id.id());
+        }
+    }
 
     /// #815: a button given a chrome draws in it, not in the window's.
     #[test]

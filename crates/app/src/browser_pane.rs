@@ -260,6 +260,8 @@ pub struct BrowserPane {
     pub over: Vec<Bounds<Pixels>>,
     /// Where its page lay in the last frame, shown or not, in the window's pixels.
     pub page_at: Rc<Cell<Bounds<Pixels>>>,
+    /// How many strips the last frame had under the bar.
+    strips: usize,
     /// Its tab is not shown, or another pane fills it ([`BrowserPane::set_hidden`]).
     pub hidden: bool,
     /// Since when it is hidden, while it is.
@@ -446,6 +448,7 @@ impl BrowserPane {
             covered: false,
             over: Vec::new(),
             page_at: Rc::default(),
+            strips: 0,
             hidden: false,
             hidden_since: Instant::now(),
             project: None,

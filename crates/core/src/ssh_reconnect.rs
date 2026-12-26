@@ -83,6 +83,32 @@ impl ExitReason {
     pub fn is_auth(self) -> bool {
         matches!(self, ExitReason::Auth | ExitReason::HostKey | ExitReason::TooManyAuth)
     }
+
+    /// What the user reads; ssh's own line is for the tooltip.
+    pub fn text(self) -> &'static str {
+        match self {
+            ExitReason::Auth | ExitReason::TooManyAuth => "Login failed",
+            ExitReason::HostKey => "Server not verified",
+            ExitReason::Timeout
+            | ExitReason::Refused
+            | ExitReason::Unresolved
+            | ExitReason::Unreachable => "Not reachable",
+            ExitReason::Reset
+            | ExitReason::BrokenPipe
+            | ExitReason::ServerUnresponsive
+            | ExitReason::ClosedByRemote => "Connection lost",
+            ExitReason::Closed => "Connection ended",
+        }
+    }
+}
+
+/// Why there is no connection, in a few words: ssh's `line` in the user's, any other without the host
+/// in front.
+pub fn in_words(line: &str) -> &str {
+    if let Some(why) = exit_reason_from_log(line) {
+        return why.text();
+    }
+    line.rsplit(": ").next().unwrap_or(line).trim_end_matches('.')
 }
 
 /// What the ladder decides on, and where it came from (`SshExitEvidence`).
@@ -258,17 +284,17 @@ fn auth_failed(evidence: Evidence, connected_ms: u64) -> bool {
         .any(|shape| line.contains(shape))
 }
 
-/// The overlay's line once it stopped (`sshReconnectEndedMessage`).
-pub fn ended_message(reason: Stopped, code: i64) -> String {
-    let base = format!("Connection ended (code {code})");
-    match reason {
-        Stopped::GaveUp => {
-            format!("{base}. Auto-reconnect gave up after {MAX_ATTEMPTS} failed attempts")
-        }
-        Stopped::Flapping => format!(
-            "{base}. Auto-reconnect stopped after {MAX_RECONNECTS} reconnects; this server keeps dropping it"
-        ),
-        Stopped::CleanExit | Stopped::Auth => base,
+/// What an SSH pane says that does not connect again by itself.
+pub fn ended_message(stopped: Stopped, evidence: Evidence) -> String {
+    let why = match evidence {
+        Evidence::Log(why) => why,
+        Evidence::Screen(line) => line.and_then(exit_reason_from_log),
+    };
+    match stopped {
+        Stopped::GaveUp => format!("Not reachable. Gave up after {MAX_ATTEMPTS} tries"),
+        Stopped::Flapping => "The connection keeps dropping".into(),
+        Stopped::Auth => why.unwrap_or(ExitReason::Auth).text().into(),
+        Stopped::CleanExit => why.unwrap_or(ExitReason::Closed).text().into(),
     }
 }
 
@@ -487,10 +513,14 @@ mod tests {
 
     #[test]
     fn the_overlay_says_why_it_stopped() {
-        let flapping = ended_message(Stopped::Flapping, 255);
-        assert!(flapping.contains("Auto-reconnect stopped") && flapping.contains("30"));
-        assert!(ended_message(Stopped::GaveUp, 255).contains("gave up"));
-        assert_eq!(ended_message(Stopped::CleanExit, 0), "Connection ended (code 0)");
-        assert_eq!(ended_message(Stopped::Auth, 255), "Connection ended (code 255)");
+        assert!(ended_message(Stopped::Flapping, NO_LINE).contains("keeps dropping"));
+        assert!(ended_message(Stopped::GaveUp, NO_LINE).contains("10 tries"));
+        assert_eq!(ended_message(Stopped::CleanExit, NO_LINE), "Connection ended");
+        assert_eq!(ended_message(Stopped::Auth, NO_LINE), "Login failed");
+        let refused = "ssh: connect to host build-box port 22: Connection refused";
+        assert_eq!(ended_message(Stopped::CleanExit, screen(refused)), "Not reachable");
+        assert_eq!(in_words(refused), "Not reachable");
+        assert_eq!(in_words("me@build-box: Permission denied (publickey)."), "Login failed");
+        assert_eq!(in_words("build-box did not start a shell"), "build-box did not start a shell");
     }
 }

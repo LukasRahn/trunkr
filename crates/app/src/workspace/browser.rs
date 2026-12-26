@@ -155,6 +155,11 @@ impl Workspace {
         Some(browser_pane::Project::of(place.project, cx))
     }
 
+    /// How high the head of the page in pane `pane` is; `None`: no page.
+    pub(super) fn page_head(&self, pane: PaneId, cx: &App) -> Option<f32> {
+        self.browsers.panes.get(&pane).map(|b| b.view.read(cx).head_h())
+    }
+
     /// The browser panes whose page is loaded.
     fn live_pages(&self, cx: &App) -> Vec<LivePage> {
         let page =
@@ -632,6 +637,8 @@ mod tests {
         let title = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).pane_label(1, cx).to_string())
         };
+        assert_eq!(title(cx), "Web", "its tab has a name, and it is alone there");
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.untitle(0)));
         assert_eq!(title(cx), "localhost:5173");
         let rename = |name: &str, by: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {

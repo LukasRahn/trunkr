@@ -16,7 +16,7 @@ wait "Log out…"
 click "Log out…"
 wait "Sync pauses on this device."
 click "Log out"
-wait "Not signed in" 20s
+wait "Optional" 20s
 picture signed-out
 
 click "Sign in"
@@ -32,7 +32,7 @@ picture signed-in
 click "Log out…"
 wait "Sync pauses on this device."
 click "Log out"
-wait "Not signed in" 20s
+wait "Optional" 20s
 
 click "Sign in"
 wait "Forgot password?" 20s
@@ -57,5 +57,5 @@ type "second-pass-5678"
 keys enter
 # "Account deleted" is a message under Settings, so the run waits for the signed-out state;
 # check.mjs reads the delete in api.jsonl.
-wait "Not signed in" 20s
+wait "Optional" 20s
 picture deleted

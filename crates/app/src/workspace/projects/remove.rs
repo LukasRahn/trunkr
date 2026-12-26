@@ -114,15 +114,8 @@ fn remove(
 
 /// `2 agents and 1 terminal in it end.`; `None`: nothing runs there.
 fn what_ends(agents: usize, terminals: usize) -> Option<String> {
-    let count = |n: usize, one: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {one}s")),
-    };
-    let all: Vec<String> =
-        [count(agents, "agent"), count(terminals, "terminal")].into_iter().flatten().collect();
     let end = if agents + terminals == 1 { "ends" } else { "end" };
-    (!all.is_empty()).then(|| format!("{} in it {end}.", all.join(" and ")))
+    trunkr_core::dialog::what_runs(agents, terminals).map(|what| format!("{what} in it {end}."))
 }
 
 /// What the question says over the list of what is lost.
@@ -395,14 +388,12 @@ impl Workspace {
         let folder = format!("\u{2026}/{}", short(&target.place.folder));
         let lines = says(&folder, &shown.check, (agents, terminals), saved.len());
         let lost = all_lost(&shown.check, shown.unsaved.as_deref());
-        let (what, yes) = match (shown.check.gone, lost.is_empty()) {
-            (true, _) => ("Clean up", Choice::new("Clean up", ChoiceKind::Primary, true)),
-            (_, true) => ("Remove worktree", Choice::new("Remove", ChoiceKind::Primary, true)),
-            (_, false) => {
-                let yes = Choice::new("Remove and lose them", ChoiceKind::Danger, true);
-                ("Remove worktree", yes)
-            }
+        let (what, yes, kind) = match (shown.check.gone, lost.is_empty()) {
+            (true, _) => ("Clean up", "Clean up", ChoiceKind::Primary),
+            (_, true) => ("Remove worktree", "Remove", ChoiceKind::Danger),
+            (_, false) => ("Remove worktree", "Remove and lose them", ChoiceKind::Danger),
         };
+        let yes = Choice::new(yes, kind, true);
         let question = Question { folder: target.place.folder.clone(), lines, lost };
         let title = format!("{what} \u{201c}{}\u{201d}?", target.name);
         let no = Choice::new("Cancel", ChoiceKind::Normal, false);
@@ -813,7 +804,8 @@ mod tests {
         fs::remove_dir_all(&fix).unwrap();
         ask(&view, &fix, cx);
         assert_eq!(title(&view, cx).as_deref(), Some("Clean up \u{201c}fix\u{201d}?"));
-        yes(cx);
+        // No file is deleted, so Enter is the yes.
+        cx.simulate_keystrokes("enter");
         until(&view, cx, |ws| ws.projects.removing.is_empty());
         assert_eq!(plain(&shop, &["worktree", "list"]).lines().count(), 1);
         cx.update(|_, cx| assert_eq!(view.read(cx).projects.built[0].checkouts.len(), 1));

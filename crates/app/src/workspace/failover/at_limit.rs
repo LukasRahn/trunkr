@@ -17,13 +17,17 @@ use trunkr_core::agents::find;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::PaneId;
+use trunkr_core::own_login::inside;
 use trunkr_pulse::accounts::account_key;
 use trunkr_pulse::agent_session::{Say, Thread};
-use trunkr_pulse::codex::{TurnEnd, last_end};
-use trunkr_pulse::failover::{Candidate, Next, Pending, full_line, next, reset_line};
+use trunkr_pulse::codex::{TurnEnd, ended};
+use trunkr_pulse::failover::{Candidate, Next, Pending, all_full_line, next, reset_line};
 use trunkr_pulse::limits::Hit;
 use trunkr_pulse::{Agent, PulseInfo, Status};
-use trunkr_ui::{Button, Size, Tip, hsla, shadow};
+use trunkr_ui::{
+    Align, Button, ButtonVariant, MenuFamily, Size, Tip, cut_text, hsla, menu_anchor,
+    open_dropdown, shadow,
+};
 
 use super::super::conversation::in_codex;
 use super::super::settings::FAILOVER;
@@ -89,7 +93,7 @@ impl Workspace {
             if let Some(thread) = stop.thread() {
                 agents::settle_switch(&thread, cx);
             }
-            return self.tell_reset(pane, stop.hit.until, window, cx);
+            return self.tell_waits(pane, window, cx);
         }
         self.failover.insert(pane, Phase::Checking(stop.clone()));
         self.look_for_room(pane, stop, cx);
@@ -192,30 +196,22 @@ impl Workspace {
             Next::Switch(i) => self.count_down(pane, stop.clone(), id(i), cx),
             Next::Full { first, until } => {
                 self.leave_switch(pane, cx);
-                if agents::all_full(agent, until, cx) {
-                    let first = first.map(|(i, at)| (self.account_label(id(i).as_deref()), at));
-                    let line =
-                        full_line(first.as_ref().map(|(name, at)| (name.as_str(), *at)), now);
-                    self.tell_limit(pane, agent_name(stop.hit.agent), line, window, cx);
+                if agents::all_full(agent, first, until, cx) {
+                    self.tell_waits(pane, window, cx);
                 }
             }
             Next::Alone => {
                 self.leave_switch(pane, cx);
-                self.tell_reset(pane, stop.hit.until, window, cx);
+                self.tell_waits(pane, window, cx);
             }
         }
     }
 
-    /// Pane `pane` waits for its limit, which resets at `until`.
-    fn tell_reset(
-        &mut self,
-        pane: PaneId,
-        until: Option<u64>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let line = format!("Limit reached. {}", reset_line(until, epoch_now_ms()));
-        self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
+    /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on.
+    fn tell_waits(&mut self, pane: PaneId, window: &Window, cx: &mut Context<Self>) {
+        let Some(line) = self.waits_line(pane, cx) else { return };
+        let title = self.pane_label(pane, cx).to_string();
+        self.tell_limit(pane, Message::waits(pane, title, line), window, cx);
     }
 
     /// The card over pane `pane` announces the switch to `to` and counts from the start.
@@ -277,10 +273,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.failover.get(&pane) {
-            Some(Phase::Checking(stop)) => {
-                let until = stop.hit.until;
+            Some(Phase::Checking(_)) => {
                 self.leave_switch(pane, cx);
-                self.tell_reset(pane, until, window, cx);
+                self.tell_waits(pane, window, cx);
             }
             Some(Phase::Counting(_) | Phase::Arriving { told: true, .. }) => {
                 self.leave_switch(pane, cx)
@@ -330,8 +325,9 @@ impl Workspace {
             Some(e) => format!("{to} cannot start: {e}"),
             None => format!("{} did not go on", agent_name(agent)),
         };
-        let line = format!("Could not switch to {to}: {why}");
-        self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
+        let line = format!("Could not switch to {}: {why}", inside(&to));
+        let title = self.pane_label(pane, cx).to_string();
+        self.tell_limit(pane, Message::failed(title, line).pane(pane), window, cx);
         cx.notify();
     }
 
@@ -361,7 +357,7 @@ impl Workspace {
         }
         self.failover.remove(&pane);
         if works && !told {
-            let line = format!("Limit reached. Now on {to}");
+            let line = format!("Limit reached. Now on {}", inside(&to));
             self.say(Message::news(self.pane_label(pane, cx).to_string(), line).pane(pane), cx);
         }
         cx.notify();
@@ -371,7 +367,7 @@ impl Workspace {
     pub(in crate::workspace) fn switch_line(&self, pane: PaneId) -> Option<String> {
         match self.failover.get(&pane)? {
             Phase::Counting(Count { name: to, .. }) => {
-                Some(format!("Limit reached \u{b7} switching to {to}"))
+                Some(format!("Limit reached \u{b7} switching to {}", inside(to)))
             }
             Phase::Moving { to: None, .. } => Some("Restarting".to_owned()),
             Phase::Moving { to: Some(to), .. } | Phase::Arriving { to, told: false, .. } => {
@@ -422,39 +418,68 @@ impl Workspace {
         }
     }
 
-    /// A Codex runs on while the app is closed, and tells it nothing of a limit it met then: that is
-    /// in its files.
-    fn look_at_resting_codex(&self, cx: &mut Context<Self>) {
+    /// A Codex runs on while the app is closed, and tells it neither of a limit it met then or
+    /// before nor when it was done: both are in its files.
+    fn look_at_resting_codex(&mut self, cx: &mut Context<Self>) {
         let since = SystemTime::now() - LONGEST;
-        for (&pane, p) in self.panes.iter().filter(|(_, p)| in_codex(p) && p.launch.ssh.is_none()) {
+        for (&pane, p) in
+            self.panes.iter_mut().filter(|(_, p)| in_codex(p) && p.launch.ssh.is_none())
+        {
             let account = p.launch.account.as_deref().filter(|_| p.account_error.is_none());
             let home = self.launcher.codex_home(account);
             let Some((home, thread)) = home.zip(p.agent.remembered.clone()) else { continue };
-            let (was, main) = (p.view.entity_id(), self.main_window);
+            let (was, main, look) = (p.view.entity_id(), self.main_window, p.limit.look());
             cx.spawn(async move |this, cx| {
                 let id = thread.id.clone();
-                let look = async move { last_end(&home, &id, since) };
-                let TurnEnd::Limit(hit) = cx.background_executor().spawn(look).await else {
-                    return;
-                };
+                let read = async move { ended(&home, &id, since) };
+                let end = cx.background_executor().spawn(read).await;
                 let _ = main.update(cx, |_, window, cx| {
                     this.update(cx, |ws, cx| {
-                        let there = ws.panes.get(&pane).is_some_and(|p| {
-                            p.view.entity_id() == was
-                                && p.agent.remembered.as_ref() == Some(&thread)
-                                && p.view.read(cx).pulse().is_none_or(|info| {
-                                    !matches!(info.status, Status::Working | Status::Waiting)
-                                })
+                        let p = ws.panes.get_mut(&pane).filter(|p| p.view.entity_id() == was);
+                        let Some((p, kept)) = p.and_then(|p| {
+                            let kept = p.limit.looked(look)?;
+                            Some((p, kept))
+                        }) else {
+                            return;
+                        };
+                        let rests = p.view.read(cx).pulse().is_none_or(|info| {
+                            !matches!(info.status, Status::Working | Status::Waiting)
                         });
-                        let holds = hit.until.is_some_and(|until| until > epoch_now_ms());
-                        if there && holds && !agents::knows_hit(&hit, cx) {
-                            ws.limit_met(pane, &hit, window, cx);
+                        let its = rests && p.agent.remembered.as_ref() == Some(&thread);
+                        if let Some((_, at)) = end.as_ref().filter(|_| its) {
+                            p.pulse.ended_at(*at);
+                        }
+                        let holds = |hit: &Hit| hit.until.is_some_and(|at| at > epoch_now_ms());
+                        match end {
+                            Some((TurnEnd::Limit(hit), _)) if its && holds(&hit) => {
+                                ws.limit_met(pane, &hit, window, cx)
+                            }
+                            _ => kept
+                                .into_iter()
+                                .for_each(|notice| ws.tell_notice(pane, notice, window, cx)),
                         }
                     })
                 });
             })
             .detach();
         }
+    }
+
+    /// What stands under pane `pane`'s terminal while its agent waits for its plan: until when, and
+    /// whether another account has room.
+    pub(in crate::workspace) fn waits_line(&self, pane: PaneId, cx: &App) -> Option<String> {
+        let (p, now) = (self.panes.get(&pane)?, epoch_now_ms());
+        let until = p.limit.met().filter(|_| !self.failover.contains_key(&pane))?;
+        // It is over, and the agent only has to be told to go on.
+        if until.is_some_and(|until| until <= now) {
+            return None;
+        }
+        let agent = self.accounts_agent(pane, cx).and_then(find);
+        let full = agent.and_then(|agent| Some((agent.name, agents::first_room(agent.id, cx)?)));
+        Some(match full {
+            Some((agent, first)) => all_full_line(agent, first, now),
+            None => format!("Limit reached. {}", reset_line(until, now)),
+        })
     }
 
     /// The card over pane `pane`, while it counts.
@@ -542,6 +567,53 @@ pub(in crate::workspace) fn render_count(
             div().flex_none().debug_selector(move || format!("switch-cancel-{id}")).child(cancel),
         );
     trunkr_ui::motion::fade_in(card, ("switch-card-in", id as usize), cx).into_any_element()
+}
+
+/// A line under pane `id`'s terminal, not over it: it stays as long as the limit does, and what the
+/// agent shows there stays in sight.
+pub(in crate::workspace) fn render_waits(
+    line: String,
+    id: PaneId,
+    workspace: WeakEntity<Workspace>,
+    t: &ChromeTheme,
+) -> AnyElement {
+    let accounts = Button::new(("waits-accounts", id), "Accounts")
+        .size(Size::Compact)
+        .variant(ButtonVariant::Ghost)
+        .on_press(move |_, window, cx| {
+            let accounts =
+                workspace.update(cx, |ws, cx| (ws.account_list(id, cx), ws.accounts_page(cx)));
+            match accounts {
+                // There is only the system's own: Settings adds one.
+                Ok((list, page)) if list.is_empty() => page(window, cx),
+                Ok((list, _)) => {
+                    open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), list)
+                }
+                Err(_) => {}
+            }
+        });
+    let accounts = div()
+        .relative()
+        .flex_none()
+        .debug_selector(move || format!("waits-accounts-{id}"))
+        .child(accounts)
+        .child(menu_anchor(Align::Right));
+    div()
+        .debug_selector(move || format!("waits-{id}"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(36.0))
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .border_t_1()
+        .border_color(hsla(t.border))
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text_dim))
+        .child(cut_text(("waits-line", id), line).flex_1())
+        .child(accounts)
+        .into_any_element()
 }
 
 #[cfg(test)]

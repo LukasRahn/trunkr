@@ -193,7 +193,7 @@ const STOOD: Duration = Duration::from_secs(5);
 /// The tree's notes: one short line each, the rest in their tooltip ([`note_tip`]).
 /// A plain tab's pane with no folder here (#485): an SSH pane, a browser pane.
 const NO_LOCAL: &str = "No local folder";
-const NO_FOLDER: &str = "Folder not on this device";
+const NO_FOLDER: &str = concat!("The folder is not on ", trunkr_core::here!());
 const UNREADABLE: &str = "Can’t read this folder";
 const EMPTY: &str = "Empty folder";
 
@@ -201,10 +201,13 @@ const EMPTY: &str = "Empty folder";
 fn note_tip(note: &str) -> &'static str {
     match note {
         NO_LOCAL => {
-            "This pane has no folder on this device. An SSH pane's folder is on its \
-            server: browse it with SFTP."
+            concat!(
+                "This pane has no folder on ",
+                trunkr_core::here!(),
+                ". A terminal on a server has its folder there: browse it with SFTP."
+            )
         }
-        NO_FOLDER => "This project has no folder on this device. Find it in its menu.",
+        NO_FOLDER => "Find it in the project's menu.",
         UNREADABLE => "It may have been moved or deleted.",
         _ => "Right-click to add a file or folder.",
     }
@@ -1626,6 +1629,10 @@ impl Render for FilesPanel {
         let picked = self.root.is_some() && self.root != self.home;
         let pathbar = self.root.as_ref().map(|root| {
             let path = visible_name(&root.path(""));
+            let shown = match root {
+                Root::Here(_) => crate::workspace::projects::shown_folder(&path),
+                Root::There(_) => path.clone(),
+            };
             let home = IconButton::svg("files-home", IconKind::Nav, icons::HOME)
                 .on_press(cx.listener(|this, _: &Pressed, window, cx| this.reset_root(window, cx)));
             let server = match root {
@@ -1647,7 +1654,7 @@ impl Render for FilesPanel {
                 .text_ellipsis_start()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
-                .child(path)
+                .child(shown)
                 .when(server.is_none(), |d| {
                     d.cursor_pointer().hover(|s| s.text_color(hsla(t.text))).on_click(choose)
                 });

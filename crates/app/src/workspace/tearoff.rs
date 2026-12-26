@@ -19,11 +19,8 @@ use trunkr_core::tree::Node;
 use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
 
 use super::Workspace;
-use super::card::{
-    header_button, header_icon, header_name, header_named, name_and_hint, render_hint,
-};
-use super::failover::{CountLook, render_count};
-use super::hints::HintKind;
+use super::card::{cut_line, header_button, header_icon, header_name, header_named, name_and_hint};
+use super::failover::{CountLook, render_count, render_waits};
 use super::ssh_exit::{EndedLook, render_ssh_ended};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
@@ -31,7 +28,7 @@ use crate::window_chrome;
 
 /// What a tab says while its every pane is in a window of its own (#1187).
 pub(super) const ALL_OUT: &str = "This tab's pane is in its own window";
-/// [`ALL_OUT`] for more than one: Show and Bring back act on the first.
+/// [`ALL_OUT`] for more than one: Show brings all their windows to the front, Bring back docks all.
 pub(super) const ALL_OUT_MANY: &str = "This tab's panes are in their own windows";
 
 /// A pane-header drag from its first move through the frame after its release.
@@ -84,9 +81,12 @@ pub(super) struct DetachedHeader {
     /// The pane's own colour, on its icon.
     colour: Option<Rgba>,
     name: SharedString,
-    hint: Option<(SharedString, HintKind)>,
+    /// What it says after the name.
+    notes: Option<gpui::Div>,
     /// The state's mark, which never goes.
     mark: Option<AnyElement>,
+    /// What its agent's limit says under the terminal.
+    waits: Option<String>,
 }
 
 struct PaneWindowInit {
@@ -181,8 +181,10 @@ impl Render for PaneWindow {
         }
         // The taskbar and Alt+Tab show it too.
         window.set_window_title(&window_title(&self.name, Some(&self.origin)));
-        let header = self.render_header(shared, &t, window, cx);
         let ws = || self.workspace.clone();
+        let waits = shared.as_ref().and_then(|header| header.waits.clone());
+        let waits = waits.map(|line| render_waits(line, pane, ws(), &t));
+        let header = self.render_header(shared, &t, window, cx);
         let ended = self.ended.clone().map(|look| render_ssh_ended(look, pane, ws(), &t, cx));
         let count = self.count.clone().map(|look| render_count(look, pane, ws(), &t, cx));
         // Out here the window is the frame (`body.pane-window`): the pane fills it, with no card,
@@ -205,7 +207,8 @@ impl Render for PaneWindow {
                     .child(self.terminal.clone().cached(StyleRefinement::default().size_full()))
                     .children(ended)
                     .children(count),
-            );
+            )
+            .children(waits);
         let close = self.workspace.clone();
         trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
@@ -217,7 +220,7 @@ impl Render for PaneWindow {
                     cx.stop_propagation();
                 }
             }))
-            .children(window_chrome::frame(window, &t, move |_, cx| {
+            .children(window_chrome::frame(window, &t, Some("Back to the tab"), move |_, cx| {
                 let _ = close.update(cx, |ws, cx| ws.redock_detached(pane, cx));
                 true
             }))
@@ -238,14 +241,14 @@ impl PaneWindow {
     ) -> gpui::Div {
         let frame = crate::theme::frame(cx);
         let (pane, workspace) = (self.pane, self.workspace.clone());
-        let (kind, colour, hint, mark) = match shared {
-            Some(h) => (h.kind, h.colour, h.hint, h.mark),
+        let (kind, colour, notes, mark) = match shared {
+            Some(h) => (h.kind, h.colour, h.notes, h.mark),
             None => (PaneMark::Icon(icons::SHELL), None, None, None),
         };
-        let row = header_icon(kind, colour, t).child(header_name(pane, self.name.clone()));
+        let row = header_icon(kind, colour, t)
+            .child(header_name(pane).child(cut_line(self.name.clone())));
         let named = header_named(pane, self.name.clone(), row, workspace.clone());
-        let hint = hint.map(|hint| render_hint(pane, hint, t));
-        let (name, hint) = name_and_hint(named, hint);
+        let (name, notes) = name_and_hint(named, notes);
         let more = header_button(("more", pane), icons::MORE, "Menu", &frame, t)
             .debug_selector(|| "tearoff-more".into())
             .occlude()
@@ -262,7 +265,7 @@ impl PaneWindow {
             // The icon and the name move the window themselves (#965): in a narrow one they are
             // what is left to grab.
             .child(window_chrome::moves_window(name.debug_selector(|| "tearoff-name".into())))
-            .child(hint)
+            .child(notes)
             // The state's mark and ⋯ never give way.
             .children(mark)
             .child(more)
@@ -283,8 +286,9 @@ impl Workspace {
             kind: self.pane_mark(pane, cx),
             colour: self.session_colour(pane),
             name: self.pane_label(pane, cx),
-            hint: self.hint_of(pane),
+            notes: self.header_notes(pane, t, cx),
             mark: self.render_mark(pane, &frame, t, cx),
+            waits: self.waits_line(pane, cx),
         })
     }
 
@@ -303,26 +307,6 @@ impl Workspace {
         } else {
             self.activate(pane, window, cx);
         }
-    }
-
-    /// A sidebar pane row's right-click (#578): the pane's own menu, its tab brought up and the
-    /// pane made active first, as the rows act on the active pane; a torn-off pane's as it is.
-    pub(super) fn open_pane_row_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.detached.panes.contains_key(&pane) {
-            self.select_tab_of(pane, window, cx);
-            // Behind another one's maximize it would act unseen: the layout comes back (#610).
-            if self.maximized_in_tab().is_some_and(|m| m != pane) {
-                self.restore();
-            }
-            self.activate(pane, window, cx);
-        }
-        self.open_header_menu(pane, at, window, cx);
     }
 
     pub(super) fn start_header_drag(
@@ -519,7 +503,7 @@ impl Workspace {
     }
 
     /// Where a tab whose every pane is in a window of its own would be blank (#1187): one line
-    /// that says so, Show to bring that window to the front and Bring back to dock it again.
+    /// that says so, Show to bring their windows to the front and Bring back to dock them again.
     pub(super) fn render_all_out(
         &self,
         tab: &Node,
@@ -531,16 +515,26 @@ impl Workspace {
         }
         let key = self.tabs.tab_key(self.tabs.active_index())?;
         let out = self.detached_in_tab(key);
-        let pane = *out.first()?;
+        let (said, back) = match out.len() {
+            0 => return None,
+            1 => (ALL_OUT, "Bring back"),
+            _ => (ALL_OUT_MANY, "Bring all back"),
+        };
+        let to_show = out.clone();
         let show = trunkr_ui::Button::new("all-out-show", "Show").on_press(cx.listener(
             move |this, _: &trunkr_ui::Pressed, _, cx| {
-                this.focus_detached(pane, cx);
+                for &pane in &to_show {
+                    this.focus_detached(pane, cx);
+                }
             },
         ));
-        let back = trunkr_ui::Button::new("all-out-back", "Bring back").on_press(
-            cx.listener(move |this, _: &trunkr_ui::Pressed, _, cx| this.bring_back(pane, cx)),
-        );
-        let said = if out.len() > 1 { ALL_OUT_MANY } else { ALL_OUT };
+        let back = trunkr_ui::Button::new("all-out-back", back).on_press(cx.listener(
+            move |this, _: &trunkr_ui::Pressed, _, cx| {
+                for &pane in &out {
+                    this.bring_back(pane, cx);
+                }
+            },
+        ));
         let line = div().text_color(hsla(t.text_dim)).child(said);
         let el = div()
             .absolute()
@@ -864,7 +858,7 @@ pub(super) mod tests {
             })
         };
         let at = point(px(10.), px(10.));
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_pane_row_menu(2, at, window, cx)));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.row_menu_items(2, at, cx)));
         cx.run_until_parked();
         alone(cx, "its row's menu");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.switch_model(2, "sonnet", window, cx)));
@@ -884,21 +878,32 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
-    /// #610: the row menu of a pane hidden behind a maximized one brings the layout back first,
-    /// so the pane its rows act on is on screen; the maximized pane's own row keeps it maximized.
+    /// #610: a menu on the row of a pane that is not on screen changes nothing until something is
+    /// picked in it: then the layout comes back first, so the pane it acts on is seen.
     #[gpui::test]
     fn a_row_menu_behind_a_maximized_pane_restores_the_layout(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let at = point(px(10.), px(10.));
-        cx.update(|window, cx| {
+        let pick = cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.maximized.insert(1);
-                ws.open_pane_row_menu(1, at, window, cx);
-                assert!(ws.maximized.contains(&1), "its own row undid its maximize");
-                ws.open_pane_row_menu(2, at, window, cx);
-                assert!(!ws.maximized.contains(&1), "pane 2 stayed hidden behind pane 1");
-                assert_eq!(ws.active, 2);
+                let items = ws.row_menu_items(2, at, cx);
+                assert!(ws.maximized.contains(&1), "the menu alone undid the maximize");
+                assert_eq!(ws.active, 1);
+                items.into_iter().find_map(|item| match item {
+                    MenuItem::Item { label, on_select, .. } if label == "Split right" => {
+                        Some(on_select)
+                    }
+                    _ => None,
+                })
             })
+        });
+        let pick = pick.expect("no Split right in the row's menu");
+        cx.update(|window, cx| {
+            pick(window, cx);
+            let ws = view.read(cx);
+            assert!(!ws.maximized.contains(&1), "pane 2 stayed hidden behind pane 1");
+            assert_eq!(ws.tabs.count(), 1);
         });
     }
 
@@ -973,10 +978,10 @@ pub(super) mod tests {
         assert!((menu.right() - more.right()).abs() <= px(0.5), "not on ⋯'s right edge: {menu:?}");
     }
 
-    /// #835, #965: WHEN a torn-off pane's window is narrow and its agent asks and its close waits
-    /// for the second press THEN the state's mark and the name are still on the bar, and a press on
-    /// the name is left to the window (Windows starts the move only when no handler stops the
-    /// press); a press on ⋯ is its own. WHEN it is wide THEN the hint shows too.
+    /// #835, #965: WHEN a torn-off pane's window is narrow and its agent asks and the pane has a hint
+    /// to show THEN the state's mark and the name are still on the bar, and a press on the name is
+    /// left to the window (Windows starts the move only when no handler stops the press); a press on
+    /// ⋯ is its own. WHEN it is wide THEN the hint shows too.
     #[gpui::test]
     fn a_torn_off_windows_bar_keeps_the_mark_and_moves_by_the_name(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
@@ -988,15 +993,14 @@ pub(super) mod tests {
             detail: Some("Delete 3 files in the build folders?".into()),
             ..Default::default()
         };
+        tear_off(&view, 2, cx);
+        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
         cx.update(|_, cx| {
             let pane = view.read(cx).panes[&2].view.clone();
             pane.update(cx, |pane, cx| pane.set_status(asking, cx));
         });
         cx.run_until_parked();
-        tear_off(&view, 2, cx);
-        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
-        own.update(cx, |_, window, cx| view.update(cx, |ws, cx| ws.close_press(2, window, cx)))
-            .unwrap();
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.hint(2, "Nothing to copy", true, cx)));
         let mut win = VisualTestContext::from_window(own.into(), &cx.cx);
         let draw = |win: &mut VisualTestContext| {
             win.update(|window, cx| {
@@ -1068,7 +1072,7 @@ pub(super) mod tests {
             // The shell runs in this checkout, and git may have told of it already.
             .filter(|(label, _)| label != "Git")
             .collect();
-        let want = ["Colour", "Copy path", "Connection", "Close pane"];
+        let want = ["Bring back to the tab", "Colour", "Copy path", "Connection", "Close pane"];
         let want = want.map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }
@@ -1216,7 +1220,10 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.close_active(&crate::workspace::ClosePane, window, cx))
         });
-        cx.update(|_, cx| assert_eq!(view.read(cx).close_arm.pane, Some(1)));
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(!ws.panes.contains_key(&1) && ws.panes.contains_key(&2));
+        });
     }
 
     /// A tab's only pane torn off stays active, as no other pane is there to take over. The main
@@ -1237,7 +1244,6 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.detached.panes.len(), 2, "a pane out in its own window was closed");
-            assert_eq!(ws.close_arm.pane, None);
         });
     }
 

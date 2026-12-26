@@ -566,7 +566,7 @@ pub fn tools() -> Value {
                             },
                             "name": {
                                 "type": "string",
-                                "description": "The pane's name in its header, a few words, at most 32 characters"
+                                "description": "The pane's name in its header, a short title of 3 to 5 words, at most 48 characters"
                             }
                         },
                         "additionalProperties": false
@@ -587,7 +587,7 @@ pub fn tools() -> Value {
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "A few words, one line, at most 32 characters"
+                    "description": "A short title of 3 to 5 words, one line, at most 48 characters"
                 }
             },
             "required": ["name"],
@@ -1343,7 +1343,7 @@ pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr. When you 
     read_output then shows you its last lines. When the user asks for a new project or saved tab \
     (a folder with a layout of panes, some of them on their SSH servers), call create_workspace; \
     to open one they have, call open_workspace with its name. Once you \
-    know your task, call name_pane with a few words for it. To show the user a file of the \
+    know your task, call name_pane with a short title for it, 3 to 5 words. To show the user a file of the \
     project, call open_file with its path and line instead of pasting it. To run a command on one \
     of the user's SSH servers, call list_ssh_profiles for their names, then ssh_run: Trunkr \
     logs in with what it has stored and asks the user once per server; test_ssh_profile checks \
@@ -1759,13 +1759,8 @@ pub fn title_pane_name(title: &str) -> Option<String> {
     let title = without_keys(title);
     let plain: String = title.chars().map(|c| if plain_name_char(c) { c } else { ' ' }).collect();
     let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut = clamp_agent_pane_name(&words);
-    // Cut inside a word: back to the space before it, when there is one.
-    let whole = words.len() == cut.len() || words[cut.len()..].starts_with(' ');
-    let name =
-        if whole { cut.as_str() } else { cut.rsplit_once(' ').map_or(cut.as_str(), |w| w.0) };
-    let name = name.trim();
-    name.contains(char::is_alphanumeric).then(|| name.to_owned())
+    let name = clamp_agent_pane_name(&words);
+    name.contains(char::is_alphanumeric).then_some(name)
 }
 
 /// What an agent may put in a pane name: ASCII letters and digits, a plain space, a few signs, and
@@ -2965,9 +2960,9 @@ mod tests {
             name("  Fix login,  add \"tests\" \u{1F600} ").as_deref(),
             Some("Fix login add tests")
         );
-        let long = name("Trunkr MCP-Tool Features und L\u{fc}cken").unwrap();
-        assert_eq!(long, "Trunkr MCP-Tool Features und");
-        assert_eq!(name(&"x".repeat(50)).map(|n| n.len()), Some(32), "one long word is cut");
+        let long = name("Trunkr MCP-Tool Features und L\u{fc}cken, dazu die Tests").unwrap();
+        assert_eq!(long, "Trunkr MCP-Tool Features und L\u{fc}cken dazu die");
+        assert_eq!(name(&"x".repeat(60)).map(|n| n.len()), Some(48), "one long word is cut");
         assert_eq!(name("\u{202E}\u{65e5}\u{672c}"), None, "nothing plain in it");
         for title in ["Fix login, add tests", "a\u{200B}b  c", "Caf\u{e9} #12 (draft)"] {
             let made = name(title).unwrap();
@@ -3348,7 +3343,7 @@ mod tests {
     fn a_pane_name_is_one_short_visible_line() {
         let name = |n: &str| pane_name_arg(&json!({"name": n}));
         assert_eq!(name("  fixing login "), Ok("fixing login".into()));
-        assert_eq!(name(&"x".repeat(40)), Ok("x".repeat(32)), "cut as a typed name is");
+        assert_eq!(name(&"x".repeat(60)), Ok("x".repeat(48)), "cut as a typed name is");
         assert!(name("").is_err() && name("   ").is_err());
         assert!(pane_name_arg(&json!({})).is_err());
         assert_eq!(name("Prüfung 2: db-1 (prod)"), Ok("Prüfung 2: db-1 (prod)".into()));

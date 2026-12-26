@@ -32,7 +32,7 @@ use run::{Run, RunState};
 
 // The editor in Settings (the Ctrl+K picker, the quick menu's "Edit forwards…"), and the title
 // bar's quick menu, which opens the editor while there is no forward (#393).
-actions!(workspace, [OpenPortForwards, PortForwardsMenu]);
+actions!(workspace, [OpenPortForwards]);
 
 /// For screenshots and check runs: sample forwards (on the config host `example`) added to the
 /// list, and the editor opened on one of them. `show` picks it ("local", "here", "remote",
