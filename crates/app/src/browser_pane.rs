@@ -1222,6 +1222,7 @@ impl BrowserPane {
     }
 
     /// Reload past what is kept of the page; nothing is of an address that failed.
+    #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn hard_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.front_shown().error.is_some() {
             return self.reload_front(window, cx);
