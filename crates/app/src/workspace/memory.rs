@@ -1462,7 +1462,7 @@ impl MemoryPanel {
             return vec![empty.into_any_element()];
         }
         let mut links: HashMap<&str, usize> = HashMap::new();
-        for l in &self.graph.links {
+        for l in self.graph.links.iter().filter(|l| l.from != l.to) {
             *links.entry(l.from.as_str()).or_default() += 1;
         }
         let keys = self.keys.show(window);
@@ -1476,16 +1476,10 @@ impl MemoryPanel {
                     .open
                     .as_ref()
                     .is_some_and(|o| o.slug == n.slug && Some(&o.at) == at.as_ref());
-                let mut meta: Vec<String> = Vec::new();
-                if !n.tags.is_empty() {
-                    meta.push(n.tags.join(" · "));
-                }
-                if let Some(count) = links.get(n.slug.as_str()) {
-                    meta.push(format!("{count} link{}", if *count == 1 { "" } else { "s" }));
-                }
                 let badge = at.as_ref().filter(|_| self.all.is_some());
                 let badge = badge.map(|at| self.with_account(self.name_and_path(at).0, at));
-                self.row(i, n, at, active, meta.join("  ·  "), badge, t, cx)
+                let mentions = links.get(n.slug.as_str()).map(|count| mentions(*count));
+                self.row(i, n, at, active, badge, mentions, t, cx)
                     .children((keys == Some(i)).then(|| self.keys.ring(i, t)))
                     .into_any_element()
             })
@@ -1499,18 +1493,30 @@ impl MemoryPanel {
         n: &Note,
         at: Option<BucketRef>,
         active: bool,
-        meta: String,
         badge: Option<String>,
+        mentions: Option<String>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let line = |key: &'static str, text: String, size: f32, colour| {
-            trunkr_ui::cut_text((gpui::ElementId::from(("memory-row", i)), key), text)
-                .text_size(px(size))
-                .text_color(hsla(colour))
+        // `more` stands in the line's tooltip, under all of the line.
+        let line = |key: &'static str, text: String, more: Option<String>, size: f32, colour| {
+            let id = (gpui::ElementId::from(("memory-row", i)), key);
+            match more {
+                Some(more) => Tip::new(id, format!("{text}\n{more}"), text)
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+                None => trunkr_ui::cut_text(id, text),
+            }
+            .text_size(px(size))
+            .text_color(hsla(colour))
         };
         let (slug, slug_menu) = (n.slug.clone(), n.slug.clone());
         let (at_open, at_menu) = (at.clone(), at);
+        // What it says, else at least what it is about.
+        let about = n.description.as_deref().map(visible_name);
+        let about = about.or_else(|| (!n.tags.is_empty()).then(|| n.tags.join(" · ")));
         div()
             .id(("memory-row", i))
             .relative()
@@ -1524,9 +1530,9 @@ impl MemoryPanel {
             .cursor_pointer()
             .when(active, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
-            .child(line("title", n.title.clone(), tokens::UI_FONT_MD, t.text))
-            .children(badge.map(|b| line("badge", b, tokens::UI_FONT_XS, t.text_dim)))
-            .when(!meta.is_empty(), |d| d.child(line("meta", meta, tokens::UI_FONT_SM, t.text_dim)))
+            .child(line("title", n.title.clone(), mentions.clone(), tokens::UI_FONT_MD, t.text))
+            .children(badge.map(|b| line("badge", b, None, tokens::UI_FONT_XS, t.text_dim)))
+            .children(about.map(|a| line("about", a, mentions, tokens::UI_FONT_SM, t.text_dim)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(at) = at_open.clone() {
                     this.select(slug.clone(), at, window, cx);
@@ -1565,6 +1571,11 @@ impl MemoryPanel {
         let line = Tip::new("memory-collisions", tip.join("; "), line);
         Some(line.px(px(tokens::SPACE_MD)).py(px(tokens::SPACE_XS)).into_any_element())
     }
+}
+
+/// The tooltip of a note that names others.
+fn mentions(others: usize) -> String {
+    format!("Mentions {others} other note{}", if others == 1 { "" } else { "s" })
 }
 
 /// What the user calls the projects on this device, by the folder name Claude Code keeps their notes
