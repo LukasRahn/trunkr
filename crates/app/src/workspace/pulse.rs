@@ -167,16 +167,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(debug_assertions)]
-    pub(super) fn open_inbox_here(
-        &mut self,
-        _: &super::OpenInbox,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_bell(gpui::point(px(200.0), px(36.0)), window, cx);
-    }
-
     /// The status of `pane`'s agent, if it has one.
     pub(super) fn pulse_of(&self, pane: PaneId, cx: &App) -> Option<PulseInfo> {
         self.panes.get(&pane)?.view.read(cx).pulse().cloned()
@@ -497,25 +487,35 @@ impl Workspace {
     }
 
     /// The jump key (#753): the agent that has waited on the user longest gets the keys; pressed
-    /// on one that waits, the next. While none waits, nothing moves.
+    /// on one that waits, the next. While none waits, it says so.
     pub(super) fn next_waiting(
         &mut self,
         _: &super::NextWaiting,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cards: Vec<PaneId> = self.asks.iter().map(|ask| ask.pane).collect();
         let mut waits: Vec<(i64, PaneId)> =
             self.panes.iter().filter_map(|(&id, p)| Some((p.pulse.wait?.since, id))).collect();
         waits.sort_unstable();
-        let at = |pane: PaneId| waits.iter().position(|&(_, id)| id == pane);
-        let next = match at(self.active).or_else(|| self.jumped.and_then(at)) {
-            Some(at) => waits[(at + 1) % waits.len()].1,
-            None => match waits.first() {
-                Some(&(_, id)) => id,
-                None => return,
+        let waits = waits.into_iter().map(|(_, id)| id).filter(|id| !cards.contains(id));
+        let all: Vec<PaneId> = cards.iter().copied().chain(waits).collect();
+        let at = |pane: PaneId| all.iter().position(|&id| id == pane);
+        let on = self.card_with_keys(window);
+        let here = on.or(Some(self.active).filter(|id| !cards.contains(id))).and_then(at);
+        let next = match here.or_else(|| self.jumped.and_then(at)) {
+            // The active pane's own card comes first.
+            _ if on.is_none() && cards.contains(&self.active) => self.active,
+            Some(at) => all[(at + 1) % all.len()],
+            None => match self.first_card().or(all.first().copied()) {
+                Some(id) => id,
+                None => return trunkr_ui::flash(window, cx, "No agent needs you"),
             },
         };
         self.jumped = Some(next);
+        if cards.contains(&next) {
+            return self.go_to_card(next, window, cx);
+        }
         self.show_pane_of(&layout::leaf_id(next), window, cx);
     }
 
