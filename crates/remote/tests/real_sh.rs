@@ -209,6 +209,19 @@ fn what_a_program_started_ends_with_it() {
     assert!(!late.exists(), "it ran on");
 }
 
+/// A server whose `sh` is a zsh: that has words of its own, and ends when it is asked for groups
+/// without a terminal.
+#[cfg(unix)]
+#[test]
+fn a_zsh_runs_it_too() {
+    let zsh = ["/bin/zsh", "/usr/bin/zsh"].into_iter().find(|path| Path::new(path).is_file());
+    let Some(zsh) = zsh else { return };
+    let (tools, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::os::unix::fs::symlink(zsh, tools.path().join("sh")).unwrap();
+    let run = start(tools.path(), tmp.path());
+    assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+}
+
 /// What a program leaves running (`git maintenance`) writes into no answer after its own.
 #[test]
 fn an_answer_has_nothing_of_what_ran_before() {

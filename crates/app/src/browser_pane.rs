@@ -747,7 +747,7 @@ impl BrowserPane {
             PageEvent::Ask(id, ask, by_user) => self.on_ask(id, ask, by_user, window, cx),
             PageEvent::Found { at, of } => self.set_found(Some(Found { at, of }), cx),
             PageEvent::Finds => self.set_found(None, cx),
-            PageEvent::Key(stroke) => self.key_from_page(&stroke, window, cx),
+            PageEvent::Key(stroke, held) => self.key_from_page(&stroke, held, window, cx),
             PageEvent::Menu(menu) => self.open_page_menu(menu, window, cx),
             PageEvent::Focus(true) => cx.emit(BrowserEvent::Activate),
             PageEvent::Focus(false) => {}

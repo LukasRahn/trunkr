@@ -829,7 +829,7 @@ fn below(root: &str, path: &str, folder: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::workspace::ShowSideTab;
-    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use crate::workspace::projects::tests::{change, folders, tab, window, window_in};
     use crate::workspace::pulse::tests::set_status;
     use crate::workspace::ssh_exit::wait_until_ended;
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
@@ -960,6 +960,23 @@ mod tests {
         change(&view, cx, |ws, window, cx| {
             ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
         });
+        (view, cx)
+    }
+
+    /// The app started on the data folder `data`, with `folder` in front and the panel on Git.
+    fn started<'a>(
+        data: &Path,
+        folder: &String,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+        let entries = json!([{"id": folder, "rootCwd": folder, "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window_in(data, entries, vec![tab(1, "x", folder, None)], cx);
+        change(&view, cx, |ws, window, cx| {
+            window.activate_window();
+            ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+        });
+        wait_until_ended(&view, cx);
+        draw(cx);
         (view, cx)
     }
 
@@ -2125,6 +2142,52 @@ mod tests {
         assert_eq!(claude_got(&view, cx), "");
         let flash = overlay(|host, _| host.last_flash(), cx).unwrap();
         assert_eq!(flash, "Shorten the note that is too long first");
+    }
+
+    /// What was written for a commit is in its field again after a restart, until it is made or its
+    /// checkout is gone. What the app put in itself is not kept.
+    #[gpui::test]
+    fn a_commit_message_stays_when_the_app_ends(cx: &mut TestAppContext) {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "one\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "2\n").unwrap();
+        git(shop, &["add", "a.txt"]);
+        let kept =
+            || std::fs::read_to_string(data.path().join("git-drafts.json")).unwrap_or_default();
+        let (view, cx1) = started(data.path(), shop, cx);
+        change(&view, cx1, |ws, _, cx| ws.flush(cx));
+        assert_eq!(kept(), "", "nothing was written");
+        change(&view, cx1, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
+        draw(cx1);
+        cx1.simulate_input("Fix the login");
+        change(&view, cx1, |ws, _, cx| ws.flush(cx));
+        assert!(kept().contains("Fix the login"), "{}", kept());
+
+        let (view, cx2) = started(data.path(), shop, cx);
+        change(&view, cx2, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
+        draw(cx2);
+        cx2.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+        cx2.run_until_parked();
+        assert_eq!(git(shop, &["log", "-1", "--format=%s"]), "Fix the login");
+        change(&view, cx2, |ws, _, cx| ws.flush(cx));
+        assert!(!kept().contains("Fix the login"), "it was made: {}", kept());
+
+        // An amend shows the last message, which is git's to keep.
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "3\n").unwrap();
+        look_again(&view, cx2);
+        click("git-more", cx2);
+        click("menu-row-0", cx2);
+        change(&view, cx2, |ws, _, cx| ws.flush(cx));
+        assert!(!kept().contains("Fix the login"), "the app's own text: {}", kept());
+        cx2.simulate_input("More");
+        change(&view, cx2, |ws, _, cx| ws.flush(cx));
+        assert!(kept().contains("More"), "{}", kept());
+        // Another checkout may get the folder of this one.
+        let panel = cx2.update(|_, cx| view.read(cx).git_panel.clone().unwrap());
+        cx2.update(|_, cx| panel.update(cx, |panel, cx| panel.forget_drafts(shop, cx)));
+        change(&view, cx2, |ws, _, cx| ws.flush(cx));
+        assert!(!kept().contains("More"), "{}", kept());
     }
 
     /// The agent is asked to resolve what is in conflict, by name.

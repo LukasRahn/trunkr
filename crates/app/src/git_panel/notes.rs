@@ -85,22 +85,23 @@ struct Store {
 impl Global for Store {}
 
 /// A list to be written.
-struct Unsaved {
-    file: PathBuf,
-    text: String,
-    number: u64,
-    written: Arc<Mutex<u64>>,
+pub(crate) struct Unsaved {
+    pub(super) file: PathBuf,
+    pub(super) text: String,
+    /// Counts the lists; `written` is the number of the one in the file.
+    pub(super) number: u64,
+    pub(super) written: Arc<Mutex<u64>>,
 }
 
 impl Unsaved {
-    fn save(self) {
+    pub(crate) fn save(self) {
         let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if *written >= self.number {
             return;
         }
         match write_atomic(&self.file, self.text.as_bytes()) {
             Ok(()) => *written = self.number,
-            Err(e) => log::error!("git notes: not saved: {e}"),
+            Err(e) => log::error!("{}: not saved: {e}", self.file.display()),
         }
     }
 }
@@ -117,17 +118,18 @@ impl Store {
 
 /// The list in `file`. One that does not read is moved aside, for whoever wants to look into it.
 /// `None`: it could not be moved, and is not to be written over.
-fn read(file: &Path) -> Option<Notes> {
-    let notes = match std::fs::read_to_string(file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Notes::default()),
-        read => read.ok().and_then(|text| Notes::parse(&text)),
+pub(super) fn read<T: Default>(file: &Path, parse: fn(&str) -> Option<T>) -> Option<T> {
+    let list = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(T::default()),
+        read => read.ok().and_then(|text| parse(&text)),
     };
-    if notes.is_some() {
-        return notes;
+    if list.is_some() {
+        return list;
     }
-    log::warn!("git notes: the list does not read and is moved aside");
+    let name = file.display();
+    log::warn!("{name}: does not read and is moved aside");
     let moved = std::fs::rename(file, file.with_extension("json.bad"));
-    moved.map(|()| Notes::default()).map_err(|e| log::error!("git notes: not moved: {e}")).ok()
+    moved.map(|()| T::default()).map_err(|e| log::error!("{name}: not moved: {e}")).ok()
 }
 
 fn load(cx: &mut App) {
@@ -135,7 +137,7 @@ fn load(cx: &mut App) {
         return;
     }
     let file = crate::config::data_dir(cx).map(|folder| folder.join("git-notes.json"));
-    let notes = file.as_deref().map(read);
+    let notes = file.as_deref().map(|file| read(file, Notes::parse));
     let file = file.filter(|_| !matches!(notes, Some(None)));
     let mut notes = notes.flatten().unwrap_or_default();
     notes.expire(epoch_now_ms());
@@ -1029,22 +1031,22 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (file, aside) =
             (folder.path().join("git-notes.json"), folder.path().join("git-notes.json.bad"));
-        assert_eq!(read(&file), Some(Notes::default()), "there is none yet");
+        assert_eq!(read(&file, Notes::parse), Some(Notes::default()), "there is none yet");
         let written = Arc::default();
         unsaved(&file, "{", 1, &written).save();
-        assert_eq!(read(&file), Some(Notes::default()));
+        assert_eq!(read(&file, Notes::parse), Some(Notes::default()));
         assert_eq!((std::fs::read_to_string(&aside).unwrap(), file.exists()), ("{".into(), false));
         // The next list takes its place, and an older one that comes later does not.
         unsaved(&file, &Notes::default().to_json(), 3, &written).save();
         unsaved(&file, "{", 2, &written).save();
-        assert_eq!(read(&file), Some(Notes::default()));
+        assert_eq!(read(&file, Notes::parse), Some(Notes::default()));
         assert!(file.exists());
         // A folder has its name: that is no list, and nothing may be written there.
         std::fs::remove_file(&aside).unwrap();
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(aside.join("x")).unwrap();
         std::fs::write(&file, "{").unwrap();
-        assert_eq!(read(&file), None);
+        assert_eq!(read(&file, Notes::parse), None);
     }
 
     #[test]

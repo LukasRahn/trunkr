@@ -26,9 +26,14 @@ d=$(mktemp -d 2>/dev/null) || d=$(mktemp -d /tmp/trunkr.XXXXXX 2>/dev/null) || {
 trap 'rm -rf "$d"' EXIT
 trap 'exit 1' HUP INT PIPE TERM
 
-# What puts a program into a group of its own. Without it the shell does, where it can.
-o=
-command -v setsid >/dev/null 2>&1 && o=setsid
+# What puts a program into a group of its own. Without it the shell does, where it can: a zsh ends when
+# it is asked to and has no terminal.
+o= j=
+if command -v setsid >/dev/null 2>&1; then
+  o=setsid
+elif (set -m) 2>/dev/null; then
+  j=1
+fi
 
 # The word $1 as it was, into v. The `_` at its end keeps a line break there.
 word() {
@@ -37,8 +42,9 @@ word() {
 }
 
 # Ends the program that runs with all it started (a hook, an ssh): git takes its locks back on the
-# first signal. Where there is no such group it is the program alone.
-end() {
+# first signal. Where there is no such group it is the program alone. Not named `end`, which is a word
+# of the language where the server's `sh` is a zsh.
+end_job() {
   [ -s "$d/pid" ] || return
   read -r q <"$d/pid"
   kill -TERM "-$q" || kill -TERM "$q"
@@ -113,10 +119,10 @@ job() {
       ;;
     *) return ;;
   esac
-  [ "$o" ] || set -m 2>/dev/null
+  [ "$j" ] && set -m 2>/dev/null
   $o "$@" <"$i" >"$d/out" 2>"$d/err" &
   p=$!
-  [ "$o" ] || set +m
+  [ "$j" ] && set +m
   echo "$p" >"$d/pid"
   wait "$p"
   c=$?
@@ -145,12 +151,12 @@ printf '\ntrunkr-runner 1 %s\n' "$(uname -s)"
 while read -r l; do
   set -- $l
   case $1 in
-    stop) end 2>/dev/null ;;
+    stop) end_job 2>/dev/null ;;
     [1-9]*)
       [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 1
       job "$@" </dev/null &
       ;;
   esac
 done
-end 2>/dev/null
+end_job 2>/dev/null
 wait

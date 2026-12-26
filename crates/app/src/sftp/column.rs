@@ -31,8 +31,8 @@ use trunkr_sftp::fs::{MAX_LIST_ENTRIES, is_inside, name_allowed, remove_tree};
 use trunkr_sftp::{Fs, Listing, LocalFs, RemoteFs, Session};
 use trunkr_ui::{
     Button, ButtonVariant, IconButton, IconKind, MenuFamily, MenuItem, Pressed, Problem,
-    PromptOptions, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, confirm, hsla, open_menu,
-    prompt,
+    PromptOptions, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, confirm, flash_refused,
+    hsla, open_menu, prompt,
 };
 
 use super::{DraggedFiles, SftpWindow};
@@ -377,8 +377,6 @@ impl Column {
     pub fn show_hosts(&mut self, cx: &mut Context<Self>) {
         self.drop_connection();
         self.place = None;
-        self.listing = None;
-        self.rows.clear();
         self.view = View::Hosts;
         self.config_hosts = read_config_hosts();
         cx.notify();
@@ -397,6 +395,10 @@ impl Column {
         self.connected = None;
         // Its deletes are not this place's: their Stop would say otherwise.
         self.deleting = None;
+        // Nor are its rows: a Delete would find their names on the next server.
+        self.listing = None;
+        self.rows.clear();
+        self.sel = Selection::default();
     }
 
     /// Opens `host` here, in the folder it names.
@@ -505,7 +507,13 @@ impl Column {
         let target = path.clone();
         let task =
             cx.background_executor().spawn(async move { fs.list(&target, MAX_LIST_ENTRIES) });
-        let left = self.path.clone();
+        // Nothing of this place shows yet: what was asked for stands there, also when it does not
+        // list.
+        if self.listing.is_none() {
+            self.path = path;
+            self.show_path(cx);
+        }
+        let left = self.listing.as_ref().map(|l| l.path.clone());
         self._load = Some(cx.spawn(async move |this, cx| {
             let listed = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -514,10 +522,10 @@ impl Column {
                 }
                 match listed {
                     Ok(listing) => {
-                        if remember && !left.is_empty() && left != listing.path {
-                            this.back.push(left);
+                        let same = left.as_ref() == Some(&listing.path);
+                        if remember && !same {
+                            this.back.extend(left.filter(|left| !left.is_empty()));
                         }
-                        let same = this.path == listing.path;
                         this.path = listing.path.clone();
                         this.listing = Some(listing);
                         this.unlisted.clear();
@@ -529,7 +537,10 @@ impl Column {
                             this.filter.update(cx, |f, cx| f.set_text("", cx));
                         }
                         this.reshape(cx);
-                        this.show_path(cx);
+                        // Read again only, it leaves what is being typed there.
+                        if remember || !same {
+                            this.show_path(cx);
+                        }
                     }
                     Err(e) => {
                         if e.kind == trunkr_sftp::ErrorKind::Disconnected {
@@ -537,7 +548,6 @@ impl Column {
                         } else {
                             // It may name what the server sent (#921).
                             this.unlisted.set(visible_name(&e.message));
-                            this.show_path(cx);
                             cx.notify();
                         }
                     }
@@ -552,8 +562,6 @@ impl Column {
         let reference = self.connected.clone();
         self.drop_connection();
         self.place = None;
-        self.listing = None;
-        self.rows.clear();
         let reference = reference.unwrap_or(SshRef::ConfigHost { host: String::new() });
         self.view = View::Failed { label, message, reference };
         cx.notify();
@@ -714,11 +722,28 @@ impl Column {
         .detach();
     }
 
+    /// The place this side shows, for a question about it ([`Self::still_at`]).
+    fn at(&self) -> Option<String> {
+        self.place.as_ref().map(|p| p.id.clone())
+    }
+
+    /// Whether this side still shows `asked`, the place a question was about, once it is answered:
+    /// the main window can take it to another server under the question, where the same path is
+    /// somebody else's file. One that shows it no more says so.
+    fn still_at(&self, asked: &Option<String>, window: &Window, cx: &mut App) -> bool {
+        let still = self.at() == *asked;
+        if !still {
+            flash_refused(window, cx, "This side shows another place by now");
+        }
+        still
+    }
+
     fn new_item(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_receive() {
             return;
         }
         let this = cx.weak_entity();
+        let (at, dir) = (self.at(), self.path.clone());
         let rule = {
             let place = self.place.clone();
             move |name: &str| -> Result<(), SharedString> {
@@ -734,16 +759,15 @@ impl Column {
             cancel_label: "Cancel".into(),
             validate: Some(std::rc::Rc::new(rule)),
         };
-        prompt(window, cx, opts, move |name, _, cx| {
+        prompt(window, cx, opts, move |name, window, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |this, cx| {
-                let Some(path) = this.join(&name) else { return };
-                this.run(
-                    cx,
-                    move |fs| {
+                if this.still_at(&at, window, cx) {
+                    this.run(cx, move |fs| {
+                        let path = fs.join(&dir, &name);
                         if folder { fs.mkdir(&path) } else { fs.create_file(&path) }
-                    },
-                );
+                    });
+                }
             });
         });
     }
@@ -751,6 +775,7 @@ impl Column {
     fn rename(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.join(&e.name) else { return };
         let this = cx.weak_entity();
+        let (at, dir) = (self.at(), self.path.clone());
         let (place, old) = (self.place.clone(), e.name.clone());
         let rule = move |name: &str| -> Result<(), SharedString> {
             if name == old {
@@ -767,11 +792,12 @@ impl Column {
             cancel_label: "Cancel".into(),
             validate: Some(std::rc::Rc::new(rule)),
         };
-        prompt(window, cx, opts, move |name, _, cx| {
+        prompt(window, cx, opts, move |name, window, cx| {
             let Some(name) = name else { return };
             let _ = this.update(cx, |this, cx| {
-                let Some(to) = this.join(&name) else { return };
-                this.run(cx, move |fs| fs.rename(&from, &to));
+                if this.still_at(&at, window, cx) {
+                    this.run(cx, move |fs| fs.rename(&from, &fs.join(&dir, &name)));
+                }
             });
         });
     }
@@ -780,7 +806,7 @@ impl Column {
         let (Some(path), Some(mode)) = (self.join(&e.name), e.mode.filter(|_| can_chmod(e))) else {
             return;
         };
-        let this = cx.weak_entity();
+        let (this, at) = (cx.weak_entity(), self.at());
         let rule = |s: &str| -> Result<(), SharedString> {
             match parse_octal_mode(s) {
                 Some(_) => Ok(()),
@@ -795,9 +821,13 @@ impl Column {
             cancel_label: "Cancel".into(),
             validate: Some(std::rc::Rc::new(rule)),
         };
-        prompt(window, cx, opts, move |text, _, cx| {
+        prompt(window, cx, opts, move |text, window, cx| {
             let Some(mode) = text.as_deref().and_then(parse_octal_mode) else { return };
-            let _ = this.update(cx, |this, cx| this.run(cx, move |fs| fs.chmod(&path, mode)));
+            let _ = this.update(cx, |this, cx| {
+                if this.still_at(&at, window, cx) {
+                    this.run(cx, move |fs| fs.chmod(&path, mode));
+                }
+            });
         });
     }
 
@@ -815,12 +845,16 @@ impl Column {
             ),
             n => format!("{n} items"),
         };
-        let this = cx.weak_entity();
+        let (this, at) = (cx.weak_entity(), self.at());
         let title = format!("Delete {what}?");
         let body = "Folders go with everything in them. This can’t be undone.";
-        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, _, cx| {
+        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
             if yes {
-                let _ = this.update(cx, |this, cx| this.remove(paths, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if this.still_at(&at, window, cx) {
+                        this.remove(paths, cx);
+                    }
+                });
             }
         });
     }
@@ -1680,7 +1714,10 @@ impl Render for Column {
             .track_focus(&self.focus)
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &OpenRow, window, cx| {
-                if let Some(e) = this.focused_entry() {
+                // Enter in the path or the filter is theirs.
+                if !this.focus.is_focused(window) {
+                    cx.propagate();
+                } else if let Some(e) = this.focused_entry() {
                     this.open_entry(&e, window, cx);
                 }
             }))
@@ -1970,6 +2007,169 @@ mod tests {
             assert!(!c.problem.is_set(), "what went wrong in the folder left stayed");
             assert_eq!(c.order(), ["b.txt"]);
         });
+    }
+
+    /// A question asked about one server acts on no other: the main window can take the side there
+    /// while it is up, and the same path is another file then. In another folder of the same place
+    /// it acts on what it was asked about.
+    #[gpui::test]
+    fn an_answer_acts_only_where_its_question_was_asked(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        let there = |name: &str| dirs[0].path().join(name).exists();
+        let elsewhere = |id: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                left.update(cx, |c, _| c.place.as_mut().unwrap().id = id.to_owned());
+            });
+        };
+        let entry = |name: &str| Entry {
+            name: name.into(),
+            kind: Kind::File,
+            link_to: None,
+            size: 0,
+            mtime_ms: None,
+            mode: None,
+        };
+        let ask = |what: &str, cx: &mut VisualTestContext| {
+            select(&left, "a.txt", cx);
+            cx.update(|window, cx| {
+                left.update(cx, |c, cx| match what {
+                    "delete" => c.delete(window, cx),
+                    "rename" => c.rename(&entry("a.txt"), window, cx),
+                    _ => c.new_item(true, window, cx),
+                })
+            });
+            draw(cx);
+        };
+        let answer = |what: &str, cx: &mut VisualTestContext| {
+            match what {
+                "delete" => cx.simulate_keystrokes("tab enter"),
+                _ => {
+                    cx.simulate_input("new");
+                    cx.simulate_keystrokes("enter");
+                }
+            }
+            cx.run_until_parked();
+        };
+        for what in ["delete", "rename", "folder"] {
+            ask(what, cx);
+            elsewhere("ssh:other", cx);
+            answer(what, cx);
+            assert!(there("a.txt") && !there("new"), "{what}: it acted on another server");
+            elsewhere("local", cx);
+        }
+
+        // The side went into a folder meanwhile, on the same device.
+        ask("rename", cx);
+        let inner = dirs[0].path().join("src").to_string_lossy().into_owned();
+        cx.update(|_, cx| left.update(cx, |c, cx| c.navigate(inner, true, cx)));
+        cx.run_until_parked();
+        answer("rename", cx);
+        assert!(there("new") && !there("a.txt"), "not renamed where it was");
+    }
+
+    /// Nothing of the place before stands under the next one's name, also when that lists nothing:
+    /// a Delete would find those names there.
+    #[gpui::test]
+    fn another_place_shows_no_rows_of_the_one_before(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        select(&left, "a.txt", cx);
+        let gone = dirs[1].path().join("gone").to_string_lossy().into_owned();
+        cx.update(|_, cx| left.update(cx, |c, cx| c.show_local(Some(gone.clone()), cx)));
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                let c = left.read(cx);
+                assert!(c.order().is_empty() && c.selected_paths().is_empty(), "{:?}", c.order());
+                assert_eq!(c.path, gone);
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| assert!(left.read(cx).unlisted.is_set()));
+    }
+
+    /// The path being typed stays when the folder is read again and when it does not list, and
+    /// Enter there, or in the filter, opens no file. Once it lists, the field says where it is.
+    #[gpui::test]
+    fn the_path_field_keeps_what_is_typed(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        cx.update(|_, cx| cx.bind_keys(bindings()));
+        let left = column(&win, 0, cx);
+        select(&left, "a.txt", cx);
+        draw(cx);
+        let path = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| left.read(cx).path_field.read(cx).text().to_owned())
+        };
+        let write = |text: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let field = left.read(cx).path_field.clone();
+                field.update(cx, |f, cx| f.set_text(text, cx));
+                window.focus(&field.focus_handle(cx), cx);
+            });
+        };
+        let typed = dirs[0].path().join("sr").to_string_lossy().into_owned();
+        write(&typed, cx);
+        cx.update(|_, cx| left.update(cx, |c, cx| c.refresh(cx)));
+        cx.run_until_parked();
+        assert_eq!(path(cx), typed, "the folder read again took it");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| left.read(cx).unlisted.is_set()));
+        assert_eq!(path(cx), typed, "a mistyped path is to be typed anew");
+        assert!(cx.update(|_, cx| win.read(cx).editor.is_none()), "Enter opened the file");
+
+        write(&format!("{typed}c{}", std::path::MAIN_SEPARATOR), cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(path(cx), format!("{typed}c"));
+        assert_eq!(cx.update(|_, cx| left.read(cx).order()), ["b.txt"]);
+
+        select(&left, "b.txt", cx);
+        cx.update(|window, cx| {
+            let filter = left.read(cx).filter.focus_handle(cx);
+            window.focus(&filter, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| win.read(cx).editor.is_none()), "Enter in the filter opened it");
+        cx.update(|window, cx| {
+            let table = left.read(cx).focus.clone();
+            window.focus(&table, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| win.read(cx).editor.is_some()), "Enter on the row opens it");
+    }
+
+    /// The question about a taken name goes with its transfer: its answer would do nothing, and the
+    /// next question waits behind it.
+    #[gpui::test]
+    fn a_question_goes_with_its_cancelled_transfer(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        std::fs::write(dirs[1].path().join("a.txt"), "theirs\n").unwrap();
+        let left = column(&win, 0, cx);
+        select(&left, "a.txt", cx);
+        cx.update(|window, cx| left.update(cx, |c, cx| c.copy_to_other(window, cx)));
+        cx.run_until_parked();
+        // The engine asks from a thread of its own.
+        let ticks = |up: bool, cx: &mut VisualTestContext| {
+            (0..500).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                cx.update(|window, cx| {
+                    win.update(cx, |w, cx| w.tick(window, cx));
+                    let w = win.read(cx);
+                    w.overlay.read(cx).top_dialog_title(cx).is_some() == up && w.asking == up
+                })
+            })
+        };
+        assert!(ticks(true, cx), "nothing asked");
+        cx.update(|_, cx| {
+            let engine = win.read(cx).engine.clone();
+            engine.snapshot().iter().for_each(|row| engine.cancel(row.id));
+        });
+        assert!(ticks(false, cx), "the question stayed");
+        let theirs = std::fs::read_to_string(dirs[1].path().join("a.txt")).unwrap();
+        assert_eq!(theirs, "theirs\n");
     }
 
     /// WHEN an action fails after its side left the place it was for THEN a message says it.

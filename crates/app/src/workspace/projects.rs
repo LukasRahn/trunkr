@@ -773,8 +773,28 @@ pub(super) mod tests {
         ui: Value,
         cx: &mut TestAppContext,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let mut file =
+        let file =
             trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+        window_on(file, entries, tabs, ui, cx)
+    }
+
+    /// [`window`] of an app whose data folder is `data`.
+    pub(in crate::workspace) fn window_in<'a>(
+        data: &std::path::Path,
+        entries: Value,
+        tabs: Vec<Tab>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+        window_on(crate::config::load_isolated(data), entries, tabs, json!({}), cx)
+    }
+
+    fn window_on(
+        mut file: trunkr_config::store::ConfigFile,
+        entries: Value,
+        tabs: Vec<Tab>,
+        ui: Value,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
         file.config.insert("workspaces".into(), entries);
         file.config.insert("ui".into(), ui);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
