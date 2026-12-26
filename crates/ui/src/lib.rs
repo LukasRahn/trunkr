@@ -62,7 +62,7 @@ pub use menu::{
     MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
     open_menu,
 };
-pub use overlay::{OverlayHost, mono_ms, window_root};
+pub use overlay::{OverlayHost, QUIET, mono_ms, typed_now, window_root};
 pub use popup::{Place, Popup};
 pub use problem::Problem;
 pub use read_text::ReadText;
