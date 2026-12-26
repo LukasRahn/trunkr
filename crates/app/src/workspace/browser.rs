@@ -16,7 +16,9 @@ use gpui::{
     WindowBackgroundAppearance, actions, div, prelude::*, px,
 };
 use serde_json::json;
-use trunkr_core::browser_pane::{LivePage, Store, is_browser_leaf, sleeps, stored_url};
+use trunkr_core::browser_pane::{
+    LivePage, Store, is_browser_leaf, printed_ports, sleeps, stored_url,
+};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::page_downloads::State;
@@ -28,6 +30,9 @@ use crate::browser_pane::{self, BrowserEvent, BrowserPane, Holes};
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
+
+/// How many of a terminal's last lines are looked through for the address of a server.
+const NAMED_IN: usize = 300;
 
 /// The window's browser panes, and the holes their pages leave in its ground.
 #[derive(Default)]
@@ -59,6 +64,16 @@ impl Workspace {
     /// Whether `pane` is a browser pane.
     pub(super) fn is_browser(&self, pane: PaneId) -> bool {
         self.tabs.leaf(pane).is_some_and(is_browser_leaf)
+    }
+
+    /// The ports the terminals on this computer name as a server's: a dev server says there where
+    /// it listens. One in an SSH pane listens on its server.
+    fn named_ports(&self, cx: &App) -> Vec<u16> {
+        let here = self.panes.iter().filter(|(_, pane)| pane.launch.ssh.is_none());
+        let mut here: Vec<_> = here.collect();
+        // The newest pane's first.
+        here.sort_by_key(|(id, _)| std::cmp::Reverse(**id));
+        printed_ports(here.into_iter().map(|(_, pane)| pane.view.read(cx).tail_text(NAMED_IN)))
     }
 
     /// Whether `pane` gets no shell: a browser pane, or a block's (#940).
@@ -285,6 +300,12 @@ impl Workspace {
         let slot = (1..).find(|slot| !taken.contains(slot)).unwrap_or_default();
         let holes = self.browsers.holes.clone();
         let view = cx.new(|cx| BrowserPane::new(&raw, slot, holes, window, cx));
+        let ws = cx.weak_entity();
+        view.update(cx, |pane, _| {
+            pane.ports_from(move |cx| {
+                ws.upgrade().map(|ws| ws.read(cx).named_ports(cx)).unwrap_or_default()
+            });
+        });
         let clicked = self.browsers.by_agent.get_mut(&id).map(|(_, clicked)| clicked);
         if clicked.is_some_and(std::mem::take)
             && let Some(url) = first
