@@ -536,7 +536,7 @@ fn test_program(server: &Server, npx: &Path, open: &dyn Fn(&str) -> Option<Strin
     // Switched off or for some projects alone, it is tested all the same.
     let without = |_: &Server, _: Option<&str>| Access::Without;
     let told = told(server, &library::spawn_args(&server.id), npx, open, without);
-    let Some(Spawn::Program { command, args, env, listed }) =
+    let Some(Spawn::Program { command, args, env, listed, .. }) =
         library::parse_spawn(&told.text).filter(|_| !told.is_error)
     else {
         return Verdict::Failed(probe::one_line(&told.text));

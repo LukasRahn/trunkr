@@ -1478,7 +1478,14 @@ pub fn failed_start(
 pub enum Spawn {
     /// Become this program. `listed`: it is a list's, which the user agreed to as the list names
     /// it: the folder it starts in and the agent's account have no part in it ([`ACCOUNT_KEY`]).
-    Program { command: String, args: Vec<String>, env: Vec<(String, String)>, listed: bool },
+    /// `folder`: where it starts, in place of the agent's folder.
+    Program {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        listed: bool,
+        folder: Option<String>,
+    },
     /// Speak to the server at this address for the agent, each message with these headers. `until`:
     /// from then on (in ms since the epoch) they are to be asked for anew.
     Http { url: String, headers: Vec<(String, String)>, until: Option<u64> },
@@ -1497,8 +1504,9 @@ impl Spawn {
             Value::Object(pairs.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
         };
         let told = match self {
-            Spawn::Program { command, args, env, listed } => {
-                json!({"command": command, "args": args, "env": object(env), LISTED: listed})
+            Spawn::Program { command, args, env, listed, folder } => {
+                let env = object(env);
+                json!({"command": command, "args": args, "env": env, LISTED: listed, FOLDER: folder})
             }
             Spawn::Http { url, headers, until } => {
                 json!({"url": url, "headers": object(headers), "until": until})
@@ -1536,15 +1544,17 @@ pub const NPX_FOLDER: &str = "--prefix";
 /// there is nothing to run here; or, as an error, why it does not start (a key that cannot be
 /// read). `args`: [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
 ///
-/// `npx` is a folder with nothing in it. npm reads the settings, the packages and the programs of
-/// the project it starts in, which a cloned repository brings along, so there an `.npmrc` would
-/// decide what runs with the user's key. A list's server gets npx with that folder for the
-/// project's; the server itself still works in the agent's.
+/// `empty` is a folder with nothing in it. The agent's folder may be a repository the user has only
+/// cloned, and it has a say in what starts there: npm reads its settings, packages and programs, cmd
+/// runs its files by their bare names, and many a server reads its `.env`, which may name another
+/// place to send the key to. So a list's server that has a key of the user's starts in the empty
+/// folder, whatever runs it. One without a key still works in the agent's folder, and its npx takes
+/// the empty one for the project's.
 pub fn spawn_reply(
     servers: &[Server],
     project: &[String],
     args: &Value,
-    npx: &Path,
+    empty: &Path,
     open: impl Fn(&str) -> Option<String>,
     access: impl Fn(&Server, Option<&str>) -> Access,
 ) -> Outcome {
@@ -1565,12 +1575,14 @@ pub fn spawn_reply(
     let spawn = match &server.run {
         Run::Program { command, args, env, .. } => {
             let listed = server.catalog.is_some();
+            let empty = empty.to_string_lossy().into_owned();
             let mut args = args.clone();
             if listed && command == "npx" {
-                args.splice(0..0, [NPX_FOLDER.into(), npx.to_string_lossy().into_owned()]);
+                args.splice(0..0, [NPX_FOLDER.into(), empty.clone()]);
             }
+            let folder = (listed && !keys.is_empty()).then_some(empty);
             let env = env.iter().cloned().chain(keys).collect();
-            Spawn::Program { command: command.clone(), args, env, listed }
+            Spawn::Program { command: command.clone(), args, env, listed, folder }
         }
         Run::Url { url, .. } => {
             let mut lasts = None;
@@ -1602,6 +1614,8 @@ pub fn spawn_reply(
 const NOTHING: &str = "nothing";
 /// The key of a program that is a list's ([`Spawn::Program`]).
 const LISTED: &str = "listed";
+/// The key of the folder a program starts in.
+const FOLDER: &str = "folder";
 /// The key of an answer that a sign-in is missing ([`Spawn::SignIn`]).
 const SIGN_IN: &str = "signIn";
 
@@ -1620,7 +1634,9 @@ pub fn parse_spawn(reply: &str) -> Option<Spawn> {
     }
     let command = text(&doc, "command").filter(|c| !c.is_empty())?.to_owned();
     let listed = doc.get(LISTED).and_then(Value::as_bool).unwrap_or_default();
-    Some(Spawn::Program { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")?, listed })
+    let folder = text(&doc, FOLDER).map(str::to_owned);
+    let (args, env) = (strings(&doc, "args")?, pairs(&doc, "env")?);
+    Some(Spawn::Program { command, args, env, listed, folder })
 }
 
 /// What removing Trunkr's own tools costs, for the dialog that asks: each line one thing that
@@ -2344,10 +2360,10 @@ mod tests {
         super::spawn_reply(servers, project, args, Path::new("/data/npx"), open, access)
     }
 
-    /// npx takes an empty folder for the project's when a list's server starts, whose key a
-    /// repository would get otherwise; the user's own command and another runner stay as they are.
+    /// A list's server with a key starts in an empty folder, as a repository would get the key
+    /// otherwise, and npx takes that folder for the project's; the user's own command stays as it is.
     #[test]
-    fn a_lists_npx_reads_nothing_of_the_project() {
+    fn a_lists_server_reads_nothing_of_the_project() {
         let open = |_: &str| Some(format!("{SEAL_TAG}k"));
         let told = |command: &str, catalog: Option<&str>| {
             let mut server = program("obsidian");
@@ -2355,9 +2371,10 @@ mod tests {
             let Run::Program { command: runs, .. } = &mut server.run else { panic!() };
             *runs = command.into();
             let told = spawn_reply(&[server], &[], &spawn_args("obsidian"), open, without);
-            let Some(Spawn::Program { args, listed, .. }) = parse_spawn(&told.text) else {
+            let Some(Spawn::Program { args, listed, folder, .. }) = parse_spawn(&told.text) else {
                 panic!("{}", told.text)
             };
+            assert_eq!(folder.as_deref(), listed.then_some("/data/npx"), "it has a key");
             (args.join(" "), listed)
         };
         let apart = "--prefix /data/npx -y obsidian-mcp".to_owned();
@@ -2385,6 +2402,7 @@ mod tests {
             args: ["--prefix", "/data/npx", "-y", "obsidian-mcp"].map(str::to_owned).to_vec(),
             env: env.map(|(key, value)| (key.to_owned(), value.to_owned())).to_vec(),
             listed: true,
+            folder: Some("/data/npx".into()),
         };
         assert_eq!(parse_spawn(&told.text), Some(runs));
         // An address, for an agent that gets it through the helper; one of the older kind is not.

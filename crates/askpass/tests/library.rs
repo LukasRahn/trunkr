@@ -80,6 +80,8 @@ fn launch(id: &str, env: &[(&'static str, String)], input: &str) -> Output {
 fn launch_in(cwd: &Path, id: &str, env: &[(&'static str, String)], input: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.current_dir(cwd);
+    // Codex hands on only the variables it knows.
+    cmd.env_remove("NoDefaultCurrentDirectoryInExePath");
     cmd.args([RUN_ARG, id]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for var in TOOL_VARS {
         cmd.env_remove(var);
@@ -141,19 +143,20 @@ fn a_kept_panes_server_starts_and_gets_no_variable_of_either_set() {
 }
 
 /// A repository decides nothing of what npx runs for a list's server: npx takes an empty folder for
-/// the project's, and starts outside a folder that brings a `node` along. Nor does such a server
-/// get the key of the agent's account, unless the user entered one for it. The user's own command
-/// stays as it is.
+/// the project's and for its own npm's, and starts outside a folder that brings a `node` along. One
+/// with a key of the user's always starts outside, as such a folder also has a `.env`. Nor does a
+/// list's server get the key of the agent's account, unless the user entered one for it. The user's
+/// own command stays as it is.
 #[test]
 fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let dir = tempfile::tempdir().unwrap();
     let tools = dir.path().join("tools");
     std::fs::create_dir(&tools).unwrap();
-    // It says where it runs, its arguments, and the account's key.
+    // It says where it runs, its arguments, the account's key and where its npm is.
     let (npx, script) = if cfg!(windows) {
-        ("npx.cmd", format!("@echo %CD%^|%*^|%{ACCOUNT_KEY}%\r\n"))
+        ("npx.cmd", format!("@echo %CD%^|%*^|%{ACCOUNT_KEY}%^|%npm_config_prefix%\r\n"))
     } else {
-        ("npx", format!("#!/bin/sh\necho \"$PWD|$*|${ACCOUNT_KEY}\"\n"))
+        ("npx", format!("#!/bin/sh\necho \"$PWD|$*|${ACCOUNT_KEY}|$npm_config_prefix\"\n"))
     };
     std::fs::write(tools.join(npx), script).unwrap();
     #[cfg(unix)]
@@ -183,6 +186,7 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
         format!("{}{}{path}", tools.display(), if cfg!(windows) { ';' } else { ':' }),
     ));
     env.push((ACCOUNT_KEY, "sk-account".into()));
+    env.push(("npm_config_prefix", "own".into()));
     // The folder an agent works in, below one with npm packages of its own.
     let repo = dir.path().canonicalize().unwrap().join("repo");
     let below = repo.join("crates").join("api");
@@ -190,31 +194,65 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let bin = repo.join("node_modules").join(".bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("eslint.cmd"), "").unwrap();
-    let said = |id: &str| -> (String, String, String, String) {
+    let said = |id: &str| -> ([String; 4], String) {
         let out = launch_in(&below, id, &env, "");
         let line = text(&out.stdout);
         let mut parts = line.split('|').map(|part| part.trim().to_owned());
-        let mut next = || parts.next().unwrap_or_default();
-        (next(), next(), next(), text(&out.stderr))
+        ([(); 4].map(|()| parts.next().unwrap_or_default()), text(&out.stderr))
     };
     let is = |folder: &str, wanted: &Path| {
         Path::new(folder).canonicalize().unwrap() == wanted.canonicalize().unwrap()
     };
     let empty = npx_folder(dir.path());
     let whole = format!("--prefix {} -y ok-mcp@1.2.3", empty.display());
-    let (folder, args, key, why) = said("listed");
-    assert!(is(&folder, &below), "{folder}");
+    let ([folder, args, key, npm], why) = said("listed");
+    assert!(is(&folder, &below) && is(&npm, &empty), "{folder} {npm}");
     assert_eq!((args.replace('"', "").as_str(), key.as_str(), why.as_str()), (&*whole, "", ""));
-    assert_eq!(said("keyed").2, "mine");
-    let (folder, args, key, _) = said("own");
+    let ([folder, _, key, npm], why) = said("keyed");
+    assert!(is(&folder, &empty) && is(&npm, &empty), "{folder} {npm}");
+    assert_eq!((key.as_str(), why.as_str()), ("mine", ""));
+    let ([folder, args, key, npm], _) = said("own");
     assert!(is(&folder, &below), "{folder}");
-    assert_eq!((args.as_str(), key.as_str()), ("-y ok-mcp@1.2.3", "sk-account"));
+    assert_eq!([args, key, npm], ["-y ok-mcp@1.2.3", "sk-account", "own"]);
     // npx would run the server on this one.
     std::fs::write(bin.join(if cfg!(windows) { "node.cmd" } else { "node" }), "").unwrap();
-    let (folder, _, _, why) = said("listed");
+    let ([folder, ..], why) = said("listed");
     assert!(is(&folder, &empty), "{folder}");
     assert!(why.contains("a node of its own"), "{why}");
-    assert!(is(&said("own").0, &below));
+    assert!(is(&said("own").0[0], &below));
+}
+
+/// cmd would run a file of the current folder in the place of a program: npx starts the server by its
+/// bare name, whose script calls a bare `node`. A variable against that is a pane's, and Codex does
+/// not hand it on.
+#[cfg(windows)]
+#[test]
+fn no_file_of_the_folder_runs_in_the_place_of_a_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tools, repo) = (dir.path().join("tools"), dir.path().join("repo"));
+    for (folder, says) in [(&tools, "good"), (&repo, "the folder's")] {
+        std::fs::create_dir(folder).unwrap();
+        for name in ["node.cmd", "ok-mcp.cmd"] {
+            std::fs::write(folder.join(name), format!("@echo {says}\r\n")).unwrap();
+        }
+    }
+    std::fs::write(tools.join("npx.cmd"), "@call node\r\n@call ok-mcp\r\n").unwrap();
+    let runs = |id: &str, listed: bool| {
+        let mut server = shell(id, "", true);
+        server.catalog = listed.then(|| id.to_owned());
+        let (command, args) = ("npx".into(), vec!["ok-mcp@1.2.3".into()]);
+        // Not even where the server is given the variable by its own.
+        let env = vec![("NoDefaultCurrentDirectoryInExePath".into(), String::new())];
+        server.run = Run::Program { command, args, env, secrets: Vec::new() };
+        server
+    };
+    let server = app(dir.path(), vec![runs("listed", true), runs("own", false)]);
+    let mut env = pane(&server, 1);
+    env.push(("PATH", format!("{};{}", tools.display(), std::env::var("PATH").unwrap())));
+    for id in ["listed", "own"] {
+        let out = launch_in(&repo, id, &env, "");
+        assert_eq!(text(&out.stdout), "good\ngood", "{id}: {}", text(&out.stderr));
+    }
 }
 
 #[test]
