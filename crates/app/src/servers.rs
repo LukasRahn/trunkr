@@ -271,13 +271,25 @@ impl Server {
 
     /// Ends what there is of a connection. From here on it is `link`.
     fn end(&mut self, link: Link) {
+        self.end_for_another(link);
+        lock(&self.second).end();
+    }
+
+    /// The same before another try to connect, but for a second connection that still stands: while
+    /// there is a step it stays, as the server would end that with it.
+    fn end_for_another(&mut self, link: Link) {
         if let Some(attempt) = self.attempt.take() {
             attempt.stop.store(true, Ordering::SeqCst);
         }
         if let Some(runner) = lock(&self.line).take() {
             runner.close();
         }
-        lock(&self.second).end();
+        let mut second = lock(&self.second);
+        let stands = matches!(&*second, Second::On(runner) if runner.ended().is_none());
+        if !(stands && self.steps.any()) {
+            second.end();
+        }
+        drop(second);
         self.files.end();
         self.link = link;
     }
@@ -336,11 +348,15 @@ impl Server {
             return ended.is_some();
         }
         let since = *self.idle.get_or_insert(now);
-        let waits = matches!(self.link, Link::On | Link::Retry { .. });
-        if waits && now.duration_since(since) >= IDLE {
+        if now.duration_since(since) < IDLE {
+            return ended.is_some();
+        }
+        if matches!(self.link, Link::On | Link::Retry { .. }) {
             self.end(Link::Off);
             return true;
         }
+        // Where the first one did not come back, the second may have stayed for a step.
+        lock(&self.second).end();
         ended.is_some()
     }
 }
@@ -863,9 +879,9 @@ fn start(id: &str, by_hand: Option<Prompter>, unseen: bool, cx: &mut App) {
     let made = main.update(cx, |ws, _, _| ws.server_start(&p, &loop_command(), prompter));
     let made = made.unwrap_or_else(|_| Err("The main window is closed".into()));
     let ssh = on(id, cx, |server| {
-        server.end(Link::Connecting);
+        server.end_for_another(Link::Connecting);
         server.attempt = Some(attempt.clone());
-        made.map_err(|why| server.end(Link::Failed(why))).ok()
+        made.map_err(|why| server.end_for_another(Link::Failed(why))).ok()
     });
     changed(cx);
     let Some(ssh) = ssh else { return };
@@ -1291,6 +1307,47 @@ mod tests {
         // Without one that comes up by itself, the first line takes it.
         *lock(&server.second) = Second::Never;
         assert!(run(&Call::new(&["--version"], "/", &HOOKS)).is_ok());
+    }
+
+    /// The first connection dropped alone, and the app's own next try ended the second one with the
+    /// push on it.
+    #[test]
+    fn another_try_leaves_a_step_on_the_second_connection_alone() {
+        use trunkr_git::run::HOOKS;
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(second) = runner(tmp.path()).map(Arc::new) else { return };
+        let answers = || {
+            let out = second.run(&Request {
+                program: Program::Git,
+                args: &["--version"],
+                folder: "/",
+                env: &[],
+                stdin: None,
+                limit: LONG,
+                max_out: 1000,
+                tail: false,
+                cancelled: &|| false,
+                begins: &|| {},
+            });
+            out.is_ok()
+        };
+        let (mut server, now) = (server(), Instant::now());
+        server.dropped(&ended(DROP), now);
+        *lock(&server.second) = Second::On(second.clone());
+        let step = server.steps.begin(&Call::new(&["push"], "/srv/shop", &HOOKS));
+        server.end_for_another(Link::Connecting);
+        server.end_for_another(Link::Failed("No".into()));
+        assert!(answers(), "the push is cut off");
+        // Once it is over and nothing needs the server, it goes, whatever became of the try.
+        drop(step);
+        assert!(!server.look(false, now) && answers());
+        assert!(!server.look(false, now + IDLE) && !answers());
+        assert_eq!(server.link, Link::Failed("No".into()));
+        // A login that failed once gets its chance again, step or not.
+        let _step = server.steps.begin(&Call::new(&["push"], "/srv/shop", &HOOKS));
+        *lock(&server.second) = Second::Never;
+        server.end_for_another(Link::Connecting);
+        assert!(matches!(*lock(&server.second), Second::Off));
     }
 
     /// However a profile spells where it leads: also as an address, whose `//` no key can have.

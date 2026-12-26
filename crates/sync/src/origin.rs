@@ -338,14 +338,22 @@ impl Origins {
     }
 
     /// A sync for `account` turned `before` into `after`: what it brought in is that account's,
-    /// and the marks of entries gone from `after` are dropped.
+    /// and the marks of entries it dropped are gone. One that `before` had not either is
+    /// [`Origins::prune`]'s: it may be back in the config since ([`Origins::mark_again`]).
     pub fn record(&self, before: &Config, after: &Config, account: &str) {
         let me = Value::from(account_key(account));
         let mut marks = self.lock();
         let mut unseen = self.unseen.lock().unwrap_or_else(|e| e.into_inner());
         let was = marks.clone();
         if !self.keep_gone {
-            drop_gone(&mut marks, after, &[]);
+            let mut unsaid = Vec::new();
+            for l in TRACKED.into_iter().filter(|&l| l != THEMES) {
+                let had = keys(before, l);
+                let of = marks.get(l).and_then(Value::as_object).into_iter().flat_map(Map::keys);
+                let lacked = of.filter(|k| !had.contains(&k.as_str()) && !held(&unseen, l, k));
+                unsaid.extend(lacked.map(|k| (l, k.clone())));
+            }
+            drop_gone(&mut marks, after, &unsaid);
         }
         for l in TRACKED {
             let had = keys(before, l);
@@ -383,6 +391,29 @@ impl Origins {
         if *marks != was {
             self.save(&mut marks);
         }
+    }
+
+    /// The marks that the entries `ids` of list `l` have, for [`Origins::mark_again`].
+    pub fn marks(&self, l: &str, ids: &[String]) -> Map<String, Value> {
+        let marks = self.lock();
+        let of = marks.get(l).and_then(Value::as_object).into_iter().flatten();
+        of.filter(|(k, _)| ids.contains(k)).map(|(k, a)| (k.clone(), a.clone())).collect()
+    }
+
+    /// Entries of list `l` that were taken out of the config come back into it (an Undo) with the
+    /// marks `of` they had: an Undo is no "Keep". One a sync brought back meanwhile has a newer mark.
+    pub fn mark_again(&self, l: &str, of: &Map<String, Value>) {
+        if of.is_empty() {
+            return;
+        }
+        let mut marks = self.lock();
+        let now = marks.entry(l).or_insert_with(|| Value::Object(Map::new()));
+        if let Some(now) = now.as_object_mut() {
+            for (k, account) in of {
+                now.entry(k.clone()).or_insert_with(|| account.clone());
+            }
+        }
+        self.save(&mut marks);
     }
 
     /// `entries` are `account`'s from now on.
@@ -493,6 +524,31 @@ mod tests {
         assert_eq!(o.foreign(&one, B, None, &[]), [("workspaces", "w".to_string())]);
         // A sync's write that drops an entry drops its mark too.
         o.record(&one, &empty, A);
+        assert!(o.foreign(&one, B, None, &[]).is_empty());
+    }
+
+    /// An Undo of the removal brings an entry back with its mark, and a round that began while it was
+    /// gone does not take the mark again.
+    #[test]
+    fn an_entry_an_undo_brings_back_is_still_the_other_accounts() {
+        let o = Origins::default();
+        let empty = cfg(json!({"workspaces": []}));
+        let one = cfg(json!({"workspaces": [{"id": "w"}]}));
+        o.record(&empty, &one, A);
+        o.prune(&one);
+        let ids = ["w".to_string(), "mine".to_string()];
+        let marks = o.marks("workspaces", &ids);
+        o.prune(&empty);
+        assert!(o.foreign(&one, B, None, &[]).is_empty());
+        o.mark_again("workspaces", &marks);
+        o.record(&empty, &empty, B);
+        o.prune(&one);
+        assert_eq!(o.foreign(&one, B, None, &[]), [("workspaces", "w".to_string())]);
+        assert!(!o.brought_by_other("workspaces", "mine", B));
+        // B's own sync brought it back first.
+        o.prune(&empty);
+        o.record(&empty, &one, B);
+        o.mark_again("workspaces", &marks);
         assert!(o.foreign(&one, B, None, &[]).is_empty());
     }
 

@@ -14,7 +14,7 @@ use super::rows::{
     Line, card, heading, icheck, irow, irow_with, label_block, off_while, seg, spot,
 };
 use super::{SettingsPanel, set_setting, setting, setting_value};
-use crate::helpers::{Program, WHY};
+use crate::helpers::Program;
 use crate::icons::{self, icon};
 use crate::workspace::Workspace;
 
@@ -43,7 +43,7 @@ fn keep_terminals_rows(
     let gone = Program::Terminals.not_working(cx);
     let keep = off_while(gone.is_none(), keep);
     let line = match gone {
-        Some(gone) => Line::wrong(gone, WHY),
+        Some(gone) => Line::wrong_whole(gone),
         None => row_of("set-keep-terminals").desc.expect("its line").into(),
     };
     let mut rows = vec![irow_with("set-keep-terminals", Some(line), keep, t)];

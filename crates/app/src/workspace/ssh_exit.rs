@@ -210,8 +210,10 @@ impl Workspace {
         // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
         entry.ended = Some(Ended { never, edit: edit && never, ..Ended::new(reason, state) });
-        // One that connects again by itself is no news, nor is the end the user typed.
-        if !waiting && code != 0 && !self.looked_at(id, cx) {
+        // One that connects again by itself is no news, nor is the end the user typed. A pane on
+        // screen says it itself.
+        let seen = self.in_sight(id) || self.looked_at(id, cx);
+        if !waiting && code != 0 && !seen {
             match never {
                 true => self.say_never_connected(id, why, edit, cx),
                 false => self.say_disconnected(id, cx),
@@ -225,6 +227,13 @@ impl Workspace {
         };
         self.mark_ended(id, label, cx);
         cx.notify();
+    }
+
+    /// The panes on screen whose session ended say so themselves: what was said of it goes.
+    pub(super) fn ended_seen(&mut self, cx: &mut Context<Self>) {
+        let ended = self.ssh_panes.iter().filter(|(_, state)| state.ended.is_some());
+        let seen: Vec<PaneId> = ended.map(|(&id, _)| id).filter(|&id| self.in_sight(id)).collect();
+        seen.into_iter().for_each(|id| self.messages_over(id, cx));
     }
 
     /// Pane `id` connects again by itself in `delay_s`. Not tied to a window: the pane may dock back
@@ -291,10 +300,10 @@ impl Workspace {
         }
     }
 
-    /// Names the server and where its pane is: the user may never have seen that one.
+    /// Names the server and its pane: the user may never have seen that one.
     fn say_disconnected(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let title = format!("Server {} disconnected", self.server_label(id));
-        let line = self.pane_and_place(id, cx);
+        let line = self.pane_label(id, cx).to_string();
         self.say(Message::failed(title, line).pane(id).action("Reconnect", Self::again(id)), cx);
     }
 
@@ -308,7 +317,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let title = format!("Could not connect to {}", self.server_label(id));
-        let line = why.unwrap_or_else(|| self.pane_and_place(id, cx));
+        let line = why.unwrap_or_else(|| self.pane_label(id, cx).to_string());
         let mut said = Message::failed(title, line).pane(id).action(TRY_AGAIN, Self::again(id));
         if edit {
             said = said
@@ -320,11 +329,6 @@ impl Workspace {
     fn server_label(&self, id: PaneId) -> String {
         let label = self.panes.get(&id).and_then(|p| p.ssh_label.clone());
         visible_name(&label.unwrap_or_default())
-    }
-
-    fn pane_and_place(&self, id: PaneId, cx: &App) -> String {
-        let (name, place) = (self.pane_label(id, cx).to_string(), self.place_label(id, cx));
-        if name == place { name } else { format!("{name} in {place}") }
     }
 
     /// Pane `id`'s own button: Git and Files come back with it.
@@ -864,13 +868,12 @@ mod tests {
             })
         };
         let none: Vec<String> = Vec::new();
+        assert_eq!(ends(false, 255, cx), none, "the pane is on screen and says it");
+        // Home lies over it.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
         assert_eq!(ends(true, 255, cx), none, "it reconnects");
         assert_eq!(ends(false, 0, cx), none, "the user logged out");
         assert_eq!(ends(false, 255, cx), ["Server build disconnected"], "which one is not said");
-        // In front of the user, whose pane says it.
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        assert_eq!(ends(false, 255, cx), none, "the pane looked at");
     }
 
     /// A pane on the server of profile "a", which ended with `tail` on its screen.
@@ -907,6 +910,8 @@ mod tests {
     #[gpui::test]
     fn a_server_that_never_let_one_in_is_not_called_disconnected(cx: &mut gpui::TestAppContext) {
         let (view, cx) = setup(cx);
+        // Home lies over the pane, which says it itself otherwise.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
         let said = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).messages());
         let labels = |look: &super::EndedLook| {
             look.buttons.iter().map(|(_, label)| *label).collect::<Vec<_>>()

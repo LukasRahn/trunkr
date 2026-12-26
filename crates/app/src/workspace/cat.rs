@@ -225,6 +225,9 @@ impl CatView {
         let (gaps, agents, covered) = workspace.read(cx).cat_world(cx);
         let at = self.room.get();
         let (left, right) = (f32::from(at.left()), f32::from(at.right()));
+        // A message in the title bar has its place there first.
+        let line = workspace.read(cx).messages.line_at().get();
+        let right = if line.is_empty() { right } else { right.min(f32::from(line.left()) - 8.0) };
         let room = (right > left).then_some((left, right));
         let still = covered || !window.is_window_active() || !motion::moving(cx);
         let keys = std::mem::take(&mut self.keys);
@@ -523,8 +526,8 @@ mod tests {
         let (ws, cx) = window(cx);
         let room = cx.update(|_, cx| ws.read(cx).cat_room().get());
         let search = cx.debug_bounds("search-pill").expect("drawn");
-        let tools = cx.debug_bounds("tools-btn").expect("drawn");
-        assert!(room.left() >= search.right() && room.right() <= tools.left(), "{room:?}");
+        let bell = cx.debug_bounds("tool-bell").expect("drawn");
+        assert!(room.left() >= search.right() && room.right() <= bell.left(), "{room:?}");
         let view = view_of(&ws, cx);
         for _ in 0..600 {
             later(0.034, cx);

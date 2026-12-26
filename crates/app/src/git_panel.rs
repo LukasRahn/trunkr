@@ -95,6 +95,8 @@ const KEPT: usize = 12;
 /// What took longer is not said at the press any more, as the hand is somewhere else by then, but
 /// under the branch.
 const QUICK_MS: u64 = 3000;
+/// How long what a commit or the pull request's button did is said in its place.
+const SAID_FOR: Duration = Duration::from_secs(5);
 
 /// What git's side says of a job the user ended.
 const CANCELLED: &str = "Cancelled";
@@ -318,6 +320,8 @@ pub struct GitPanel {
     wanted: Option<(Wanted, bool)>,
     /// The branch list, while it is open.
     branches: Option<(Entity<BranchList>, Option<FocusHandle>, Subscription)>,
+    /// What a commit or the pull request's button did, where that button was, for a while.
+    said: Option<(SharedString, Task<()>)>,
     /// The branch's name, which has the list: Tab goes on from there.
     name_focus: FocusHandle,
     /// A commit was made: with nothing left the message goes, and the keyboard back to the panes.
@@ -450,6 +454,7 @@ impl GitPanel {
             wants_keys: false,
             wanted: None,
             branches: None,
+            said: None,
             name_focus: cx.focus_handle().tab_stop(true),
             committed: false,
             commit_at: Rc::default(),
@@ -1141,6 +1146,26 @@ impl GitPanel {
         self.doc.update(cx, |doc, cx| doc.keep_card(cx));
     }
 
+    /// Says `said` in the tab for a while, where what was pressed for it stood. It is no flash: the
+    /// button is gone, and what asked before it was a dialog over the panes.
+    fn say_in_place(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAID_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.said = None;
+                cx.notify();
+            });
+        });
+        self.said = Some((said.into(), over));
+        cx.notify();
+    }
+
+    fn render_said(&self, t: &ChromeTheme) -> Option<Div> {
+        let (said, _) = self.said.as_ref()?;
+        let line = cut_text("git-said", said.clone()).text_color(hsla(t.text_dim));
+        Some(div().debug_selector(|| "git-said".into()).min_w(px(0.0)).child(line))
+    }
+
     /// Says that a job begun at `began` worked: at the press while that was just now, later under
     /// the branch, and as a message where nobody sees the tab.
     fn worked(
@@ -1302,6 +1327,11 @@ impl GitPanel {
         above.chain(open.rows.iter().map(row)).collect()
     }
 
+    /// What a commit or the pull request's button said in the tab, while it says it.
+    pub(crate) fn said(&self) -> Option<String> {
+        self.said.as_ref().map(|(said, _)| said.to_string())
+    }
+
     /// What the part "Pull request" shows, line by line, and the log that is open.
     pub(crate) fn pull_says(&self, cx: &App) -> (Vec<String>, Option<Vec<String>>) {
         (self.pulls.read(cx).says(), self.log.read(cx).says())
@@ -1430,8 +1460,11 @@ impl Render for GitPanel {
                 };
                 window.defer(cx, move |window, cx| window.focus(&own, cx));
             }
+            let said = self.render_said(&t);
+            let said = said.map(|said| said.px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_MD)));
             return body
                 .children(self.render_stale(open, &t))
+                .children(said)
                 .child(div().flex_1().min_h(px(0.0)).child(view))
                 .children(self.render_branches(cx));
         }
@@ -1449,7 +1482,7 @@ impl Render for GitPanel {
         if field {
             body = body.child(self.render_commit(open, &t, cx));
         } else {
-            body = body.children(self.render_next_alone(open, cx));
+            body = body.children(self.render_next_alone(open, &t, cx));
         }
         if self.wants_keys && field {
             self.wants_keys = false;

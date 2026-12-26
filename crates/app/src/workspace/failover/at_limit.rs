@@ -394,9 +394,11 @@ impl Workspace {
             return;
         }
         self.failover.remove(&pane);
-        if works && !told {
+        // The user who looks at the pane saw it.
+        if works && !told && !self.looked_at(pane, cx) {
             let line = format!("Limit reached. Now on {}", inside(&to));
-            self.say(Message::news(self.pane_label(pane, cx).to_string(), line).pane(pane), cx);
+            let said = Message::news(self.pane_label(pane, cx).to_string(), line);
+            self.say(said.pane(pane).brief(), cx);
         }
         cx.notify();
     }

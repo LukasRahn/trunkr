@@ -95,7 +95,7 @@ use trunkr_config::repair::Config;
 use trunkr_config::store::Saver;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::dialog::{Ends, close_question, quit_question};
+use trunkr_core::dialog::{Ends, Running, close_question, quit_question};
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
@@ -983,11 +983,12 @@ impl Workspace {
             this.note_loaded_state(cx);
             this.start_autosave(cx);
             this.tell_whats_new(cx);
+            this.tell_update(cx);
             if let Some(warning) = crate::config::load_warning(cx) {
                 this.say(Message::failed("Settings", warning), cx);
             }
             this.look_at_claudes_rules(cx);
-            this.tell_kept_running(cx);
+            this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
         }
@@ -1049,8 +1050,12 @@ impl Workspace {
         }
         // Its line also says how sync stands.
         cx.observe_global::<crate::sync::SettingsSync>(|_, cx| cx.notify()).detach();
-        // The title bar's update pill, and its card (#685).
-        cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify()).detach();
+        // The title bar's update pill with its card (#685), and the one message about it.
+        cx.observe_global::<crate::updates::Updates>(|this, cx| {
+            this.tell_update(cx);
+            cx.notify();
+        })
+        .detach();
         // The title bar's tool badges count what runs (#579), the forwards column draws each
         // one's state (#940). Only when that changes: its tick touches the global four times a
         // second.
@@ -1223,16 +1228,17 @@ impl Workspace {
         let asked = live.iter().copied().filter(ends);
         let busy: Vec<PaneId> = asked.filter(|&p| self.runs_something(p, since, cx)).collect();
         let (busy_kept, busy) = self.quit_counts(&busy, cx);
-        if kept > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
+        if kept.count() > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
             window.activate_window();
             if !self.quit.asking {
                 self.quit.asking = true;
-                self.ask_keep(kept, busy - busy_kept, &unsaved, window, cx);
+                let others = busy.count() - busy_kept.count();
+                self.ask_keep(kept, others, &unsaved, window, cx);
                 self.quit.named = unsaved;
             }
             return false;
         }
-        let ending = if end { busy } else { busy - busy_kept };
+        let ending = if end { busy } else { busy.without(busy_kept) };
         let body = self.with_pending(quit_question(ending, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
@@ -1272,12 +1278,21 @@ impl Workspace {
     /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
     /// the user says otherwise, and all of them. The terminals no tab shows (one that could not
     /// be attached to) are kept or end with the others (#809), so they count among both (#837).
-    pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
+    pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (Running, Running) {
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
-        let kept = live.iter().filter(|p| self.on_holder(**p, cx)).count() + untabbed;
-        (kept, live.len() + untabbed)
+        let untabbed = Running { terminals: untabbed, ..Running::default() };
+        let (kept, others): (Vec<PaneId>, Vec<PaneId>) =
+            live.iter().partition(|p| self.on_holder(**p, cx));
+        let kept = self.running_in(&kept, cx) + untabbed;
+        (kept, kept + self.running_in(&others, cx))
+    }
+
+    /// The agents in `panes`, and the terminals without one.
+    pub(crate) fn running_in(&self, panes: &[PaneId], cx: &gpui::App) -> Running {
+        let agents = panes.iter().filter(|&&pane| self.runs_agent(pane, cx)).count();
+        Running { agents, terminals: panes.len() - agents }
     }
 
     fn on_holder(&self, pane: PaneId, cx: &gpui::App) -> bool {
@@ -1756,6 +1771,7 @@ impl Workspace {
         // The active pane of a window the user is in: looked at.
         if window.is_window_active() {
             self.pane_seen(id, previous != id || away, cx);
+            self.ended_seen(cx);
         }
         self.activated.touch(id);
         let handle = match &view {

@@ -57,7 +57,7 @@ pub(super) struct OpenWizard {
     _events: Subscription,
 }
 
-fn saved_config(cx: &App) -> Option<Map<String, Value>> {
+pub(super) fn saved_config(cx: &App) -> Option<Map<String, Value>> {
     cx.try_global::<AppConfig>().map(|c| c.0.config.clone())
 }
 
@@ -673,7 +673,11 @@ impl Workspace {
                 &view,
                 window,
                 |this, _, event: &WizardEvent, window, cx| match event {
-                    WizardEvent::Create(c) => this.create_workspace(c, true, window, cx),
+                    WizardEvent::Create(c) => {
+                        if let Err(why) = this.create_workspace(c, true, window, cx) {
+                            flash_refused(window, cx, why);
+                        }
+                    }
                     WizardEvent::Save(s) => this.save_workspace(s, window, cx),
                     WizardEvent::Close => this.close_wizard(window, cx),
                 },
@@ -704,23 +708,24 @@ impl Workspace {
 
     /// A unique name, then the grid opens in a tab of its own; the workspace keeps the grid, and
     /// the tree too when a pane has picks of its own. `clicked`: the user's own yes (the wizard, an
-    /// agent's card), not a setting's, whose tab opens behind.
+    /// agent's card), not a setting's, whose tab opens behind. An error: nothing was made.
     pub(super) fn create_workspace(
         &mut self,
         c: &crate::wizard::Create,
         clicked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         let config = saved_config(cx).unwrap_or_default();
         // Before anything opens: there is nothing to save it in.
         if workspaces::is_full(&config) {
-            return flash_refused(window, cx, workspaces::FULL);
+            return Err(workspaces::FULL.into());
         }
         let existing = names(&config, None);
         let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
-        if let Some(why) = workspaces::validate_unique_name(&c.name, &existing, "saved tab") {
-            return flash_refused(window, cx, why);
+        let noun = "project or saved tab";
+        if let Some(why) = workspaces::validate_unique_name(&c.name, &existing, noun) {
+            return Err(why);
         }
         let id = new_id();
         // Typed in the wizard, or on an agent's card the user agreed to: they run here (#500).
@@ -777,6 +782,7 @@ impl Workspace {
         }
         self.refresh_missing(cx);
         cx.notify();
+        Ok(())
     }
 
     /// The commands are the entry's own, synced fields; all others stay as they are.
@@ -856,10 +862,15 @@ impl Workspace {
     }
 }
 
+/// The new entry `w` on `folder` as it is saved: a project it makes is called as the folder is.
+pub(super) fn named_by_folder(config: &Map<String, Value>, w: &Value, folder: &str) -> Value {
+    projects::named_by_folder(config, w, folder, &home(), cfg!(windows))
+}
+
 /// The new entry `w` on `folder` in the config, unless the list is full.
 fn add_saved(w: &Value, folder: &str, cx: &mut App) -> Result<(), &'static str> {
     let Some(config) = saved_config(cx) else { return Ok(()) };
-    let w = projects::named_by_folder(&config, w, folder, &home(), cfg!(windows));
+    let w = named_by_folder(&config, w, folder);
     let next = with_recent(projects::save_entry(&config, &w, cfg!(windows))?, folder);
     config::update(cx, |_| next);
     Ok(())
@@ -1252,7 +1263,7 @@ pub(super) mod tests {
                     cells: vec![None, None],
                     picked: Vec::new(),
                 };
-                ws.create_workspace(&create, true, window, cx);
+                assert!(ws.create_workspace(&create, true, window, cx).is_err());
                 ws.new_saved_tab(None, window, cx);
                 assert!(ws.open.wizard.is_none(), "a form nobody could save");
                 assert_eq!(ws.tabs.count(), 2, "a tab opened that is saved nowhere");
@@ -1775,7 +1786,7 @@ pub(super) mod tests {
             picked: vec![picked.replace('\n', "\r\n")],
         };
         cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.create_workspace(&create, true, window, cx))
+            view.update(cx, |ws, cx| ws.create_workspace(&create, true, window, cx)).unwrap();
         });
         cx.run_until_parked();
         let confirmed = cx.update(|_, cx| crate::config::confirmed_here(cx).to_vec());

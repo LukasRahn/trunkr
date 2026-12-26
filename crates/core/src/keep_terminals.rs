@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use crate::dialog::quit_question;
+use crate::dialog::{Running, quit_question};
 
 /// The setting's key in `settings`: never synced (a device's own processes).
 pub const KEY: &str = "keepTerminals";
@@ -37,20 +37,18 @@ impl KeepTerminals {
     }
 }
 
-/// The body of "Keep terminals running?": the `kept` terminals, then what the quit ends anyway
-/// (`others`: panes that run in no holder) and loses (`unsaved`), as "Quit Trunkr?" says it.
-pub fn keep_question(kept: usize, others: usize, unsaved: &[String]) -> String {
-    let running = if kept == 1 {
-        "1 terminal is running.".to_owned()
-    } else {
-        format!("{kept} terminals are running.")
-    };
+/// The body of "Keep terminals running?": what is `kept`, agents and terminals, then what the quit
+/// ends anyway (`others`: panes that run in no holder) and loses (`unsaved`), as "Quit Trunkr?"
+/// says it.
+pub fn keep_question(kept: Running, others: usize, unsaved: &[String]) -> String {
+    let are = if kept.count() == 1 { "is" } else { "are" };
+    let running = kept.said().map(|what| format!("{what} {are} running."));
     let others = match others {
         0 => None,
         1 => Some("1 more ends either way.".to_owned()),
         n => Some(format!("{n} more end either way.")),
     };
-    let lines = [Some(running), others, quit_question(0, unsaved)];
+    let lines = [running, others, quit_question(Running::default(), unsaved)];
     lines.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
@@ -59,6 +57,7 @@ mod tests {
     use serde_json::json;
 
     use super::{KeepTerminals, keep_question};
+    use crate::dialog::Running;
 
     #[test]
     fn a_quit_keeps_unless_the_user_chose_otherwise() {
@@ -72,12 +71,14 @@ mod tests {
     }
 
     #[test]
-    fn the_question_names_the_terminals_then_what_goes_anyway() {
-        assert_eq!(keep_question(1, 0, &[]), "1 terminal is running.");
-        assert_eq!(keep_question(3, 0, &[]), "3 terminals are running.");
-        assert_eq!(keep_question(1, 2, &[]), "1 terminal is running. 2 more end either way.");
+    fn the_question_names_what_runs_then_what_goes_anyway() {
+        let runs = |agents, terminals| Running { agents, terminals };
+        assert_eq!(keep_question(runs(0, 1), 0, &[]), "1 terminal is running.");
+        assert_eq!(keep_question(runs(2, 1), 0, &[]), "2 agents and 1 terminal are running.");
+        let more = "1 agent is running. 2 more end either way.";
+        assert_eq!(keep_question(runs(1, 0), 2, &[]), more);
         assert_eq!(
-            keep_question(2, 1, &["notes.md".into()]),
+            keep_question(runs(0, 2), 1, &["notes.md".into()]),
             "2 terminals are running. 1 more ends either way. \
              Unsaved changes in \u{201c}notes.md\u{201d} will be lost."
         );

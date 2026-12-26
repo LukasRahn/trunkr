@@ -39,8 +39,8 @@ pub enum MenuFamily {
     /// Memory's bucket lists: floating, but up to 520 px (90 % of the window at most), and a long
     /// row wraps instead of ending in "…".
     Wide,
-    /// The bell's list: floating, but up to 420 px, its labels at most [`LABEL_MAX`]. What does not
-    /// fit a line goes on in the next: nothing in it is cut.
+    /// A list of news or notes: floating, but up to 420 px, its labels at most [`LABEL_MAX`]. What
+    /// does not fit a line goes on in the next, but for a row's [`MenuItem::under`].
     List,
 }
 
@@ -79,6 +79,11 @@ pub enum MenuItem {
         checkable: bool,
         /// A state's mark before the label (#752): a coloured dot, or another shape.
         dot: Option<(MarkShape, Rgba)>,
+        /// What the row is about, as an icon before the label; the state's mark then stands at the
+        /// right end, as in a [`crate::PickerRow`].
+        lead: Option<Lead>,
+        /// A second line, faint, under the label.
+        under: Option<SharedString>,
         /// Said on hover, in place of the cut label.
         tip: Option<SharedString>,
         /// An × at the row's right end that removes what the row stands for (#583).
@@ -111,6 +116,9 @@ pub enum MenuItem {
 }
 
 pub type OnPick = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+
+/// Draws a row's icon.
+pub type Lead = Rc<dyn Fn() -> AnyElement>;
 
 /// What a submenu lists: its rows, or that they are still coming or could not be had.
 pub(crate) enum SubState {
@@ -196,6 +204,8 @@ impl MenuItem {
             current: false,
             checkable: false,
             dot: None,
+            lead: None,
+            under: None,
             tip: None,
             remove: None,
             on_select: Rc::new(on_select),
@@ -284,6 +294,22 @@ impl MenuItem {
     pub fn mark(mut self, shape: MarkShape, colour: Rgba) -> Self {
         if let MenuItem::Item { dot, .. } = &mut self {
             *dot = Some((shape, colour));
+        }
+        self
+    }
+
+    /// The icon of what the row is about, before its label.
+    pub fn lead(mut self, icon: impl Fn() -> AnyElement + 'static) -> Self {
+        if let MenuItem::Item { lead, .. } = &mut self {
+            *lead = Some(Rc::new(icon));
+        }
+        self
+    }
+
+    /// A second line under the label. Both are cut with "…" where the menu ends.
+    pub fn under(mut self, text: impl Into<SharedString>) -> Self {
+        if let MenuItem::Item { under, .. } = &mut self {
+            *under = Some(text.into());
         }
         self
     }
@@ -758,6 +784,34 @@ fn label_text(
         .into_any_element()
 }
 
+/// A label with a second line `under` it, each cut with "…"; both whole on hover.
+fn two_lines(
+    look: Look,
+    i: usize,
+    label: &SharedString,
+    under: &SharedString,
+    tip: Option<SharedString>,
+) -> AnyElement {
+    let prefix = look.prefix;
+    let line = || div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis();
+    let text = div()
+        .debug_selector(move || format!("{prefix}-label-{i}"))
+        .flex()
+        .flex_col()
+        .min_w(px(0.0))
+        .child(line().child(label.clone()))
+        .child(
+            line()
+                .debug_selector(move || format!("{prefix}-under-{i}"))
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(look.t.text_faint))
+                .child(under.clone()),
+        );
+    let id = ElementId::NamedInteger(format!("{prefix}-label").into(), i as u64);
+    let tip = tip.unwrap_or_else(|| format!("{label}\n{under}").into());
+    Tip::new(id, tip, text).flex_1().min_w(px(0.0)).into_any_element()
+}
+
 /// A row's shell: gutter (✓ when `current`), then `body`, then the right column.
 fn row_shell(
     look: Look,
@@ -852,6 +906,8 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             current,
             checkable: _,
             dot,
+            lead,
+            under,
             tip,
             remove,
             on_select,
@@ -867,30 +923,30 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             let enabled = !*disabled && !*inert;
             // In a list as large as in the sidebar.
             let mark = if look.list { 9.0 } else { 6.0 };
+            let mark = dot.map(|(shape, c)| {
+                let mark = crate::mark(shape, c, t.bg_elev, mark);
+                div().flex().flex_none().items_center().h(px(ROW_LINE)).child(mark)
+            });
+            let (before, after) = if lead.is_some() { (None, mark) } else { (mark, None) };
+            let text = match under {
+                Some(under) => two_lines(look, i, label, under, tip.clone()),
+                None => {
+                    let col = look.label_col.filter(|_| *aligned);
+                    label_text(look, i, label, meta.as_ref(), col, tip.clone())
+                }
+            };
             let body = div()
                 .flex()
                 .flex_1()
                 .min_w(px(0.0))
                 .map(|d| if look.list { d.items_start() } else { d.items_center() })
-                .when_some(*dot, |d, (shape, c)| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .h(px(ROW_LINE))
-                            .mr(px(8.0))
-                            .child(crate::mark(shape, c, t.bg_elev, mark)),
-                    )
-                })
-                .child(label_text(
-                    look,
-                    i,
-                    label,
-                    meta.as_ref(),
-                    look.label_col.filter(|_| *aligned),
-                    tip.clone(),
-                ));
+                .children(before.map(|mark| mark.mr(px(8.0))))
+                .children(lead.as_ref().map(|icon| {
+                    let icon = div().flex().flex_none().items_center().child(icon());
+                    icon.h(px(ROW_LINE)).mr(px(10.0))
+                }))
+                .child(text)
+                .children(after.map(|mark| mark.ml(px(tokens::MENU_RIGHT_GAP))));
             let hover_bg = look.hover_bg;
             let prefix = look.prefix;
             let remove = remove.clone().map(|remove| {
