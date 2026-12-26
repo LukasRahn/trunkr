@@ -164,7 +164,7 @@ pub(super) struct Messages {
     top: Cell<Option<f32>>,
     /// Which of them stands where from there down.
     column: Rc<RefCell<Column>>,
-    /// Where the bell was drawn last: its list hangs there, and it stands there over Settings too.
+    /// Where the bell was drawn last: for its list by key, and its place over Settings.
     bell_at: Rc<Cell<Bounds<Pixels>>>,
     /// When the next one goes, and what waits for that.
     timer: Option<(u64, Task<()>)>,
@@ -822,10 +822,25 @@ impl Workspace {
             .child(glyph)
             .children(badge);
         let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        let tip = bell::tip(needing.len(), longest, new);
-        let tip = bindings.labeled(&tip, KeyAction::Messages);
+        let mut tip = bell::tip(needing.len(), longest, new);
+        // Settings take the keys: the shortcut does nothing there.
+        if self.open.settings.is_none() {
+            let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+            tip = crate::resolved_bindings(config).labeled(&tip, KeyAction::Messages);
+        }
         Tip::new("tool-bell-tip", tip, button).flex_none().into_any_element()
+    }
+
+    /// The bell's list by its shortcut, where a click on it opens it.
+    pub(super) fn open_messages(
+        &mut self,
+        _: &super::OpenMessages,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bell = (self.messages.bell_at.get(), trunkr_ui::Align::Right);
+        let items = self.bell_items(cx);
+        trunkr_ui::open_dropdown_off(window, cx, MenuFamily::List, bell, items);
     }
 
     /// The bell once more over Settings, whose dim lies on the title bar: its list is in reach from
@@ -842,18 +857,6 @@ impl Workspace {
         let dimmed = ChromeTheme { ground, hover, text_dim: t.text, ..*t };
         let over = div().absolute().left(at.left()).top(at.top());
         (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed, cx)))
-    }
-
-    /// The bell's list by its shortcut, where a click on it opens it.
-    pub(super) fn open_messages(
-        &mut self,
-        _: &super::OpenMessages,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let bell = (self.messages.bell_at.get(), trunkr_ui::Align::Right);
-        let items = self.bell_items(cx);
-        trunkr_ui::open_dropdown_off(window, cx, MenuFamily::List, bell, items);
     }
 
     /// The bell's list: who needs the user now, longest wait first, then the news, which are read

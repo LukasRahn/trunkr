@@ -540,39 +540,34 @@ impl Workspace {
     }
 
     /// The jump key (#753): the agent that has waited on the user longest gets the keys; pressed
-    /// on one that waits, the next. They are those the bell lists, one at its limit too, in its
-    /// order, and an agent whose question is up gets the keys on its card. The active pane's own
-    /// card comes first. While none waits, it says so.
+    /// on one that waits, the next. They are those the bell lists, one at its limit too; one that
+    /// asks on a card goes first, and its card gets the keys. While none waits, it says so.
     pub(super) fn next_waiting(
         &mut self,
         _: &super::NextWaiting,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cards: Vec<PaneId> = self.asks.iter().map(|ask| ask.pane).collect();
+        let waits = self.needing(mono_ms(), cx).into_iter().filter(|id| !cards.contains(id));
+        let all: Vec<PaneId> = cards.iter().copied().chain(waits).collect();
+        let at = |pane: PaneId| all.iter().position(|&id| id == pane);
         let on = self.card_with_keys(window);
-        let Some(next) = self.jump_target(on, cx) else {
-            return trunkr_ui::flash(window, cx, "No agent needs you");
+        let here = on.or(Some(self.active).filter(|id| !cards.contains(id))).and_then(at);
+        let next = match here.or_else(|| self.jumped.and_then(at)) {
+            // The active pane's own card comes first.
+            _ if on.is_none() && cards.contains(&self.active) => self.active,
+            Some(at) => all[(at + 1) % all.len()],
+            None => match self.first_card().or(all.first().copied()) {
+                Some(id) => id,
+                None => return trunkr_ui::flash(window, cx, "No agent needs you"),
+            },
         };
         self.jumped = Some(next);
-        if self.has_card(next) {
+        if cards.contains(&next) {
             return self.go_to_card(next, window, cx);
         }
         self.show_pane_of(&layout::leaf_id(next), window, cx);
-    }
-
-    /// Where the jump key leads while the card of pane `on` has the keyboard, or none has.
-    pub(super) fn jump_target(&self, on: Option<PaneId>, cx: &App) -> Option<PaneId> {
-        if on.is_none() && self.has_card(self.active) {
-            return Some(self.active);
-        }
-        let mut waits = self.needing(mono_ms(), cx);
-        // A notice that counts down asks nothing, but its time runs: it comes before what waits.
-        let notices = self.asks.iter().map(|ask| ask.pane).filter(|pane| !waits.contains(pane));
-        let notices: Vec<PaneId> = notices.collect();
-        waits.splice(0..0, notices);
-        let at = |pane: PaneId| waits.iter().position(|&id| id == pane);
-        let here = at(on.unwrap_or(self.active)).or_else(|| self.jumped.and_then(at));
-        waits.get(here.map_or(0, |at| (at + 1) % waits.len())).copied()
     }
 
     /// The open pane with leaf id `leaf`.

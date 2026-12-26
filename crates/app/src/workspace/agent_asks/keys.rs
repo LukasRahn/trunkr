@@ -21,14 +21,15 @@ impl Workspace {
         self.asks.iter().find(on).map(|a| a.pane)
     }
 
-    /// Whether an agent's card of pane `pane` is up.
-    pub(in crate::workspace) fn has_card(&self, pane: PaneId) -> bool {
-        self.asks.iter().any(|a| a.pane == pane)
+    /// The card the shortcut leads to first: the active pane's, else the one that came up first.
+    pub(in crate::workspace) fn first_card(&self) -> Option<PaneId> {
+        let own = self.asks.iter().find(|a| a.pane == self.active);
+        own.or(self.asks.first()).map(|a| a.pane)
     }
 
-    /// The shortcut, on the card it leads to next. It is none of Settings'.
+    /// The shortcut, on the card it leads to. It is none of Settings'.
     pub(super) fn chord_to_card(&self, pane: PaneId, cx: &App) -> Option<String> {
-        let leads = self.open.settings.is_none() && self.jump_target(None, cx) == Some(pane);
+        let leads = self.first_card() == Some(pane) && self.open.settings.is_none();
         let bindings = leads.then(|| crate::resolved_bindings(config_of(cx)))?;
         bindings.chord(KeyAction::NextWaiting).map(str::to_owned)
     }
