@@ -511,6 +511,9 @@ impl BrowserPane {
         self.made = match () {
             // Where no page can be, `open` says why (#487).
             _ if !cfg!(page) => self.open(window, cx),
+            // A test's pages need neither X11 nor a sandbox.
+            #[cfg(all(test, page))]
+            _ if cx.has_global::<look::TestEngine>() => self.open(window, cx),
             // Behind the ways in, the pane refuses too: without the flag no page is made. Under
             // Wayland the flag is off too, and the page says why.
             _ if !Flags::this_build().browser_pane && !page_session(window) => {

@@ -1381,7 +1381,7 @@ impl Workspace {
         let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
         let named = match &ssh_label {
             Some(server) => server.clone().into(),
-            None => names::shell_name(kind, std::env::var("SHELL").ok().as_deref()),
+            None => names::shell_name(kind, || self.launcher.shell_spec(kind).file),
         };
         let shows_command = ssh_label.is_none() && kind != ShellKind::Wsl;
         view.update(cx, |view, _| view.goes_by_command(shows_command));

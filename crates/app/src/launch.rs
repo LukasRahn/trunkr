@@ -35,7 +35,7 @@ use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
-    CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
+    CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell,
     resolve_spawn_cwd, resolve_start_command, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
@@ -533,6 +533,24 @@ impl Launcher {
         command.filter(|&c| !runs(c)).map(Into::into)
     }
 
+    /// What a shell of `kind` runs here.
+    pub fn shell_spec(&self, kind: ShellKind) -> ShellSpec {
+        let shell_env = std::env::var("SHELL").ok();
+        let system_root = std::env::var("SystemRoot").ok();
+        let prompt = std::env::var("PROMPT").ok();
+        let which = |cmd: &str| self.which.get(cmd, Instant::now);
+        resolve_shell(
+            kind,
+            &ShellEnv {
+                windows: cfg!(windows),
+                shell_env: shell_env.as_deref(),
+                system_root: system_root.as_deref(),
+                prompt: prompt.as_deref(),
+                which: &which,
+            },
+        )
+    }
+
     /// Pane `id` with its own picks `pane`, outside a workspace.
     #[cfg(test)]
     pub fn launch(&self, id: PaneId, pane: &PaneLaunch) -> Launch {
@@ -543,20 +561,7 @@ impl Launcher {
     /// command: the level between the pane's and the settings'.
     pub fn launch_in(&self, id: PaneId, pane: &PaneLaunch, workspace: &PaneLaunch) -> Launch {
         let kind = spawn_shell_kind(pane.shell.as_deref(), workspace.shell.as_deref(), self.shell);
-        let shell_env = std::env::var("SHELL").ok();
-        let system_root = std::env::var("SystemRoot").ok();
-        let prompt = std::env::var("PROMPT").ok();
-        let which = |cmd: &str| self.which.get(cmd, Instant::now);
-        let shell = resolve_shell(
-            kind,
-            &ShellEnv {
-                windows: cfg!(windows),
-                shell_env: shell_env.as_deref(),
-                system_root: system_root.as_deref(),
-                prompt: prompt.as_deref(),
-                which: &which,
-            },
-        );
+        let shell = self.shell_spec(kind);
         let pane_id = layout::leaf_id(id);
         let mut env = pane_env(&pane_id, self.pulse, |id| {
             self.queues.as_ref().and_then(|(home, key)| pane_queue_dir(home, key, id))
