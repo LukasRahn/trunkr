@@ -359,8 +359,7 @@ pub struct AgentTools {
     /// The MCP library's servers (#629, flag `MCP_LIBRARY`), and what opens their keys.
     library: Library,
     open: Open,
-    /// The plugin folders of projects that do not get every server: each project, and the folder
-    /// its panes are given in place of [`AgentTools::plugin`].
+    /// The plugin folders given to panes so far: each project, and the folder of its panes.
     sets: Mutex<Vec<(Vec<String>, PathBuf)>>,
     /// The listener's name, the same for each run on the data folder (#765,
     /// `net::listen_named`): a shell that ran on in its holder calls the next run there. `None`:
@@ -369,8 +368,8 @@ pub struct AgentTools {
 }
 
 impl AgentTools {
-    /// `plugin`: the plugin's folder (absolute: Claude Code skips a relative one); `sock_dir`:
-    /// where the listener's socket goes off Windows.
+    /// `plugin`: the folder the projects' plugin folders go beside (absolute: Claude Code skips a
+    /// relative one); `sock_dir`: where the listener's socket goes off Windows.
     /// `open`: what opens a library server's stored key.
     pub fn new(plugin: PathBuf, sock_dir: PathBuf, open: Open) -> AgentTools {
         let (tx, rx) = async_channel::unbounded();
@@ -437,9 +436,8 @@ impl AgentTools {
             return false;
         }
         self.asking.unheard().new_session(id);
-        // Its project's plugin folder, which this run's start swept: the pane names it when a
-        // server was not for the project as it started, whatever it gets now.
-        let _ = self.project_plugin(project);
+        // Its project's plugin folder, which the pane names and this run's start swept.
+        let _ = self.plugin_for(project);
         true
     }
 
@@ -453,8 +451,8 @@ impl AgentTools {
     pub fn set_on(&self, on: bool) {
         let was = self.on.swap(on, Ordering::Relaxed);
         // The plugin names Trunkr's own server only while it is on (#629).
-        if was != on && matches!(self.server.get(), Some(Some(_))) {
-            self.write_plugin();
+        if was != on {
+            self.write_plugins();
         }
     }
 
@@ -463,8 +461,8 @@ impl AgentTools {
     }
 
     /// The MCP library's servers as the settings have them now (#629): the agents started from
-    /// here on get these, and a helper asking for another one starts nothing. The plugin's file
-    /// follows, once the plugin is in place.
+    /// here on get these, and a helper asking for another one starts nothing. The plugins of the
+    /// open panes follow.
     pub fn set_library(&self, mut servers: Vec<Server>) {
         mcp_sign_in::mark(self.library.sign_ins.as_deref(), &mut servers);
         let changed = {
@@ -473,8 +471,8 @@ impl AgentTools {
             *library = servers;
             changed
         };
-        if changed && matches!(self.server.get(), Some(Some(_))) {
-            self.write_plugin();
+        if changed {
+            self.write_plugins();
         }
     }
 
@@ -502,29 +500,18 @@ impl AgentTools {
         self.sets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where the projects' plugin folders are: beside the plugin's own. Each is named as the
-    /// plugin is, so a Trunkr started from a pane drops it as it drops the plugin
-    /// (`trunkr_core::agent_tools::plugin_dirs`).
+    /// Where the projects' plugin folders are. Each is named as the plugin is, so a Trunkr started
+    /// from a pane drops it (`trunkr_core::agent_tools::plugin_dirs`).
     fn sets_root(&self) -> PathBuf {
         self.plugin.with_file_name(format!("{PLUGIN_DIR}-sets"))
     }
 
-    /// The plugin folder for a pane of `project`: the plugin's own, which names every server
-    /// Claude Code is to have, unless one of them is not for this project. `None`: it could not be
-    /// written, and the pane gets no plugin.
+    /// The plugin folder for a pane of `project`, made at its first pane: it names what the project
+    /// gets and nothing else, as Claude Code connects to a server at an address without asking the
+    /// app. It goes by the project and not by the servers: it follows the library, so a Claude Code
+    /// started in an open pane has what is in there now. `None`: it could not be written, and the
+    /// pane gets no plugin.
     pub fn plugin_for(&self, project: &[String]) -> Option<PathBuf> {
-        let everything = {
-            let library = self.library.lock();
-            let mut claudes = library.iter().filter(|s| s.scope.for_agent(CLAUDE));
-            claudes.all(|s| s.scope.in_project(project))
-        };
-        if everything { Some(self.plugin.clone()) } else { self.project_plugin(project) }
-    }
-
-    /// The plugin folder that names only what `project` gets, made at its first pane. It goes by
-    /// the project and not by the servers: it follows the library, so a Claude Code started in an
-    /// open pane has what is in there now.
-    fn project_plugin(&self, project: &[String]) -> Option<PathBuf> {
         let known = |(of, dir): &(Vec<String>, PathBuf)| (of == project).then(|| dir.clone());
         if let Some(dir) = self.sets().iter().find_map(known) {
             return Some(dir);
@@ -537,7 +524,7 @@ impl AgentTools {
         let name: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
         let dir = self.sets_root().join(name).join(PLUGIN_DIR);
         install_plugin(&dir, &mcp_json)
-            .inspect_err(|e| log::warn!("agent tools: a project's plugin was not written: {e}"))
+            .inspect_err(|e| log::warn!("agent tools: the plugin was not put in place: {e}"))
             .ok()?;
         let mut sets = self.sets();
         sets.retain(|(_, d)| *d != dir);
@@ -545,9 +532,8 @@ impl AgentTools {
         Some(dir)
     }
 
-    /// The plugin's files as the switch and the library are now, each project's too; `false` when
-    /// the plugin's own could not be written.
-    fn write_plugin(&self) -> bool {
+    /// The projects' plugins as the switch and the library are now.
+    fn write_plugins(&self) {
         let known: Vec<(Vec<String>, PathBuf)> = self.sets().clone();
         for (project, dir) in known {
             let mcp_json = self.mcp_json(&self.library_for(&project, CLAUDE));
@@ -555,13 +541,6 @@ impl AgentTools {
                 log::warn!("agent tools: a project's plugin was not written: {e}");
             }
         }
-        let every: Vec<Server> = {
-            let library = self.library.lock();
-            library.iter().filter(|s| s.scope.for_agent(CLAUDE)).cloned().collect()
-        };
-        install_plugin(&self.plugin, &self.mcp_json(&every))
-            .inspect_err(|e| log::warn!("agent tools: the plugin was not put in place: {e}"))
-            .is_ok()
     }
 
     /// The requests, for the main window to answer; once.
@@ -614,9 +593,8 @@ impl AgentTools {
         }
         // What an earlier run left of its projects' plugins: a pane that ran on gets its own back.
         let _ = fs::remove_dir_all(self.sets_root());
-        if !self.write_plugin() {
-            return None;
-        }
+        // And the one folder for all projects of an earlier build, which named every server.
+        let _ = fs::remove_dir_all(&self.plugin);
         let library = (self.library.clone(), self.open.clone());
         let handler =
             handler(self.tx.clone(), self.asking.clone(), self.on.clone(), library, ANSWER_WAIT);
@@ -1187,22 +1165,21 @@ mod tests {
     #[test]
     fn the_plugin_follows_the_library_and_the_tools_switch() {
         let data = tempfile::tempdir().unwrap();
-        let plugin = data.path().join("plugin");
-        let tools = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
+        let (dir, socks) = (data.path().join(PLUGIN_DIR), data.path().join("socks"));
+        let tools = AgentTools::new(dir, socks, opener());
+        let plugin = tools.plugin_for(&[]).unwrap();
         let listed = || -> Vec<String> {
             let text = fs::read_to_string(plugin.join(".mcp.json")).unwrap();
             assert!(!text.contains("sk-1") && !text.contains("API_KEY"), "a key in the file");
             let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
             about_with_own(doc["mcpServers"].as_object().unwrap().keys().cloned().collect())
         };
-        assert!(tools.write_plugin());
         assert_eq!(listed(), [names::TOOLS_PLUGIN]);
         tools.set_library(vec![library_server("obsidian", true), library_server("off", false)]);
-        assert!(tools.write_plugin());
         assert_eq!(listed(), [names::TOOLS_PLUGIN, "obsidian"]);
         assert_eq!(tools.library().len(), 2);
         tools.set_on(false);
-        assert!(tools.write_plugin() && tools.serves());
+        assert!(tools.serves());
         assert_eq!(listed(), ["obsidian"], "Trunkr's own tools removed, the library stays");
         tools.set_library(vec![library_server("off", false)]);
         assert!(!tools.serves(), "nothing to hand a pane");
@@ -1453,11 +1430,11 @@ mod tests {
         assert_eq!(window.join().unwrap(), [6, 6]);
     }
 
-    /// A project that does not get every server has a plugin folder of its own, naming only its
-    /// servers, which follows the library as the plugin's own does; the plugin's own names every
-    /// server Claude Code is to have.
+    /// Every project has a plugin folder of its own, naming only its servers, which follows the
+    /// library: a server at an address that is limited to another project while a pane is open is
+    /// gone for the next Claude Code started there.
     #[test]
-    fn a_project_without_a_server_gets_a_plugin_folder_of_its_own() {
+    fn a_projects_plugin_folder_names_its_own_servers_and_follows_the_library() {
         let data = tempfile::tempdir().unwrap();
         let plugin = data.path().join(PLUGIN_DIR);
         let tools = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
@@ -1465,44 +1442,50 @@ mod tests {
         let (shop, docs) = (ids(&["shop", "agents"]), ids(&["docs"]));
         let mut codexs = library_server("codexs", true);
         codexs.scope.set_agent(CLAUDE, false);
-        let notes = only("notes", &["agents"]);
+        let address = |projects: Option<&[&str]>| {
+            let mut server = projects.map_or(library_server("web", true), |p| only("web", p));
+            let url = "https://mcp.example/mcp".into();
+            server.run = mcp_library::Run::Url { url, secrets: Vec::new() };
+            server
+        };
         let library =
-            vec![library_server("git", true), notes, codexs, library_server("off", false)];
+            vec![library_server("git", true), address(None), codexs, library_server("off", false)];
         tools.set_library(library);
-        assert!(tools.write_plugin());
         let listed = |dir: &Path| -> Vec<String> {
             let text = fs::read_to_string(dir.join(".mcp.json")).unwrap();
             let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
             about_with_own(doc["mcpServers"].as_object().unwrap().keys().cloned().collect())
         };
-        // Every server Claude Code is to have: the plugin's own folder.
-        assert_eq!(tools.plugin_for(&shop), Some(plugin.clone()));
-        assert_eq!(listed(&plugin), [names::TOOLS_PLUGIN, "git", "notes"]);
-        let of_docs = tools.plugin_for(&docs).unwrap();
-        assert_ne!(of_docs, plugin);
+        let (of_shop, of_docs) =
+            (tools.plugin_for(&shop).unwrap(), tools.plugin_for(&docs).unwrap());
+        assert_ne!(of_docs, of_shop);
         assert_eq!(of_docs.file_name().unwrap(), PLUGIN_DIR, "named so that a child drops it");
-        assert_eq!(listed(&of_docs), [names::TOOLS_PLUGIN, "git"]);
         assert!(of_docs.join(".claude-plugin/plugin.json").is_file());
+        for dir in [&of_shop, &of_docs] {
+            assert_eq!(listed(dir), [names::TOOLS_PLUGIN, "git", "web"]);
+        }
         // The same folder with another tab saved in the project since, and one of its own for a
         // tab outside every project.
         assert_eq!(tools.plugin_for(&ids(&["docs", "more"])), Some(of_docs.clone()));
         let loose = tools.plugin_for(&[]).unwrap();
-        assert!(loose != of_docs && loose != plugin);
+        assert!(loose != of_docs && loose != of_shop);
         let names_of = |servers: Vec<Server>| servers.into_iter().map(|s| s.id).collect::<Vec<_>>();
-        assert_eq!(names_of(tools.library_for(&shop, "codex")), ["git", "notes", "codexs", "off"]);
+        assert_eq!(names_of(tools.library_for(&shop, "codex")), ["git", "web", "codexs", "off"]);
+        // The address for the shop alone, both panes open.
+        tools.set_library(vec![library_server("git", true), address(Some(&["agents"]))]);
+        assert_eq!(listed(&of_shop), [names::TOOLS_PLUGIN, "git", "web"]);
+        assert_eq!(listed(&of_docs), [names::TOOLS_PLUGIN, "git"]);
         // The library changes, the tools go: every folder follows.
         tools.set_library(vec![library_server("git", false), only("notes", &["docs"])]);
         tools.set_on(false);
-        assert!(tools.write_plugin());
-        assert_eq!(listed(&plugin), ["notes"]);
         assert_eq!(listed(&of_docs), ["notes"]);
-        assert_eq!(listed(&loose), Vec::<String>::new());
+        assert_eq!((listed(&of_shop), listed(&loose)), (Vec::new(), Vec::new()));
         // A pane is served only where something is left for it.
         assert!(tools.serves_for(&docs) && !tools.serves_for(&shop) && !tools.serves_for(&[]));
         // The next run (#765): the project's folder is where a pane that ran on names it, with
         // everything given to the project since.
         let next = AgentTools::new(plugin, data.path().join("socks"), opener());
-        assert_eq!(next.project_plugin(&docs), Some(of_docs));
+        assert_eq!(next.plugin_for(&docs), Some(of_docs));
     }
 
     /// Trunkr's own entry from before the rename is replaced by the same click, and a server of
