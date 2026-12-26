@@ -166,18 +166,46 @@ pub fn note_session(root: &Path, pane_id: &str, session: Option<&str>) {
 
 /// The next prompt out of the pane's folder `dir`, for its agent. Its file goes before the prompt is
 /// handed over: one that stayed would be delivered again at the next Stop, for good, which is worse
-/// than a prompt lost.
+/// than a prompt lost. Of two hooks at the same moment one alone gets it.
 pub(crate) fn take(dir: &Path) -> Option<String> {
     for name in names_in(dir) {
-        let file = dir.join(name);
-        let Ok(text) = fs::read(&file) else { continue };
-        fs::remove_file(&file).ok()?;
+        let Some(text) = claim(&dir.join(name))? else { continue };
         let text = String::from_utf8_lossy(&text);
         if !text.chars().all(js_space) {
             return Some(text.into_owned());
         }
     }
     None
+}
+
+/// A prompt's bytes, its file deleted: `Some(None)` for one that cannot be read, `None` for one that
+/// cannot be deleted.
+#[cfg(unix)]
+fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
+    let Ok(text) = fs::read(file) else { return Some(None) };
+    fs::remove_file(file).ok().map(|()| Some(text))
+}
+
+/// The same on Windows, where two that delete a file at once are both told that they did: here only
+/// one can open it to delete it, which happens as it is closed. The app may read it meanwhile.
+#[cfg(windows)]
+fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ,
+    };
+    let mut open = fs::OpenOptions::new();
+    open.access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ);
+    match open.custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(file) {
+        Ok(mut file) => {
+            let mut text = Vec::new();
+            file.read_to_end(&mut text).ok().map(|_| Some(text))
+        }
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => None,
+        Err(_) => Some(None),
+    }
 }
 
 /// Whether `session` is the one the pane with the folder `dir` is in ([`note_session`]). While the app
@@ -246,6 +274,25 @@ mod tests {
         let long = "a".repeat(65);
         for bad in ["", "..", "a/b", "a\\b", "a.b", long.as_str()] {
             assert_eq!(pane_dir(root, bad), None, "{bad}");
+        }
+    }
+
+    /// Every event has a process of its own, and two can come at the same moment.
+    #[test]
+    fn a_prompt_is_handed_over_once() {
+        let root = tempfile::tempdir().unwrap();
+        for _ in 0..50 {
+            enqueue(root.path(), "p1", "run the tests").unwrap();
+            let (dir, start) = (root.path().join("p1"), std::sync::Barrier::new(4));
+            let took = || {
+                start.wait();
+                take(&dir)
+            };
+            let took: Vec<_> = std::thread::scope(|s| {
+                let hooks = [(); 4].map(|()| s.spawn(took));
+                hooks.into_iter().filter_map(|hook| hook.join().unwrap()).collect()
+            });
+            assert_eq!(took, ["run the tests"]);
         }
     }
 
