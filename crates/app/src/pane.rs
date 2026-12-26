@@ -2719,6 +2719,7 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.composing = None;
         if !text.is_empty() {
+            trunkr_ui::typed_now(cx);
             self.restart_blink();
             self.note_typed(text.as_bytes());
             self.terminal.input(text.as_bytes());
@@ -2738,6 +2739,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.composing = (!text.is_empty()).then(|| text.to_owned());
+        trunkr_ui::typed_now(cx);
         cx.notify();
     }
 

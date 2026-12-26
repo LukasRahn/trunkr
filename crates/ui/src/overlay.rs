@@ -128,6 +128,26 @@ pub struct OverlayHost {
     _subscriptions: Vec<Subscription>,
 }
 
+/// When the user last typed in any window of the app.
+struct LastTyped(Instant);
+
+impl Global for LastTyped {}
+
+/// How long after a key a question that comes unbidden leaves the keyboard alone.
+pub const QUIET: Duration = Duration::from_secs(1);
+
+/// The user types where no key comes by here (an IME's text, a web page).
+pub fn typed_now(cx: &mut App) {
+    let now = cx.background_executor().now();
+    cx.set_global(LastTyped(now));
+}
+
+/// How much of [`QUIET`] is left, while the user types.
+pub(crate) fn types_for(cx: &App) -> Option<Duration> {
+    let since = cx.background_executor().now().duration_since(cx.try_global::<LastTyped>()?.0);
+    QUIET.checked_sub(since).filter(|left| !left.is_zero())
+}
+
 impl OverlayHost {
     /// Creates the window's layer. Call once from the root view's constructor and render the
     /// returned entity as the root's last child.
@@ -436,10 +456,11 @@ impl OverlayHost {
     pub(crate) fn intercept_keys(cx: &mut App) {
         cx.intercept_keystrokes(|e, window, cx| {
             let modifier = ["shift", "control", "alt", "platform", "function"];
-            if !modifier.contains(&e.keystroke.key.as_str())
-                && let Some(host) = OverlayHost::for_window(window, cx)
-            {
-                host.update(cx, |h, _| h.last_press = None);
+            if !modifier.contains(&e.keystroke.key.as_str()) {
+                typed_now(cx);
+                if let Some(host) = OverlayHost::for_window(window, cx) {
+                    host.update(cx, |h, _| h.last_press = None);
+                }
             }
             if Self::escape_closes_menu(&e.keystroke, window, cx) {
                 cx.stop_propagation();
