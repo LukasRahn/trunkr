@@ -612,6 +612,26 @@ impl Workspace {
             .and_then(session_rgba)
     }
 
+    /// The menu key, Shift+F10: the menu of the pane with the keyboard, where its button is. In a
+    /// list it is the list's own key.
+    pub(super) fn open_pane_menu(
+        &mut self,
+        _: &super::OpenPaneMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let beside = self.open.settings.is_some()
+            || self.list_has_keys(window).is_some()
+            || self.side.has_keys(window, cx);
+        if beside || !self.panes_in_front() || !self.on_screen.contains(&self.active) {
+            return cx.propagate();
+        }
+        let Some(spot) = self.drags.pane_bounds.get(&self.active) else { return };
+        let (card, high) = (spot.bounds.get(), px(crate::theme::frame(cx).header_h));
+        let at = gpui::point(card.right() - high * 2.0, card.top() + high);
+        self.open_header_menu(self.active, at, window, cx);
+    }
+
     /// The pane's menu, under its More button or at a right-click on its header
     /// (`showColorMenu`).
     pub(super) fn open_header_menu(

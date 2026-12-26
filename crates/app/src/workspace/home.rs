@@ -8,9 +8,9 @@
 //! the search and the keys are `trunkr_core::home`; this file draws them and does what a row asks.
 //! Adding a project and the picker belong to other views: Home asks for them with their actions.
 //!
-//! The page holds the keyboard, not the search: the first printable key moves into the search with
-//! its character, the arrows move the selection (←/→ in the search only once the user has moved
-//! it), Enter opens, Esc clears.
+//! The search has the keyboard: the arrows move the selection from there (←/→ only once the user has
+//! moved it), Enter opens, Esc clears and then goes back to what Home covers. Tab goes on to the
+//! actions and the lists, and what is typed there still goes into the search.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -32,9 +32,9 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, HoverLook, MenuFamily, MenuItem, ScrollArea, TextFieldEvent,
-    TextInput, Tip, chrome, cut_text, hovering, hsla, menu_anchor, open_dropdown, open_menu,
-    ui_font,
+    Align, Button, ButtonVariant, HoverLook, MenuFamily, MenuItem, Pressed, ScrollArea,
+    TextFieldEvent, TextInput, Tip, chrome, cut_text, focus_visible, hovering, hsla, menu_anchor,
+    open_dropdown, open_menu, pressable, row_ring, tabbing_in, ui_font,
 };
 
 use super::sidebar::{BUTTON, ROW, row_button, swap};
@@ -129,6 +129,9 @@ struct Lists {
 pub(super) struct Home {
     focus: FocusHandle,
     search: Entity<TextInput>,
+    /// The first step's button, and the two lists.
+    first: FocusHandle,
+    list: FocusHandle,
     workspace: WeakEntity<Workspace>,
     sel: Option<Selection>,
     /// The selection moved since the user last typed: until then ←/→ in the search move its caret.
@@ -151,6 +154,7 @@ pub(super) struct Home {
     _probe: Task<()>,
     _search: Subscription,
     _activity: Subscription,
+    _to_parts: [Subscription; 2],
 }
 
 impl Home {
@@ -172,9 +176,25 @@ impl Home {
         });
         // A read of the calendar's days ended (#677).
         let activity = cx.observe_global::<calendar::Activity>(|_, cx| cx.notify());
+        let [focus, list] = [cx.focus_handle(), cx.focus_handle().tab_stop(true)];
+        // What had the keyboard in the page is gone: on in its search.
+        let to_search = cx.on_focus(&focus, window, |this, window, cx| {
+            let ws = this.workspace.upgrade();
+            let starting = ws.is_some_and(|ws| ws.read(cx).on_first_step(cx));
+            window.focus(&this.keys(starting, cx), cx);
+        });
+        // Come to by key, the lists begin at their first row.
+        let to_list = cx.on_focus(&list, window, |this, window, cx| {
+            if this.sel.is_none() && window.last_input_was_keyboard() {
+                this.nav(NavKey::Down, cx);
+            }
+            cx.notify();
+        });
         Home {
-            focus: cx.focus_handle(),
+            focus,
             search,
+            first: cx.focus_handle().tab_stop(true),
+            list,
             workspace,
             sel: None,
             navigated: false,
@@ -191,21 +211,27 @@ impl Home {
             _probe: Task::ready(()),
             _search: events,
             _activity: activity,
+            _to_parts: [to_search, to_list],
         }
     }
 
     /// Home comes up: a clean search, nothing selected or picked, the folders probed again, the
     /// calendar's days read again, and the keyboard taken from the pane behind it. The window calls
-    /// it, so nothing of the window's is read here.
-    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// it, so nothing of the window's is read here. `starting`: with its first step.
+    fn show(&mut self, starting: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.sel = None;
         self.navigated = false;
         self.picked = None;
         self.probe(cx);
         calendar::refresh(cx);
-        window.focus(&self.focus, cx);
+        window.focus(&self.keys(starting, cx), cx);
         cx.notify();
+    }
+
+    /// What of it takes the keyboard: the search, or the button of its first step.
+    pub(super) fn keys(&self, starting: bool, cx: &App) -> FocusHandle {
+        if starting { self.first.clone() } else { self.search.focus_handle(cx) }
     }
 
     fn query(&self, cx: &App) -> SharedString {
@@ -381,23 +407,15 @@ impl Home {
         self.in_window(move |ws, window, cx| ws.go_to_project(&id, window, cx), window, cx);
     }
 
-    /// Esc: clears the search, else the picked day, else the selection, else hands the chords
-    /// back from the search to the page. False when there was nothing to do.
-    fn escape(&mut self, in_search: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Esc: clears the search, else the picked day, else goes back to what Home covers.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.query(cx).is_empty() {
             self.search.update(cx, |s, cx| s.set_text("", cx));
         } else if let Some(date) = self.picked {
             self.pick(date, cx);
-        } else if self.sel.is_some() {
-            self.sel = None;
-            self.navigated = false;
-            cx.notify();
-        } else if in_search {
-            window.focus(&self.focus, cx);
         } else {
-            return false;
+            self.in_window(|ws, window, cx| _ = ws.leave_home(window, cx), window, cx);
         }
-        true
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,10 +423,8 @@ impl Home {
         let k = &e.keystroke;
         let plain = !k.modifiers.modified();
         if plain && k.key == "escape" {
-            if self.escape(in_search, window, cx) {
-                cx.stop_propagation();
-            }
-            return;
+            cx.stop_propagation();
+            return self.escape(window, cx);
         }
         // The search's own keys are the field's; its arrows come through `search_arrow`.
         if in_search {
@@ -539,7 +555,7 @@ fn recents(config: &Map<String, Value>) -> Vec<String> {
 
 /// The text a key press on the page types, when it starts typing (`startsTyping`): a printable
 /// key without a chord modifier, AltGr included.
-fn typed(e: &KeyDownEvent) -> Option<&str> {
+pub(super) fn typed(e: &KeyDownEvent) -> Option<&str> {
     let k = &e.keystroke;
     let text = k.key_char.as_deref().filter(|t| !t.chars().any(char::is_control))?;
     let m = k.modifiers;
@@ -561,10 +577,29 @@ fn ask(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'st
     }
 }
 
+/// The same for what is a button.
+fn press(action: impl Action) -> impl Fn(&Pressed, &mut Window, &mut App) + 'static {
+    move |_: &Pressed, window: &mut Window, cx: &mut App| {
+        window.dispatch_action(action.boxed_clone(), cx)
+    }
+}
+
 impl Workspace {
-    /// Ctrl+Shift+H.
+    /// Ctrl+Shift+H: Home, and on it back to where the user was.
     pub(super) fn open_home(&mut self, _: &OpenHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_home(window, cx);
+        if !self.leave_home(window, cx) {
+            self.show_home(window, cx);
+        }
+    }
+
+    /// Back from Home to what it covers. False without anything under it, or not on Home.
+    fn leave_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let covers = self.tabs.count() > 0 || self.on_empty_place();
+        let leaves = self.on_home() && covers;
+        if leaves {
+            self.resume(window, cx);
+        }
+        leaves
     }
 
     /// Whether Home is the page that shows.
@@ -582,7 +617,8 @@ impl Workspace {
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A folder that came or went meanwhile: its project's row says so.
         self.refresh_missing(cx);
-        self.home.update(cx, |home, cx| home.show(window, cx));
+        let starting = starting(self, cx);
+        self.home.update(cx, |home, cx| home.show(starting, window, cx));
         self.page = Some(self.home.clone().into());
         cx.notify();
     }
@@ -621,20 +657,19 @@ impl Workspace {
     }
 }
 
-impl Focusable for Home {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let shown = self.lists(cx);
         self.sync(&shown, false);
-        let page = div()
+        // Tab goes round in the search, the actions and the lists, in this order: a group of its own
+        // among the window's stops, as each of the three is in it.
+        let page = tabbing_in(div(), "Home", &self.focus)
             .track_focus(&self.focus)
-            .key_context("Home")
+            .tab_group()
+            .tab_index(1)
+            // A press leaves the keyboard in the search.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .capture_action(cx.listener(Self::paste_search))
             .on_key_down(cx.listener(Self::key_down))
             .size_full()
@@ -666,7 +701,7 @@ impl Render for Home {
             .pl(px(MAIN_LEFT))
             .child(self.render_search(window, &t, cx))
             .children(calendar)
-            .child(self.render_columns(&shown, main_width, &t, cx));
+            .child(self.render_columns(&shown, main_width, window, &t, cx));
         let columns = div().flex().w_full().max_w(px(PAGE_MAX)).min_h(px(0.0));
         page.child(columns.child(self.render_actions(&t, cx)).child(main))
     }
@@ -688,6 +723,7 @@ impl Home {
         let tabs = self.workspace.upgrade().map_or(0, |ws| ws.read(cx).tabs.count());
         let add = Button::new("home-start", "Add project")
             .variant(ButtonVariant::Primary)
+            .focus_handle(&self.first)
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddProject), cx));
         let other = |id, label: &'static str| Button::new(id, label).variant(ButtonVariant::Ghost);
         let resume = other("home-start-resume", "Resume").on_press(
@@ -721,11 +757,13 @@ impl Home {
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
                 .child("An account is optional. It syncs your settings.")
-                .child(
+                .child(pressable(
+                    "home-sign-in",
                     crate::account_card::link("home-sign-in", "Sign in", t)
-                        .text_color(hsla(t.text_dim))
-                        .on_click(ask(crate::account_card::SignIn)),
-                )
+                        .text_color(hsla(t.text_dim)),
+                    tokens::RADIUS_XS,
+                    press(crate::account_card::SignIn),
+                ))
         });
         div()
             .debug_selector(|| "home-start".into())
@@ -769,27 +807,35 @@ impl Home {
         if tabs > 0 {
             let hint = lists::resume_hint(tabs);
             let resume = action_row("resume", icons::RELOAD, "Resume", hint, true, t);
-            let resume = resume.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.in_window(Workspace::resume, window, cx)
-            }));
-            actions = actions.child(hovering("resume", resume, action_look(t)));
+            let resume = hovering("resume", resume, action_look(t));
+            actions = actions.child(resume.on_press(
+                tokens::RADIUS_MD,
+                cx.listener(|this, _, window, cx| this.in_window(Workspace::resume, window, cx)),
+            ));
         }
-        let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
-        let add = row("add-project", icons::PLUS, "Add project", "Here or on a server")
-            .on_click(ask(AddProject));
-        let clone = row("clone", icons::BRANCH, "Clone repository", "From an address")
-            .on_click(ask(CloneRepository));
-        let terminal = row("terminal", icons::SHELL, "Empty terminal", "In your home folder")
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
-            }));
-        let ssh = row("ssh", icons::SERVER, "Connect to a server", "With SSH")
-            .on_click(ask(ConnectServer));
+        let row = |id, glyph, label, sub| {
+            hovering(id, action_row(id, glyph, label, sub, false, t), action_look(t))
+        };
+        let round = tokens::RADIUS_MD;
         let actions = actions
-            .child(hovering("add-project", add, action_look(t)))
-            .child(hovering("clone", clone, action_look(t)))
-            .child(hovering("terminal", terminal, action_look(t)))
-            .child(hovering("ssh", ssh, action_look(t)));
+            .child(
+                row("add-project", icons::PLUS, "Add project", "Here or on a server")
+                    .on_press(round, press(AddProject)),
+            )
+            .child(
+                row("clone", icons::BRANCH, "Clone repository", "From an address")
+                    .on_press(round, press(CloneRepository)),
+            )
+            .child(row("terminal", icons::SHELL, "Empty terminal", "In your home folder").on_press(
+                round,
+                cx.listener(|this, _, window, cx| {
+                    this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
+                }),
+            ))
+            .child(
+                row("ssh", icons::SERVER, "Connect to a server", "With SSH")
+                    .on_press(round, press(ConnectServer)),
+            );
         // A short window scrolls the column, with the slim bar.
         let narrow = self.width < NARROW;
         let column = actions
@@ -798,6 +844,8 @@ impl Home {
             .pl(px(if narrow { tokens::SPACE_XS } else { tokens::SPACE_LG }))
             .pr(px(if narrow { 0.0 } else { tokens::SPACE_MD }));
         div()
+            .tab_group()
+            .tab_index(1)
             .flex_none()
             .w(px(self.actions_width()))
             .min_h(px(0.0))
@@ -808,6 +856,8 @@ impl Home {
     fn render_search(&self, window: &Window, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let focused = self.search.read(cx).is_focused(window);
         div()
+            .tab_group()
+            .tab_index(0)
             .relative()
             .flex()
             .flex_none()
@@ -855,9 +905,12 @@ impl Home {
         &self,
         shown: &Lists,
         width: f32,
+        window: &Window,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
+        // The keys are in the lists, not in the search over them.
+        let keys = focus_visible(&self.list, window);
         // Nothing to list there takes no room from the projects.
         let beside = !shown.folders.is_empty() || shown.searching || shown.picked;
         let stacked = width <= STACKED_COLUMNS_WIDTH;
@@ -865,7 +918,8 @@ impl Home {
         let now = epoch_now_ms();
         let mut projects = Vec::new();
         for (ix, r) in shown.projects.iter().enumerate() {
-            projects.push(self.project_row(ix, r, now, column_width >= AGE_MIN_WIDTH, t, cx));
+            let age = lists::age(r.opened, now).filter(|_| column_width >= AGE_MIN_WIDTH);
+            projects.push(self.project_row(ix, r, age, keys, t, cx));
         }
         if projects.is_empty() {
             let note = if shown.picked {
@@ -877,7 +931,7 @@ impl Home {
         }
         let mut folders = Vec::new();
         for (ix, f) in shown.folders.iter().enumerate() {
-            folders.push(self.folder_row(ix, f, t));
+            folders.push(self.folder_row(ix, f, keys, t));
         }
         if folders.is_empty() {
             let note =
@@ -920,6 +974,7 @@ impl Home {
             folders,
         );
         div()
+            .track_focus(&self.list.clone().tab_index(2))
             .flex_1()
             .min_h(px(0.0))
             .flex()
@@ -936,8 +991,8 @@ impl Home {
         &self,
         ix: usize,
         r: &ProjectRow,
-        now: u64,
-        show_age: bool,
+        age: Option<String>,
+        keys: bool,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -952,7 +1007,6 @@ impl Home {
                 open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
         let more = Tip::new(("home-project-more-tip", ix), "More", more);
-        let age = show_age.then(|| lists::age(r.opened, now)).flatten();
         let rest = div().children(age.map(|age| small(age, t.text_faint)));
         let tags = [("open", r.open, t.text), ("hidden", r.hidden && !r.open, t.text_faint)];
         let tags = tags.into_iter().filter(|(_, on, _)| *on).map(|(text, _, c)| small(text, c));
@@ -967,7 +1021,7 @@ impl Home {
             .child(div().flex_1())
             .children(find.map(|trouble| self.find_chip(ix, &r.id, trouble, t, cx)))
             .child(swap(BUTTON, rest, more));
-        let row = item(("home-project", ix), selected, r.trouble.is_some(), t)
+        let row = item(("home-project", ix), selected, keys, r.trouble.is_some(), t)
             .debug_selector(move || format!("home-project-{ix}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_project(id.clone(), window, cx)
@@ -993,11 +1047,11 @@ impl Home {
         Tip::new(("home-project-tip", ix), tip, row).into_any_element()
     }
 
-    fn folder_row(&self, ix: usize, f: &FolderRow, t: &ChromeTheme) -> AnyElement {
+    fn folder_row(&self, ix: usize, f: &FolderRow, keys: bool, t: &ChromeTheme) -> AnyElement {
         let selected = self.sel == Some(Selection { column: Column::Folders, index: ix });
         let first = line(("home-folder-name", ix), f.label.clone(), tokens::UI_FONT_MD, t.text);
         let first = div().flex().items_center().h(px(BUTTON)).child(first);
-        let row = item(("home-folder", ix), selected, f.missing, t)
+        let row = item(("home-folder", ix), selected, keys, f.missing, t)
             .on_click(ask(OpenFolder { path: f.path.clone() }))
             .child(row_icon(icons::FOLDER, t))
             .child(body(first, ("home-folder-line", ix), f.short.clone(), t));
@@ -1066,9 +1120,16 @@ fn action_row(
         )
 }
 
-/// A list row's box: the hover fill, the keyboard selection's fill and line, and set back while
-/// its folder is missing here (full strength again under the pointer or the selection).
-fn item(id: impl Into<ElementId>, selected: bool, missing: bool, t: &ChromeTheme) -> Stateful<Div> {
+/// A list row's box: the hover fill, the keyboard selection's fill and line, a ring round it while
+/// the lists have the keyboard (`keys`), and set back while its folder is missing here (full
+/// strength again under the pointer or the selection).
+fn item(
+    id: impl Into<ElementId>,
+    selected: bool,
+    keys: bool,
+    missing: bool,
+    t: &ChromeTheme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .group(ROW)
@@ -1083,6 +1144,7 @@ fn item(id: impl Into<ElementId>, selected: bool, missing: bool, t: &ChromeTheme
         .border_1()
         .border_color(hsla(if selected { t.active_frame() } else { CLEAR }))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+        .when(selected && keys, |d| d.child(row_ring(tokens::RADIUS_SM, t)))
         .when(missing && !selected, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
 }
 

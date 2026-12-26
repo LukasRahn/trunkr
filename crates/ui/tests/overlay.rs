@@ -1732,3 +1732,133 @@ fn a_long_row_of_the_bells_list_wraps(cx: &mut TestAppContext) {
     let age = bounds(cx, "menu-right-1");
     assert!(age.center().y < bounds(cx, "menu-row-1").center().y, "{age:?}");
 }
+
+// ---- menus by key ---------------------------------------------------------------------------
+
+/// The row of the open menu ("menu") or its submenu ("submenu") that is lit is told by what Enter
+/// runs: each row notes its name.
+fn noting(ran: &Rc<RefCell<Vec<&'static str>>>, name: &'static str) -> MenuItem {
+    let ran = ran.clone();
+    MenuItem::item(name, move |_, _| ran.borrow_mut().push(name))
+}
+
+fn keys(cx: &mut VisualTestContext, strokes: &str) {
+    cx.simulate_keystrokes(strokes);
+    frame(cx);
+}
+
+/// WHEN a menu is open THEN every key is its own: the arrows go over what cannot be chosen and round
+/// the ends, a letter jumps, Enter chooses, and the window behind it gets none of them.
+#[gpui::test]
+fn an_open_menu_has_the_keyboard(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    // A changed shortcut binds every key again.
+    cx.update(|_, cx| trunkr_ui::init(cx));
+    cx.update(|_, cx| cx.bind_keys([KeyBinding::new("ctrl-w", CloseSomething, None)]));
+    let ran = Rc::default();
+    let items = |ran: &Rc<_>| {
+        vec![
+            MenuItem::Caption("Add".into()),
+            noting(ran, "Terminal"),
+            noting(ran, "Gone").disabled(),
+            MenuItem::Separator,
+            noting(ran, "Browser"),
+            noting(ran, "Server"),
+        ]
+    };
+    let at = point(px(300.0), px(100.0));
+    for (strokes, chose) in [
+        ("enter", "Terminal"),
+        ("down enter", "Browser"),
+        ("up space", "Server"),
+        ("end up up enter", "Terminal"),
+        ("s enter", "Server"),
+        ("down down down enter", "Terminal"),
+    ] {
+        open_at(cx, at, items(&ran));
+        keys(cx, strokes);
+        assert_eq!(ran.take(), [chose], "{strokes}");
+        assert!(cx.debug_bounds("menu").is_none(), "{strokes}: the menu stayed open");
+    }
+    open_at(cx, at, items(&ran));
+    keys(cx, "ctrl-w x tab");
+    assert!(cx.debug_bounds("menu").is_some(), "a key it does not know closed it");
+    let closed = |cx: &mut VisualTestContext| cx.update(|_, cx| root.read(cx).closed.get());
+    assert_eq!(closed(cx), 0, "a key reached the window behind it");
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("menu").is_none(), "Esc left it open");
+    keys(cx, "ctrl-w");
+    assert_eq!(closed(cx), 1, "the window did not get its keys back");
+}
+
+/// WHEN the mark is on a row with a submenu THEN Right goes into it, also before its rows are there,
+/// and Left and Esc go back one step.
+#[gpui::test]
+fn the_keys_go_into_a_submenu_and_back(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let at = point(px(200.0), px(100.0));
+    let picked: Rc<Cell<u32>> = Rc::default();
+    let sub = |cx: &mut VisualTestContext| cx.debug_bounds("submenu").is_some();
+    open_at(cx, at, sub_items(picked.clone()));
+    keys(cx, "down right");
+    assert!(sub(cx), "Right opened nothing");
+    keys(cx, "left");
+    assert!(!sub(cx) && cx.debug_bounds("menu").is_some(), "Left went back more than a step");
+    keys(cx, "enter");
+    keys(cx, "escape");
+    assert!(!sub(cx) && cx.debug_bounds("menu").is_some(), "Esc went back more than a step");
+    keys(cx, "right enter");
+    assert_eq!(picked.get(), 1, "Enter did not choose in the submenu");
+    assert!(cx.debug_bounds("menu").is_none(), "the menu stayed open");
+
+    let answer: Rc<RefCell<Option<SubmenuHandle>>> = Rc::default();
+    let asked = answer.clone();
+    let lazy = MenuItem::submenu_lazy("More", move |handle, _, _| {
+        asked.replace(Some(handle));
+    });
+    open_at(cx, at, vec![lazy]);
+    keys(cx, "right down enter");
+    let handle = answer.take().expect("its rows were not asked for");
+    let deep = picked.clone();
+    cx.update(|window, cx| {
+        let deep = MenuItem::item("Deep", move |_, _| deep.set(deep.get() + 1));
+        handle.ready(vec![MenuItem::Caption("Late".into()), deep], window, cx);
+    });
+    keys(cx, "enter");
+    assert_eq!(picked.get(), 2, "the keys were not at the first of the late rows");
+}
+
+/// A button that opens a menu where the pointer is, as every opener asks for it.
+struct KeyButton {
+    overlay: Entity<OverlayHost>,
+}
+
+impl Render for KeyButton {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let add = Button::new("add", "Add").on_press(|_, window, cx| {
+            open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), kinds());
+        });
+        let content =
+            div().size_full().child(div().absolute().left(px(300.0)).top(px(200.0)).child(add));
+        window_root(content, &self.overlay)
+    }
+}
+
+/// WHEN Enter presses a button that opens a menu THEN the menu hangs below the button, wherever the
+/// pointer is, and its first row is marked.
+#[gpui::test]
+fn a_menu_opened_by_enter_hangs_below_its_button(cx: &mut TestAppContext) {
+    cx.update(trunkr_ui::init);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| KeyButton { overlay: OverlayHost::install(window, cx) });
+    cx.update(|window, _| window.activate_window());
+    frame(cx);
+    cx.simulate_mouse_move(point(px(20.0), px(20.0)), None, Modifiers::none());
+    cx.update(|window, cx| window.focus_next(cx));
+    keys(cx, "enter");
+    let (menu, button) = (bounds(cx, "menu"), bounds(cx, "button:add"));
+    assert!(near(menu.left(), button.left()), "not on the button's left edge: {menu:?}");
+    assert!(near(menu.top(), button.bottom() + px(4.0)), "not just below it: {menu:?}");
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("menu").is_none(), "no row was marked");
+}

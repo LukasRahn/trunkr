@@ -55,6 +55,7 @@ pub fn focus_ring(radius: f32, border: f32, t: &ChromeTheme) -> Div {
         })
         .border(px(tokens::RING_WIDTH))
         .border_color(hsla(t.ring()))
+        .child(crate::keys::keys_are_here())
 }
 
 /// `el` as a text link: the text's colour with a line under it at 40 %, whole under the pointer.

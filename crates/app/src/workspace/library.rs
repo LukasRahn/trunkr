@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Action, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
     actions, div, prelude::*, px,
 };
@@ -38,9 +38,9 @@ use trunkr_core::mcp_library::{Entry, Server};
 use trunkr_core::mcp_registry;
 use trunkr_ui::text_input_actions::{Down, Left, Right, Up};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, FieldLook, HoverLook, MenuFamily, MenuItem, ScrollArea, Size,
-    TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, hsla, menu_anchor,
-    mono_font, open_dropdown, segmented, tabbing, ui_font,
+    Align, Button, ButtonVariant, FieldLook, HoverLook, MenuFamily, MenuItem, Pressed, ScrollArea,
+    Size, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, hsla, menu_anchor,
+    mono_font, open_dropdown, pressable, segmented, tabbing_in, ui_font,
 };
 
 pub(super) use self::items::size_of;
@@ -225,7 +225,12 @@ impl LibraryPage {
             let opts = TextFieldOptions { placeholder, ..Default::default() };
             TextField::new(opts, cx).look(FieldLook::Find)
         });
+        let focus = cx.focus_handle();
         let subscriptions = vec![
+            // Back from an entry's details, or what had the keyboard is gone: on in the search.
+            cx.on_focus(&focus, window, |page, window, cx| {
+                window.focus(&page.focus_handle(cx), cx);
+            }),
             cx.subscribe_in(&search, window, |page, _, e: &TextFieldEvent, window, cx| match e {
                 TextFieldEvent::Changed => {
                     page.limit = SHOWN;
@@ -249,7 +254,7 @@ impl LibraryPage {
             cx.observe_global::<McpTests>(|_, cx| cx.notify()),
         ];
         LibraryPage {
-            focus: cx.focus_handle(),
+            focus,
             workspace,
             part: Part::Installed,
             detail: None,
@@ -398,9 +403,20 @@ impl LibraryPage {
         }));
     }
 
-    /// Esc: back from an entry's details, else the search empties, else the page goes.
+    /// Esc: back from an entry's details, else the search empties, else the page goes. What is typed
+    /// goes into the search, wherever on the page the keyboard is.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key != "escape" || e.keystroke.modifiers.modified() {
+            let search = self.search.focus_handle(cx);
+            if self.detail.is_none()
+                && !search.is_focused(window)
+                && let Some(text) = super::home::typed(e)
+            {
+                let text = format!("{}{text}", self.search.read(cx).text(cx));
+                self.search.update(cx, |search, cx| search.set_text(&text, cx));
+                window.focus(&search, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         cx.stop_propagation();
@@ -512,16 +528,20 @@ fn set_scope(mine: &Mine, scope: Scope, cx: &mut App) {
 }
 
 impl Focusable for LibraryPage {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    /// The search, which an entry's details have none of.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.detail.is_some() { self.focus.clone() } else { self.search.focus_handle(cx) }
     }
 }
 
 impl Render for LibraryPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let (narrow, inner) = (self.width < NARROW, self.inner());
-        (self.lit, self.lost) = (self.mark(cx), Program::Tools.not_working(cx));
+        // Enter is the search's: with the keyboard on a button nothing else is marked.
+        let typing = self.search.focus_handle(cx).is_focused(window);
+        self.lit = self.mark(cx).filter(|_| typing);
+        self.lost = Program::Tools.not_working(cx);
         if self.project.is_some() && self.project_place(cx).is_none() {
             self.project = None;
         }
@@ -530,9 +550,10 @@ impl Render for LibraryPage {
             // It was removed meanwhile.
             self.detail = None;
         }
-        let page = div()
+        let page = tabbing_in(div(), "Library", &self.focus)
             .track_focus(&self.focus)
-            .key_context("Library")
+            // A press leaves the keyboard where it is: in the search.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_key_down(cx.listener(Self::key_down))
             .capture_action(cx.listener(|page, _: &Up, _, cx| page.arrow(NavKey::Up, cx)))
             .capture_action(cx.listener(|page, _: &Down, _, cx| page.arrow(NavKey::Down, cx)))
@@ -563,7 +584,7 @@ impl Render for LibraryPage {
             let area = ScrollArea::new("library-detail", &self.detail_scroll);
             let area = area.padding(0.0, tokens::SPACE_XL).child(detail);
             let page = page.child(div().flex_1().min_h(px(0.0)).child(area));
-            return tabbing(div().size_full()).child(page.children(restart(DETAIL)));
+            return page.children(restart(DETAIL));
         }
         let head = column(self.render_head(narrow, &t, cx)).flex_none();
         let body = match self.part {
@@ -573,7 +594,7 @@ impl Render for LibraryPage {
         let body = column(body);
         let area = ScrollArea::new("library", &self.scroll).padding(0.0, tokens::SPACE_XL);
         let body = div().flex_1().min_h(px(0.0)).child(area.child(body));
-        tabbing(div().size_full()).child(page.child(head).child(body).children(restart(inner)))
+        page.child(head).child(body).children(restart(inner))
     }
 }
 
@@ -697,15 +718,15 @@ impl LibraryPage {
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .bg(hsla(t.button()))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
-            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
-            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
-                page.project = None;
-                cx.notify();
-            }))
             .child(cut_text("library-project-name", format!("Project: {name}")))
             .child(div().flex_none().child("\u{d7}"));
+        let every = cx.listener(|page, _: &Pressed, _, cx| {
+            page.project = None;
+            cx.notify();
+        });
+        let chip = pressable("library-project", chip, tokens::RADIUS_XS, every);
         div().min_w(px(0.0)).max_w(px(320.0)).child(chip)
     }
 }

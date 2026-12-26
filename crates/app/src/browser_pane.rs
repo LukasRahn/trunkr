@@ -399,9 +399,15 @@ impl BrowserPane {
         let pick = pick::Picker::new(cx);
         let noted = cx.subscribe(pick.note(), |this, _, event, cx| this.note_event(event, cx));
         // The pane's own keys are its page's: they come back with the window, and once a menu or a
-        // dialog over it is gone.
+        // dialog over it is gone. They leave it with the pane's: a press on the app never reaches
+        // the page, which would keep them, and one that moves no focus lets it.
         let focus = cx.focus_handle();
         let own = cx.on_focus(&focus, window, |this, window, cx| this.keys_to_page(window, cx));
+        let gone = cx.on_blur(&focus, window, |this, window, _| {
+            if window.is_window_active() {
+                this.release_keys();
+            }
+        });
         // What a yes answers was not seen while another window was in front.
         let front = cx.observe_window_activation(window, |this, _, _| this.asking.came_back());
         // Every two seconds: which dev servers are up, for the start page and the rows, and whether
@@ -494,7 +500,7 @@ impl BrowserPane {
             fake_keys: false,
             #[cfg(test)]
             answered: Vec::new(),
-            _subscriptions: vec![submit, found, noted, focused, blurred, own, front],
+            _subscriptions: vec![submit, found, noted, focused, blurred, own, gone, front],
         };
         // The window moved: the page's own popups follow it.
         #[cfg(page)]
@@ -1459,7 +1465,7 @@ impl BrowserPane {
         has
     }
 
-    /// The keyboard back to the window, if the page has it: a click anywhere on the app.
+    /// The keyboard back to the window, if the page has it.
     pub fn release_keys(&self) {
         #[cfg(page)]
         self.each_page(|p| p.release_keys());

@@ -43,10 +43,10 @@ use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
     AddProject, AddServer, CloneRepository, ClosePane, CloseTab, ConnectServer, EvenPanes,
     FindInPane, FlipSplit, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject,
-    NewAgent, NewSavedTab, NewTab, NewWorktree, OpenBlockPane, OpenFolder, OpenHome, OpenSettings,
-    OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSetting, ShowSideTab, SplitBrowser, SplitDown,
-    SplitRight, SwitchBranch, SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar,
-    WriteCommit,
+    NewAgent, NewSavedTab, NewTab, NewWorktree, OpenBlockPane, OpenFolder, OpenHome, OpenMessages,
+    OpenSettings, OpenSsh, OpenWorkspace, RemoveWorktree, RenamePane, RenameProject, RenameTab,
+    ReopenTab, ShowPane, ShowSetting, ShowSideTab, SplitBrowser, SplitDown, SplitRight,
+    SwitchBranch, SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar, WriteCommit,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -545,6 +545,11 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "add-server" => Box::new(AddServer),
         "new-saved-tab" => Box::new(NewSavedTab),
         "hide-project" => Box::new(HideProject),
+        "rename-project" => Box::new(RenameProject),
+        "remove-worktree" => Box::new(RemoveWorktree),
+        "rename-tab" => Box::new(RenameTab),
+        "rename-pane" => Box::new(RenamePane),
+        "messages" => Box::new(OpenMessages),
         "close-tab" => Box::new(CloseTab),
         "reopen-tab" => Box::new(ReopenTab),
         "split-row" => Box::new(SplitRight),
@@ -689,6 +694,7 @@ mod tests {
             has_closed_tab: true,
             has_project: true,
             has_repo: true,
+            has_worktree: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

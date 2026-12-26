@@ -1,10 +1,7 @@
 //! The line over the changes: the branch with its list, what is to push and to pull, and the menu
 //! for what is done now and then. And what the list does: switch, make a branch, delete one.
 
-use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, SharedString, Window,
-    deferred, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Div, SharedString, Window, deferred, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::{epoch_ms, epoch_now_ms};
 use trunkr_core::home::age;
@@ -16,8 +13,9 @@ use trunkr_git::remote::{Apart, Standing, There};
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::status::RepoStatus;
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Place, Popup, PromptOptions, Tip,
-    cut_text, hsla, menu_anchor, mono_ms, motion, open_dialog, open_dropdown, prompt, rpx,
+    Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Place, Popup, Pressed, PromptOptions,
+    Tip, cut_text, hsla, menu_anchor, mono_ms, motion, open_dialog, open_dropdown, pressable,
+    prompt, rpx,
 };
 
 use super::branch_list::{BranchList, Pick};
@@ -91,7 +89,6 @@ impl GitPanel {
         let name = div()
             .id("git-branch")
             .debug_selector(|| "git-branch".into())
-            .relative()
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_XS))
@@ -99,21 +96,22 @@ impl GitPanel {
             .h(px(tokens::SIDE_ROW_H))
             .px(px(tokens::SPACE_SM))
             .rounded(rpx(tokens::RADIUS_SM))
-            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .when(listed, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(t.hover_on(if listed { t.bg_active } else { t.bg }))))
             .child(probe(&self.name_at))
             .child(cut_text("git-branch-name", head(status)).min_w(px(0.0)))
-            .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| match this.branches {
-                    Some(_) => this.close_branches(window, cx),
-                    None => this.open_branches(window, cx),
-                }),
-            );
+            .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)));
+        let name = pressable(
+            "git-branch",
+            name,
+            tokens::RADIUS_SM,
+            cx.listener(|this, _: &Pressed, window, cx| match this.branches {
+                Some(_) => this.close_branches(window, cx),
+                None => this.open_branches(window, cx),
+            }),
+        );
         let fetched = open.fetched.and_then(|at| age(epoch_ms(at), epoch_now_ms()));
         let end = match self.job().filter(|job| job.shows == Shows::Line) {
             Some(job) => Some(self.render_running(job, t, cx)),
@@ -123,14 +121,16 @@ impl GitPanel {
         let end = end.map(|end| div().flex_none().text_color(hsla(t.text_dim)).child(end));
         let more = nav_button("git-more", icons::MORE, t)
             .debug_selector(|| "git-more".into())
-            .child(menu_anchor(Align::Right))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    let items = this.more_items(cx);
-                    open_dropdown(window, cx, MenuFamily::Floating, e.position, items);
-                }),
-            );
+            .child(menu_anchor(Align::Right));
+        let more = pressable(
+            "git-more",
+            more,
+            tokens::RADIUS_SM,
+            cx.listener(|this, _: &Pressed, window, cx| {
+                let (at, items) = (window.mouse_position(), this.more_items(cx));
+                open_dropdown(window, cx, MenuFamily::Floating, at, items);
+            }),
+        );
         div()
             .flex()
             .flex_none()
@@ -149,9 +149,9 @@ impl GitPanel {
         // The changes carry their own counts.
         let count = open.changes.entries.len();
         let count = (self.part != Part::Changes && count > 0).then(|| grouped(count));
-        let part = |id: &'static str, label: &'static str, part: Part| {
+        let part = |id: &'static str, label: &'static str, part: Part, count: Option<Div>| {
             let on = self.part == part;
-            div()
+            let el = div()
                 .id(id)
                 .debug_selector(move || id.into())
                 .flex()
@@ -161,17 +161,18 @@ impl GitPanel {
                 .h(px(24.0))
                 .px(px(tokens::SPACE_SM))
                 .rounded(rpx(tokens::RADIUS_XS))
-                .cursor_pointer()
                 .text_color(hsla(if on { t.text } else { t.text_dim }))
                 .map(|d| match on {
                     true => d.bg(hsla(t.bg_active)),
                     false => d.hover(|s| s.bg(hsla(t.hover))),
                 })
                 .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_part(part, cx)))
+                .children(count);
+            let show = cx.listener(move |this, _: &Pressed, _, cx| this.show_part(part, cx));
+            pressable(id, el, tokens::RADIUS_XS, show)
         };
         let faint = |text: String| div().text_color(hsla(t.text_faint)).child(text);
-        let changes = part("git-part-changes", "Changes", Part::Changes).children(count.map(faint));
+        let changes = part("git-part-changes", "Changes", Part::Changes, count.map(faint));
         div()
             .flex()
             .flex_none()
@@ -182,8 +183,8 @@ impl GitPanel {
             .pb(px(tokens::SPACE_MD))
             .text_size(px(tokens::UI_FONT_XS))
             .child(changes)
-            .child(part("git-part-history", "History", Part::History))
-            .child(part("git-part-pull", "Pull request", Part::PullRequest))
+            .child(part("git-part-history", "History", Part::History, None))
+            .child(part("git-part-pull", "Pull request", Part::PullRequest, None))
     }
 
     /// ⟳: what is new at the remote and of the pull request. Without a remote it looks at the files
@@ -204,11 +205,13 @@ impl GitPanel {
         }
         let remote = open.standing.has_remote();
         let button =
-            nav_button("git-fetch", icons::RELOAD, t)
-                .debug_selector(|| "git-fetch".into())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if remote { this.fetch(window, cx) } else { this.refresh(cx) }
-                }));
+            nav_button("git-fetch", icons::RELOAD, t).debug_selector(|| "git-fetch".into());
+        let fetch = cx.listener(
+            move |this, _: &Pressed, window, cx| {
+                if remote { this.fetch(window, cx) } else { this.refresh(cx) }
+            },
+        );
+        let button = pressable("git-fetch", button, tokens::RADIUS_SM, fetch);
         let tip = match fetched {
             _ if !remote => "Refresh".to_owned(),
             Some(age) => format!("Refresh \u{b7} last {age}"),
@@ -254,11 +257,13 @@ impl GitPanel {
                 }
                 match branches {
                     Ok(branches) => {
+                        let inside = this.keys.focus.contains_focused(window, cx);
+                        let before = window.focused(cx).filter(|_| inside);
                         let list = cx.new(|cx| BranchList::new(branches, window, cx));
                         let heard = cx.subscribe_in(&list, window, |this, _, pick, window, cx| {
                             this.picked(pick, window, cx)
                         });
-                        this.branches = Some((list, heard));
+                        this.branches = Some((list, before, heard));
                     }
                     Err(why) => this.problem.set(why),
                 }
@@ -268,14 +273,20 @@ impl GitPanel {
         .detach();
     }
 
-    /// The keyboard goes back to the panes, unless a press took it elsewhere.
+    /// The keyboard goes back to where it was in the panel, else to the panes, unless a press took
+    /// it elsewhere.
     fn close_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((list, _)) = self.branches.take() else { return };
+        let Some((list, before, _)) = self.branches.take() else { return };
         if list.read(cx).has_focus(window, cx) {
-            let workspace = self.workspace.clone();
-            window.defer(cx, move |window, cx| {
-                let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
-            });
+            if let Some(before) = before {
+                // At once: a question about the branch that was picked takes it next.
+                window.focus(&before, cx);
+            } else {
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+                });
+            }
         }
         cx.notify();
     }
@@ -298,7 +309,7 @@ impl GitPanel {
     }
 
     pub(super) fn render_branches(&self, _: &mut Context<Self>) -> Option<AnyElement> {
-        let (list, _) = self.branches.as_ref()?;
+        let (list, ..) = self.branches.as_ref()?;
         let place = Place::Dropdown(self.name_at.get(), Align::Left);
         let popup = Popup::new(place).child(keeps_keys(div()).child(list.clone()));
         Some(deferred(popup).with_priority(1).into_any_element())

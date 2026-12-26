@@ -22,9 +22,9 @@ use trunkr_core::shell::{PaneLaunch, shell_options};
 use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    HoverLook, Hovering, IconButton, IconKind, Pressed, Problem, ScrollArea, Select, SelectEvent,
-    Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, hovering, hsla,
-    shadow, ui_font,
+    HoverLook, Hovering, IconButton, IconKind, Pressed, Problem, RowKey, ScrollArea, Select,
+    SelectEvent, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
+    focus_visible, hovering, hsla, row_ring, shadow, tabbing_in, ui_font,
 };
 use trunkr_update::status::Phase;
 
@@ -230,6 +230,8 @@ pub(super) enum SettingsEvent {
 
 pub(super) struct SettingsPanel {
     focus: FocusHandle,
+    /// The pages down the left, one Tab stop: the arrows turn them.
+    nav: FocusHandle,
     /// Where the focus was before the panel took it.
     restore: Option<WeakFocusHandle>,
     /// The page shown.
@@ -246,6 +248,8 @@ pub(super) struct SettingsPanel {
     shown_start: String,
     /// The action whose row records a new chord, while one does, and why it took the last one not.
     recording: Option<KeyAction>,
+    /// What had the keyboard before it: that row's shortcut.
+    recording_from: Option<FocusHandle>,
     refused: Option<String>,
     /// The action that just lost its chord to another one.
     emptied: Option<KeyAction>,
@@ -284,8 +288,9 @@ pub(super) struct SettingsPanel {
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
 
 impl Focusable for SettingsPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    /// The search.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
     }
 }
 
@@ -304,8 +309,6 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let restore = window.focused(cx).map(|h| h.downgrade());
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         let shells = shell_options(cfg!(windows));
         let current = setting_value(cx, "shell").and_then(Value::as_str).unwrap_or("system");
         let at = shells.iter().position(|(kind, _)| kind.as_str() == current).unwrap_or(0);
@@ -330,6 +333,7 @@ impl SettingsPanel {
                 cx,
             )
         });
+        window.focus(&search.focus_handle(cx), cx);
         let subscriptions = vec![
             cx.subscribe(&shell, |_, _, SelectEvent::Changed(i), cx| {
                 if let Some((kind, _)) = shell_options(cfg!(windows)).get(*i) {
@@ -369,8 +373,8 @@ impl SettingsPanel {
             }),
             // A recording row never outlives the window's focus: the next chord would bind unasked.
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && this.recording.take().is_some() {
-                    cx.notify();
+                if !window.is_window_active() {
+                    this.end_recording(window, cx);
                 }
             }),
             // A sign-in or -out, from here or the heartbeat. A revoked admin leaves the Admin page.
@@ -387,7 +391,8 @@ impl SettingsPanel {
             cx.observe_global::<super::agent_asks::SshLog>(|_, cx| cx.notify()),
         ];
         SettingsPanel {
-            focus,
+            focus: cx.focus_handle(),
+            nav: cx.focus_handle().tab_stop(true),
             restore,
             cat: Cat::Terminal,
             problem: Problem::default(),
@@ -398,6 +403,7 @@ impl SettingsPanel {
             start_command,
             shown_start,
             recording: None,
+            recording_from: None,
             refused: None,
             emptied: None,
             chords_before: None,
@@ -512,7 +518,8 @@ impl SettingsPanel {
         self.reveal = spot;
     }
 
-    fn nav_item(&self, cat: Cat, t: &ChromeTheme, cx: &mut Context<Self>) -> Hovering {
+    /// A page in the nav; `keys`: the nav has the keyboard.
+    fn nav_item(&self, cat: Cat, keys: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Hovering {
         let active = self.cat == cat;
         let group = SharedString::from(format!("settings-nav-{}", cat as usize));
         let id = ("settings-nav", cat as usize);
@@ -520,6 +527,7 @@ impl SettingsPanel {
             .id(id)
             .group(group.clone())
             .debug_selector(move || format!("nav-{}", cat.label()))
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -534,7 +542,8 @@ impl SettingsPanel {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_cat(cat, cx)))
             .child(icons::nav(cat.icon(), active, group, t))
             .child(div().flex_1().min_w(px(0.0)).child(cat.label()))
-            .children(nav_mark(cat, t, cx));
+            .children(nav_mark(cat, t, cx))
+            .when(active && keys, |d| d.child(row_ring(tokens::RADIUS_SM, t)));
         let look = if active {
             HoverLook::default()
         } else {
@@ -575,7 +584,13 @@ impl SettingsPanel {
 
 impl SettingsPanel {
     /// The categories down the left.
-    fn render_nav(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_nav(
+        &self,
+        narrow: bool,
+        window: &Window,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         // It scrolls: a search's results do not fit a short window.
         let mut nav = div()
             .id("settings-nav")
@@ -606,14 +621,52 @@ impl SettingsPanel {
             return nav.children(self.render_hits(&query, t, cx));
         }
         let mut group = None;
+        let keys = focus_visible(&self.nav, window);
+        let turn = cx.listener(|this, e: &KeyDownEvent, _, cx| this.nav_key(e, cx));
+        let mut pages = div()
+            .track_focus(&self.nav)
+            .on_key_down(turn)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(2.0));
         for cat in Self::cats(cx) {
             if group.is_some_and(|last| last != cat.group()) {
-                nav = nav.child(div().flex_none().h(px(tokens::SPACE_MD)));
+                pages = pages.child(div().flex_none().h(px(tokens::SPACE_MD)));
             }
             group = Some(cat.group());
-            nav = nav.child(self.nav_item(cat, t, cx));
+            pages = pages.child(self.nav_item(cat, keys, t, cx));
         }
-        nav
+        nav.child(pages)
+    }
+
+    /// The arrows, Home and End turn the pages.
+    fn nav_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let cats = Self::cats(cx);
+        let at = cats.iter().position(|cat| *cat == self.cat);
+        let key = RowKey::of(&e.keystroke);
+        let key = key.filter(|key| !matches!(key, RowKey::PageUp | RowKey::PageDown));
+        let to = key.and_then(|key| key.to(at, cats.len(), cats.len()));
+        if let Some(to) = to {
+            cx.stop_propagation();
+            self.show_cat(cats[to], cx);
+        }
+    }
+
+    /// Page Up and Page Down read on, wherever the keyboard is: a page can end in lines Tab does not
+    /// go to.
+    fn page_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let down = match RowKey::of(&e.keystroke) {
+            Some(RowKey::PageDown) => true,
+            Some(RowKey::PageUp) => false,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let (offset, view) = (self.scroll.offset(), self.scroll.bounds().size.height);
+        let content = view + self.scroll.max_offset().y;
+        let to = trunkr_ui::page(-f32::from(offset.y), view.into(), content.into(), down);
+        self.scroll.set_offset(Point::new(offset.x, px(-to)));
+        cx.notify();
     }
 
     /// What went wrong on the page is over: the next try begins.
@@ -729,14 +782,13 @@ impl SettingsPanel {
     fn with_keys(&self, card: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         card
             // While a row records, every key is the chord's: Esc and Ctrl+, too.
-            .when(self.recording.is_none(), |d| d.key_context(CONTEXT))
+            .when(self.recording.is_none(), |d| tabbing_in(d, CONTEXT, &self.focus))
             .when(self.recording.is_some(), |d| d.capture_key_down(cx.listener(Self::record_key)))
             // A press anywhere ends a recording; one on a shortcut starts that row's on release.
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                if this.recording.take().is_some() {
-                    cx.notify();
-                }
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                this.end_recording(window, cx);
             }))
+            .on_key_down(cx.listener(Self::page_key))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &AddSshProfile, window, cx| {
                 this.show_cat(Cat::Servers, cx);
@@ -773,7 +825,7 @@ impl Render for SettingsPanel {
         }
         let width = CARD_W.min(f32::from(view.width) - 32.0);
         let narrow = width < NARROW;
-        let nav = self.render_nav(narrow, &t, cx);
+        let nav = self.render_nav(narrow, window, &t, cx);
         let header = self.render_header(narrow, &t, cx);
         let content = self.render_content(narrow, &t, cx);
         let height = CARD_H.min(f32::from(view.height) - 88.0).max(0.0);
@@ -904,7 +956,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some((panel, _)) = &self.open.settings {
-            panel.update(cx, |panel, cx| window.focus(&panel.focus, cx));
+            let keys = panel.focus_handle(cx);
+            window.focus(&keys, cx);
             return;
         }
         // A page no longer listed (an admin no more, a flag off) opens as Terminal.
@@ -924,7 +977,7 @@ impl Workspace {
         });
         // A dialog whose button went meanwhile (Set up sync) gives the keys back here, or Esc would
         // no longer close Settings.
-        let keys = panel.read(cx).focus.clone();
+        let keys = panel.focus_handle(cx);
         self.overlay.update(cx, |h, _| h.set_root_focus(keys));
         let events = cx.subscribe_in(&panel, window, Self::settings_event);
         self.open.settings = Some((panel, events));
@@ -1011,7 +1064,7 @@ impl Workspace {
             // A search typed before would keep its results over the page (#610).
             panel.search.update(cx, |f, cx| f.set_text("", cx));
             panel.show_at(page, spot, cx);
-            window.focus(&panel.focus, cx);
+            window.focus(&panel.focus_handle(cx), cx);
         });
     }
 

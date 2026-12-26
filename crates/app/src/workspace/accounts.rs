@@ -20,28 +20,7 @@ const HOME_SETTINGS: &str = concat!(
     "Open the terminal in another folder"
 );
 
-// The active pane's header menu without a mouse, for screenshots of it
-// (`--actions workspace::OpenHeaderMenu`). Debug builds only.
-#[cfg(debug_assertions)]
-gpui::actions!(workspace, [OpenHeaderMenu]);
-
 impl Workspace {
-    #[cfg(debug_assertions)]
-    pub(super) fn open_header_menu_here(
-        &mut self,
-        _: &OpenHeaderMenu,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Where its button is: the right end of the pane's header.
-        let card = self.drags.pane_bounds.get(&self.active).map(|spot| spot.bounds.get());
-        let high = gpui::px(crate::theme::frame(cx).header_h);
-        let at = card.map_or_else(Default::default, |card| {
-            gpui::point(card.right() - high * 2.0, card.top() + high)
-        });
-        self.open_header_menu(self.active, at, window, cx);
-    }
-
     /// The account of `agent`'s pane `p` runs it under: its id, unless that names no account, or
     /// another agent's: then it runs as System. The menu's row, its list's ✓ and the restart
     /// question all go by it.

@@ -2,15 +2,18 @@
 //! thumb 6 px wide inside it (2 px transparent all round), brighter under the pointer. Drag the
 //! thumb, click the gutter to page.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollHandle, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px,
-    uniform_list,
+    AnyElement, App, Bounds, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, ScrollHandle, UniformListScrollHandle, WeakFocusHandle, Window, canvas, div, point,
+    prelude::*, px, uniform_list,
 };
 use trunkr_core::chrome::ChromeTheme;
 
+use crate::keys::{put_keys_at, take_keys_at};
 use crate::{chrome, hsla};
 
 /// The gutter's width; it takes room beside the content while the content overflows.
@@ -20,6 +23,8 @@ const INSET: f32 = 2.0;
 /// How wide the thumb is in a margin.
 const SLIM: f32 = 4.0;
 const MIN_THUMB: f32 = 20.0;
+/// The room over and under a control that is scrolled to.
+const KEYS_AIR: f32 = 12.0;
 
 /// The thumb's top and length in a track as tall as the `viewport`, for `content` scrolled by
 /// `offset`.
@@ -47,6 +52,22 @@ pub fn offset_for_thumb(top: f32, viewport: f32, content: f32) -> f32 {
 pub fn page(offset: f32, viewport: f32, content: f32, down: bool) -> f32 {
     let max = (content - viewport).max(0.0);
     (if down { offset + viewport } else { offset - viewport }).clamp(0.0, max)
+}
+
+/// Scrolls just enough to show `row`, as it was drawn last, with `over` and `under` px of the list
+/// free beside it. Whether it moved.
+pub fn show_row(handle: &ScrollHandle, row: Bounds<Pixels>, over: f32, under: f32) -> bool {
+    let (view, mut offset) = (handle.bounds(), handle.offset());
+    let (top, end) = (view.top() + px(over), view.bottom() - px(under));
+    if row.bottom() > end {
+        offset.y -= row.bottom() - end;
+    } else if row.top() < top {
+        offset.y += top - row.top();
+    }
+    offset.y = offset.y.max(-handle.max_offset().y).min(px(0.0));
+    let moves = offset != handle.offset();
+    handle.set_offset(offset);
+    moves
 }
 
 /// A dragged thumb: where the pointer and the thumb's top were when the drag began.
@@ -270,6 +291,16 @@ impl Bar {
                     ),
             );
 
+        // A control that gets the keyboard out of view is scrolled to, once.
+        let to_keys = handle.clone();
+        let was_at = window.use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "keys".into()),
+            cx,
+            |_, _| None::<(WeakFocusHandle, usize)>,
+        );
+        let before = Rc::new(RefCell::new(None));
+        let begins = before.clone();
+
         let watch = handle.clone();
         let drag_end = drag.clone();
         div()
@@ -278,7 +309,30 @@ impl Bar {
             .flex()
             .when(!self.fit, |d| d.size_full())
             .when(self.fit, |d| d.w_full().min_h(px(0.0)).flex_shrink(1.0))
+            .child(
+                canvas(move |_, _, _| _ = begins.replace(take_keys_at()), |_, _, _, _| {}).size_0(),
+            )
             .child(inside)
+            .child(
+                canvas(
+                    move |_, window, cx| {
+                        let here = take_keys_at();
+                        let on = here.as_ref().map(|(on, _)| on.clone());
+                        let moved =
+                            was_at.update(cx, |was, _| std::mem::replace(was, on.clone()) != on);
+                        if let Some((_, at)) = &here
+                            && moved
+                            && show_row(&to_keys, *at, KEYS_AIR, KEYS_AIR)
+                        {
+                            window.on_next_frame(move |_, cx| cx.notify(view));
+                        }
+                        put_keys_at(here.or(before.take()));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
             .when(overflows, |d| d.child(gutter))
             .when(!overflows && self.stable, |d| d.child(div().flex_none().w(px(GUTTER))))
             .child(
@@ -320,7 +374,7 @@ impl Bar {
 mod tests {
     use super::*;
     use gpui::{Context, Modifiers, TestAppContext};
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::Cell;
 
     struct List {
         handle: UniformListScrollHandle,

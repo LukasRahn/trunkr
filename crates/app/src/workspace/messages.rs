@@ -1,6 +1,7 @@
 //! What the window tells the user: the messages at the top right, in one column under the tab strip
-//! on every page and over Settings ([`Workspace::column_top`]), and the bell that keeps them ([`trunkr_pulse::bell`]). [`Workspace::say`] is the one way in, [`say`] the same
-//! from any other view. A message is for what comes without a click right before it, or long after
+//! on every page and over Settings ([`Workspace::column_top`]), and the bell that keeps them
+//! ([`trunkr_pulse::bell`]). [`Workspace::say`] is the one way in, [`say`] the same from any other
+//! view. A message is for what comes without a click right before it, or long after
 //! one; what answers a click is a flash. It never asks for a yes, its texts are cleaned and cut,
 //! and a click only goes where the app itself pointed it ([`Target`]).
 
@@ -11,10 +12,11 @@ use std::time::Duration;
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseMoveEvent,
-    Pixels, Point, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*,
-    px, radians, relative,
+    Pixels, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*, px,
+    radians, relative,
 };
 use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
+use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::Channel;
 use trunkr_pulse::bell::{self, Bell, Card, Column, Kind, Stack, Target};
@@ -28,6 +30,7 @@ use trunkr_ui::{
 };
 
 use super::{ReopenTab, Workspace};
+use crate::config::AppConfig;
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 use crate::{find_bar, icons};
 
@@ -161,7 +164,7 @@ pub(super) struct Messages {
     top: Cell<Option<f32>>,
     /// Which of them stands where from there down.
     column: Rc<RefCell<Column>>,
-    /// Where the bell was drawn last, for its place over Settings.
+    /// Where the bell was drawn last: its list hangs there, and it stands there over Settings too.
     bell_at: Rc<Cell<Bounds<Pixels>>>,
     /// When the next one goes, and what waits for that.
     timer: Option<(u64, Task<()>)>,
@@ -802,9 +805,9 @@ impl Workspace {
             // A button in the drag area must not move the window.
             .occlude()
             .relative()
-            .child(super::onboarding::probe(&self.messages.bell_at))
             // Its list hangs below the bar, right edges in line.
             .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
+            .child(super::onboarding::probe(&self.messages.bell_at))
             .flex()
             .flex_none()
             .items_center()
@@ -813,12 +816,15 @@ impl Workspace {
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .cursor_pointer()
             .on_click(cx.listener(move |ws, event: &ClickEvent, window, cx| {
-                ws.open_bell(event.position(), window, cx)
+                let items = ws.bell_items(cx);
+                open_dropdown(window, cx, MenuFamily::List, event.position(), items);
             }))
             .child(glyph)
             .children(badge);
         let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
+        let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let tip = bell::tip(needing.len(), longest, new);
+        let tip = bindings.labeled(&tip, KeyAction::Messages);
         Tip::new("tool-bell-tip", tip, button).flex_none().into_any_element()
     }
 
@@ -838,15 +844,22 @@ impl Workspace {
         (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed, cx)))
     }
 
-    /// The bell's list: who needs the user now, longest wait first, then the news, which are read
-    /// from here on. One who needs the user stands there alone, with what it needs now. Its rows are
-    /// those of the click, so none moves under the pointer.
-    pub(super) fn open_bell(
+    /// The bell's list by its shortcut, where a click on it opens it.
+    pub(super) fn open_messages(
         &mut self,
-        at: Point<Pixels>,
+        _: &super::OpenMessages,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let bell = (self.messages.bell_at.get(), trunkr_ui::Align::Right);
+        let items = self.bell_items(cx);
+        trunkr_ui::open_dropdown_off(window, cx, MenuFamily::List, bell, items);
+    }
+
+    /// The bell's list: who needs the user now, longest wait first, then the news, which are read
+    /// from here on. One who needs the user stands there alone, with what it needs now. Its rows are
+    /// those of the click, so none moves under the pointer.
+    fn bell_items(&mut self, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let (now, t) = (mono_ms(), *trunkr_ui::chrome(cx));
         let this = cx.entity().downgrade();
         let row =
@@ -912,8 +925,8 @@ impl Workspace {
         if self.messages.stack.listed(now) {
             self.message_gone();
         }
-        open_dropdown(window, cx, MenuFamily::List, at, items);
         cx.notify();
+        items
     }
 
     /// The titles and lines on screen, the newest last.
@@ -931,7 +944,7 @@ mod tests {
     };
     use super::*;
     use crate::workspace::settings::{OpenSettings, SettingsEvent};
-    use gpui::{Entity, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Point, TestAppContext, VisualTestContext, point};
     use trunkr_core::shell::PaneLaunch;
     use trunkr_pulse::{PulseInfo, Status};
     use trunkr_ui::motion::{Mode, Motion};

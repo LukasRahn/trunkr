@@ -34,7 +34,8 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     Button, MenuFamily, MenuItem, Pressed, ReadText, Size, Tip, UniformScroll, chrome, cut_text,
-    flash, flash_refused, hsla, menu_anchor, open_dropdown, open_menu, rpx,
+    flash, flash_refused, focus_visible, hsla, menu_anchor, open_dropdown, open_menu, pressable,
+    row_ring, rpx,
 };
 
 use super::changes::{Group, grouped, letter_mark, lines, name};
@@ -396,7 +397,7 @@ impl EventEmitter<HistoryOut> for History {}
 impl History {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         History {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             here: None,
             shown: false,
             listed: Listed::default(),
@@ -649,7 +650,6 @@ impl History {
         let scope = div()
             .id("git-history-scope")
             .debug_selector(|| "git-history-scope".into())
-            .relative()
             .min_w(px(0.0))
             .flex()
             .items_center()
@@ -657,26 +657,21 @@ impl History {
             .h(px(24.0))
             .px(px(tokens::SPACE_SM))
             .rounded(rpx(tokens::RADIUS_XS))
-            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
             .hover(|s| s.bg(hsla(t.hover)))
             .child(cut_text("git-history-scope-name", scope_name(self.listed.scope)))
             .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
-            .child(menu_anchor(Align::Left))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    this.scope_menu(e.position, window, cx)
-                }),
-            );
+            .child(menu_anchor(Align::Left));
+        let show = cx.listener(|this, _: &Pressed, window, cx| this.scope_menu(window, cx));
+        let scope = pressable("git-history-scope", scope, tokens::RADIUS_XS, show);
         let line = div().flex().flex_none().px(px(tokens::SPACE_XS)).pb(px(tokens::SPACE_XS));
         line.child(scope)
     }
 
     /// The menu of which commits are listed.
-    fn scope_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
+    fn scope_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, this) = (window.mouse_position(), cx.weak_entity());
         let item = |scope: Scope| {
             let this = this.clone();
             let item = MenuItem::item(scope_name(scope), move |_, cx| {
@@ -786,15 +781,21 @@ impl History {
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(read) = &self.listed.read else { return };
         let Some(last) = read.commits.len().checked_sub(1) else { return };
-        let picked = self.listed.pick.as_ref().map(|pick| pick.commit.id);
-        let at = match picked.and_then(|id| read.lanes.places.get(&id)) {
-            Some(&at) => at.saturating_add_signed(by).min(last),
-            // The first one in view.
-            None => {
-                self.listed.top().map_or(0, |top| top + 1).saturating_sub(read.above()).min(last)
-            }
+        let at = match self.picked_at(read) {
+            Some(at) => at.saturating_add_signed(by).min(last),
+            None => self.first_in_view(read),
         };
         self.pick(at, PASSING, cx);
+    }
+
+    fn picked_at(&self, read: &Read) -> Option<usize> {
+        read.lanes.places.get(&self.listed.pick.as_ref()?.commit.id).copied()
+    }
+
+    /// The commit the keys begin at while none is picked.
+    fn first_in_view(&self, read: &Read) -> usize {
+        let first = self.listed.top().map_or(0, |top| top + 1).saturating_sub(read.above());
+        first.min(read.commits.len().saturating_sub(1))
     }
 
     fn page(&self) -> isize {
@@ -920,13 +921,25 @@ impl History {
         }
         let rows = cx.processor(|this, range: Range<usize>, window, cx| {
             let Some(read) = &this.listed.read else { return Vec::new() };
+            let keys = focus_visible(&this.focus, window)
+                .then(|| this.picked_at(read).unwrap_or_else(|| this.first_in_view(read)));
             let wanted = !read.at_end() && range.end + NEAR > read.commits.len();
             let t = *chrome(cx);
             let width = f32::from(this.body_at.get().size.width);
             let look = Look::new(&crate::theme::palette(cx), &t, read.lanes.widest, width);
             let look = Rc::new(look);
-            let line = |row| this.render_line(read, read.line(row), &look, &t, window, cx);
-            let made = range.map(line).collect();
+            let made = range
+                .map(|row| {
+                    let line = this.render_line(read, read.line(row), &look, &t, window, cx);
+                    if keys.is_none_or(|at| at + read.above() != row) {
+                        return line;
+                    }
+                    let ring = row_ring(tokens::RADIUS_XS, &t)
+                        .left(px(tokens::SPACE_XS))
+                        .right(px(tokens::SPACE_XS));
+                    div().relative().w_full().child(line).child(ring).into_any_element()
+                })
+                .collect();
             if wanted {
                 this.more(cx);
             }

@@ -38,6 +38,11 @@ impl SubmenuHover {
         self.pending = None;
     }
 
+    /// A key left it: it closes at once.
+    pub fn close(&mut self) {
+        (self.open, self.pending) = (None, None);
+    }
+
     /// A click on `row`, which opens a submenu: open it now.
     pub fn click(&mut self, row: usize) {
         self.open = Some(row);

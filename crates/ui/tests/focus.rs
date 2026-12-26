@@ -92,6 +92,57 @@ fn tab_reaches_what_is_enabled_later(cx: &mut TestAppContext) {
     view.read_with(cx, |this, _| assert_eq!(this.used, ["given", "own", "switch"]));
 }
 
+/// The ring is always in sight: Tab scrolls to what it goes to, and comes round at the end without
+/// leaving the part of the window it is in.
+#[gpui::test]
+fn tab_scrolls_to_what_has_the_keyboard_and_stays_in_its_part(cx: &mut TestAppContext) {
+    struct Long {
+        part: FocusHandle,
+        outside: FocusHandle,
+        scroll: gpui::ScrollHandle,
+    }
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = (0..12).map(|i| {
+                let button = Button::new(("row", i as usize), "Row").size(Size::Compact);
+                div().flex_none().h(gpui::px(40.0)).child(button)
+            });
+            let list = div().flex().flex_col().children(rows);
+            let part = div().track_focus(&self.part).w(gpui::px(200.0)).h(gpui::px(120.0));
+            let area = trunkr_ui::ScrollArea::new("long", &self.scroll).child(list);
+            trunkr_ui::tabbing(div().id("window"))
+                .size_full()
+                .child(Button::new("outside", "Outside").focus_handle(&self.outside))
+                .child(trunkr_ui::tabbing_in(part, "Part", &self.part).child(area))
+        }
+    }
+    cx.update(trunkr_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let outside = cx.focus_handle().tab_stop(true);
+        Long { part: cx.focus_handle(), outside, scroll: Default::default() }
+    });
+    let at = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| f32::from(-view.read(cx).scroll.offset().y))
+    };
+    cx.update(|window, cx| window.focus(&view.read(cx).part.clone(), cx));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(at(cx), 0.0);
+    cx.simulate_keystrokes("shift-tab");
+    let end = at(cx);
+    assert!(end > 300.0, "the last row has the keyboard out of sight: {end}");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(at(cx), 0.0, "back at the first row");
+    assert!(!cx.update(|window, cx| view.read(cx).outside.is_focused(window)));
+}
+
 struct Fields {
     field: gpui::Entity<trunkr_ui::TextField>,
     area: gpui::Entity<trunkr_ui::TextArea>,

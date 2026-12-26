@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, Render, ScrollHandle,
-    SharedString, Stateful, StyledText, Subscription, Task, TextRun, WeakEntity, Window, actions,
-    div, prelude::*, px, relative,
+    Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Render,
+    ScrollHandle, SharedString, Stateful, StyledText, Subscription, Task, TextRun, WeakEntity,
+    Window, actions, div, prelude::*, px, relative,
 };
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -38,8 +38,9 @@ use trunkr_pulse::notes::{
 use trunkr_pulse::send::note_line;
 use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily,
-    MenuItem, Pressed, Problem, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions,
-    TextInput, Tip, chrome, confirm, flash, flash_result, hsla, open_dialog, open_menu,
+    MenuItem, Pressed, Problem, RowKey, ScrollArea, Size, TextField, TextFieldEvent,
+    TextFieldOptions, TextInput, Tip, chrome, confirm, flash, flash_result, hsla, open_dialog,
+    open_menu, pressable, tabbing_in,
 };
 
 use super::Workspace;
@@ -49,6 +50,7 @@ use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save};
 use crate::icons::{self, icon};
+use crate::list_keys::ListKeys;
 
 actions!(memory, [SaveNote, CloseNote]);
 
@@ -119,6 +121,8 @@ pub struct MemoryPanel {
     /// The full-text hits of the last search; `None` while none is in.
     matches: Option<HashSet<String>>,
     list: ScrollHandle,
+    /// The keyboard in it: a note by its id.
+    keys: ListKeys<String>,
     /// What the last action on a note here failed at, under the header until the next one.
     problem: Problem,
     open: Option<OpenNote>,
@@ -186,6 +190,7 @@ impl MemoryPanel {
             query: String::new(),
             matches: None,
             list: ScrollHandle::new(),
+            keys: ListKeys::new(cx),
             problem: Problem::default(),
             open: None,
             editor,
@@ -597,6 +602,7 @@ impl MemoryPanel {
     /// Opens `slug` from bucket `at` as the document; `front`: the user asked (a row, a new note),
     /// so it comes over the panes. The note already open only comes to the front.
     fn select(&mut self, slug: String, at: BucketRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys.mark(slug.clone());
         if self.open.as_ref().is_some_and(|o| o.slug == slug && o.at == at) {
             self.report(true, cx);
             return;
@@ -1335,13 +1341,7 @@ impl MemoryPanel {
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
-            .when(!self.buckets.is_empty(), |d| d.cursor_pointer().hover(|s| s.bg(hsla(t.hover))))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    this.bucket_menu(e.position, window, cx)
-                }),
-            )
+            .when(!self.buckets.is_empty(), |d| d.hover(|s| s.bg(hsla(t.hover))))
             .child(
                 div()
                     .min_w(px(0.0))
@@ -1351,6 +1351,15 @@ impl MemoryPanel {
                     .child(title),
             )
             .children(caret);
+        let picker = match self.buckets.is_empty() {
+            true => picker.into_any_element(),
+            false => {
+                let pick = cx.listener(|this, _: &Pressed, window, cx| {
+                    this.bucket_menu(window.mouse_position(), window, cx)
+                });
+                pressable("memory-picker", picker, tokens::RADIUS_SM, pick).into_any_element()
+            }
+        };
         let (new_tip, reveal_tip) = ("New note", "Show in folder");
         let new = IconButton::svg("memory-new", IconKind::Header, icons::PLUS)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.new_note(window, cx)));
@@ -1399,7 +1408,42 @@ impl MemoryPanel {
         }
     }
 
-    fn render_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    /// The bucket a listed note is in.
+    fn bucket_of(&self, slug: &str) -> Option<BucketRef> {
+        match &self.all {
+            Some(all) => all.refs.get(slug).cloned(),
+            None => self.bucket.clone(),
+        }
+    }
+
+    /// The keys of the list, while the tab itself has the keyboard.
+    fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = RowKey::of(&e.keystroke) else { return };
+        if !self.keys.focus.is_focused(window) {
+            return;
+        }
+        let notes = self.visible();
+        let Some(at) = self.keys.place(&notes, |n, slug| n.slug == *slug) else { return };
+        // A row is two lines or three.
+        let page = f32::from(self.list.bounds().size.height) / (2.0 * tokens::SIDE_ROW_H);
+        let to = key.to(Some(at), notes.len(), page as usize);
+        let slug = notes[to.unwrap_or(at)].slug.clone();
+        self.keys.mark(slug.clone());
+        match (key, self.bucket_of(&slug)) {
+            _ if to.is_some() => cx.notify(),
+            (RowKey::Open, Some(at)) => self.select(slug, at, window, cx),
+            (RowKey::Menu, Some(at)) => self.note_menu(slug, at, self.keys.menu_at(), window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn render_rows(
+        &self,
+        window: &Window,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let notes = self.visible();
         if notes.is_empty() {
             let empty = div()
@@ -1413,14 +1457,13 @@ impl MemoryPanel {
         for l in &self.graph.links {
             *links.entry(l.from.as_str()).or_default() += 1;
         }
+        let keys = self.keys.show(window);
+        let keys = keys.then(|| self.keys.place(&notes, |n, slug| n.slug == *slug)).flatten();
         notes
             .into_iter()
             .enumerate()
             .map(|(i, n)| {
-                let at = match &self.all {
-                    Some(all) => all.refs.get(&n.slug).cloned(),
-                    None => self.bucket.clone(),
-                };
+                let at = self.bucket_of(&n.slug);
                 let active = self
                     .open
                     .as_ref()
@@ -1434,7 +1477,9 @@ impl MemoryPanel {
                 }
                 let badge = at.as_ref().filter(|_| self.all.is_some());
                 let badge = badge.map(|at| self.with_account(self.name_and_path(at).0, at));
-                self.row(i, n, at, active, meta.join("  ·  "), badge, t, cx).into_any_element()
+                self.row(i, n, at, active, meta.join("  ·  "), badge, t, cx)
+                    .children((keys == Some(i)).then(|| self.keys.ring(i, t)))
+                    .into_any_element()
             })
             .collect()
     }
@@ -1528,6 +1573,10 @@ fn project_names(cx: &App) -> HashMap<String, String> {
 }
 
 impl SideTabView for MemoryPanel {
+    fn focus(&self) -> FocusHandle {
+        self.keys.focus.clone()
+    }
+
     fn doc_view(&self) -> AnyView {
         self.doc.clone().into()
     }
@@ -1564,14 +1613,21 @@ impl Render for MemoryPanel {
             .mx(px(tokens::SPACE_SM))
             .mt(px(tokens::SPACE_XS))
             .mb(px(tokens::SPACE_SM));
-        let rows = self.render_rows(&t, cx);
+        let rows = self.render_rows(window, &t, cx);
         let clear = cx.listener(|this, _: &Pressed, _, cx| {
             this.problem.clear();
             cx.notify();
         });
-        div()
-            .key_context("MemoryPanel")
-            .on_action(cx.listener(|this, _: &CloseNote, window, cx| this.close(window, cx)))
+        tabbing_in(div(), "MemoryPanel", &self.keys.focus)
+            .track_focus(&self.keys.focus)
+            .on_key_down(cx.listener(Self::list_key))
+            .on_action(cx.listener(|this, _: &CloseNote, window, cx| {
+                if this.open.is_none() {
+                    // Out of the panel.
+                    cx.propagate();
+                }
+                this.close(window, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()

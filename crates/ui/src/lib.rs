@@ -10,6 +10,7 @@ mod flash;
 mod hover;
 pub mod icons;
 mod inline_edit;
+mod keys;
 mod list;
 mod mark;
 mod menu;
@@ -44,7 +45,7 @@ pub fn tabbing<E: InteractiveElement>(el: E) -> E {
         .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
 }
 
-pub use button::{Button, ButtonVariant, IconButton, IconKind, Pressed};
+pub use button::{Button, ButtonVariant, IconButton, IconKind, Pressable, Pressed, pressable};
 pub use checkbox::Checkbox;
 pub use dialog::{
     CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
@@ -55,17 +56,20 @@ pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_at, flash_by, flash_refused, flash_result};
 pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hovering, turn};
 pub use inline_edit::{InlineEdit, InlineEditEvent};
+pub use keys::{RowKey, go_into, list_ring, row_ring, stepping_in, tabbing_in};
 pub use list::{ListRow, PickerRow};
 pub use mark::{MarkShape, mark};
 pub use menu::{
     MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
-    open_menu,
+    open_dropdown_off, open_menu,
 };
 pub use overlay::{OverlayHost, QUIET, mono_ms, typed_now, window_root};
 pub use popup::{Place, Popup};
 pub use problem::Problem;
 pub use read_text::ReadText;
-pub use scroll::{GUTTER, ScrollArea, UniformScroll, offset_for_thumb, page, thumb_metrics};
+pub use scroll::{
+    GUTTER, ScrollArea, UniformScroll, offset_for_thumb, page, show_row, thumb_metrics,
+};
 pub use segmented::{Segmented, segmented};
 pub use select::{OptionLine, Select, SelectEvent, step, typeahead_char};
 pub use switch::Switch;

@@ -1,6 +1,6 @@
 //! Custom keybindings: the actions, the chord string, the platform defaults, the overrides the config
-//! keeps, what the Settings recorder may store, and the rows the chord HUD and the Settings grid
-//! show. All of them read [`resolve_bindings`], so a rebinding shows everywhere.
+//! keeps, what the Settings recorder may store, and the rows the chord HUD shows. All of them read
+//! [`resolve_bindings`], so a rebinding shows everywhere.
 //!
 //! A chord is the modifier tokens in the fixed order `Ctrl`, `Alt`, `Shift`, `Cmd`, then exactly
 //! one key token, joined by `+`. Letters are upper case and name what the key types (#855), so a
@@ -23,7 +23,10 @@ pub enum Action {
     Launcher,
     Prompts,
     Sidebar,
+    ProjectList,
     SidePanel,
+    PanelKeys,
+    Messages,
     Settings,
     Find,
     NextSession,
@@ -46,6 +49,8 @@ pub enum Action {
     SwapRight,
     SwapUp,
     SwapDown,
+    NextPane,
+    PrevPane,
     Maximize,
     Even,
     ReopenTab,
@@ -81,7 +86,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 33;
+const N: usize = 38;
 
 const fn def(
     action: Action,
@@ -103,7 +108,11 @@ pub static ACTIONS: [ActionDef; N] = [
     // The prompt list (#355).
     def(Action::Prompts, "prompts", "Prompts", Group::App, "prompts"),
     def(Action::Sidebar, "sidebar", "Toggle sidebar", Group::App, "sidebar"),
+    // The keyboard goes into the sidebar's list, and into the right one.
+    def(Action::ProjectList, "project-list", "Go to projects", Group::App, "projects"),
     def(Action::SidePanel, "side-panel", "Toggle right sidebar", Group::App, "right sidebar"),
+    def(Action::PanelKeys, "panel-keys", "Go to right sidebar", Group::App, "to right sidebar"),
+    def(Action::Messages, "messages", "Messages", Group::App, "messages"),
     def(Action::Settings, "settings", "Settings", Group::App, "settings"),
     def(Action::Find, "find", "Find", Group::App, "find"),
     def(Action::NextSession, "next-session", "Next tab", Group::App, "next tab"),
@@ -134,6 +143,8 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::SwapRight, "swap-right", "Swap right", Group::Pane, "swap"),
     def(Action::SwapUp, "swap-up", "Swap up", Group::Pane, "swap"),
     def(Action::SwapDown, "swap-down", "Swap down", Group::Pane, "swap"),
+    def(Action::NextPane, "next-pane", "Next pane", Group::Pane, "next pane"),
+    def(Action::PrevPane, "prev-pane", "Previous pane", Group::Pane, "previous pane"),
     def(Action::Maximize, "maximize", "Maximize pane", Group::Pane, "maximize"),
     def(Action::Even, "even", "Even out panes", Group::Pane, "even out"),
     def(Action::ReopenTab, "reopen-tab", "Reopen closed tab", Group::Pane, "reopen tab"),
@@ -265,6 +276,11 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     put(Action::Prompts, (if mac { "Shift+Cmd+P" } else { "Ctrl+Shift+P" }).into());
     put(Action::Sidebar, format!("{m}+B"));
     put(Action::SidePanel, format!("{m}+J"));
+    // Each with Shift: the keyboard goes where the chord without it shows or hides.
+    let shift = if mac { "Shift+Cmd" } else { "Ctrl+Shift" };
+    put(Action::ProjectList, format!("{shift}+B"));
+    put(Action::PanelKeys, format!("{shift}+J"));
+    put(Action::Messages, format!("{shift}+M"));
     put(Action::Settings, format!("{m}+,"));
     put(Action::Find, format!("{m}+F"));
     put(Action::NextSession, "Ctrl+Tab".into());
@@ -296,6 +312,8 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
             put(focus, format!("Alt+Cmd+{key}"));
             put(swap, format!("Ctrl+Cmd+{key}"));
         }
+        put(Action::NextPane, "Cmd+PageDown".into());
+        put(Action::PrevPane, "Cmd+PageUp".into());
         put(Action::Maximize, "Cmd+Enter".into());
         put(Action::Even, "Cmd+G".into());
         put(Action::ReopenTab, "Shift+Cmd+T".into());
@@ -311,6 +329,8 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
                 put(swap, format!("Alt+Shift+{key}"));
             }
         }
+        put(Action::NextPane, format!("{p}+PageDown"));
+        put(Action::PrevPane, format!("{p}+PageUp"));
         put(Action::Maximize, format!("{p}+Enter"));
         put(Action::Even, format!("{p}+G"));
         put(Action::ReopenTab, format!("{p}+T"));
@@ -522,7 +542,7 @@ pub fn record_verdict(
     Verdict::Ok
 }
 
-/// One display row of the chord HUD and the Settings grid.
+/// One display row of the chord HUD.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingRow {
     /// The row's first bound action: a key to pick the row by, not meaningful on its own.
@@ -535,11 +555,11 @@ pub struct BindingRow {
 
 const ARROW_GLYPH: &str = "←↑↓→";
 
-/// The rows of `group` (`None` = both), one per HUD label, in [`ACTIONS`] order. An unbound action
-/// has no combo, and a label without any has no row.
-pub fn binding_rows(bindings: &ResolvedBindings, group: Option<Group>) -> Vec<BindingRow> {
+/// The rows, one per HUD label, in [`ACTIONS`] order. An unbound action has no combo, and a label
+/// without any has no row.
+pub fn binding_rows(bindings: &ResolvedBindings) -> Vec<BindingRow> {
     let mut rows: Vec<BindingRow> = Vec::new();
-    for d in ACTIONS.iter().filter(|d| group.is_none_or(|g| g == d.group)) {
+    for d in &ACTIONS {
         let Some(chord) = bindings.chord(d.action) else { continue };
         let combo: Vec<String> = chord_tokens(chord).into_iter().map(str::to_owned).collect();
         match rows.iter_mut().find(|r| r.desc == d.hud) {
@@ -566,59 +586,6 @@ fn is_arrow(combo: &[String]) -> bool {
 /// A combo without its key.
 fn mods_of(combo: &[String]) -> &[String] {
     &combo[..combo.len() - 1]
-}
-
-/// A row of the Settings "Keyboard" grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PaneRow {
-    Split,
-    Close,
-    Focus,
-    Swap,
-    Maximize,
-    Even,
-    Reopen,
-    Flip,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaneKeymapRow {
-    pub row: PaneRow,
-    pub combos: Vec<Vec<String>>,
-    pub desc: &'static str,
-}
-
-/// The pane rows of [`binding_rows`] for the Settings grid. Two HUD labels read too
-/// tersely there and get a longer one.
-pub fn pane_keymap_rows(bindings: &ResolvedBindings) -> Vec<PaneKeymapRow> {
-    let mut out = Vec::new();
-    for r in binding_rows(bindings, Some(Group::Pane)) {
-        let Some(row) = pane_row(r.action) else { continue };
-        let desc = match row {
-            PaneRow::Split => "split right / down",
-            PaneRow::Reopen => "reopen closed tab",
-            _ => r.desc,
-        };
-        out.push(PaneKeymapRow { row, combos: r.combos, desc });
-    }
-    out
-}
-
-/// The Settings row of a pane action; `None` for an app action.
-fn pane_row(action: Action) -> Option<PaneRow> {
-    Some(match action {
-        Action::SplitRow | Action::SplitCol => PaneRow::Split,
-        Action::ClosePane => PaneRow::Close,
-        Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
-            PaneRow::Focus
-        }
-        Action::SwapLeft | Action::SwapRight | Action::SwapUp | Action::SwapDown => PaneRow::Swap,
-        Action::Maximize => PaneRow::Maximize,
-        Action::Even => PaneRow::Even,
-        Action::ReopenTab => PaneRow::Reopen,
-        Action::FlipSplit => PaneRow::Flip,
-        _ => return None,
-    })
 }
 
 /// Stores `chord` for `action` in the config's settings, `None` = unbound.
@@ -803,17 +770,6 @@ mod tests {
         row.combos.iter().map(|c| c.join("+")).collect()
     }
 
-    fn pane_rows(pane: PaneModifier) -> Vec<PaneKeymapRow> {
-        // Cmd is only ever the real preset on macOS, so it is read there.
-        let mac = pane == PaneModifier::Cmd;
-        pane_keymap_rows(&resolve_bindings(mac, !mac, pane, None))
-    }
-
-    fn pane_shown(rows: &[PaneKeymapRow], row: PaneRow) -> Option<Vec<String>> {
-        let r = rows.iter().find(|r| r.row == row)?;
-        Some(r.combos.iter().map(|c| c.join("+")).collect())
-    }
-
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().cloned().expect("an object")
     }
@@ -950,7 +906,10 @@ mod tests {
                 ("launcher", Some("Ctrl+K")),
                 ("prompts", Some("Ctrl+Shift+P")),
                 ("sidebar", Some("Ctrl+B")),
+                ("project-list", Some("Ctrl+Shift+B")),
                 ("side-panel", Some("Ctrl+J")),
+                ("panel-keys", Some("Ctrl+Shift+J")),
+                ("messages", Some("Ctrl+Shift+M")),
                 ("settings", Some("Ctrl+,")),
                 ("find", Some("Ctrl+F")),
                 ("next-session", Some("Ctrl+Tab")),
@@ -973,6 +932,8 @@ mod tests {
                 ("swap-right", Some("Alt+Shift+Right")),
                 ("swap-up", Some("Alt+Shift+Up")),
                 ("swap-down", Some("Alt+Shift+Down")),
+                ("next-pane", Some("Alt+PageDown")),
+                ("prev-pane", Some("Alt+PageUp")),
                 ("maximize", Some("Alt+Enter")),
                 ("even", Some("Alt+G")),
                 ("reopen-tab", Some("Alt+T")),
@@ -1004,7 +965,10 @@ mod tests {
                 ("launcher", Some("Cmd+K")),
                 ("prompts", Some("Shift+Cmd+P")),
                 ("sidebar", Some("Cmd+B")),
+                ("project-list", Some("Shift+Cmd+B")),
                 ("side-panel", Some("Cmd+J")),
+                ("panel-keys", Some("Shift+Cmd+J")),
+                ("messages", Some("Shift+Cmd+M")),
                 ("settings", Some("Cmd+,")),
                 ("find", Some("Cmd+F")),
                 ("next-session", Some("Ctrl+Tab")),
@@ -1027,6 +991,8 @@ mod tests {
                 ("swap-right", Some("Ctrl+Cmd+Right")),
                 ("swap-up", Some("Ctrl+Cmd+Up")),
                 ("swap-down", Some("Ctrl+Cmd+Down")),
+                ("next-pane", Some("Cmd+PageDown")),
+                ("prev-pane", Some("Cmd+PageUp")),
                 ("maximize", Some("Cmd+Enter")),
                 ("even", Some("Cmd+G")),
                 ("reopen-tab", Some("Shift+Cmd+T")),
@@ -1057,6 +1023,23 @@ mod tests {
                 !mods.contains(&"Alt") || mods.contains(&"Cmd") || mods.contains(&"Ctrl"),
                 "{chord}"
             );
+        }
+    }
+
+    #[test]
+    fn no_preset_puts_two_actions_on_one_chord() {
+        for mac in [WIN, MAC] {
+            for pane in PANES {
+                let defaults = default_bindings(mac, !mac, pane);
+                let chords: Vec<&String> = defaults.iter().flatten().collect();
+                for chord in &chords {
+                    assert_eq!(
+                        chords.iter().filter(|c| *c == chord).count(),
+                        1,
+                        "{pane:?} {chord}"
+                    );
+                }
+            }
         }
     }
 
@@ -1150,7 +1133,7 @@ mod tests {
     #[test]
     fn verdict_same_and_ok() {
         assert_eq!(verdict("Ctrl+B", &win(), WIN), Verdict::Same);
-        assert_eq!(verdict("Ctrl+Shift+B", &win(), WIN), Verdict::Ok);
+        assert_eq!(verdict("Ctrl+Shift+U", &win(), WIN), Verdict::Ok);
         assert_eq!(verdict("F5", &win(), WIN), Verdict::Ok);
     }
 
@@ -1167,7 +1150,7 @@ mod tests {
     #[test]
     fn the_win_key_is_refused_and_cmd_is_fine_on_macos() {
         assert_eq!(verdict("Win+B", &win(), WIN), Verdict::Refuse(Refusal::WinKey));
-        assert_eq!(verdict("Shift+Cmd+B", &mac(), MAC), Verdict::Ok);
+        assert_eq!(verdict("Shift+Cmd+U", &mac(), MAC), Verdict::Ok);
     }
 
     #[test]
@@ -1294,7 +1277,7 @@ mod tests {
 
     #[test]
     fn rows_collapse_the_four_arrows_and_keep_split_as_two_combos() {
-        let rows = binding_rows(&win(), Some(Group::Pane));
+        let rows = binding_rows(&win());
         assert_eq!(shown(&rows, "focus"), ["Alt+←↑↓→"]);
         assert_eq!(shown(&rows, "swap"), ["Alt+Shift+←↑↓→"]);
         assert_eq!(shown(&rows, "split"), ["Alt+S", "Alt+E"]);
@@ -1305,20 +1288,15 @@ mod tests {
     #[test]
     fn a_rebinding_shows_and_arrows_with_other_modifiers_stay_apart() {
         let r = with(WIN, PaneModifier::Alt, json!({"focus-left": "Ctrl+Alt+Left"}));
-        let rows = binding_rows(&r, Some(Group::Pane));
+        let rows = binding_rows(&r);
         assert_eq!(shown(&rows, "focus"), ["Ctrl+Alt+Left", "Alt+Right", "Alt+Up", "Alt+Down"]);
     }
 
     #[test]
     fn app_rows_carry_the_whole_chord() {
-        let rows = binding_rows(&mac(), Some(Group::App));
+        let rows = binding_rows(&mac());
         assert_eq!(rows.iter().find(|r| r.desc == "folders").unwrap().combos, [["Cmd", "K"]]);
         assert!(rows.iter().all(|r| r.desc != "copy"));
-        // No group: both.
-        assert_eq!(
-            binding_rows(&mac(), None).len(),
-            rows.len() + pane_rows(PaneModifier::Cmd).len()
-        );
     }
 
     #[test]
@@ -1328,51 +1306,6 @@ mod tests {
             [PaneModifier::Alt, PaneModifier::Cmd, PaneModifier::CtrlShift]
         );
         assert_eq!(pane_modifier_options(WIN), [PaneModifier::Alt, PaneModifier::CtrlShift]);
-    }
-
-    #[test]
-    fn pane_rows_in_alt_mode() {
-        let rows = pane_rows(PaneModifier::Alt);
-        let shown = |row| pane_shown(&rows, row).unwrap();
-        assert_eq!(shown(PaneRow::Split), ["Alt+S", "Alt+E"]);
-        assert_eq!(shown(PaneRow::Close), ["Alt+W"]);
-        assert_eq!(shown(PaneRow::Maximize), ["Alt+Enter"]);
-        assert_eq!(shown(PaneRow::Even), ["Alt+G"]);
-        assert_eq!(shown(PaneRow::Swap), ["Alt+Shift+←↑↓→"]);
-        assert_eq!(shown(PaneRow::Reopen), ["Alt+T"]);
-    }
-
-    #[test]
-    fn pane_rows_in_ctrl_shift_mode_have_no_swap() {
-        let rows = pane_rows(PaneModifier::CtrlShift);
-        assert_eq!(pane_shown(&rows, PaneRow::Split).unwrap(), ["Ctrl+Shift+S", "Ctrl+Shift+E"]);
-        assert_eq!(pane_shown(&rows, PaneRow::Swap), None);
-    }
-
-    #[test]
-    fn pane_rows_in_cmd_mode_print_cmd_last() {
-        let rows = pane_rows(PaneModifier::Cmd);
-        let shown = |row| pane_shown(&rows, row).unwrap();
-        assert_eq!(shown(PaneRow::Split), ["Cmd+D", "Shift+Cmd+D"]);
-        assert_eq!(shown(PaneRow::Close), ["Shift+Cmd+W"]);
-        assert_eq!(shown(PaneRow::Focus), ["Alt+Cmd+←↑↓→"]);
-        assert_eq!(shown(PaneRow::Swap), ["Ctrl+Cmd+←↑↓→"]);
-        assert_eq!(shown(PaneRow::Reopen), ["Shift+Cmd+T"]);
-    }
-
-    #[test]
-    fn pane_rows_keep_the_settings_order_and_have_descriptions() {
-        use PaneRow::*;
-        let order = |pane| pane_rows(pane).into_iter().map(|r| r.row).collect::<Vec<_>>();
-        assert_eq!(order(PaneModifier::Alt), [Split, Close, Focus, Swap, Maximize, Even, Reopen]);
-        assert_eq!(order(PaneModifier::CtrlShift), [Split, Close, Focus, Maximize, Even, Reopen]);
-        assert_eq!(order(PaneModifier::Cmd), [Split, Close, Focus, Swap, Maximize, Even, Reopen]);
-        for pane in PANES {
-            assert!(pane_rows(pane).iter().all(|r| !r.desc.is_empty()));
-        }
-        let rows = pane_rows(PaneModifier::Alt);
-        assert_eq!(rows[0].desc, "split right / down");
-        assert_eq!(rows.iter().find(|r| r.row == Reopen).unwrap().desc, "reopen closed tab");
     }
 
     #[test]

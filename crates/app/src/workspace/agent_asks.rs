@@ -1,9 +1,9 @@
 //! What the panes' agents ask for through their tools (#401, flag `AGENT_TOOLS`): a small card in
 //! the look of the update notice (#410), inside the asking pane while that is on screen with room
 //! for all of it, else in a stack at the top right (#557). Not modal: it takes no focus, its
-//! buttons are no Tab stops, and nothing happens without a click. A pane's own name (#442) is set
-//! at once, and the call hears what came of it. Trunkr asks there too: Codex's tools (#445), and a
-//! start command not confirmed on this device (#500).
+//! buttons are no Tab stops, and nothing happens without a click, or a key once the user went to it
+//! ([`keys`]). A pane's own name (#442) is set at once, and the call hears what came of it. Trunkr
+//! asks there too: Codex's tools (#445), and a start command not confirmed on this device (#500).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -46,6 +46,8 @@ use super::agent_place::Opened;
 use super::{Message, OpenFolder, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use trunkr_pulse::bell::Target;
+
+mod keys;
 
 /// A press on an ask this soon after it was first drawn is not for it: a double click or a held
 /// Enter meant for the one before.
@@ -475,7 +477,7 @@ pub(super) struct Started {
 
 /// An agent's question on screen, until a click answers it.
 pub(super) struct AgentAsk {
-    pane: PaneId,
+    pub(super) pane: PaneId,
     card: Card,
     /// The call that waits for the answer (#471); none for Trunkr's own offer.
     reply: Option<Reply>,
@@ -4096,7 +4098,26 @@ impl Workspace {
             .children(picture)
             .children(lines)
             .child(probe);
-        let buttons = div().mt(px(14.0)).flex().flex_none().justify_end().gap(px(8.0));
+        let chord = self.chord_to_card(pane, cx).map(|chord| {
+            let chord = div()
+                .debug_selector(|| "agent-ask-chord".into())
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint))
+                .child(chord);
+            let id = ("agent-ask-chord", pane as usize);
+            let chord = Tip::new(id, "Answer with the keyboard", chord).chrome(base);
+            // It takes what the buttons leave; beside three of them it has a line of its own.
+            div().flex().flex_grow_1().child(chord)
+        });
+        let buttons = div()
+            .mt(px(14.0))
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(8.0))
+            .children(chord);
         // A notice has Cancel alone (#951): its time says yes.
         let buttons = match ask.countdown {
             Some(_) => buttons.child(button("Cancel", &ask.no, false)),
@@ -4114,6 +4135,7 @@ impl Workspace {
             // A press never moves the keyboard here: it stays where the user types, and no key
             // can press a button afterwards. The click still answers.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_key_down(cx.listener(move |ws, e, window, cx| ws.card_key(pane, e, window, cx)))
             .w(px(width))
             .px(px(16.0))
             .py(px(14.0))
@@ -4295,8 +4317,14 @@ impl Workspace {
         .top_0()
         .left_0()
         .size_full();
+        // It lies outside the window's content: the shortcuts work from a card in it too.
+        let place = div().key_context("Workspace");
+        let place = match self.renaming {
+            None => self.guard_docs(self.with_actions(place, cx), cx),
+            Some(_) => place,
+        };
         Some(
-            div()
+            place
                 .absolute()
                 .top(px(top))
                 .right(px(right))
@@ -5040,6 +5068,69 @@ pub(super) mod tests {
         // Answered with a click, the keyboard is still the pane's.
         click("No", cx);
         assert!(cx.update(|window, _| pane.is_focused(window)));
+    }
+
+    /// The shortcut leads to a card, whose keys then answer as a click does: not in the first
+    /// moment, and an answer or Esc leads back to the pane.
+    #[gpui::test]
+    fn a_card_is_answered_by_key_where_the_shortcut_led_to_it(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).focus_handle().clone());
+        cx.update(|window, cx| window.focus(&pane, cx));
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        std::thread::sleep(ASK_GUARD);
+        let on_card = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|window, cx| view.read(cx).card_with_keys(window).is_some())
+        };
+        assert!(!on_card(cx), "the card took the keyboard");
+        // It says which keys, beside its buttons and in line with its text.
+        let [text, chord, no] = ["agent-ask-text-probe-1", "agent-ask-chord", "agent-ask-1-No"]
+            .map(|part| cx.debug_bounds(part).unwrap_or_else(|| panic!("the card has no {part}")));
+        assert!((chord.left() - text.left()).abs() < gpui::px(1.0), "{chord:?} {text:?}");
+        assert!(no.right() < text.right() - gpui::px(30.0), "no room for the yes: {no:?}");
+        cx.dispatch_action(crate::workspace::NextWaiting);
+        assert!(on_card(cx), "the shortcut did not lead to the card");
+        cx.simulate_keystrokes("escape");
+        assert!(!on_card(cx) && cx.update(|window, _| pane.is_focused(window)));
+        assert_eq!(cards(&view, cx), 1, "Esc answered");
+
+        // However long the card was up: its keys wait from when they came.
+        cx.dispatch_action(crate::workspace::NextWaiting);
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!((on_card(cx), tabs(&view, cx)), (true, 1), "a yes in the first moment");
+        std::thread::sleep(ASK_GUARD);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
+    }
+
+    /// Of a card longer than its room Tab reads on, and gets to the yes at its end only.
+    #[gpui::test]
+    fn tab_reads_a_long_card_before_it_gets_to_the_yes(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        cx.simulate_resize(gpui::size(px(700.0), px(420.0)));
+        let command = format!("echo {}", "words and more words ".repeat(90));
+        let cwd = here.path().to_path_buf();
+        send(&view, ToolRequest::RunInPane { pane: 1, command, cwd, reply: noreply() }, cx);
+        draw(cx);
+        draw(cx);
+        let yes = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|window, cx| view.read(cx).asks[0].yes.is_focused(window))
+        };
+        assert!(cx.update(|_, cx| view.read(cx).ask_unread(1)), "all of it is on screen");
+        cx.dispatch_action(crate::workspace::NextWaiting);
+        cx.simulate_keystrokes("tab");
+        assert!(!yes(cx), "the yes before the end was read");
+        let tabs = (0..40).position(|_| {
+            cx.simulate_keystrokes("tab");
+            yes(cx)
+        });
+        assert!(tabs.is_some(), "Tab never got to the yes");
+        assert!(!cx.update(|_, cx| view.read(cx).ask_unread(1)));
     }
 
     /// A form walks the whole window with Tab (`tabbing`): the buttons are no stops on that walk.

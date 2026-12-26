@@ -3,8 +3,9 @@
 //! file shows as a diff ([`super::diff`]) or, with Ctrl, in Files.
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
@@ -13,8 +14,8 @@ use trunkr_git::operation::Kind;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
-    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, UniformScroll, agree, flash,
-    flash_by, flash_refused, hsla, open_menu, rpx,
+    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, RowKey, Size, Tip, UniformScroll, agree,
+    flash, flash_by, flash_refused, hsla, open_menu, pressable, rpx,
 };
 
 use super::diff::{Place, Subject};
@@ -196,6 +197,15 @@ pub(super) enum Later {
 
 /// Any other step, for the checkout it was pressed in.
 type Do = Box<dyn FnOnce(&mut GitPanel, RepoAt, &mut Window, &mut Context<GitPanel>)>;
+
+/// The files as the list has them, each with its row.
+fn files(open: &Open) -> Vec<(usize, Group, &Entry)> {
+    let file = |(row, is): (usize, &Row)| match *is {
+        Row::File(group, at) => Some((row, group, open.changes.entries.get(at)?)),
+        Row::Head(..) => None,
+    };
+    open.rows.iter().enumerate().filter_map(file).collect()
+}
 
 /// The files of `group` a diff can be shown of, in the order of the list.
 fn with_diff(open: &Open, group: Group) -> impl Iterator<Item = &Entry> {
@@ -457,6 +467,10 @@ impl GitPanel {
         let why = why.filter(|_| running.is_none());
         let button = match why {
             Some(why) => Tip::new("git-commit-tip", why, button).into_any_element(),
+            None if ready => {
+                let key = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+                Tip::new("git-commit-tip", key, button).into_any_element()
+            }
             None => button.into_any_element(),
         };
         // A press on the grey button leads to what it waits for.
@@ -530,11 +544,18 @@ impl GitPanel {
                 .text_color(hsla(t.text_faint))
                 .child(Tip::new("git-cut", format!("The list ends at {MAX_ROWS}"), line))
         });
-        let rows = cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+        let rows = cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
             let t = *trunkr_ui::chrome(cx);
             let Some(open) = this.open() else { return Vec::new() };
-            let rows = open.rows.get(range).unwrap_or_default();
-            rows.iter().map(|row| this.render_row(open, *row, &t, cx)).collect()
+            let keys = this.keys.show(window).then(|| this.keys_at(&files(open))).flatten();
+            let rows = open.rows.get(range.clone()).unwrap_or_default();
+            range
+                .zip(rows)
+                .map(|(at, row)| {
+                    let ring = (keys == Some(at)).then(|| this.keys.ring(at, &t));
+                    this.render_row(open, *row, ring, &t, cx)
+                })
+                .collect()
         });
         let list = UniformScroll::new("git-changes", &self.list, open.rows.len(), rows);
         div()
@@ -552,6 +573,7 @@ impl GitPanel {
         &self,
         open: &Open,
         row: Row,
+        ring: Option<Div>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -560,7 +582,7 @@ impl GitPanel {
         match row {
             Row::Head(group, count) => side(self.render_head(open, group, count, t, cx)),
             Row::File(group, at) => match open.changes.entries.get(at) {
-                Some(entry) => side(self.render_file(open, group, entry, t, cx)),
+                Some(entry) => side(self.render_file(open, group, entry, ring, t, cx)),
                 None => div(),
             },
         }
@@ -579,15 +601,16 @@ impl GitPanel {
         let button = |id: &str, glyph, tip: &'static str, why_not: Option<&'static str>| {
             let id = format!("{id}-{}", group.label());
             let (selector, tip_id) = (id.clone(), SharedString::from(format!("{id}-tip")));
-            let button = nav_button(SharedString::from(id), glyph, t)
+            let key = SharedString::from(id);
+            let button = nav_button(key.clone(), glyph, t)
                 .when(why_not.is_some(), |d| d.opacity(0.45))
                 .debug_selector(move || selector.clone());
             move |press: PressAll, cx: &mut Context<Self>| {
-                let button =
-                    button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let rows = this.all(group);
-                        press(this, rows, window, cx)
-                    }));
+                let press = cx.listener(move |this, _: &Pressed, window, cx| {
+                    let rows = this.all(group);
+                    press(this, rows, window, cx)
+                });
+                let button = pressable(key, button, tokens::RADIUS_SM, press);
                 Tip::new(tip_id, why_not.unwrap_or(tip), button)
             }
         };
@@ -629,6 +652,7 @@ impl GitPanel {
         open: &Open,
         group: Group,
         entry: &Entry,
+        ring: Option<Div>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -670,6 +694,7 @@ impl GitPanel {
                 move || id.to_string()
             })
             .group(ROW)
+            .relative()
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_SM))
@@ -684,6 +709,7 @@ impl GitPanel {
             .child(letter_mark(id("letter"), entry, group, t))
             .child(name(id("name"), entry, t))
             .child(end)
+            .children(ring)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 // The first press of two has opened the diff.
                 if e.modifiers().secondary() || e.click_count() > 1 {
@@ -814,6 +840,51 @@ impl GitPanel {
         open_menu(window, cx, MenuFamily::Floating, at, items);
     }
 
+    /// The row the keys are at, of the files `files`.
+    fn keys_at(&self, files: &[(usize, Group, &Entry)]) -> Option<usize> {
+        let is = |row: &(usize, Group, &Entry), mark: &(Group, String)| {
+            row.1 == mark.0 && row.2.path == mark.1
+        };
+        Some(files[self.keys.place(files, is)?].0)
+    }
+
+    /// The keys of the list, while the tab itself has the keyboard: Enter opens the diff, and the
+    /// menu key has the rest.
+    pub(super) fn list_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.part != Part::Changes || !self.keys.focus.is_focused(window) {
+            return;
+        }
+        let (Some(key), Some(open)) = (RowKey::of(&e.keystroke), self.open()) else { return };
+        let files = files(open);
+        let row = self.keys_at(&files);
+        let Some(at) = row.and_then(|row| files.iter().position(|file| file.0 == row)) else {
+            return;
+        };
+        let height = f32::from(self.list.0.borrow().base_handle.bounds().size.height);
+        if let Some(to) = key.to(Some(at), files.len(), (height / tokens::SIDE_ROW_H) as usize) {
+            let (row, group, entry) = files[to];
+            let mark = (group, entry.path.clone());
+            // With the heading over the first.
+            let row = if to == 0 { 0 } else { row };
+            self.list.scroll_to_item(row, ScrollStrategy::Nearest);
+            self.keys.mark(mark);
+            cx.notify();
+            return cx.stop_propagation();
+        }
+        let (group, entry) = (files[at].1, files[at].2.clone());
+        match key {
+            RowKey::Open => self.open_diff(group, &entry, window, cx),
+            RowKey::Menu => self.file_menu(group, entry, self.keys.menu_at(), window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// What changed in the file, over the panes; the list stays beside it.
     pub(super) fn open_diff(
         &mut self,
@@ -822,6 +893,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keys.mark((group, entry.path.clone()));
         // A conflict has no two versions to compare: its marks are in the file.
         if group == Group::Conflicts {
             return self.open_file(entry, window, cx);

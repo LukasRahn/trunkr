@@ -2,14 +2,13 @@
 //! what a new terminal starts with.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, KeyDownEvent, MouseButton, MouseDownEvent,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, KeyDownEvent, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
-use trunkr_ui::{Button, Size, TextArea, Tip, hsla};
+use trunkr_ui::{Button, Pressed, Size, TextArea, Tip, hsla, pressable};
 
 use super::rows::{
     Line, card, heading, icheck, irow, irow_with, label_block, off_while, seg, spot,
@@ -153,21 +152,17 @@ impl SettingsPanel {
             .text_size(px(tokens::UI_FONT_SM))
             .child(div().text_color(hsla(t.text_dim)).child("Presets"));
         for (i, command) in ["", "claude", "codex"].into_iter().enumerate() {
-            chips = chips.child(
-                div()
-                    .id(("set-startcmd", i))
-                    .px(px(tokens::SPACE_SM))
-                    .py(px(tokens::SPACE_XS))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                    .cursor_pointer()
-                    .bg(hsla(t.bg_active))
-                    .text_color(hsla(t.text_dim))
-                    .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_start_command(command, cx)
-                    }))
-                    .child(if command.is_empty() { "none" } else { command }),
-            );
+            let chip = div()
+                .id(("set-startcmd", i))
+                .px(px(tokens::SPACE_SM))
+                .py(px(tokens::SPACE_XS))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                .bg(hsla(t.bg_active))
+                .text_color(hsla(t.text_dim))
+                .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
+                .child(if command.is_empty() { "none" } else { command });
+            let set = cx.listener(move |this, _, _, cx| this.set_start_command(command, cx));
+            chips = chips.child(pressable(("set-startcmd", i), chip, tokens::RADIUS_XS, set));
         }
         // Claude Code's permission mode, while a line starts it (#681).
         let text = self.start_command.read(cx).text(cx);
@@ -186,28 +181,22 @@ impl SettingsPanel {
                 .px(px(tokens::SPACE_SM))
                 .py(px(tokens::SPACE_XS))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                .cursor_pointer()
                 .bg(hsla(t.bg_active))
                 .text_color(hsla(if mode.is_empty() { t.text_dim } else { t.text }))
                 .hover(|s| s.bg(hsla(t.button_hover())))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_, e: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        let this = cx.weak_entity();
-                        crate::wizard::permission_menu(&now, e.position, window, cx, {
-                            move |mode, window, cx| {
-                                let _ = this.update(cx, |p, cx| p.pick_mode(mode, window, cx));
-                            }
-                        });
-                    }),
-                )
                 .child(div().text_color(hsla(t.text_dim)).child("Mode"))
                 .child(trunkr_ui::cut_text(
                     (gpui::ElementId::from("set-startcmd-mode"), "value"),
                     trunkr_core::permission_mode::label(mode).to_owned(),
                 ))
                 .child(icons::icon(icons::CHEVRON, tokens::ICON).text_color(hsla(t.text_dim)));
+            let pick = cx.listener(move |_, _: &Pressed, window, cx| {
+                let (this, at) = (cx.weak_entity(), window.mouse_position());
+                crate::wizard::permission_menu(&now, at, window, cx, move |mode, window, cx| {
+                    let _ = this.update(cx, |p, cx| p.pick_mode(mode, window, cx));
+                });
+            });
+            let chip = pressable("set-startcmd-mode", chip, tokens::RADIUS_XS, pick);
             chips = chips.child(Tip::new(
                 "set-startcmd-mode-tip",
                 "Claude Code's permission mode",
@@ -299,20 +288,19 @@ fn clipboard_rows(cx: &App) -> Vec<AnyElement> {
 /// The font size's − value +.
 fn stepper(size: f64, t: &ChromeTheme) -> Div {
     let button = |id: &'static str, sign: &'static [u8], delta: f64| {
-        div()
+        let step = div()
             .id(id)
             .w(px(28.0))
             .h_full()
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
-            .on_click(move |_, _, cx| {
-                let next = clamp_font_size(size, delta);
-                set_setting(cx, "fontSize", json!(next));
-            })
-            .child(icon(sign, 14.0).text_color(hsla(t.text_dim)))
+            .child(icon(sign, 14.0).text_color(hsla(t.text_dim)));
+        pressable(id, step, tokens::CTL_RADIUS_SM, move |_, _, cx| {
+            let next = clamp_font_size(size, delta);
+            set_setting(cx, "fontSize", json!(next));
+        })
     };
     div()
         .flex()

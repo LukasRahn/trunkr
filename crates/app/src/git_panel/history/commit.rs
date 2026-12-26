@@ -178,17 +178,16 @@ impl History {
         let letter = SharedString::from(format!("{id}-letter"));
         let counts = lines(file.lines, t).flex_none().text_size(px(tokens::UI_FONT_XS));
         let picked = picked.clone();
-        side(
-            row_box(id, open, t)
-                .pl(px(tokens::SPACE_SM))
-                .gap(px(tokens::SPACE_SM))
-                .child(letter_mark(letter, &file.entry, Group::Staged, t))
-                .child(name(tip, &file.entry, t))
-                .child(counts.whitespace_nowrap())
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(HistoryOut::File(picked.clone(), at))
-                })),
-        )
+        let row = row_box(id.clone(), open, t)
+            .pl(px(tokens::SPACE_SM))
+            .gap(px(tokens::SPACE_SM))
+            .child(letter_mark(letter, &file.entry, Group::Staged, t))
+            .child(name(tip, &file.entry, t))
+            .child(counts.whitespace_nowrap());
+        let show = cx.listener(move |_, _: &Pressed, _, cx| {
+            cx.emit(HistoryOut::File(picked.clone(), at));
+        });
+        side(pressable(id, row, tokens::RADIUS_XS, show))
     }
 }
 

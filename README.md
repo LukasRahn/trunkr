@@ -63,12 +63,15 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Key | Action |
 |---|---|
 | Ctrl+T / Ctrl+W | New tab / close tab |
-| Ctrl+PgDn / Ctrl+PgUp | Next / previous tab |
+| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | Next / previous tab |
 | Alt+S / Alt+E | Split right / down |
 | Alt+W twice | Close pane |
-| Ctrl+B | Show / hide the sidebar |
+| Ctrl+B / Ctrl+J | Show / hide the sidebar / the right sidebar |
+| Ctrl+Shift+B / Ctrl+Shift+J | Keyboard into the projects / the right sidebar |
+| Ctrl+Shift+A | Next agent that waits for you, and its question |
+| Ctrl+Shift+M | Messages |
 | Alt+arrows | Move focus |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous pane |
+| Alt+PgDn / Alt+PgUp | Next / previous pane |
 | Alt+Enter | Maximize / restore pane |
 | Alt+G | Even out all panes |
 | Alt+Shift+arrows | Swap pane with its neighbour |

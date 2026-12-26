@@ -28,7 +28,7 @@ use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed,
     Problem, Select, SelectEvent, Size, Tip, agree, chrome, cut_text, flash, flash_refused, hsla,
-    open_dialog,
+    open_dialog, pressable,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -822,7 +822,6 @@ impl AgentsPage {
             let count = value(missing.len().to_string(), t);
             let press = move |window: &mut Window, cx: &mut App| press(&(), window, cx);
             let fold = fold_box("set-agents-missing", label, count, self.missing_open, t, press);
-            let fold = fold.debug_selector(|| "set-agents-missing".into());
             rows.push(fold.into_any_element());
         }
         if self.missing_open {
@@ -885,8 +884,10 @@ fn resets_link(n: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
         .debug_selector(|| "set-account-resets".into())
         .whitespace_nowrap()
         .text_size(px(tokens::UI_FONT_SM))
-        .on_click(|_, _, cx| cx.open_url(USAGE_PAGE))
         .child(format!("{} \u{2197}", resets.label));
+    let link = pressable(("set-account-resets", n), link, tokens::RADIUS_XS, |_, _, cx| {
+        cx.open_url(USAGE_PAGE)
+    });
     Tip::new(("set-account-resets-tip", n), resets.tip, link).flex_none()
 }
 

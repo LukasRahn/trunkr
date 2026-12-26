@@ -823,6 +823,8 @@ enum Needs {
     Project,
     /// A chosen project that is a repository git may be asked in.
     Repo,
+    /// The worktree the user is in, not its project's own folder.
+    Worktree,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -849,7 +851,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 39] = [
+pub static ACTIONS: [ActionDef; 44] = [
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -865,6 +867,8 @@ pub static ACTIONS: [ActionDef; 39] = [
     act("new-saved-tab", "New saved tab\u{2026}", "workspace layout grid", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
+    act("rename-tab", "Rename tab\u{2026}", "name title", Needs::Tab, None),
+    act("rename-pane", "Rename pane\u{2026}", "name title", Needs::Tab, None),
     act("split-row", "Split right", "side by side vertical", Needs::Tab, None),
     act("split-col", "Split down", "top/bottom horizontal", Needs::Tab, None),
     act("close-pane", "Close pane", "", Needs::Tab, None),
@@ -916,7 +920,16 @@ pub static ACTIONS: [ActionDef; 39] = [
     ),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
     act("home", "Home", "start screen projects", Needs::Nothing, None),
+    act("messages", "Messages", "bell notices notifications", Needs::Nothing, None),
+    act("rename-project", "Rename project\u{2026}", "name sidebar", Needs::Project, None),
     act("hide-project", "Hide project", "sidebar", Needs::Project, None),
+    act(
+        "remove-worktree",
+        "Remove worktree\u{2026}",
+        "delete branch git checkout",
+        Needs::Worktree,
+        None,
+    ),
     act(
         "sftp",
         "SFTP browser",
@@ -947,6 +960,8 @@ pub struct ActionState {
     pub has_project: bool,
     /// The user is in a project that is a repository git may be asked in.
     pub has_repo: bool,
+    /// The user is in a worktree beside its project's own folder.
+    pub has_worktree: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -959,6 +974,7 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::ClosedTab => s.has_closed_tab,
         Needs::Project => s.has_project,
         Needs::Repo => s.has_repo,
+        Needs::Worktree => s.has_worktree,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1688,6 +1704,7 @@ mod tests {
             has_closed_tab: true,
             has_project: true,
             has_repo: true,
+            has_worktree: true,
         }
     }
 
@@ -1740,6 +1757,8 @@ mod tests {
             "even",
             "flip-split",
             "browser-pane",
+            "rename-tab",
+            "rename-pane",
         ];
         for id in tab_only {
             assert!(!no_tab.contains(&id), "{id}");
@@ -1777,6 +1796,8 @@ mod tests {
         assert!(!folder.contains(&"new-worktree") && folder.contains(&"hide-project"));
         let hidden = ids(&ActionState { has_project: false, ..state(&ALL_FLAGS) });
         assert!(!hidden.contains(&"hide-project") && hidden.contains(&"new-worktree"));
+        let own_folder = ids(&ActionState { has_worktree: false, ..state(&ALL_FLAGS) });
+        assert!(!own_folder.contains(&"remove-worktree"));
     }
 
     /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.

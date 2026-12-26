@@ -903,8 +903,6 @@ impl Render for SftpWindow {
         let content = div()
             .track_focus(&self.focus)
             .key_context("Sftp")
-            // Embedded, the main window's root catches Esc for its menus (#940).
-            .when(!self.embedded, |d| d.capture_key_down(OverlayHost::capture_escape))
             .relative()
             .size_full()
             .flex()

@@ -20,6 +20,7 @@ mod holders;
 mod icons;
 mod launch;
 mod library_items;
+mod list_keys;
 mod mac_menu;
 mod mcp_library;
 mod mcp_sign_in;
@@ -307,8 +308,13 @@ fn key_action(
         A::Sidebar => (Box::new(ToggleSidebar), ws),
         A::Settings => (Box::new(OpenSettings), ws),
         A::Find => (Box::new(Find), term),
-        A::NextSession => (Box::new(NextPane), ws),
-        A::PrevSession => (Box::new(PrevPane), ws),
+        A::NextSession => (Box::new(NextTab), ws),
+        A::PrevSession => (Box::new(PrevTab), ws),
+        A::NextPane => (Box::new(NextPane), ws),
+        A::PrevPane => (Box::new(PrevPane), ws),
+        A::ProjectList => (Box::new(GoToProjects), ws),
+        A::PanelKeys => (Box::new(GoToPanel), ws),
+        A::Messages => (Box::new(OpenMessages), ws),
         A::NewWorktree => (Box::new(NewWorktree), ws),
         A::NextWorktree => (Box::new(NextWorktree), ws),
         A::PrevWorktree => (Box::new(PrevWorktree), ws),
@@ -336,12 +342,13 @@ fn key_action(
 }
 
 /// The chords as the user has them: `settings.keybindings` over the defaults for
-/// `settings.paneModifier`, plus Ctrl+PageDown/PageUp between tabs, which no setting moves.
+/// `settings.paneModifier`, plus Ctrl+PageDown/PageUp between tabs and the menu key, which no
+/// setting moves.
 /// `secondary` is Cmd on macOS and Ctrl elsewhere.
 fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     use pane::{Copy, Paste};
     use trunkr_core::keybindings::Action as A;
-    use workspace::{NextTab, PrevTab};
+    use workspace::{NextTab, OpenPaneMenu, PrevTab};
     let ws = Some("Workspace");
     let term = Some("Terminal");
     let mac = cfg!(target_os = "macos");
@@ -349,6 +356,8 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     let mut keys = vec![
         KeyBinding::new("ctrl-pagedown", NextTab, ws),
         KeyBinding::new("ctrl-pageup", PrevTab, ws),
+        KeyBinding::new("menu", OpenPaneMenu, ws),
+        KeyBinding::new("shift-f10", OpenPaneMenu, ws),
         // Paste into Home's search: Ctrl+V, and the terminal's Ctrl+Shift+V.
         KeyBinding::new("secondary-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
         KeyBinding::new("ctrl-shift-v", trunkr_ui::text_input_actions::Paste, Some("Home")),

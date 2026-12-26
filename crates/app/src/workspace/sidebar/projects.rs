@@ -153,6 +153,7 @@ impl Workspace {
                     this.open_row_menu(row_key.clone(), e.position, items, window, cx);
                 }),
             )
+            .children(self.keyed(RowIs::Pending(key), None, place.inset(rail), rail))
             .child(mark)
             .child(body);
         rail.tip(id("pending-tip"), tip, row).into_any_element()
@@ -213,6 +214,7 @@ impl Workspace {
                 this.sidebar.hidden_open = !this.sidebar.hidden_open;
                 cx.notify();
             }))
+            .children(self.keyed(RowIs::Hidden, Some(folded), Inset::TOP, rail))
             .child(twisty("hidden-fold".into(), folded, chevron, t))
             .child(body(
                 |_| name(title.clone(), &Cut::default(), false, t),
@@ -341,6 +343,7 @@ impl Workspace {
                     this.projects.all_shown.insert(id.clone());
                     cx.notify();
                 }))
+                .children(self.keyed(RowIs::More(project.id.clone()), None, rail.in_by(1), rail))
                 .child(name(format!("{more} more").into(), &Cut::default(), false, t));
             rows.push(more.into_any_element());
         }
@@ -545,6 +548,12 @@ impl Workspace {
             .when(lit, |d| d.bg(hsla(hover_on(fill, t))))
             .cursor_pointer()
             .when(line.probed, |d| d.child(onboarding::probe(&self.sidebar.active_row)))
+            .children(self.keyed(
+                RowIs::Place(menu.clone()),
+                line.folds,
+                line.place.depth(rail),
+                rail,
+            ))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(place) = place.clone() {
                     this.choose(place, window, cx);
@@ -725,6 +734,7 @@ impl Workspace {
                     this.open_row_menu(of_menu.clone(), e.position, items, window, cx);
                 }),
             )
+            .children(self.keyed(RowIs::Saved(saved.id.clone()), None, inset, rail))
             .child(icon(icons::SAVED, tokens::ICON).text_color(hsla(t.text_faint)))
             .child(name(title.clone(), &cut, false, t));
         let tip = vec![Said::cut(title, &cut), Said::always(format!("Saved tab \u{b7} {panes}"))];
@@ -749,6 +759,15 @@ impl Place {
         match self {
             Place::Beside => rail.in_by(1),
             Place::Project | Place::Node { .. } => Inset::TOP,
+        }
+    }
+
+    /// How far in it is for the keys: a worktree's row is in its project, though it begins where
+    /// that one does.
+    fn depth(self, rail: &Rail) -> Inset {
+        match self {
+            Place::Node { .. } => rail.in_by(1),
+            place => place.inset(rail),
         }
     }
 }
@@ -819,7 +838,7 @@ fn heads(name: Div) -> Div {
 }
 
 /// Whose menu a row opens.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum RowMenu {
     /// A project, by its id.
     Project(String),

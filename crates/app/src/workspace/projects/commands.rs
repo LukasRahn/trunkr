@@ -11,7 +11,8 @@ use trunkr_ui::flash_refused;
 use super::WINDOWS;
 
 use crate::workspace::{
-    HideProject, NewSavedTab, NewWorktree, NextWorktree, PrevWorktree, Workspace,
+    HideProject, NewSavedTab, NewWorktree, NextWorktree, PrevWorktree, RemoveWorktree,
+    RenameProject, Workspace,
 };
 
 /// Goes to the project saved entry `id` leads, as Home does.
@@ -30,6 +31,7 @@ pub struct ShowWorktree {
 }
 
 const NO_PROJECT: &str = "Choose a project first";
+const NO_WORKTREE: &str = "Choose a worktree first";
 
 impl Workspace {
     pub(in crate::workspace) fn show_project(
@@ -134,6 +136,40 @@ impl Workspace {
         match self.chosen_project() {
             Some(id) => self.hide_project(&id, true, window, cx),
             None => flash_refused(window, cx, NO_PROJECT),
+        }
+    }
+
+    pub(in crate::workspace) fn rename_chosen_project(
+        &mut self,
+        _: &RenameProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.chosen_project() {
+            Some(id) => self.ask_rename_entry(&id, window, cx),
+            None => flash_refused(window, cx, NO_PROJECT),
+        }
+    }
+
+    /// The worktree the user is in, as its project and its folder. None in the project's own folder
+    /// and in the repository's, which stay.
+    pub(in crate::workspace) fn chosen_worktree(&self) -> Option<(String, String)> {
+        let (at, checkout) = self.chosen_spot().filter(|spot| spot.1 > 0)?;
+        let project = self.projects.built.get(at)?;
+        let worktree = project.checkouts.get(checkout).filter(|c| !c.main)?;
+        self.trusted_root(&project.id)?;
+        Some((project.id.clone(), worktree.folder.clone()))
+    }
+
+    pub(in crate::workspace) fn remove_chosen_worktree(
+        &mut self,
+        _: &RemoveWorktree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.chosen_worktree() {
+            Some((id, folder)) => self.ask_remove_worktree(&id, &folder, window, cx),
+            None => flash_refused(window, cx, NO_WORKTREE),
         }
     }
 

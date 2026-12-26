@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, FocusHandle,
-    Global, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px,
+    Global, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription,
+    WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::placement::Align;
@@ -22,7 +22,7 @@ use trunkr_core::timers::HoldClock;
 
 use crate::dialog::DialogView;
 use crate::flash::Flash;
-use crate::menu::{self, MenuFamily, MenuItem, MenuState};
+use crate::menu::{self, MenuFamily, MenuItem, MenuKey, MenuState, OnSelect};
 use crate::motion::{self, Curve};
 use crate::popup::{Place, Popup};
 use crate::{chrome, hsla, shadow, ui_font};
@@ -42,17 +42,12 @@ const POINTER: f32 = 16.0;
 
 /// The window's root element: `content` carries the window's key context and its actions, the
 /// overlay layer goes next to it. While a dialog has the focus, the content is not on the focus
-/// path, so none of its bindings fire behind the dialog. Esc closes an open menu first.
+/// path, so none of its bindings fire behind the dialog. An open menu has the keyboard before
+/// either ([`OverlayHost::intercept_keys`]).
 /// Everything in the window inherits the chrome's font: gpui's own default is a family Linux
 /// does not have, which fails its lookup on every layout.
 pub fn window_root(content: impl IntoElement, overlay: &Entity<OverlayHost>) -> gpui::Div {
-    div()
-        .relative()
-        .size_full()
-        .font_family(ui_font())
-        .capture_key_down(OverlayHost::capture_escape)
-        .child(content)
-        .child(overlay.clone())
+    div().relative().size_full().font_family(ui_font()).child(content).child(overlay.clone())
 }
 
 /// Milliseconds on one monotonic clock for the whole app, for the timers in
@@ -68,6 +63,11 @@ pub fn mono_ms() -> u64 {
 struct Hosts(HashMap<WindowId, WeakEntity<OverlayHost>>);
 
 impl Global for Hosts {}
+
+/// The keys are looked at before anything else has them ([`OverlayHost::intercept_keys`]).
+struct Intercepts;
+
+impl Global for Intercepts {}
 
 /// What a tooltip says, the widest it gets in px, and, for one of a column, where that is.
 #[derive(PartialEq)]
@@ -99,6 +99,8 @@ pub struct OverlayHost {
     flash: Option<Flash>,
     /// Where the window's last press was; a key since then forgets it.
     last_press: Option<Point<Pixels>>,
+    /// The button the window's last key pressed: the menu it opens hangs off it, as after a click.
+    key_press: Option<Bounds<Pixels>>,
     /// What a flash after a key hangs under with no dialog open ([`Self::set_home`]).
     home: Option<Home>,
     /// The top dialog's card, by the dialog's id, as last drawn.
@@ -185,17 +187,27 @@ impl OverlayHost {
 
     /// A left press at `at` landed on this menu button.
     pub(crate) fn press_anchor(&mut self, button: Bounds<Pixels>, align: Align, at: Point<Pixels>) {
-        let bar = px(self.title_bar);
-        let button = if button.bottom() <= bar {
-            Bounds::new(gpui::point(button.left(), px(0.0)), gpui::size(button.size.width, bar))
-        } else {
-            button
-        };
+        let button = self.hung_from(button);
         self.anchor = Some((button, align, at));
         // Before the press closes the menu: a press's capture listeners run back to front, and
         // the menu lies over the button.
         let open = self.menu.is_some() && self.menu_button.is_some_and(|b| b.contains(&at));
         self.shut = open.then_some(at);
+    }
+
+    /// What a menu off `button` hangs below: the button, in the title bar the bar.
+    pub(crate) fn hung_from(&self, button: Bounds<Pixels>) -> Bounds<Pixels> {
+        let bar = px(self.title_bar);
+        if button.bottom() <= bar {
+            Bounds::new(gpui::point(button.left(), px(0.0)), gpui::size(button.size.width, bar))
+        } else {
+            button
+        }
+    }
+
+    /// Enter or Space pressed `button`.
+    pub(crate) fn pressed_by_key(&mut self, button: Bounds<Pixels>) {
+        self.key_press = Some(self.hung_from(button));
     }
 
     /// A press in the window: a noted button is forgotten, unless this is the press that noted
@@ -204,6 +216,7 @@ impl OverlayHost {
     /// by a key later, finds none.
     fn pressed(&mut self, e: &MouseDownEvent) {
         self.last_press = Some(e.position);
+        self.key_press = None;
         let noted_here = self.anchor.is_some_and(|(.., at)| at == e.position);
         if e.button != MouseButton::Left || !noted_here {
             self.anchor = None;
@@ -230,12 +243,16 @@ impl OverlayHost {
         self.dialogs.last().is_some_and(|(top, _)| *top == id)
     }
 
-    /// The menu button just pressed, if `at` lies in it, as `anchor_at`; `Err` when that press
-    /// was on the button whose menu it closed (#714): then no menu opens.
+    /// The menu button just pressed, if `at` lies in it, as `anchor_at`, or the button a key just
+    /// pressed, wherever the pointer is; `Err` when that press was on the button whose menu it
+    /// closed (#714): then no menu opens.
     pub(crate) fn dropdown_at(
         &mut self,
         at: Point<Pixels>,
     ) -> Result<Option<(Bounds<Pixels>, Align)>, ()> {
+        if let Some(button) = self.key_press.take() {
+            return Ok(Some((button, Align::Left)));
+        }
         let anchor = self.anchor_at(at);
         if anchor.is_some() && self.shut.take().is_some() { Err(()) } else { Ok(anchor) }
     }
@@ -262,8 +279,39 @@ impl OverlayHost {
         cx: &mut Context<Self>,
     ) {
         self.menu_seq += 1;
-        self.menu = Some(MenuState::new(family, place, items, self.menu_seq));
+        let mut menu = MenuState::new(family, place, items, self.menu_seq);
+        // One a key asked for begins at its first row; the pointer finds its own.
+        if self.last_press.is_none() {
+            menu.mark_first();
+        }
+        self.menu = Some(menu);
         self.menu_button = None;
+        cx.notify();
+    }
+
+    /// The pointer came over a row of the open menu, or of its submenu (`nested`), or left it: the
+    /// mark goes with it. A row under a pointer that rests while keys are pressed is not left.
+    pub(crate) fn menu_pointed(
+        &mut self,
+        row: usize,
+        nested: bool,
+        over: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(menu) = &mut self.menu
+            && (over || !window.last_input_was_keyboard())
+            && menu.point(row, nested, over)
+        {
+            cx.notify();
+        }
+    }
+
+    /// The rows of the open menu's submenu came: the keys, waiting in it, begin at its first.
+    pub(crate) fn submenu_ready(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.menu {
+            menu.submenu_ready();
+        }
         cx.notify();
     }
 
@@ -441,43 +489,65 @@ impl OverlayHost {
         self.dialogs.last().and_then(|(_, d)| d.read(cx).chrome)
     }
 
-    /// For the window's root element, before anything else sees a key: while a menu is open,
-    /// Esc closes it and goes no further. Every other key passes untouched.
-    pub fn capture_escape(e: &KeyDownEvent, window: &mut Window, cx: &mut App) {
-        if Self::escape_closes_menu(&e.keystroke, window, cx) {
-            cx.stop_propagation();
-        }
-    }
-
-    /// The same before any key binding sees Esc (#1177): gpui runs a binding's action before the
-    /// key listeners, so a view's own Esc (Settings' Close) would act under its open menu.
-    /// It also notes that the window's last input is a key now, not a press: a bound key reaches
-    /// no key listener. A modifier let go comes here too and is none (Ctrl held for a click).
+    /// Before any key binding or listener sees a key. An open menu has the keyboard (#1177): every
+    /// key is its own, and what lies behind it, a terminal or a view with an Esc of its own, gets
+    /// none. It also notes that the window's last input is a key now, not a press: a bound key
+    /// reaches no key listener. A modifier let go comes here too and is none (Ctrl held for a click).
+    /// Once for the app: its keys are bound again with every changed shortcut, and a second one here
+    /// would take each arrow for two.
     pub(crate) fn intercept_keys(cx: &mut App) {
+        if cx.has_global::<Intercepts>() {
+            return;
+        }
+        cx.set_global(Intercepts);
         cx.intercept_keystrokes(|e, window, cx| {
             let modifier = ["shift", "control", "alt", "platform", "function"];
-            if !modifier.contains(&e.keystroke.key.as_str()) {
-                typed_now(cx);
-                if let Some(host) = OverlayHost::for_window(window, cx) {
-                    host.update(cx, |h, _| h.last_press = None);
-                }
+            if modifier.contains(&e.keystroke.key.as_str()) {
+                return;
             }
-            if Self::escape_closes_menu(&e.keystroke, window, cx) {
+            typed_now(cx);
+            let Some(host) = OverlayHost::for_window(window, cx) else { return };
+            let chosen = host.update(cx, |h, cx| {
+                (h.last_press, h.key_press) = (None, None);
+                h.menu.is_some().then(|| h.menu_key(&e.keystroke, window, cx))
+            });
+            if let Some(chosen) = chosen {
+                if let Some(run) = chosen {
+                    run(window, cx);
+                }
                 cx.stop_propagation();
             }
         })
         .detach();
     }
 
-    /// Esc without modifiers closes the window's open menu: whether it did.
-    fn escape_closes_menu(k: &Keystroke, window: &Window, cx: &mut App) -> bool {
-        if k.key != "escape" || k.modifiers.modified() {
-            return false;
+    /// A key while a menu is open: what it chose, to run once the menu is closed.
+    fn menu_key(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<OnSelect> {
+        let did = self.menu.as_mut()?.key(k, mono_ms());
+        cx.notify();
+        match did {
+            MenuKey::Done => None,
+            MenuKey::Close => {
+                self.close_menu(cx);
+                None
+            }
+            MenuKey::Open(row) => {
+                self.open_submenu(row, window, cx);
+                if let Some(menu) = &mut self.menu {
+                    menu.enter_submenu();
+                }
+                None
+            }
+            MenuKey::Choose(run) => {
+                self.close_menu(cx);
+                Some(run)
+            }
         }
-        let host = OverlayHost::for_window(window, cx).filter(|h| h.read(cx).menu_open());
-        let Some(host) = host else { return false };
-        host.update(cx, |h, cx| h.close_menu(cx));
-        true
     }
 
     pub(crate) fn show_flash(

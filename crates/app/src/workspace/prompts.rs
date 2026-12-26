@@ -138,7 +138,16 @@ impl Workspace {
         if self.open.prompts.is_some() {
             return self.close_prompts(window, cx);
         }
-        self.show_prompts(self.context_pane(), window, cx);
+        // Out of a page or a document, which lies over the pane the prompt goes to.
+        if !self.panes_in_front() && !self.on_empty_place() && self.tabs.count() > 0 {
+            self.side.send_back();
+            self.resume(window, cx);
+        }
+        let pane = self.context_pane();
+        if !self.prompt_pane(pane) {
+            return flash_refused(window, cx, "Start an agent first");
+        }
+        self.show_prompts(pane, window, cx);
     }
 
     /// The prompt list (#355) for `pane`: a pane's "Prompts…" and the list's key.

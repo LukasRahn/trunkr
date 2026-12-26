@@ -47,7 +47,7 @@ pub fn held_modifier(mods: Mods, mac: bool, bindings: &ResolvedBindings) -> Opti
     }
     // Bring to front's press never reaches the window, and its default's Ctrl+Alt is AltGr: holding
     // that to type `@` would show the HUD.
-    let rows: Vec<HintRow> = binding_rows(bindings, None)
+    let rows: Vec<HintRow> = binding_rows(bindings)
         .into_iter()
         .filter(|r| r.action != Action::BringToFront)
         .filter_map(|r| {

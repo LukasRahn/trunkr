@@ -8,8 +8,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Pixels,
-    Point, Render, Stateful, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, Pixels, Point,
+    Render, Stateful, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -21,7 +21,7 @@ use trunkr_core::window_layout::Block;
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
     Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, confirm, cut_text,
-    hsla, open_dropdown,
+    hsla, open_dropdown, pressable,
 };
 
 use super::{Cat, card, icheck, more, page_failed, section};
@@ -516,14 +516,11 @@ impl ForwardsEditor {
     ) -> AnyElement {
         let id = id_of(raw).unwrap_or_default().to_owned();
         let selected = self.selected.as_deref() == Some(id.as_str());
-        forward_row(i, raw, &status, profiles, t)
-            .cursor_pointer()
+        let row = forward_row(i, raw, &status, profiles, t)
             .when(selected, |d| d.bg(hsla(t.bg_active)))
-            .when(!selected, |d| d.hover(|d| d.bg(hsla(t.hover_on(t.bg_elev)))))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.pick(id.clone(), window, cx);
-            }))
-            .into_any_element()
+            .when(!selected, |d| d.hover(|d| d.bg(hsla(t.hover_on(t.bg_elev)))));
+        let pick = cx.listener(move |this, _, window, cx| this.pick(id.clone(), window, cx));
+        pressable(("pf-row", i), row, tokens::RADIUS_SM, pick).into_any_element()
     }
 }
 
