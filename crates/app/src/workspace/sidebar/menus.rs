@@ -133,7 +133,7 @@ impl Workspace {
             ws.open_sftp_to(Some(host), window, cx);
         });
         let link = link.tip("Its terminals and agents run on either way");
-        let browse = item("Browse files\u{2026}", browse, cx).tip("Copy files to and from there");
+        let browse = item(trunkr_core::sftp::OPEN, browse, cx).tip("To and from this folder");
         vec![link, browse, item("Change server\u{2026}", change, cx)]
     }
 

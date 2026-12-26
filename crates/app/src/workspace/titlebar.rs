@@ -285,7 +285,7 @@ impl Workspace {
         };
         let running = sftp_running(cx);
         let sftp = item(
-            "SFTP",
+            trunkr_core::sftp::OPEN,
             Box::new(|ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx)),
             cx,
         );
@@ -932,7 +932,7 @@ mod tests {
             rows.into_iter().filter_map(label).collect()
         });
         let forwards = Flags::this_build().port_forwards;
-        let want = ["SFTP", "Port forwards", "Prompts"].into_iter();
+        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts"].into_iter();
         let want: Vec<&str> = want.filter(|row| forwards || *row != "Port forwards").collect();
         assert_eq!(labels, want);
         // The library is a folder beside the config.

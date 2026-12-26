@@ -724,7 +724,7 @@ impl Column {
                 here
             });
             if let Some(why) = why.filter(|_| !here.unwrap_or_default()) {
-                cx.update(|cx| say_in_main(cx, Message::failed("SFTP browser", why)));
+                cx.update(|cx| say_in_main(cx, Message::failed(trunkr_core::sftp::NAME, why)));
             }
         })
         .detach();
@@ -2195,7 +2195,7 @@ mod tests {
         });
         cx.run_until_parked();
         let said = cx.update(|_, cx| workspace.read(cx).messages());
-        assert!(said.len() == 1 && said[0].0 == "SFTP browser", "{said:?}");
+        assert!(said.len() == 1 && said[0].0 == trunkr_core::sftp::NAME, "{said:?}");
         cx.update(|_, cx| assert!(!left.read(cx).problem.is_set(), "said on another place"));
     }
 

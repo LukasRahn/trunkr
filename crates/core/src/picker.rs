@@ -932,8 +932,8 @@ pub static ACTIONS: [ActionDef; 44] = [
     ),
     act(
         "sftp",
-        "SFTP browser",
-        "transfer upload download ssh files",
+        crate::sftp::OPEN,
+        "transfer upload download ssh files browser",
         Needs::Nothing,
         Some(Flag::Sftp),
     ),
@@ -1803,10 +1803,10 @@ mod tests {
     /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.
     #[test]
     fn blocks_open_as_panes_from_the_actions() {
-        let blocks = [("sftp".to_owned(), "SFTP".to_owned())];
+        let blocks = [("sftp".to_owned(), "Copy files".to_owned())];
         let entries = block_pane_entries(&blocks);
         assert_eq!(entries[0].target, Target::BlockPane { block: "sftp".into() });
         let found = shape(&rows(&entries, ">sftp", &[]));
-        assert_eq!(found, ["# Actions", "action:Open SFTP as a pane"]);
+        assert_eq!(found, ["# Actions", "action:Open Copy files as a pane"]);
     }
 }

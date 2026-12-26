@@ -205,7 +205,7 @@ fn note_tip(note: &str) -> &'static str {
             concat!(
                 "This pane has no folder on ",
                 trunkr_core::here!(),
-                ". A terminal on a server has its folder there: browse it with SFTP."
+                ". A terminal on a server has its folder there: copy its files with the tools' Copy files."
             )
         }
         NO_FOLDER => "Find it in the project's menu.",
