@@ -562,7 +562,7 @@ mod tests {
         let (ws, cx) = window(cx);
         assert!(cx.debug_bounds("title-bar-cat").is_some());
         // Narrow beside the system's buttons, which not every system has in the bar.
-        let (left, right) = crate::window_chrome::insets(10.0);
+        let (left, right) = cx.update(|window, _| crate::window_chrome::insets(10.0, window));
         cx.simulate_resize(gpui::size(px(272.0 + left + right), px(700.0)));
         draw(cx);
         later(1.0, cx);

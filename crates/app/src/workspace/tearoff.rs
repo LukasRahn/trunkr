@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Pixels,
     Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowBounds,
-    WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+    WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_core::layout::{self, PaneId, TabKey, Tabs};
@@ -181,7 +181,7 @@ impl Render for PaneWindow {
         }
         // The taskbar and Alt+Tab show it too.
         window.set_window_title(&window_title(&self.name, Some(&self.origin)));
-        let header = self.render_header(shared, &t, cx);
+        let header = self.render_header(shared, &t, window, cx);
         let ws = || self.workspace.clone();
         let ended = self.ended.clone().map(|look| render_ssh_ended(look, pane, ws(), &t, cx));
         let count = self.count.clone().map(|look| render_count(look, pane, ws(), &t, cx));
@@ -206,6 +206,7 @@ impl Render for PaneWindow {
                     .children(ended)
                     .children(count),
             );
+        let close = self.workspace.clone();
         trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
@@ -216,7 +217,10 @@ impl Render for PaneWindow {
                     cx.stop_propagation();
                 }
             }))
-            .children(window_chrome::window_buttons(window, &t))
+            .children(window_chrome::frame(window, &t, move |_, cx| {
+                let _ = close.update(cx, |ws, cx| ws.redock_detached(pane, cx));
+                true
+            }))
             .into_any_element()
     }
 }
@@ -229,6 +233,7 @@ impl PaneWindow {
         &self,
         shared: Option<DetachedHeader>,
         t: &ChromeTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let frame = crate::theme::frame(cx);
@@ -250,16 +255,13 @@ impl PaneWindow {
                 let at = event.position();
                 let _ = workspace.update(cx, |ws, cx| ws.open_header_menu(pane, at, window, cx));
             });
-        window_chrome::drag_bar(t, window_chrome::TITLE_BAR_HEIGHT, 10.0)
+        window_chrome::drag_bar(t, window_chrome::TITLE_BAR_HEIGHT, 10.0, window)
             .gap(px(6.0))
             .text_size(px(frame.font))
             .text_color(hsla(t.text))
             // The icon and the name move the window themselves (#965): in a narrow one they are
             // what is left to grab.
-            .child(
-                name.debug_selector(|| "tearoff-name".into())
-                    .window_control_area(WindowControlArea::Drag),
-            )
+            .child(window_chrome::moves_window(name.debug_selector(|| "tearoff-name".into())))
             .child(hint)
             // The state's mark and ⋯ never give way.
             .children(mark)

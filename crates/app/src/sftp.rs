@@ -790,7 +790,7 @@ impl Render for SftpWindow {
         let t = *chrome(cx);
         let transfers = self.render_transfers(&t, cx);
         // The window's title bar (`body.sftp-window .settings-header`): it moves the window.
-        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT, 14.0)
+        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT, 14.0, window)
             .gap(px(10.0))
             .text_size(px(tokens::UI_FONT_LG))
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -846,8 +846,11 @@ impl Render for SftpWindow {
             let content = content.debug_selector(|| "sftp-view".to_owned()).child(body);
             return content.into_any_element();
         }
+        let me = cx.weak_entity();
         trunkr_ui::window_root(content.child(header).child(body), &self.overlay)
-            .children(window_chrome::window_buttons(window, &t))
+            .children(window_chrome::frame(window, &t, move |window, cx| {
+                me.update(cx, |w, cx| w.should_close(window, cx)).unwrap_or(true)
+            }))
             .into_any_element()
     }
 }
