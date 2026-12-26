@@ -10,8 +10,9 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId,
     HighlightStyle, Hsla, IndentAdjustment, InspectorElementId, KeyBinding, LayoutId, LineFragment,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
+    ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun, TruncateFrom,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
+    size,
 };
 use trunkr_core::text_edit::{EditBuffer, row_of, utf16_to_byte};
 use unicode_segmentation::UnicodeSegmentation;
@@ -1328,8 +1329,16 @@ impl Element for TextElement {
                     underline: None,
                     strikethrough: None,
                 };
+                let (text, runs) = (window.text_system(), [run]);
                 let line = SharedString::from(line.to_owned());
-                window.text_system().shape_line(line, font_size, &[run], None)
+                let whole = text.shape_line(line.clone(), font_size, &runs, None);
+                if whole.width <= view.width {
+                    return whole;
+                }
+                let mut cutter = text.line_wrapper(font.clone(), font_size);
+                let end = TruncateFrom::End;
+                let (cut, runs) = cutter.truncate_line(line, view.width, "\u{2026}", &runs, end);
+                text.shape_line(cut, font_size, &runs, None)
             });
             (0, placeholder.collect())
         } else {
