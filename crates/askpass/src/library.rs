@@ -21,6 +21,9 @@
 //!   be read, its runner is not installed) is one line on stderr, where an agent shows it.
 //! - The server never gets the pane's way to the app (the helper, the pipe, the token), by today's
 //!   names or the former ones: it is a program of someone else's.
+//! - A server from a list runs as its list names it, and with its own keys alone: npx reads nothing
+//!   of the project ([`trunkr_core::mcp_library::spawn_reply`]), and the key of the agent's account
+//!   stays with the agent.
 //! - The server ends with the helper. Off Windows the helper becomes it (`exec`). On Windows it
 //!   sits in a job that ends the server (and what it started) when the helper goes, however.
 
@@ -34,8 +37,8 @@ use trunkr_core::agent_tools::{
     TOOL_VARS, UNREACHABLE, handle_nothing, handle_refused, parse_reply, request_line, way_to_app,
 };
 use trunkr_core::mcp_library::{
-    FAILED, SPAWN, Spawn, failed_args, needs, parse_spawn, program_path, spawn_args,
-    spawn_args_refused,
+    ACCOUNT_KEY, FAILED, NPX_FOLDER, SPAWN, Spawn, failed_args, needs, parse_spawn, program_path,
+    spawn_args, spawn_args_refused,
 };
 
 use trunkr_mcp::bridge::{self, App};
@@ -102,9 +105,28 @@ fn is_program(path: &Path) -> bool {
     }
 }
 
+/// Whether a server npx starts in `cwd` would run on a `node` or a shell of that folder: npx puts
+/// the `node_modules/.bin` there, and of each folder above, in front of `PATH`, and a cloned
+/// repository can bring one along.
+fn brings_node(cwd: &Path) -> bool {
+    let runs = |file: &std::ffi::OsStr| {
+        let file = file.to_string_lossy().to_ascii_lowercase();
+        matches!(file.split('.').next(), Some("node" | "sh"))
+    };
+    cwd.ancestors().any(|dir| {
+        let programs = dir.join("node_modules").join(".bin").read_dir();
+        programs.is_ok_and(|mut all| all.any(|file| file.is_ok_and(|f| runs(&f.file_name()))))
+    })
+}
+
 /// The server's process, not yet started: found on the pane's `PATH`, with its variables, without
-/// the pane's way to the app.
-fn command(program: &str, args: &[String], env: &[(String, String)]) -> Result<Command, String> {
+/// the pane's way to the app. `listed`: as [`Spawn::Program`] has it.
+fn command(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    listed: bool,
+) -> Result<Command, String> {
     let path = std::env::var("PATH").unwrap_or_default();
     let found =
         program_path(program, &path, cfg!(windows), is_program).ok_or_else(|| {
@@ -114,6 +136,18 @@ fn command(program: &str, args: &[String], env: &[(String, String)]) -> Result<C
             }
         })?;
     let mut cmd = Command::new(found);
+    if listed {
+        cmd.env_remove(ACCOUNT_KEY);
+        if let [flag, empty, ..] = args
+            && flag == NPX_FOLDER
+            && std::env::current_dir().is_ok_and(|cwd| brings_node(&cwd))
+        {
+            eprintln!(
+                "Trunkr: this folder has a node of its own, so the server starts outside it."
+            );
+            cmd.current_dir(empty);
+        }
+    }
     cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
     for own in TOOL_VARS {
         cmd.env_remove(own);
@@ -132,8 +166,10 @@ fn tell_failed(id: &str, why: &str) {
 /// The launcher: server `id` on this process's stdio, until it ends; its exit code.
 pub fn run(id: &str) -> ExitCode {
     let told = asked(&spawn_args(id)).and_then(|told| told.ok_or_else(|| UNREACHABLE.into()));
-    let (program, args, env) = match told {
-        Ok(Spawn::Program { command, args, env }) => (command, args, env),
+    let ran = match told {
+        Ok(Spawn::Program { command: program, args, env, listed }) => {
+            command(&program, &args, &env, listed).and_then(|mut cmd| become_it(&mut cmd))
+        }
         Ok(Spawn::Http { url, headers, until }) => {
             let address = Address { url, headers, until };
             bridge::run(address, io::stdin().lock(), io::stdout(), Library { id: id.into() });
@@ -149,7 +185,7 @@ pub fn run(id: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match command(&program, &args, &env).and_then(|mut cmd| become_it(&mut cmd)) {
+    match ran {
         Ok(code) => code,
         Err(why) => {
             eprintln!("Trunkr: {why}");

@@ -362,20 +362,34 @@ pub fn locked(cx: &App) -> Task<HashSet<String>> {
     cx.background_executor().spawn(async move {
         let keyed = servers.into_iter().filter(|s| !s.secrets().is_empty());
         let without = |_: &Server, _: Option<&str>| Access::Without;
-        let shut = keyed.filter(|s| told(s, &library::spawn_args(&s.id), &open, without).is_error);
+        // Only whether its keys open: nothing starts.
+        let npx = Path::new("");
+        let told = |s: &Server| told(s, &library::spawn_args(&s.id), npx, &open, without);
+        let shut = keyed.filter(|s| told(s).is_error);
         shut.map(|s| s.id).collect()
     })
+}
+
+/// The empty folder in the data folder `data` that npx takes for the project's
+/// ([`library::spawn_reply`]). Made here, as npx starts nothing where it is missing.
+pub fn npx_folder(data: &Path) -> PathBuf {
+    let folder = data.join("npx");
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        log::warn!("no folder for npx: {e}");
+    }
+    folder
 }
 
 /// What a helper that asks `args` for `server` is told, switched off or for some projects alone too.
 fn told(
     server: &Server,
     args: &Value,
+    npx: &Path,
     open: &dyn Fn(&str) -> Option<String>,
     access: impl Fn(&Server, Option<&str>) -> Access,
 ) -> Outcome {
     let live = Server { on: true, scope: Scope::default(), ..server.clone() };
-    library::spawn_reply(&[live], &[], args, open, access)
+    library::spawn_reply(&[live], &[], args, npx, open, access)
 }
 
 /// The test after an install or an edit, so that its row says at once whether it works. A test's
@@ -405,10 +419,11 @@ pub fn ask_addresses(cx: &mut App) {
 /// a time.
 pub fn test(cx: &mut App, server: &Server) {
     let (open, sign_ins) = (opener(cx), mcp_sign_in::sign_ins(cx));
+    let data = crate::config::data_dir(cx).unwrap_or_else(std::env::temp_dir);
     let server = server.clone();
     test_with(cx, &server.id.clone(), move || match &server.run {
         Run::Url { url, .. } => test_address(url, &server, &open, sign_ins.as_deref()),
-        Run::Program { .. } => test_program(&server, &open),
+        Run::Program { .. } => test_program(&server, &npx_folder(&data), &open),
     });
 }
 
@@ -475,7 +490,7 @@ fn test_address(
     let address = |args: &Value| {
         let access =
             |server: &Server, refused: Option<&str>| mcp_sign_in::access(sign_ins, server, refused);
-        let told = told(server, args, open, access);
+        let told = told(server, args, Path::new(""), open, access);
         match library::parse_spawn(&told.text).filter(|_| !told.is_error) {
             Some(Spawn::Http { url, headers, until }) => Ok(Address { url, headers, until }),
             // An agent speaks to it itself.
@@ -517,11 +532,11 @@ fn test_at(address: &Address) -> Verdict {
 
 /// A program's test: started with its variables and opened keys, asked `initialize` and
 /// `tools/list` on its stdio, and ended with everything it started. Bounded by [`PROBE_SECS`].
-fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
+fn test_program(server: &Server, npx: &Path, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
     // Switched off or for some projects alone, it is tested all the same.
     let without = |_: &Server, _: Option<&str>| Access::Without;
-    let told = told(server, &library::spawn_args(&server.id), open, without);
-    let Some(Spawn::Program { command, args, env }) =
+    let told = told(server, &library::spawn_args(&server.id), npx, open, without);
+    let Some(Spawn::Program { command, args, env, listed }) =
         library::parse_spawn(&told.text).filter(|_| !told.is_error)
     else {
         return Verdict::Failed(probe::one_line(&told.text));
@@ -533,8 +548,10 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
             None => format!("{command} was not found"),
         });
     };
+    // The account's key first, so that one the user entered for the server stays.
+    let kept_back = listed.then(|| (library::ACCOUNT_KEY.to_owned(), None));
     let mut env: Vec<(String, Option<String>)> =
-        env.into_iter().map(|(k, v)| (k, Some(v))).collect();
+        kept_back.into_iter().chain(env.into_iter().map(|(k, v)| (k, Some(v)))).collect();
     // Never the way into a Trunkr this app was started from, of either name.
     let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
     env.extend(ways_in.map(|key| (key.to_owned(), None)));
@@ -731,7 +748,7 @@ mod tests {
         .replace("TOOLS_TOKEN", trunkr_core::names::TOOLS_TOKEN_VAR);
         let started = Instant::now();
         for on in [true, false] {
-            let verdict = test_program(&scripted(&answers, on), &open);
+            let verdict = test_program(&scripted(&answers, on), Path::new(""), &open);
             let Verdict::Works(tools) = verdict else { panic!("on: {on}: {verdict:?}") };
             assert_eq!((tools.count, tools.more, tools.names.len()), (2, false, 2), "on: {on}");
         }
@@ -742,7 +759,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_test_says_why_a_program_did_not_work() {
-        let line = |script: &str| test_program(&scripted(script, true), &open).line();
+        let line =
+            |script: &str| test_program(&scripted(script, true), Path::new(""), &open).line();
         let ended = line("echo 'Invalid API key' >&2; exit 3");
         assert!(ended.starts_with("Did not start") && ended.contains("Invalid API key"), "{ended}");
         let refused = r#"read l; echo '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no vault"}}'; sleep 60"#;
@@ -754,9 +772,12 @@ mod tests {
         if let Run::Program { command, .. } = &mut missing.run {
             *command = "npx-that-is-not-here".into();
         }
-        assert_eq!(test_program(&missing, &open).line(), "npx-that-is-not-here was not found");
+        assert_eq!(
+            test_program(&missing, Path::new(""), &open).line(),
+            "npx-that-is-not-here was not found"
+        );
         // A key that cannot be opened starts nothing.
-        let sealed = test_program(&scripted("exit 0", true), &|_| None).line();
+        let sealed = test_program(&scripted("exit 0", true), Path::new(""), &|_| None).line();
         assert!(sealed.contains("could not read the key KEY"), "{sealed}");
     }
 

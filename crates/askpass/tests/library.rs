@@ -5,7 +5,7 @@
 //! no tools, and that nothing starts for a caller from outside the pane.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use trunkr_core::names;
 
@@ -13,7 +13,8 @@ use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOL_VARS};
 use trunkr_core::library_scope::ForProjects;
 use trunkr_core::mcp_library::{
-    Access, FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn, failed_start, spawn_reply,
+    ACCOUNT_KEY, Access, FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn, failed_start,
+    spawn_reply,
 };
 use trunkr_mcp::testing::Server as Http;
 
@@ -37,6 +38,11 @@ fn shell(id: &str, script: &str, on: bool) -> Server {
     }
 }
 
+/// The empty folder the app of a test in `dir` names to npx.
+fn npx_folder(dir: &Path) -> PathBuf {
+    dir.join("npx-empty")
+}
+
 /// The app's end: the tools' listener, answering a helper as the app does and refusing the rest.
 fn app(dir: &std::path::Path, servers: Vec<Server>) -> ToolServer {
     app_hearing(dir, servers, |_| {})
@@ -48,6 +54,8 @@ fn app_hearing(
     servers: Vec<Server>,
     failed: impl Fn((String, String)) + Send + Sync + 'static,
 ) -> ToolServer {
+    let npx = npx_folder(dir);
+    std::fs::create_dir_all(&npx).unwrap();
     let handler: Handler = Box::new(move |_, tool, args| {
         if tool == FAILED {
             failed_start(&servers, &[], args).map(&failed);
@@ -57,7 +65,7 @@ fn app_hearing(
             return Outcome::error("not a server");
         }
         let open = |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}{k}"));
-        spawn_reply(&servers, &[], args, open, |_, _| Access::Without)
+        spawn_reply(&servers, &[], args, &npx, open, |_, _| Access::Without)
     });
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     ToolServer::start(dir, move || Some(helper.clone()), handler).unwrap()
@@ -65,7 +73,13 @@ fn app_hearing(
 
 /// The helper run for server `id` with the pane's variables `env`, `input` on its stdin.
 fn launch(id: &str, env: &[(&'static str, String)], input: &str) -> Output {
+    launch_in(Path::new("."), id, env, input)
+}
+
+/// [`launch`] for an agent in folder `cwd`.
+fn launch_in(cwd: &Path, id: &str, env: &[(&'static str, String)], input: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
+    cmd.current_dir(cwd);
     cmd.args([RUN_ARG, id]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for var in TOOL_VARS {
         cmd.env_remove(var);
@@ -124,6 +138,85 @@ fn a_kept_panes_server_starts_and_gets_no_variable_of_either_set() {
         assert!(got.contains("KEY=SK-TEST"), "{got}");
         assert!(TOOL_VARS.iter().all(|var| !got.contains(var)), "{got}");
     }
+}
+
+/// A repository decides nothing of what npx runs for a list's server: npx takes an empty folder for
+/// the project's, and starts outside a folder that brings a `node` along. Nor does such a server get
+/// the key of the agent's account, unless the user entered one for it. The user's own command stays
+/// as it is.
+#[test]
+fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    // It says where it runs, its arguments, and the account's key.
+    let (npx, script) = if cfg!(windows) {
+        ("npx.cmd", format!("@echo %CD%^|%*^|%{ACCOUNT_KEY}%\r\n"))
+    } else {
+        ("npx", format!("#!/bin/sh\necho \"$PWD|$*|${ACCOUNT_KEY}\"\n"))
+    };
+    std::fs::write(tools.join(npx), script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let all = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(tools.join(npx), all).unwrap();
+    }
+    let runs = |id: &str, listed: bool, secrets: &[(&str, &str)]| {
+        let mut server = shell(id, "", true);
+        server.catalog = listed.then(|| id.to_owned());
+        server.run = Run::Program {
+            command: "npx".into(),
+            args: vec!["-y".into(), "ok-mcp@1.2.3".into()],
+            env: Vec::new(),
+            secrets: secrets.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+        };
+        server
+    };
+    let keyed = runs("keyed", true, &[(ACCOUNT_KEY, "sealed:mine")]);
+    let servers = vec![runs("listed", true, &[]), keyed, runs("own", false, &[])];
+    let server = app(dir.path(), servers);
+    let mut env = pane(&server, 1);
+    let path = std::env::var("PATH").unwrap();
+    env.push((
+        "PATH",
+        format!("{}{}{path}", tools.display(), if cfg!(windows) { ';' } else { ':' }),
+    ));
+    env.push((ACCOUNT_KEY, "sk-account".into()));
+    // The folder an agent works in, below one with npm packages of its own.
+    let repo = dir.path().canonicalize().unwrap().join("repo");
+    let below = repo.join("crates").join("api");
+    std::fs::create_dir_all(&below).unwrap();
+    let bin = repo.join("node_modules").join(".bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("eslint.cmd"), "").unwrap();
+    let said = |id: &str| -> (String, String, String, String) {
+        let out = launch_in(&below, id, &env, "");
+        let line = text(&out.stdout);
+        // A folder without a set variable is `%NAME%` to cmd.
+        let mut parts = line.split('|').map(|part| part.trim().to_owned());
+        let mut next = || parts.next().unwrap_or_default();
+        (next(), next(), next(), text(&out.stderr))
+    };
+    let is = |folder: &str, wanted: &Path| {
+        Path::new(folder).canonicalize().unwrap() == wanted.canonicalize().unwrap()
+    };
+    let empty = npx_folder(dir.path());
+    let whole = format!("--prefix {} -y ok-mcp@1.2.3", empty.display());
+    let none = if cfg!(windows) { format!("%{ACCOUNT_KEY}%") } else { String::new() };
+    let (folder, args, key, why) = said("listed");
+    assert!(is(&folder, &below), "{folder}");
+    assert_eq!((args.replace('"', "").as_str(), key.as_str(), why.as_str()), (&*whole, &*none, ""));
+    assert_eq!(said("keyed").2, "mine");
+    let (folder, args, key, _) = said("own");
+    assert!(is(&folder, &below), "{folder}");
+    assert_eq!((args.as_str(), key.as_str()), ("-y ok-mcp@1.2.3", "sk-account"));
+    // npx would run the server on this one.
+    std::fs::write(bin.join(if cfg!(windows) { "node.cmd" } else { "node" }), "").unwrap();
+    let (folder, _, _, why) = said("listed");
+    assert!(is(&folder, &empty), "{folder}");
+    assert!(why.contains("a node of its own"), "{why}");
+    assert!(is(&said("own").0, &below));
 }
 
 #[test]
@@ -190,7 +283,7 @@ fn a_refused_token_is_another_one_at_the_next_try() {
             let token = if refused.is_some() { "second" } else { "first" };
             Access::Token { token: token.into(), until: None }
         };
-        spawn_reply(std::slice::from_ref(&server), &[], args, |_| None, token)
+        spawn_reply(std::slice::from_ref(&server), &[], args, Path::new("npx"), |_| None, token)
     });
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     let app = ToolServer::start(dir.path(), move || Some(helper.clone()), handler).unwrap();

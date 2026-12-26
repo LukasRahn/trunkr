@@ -55,6 +55,8 @@ struct Library {
     starts: (Sender<ServerStart>, Receiver<ServerStart>),
     /// The sign-ins to the servers at an address, shared with the Library.
     sign_ins: Option<Arc<SignIns>>,
+    /// The data folder, where the servers' npx finds its empty folder.
+    data: PathBuf,
 }
 
 /// A pane's agent starts a server of the library: its id, and why it did not start, once the
@@ -65,7 +67,8 @@ impl Default for Library {
     fn default() -> Library {
         // With nobody listening the oldest are kept: the rows' news, not their record.
         let starts = async_channel::bounded(256);
-        Library { servers: Arc::default(), projects: Arc::default(), starts, sign_ins: None }
+        let (servers, projects) = (Arc::default(), Arc::default());
+        Library { servers, projects, starts, sign_ins: None, data: PathBuf::new() }
     }
 }
 
@@ -373,7 +376,8 @@ impl AgentTools {
         let (tx, rx) = async_channel::unbounded();
         let asking = Asking::default();
         let on = Arc::new(AtomicBool::new(true));
-        let (server, library) = (OnceCell::new(), Library::default());
+        let data = plugin.parent().map(Path::to_owned).unwrap_or_default();
+        let (server, library) = (OnceCell::new(), Library { data, ..Library::default() });
         let sets = Mutex::default();
         let name = None;
         AgentTools {
@@ -757,7 +761,8 @@ fn handler(
             let access = |server: &Server, refused: Option<&str>| {
                 mcp_sign_in::access(library.sign_ins.as_deref(), server, refused)
             };
-            let told = mcp_library::spawn_reply(&servers, &project, args, open, access);
+            let npx = crate::mcp_library::npx_folder(&library.data);
+            let told = mcp_library::spawn_reply(&servers, &project, args, &npx, open, access);
             let start = match mcp_library::parse_spawn(&told.text) {
                 Some(Spawn::Program { .. } | Spawn::Http { .. }) => Some(None),
                 Some(Spawn::SignIn(_)) => Some(Some(Verdict::SignIn)),
@@ -1108,8 +1113,12 @@ mod tests {
     #[test]
     fn a_helper_hears_what_a_library_server_runs_whatever_the_tools_switch_says() {
         let (tx, rx) = async_channel::unbounded();
-        let library = Library::default();
-        *library.lock() = vec![library_server("obsidian", true), library_server("off", false)];
+        let data = tempfile::tempdir().unwrap();
+        let library = Library { data: data.path().to_owned(), ..Library::default() };
+        // From a list: npx is given its empty folder, which is there.
+        let mut obsidian = library_server("obsidian", true);
+        obsidian.catalog = Some("obsidian".into());
+        *library.lock() = vec![obsidian, library_server("off", false)];
         let switch = on();
         let handler = super::handler(
             tx,
@@ -1124,11 +1133,13 @@ mod tests {
             let said = handler(1, TOOLS_ON, &json!({}));
             assert_eq!(said, Outcome::ok(if tools_on { "on" } else { "off" }));
             let told = handler(1, SPAWN, &mcp_library::spawn_args("obsidian"));
-            let Some(Spawn::Program { command, args, env }) = mcp_library::parse_spawn(&told.text)
+            let Some(Spawn::Program { command, args, env, .. }) =
+                mcp_library::parse_spawn(&told.text)
             else {
                 panic!("no command: {}", told.text)
             };
-            assert_eq!((command.as_str(), args.len()), ("npx", 2));
+            assert_eq!((command.as_str(), args.len()), ("npx", 4));
+            assert!(fs::read_dir(&args[1]).unwrap().next().is_none(), "{args:?}");
             assert_eq!(env, [("API_KEY".to_owned(), "sk-1".to_owned())]);
         }
         // Its row in the Library hears of a start, and of one that failed.
