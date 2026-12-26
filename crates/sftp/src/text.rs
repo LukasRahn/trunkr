@@ -9,7 +9,8 @@
 //!
 //! A save rewrites the file in place rather than a temp file renamed over it: an SFTP v3 rename
 //! cannot replace a file, and a rename would also drop the file's owner and group on a shared host.
-//! A connection lost mid-write leaves the file cut short; the editor keeps the text for a retry.
+//! A connection lost mid-write leaves the file cut short; the editor keeps the text for a retry,
+//! which goes over what the first try left ([`left_of`]).
 
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
 use trunkr_core::sftp::Kind;
@@ -17,6 +18,7 @@ use trunkr_core::text_eol::{Eol, apply_eol, detect_eol};
 use trunkr_core::workspace_files::{FileText, Unreadable};
 
 use crate::fs::{Fs, FsStat};
+use crate::session::ErrorKind;
 
 /// The Files editor's ceiling.
 pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
@@ -74,7 +76,10 @@ pub enum Saved {
     Written(FileStamp),
     /// The file is another version than `expect` named: nothing was written.
     Conflict,
+    /// Nothing was written.
     Refused(String),
+    /// The write broke off: the file may be cut short, or have all of it.
+    CutOff(String),
 }
 
 /// Writes `content` to `p` with every line ending `eol`, but only over the version `expect`
@@ -100,8 +105,22 @@ pub fn write_text(fs: &dyn Fs, p: &str, content: &str, eol: Eol, expect: SaveExp
     // another writer's change in between as ours, and the next save would go over it unasked.
     match fs.write_file_stat(p, &bytes) {
         Ok(st) => Saved::Written(stamp_of(&st)),
-        Err(e) => Saved::Refused(e.message),
+        Err(e) if e.kind == ErrorKind::Permission => Saved::Refused(e.message),
+        Err(e) => Saved::CutOff(e.message),
     }
+}
+
+/// The version of `p` that a save of `content` left when it broke off ([`Saved::CutOff`]): the start
+/// of it, down to nothing, or all of it. `None`: something else is there.
+pub fn left_of(fs: &dyn Fs, p: &str, content: &str, eol: Eol) -> Option<FileStamp> {
+    let sent = apply_eol(content, eol).into_bytes();
+    let st = fs.stat(p).ok()?.filter(|st| st.kind == Kind::File && st.size <= sent.len() as u64)?;
+    let mut rest = sent.as_slice();
+    let mut file = fs.open_read(p).ok()?;
+    while let Some(chunk) = file.next_chunk().ok()? {
+        rest = rest.strip_prefix(chunk.as_slice())?;
+    }
+    Some(stamp_of(&st))
 }
 
 #[cfg(test)]

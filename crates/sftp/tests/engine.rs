@@ -157,6 +157,37 @@ fn a_folder_onto_a_file_asks_about_the_file_and_skip_keeps_it() {
     no_part_files(b.path());
 }
 
+/// A save whose connection goes in the middle says so, and what it left is known again: nothing, a
+/// part, or all of what it sent. Somebody else's text is not.
+#[test]
+fn what_a_save_that_broke_off_left_is_known_again() {
+    use trunkr_core::file_stamp::SaveExpect;
+    use trunkr_core::text_eol::Eol;
+    use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    let path = s(&file);
+    let mut fs = odd_fs(None, &[], false);
+    for bytes in [0, 3, 100] {
+        std::fs::write(&file, "before\n").unwrap();
+        Arc::get_mut(&mut fs).unwrap().drops_after = Some(bytes);
+        let expect = SaveExpect::Stamp(read_text(&*fs, &path).unwrap().stamp);
+        let sent = "a\nb\n";
+        let saved = write_text(&*fs, &path, sent, Eol::Crlf, expect);
+        assert_eq!(saved, Saved::CutOff("Connection lost".into()));
+        assert_eq!(std::fs::read(&file).unwrap(), b"a\r\nb\r\n"[..bytes.min(6)]);
+        assert_eq!(write_text(&*fs, &path, sent, Eol::Crlf, expect), Saved::Conflict);
+        let left = left_of(&*fs, &path, sent, Eol::Crlf).expect("its own");
+        Arc::get_mut(&mut fs).unwrap().drops_after = None;
+        let again = write_text(&*fs, &path, "a\nb\nc\n", Eol::Crlf, SaveExpect::Stamp(left));
+        assert!(matches!(again, Saved::Written(_)));
+        for other in ["a\n", "a\r\nb\r\nc", "x"] {
+            std::fs::write(&file, other).unwrap();
+            assert_eq!(left_of(&*fs, &path, sent, Eol::Crlf), None, "{other:?}");
+        }
+    }
+}
+
 #[test]
 fn a_tree_is_deleted_without_a_look_at_each_file() {
     // A host is two round trips per file otherwise: a big folder takes minutes for nothing.
@@ -220,6 +251,21 @@ struct Odd {
     dirs_unknown: bool,
     /// Every file read goes on past its end, as from a server that never says EOF.
     endless: bool,
+    /// The connection goes once so many bytes of a file are written.
+    drops_after: Option<usize>,
+}
+
+/// Writes what fits into its bytes, then the connection is gone.
+struct Dropping(Box<dyn WriteFile>, usize);
+
+impl WriteFile for Dropping {
+    fn write(&mut self, data: &[u8]) -> Result<()> {
+        self.0.write(&data[..self.1.min(data.len())])?;
+        Err(Error::new(ErrorKind::Disconnected, "Connection lost"))
+    }
+    fn finish(self: Box<Self>, mtime_ms: Option<f64>) -> Result<FsStat> {
+        self.0.finish(mtime_ms)
+    }
 }
 
 /// A file that never ends, up to 96 MiB: past the 64 MiB the engine takes beyond a listed size,
@@ -314,7 +360,11 @@ impl Fs for Odd {
         self.inner.open_read(p)
     }
     fn create(&self, p: &str, mode: Option<u32>) -> Result<Box<dyn WriteFile>> {
-        self.inner.create(p, mode)
+        let file = self.inner.create(p, mode)?;
+        Ok(match self.drops_after {
+            Some(bytes) => Box::new(Dropping(file, bytes)),
+            None => file,
+        })
     }
     fn create_new(&self, p: &str, mode: Option<u32>) -> Result<Box<dyn WriteFile>> {
         self.inner.create_new(p, mode)
@@ -342,6 +392,7 @@ fn odd_fs(unreadable: Option<String>, planted: &[&str], broken_replace: bool) ->
         size,
         dirs_unknown,
         endless,
+        drops_after: None,
     })
 }
 

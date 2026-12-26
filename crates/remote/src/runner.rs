@@ -256,6 +256,7 @@ impl Runner {
         let request = format!("{} {words}\n", line.number).into_bytes();
         let sent = line.out.send(request).map_err(|_| Missing::Lost);
         let until = Instant::now() + r.limit;
+        (r.begins)();
         let why = match sent.and_then(|()| self.wait(&line, &mut reading, until, r.cancelled)) {
             Ok(answer) => return answer,
             Err(Missing::TimedOut) => Failed::TimedOut,
