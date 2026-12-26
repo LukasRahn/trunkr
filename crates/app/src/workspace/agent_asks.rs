@@ -2760,7 +2760,7 @@ impl Workspace {
             cells[i] = (!cell.is_empty()).then_some(cell);
         }
         if commands {
-            lines[1] = format!("{}, commands at each open", lines[1].as_str()).into();
+            lines[1] = format!("{}, commands run at each open", lines[1].as_str()).into();
         }
         // The grid's spare cells, when the count fits no grid exactly, open as plain shells.
         let create = crate::wizard::Create {
@@ -8416,7 +8416,7 @@ steps"
             assert_eq!((title, yes), (format!("Create project {project}?"), "Create"));
             assert_eq!(rows[0].as_str(), "Saved tab api");
             let want = [
-                "4 panes, commands at each open",
+                "4 panes, commands run at each open",
                 "Pane 2: prod, SSH prod-box",
                 // #740: where it logs in on rows of their own, as ssh logs in.
                 "Host 10.0.0.7",
