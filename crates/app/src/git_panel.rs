@@ -36,6 +36,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::home::same_path;
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Counts};
 use trunkr_git::graph::Oid;
@@ -1227,6 +1228,16 @@ impl GitPanel {
         }
     }
 
+    /// What the job of the checkout `at` waits for: another one that takes long on the same server.
+    fn render_waits(&self, at: &RepoAt, t: &ChromeTheme, cx: &App) -> Option<Div> {
+        let Disk::Server(profile) = &at.disk else { return None };
+        self.job()?;
+        let folder = ServerPlace::new(profile, &at.root)?.text();
+        let line = self.workspace.upgrade()?.read(cx).waits_in(&folder, cx)?;
+        let line = cut_text("git-waits-for", line).max_w_full().text_color(hsla(t.text_dim));
+        Some(div().flex_none().px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_SM)).child(line))
+    }
+
     /// Why the rows are from an earlier read.
     fn render_stale(&self, open: &Open, t: &ChromeTheme) -> Option<AnyElement> {
         let why = open.stale.as_ref()?;
@@ -1363,6 +1374,7 @@ impl Render for GitPanel {
         });
         let mut body = body
             .child(self.render_branch(open, &t, cx))
+            .children(self.render_waits(&open.at, &t, cx))
             .children(self.problem.row("git-problem", &t, close).map(keeps_keys))
             .children(self.render_operation(open, &t, cx))
             .child(self.render_parts(open, &t, cx));

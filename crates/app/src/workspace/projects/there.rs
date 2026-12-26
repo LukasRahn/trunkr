@@ -185,6 +185,17 @@ impl Workspace {
         self.projects.servers.get(&place.server()?.profile)
     }
 
+    /// What the step on the checkout in `folder` waits for, while that is another one's end on the same
+    /// server: "Waiting for the push in Shop".
+    pub(crate) fn waits_in(&self, folder: &str, cx: &App) -> Option<String> {
+        let at = ServerPlace::of_text(folder)?;
+        let (what, there) = servers::waits_for(&at.profile, &at.folder, cx)?;
+        let project = ServerPlace::new(&at.profile, &there)
+            .and_then(|there| Some(self.project_with(&there.text())?.name.clone()));
+        let name = project.unwrap_or_else(|| there.rsplit('/').next().unwrap_or_default().into());
+        Some(format!("Waiting for {what} in {}", visible_name(&name)))
+    }
+
     /// Whether a terminal here is connected to server `profile`.
     pub(in crate::workspace) fn is_live_on(&self, profile: &str) -> bool {
         self.panes.iter().any(|(id, pane)| {

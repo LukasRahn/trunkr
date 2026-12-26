@@ -554,6 +554,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What one step on a server waits for may be another thing now: its row and the tab Git say so.
+    pub(crate) fn steps_moved(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.git_panel {
+            panel.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
     fn project_on(&self, folder: &str) -> Option<&Project> {
         self.projects.built.iter().find(|p| same_path(&p.folder, folder, cfg!(windows)))
     }

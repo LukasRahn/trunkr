@@ -37,8 +37,10 @@ use crate::ssh_exec::lease_or_no_questions;
 use crate::workspace::{Message, Workspace, say_in_main};
 
 mod ends;
+mod steps;
 
 use ends::{Ends, Left, ToEnd};
+use steps::Steps;
 
 /// How often the connections are looked at.
 const TICK: Duration = Duration::from_millis(250);
@@ -52,7 +54,8 @@ const FIND_AFTER: Duration = Duration::from_millis(500);
 /// How long ending a terminal there may take.
 const END_FOR: Duration = Duration::from_secs(10);
 
-/// A step that may take longer than this goes over the server's second connection.
+/// A step that may take longer than this keeps its server connected, and goes over the second
+/// connection but for the staging.
 const LONG: Duration = Duration::from_secs(60);
 /// How long the first such step waits for that one to come up.
 const SECOND_FOR: Duration = Duration::from_secs(10);
@@ -89,6 +92,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Attempt {
     /// Nobody clicked: it may ask nothing.
     automatic: bool,
+    /// Nobody looks at it either: ssh may not even tell anything, as a key that waits for a touch.
+    unseen: bool,
     /// ssh had a question that got no answer: there was nobody to ask, or the user cancelled it.
     unanswered: AtomicBool,
     /// Nobody waits for it any more.
@@ -97,13 +102,14 @@ struct Attempt {
 
 impl Attempt {
     /// What ssh's questions go to: `by_hand`, the user's dialogs. A question without an answer ends the
-    /// attempt, as ssh would ask it again.
+    /// attempt, as ssh would ask it again. So does a notice that nobody would see: ssh waits for
+    /// what it says.
     fn prompter(self: &Arc<Self>, by_hand: Option<Prompter>) -> Prompter {
         let attempt = self.clone();
         Arc::new(move |prompt: &str, hint: &str| {
             let answer = by_hand.as_ref().and_then(|ask| ask(prompt, hint));
             // A notice needs none.
-            if answer.is_none() && hint != "none" {
+            if answer.is_none() && (attempt.unseen || hint != "none") {
                 attempt.unanswered.store(true, Ordering::SeqCst);
                 attempt.stop.store(true, Ordering::SeqCst);
             }
@@ -121,7 +127,11 @@ enum Second {
     Off,
     /// A step waits for it.
     Wanted,
-    Opening(Arc<Attempt>),
+    /// `slow`: a step waited its time for it, and no other one does.
+    Opening {
+        attempt: Arc<Attempt>,
+        slow: bool,
+    },
     On(Arc<Runner>),
     /// It does not come up without a question, so the first one does it all.
     Never,
@@ -130,7 +140,7 @@ enum Second {
 impl Second {
     fn end(&mut self) {
         match std::mem::take(self) {
-            Second::Opening(attempt) => attempt.stop.store(true, Ordering::SeqCst),
+            Second::Opening { attempt, .. } => attempt.stop.store(true, Ordering::SeqCst),
             Second::On(runner) => runner.close(),
             Second::Off | Second::Wanted | Second::Never => {}
         }
@@ -138,7 +148,7 @@ impl Second {
 
     /// What became of `attempt`. One given up meanwhile goes again.
     fn answered(&mut self, attempt: &Arc<Attempt>, made: Result<Runner, StartError>) {
-        if matches!(self, Second::Opening(now) if Arc::ptr_eq(now, attempt)) {
+        if matches!(self, Second::Opening { attempt: now, .. } if Arc::ptr_eq(now, attempt)) {
             *self = made.map_or(Second::Never, |runner| Second::On(Arc::new(runner)));
         }
     }
@@ -211,6 +221,8 @@ struct Server {
     connection: Value,
     line: Line,
     second: Arc<Mutex<Second>>,
+    /// What runs or waits over the two and may take minutes.
+    steps: Steps,
     git: Arc<Git>,
     gh: Arc<Gh>,
     ladder: Reconnect,
@@ -233,18 +245,19 @@ fn login_of(profile: &Value) -> String {
 
 impl Server {
     fn new(profile: &Value, trust: &ServerTrust) -> Server {
-        let (line, second) = (Line::default(), Arc::default());
+        let (line, second, steps) = (Line::default(), Arc::default(), Steps::default());
         let id = id_of(profile).unwrap_or_default();
         let trust = trust.on(&login_of(profile));
-        let git = Git::on_server(run_over(&line, &second, Program::Git), trust, id);
+        let git = Git::on_server(run_over(&line, &second, &steps, Program::Git), trust, id);
         Server {
             link: Link::Off,
             connection: connection_of(profile),
             git: Arc::new(git),
             // gh is told of the repository by name and runs in none.
-            gh: Arc::new(Gh::new(run_over(&line, &second, Program::Gh), "/")),
+            gh: Arc::new(Gh::new(run_over(&line, &second, &steps, Program::Gh), "/")),
             line,
             second,
+            steps,
             ladder: Reconnect::default(),
             attempt: None,
             idle: None,
@@ -315,7 +328,8 @@ impl Server {
         if let Some(ended) = &ended {
             self.dropped(ended, now);
         }
-        if open {
+        // The user may leave a step alone, but the server would end it with its connection.
+        if open || self.steps.any() {
             self.idle = None;
             return ended.is_some();
         }
@@ -345,25 +359,33 @@ fn beside(
     let until = Instant::now() + SECOND_FOR;
     while lock(line).is_some() && !cancelled() && Instant::now() < until {
         match &mut *lock(second) {
-            Second::Never => return None,
+            Second::Never | Second::Opening { slow: true, .. } => return None,
             Second::On(runner) if runner.ended().is_none() => return Some(runner.clone()),
             // The next tick opens it.
             off @ (Second::Off | Second::On(_)) => *off = Second::Wanted,
-            Second::Wanted | Second::Opening(_) => {}
+            Second::Wanted | Second::Opening { .. } => {}
         }
         thread::sleep(Duration::from_millis(50));
+    }
+    if let Second::Opening { slow, .. } = &mut *lock(second) {
+        *slow |= Instant::now() >= until;
     }
     None
 }
 
-/// git or gh on the server `line` leads to. What may take minutes goes over `second`.
-fn run_over(line: &Line, second: &Arc<Mutex<Second>>, program: Program) -> Run {
-    let (line, second) = (line.clone(), second.clone());
+/// git or gh on the server `line` leads to. What may take minutes is among the `steps`, and goes
+/// over `second`; the staging does not, as nobody wants to wait for a push elsewhere with it.
+fn run_over(line: &Line, second: &Arc<Mutex<Second>>, steps: &Steps, program: Program) -> Run {
+    let (line, second, steps) = (line.clone(), second.clone(), steps.clone());
     Box::new(move |call: &Call| {
         let cancelled = || call.watch.is_some_and(Watch::cancelled);
-        let long = call.opts.timeout > LONG;
-        let runner = long.then(|| beside(&line, &second, &cancelled)).flatten();
+        let step = (call.opts.timeout > LONG).then(|| steps.begin(call));
+        let apart = step.as_ref().is_some_and(|step| !step.is_short);
+        let runner = apart.then(|| beside(&line, &second, &cancelled)).flatten();
         let runner = runner.or_else(|| lock(&line).clone()).ok_or(Failed::Lost)?;
+        if let Some(step) = &step {
+            step.goes_over(&runner);
+        }
         // The guard once more, as for the git of this device.
         let (guard, own): (&[&str], &[(&str, &str)]) = match program {
             Program::Git => (&UNTRUSTED_REPO_ARGS, &[]),
@@ -382,6 +404,9 @@ fn run_over(line: &Line, second: &Arc<Mutex<Second>>, program: Program) -> Run {
             tail: call.tail,
             cancelled: &cancelled,
             begins: &|| {
+                if let Some(step) = &step {
+                    step.runs();
+                }
                 if let Some(watch) = call.watch {
                     watch.begins();
                 }
@@ -454,6 +479,12 @@ pub fn agents(id: &str, cx: &App) -> Option<Vec<String>> {
     cx.try_global::<Servers>()?.by_profile.get(id)?.agents.clone()
 }
 
+/// What the step on `folder` of server `id` waits for, where that is another one's end: what this
+/// one is called, and its folder.
+pub fn waits_for(id: &str, folder: &str, cx: &App) -> Option<(&'static str, String)> {
+    cx.try_global::<Servers>()?.by_profile.get(id)?.steps.waits_for(folder)
+}
+
 /// Whether server `id` is known to have no tmux, so that a terminal there ends with its connection.
 pub fn has_no_tmux(id: &str, cx: &App) -> bool {
     let server = cx.try_global::<Servers>().and_then(|servers| servers.by_profile.get(id));
@@ -500,7 +531,7 @@ fn files_by(id: &str, by_hand: bool, cx: &mut App) -> Receiver<Reached> {
 
 /// Starts the ssh for the files of server `id`.
 fn open_files(id: &str, by_hand: bool, cx: &mut App) {
-    let attempt = Arc::new(Attempt { automatic: !by_hand, ..Attempt::default() });
+    let attempt = Arc::new(Attempt { automatic: !by_hand, unseen: !by_hand, ..Attempt::default() });
     on(id, cx, |server| {
         if let Some(before) = server.files.opening.replace(attempt.clone()) {
             before.stop.store(true, Ordering::SeqCst);
@@ -827,11 +858,12 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
 /// Starts the second ssh of server `id`, which is connected. Nobody clicked, so it may ask nothing.
 fn start_second(id: &str, cx: &mut App) {
     let Some(p) = profile(id, cx) else { return };
-    let attempt = Arc::new(Attempt { automatic: true, ..Attempt::default() });
+    let attempt = Arc::new(Attempt { automatic: true, unseen: true, ..Attempt::default() });
     let (main, prompter) = (cx.global::<Servers>().main, attempt.prompter(None));
     let made = main.update(cx, |ws, _, _| ws.server_start(&p, &loop_command(), prompter));
     let ssh = made.ok().and_then(Result::ok);
-    let next = ssh.as_ref().map_or(Second::Never, |_| Second::Opening(attempt.clone()));
+    let opening = |_| Second::Opening { attempt: attempt.clone(), slow: false };
+    let next = ssh.as_ref().map_or(Second::Never, opening);
     on(id, cx, |server| *lock(&server.second) = next);
     let Some(ssh) = ssh else { return };
     let (made, id) = (come_up(ssh, &attempt, cx), id.to_owned());
@@ -907,9 +939,10 @@ fn tick(cx: &mut App) {
         p.is_some_and(|p| connection_of(p) == server.connection)
     });
     let mut news = by_profile.len() != before;
-    let (mut due, mut wanted) = (None, Vec::new());
+    let (mut due, mut wanted, mut moved) = (None, Vec::new(), false);
     for (id, server) in by_profile {
         news |= server.look(open.contains(id), now);
+        moved |= server.steps.moved();
         if in_view.as_ref() == Some(id) && server.is_due(now) {
             due = Some(id.clone());
         }
@@ -919,6 +952,9 @@ fn tick(cx: &mut App) {
     }
     if news {
         changed(cx);
+    } else if moved {
+        let main = cx.global::<Servers>().main;
+        let _ = main.update(cx, |ws, _, cx| ws.steps_moved(cx));
     }
     if let Some(id) = due {
         start(&id, None, cx);
@@ -1091,6 +1127,44 @@ mod tests {
         assert!(!server.look(false, at(9_000)));
     }
 
+    /// A push, a commit's hooks or a new worktree were ended with the connection a minute after the
+    /// user went to another project.
+    #[test]
+    fn a_step_the_user_left_alone_goes_on() {
+        use trunkr_git::run::HOOKS;
+        let (mut server, now) = (server(), Instant::now());
+        let at = |secs| now + Duration::from_secs(secs);
+        server.link = Link::On;
+        assert!(!server.look(false, at(0)));
+        let step = server.steps.begin(&Call::new(&["push"], "/srv/shop", &HOOKS));
+        assert!(!server.look(false, at(120)));
+        assert_eq!(server.link, Link::On);
+        drop(step);
+        assert!(!server.look(false, at(121)) && !server.look(false, at(180)));
+        assert!(server.look(false, at(181)), "the minute begins with its end");
+    }
+
+    /// A key that waits for a touch blinked without a word, and each step waited for it anew.
+    #[test]
+    fn a_login_nobody_sees_ends_at_the_first_word() {
+        let attempt = Arc::new(Attempt { automatic: true, unseen: true, ..Attempt::default() });
+        let mut second = Second::Opening { attempt: attempt.clone(), slow: false };
+        attempt.prompter(None)("Confirm user presence for key ED25519-SK", "none");
+        assert!(attempt.stop.load(Ordering::SeqCst), "its ssh goes on waiting");
+        second.answered(&attempt, Err(StartError::Stopped));
+        assert!(matches!(second, Second::Never));
+        // Where it takes its time without one, the next step does not wait for it too.
+        let line = Line::default();
+        let slow = Mutex::new(Second::Opening { attempt, slow: true });
+        let Some(runner) = tempfile::tempdir().ok().and_then(|tmp| runner(tmp.path())) else {
+            return;
+        };
+        *lock(&line) = Some(Arc::new(runner));
+        let began = Instant::now();
+        assert!(beside(&line, &slow, &|| false).is_none());
+        assert!(began.elapsed() < SECOND_FOR / 2);
+    }
+
     /// A real `sh` with the loop in it, where there is one: what ssh would lead to.
     fn runner(tmp: &std::path::Path) -> Option<Runner> {
         let bin = if cfg!(windows) {
@@ -1125,7 +1199,7 @@ mod tests {
         let (Some(first), Some(second)) = (runner(tmp.path()), runner(tmp.path())) else { return };
         let server = server();
         *lock(&server.line) = Some(Arc::new(first));
-        let run = Arc::new(run_over(&server.line, &server.second, Program::Git));
+        let run = Arc::new(run_over(&server.line, &server.second, &server.steps, Program::Git));
         let watch = Watch::default();
         let push = thread::spawn({
             let (run, watch) = (run.clone(), watch.clone());
@@ -1144,9 +1218,25 @@ mod tests {
         let began = Instant::now();
         let version = run(&Call::new(&["--version"], "/", &LOCAL)).unwrap();
         assert!(version.stdout.starts_with("git version"));
+        // Staging takes as long as it takes, but it does not wait for a push elsewhere.
+        assert!(run(&Call::new(&["add", "-A"], "/", &HOOKS)).is_ok());
         assert!(began.elapsed() < Duration::from_secs(20) && !push.is_finished());
+        // Any other one does, and can say for what.
+        let waits = Watch::default();
+        let commit = thread::spawn({
+            let (run, waits) = (run.clone(), waits.clone());
+            move || run(&Call { watch: Some(&waits), ..Call::new(&["commit"], "/usr", &HOOKS) })
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while server.steps.waits_for("/usr") != Some(("another step", "/".into())) {
+            assert!(Instant::now() < until, "it does not say what it waits for");
+            thread::sleep(Duration::from_millis(10));
+        }
+        waits.cancel();
+        assert_eq!(commit.join().unwrap(), Err(Failed::Cancelled));
         watch.cancel();
         assert_eq!(push.join().unwrap(), Err(Failed::Cancelled));
+        assert!(!server.steps.any());
         // Without one that comes up by itself, the first line takes it.
         *lock(&server.second) = Second::Never;
         assert!(run(&Call::new(&["--version"], "/", &HOOKS)).is_ok());

@@ -16,6 +16,9 @@ use super::*;
 use crate::workspace::projects::{Pending, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
+/// What a row says while another step on the same server holds up its own; its tooltip says which.
+const WAITS: &str = "Waiting\u{2026}";
+
 fn can_be_clicked(trouble: Trouble) -> bool {
     trouble.text().ends_with('\u{2026}')
 }
@@ -103,6 +106,7 @@ impl Workspace {
         let id = |part: &str| SharedString::from(format!("{part}-{key}"));
         let title = SharedString::from(visible_name(&pending.begun.name));
         let failed = pending.failed.is_some();
+        let waits = self.waits_in(&pending.begun.folder, cx).filter(|_| !failed);
         let menu = move |this: &Self, cx: &Context<Self>| this.pending_menu(key, cx);
         let more = row_button(id("pending-menu"), icons::MORE, t)
             .debug_selector(move || format!("pending-menu-{key}"))
@@ -115,7 +119,7 @@ impl Workspace {
         let says = div()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
-            .child(pending.says());
+            .child(if waits.is_some() { WAITS.to_owned() } else { pending.says() });
         let line = pending.failed.as_ref().unwrap_or(&pending.line);
         let cut = Cut::default();
         let mut tip = vec![
@@ -123,6 +127,7 @@ impl Workspace {
             Said::always(self.shown_folder(&pending.begun.folder)),
         ];
         tip.extend(Some(visible_name(line)).filter(|line| !line.is_empty()).map(Said::always));
+        tip.extend(waits.map(Said::always));
         let glyph = |glyph| icon(glyph, tokens::ICON).text_color(hsla(t.text_faint));
         let mark = match place {
             Place::Project => glyph(icons::FOLDER).into_any_element(),
@@ -505,7 +510,11 @@ impl Workspace {
         tip.extend(self.place_says(&checkout.folder, trouble, spot));
         tip.extend(checkout_says(checkout, Some((&title, None))));
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
-        let (trouble, text) = match self.removal_says(&checkout.folder) {
+        let goes = self.removal_says(&checkout.folder);
+        let waits = goes.and_then(|_| self.waits_in(&checkout.folder, cx));
+        let goes = if waits.is_some() { Some(WAITS) } else { goes };
+        tip.extend(waits.map(Said::always));
+        let (trouble, text) = match goes {
             Some(says) => (None, Some(says.into())),
             None => (trouble, self.distance(spot)),
         };
