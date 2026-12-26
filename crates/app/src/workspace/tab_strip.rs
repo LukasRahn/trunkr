@@ -330,6 +330,26 @@ impl Workspace {
         }
     }
 
+    /// Ctrl+K's "Rename tab…".
+    pub(super) fn rename_active_tab(
+        &mut self,
+        _: &super::RenameTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_in_strip(self.active, window, cx);
+    }
+
+    /// Ctrl+K's "Rename pane…".
+    pub(super) fn rename_active_pane(
+        &mut self,
+        _: &super::RenamePane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_rename(self.active, window, cx);
+    }
+
     /// The inline field over the title of the tab holding `pane`, in its chip.
     fn rename_in_strip(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if self.renaming.is_some() {

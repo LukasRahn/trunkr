@@ -25,6 +25,8 @@ mod helpers;
 mod hints;
 mod home;
 mod host_paste;
+#[cfg(test)]
+mod keyboard;
 pub(crate) mod library;
 mod limits;
 mod memory;
@@ -174,7 +176,24 @@ pub struct SetFrameSize {
 actions!(workspace, [OpenHome, AddProject, CloneRepository]);
 
 // What Ctrl+K and the keys do where the user is: in the chosen project, and from its row to the next.
-actions!(workspace, [NewWorktree, NextWorktree, PrevWorktree, NewSavedTab, HideProject]);
+actions!(
+    workspace,
+    [
+        NewWorktree,
+        NextWorktree,
+        PrevWorktree,
+        NewSavedTab,
+        HideProject,
+        RenameProject,
+        RemoveWorktree,
+        RenameTab,
+        RenamePane
+    ]
+);
+
+// Where the keyboard goes: into the list of projects, into the right panel, on the messages, on the
+// menu of the pane it is in.
+actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu]);
 
 /// Opens the Ctrl+K picker (#16), its field filled with `query` (Home's SSH action passes `@`).
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
@@ -430,6 +449,8 @@ pub struct Workspace {
     saved: saved::Saved,
     /// The projects of those workspaces, and where the open tabs belong.
     projects: projects::Projects,
+    /// Around the empty view of a checkout: the keyboard in it goes on to its first button.
+    empty_focus: FocusHandle,
     /// A page drawn beside the sidebar, over all the rest: Home (#14), the wizard of a saved tab
     /// (#15).
     page: Option<AnyView>,
@@ -689,7 +710,7 @@ fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
 #[cfg(debug_assertions)]
 actions!(
     workspace,
-    [OpenTestMenu, OpenTestDialog, OpenInbox, TearOffActive, AddForwardCardTest, AddSshCardTest]
+    [OpenTestMenu, OpenTestDialog, TearOffActive, AddForwardCardTest, AddSshCardTest]
 );
 
 /// A status for the active pane as if its agent's hook had sent it (`{"k":"editing"}`, the hook's
@@ -850,6 +871,7 @@ impl Workspace {
             quit: Quit::default(),
             signed_in: None,
             saved: saved::Saved::default(),
+            empty_focus: cx.focus_handle(),
             projects: projects::Projects::load(cx),
             page: None,
             messages: messages::Messages::default(),
@@ -919,6 +941,7 @@ impl Workspace {
         Self::observe_app(window, cx);
         Self::watch_keys(window, cx);
         this.watch_focus(window, cx);
+        this.watch_list_keys(window, cx);
         this.serve_agent_tools(window, cx);
         cx.default_global::<agent_asks::SshLog>();
         cx.spawn(async move |this, cx| {
@@ -1084,6 +1107,16 @@ impl Workspace {
             });
         })
         .detach();
+        // The empty view hands it to its first button.
+        cx.on_focus(&self.empty_focus, window, |_, window, cx| {
+            cx.defer_in(window, |this, window, cx| {
+                let empty = this.empty_focus.clone();
+                if empty.is_focused(window) {
+                    trunkr_ui::go_into(&empty, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The keyboard to what the user looks at: Settings, the page that shows, else the middle. A
@@ -1106,7 +1139,7 @@ impl Workspace {
         let library = self.library.as_ref().filter(|_| self.on_library());
         match library {
             Some(library) => Some(library.focus_handle(cx)),
-            None if self.on_home() => Some(self.home.focus_handle(cx)),
+            None if self.on_home() => Some(self.home.read(cx).keys(self.on_first_step(cx), cx)),
             None => Some(page.downcast::<crate::wizard::Wizard>().ok()?.focus_handle(cx)),
         }
     }
@@ -1665,9 +1698,6 @@ impl Workspace {
         if view.is_none() && !self.no_shell(id) {
             return;
         }
-        // Wherever the activation came from (a notice, the picker, the sidebar), a page that
-        // holds the keyboard gives it to this pane.
-        self.browser_keys_back(Some(id), cx);
         // A pane taking the keys brings the panes back over any page and in front of an open
         // document, which stays open.
         self.leave_page();
@@ -2455,6 +2485,7 @@ impl Workspace {
             // A page shows no project as the chosen one.
             has_project: self.page.is_none() && project.as_ref().is_some_and(shown),
             has_repo: project.as_ref().is_some_and(|id| self.trusted_root(id).is_some()),
+            has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -2791,6 +2822,8 @@ impl Workspace {
         if self.renaming.is_some() || !present {
             return;
         }
+        // Begun from the sidebar's list, it gives the keyboard back there.
+        let list = self.list_has_keys(window);
         let field = cx.new(|cx| InlineEdit::new(value, window, cx));
         let done = cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
             // What the field is over now: a tab's rename moves to another of its panes when the
@@ -2825,8 +2858,11 @@ impl Workspace {
             // looks. Not from a click into what takes it, which keeps it.
             let kept = field.read(cx).focus_handle(cx).is_focused(window);
             if kept || window.focused(cx).is_none() {
-                match what {
-                    Renamed::Pane(pane) if this.page.is_none() => this.activate(pane, window, cx),
+                match (what, &list) {
+                    (Renamed::Pane(pane), _) if this.page.is_none() => {
+                        this.activate(pane, window, cx)
+                    }
+                    (Renamed::Tab(_), Some(list)) => window.focus(list, cx),
                     _ => this.keys_home(window, cx),
                 }
             }
@@ -2922,6 +2958,14 @@ impl Workspace {
             .on_action(cx.listener(Self::new_worktree_here))
             .on_action(cx.listener(Self::new_saved_tab_here))
             .on_action(cx.listener(Self::hide_chosen_project))
+            .on_action(cx.listener(Self::rename_chosen_project))
+            .on_action(cx.listener(Self::remove_chosen_worktree))
+            .on_action(cx.listener(Self::rename_active_tab))
+            .on_action(cx.listener(Self::rename_active_pane))
+            .on_action(cx.listener(Self::go_to_projects))
+            .on_action(cx.listener(Self::go_to_panel))
+            .on_action(cx.listener(Self::open_messages))
+            .on_action(cx.listener(Self::open_pane_menu))
             .on_action(cx.listener(Self::edit_workspace))
             .on_action(cx.listener(Self::split_right))
             .on_action(cx.listener(Self::split_down))
@@ -2963,9 +3007,7 @@ impl Workspace {
                 let d = d
                     .on_action(cx.listener(Self::open_test_menu))
                     .on_action(cx.listener(Self::open_test_dialog))
-                    .on_action(cx.listener(Self::open_header_menu_here))
                     .on_action(cx.listener(Self::simulate_pulse))
-                    .on_action(cx.listener(Self::open_inbox_here))
                     .on_action(cx.listener(Self::tear_off_active))
                     .on_action(cx.listener(Self::open_sftp_test))
                     .on_action(cx.listener(Self::open_port_forwards_test))
@@ -3101,9 +3143,6 @@ impl Render for Workspace {
             }))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.browser_keys_back(None, cx);
-            }))
             // A press nothing took leaves the keyboard where it is: a look at a row, a folder or an
             // empty place takes it from no terminal.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
