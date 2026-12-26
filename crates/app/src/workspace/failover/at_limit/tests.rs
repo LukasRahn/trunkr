@@ -127,10 +127,11 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let (_, resets) = reset(3);
     meet(&view, &to, "row-2", first + 3_600_000, cx);
     assert_eq!(card(&view, 1, cx), None);
-    let line =
-        format!("All accounts are full. System resets first, at{}", &resets["Resets at".len()..]);
-    let said = news(&view, cx)[0].clone();
-    assert_eq!(said, ("Claude Code".to_owned(), line));
+    let at = &resets["Resets at".len()..];
+    let line = format!("All Claude Code accounts are full. The first has room at{at}");
+    assert_eq!(news(&view, cx)[0], ("fix".to_owned(), line.clone()));
+    let waits = cx.update(|_, cx| view.read(cx).waits_line(1, cx));
+    assert_eq!(waits, Some(line), "it says so under its terminal too");
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     pass(COUNT * 2, cx);
     assert_eq!(leaf_account(&view, 1, cx), "w");

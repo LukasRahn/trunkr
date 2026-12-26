@@ -449,26 +449,21 @@ impl Workspace {
         }
     }
 
-    /// Tells the user that the limit of pane `id`'s plan is reached, with all that goes with a pane
-    /// that came to need them. It asks nothing that looking there would show, so it is a message in
-    /// any case.
+    /// Tells the user `m` of the limit of pane `id`'s plan, with all that goes with a pane that came
+    /// to need them. It asks nothing that looking there would show, so it is a message in any case.
     pub(super) fn tell_limit(
         &mut self,
         id: PaneId,
-        title: String,
-        line: String,
+        m: Message,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let active = window.is_window_active();
         if notify_channel(&settings(cx).0, active, self.is_watched(id)) == Some(Channel::Os) {
-            self.notify_system(id, title.clone(), line.clone(), cx);
+            let (title, line) = m.words();
+            self.notify_system(id, title, line, cx);
         }
-        let message = Message::failed(title, line);
-        // One that does not wait is not known to be the one: the message leads nowhere, and what
-        // that pane has to say stands beside it.
-        let waits = self.failover_holds(id);
-        self.say(if waits { message.pane(id).counted() } else { message }, cx);
+        self.say(m, cx);
         self.bell_rings += 1;
         self.sound(Kind::NeedsYou, cx);
     }

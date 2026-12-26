@@ -22,7 +22,7 @@ use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 use trunkr_ui::mono_ms;
 
-use super::Workspace;
+use super::{Message, Workspace};
 use crate::agents;
 
 /// When the agent's record is looked at, after the hint.
@@ -259,7 +259,9 @@ impl Workspace {
             TurnEnd::LimitNearby(hit) if !agents::knows_hit(&hit, cx) => {
                 self.account_full(pane, &hit, cx);
                 let line = reset_line(hit.until, epoch_now_ms());
-                self.tell_limit(pane, "Codex limit reached".into(), line, window, cx);
+                // It leads nowhere: which pane it was is not known.
+                let nearby = Message::failed("Codex limit reached", line);
+                self.tell_limit(pane, nearby, window, cx);
             }
             TurnEnd::Fine => {
                 let began = began.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();

@@ -20,9 +20,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_pulse::accounts::account_key;
 use trunkr_pulse::agent_session::{Say, Thread};
 use trunkr_pulse::codex::{TurnEnd, ended};
-use trunkr_pulse::failover::{
-    Candidate, Next, Pending, all_full_line, full_line, next, reset_line,
-};
+use trunkr_pulse::failover::{Candidate, Next, Pending, all_full_line, next, reset_line};
 use trunkr_pulse::limits::Hit;
 use trunkr_pulse::{Agent, PulseInfo, Status};
 use trunkr_ui::{
@@ -94,7 +92,7 @@ impl Workspace {
             if let Some(thread) = stop.thread() {
                 agents::settle_switch(&thread, cx);
             }
-            return self.tell_reset(pane, stop.hit.until, window, cx);
+            return self.tell_waits(pane, window, cx);
         }
         self.failover.insert(pane, Phase::Checking(stop.clone()));
         self.look_for_room(pane, stop, cx);
@@ -197,30 +195,22 @@ impl Workspace {
             Next::Switch(i) => self.count_down(pane, stop.clone(), id(i), cx),
             Next::Full { first, until } => {
                 self.leave_switch(pane, cx);
-                if agents::all_full(agent, until, cx) {
-                    let first = first.map(|(i, at)| (self.account_label(id(i).as_deref()), at));
-                    let line =
-                        full_line(first.as_ref().map(|(name, at)| (name.as_str(), *at)), now);
-                    self.tell_limit(pane, agent_name(stop.hit.agent), line, window, cx);
+                if agents::all_full(agent, first, until, cx) {
+                    self.tell_waits(pane, window, cx);
                 }
             }
             Next::Alone => {
                 self.leave_switch(pane, cx);
-                self.tell_reset(pane, stop.hit.until, window, cx);
+                self.tell_waits(pane, window, cx);
             }
         }
     }
 
-    /// Pane `pane` waits for its limit, which resets at `until`.
-    fn tell_reset(
-        &mut self,
-        pane: PaneId,
-        until: Option<u64>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let line = format!("Limit reached. {}", reset_line(until, epoch_now_ms()));
-        self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
+    /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on.
+    fn tell_waits(&mut self, pane: PaneId, window: &Window, cx: &mut Context<Self>) {
+        let Some(line) = self.waits_line(pane, cx) else { return };
+        let title = self.pane_label(pane, cx).to_string();
+        self.tell_limit(pane, Message::waits(pane, title, line), window, cx);
     }
 
     /// The card over pane `pane` announces the switch to `to` and counts from the start.
@@ -282,10 +272,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.failover.get(&pane) {
-            Some(Phase::Checking(stop)) => {
-                let until = stop.hit.until;
+            Some(Phase::Checking(_)) => {
                 self.leave_switch(pane, cx);
-                self.tell_reset(pane, until, window, cx);
+                self.tell_waits(pane, window, cx);
             }
             Some(Phase::Counting(_) | Phase::Arriving { told: true, .. }) => {
                 self.leave_switch(pane, cx)
@@ -336,7 +325,8 @@ impl Workspace {
             None => format!("{} did not go on", agent_name(agent)),
         };
         let line = format!("Could not switch to {to}: {why}");
-        self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
+        let title = self.pane_label(pane, cx).to_string();
+        self.tell_limit(pane, Message::failed(title, line).pane(pane), window, cx);
         cx.notify();
     }
 
@@ -484,16 +474,10 @@ impl Workspace {
             return None;
         }
         let agent = self.accounts_agent(pane, cx).and_then(find);
-        let marks = agent.map(|agent| {
-            let own = self.launcher.accounts(agent.id).into_iter().map(|(id, _)| Some(id));
-            let all: Vec<Option<String>> = std::iter::once(None).chain(own).collect();
-            let full =
-                |id: &Option<String>| agents::full(&account_key(agent.id, id.as_deref()), cx);
-            (agent.name, all.iter().map(full).collect::<Option<Vec<_>>>())
-        });
-        Some(match marks {
-            Some((agent, Some(marks))) if marks.len() > 1 => all_full_line(agent, &marks, now),
-            _ => format!("Limit reached. {}", reset_line(until, now)),
+        let full = agent.and_then(|agent| Some((agent.name, agents::first_room(agent.id, cx)?)));
+        Some(match full {
+            Some((agent, first)) => all_full_line(agent, first, now),
+            None => format!("Limit reached. {}", reset_line(until, now)),
         })
     }
 

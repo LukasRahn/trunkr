@@ -103,9 +103,9 @@ pub struct Candidate {
 pub enum Next {
     /// To this one of the candidates.
     Switch(usize),
-    /// Every one it could go to is full too. `first`: the one that has room first, and when, if
-    /// anybody knows; `until`: how long that holds at most.
-    Full { first: Option<(usize, u64)>, until: u64 },
+    /// Every one it could go to is full too. `first`: when the first has room again, if anybody
+    /// knows; `until`: how long that holds at most.
+    Full { first: Option<u64>, until: u64 },
     /// There is no other one it could go to.
     Alone,
 }
@@ -153,12 +153,11 @@ pub fn next(all: &[Candidate], from: &str, marks: &Marks, meter: Option<&str>, n
     if let Some(i) = others.iter().copied().find(|&i| full(i).is_none()) {
         return Next::Switch(i);
     }
-    let ends = std::iter::once(own).chain(others).filter_map(|i| Some((i, full(i)?)));
-    let ends: Vec<(usize, (u64, bool))> = ends.collect();
-    let known = ends.iter().filter(|(_, (_, known))| *known).map(|(i, (at, _))| (*i, *at));
+    let ends: Vec<(u64, bool)> = std::iter::once(own).chain(others).filter_map(full).collect();
+    let known = ends.iter().filter(|(_, known)| *known);
     Next::Full {
-        first: known.min_by_key(|(_, at)| *at),
-        until: ends.iter().map(|(_, (at, _))| *at).min().unwrap_or(now),
+        first: known.map(|(at, _)| *at).min(),
+        until: ends.iter().map(|(at, _)| *at).min().unwrap_or(now),
     }
 }
 
@@ -308,22 +307,11 @@ pub fn reset_line(until: Option<u64>, now: u64) -> String {
     }
 }
 
-/// What is said at `now` when every account is full: which one resets `first`, by its name.
-pub fn full_line(first: Option<(&str, u64)>, now: u64) -> String {
-    let first = first.filter(|(_, at)| *at > now);
-    let time = first.and_then(|(name, at)| Some((name, time_label(at as f64, now as f64)?)));
-    match time {
-        Some((name, time)) => format!("All accounts are full. {name} resets first, at {time}"),
-        None => "All accounts are full. Reset time unknown".into(),
-    }
-}
-
-/// What stands at `now` in the pane of an agent, called `agent`, whose accounts are all full by
-/// `marks`.
-pub fn all_full_line(agent: &str, marks: &[Mark], now: u64) -> String {
-    let first = marks.iter().filter(|mark| !mark.guess).map(|mark| mark.until).min();
+/// What is said at `now` of an agent, called `agent`, whose accounts are all full: when the `first`
+/// has room again, if anybody knows.
+pub fn all_full_line(agent: &str, first: Option<u64>, now: u64) -> String {
     let all = format!("All {agent} accounts are full");
-    match first.and_then(|at| time_label(at as f64, now as f64)) {
+    match first.filter(|&at| at > now).and_then(|at| time_label(at as f64, now as f64)) {
         Some(time) => format!("{all}. The first has room at {time}"),
         None => all,
     }
@@ -500,7 +488,7 @@ mod tests {
             }
         };
         assert_eq!(visited, [0, 1, 2]);
-        assert_eq!(last, Next::Full { first: Some((2, NOW + HOUR)), until: NOW + HOUR });
+        assert_eq!(last, Next::Full { first: Some(NOW + HOUR), until: NOW + HOUR });
         // The first one that has room again takes over.
         let later = NOW + HOUR + 1;
         assert_eq!(next(&all, &all[1].key, &memory.marks, None, later), Next::Switch(2));
@@ -509,7 +497,7 @@ mod tests {
         let mut two = all.clone();
         two[2].allowed = false;
         let full = next(&two, SYSTEM, &memory.marks, None, NOW);
-        assert_eq!(full, Next::Full { first: Some((1, NOW + 2 * HOUR)), until: NOW + 2 * HOUR });
+        assert_eq!(full, Next::Full { first: Some(NOW + 2 * HOUR), until: NOW + 2 * HOUR });
 
         // It has room once the last of its limits is over; a guess is not said.
         let mut week = all[..2].to_vec();
@@ -517,14 +505,11 @@ mod tests {
         let first = |memory: &Memory| next(&week, SYSTEM, &memory.marks, None, NOW);
         assert_eq!(
             first(&memory),
-            Next::Full { first: Some((0, NOW + 3 * HOUR)), until: NOW + 3 * HOUR }
+            Next::Full { first: Some(NOW + 3 * HOUR), until: NOW + 3 * HOUR }
         );
         let mut guess = Memory::default();
         guess.take(SYSTEM, &hit("e", None), NOW);
-        assert_eq!(
-            first(&guess),
-            Next::Full { first: Some((1, NOW + 50 * HOUR)), until: NOW + HOUR }
-        );
+        assert_eq!(first(&guess), Next::Full { first: Some(NOW + 50 * HOUR), until: NOW + HOUR });
         guess.take("a", &hit("f", None), NOW);
         week[1].usage = None;
         let first = next(&week, SYSTEM, &guess.marks, None, NOW);
@@ -578,22 +563,9 @@ mod tests {
         let label = |key| memory.marks.of(key, NOW).unwrap().until_label(NOW);
         let time = time_label((NOW + HOUR) as f64, NOW as f64).unwrap();
         assert_eq!((label("a"), label("b")), (Some(format!("until {time}")), None));
-        let said = format!("All accounts are full. Work resets first, at {time}");
-        assert_eq!(full_line(Some(("Work", NOW + HOUR)), NOW), said);
-        let unknown = "All accounts are full. Reset time unknown";
-        assert_eq!([None, Some(("Work", NOW))].map(|first| full_line(first, NOW)), [unknown; 2]);
-    }
-
-    /// The line that stays in the pane says when the first account has room, by what their plans
-    /// said and not by a guess.
-    #[test]
-    fn an_agent_whose_accounts_are_all_full_says_when_one_has_room() {
-        let mark =
-            |hours: u64, guess| Mark { until: NOW + hours * HOUR, set: NOW, meter: None, guess };
-        let time = time_label((NOW + 2 * HOUR) as f64, NOW as f64).unwrap();
-        let marks = [mark(5, false), mark(1, true), mark(2, false)];
         let said = format!("All Codex accounts are full. The first has room at {time}");
-        assert_eq!(all_full_line("Codex", &marks, NOW), said);
-        assert_eq!(all_full_line("Codex", &[mark(1, true)], NOW), "All Codex accounts are full");
+        assert_eq!(all_full_line("Codex", Some(NOW + HOUR), NOW), said);
+        let unknown = "All Codex accounts are full";
+        assert_eq!([None, Some(NOW)].map(|at| all_full_line("Codex", at, NOW)), [unknown; 2]);
     }
 }

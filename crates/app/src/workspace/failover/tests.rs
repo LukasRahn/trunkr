@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use trunkr_core::layout::{Dir, Tabs};
 use trunkr_core::palette::ThemeId;
 use trunkr_core::theme_file::Palette;
+use trunkr_pulse::bell::Kind;
 use trunkr_pulse::memory::mangle_project_dir;
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Agent, PulseInfo, Status};
@@ -166,10 +167,14 @@ fn dialogs(cx: &mut Cx) -> usize {
     })
 }
 
+/// What was said: the messages that a pane needs the user, then the bell's news.
 pub(in crate::workspace) fn news(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
     cx.update(|_, cx| {
-        let news = view.read(cx).messages.bell.news();
-        news.iter().map(|e| (e.title.clone(), e.line.clone())).collect()
+        let messages = &view.read(cx).messages;
+        let waits = messages.stack.visible().iter().filter(|c| c.kind == Kind::NeedsYou);
+        let waits = waits.map(|c| (c.title.clone(), c.line.clone()));
+        let news = messages.bell.news().iter().map(|e| (e.title.clone(), e.line.clone()));
+        waits.chain(news).collect()
     })
 }
 
