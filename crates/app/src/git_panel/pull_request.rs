@@ -628,7 +628,7 @@ impl PullRequests {
         );
     }
 
-    /// "Merge ▾": the ways the repository allows.
+    /// "Merge": the ways the repository allows.
     fn merge_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
         let item = |&way: &Way| {

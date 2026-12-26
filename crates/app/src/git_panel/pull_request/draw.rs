@@ -456,16 +456,16 @@ impl PullRequests {
         let tell = agents.map(|panel| {
             let all = panel.read(cx).agents(cx);
             let agents = all.len();
-            let button =
-                Button::new("pull-tell", notes::with_arrow("Send failures to the agent", agents))
-                    .size(Size::Compact)
-                    .busy(busy == Some(Does::Logs))
-                    .disabled(agents == 0)
-                    .on_press(cx.listener(|this, _: &Pressed, _, cx| {
-                        if this.does().is_none() {
-                            cx.emit(PullOut::Agent);
-                        }
-                    }));
+            let button = Button::new("pull-tell", "Send failures to the agent")
+                .menu(agents > 1)
+                .size(Size::Compact)
+                .busy(busy == Some(Does::Logs))
+                .disabled(agents == 0)
+                .on_press(cx.listener(|this, _: &Pressed, _, cx| {
+                    if this.does().is_none() {
+                        cx.emit(PullOut::Agent);
+                    }
+                }));
             let button = div()
                 .relative()
                 .child(probe(&self.tell_at))
@@ -539,7 +539,7 @@ impl PullRequests {
             );
             return button.into_any_element();
         }
-        let button = button("Merge \u{25be}".into()).on_press(cx.listener(
+        let button = button("Merge".into()).menu(true).on_press(cx.listener(
             |this, _: &Pressed, window, cx| this.merge_menu(window.mouse_position(), window, cx),
         ));
         div().relative().child(button).child(menu_anchor(Align::Left)).into_any_element()

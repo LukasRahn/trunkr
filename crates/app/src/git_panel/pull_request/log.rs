@@ -213,8 +213,8 @@ impl LogDoc {
         ));
         let agents = self.panel.upgrade().map(|panel| panel.read(cx).agents(cx));
         let agents = agents.unwrap_or_default();
-        let label = notes::with_arrow("Send to the agent", agents.len());
-        let tell = press("log-tell", label, there && !agents.is_empty())
+        let tell = press("log-tell", "Send to the agent".into(), there && !agents.is_empty())
+            .menu(agents.len() > 1)
             .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(LogOut::Agent)));
         let tell = div().relative().child(tell).children(notes::anchor(agents.len()));
         let tell = Tip::new("log-tell-tip", notes::tip_of(&agents, "The end of the log"), tell);

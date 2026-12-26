@@ -56,6 +56,7 @@ pub struct Button {
     size: Size,
     disabled: bool,
     busy: bool,
+    menu: bool,
     force: ForcedState,
     focus: Option<FocusHandle>,
     on_press: Option<Handler>,
@@ -72,6 +73,7 @@ impl Button {
             size: Size::Regular,
             disabled: false,
             busy: false,
+            menu: false,
             force: ForcedState::None,
             focus: None,
             on_press: None,
@@ -119,6 +121,12 @@ impl Button {
     /// A turning ring before the label while a request runs (disable the button too).
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self
+    }
+
+    /// An arrow after the label: a press opens a menu.
+    pub fn menu(mut self, menu: bool) -> Self {
+        self.menu = menu;
         self
     }
 
@@ -295,6 +303,12 @@ impl RenderOnce for Button {
             .children(leading)
             .children(spinner)
             .child(self.label)
+            .when(self.menu, |d| {
+                let arrow = crate::icons::icon(crate::icons::CHEVRON, 14.0);
+                // Its own air stands at the button's edge, not beside the padding.
+                let arrow = arrow.ml(px(tokens::SPACE_XS)).mr(px(-4.0));
+                d.child(arrow.text_color(hsla(between(l.fg, l.hover_fg, a))))
+            })
     }
 }
 

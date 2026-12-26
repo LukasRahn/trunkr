@@ -579,7 +579,8 @@ impl LibraryPage {
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_dim)),
             );
-        let add = Button::new("library-add", "Add \u{25be}")
+        let add = Button::new("library-add", "Add")
+            .menu(true)
             .on_press(cx.listener(|page, _, window, cx| page.add_menu(window, cx)));
         let add = tagged("library-add", add).relative().child(menu_anchor(Align::Right));
         let search = div()
@@ -631,7 +632,8 @@ impl LibraryPage {
         let categories = (self.part != Part::Installed && query.is_empty()).then(|| {
             let all = catalog::everything(self.part);
             let label = self.category.as_deref().map_or(all.to_owned(), catalog::caption);
-            let button = Button::new("library-category", format!("{label} \u{25be}"))
+            let button = Button::new("library-category", label)
+                .menu(true)
                 .size(Size::Compact)
                 .variant(ButtonVariant::Ghost)
                 .on_press(cx.listener(|page, _, window, cx| page.category_menu(window, cx)));

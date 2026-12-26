@@ -21,10 +21,8 @@ macro_rules! line_icon {
     };
 }
 
-/// Points down; a folded row turns it.
-pub const CHEVRON: &[u8] = line_icon!(r#"<path d="m6 9 6 6 6-6"/>"#);
 pub const CHEVRON_UP: &[u8] = line_icon!(r#"<path d="m6 15 6-6 6 6"/>"#);
-pub use trunkr_ui::icons::{CHECK, CLOSE, RIGHT};
+pub use trunkr_ui::icons::{CHECK, CHEVRON, CLOSE, RIGHT};
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
 pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
 /// An arrow turning back: discard a change.

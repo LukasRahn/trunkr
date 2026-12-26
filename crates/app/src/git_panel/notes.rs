@@ -661,7 +661,8 @@ impl GitPanel {
     /// The operation bar's "Ask the agent".
     pub(super) fn ask_agent_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let agents = self.agents(cx);
-        let ask = Button::new("git-ask-agent", with_arrow("Ask the agent", agents.len()))
+        let ask = Button::new("git-ask-agent", "Ask the agent")
+            .menu(agents.len() > 1)
             .size(Size::Compact)
             .disabled(agents.is_empty())
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.ask_agent(window, cx)));
@@ -716,8 +717,8 @@ impl GitPanel {
                 flash(window, cx, "Copied");
             }));
         let label = if sent == count { "Send again" } else { "Send to agent" };
-        let label = self.strip.said.map_or_else(|| with_arrow(label, agents.len()), Into::into);
-        let send = Button::new("notes-send", label)
+        let send = Button::new("notes-send", self.strip.said.unwrap_or(label))
+            .menu(agents.len() > 1 && self.strip.said.is_none())
             .size(Size::Compact)
             .disabled(agents.is_empty() || self.strip.busy)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| {
@@ -995,11 +996,6 @@ impl GitPanel {
         };
         all(cx).of(&root).map(say).collect()
     }
-}
-
-/// A button's label, with an arrow where a menu opens.
-pub(super) fn with_arrow(label: &'static str, agents: usize) -> SharedString {
-    if agents > 1 { format!("{label} \u{25be}").into() } else { label.into() }
 }
 
 /// What the menu hangs off, on a button that opens one.

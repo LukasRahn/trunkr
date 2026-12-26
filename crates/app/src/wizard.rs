@@ -1223,7 +1223,7 @@ impl Wizard {
             .children(mode.map(|mode| div().flex().child(self.mode_chip(which, &mode, t, cx))))
     }
 
-    /// `Mode Plan ▾`, brighter when it is not Claude Code's own.
+    /// The chip "Mode Plan", brighter when it is not Claude Code's own.
     fn mode_chip(
         &self,
         which: Runs,
