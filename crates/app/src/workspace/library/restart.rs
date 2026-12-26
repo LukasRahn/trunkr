@@ -162,7 +162,7 @@ impl LibraryPage {
     }
 }
 
-const RESTART_TIP: &str = "Agents load their servers, skills and plugins when they start. A \
+const RESTART_TIP: &str = "Agents load their MCP servers, skills and plugins when they start. A \
                            restarted one goes on with its conversation. Working agents and \
                            terminals are left alone.";
 

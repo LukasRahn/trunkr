@@ -105,13 +105,14 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn label(self) -> &'static str {
+    /// What there is to say of it while it is switched on.
+    pub fn label(self) -> Option<&'static str> {
         match self {
-            Status::Off => "Off",
-            Status::Unconfigured => "Not set up in this build",
-            Status::Waiting => "Waiting for Discord",
-            Status::Connected => "Connected",
-            Status::Rejected => "Discord rejected the status",
+            Status::Off => None,
+            Status::Unconfigured => Some("This build cannot"),
+            Status::Waiting => Some("Discord is not running"),
+            Status::Connected => Some("Discord shows it now"),
+            Status::Rejected => Some("Discord did not take it"),
         }
     }
 }

@@ -1,9 +1,10 @@
 //! The Library's dialogs for a skill or a Claude Code plugin. The rules are
 //! `trunkr_core::library_items`', the lists and the install `crate::library_items`'.
 //!
-//! An install is the click on a dialog that shows where the files come from (the repository and
-//! the commit), how many there are, what a plugin brings, and that it runs code here. An update is
-//! the same click on what was installed beside what would be, each at its commit.
+//! An install is the click on a dialog that shows where the files come from, how many there are,
+//! what a plugin brings and what it may do, and that it runs code here; the commit, the exact list
+//! of what it allows and all of its own description are under Details. An update is the same click
+//! on what was installed beside what would be, each at its commit.
 
 use std::rc::Rc;
 
@@ -11,12 +12,15 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::library_items::{Installed, Item, Kind, github_page};
+use trunkr_core::library_items::{Installed, Item, Kind, github_page, plainly};
 use trunkr_core::library_scope::Scope;
-use trunkr_ui::{Choice, ChoiceKind, DialogOptions, chrome, confirm, hsla, mono_font, open_dialog};
+use trunkr_ui::{
+    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, Tip, chrome, confirm, hsla,
+    open_dialog,
+};
 
 use super::scope::{Place, ScopePick};
-use super::{dim, error_line, faint, field_label, page_link};
+use super::{code_box, dim, error_line, faint, field_label, page_link, tagged};
 use crate::library_items as lib;
 
 /// "3 files, 12 KB".
@@ -47,13 +51,37 @@ pub(super) fn ask_remove(kind: Kind, id: String, title: String, window: &mut Win
     });
 }
 
-/// What an install shows before the user agrees: where the files come from, how many, and for a
-/// plugin what it brings and that it runs code on this computer.
+/// What an install shows before the user agrees: where the files come from, how many, what it
+/// brings and may do, and that it runs code on this computer.
 struct InstallItem {
     item: Item,
     /// Who gets it.
     scope: Entity<ScopePick>,
+    /// "Details" was opened.
+    open: bool,
     error: Option<SharedString>,
+}
+
+impl InstallItem {
+    /// The whole commit, against which each file is checked, and in their own words what the entry
+    /// says of itself and what it allows.
+    fn details(&self, t: &ChromeTheme) -> Div {
+        let item = &self.item;
+        let named = |label: &'static str, what: Div| div().child(field_label(label, t)).child(what);
+        let exact = item.brings().into_iter().filter(|line| plainly(line) != *line);
+        let exact: Vec<Div> = exact.map(|line| div().child(line)).collect();
+        div()
+            .debug_selector(|| "lib-details".into())
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(named("Commit", code_box(t).child(item.sha.clone())))
+            .children((!exact.is_empty()).then(|| named("Exactly", code_box(t).children(exact))))
+            .children(
+                (item.about() != item.description)
+                    .then(|| named("In its own words", dim(item.description.clone(), t))),
+            )
+    }
 }
 
 impl Render for InstallItem {
@@ -64,32 +92,34 @@ impl Render for InstallItem {
             "" => item.repo.clone(),
             path => format!("{}/{path}", item.repo),
         };
-        // The repository and its folder, and the whole commit: what each file is checked against.
-        let source = div()
+        let source = code_box(&t)
             .debug_selector(|| "lib-source".into())
-            .px(px(10.0))
-            .py(px(8.0))
-            .bg(hsla(t.bg))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-            .font_family(mono_font())
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text))
-            .child(div().child(format!("github.com/{folder}")))
-            .child(div().child(format!("commit {}", item.sha)));
+            .child(format!("github.com/{folder}"));
         let checked = format!("{}, each checked before it is put in place.", size_of(item));
         let files = dim(checked, &t).debug_selector(|| "lib-files".into());
-        let brings = item.brings().into_iter().map(|line| bullet(None, line, &t)).collect();
+        let brings = item.brings().into_iter().enumerate();
+        let brings = brings.map(|(at, line)| bullet(None, said(at, line, false), &t)).collect();
+        let more = Button::new("lib-details-open", "Details").variant(ButtonVariant::Text);
+        let more =
+            more.fold(self.open).on_press(cx.listener(|form, _: &trunkr_ui::Pressed, _, cx| {
+                form.open = !form.open;
+                cx.notify();
+            }));
+        // The button stays where it is: gone, the keyboard would go with it.
+        let more = div().flex().ml(px(-8.0)).child(tagged("lib-details-open", more));
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
             .mb(px(12.0))
-            .child(dim(item.description.clone(), &t))
-            .child(div().child(field_label("From GitHub, at this commit", &t)).child(source))
+            .child(dim(item.about(), &t))
+            .child(div().child(field_label("From GitHub", &t)).child(source))
             .child(files)
             .children(brought("Brings", brings, &t))
             .child(self.scope.clone())
             .child(runs_code(&t))
+            .child(more)
+            .children(self.open.then(|| self.details(&t)))
             .children(error_line(self.error.clone(), &t))
     }
 }
@@ -104,8 +134,18 @@ fn runs_code(t: &ChromeTheme) -> Div {
         .child(concat!("It runs code on ", trunkr_core::here!(), ", with your rights."))
 }
 
+/// `line` of what an entry brings in everyday words, the line itself on hover where that is another;
+/// `exact`: the line itself.
+pub(super) fn said(at: usize, line: String, exact: bool) -> AnyElement {
+    let plain = plainly(&line);
+    if exact || plain == line {
+        return div().child(line).into_any_element();
+    }
+    Tip::new(("lib-brings-exact", at), line, div().child(plain)).into_any_element()
+}
+
 /// One thing an entry brings; `mark`: what is up with it in an update.
-fn bullet(mark: Option<&'static str>, line: String, t: &ChromeTheme) -> Div {
+fn bullet(mark: Option<&'static str>, line: AnyElement, t: &ChromeTheme) -> Div {
     let mark = mark.map(|mark| {
         div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.warning)).child(mark)
     });
@@ -169,12 +209,21 @@ impl Render for UpdateItem {
             .child(side("New", new));
         let files = dim(format!("{}, each checked before it is put in place.", size_of(item)), &t);
         let changed = had.changed(item);
+        // What it allows now and what it allowed may read the same in everyday words: then both
+        // are said exactly.
+        let news = changed.brings.iter().filter(|(_, new)| *new).map(|(line, _)| plainly(line));
+        let news: Vec<String> = news.collect();
+        let same: Vec<String> =
+            changed.gone.iter().map(|l| plainly(l)).filter(|l| news.contains(l)).collect();
+        let exact = |line: &str| same.contains(&plainly(line));
         let mut lines: Vec<Div> = Vec::new();
         for (line, new) in changed.brings {
-            lines.push(bullet(new.then_some("New"), line, &t));
+            let said = said(lines.len(), line.clone(), new && exact(&line));
+            lines.push(bullet(new.then_some("New"), said, &t));
         }
         for line in changed.gone {
-            lines.push(bullet(Some("No longer"), line, &t));
+            let said = said(lines.len(), line.clone(), exact(&line));
+            lines.push(bullet(Some("No longer"), said, &t));
         }
         div()
             .flex()
@@ -220,7 +269,7 @@ pub(super) fn ask_install(
     let title = format!("Install {}", item.name);
     let job = item.clone();
     let scope = ScopePick::new(scope, Some(item.kind), places, cx);
-    let form = cx.new(|_| InstallItem { item, scope, error: None });
+    let form = cx.new(|_| InstallItem { item, scope, open: false, error: None });
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
     let mut install = Choice::new("Install", ChoiceKind::Primary, true);
     let check = form.clone();
@@ -235,7 +284,8 @@ pub(super) fn ask_install(
     let mut opts = DialogOptions::new(title, vec![cancel, install]);
     opts.content = Some(form.clone().into());
     opts.close_button = true;
-    opts.focus = 1;
+    // It is read before it is installed: a second Enter closes it.
+    opts.focus = 0;
     opts.width = 480.0;
     open_dialog(window, cx, opts, move |install, _, cx| {
         if install {

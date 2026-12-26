@@ -9,10 +9,13 @@ use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
-use trunkr_ui::{Button, ButtonVariant, Size, TextArea, Tip, hsla};
+use trunkr_ui::{Button, Size, TextArea, Tip, hsla};
 
-use super::rows::{card, heading, icheck, irow, label_block, seg, spot};
+use super::rows::{
+    Line, card, heading, icheck, irow, irow_with, label_block, off_while, seg, spot,
+};
 use super::{SettingsPanel, set_setting, setting, setting_value};
+use crate::helpers::{Program, WHY};
 use crate::icons::{self, icon};
 use crate::workspace::Workspace;
 
@@ -21,8 +24,13 @@ const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 
 /// #765: "Keep terminals running" when Trunkr quits (the device-local `settings.keepTerminals`),
-/// and beside it the button that ends them all, which asks first.
-fn keep_terminals_row(t: &ChromeTheme, workspace: WeakEntity<Workspace>, cx: &App) -> AnyElement {
+/// and under it the button that ends them all, which asks first. Without the program that keeps
+/// them the row says so.
+fn keep_terminals_rows(
+    t: &ChromeTheme,
+    workspace: WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<AnyElement> {
     use trunkr_core::keep_terminals::{self, KeepTerminals};
     const CHOICES: [(&str, KeepTerminals); 3] = [
         ("Keep", KeepTerminals::Always),
@@ -33,12 +41,25 @@ fn keep_terminals_row(t: &ChromeTheme, workspace: WeakEntity<Workspace>, cx: &Ap
     let keep = seg("set-keep-terminals", &CHOICES.map(|(l, k)| (l, k == now)), t, |i, cx| {
         set_setting(cx, keep_terminals::KEY, json!(CHOICES[i].1.id()))
     });
-    let end = Button::new("set-end-terminals-button", "End all\u{2026}")
-        .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |_, window, cx| ask_end_terminals(&workspace, window, cx));
-    let both = div().flex().items_center().gap(px(tokens::SPACE_SM)).child(end).child(keep);
-    irow("set-keep-terminals", both, t)
+    let gone = Program::Terminals.not_working(cx);
+    let keep = off_while(gone.is_none(), keep);
+    let line = match gone {
+        Some(gone) => Line::wrong(gone, WHY),
+        None => row_of("set-keep-terminals").desc.expect("its line").into(),
+    };
+    let mut rows = vec![irow_with("set-keep-terminals", Some(line), keep, t)];
+    if crate::holders::of(cx).is_some() {
+        let end = Button::new("set-end-terminals-button", "End all\u{2026}")
+            .size(Size::Compact)
+            .on_press(move |_, window, cx| ask_end_terminals(&workspace, window, cx));
+        rows.push(irow("set-end-terminals", end, t));
+    }
+    rows
+}
+
+/// Whether the page has "Keep terminals running".
+pub(super) fn keeps_terminals(cx: &App) -> bool {
+    crate::holders::of(cx).is_some() || Program::Terminals.is_gone(cx)
 }
 
 /// "End all terminals?": every kept terminal ends, those no tab shows too, after one confirm. A
@@ -102,7 +123,7 @@ impl SettingsPanel {
             ),
             irow(
                 "set-wheel",
-                seg("set-wheel", &[("Arrow keys", !page), ("Page Up/Down", page)], t, |i, cx| {
+                seg("set-wheel", &[("Line by line", !page), ("Page by page", page)], t, |i, cx| {
                     set_setting(
                         cx,
                         "fullscreenWheel",
@@ -113,9 +134,10 @@ impl SettingsPanel {
             ),
         ];
         // #765: whether a quit keeps the terminals running, in a run with holders (the flag on, the
-        // folder this run's, the holder beside the app).
-        if crate::holders::of(cx).is_some() {
-            rows.insert(4, keep_terminals_row(t, self.workspace.clone(), cx));
+        // folder this run's), or that it cannot: the holder beside the app is gone.
+        if keeps_terminals(cx) {
+            let keep = keep_terminals_rows(t, self.workspace.clone(), cx);
+            rows.splice(4..4, keep);
         }
         rows
     }

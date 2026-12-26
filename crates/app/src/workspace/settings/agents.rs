@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use trunkr_config::paths::trunkr_home;
 use trunkr_core::agents::{AGENTS, AgentDef, Home, Mode, is_bare_line, start_line_as_set};
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::own_login::{self, OWN_LOGIN};
 use trunkr_core::permission_mode::{self, BYPASS};
 use trunkr_core::settings_index::row_of;
 use trunkr_pulse::account_card::{CardResets, USAGE_PAGE, UsageLine, usage_line};
@@ -25,9 +26,9 @@ use trunkr_pulse::codex;
 use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
-    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, Pressed, Problem, Select,
-    SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash, flash_refused, hsla,
-    open_dialog,
+    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed,
+    Problem, Select, SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash,
+    flash_refused, hsla, open_dialog,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -51,7 +52,7 @@ const TICK: Duration = Duration::from_secs(30);
 /// A sign-in the page asks the window for: a tab on an account that runs the agent's own.
 pub(in crate::workspace) struct SignIn {
     pub(super) def: &'static AgentDef,
-    /// `None`: System.
+    /// `None`: its own login.
     pub(super) account: Option<String>,
     /// What the tab is called, after the agent.
     pub(super) name: String,
@@ -95,6 +96,20 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
     }
 }
 
+/// What each of `modes` ([`modes_of`]) lets `def` do, under its name.
+fn mode_lines(def: &AgentDef, modes: &[(&str, &str)]) -> Vec<OptionLine> {
+    let line = |mode: &str| {
+        let own = Mode::parse(mode);
+        let text = match own {
+            _ if def.home == Some(Home::Claude) => permission_mode::about(mode),
+            Some(own) => own.about(),
+            None => "As its own settings say",
+        };
+        OptionLine { text, warns: mode == BYPASS || own == Some(Mode::Full) }
+    };
+    modes.iter().map(|(mode, _)| line(mode)).collect()
+}
+
 /// The modes `def` can start in, each as `settings.agentModes` names it and as it reads: Claude
 /// Code's are its own; none for an agent that has nothing but its default.
 fn modes_of(def: &AgentDef) -> Vec<(&'static str, &'static str)> {
@@ -117,9 +132,12 @@ fn save_mode(def: &AgentDef, command: &str, mode: &str, cx: &mut App) {
 }
 
 /// An account's faint second line: who is signed in, and on which plan: what its login says, else
-/// what the agent does (`said`).
-fn who(status: &AccountStatus, said: Option<&String>) -> String {
+/// what the agent does (`said`). An API key the switch at a limit passes over (`left_out`) says why.
+fn who(status: &AccountStatus, said: Option<&String>, left_out: bool) -> String {
     match status {
+        AccountStatus::ApiKey { here: true, .. } if left_out => {
+            "API key \u{b7} not used at a limit, it costs money".to_owned()
+        }
         AccountStatus::ApiKey { here: true, .. } => "API key".to_owned(),
         AccountStatus::ApiKey { .. } => "No key on this device".to_owned(),
         AccountStatus::Login { signed_in: false, .. } => "Not signed in".to_owned(),
@@ -132,7 +150,7 @@ fn who(status: &AccountStatus, said: Option<&String>) -> String {
     }
 }
 
-/// The Codex folder of System and of each of `accounts`, with the account's key. One whose id is no
+/// The Codex folder of its own login and of each of `accounts`, with the account's key. One whose id is no
 /// folder's name has none.
 fn codex_homes(accounts: &[Value], home: &Path, system: &Path) -> Vec<(String, PathBuf)> {
     let folder = |account: Option<&Value>| {
@@ -150,7 +168,7 @@ fn room_line(
     full: Option<&Mark>,
     now: u64,
 ) -> Option<UsageLine> {
-    let say = |text: String, tip: String| UsageLine { text, tip, resets: None };
+    let say = |text: String, tip: String| UsageLine { text, full: false, tip, resets: None };
     let Some(mark) = full else {
         let asked = "Codex is asked what its plan has left";
         return usage.or_else(|| reading.then(|| say("Reading\u{2026}".into(), asked.into())));
@@ -163,7 +181,7 @@ fn room_line(
     let (used, resets) = usage.map(|usage| (usage.tip, usage.resets)).unzip();
     tip.extend(used);
     let text = until.map_or("Full".to_owned(), |until| format!("Full {until}"));
-    Some(UsageLine { resets: resets.flatten(), ..say(text, tip.join("\n")) })
+    Some(UsageLine { full: true, resets: resets.flatten(), ..say(text, tip.join("\n")) })
 }
 
 /// What the question about removing a login says: the conversations of the `open` terminals still on
@@ -181,8 +199,8 @@ fn folder_stays(open: usize) -> String {
 fn copied(result: &std::io::Result<CopyResult>, name: &str) -> String {
     match result {
         Err(e) => format!("Could not copy plugins: {e}"),
-        Ok(CopyResult { copied: 0, skipped: 0 }) => "No system plugins found to copy".into(),
-        Ok(CopyResult { copied: 0, .. }) => "All system plugins were already present".into(),
+        Ok(CopyResult { copied: 0, skipped: 0 }) => "No plugins found to copy".into(),
+        Ok(CopyResult { copied: 0, .. }) => "It has all of them already".into(),
         Ok(CopyResult { copied, .. }) => {
             let what = if *copied == 1 { "plugin" } else { "plugins" };
             format!("Copied {copied} {what} into \u{201c}{name}\u{201d}")
@@ -194,7 +212,7 @@ fn copied(result: &std::io::Result<CopyResult>, name: &str) -> String {
 #[derive(Clone)]
 struct Account {
     def: &'static AgentDef,
-    /// `None`: System.
+    /// `None`: its own login.
     id: Option<String>,
     name: String,
     login: bool,
@@ -209,7 +227,7 @@ struct Account {
 /// What a row of an account's menu does.
 type Act = fn(&mut AgentsPage, &Account, &mut Window, &mut Context<AgentsPage>);
 
-/// An account's ⋯. System has only the first row: its login, folder and place are the agent's own.
+/// An account's ⋯. The agent's own login has only the first row: its login, folder and place are the agent's own.
 fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuItem> {
     let on = |act: Act| {
         let (page, account) = (page.clone(), account.clone());
@@ -240,9 +258,10 @@ fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuIte
                 on(|page, a, _, cx| page.sign_in(a.def, a.id.clone(), a.name.clone(), true, cx)),
             ));
         }
-        items.push(MenuItem::item("Open folder", on(AgentsPage::open_folder)));
+        items.push(MenuItem::item("Open its folder", on(AgentsPage::open_folder)));
         if account.def.home == Some(Home::Claude) {
-            items.push(MenuItem::item("Copy plugins\u{2026}", on(AgentsPage::copy_plugins)));
+            let copy = MenuItem::item("Copy plugins\u{2026}", on(AgentsPage::copy_plugins));
+            items.push(copy.tip("Those Claude Code has outside Trunkr"));
         }
     }
     items.push(MenuItem::Separator);
@@ -360,7 +379,15 @@ impl AgentsPage {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) -> Pick {
-        let select = cx.new(|cx| Select::new(Size::Compact, options, at, cx));
+        Self::listen(cx.new(|cx| Select::new(Size::Compact, options, at, cx)), window, cx, on)
+    }
+
+    fn listen(
+        select: Entity<Select>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Pick {
         let _changed = cx.subscribe_in(
             &select,
             window,
@@ -414,7 +441,9 @@ impl AgentsPage {
         let set = setting_value(cx, "agentModes").and_then(|modes| modes.get(def.id)?.as_str());
         let at = modes.iter().position(|(mode, _)| set == Some(mode)).unwrap_or(0);
         let labels = modes.iter().map(|(_, label)| (*label).into()).collect();
-        Some(Self::pick(labels, at, window, cx, move |page, i, window, cx| {
+        let lines = mode_lines(def, &modes);
+        let select = cx.new(|cx| Select::new(Size::Compact, labels, at, cx).with_lines(lines));
+        Some(Self::listen(select, window, cx, move |page, i, window, cx| {
             if let Some((mode, _)) = modes.get(i) {
                 page.pick_mode(def, command, mode, window, cx);
             }
@@ -452,14 +481,14 @@ impl AgentsPage {
         }
     }
 
-    /// The account of `def`'s new panes: System, then the user's.
+    /// The account of `def`'s new panes: its own login, then the user's.
     fn account_pick(def: &'static AgentDef, window: &mut Window, cx: &mut Context<Self>) -> Pick {
         let list = accounts(def.id, cx);
         let now = config_of(cx).and_then(|config| default_of(config, def.id));
         let ids: Vec<String> = list.iter().map(|a| text(a, "id").to_owned()).collect();
         let at = ids.iter().position(|id| now.as_ref() == Some(id)).map_or(0, |i| i + 1);
         let names = list.iter().map(|a| SharedString::from(text(a, "name").to_owned()));
-        let names = std::iter::once("System".into()).chain(names).collect();
+        let names = std::iter::once(OWN_LOGIN.into()).chain(names).collect();
         Self::pick(names, at, window, cx, move |_, i, _, cx| {
             // The row's own account, whatever the config lists by now.
             let id = i.checked_sub(1).and_then(|i| ids.get(i));
@@ -506,7 +535,7 @@ impl AgentsPage {
         }));
     }
 
-    /// Settings closes, and a tab signs in to account `id` of `def` (`None`: System).
+    /// Settings closes, and a tab signs in to account `id` of `def` (`None`: its own login).
     pub(super) fn sign_in(
         &mut self,
         def: &'static AgentDef,
@@ -562,15 +591,15 @@ impl AgentsPage {
         let Some(id) = account.id.clone() else { return };
         let (agent, name) = (account.def.id, account.name.clone());
         let mut opts = DialogOptions::new(
-            format!("Copy system plugins into \u{201c}{name}\u{201d}?"),
+            format!("Copy plugins into \u{201c}{name}\u{201d}?"),
             vec![
                 Choice::new("Cancel", ChoiceKind::Normal, false),
                 Choice::new("Copy plugins", ChoiceKind::Primary, true),
             ],
         );
         opts.body = Some(
-            "Copies the plugins of System's Claude Code into this account. Existing plugins stay. \
-             Agents started from then on use them."
+            "Copies the plugins Claude Code has outside Trunkr into this account. Those it has \
+             stay. Agents you start from then on use them."
                 .into(),
         );
         self.problem.clear();
@@ -666,7 +695,7 @@ impl AgentsPage {
         let account = Account {
             def,
             id,
-            name: entry.map_or("System", |a| text(a, "name")).to_owned(),
+            name: entry.map_or(OWN_LOGIN, |a| text(a, "name")).to_owned(),
             login: entry.is_none_or(|a| text(a, "kind") != "api-key"),
             signed_out: status.is_some_and(AccountStatus::signed_out),
             used: config_of(cx).is_none_or(|config| used_when_full(config, def.id, entry)),
@@ -676,9 +705,19 @@ impl AgentsPage {
         let name = cut_text(("set-account-name", n), account.name.clone())
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text));
+        // Its own name: a tip says which login that is.
+        let name = match entry {
+            Some(_) => name.into_any_element(),
+            None => {
+                let which = own_login::which(def.name);
+                let name = Tip::new(("set-account-own", n), which, name);
+                div().flex().child(name).into_any_element()
+            }
+        };
         let (said, reading) = codex_used(&key, cx);
         let plan = said.and_then(|said| said.plan.as_ref());
-        let line = status.map(|status| who(status, plan)).unwrap_or_default();
+        let left_out = !account.used && setting(cx, FAILOVER, true);
+        let line = status.map(|status| who(status, plan, left_out)).unwrap_or_default();
         let line = cut_text(("set-account-who", n), line)
             .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
             .text_size(px(tokens::UI_FONT_SM))
@@ -697,7 +736,7 @@ impl AgentsPage {
                 .debug_selector(|| "set-account-usage".into())
                 .whitespace_nowrap()
                 .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
+                .text_color(hsla(if usage.full { t.warning } else { t.text_dim }))
                 .child(usage.text);
             div()
                 .flex_none()
@@ -760,9 +799,13 @@ impl AgentsPage {
         let here = self.installed.iter().filter(|agent| agent.def.home.is_none());
         let mut rows: Vec<AnyElement> = here
             .map(|agent| {
-                Self::agent_line(agent.def, true, t)
-                    .children(agent.mode.as_ref().map(Pick::shown))
-                    .into_any_element()
+                let mode = match &agent.mode {
+                    Some(mode) => mode.shown().into_any_element(),
+                    None => value("Asks by its own rules", t).w(px(220.0)).into_any_element(),
+                };
+                // What the select beside it is of, as in the sections above.
+                let what = agent.mode.is_some().then(|| value("Permissions", t).flex_none());
+                Self::agent_line(agent.def, true, t).children(what).child(mode).into_any_element()
             })
             .collect();
         let is_here = |def: &AgentDef| self.installed.iter().any(|agent| agent.def.id == def.id);
@@ -922,6 +965,7 @@ mod tests {
                     usage: None,
                 },
                 None,
+                false,
             )
         };
         let ann = "ann@example.com";
@@ -929,22 +973,27 @@ mod tests {
         assert_eq!(login(true, Some(ann), None), ann);
         assert_eq!(login(true, None, None), "Signed in");
         assert_eq!(login(false, Some(ann), None), "Not signed in");
-        let key = |here| who(&AccountStatus::ApiKey { key: "k".into(), here }, None);
-        assert_eq!((&*key(true), &*key(false)), ("API key", "No key on this device"));
+        let key = |here, left| who(&AccountStatus::ApiKey { key: "k".into(), here }, None, left);
+        assert_eq!((&*key(true, false), &*key(false, true)), ("API key", "No key on this device"));
+        // One the switch at a limit passes over does not do so in silence.
+        assert_eq!(key(true, true), "API key \u{b7} not used at a limit, it costs money");
     }
 
     /// An account's room: when it has some again, else what is used, else that Codex is asked.
     #[test]
     fn a_full_account_says_until_when_in_place_of_its_usage() {
         let now = 1_798_200_000_000;
-        let used = || Some(UsageLine { text: "5 h 42 %".into(), tip: "A".into(), resets: None });
+        let used = || {
+            let text = "5 h: 42 % used".into();
+            Some(UsageLine { text, full: false, tip: "A".into(), resets: None })
+        };
         let mark = |guess| Mark { until: now + 3_600_000, set: now, meter: None, guess };
         let line = |usage, reading, full: Option<&Mark>| {
             room_line(usage, reading, full, now).map(|line| (line.text, line.tip))
         };
         assert_eq!(line(None, false, None), None);
         assert_eq!(line(None, true, None).unwrap().0, "Reading\u{2026}");
-        assert_eq!(line(used(), true, None).unwrap(), ("5 h 42 %".into(), "A".into()));
+        assert_eq!(line(used(), true, None).unwrap(), ("5 h: 42 % used".into(), "A".into()));
         let until = mark(false).until_label(now).unwrap();
         let (text, tip) = line(used(), false, Some(&mark(false))).unwrap();
         assert_eq!(text, format!("Full {until}"));
@@ -957,15 +1006,15 @@ mod tests {
     fn copy_plugins_says_what_it_did() {
         let done =
             |copied_now, skipped| copied(&Ok(CopyResult { copied: copied_now, skipped }), "Work");
-        assert_eq!(done(0, 0), "No system plugins found to copy");
-        assert_eq!(done(0, 3), "All system plugins were already present");
+        assert_eq!(done(0, 0), "No plugins found to copy");
+        assert_eq!(done(0, 3), "It has all of them already");
         assert_eq!(done(1, 0), "Copied 1 plugin into \u{201c}Work\u{201d}");
         assert_eq!(done(4, 1), "Copied 4 plugins into \u{201c}Work\u{201d}");
         let err = std::io::Error::other("locked");
         assert_eq!(copied(&Err(err), "Work"), "Could not copy plugins: locked");
     }
 
-    /// An account's ⋯ fits its account: System has only the switch, an API key no login and
+    /// An account's ⋯ fits its account: the own login has only the switch, an API key no login and
     /// no folder; Remove… comes last and red. The rows are built, never run.
     #[test]
     fn an_account_menu_fits_its_account() {
@@ -994,10 +1043,10 @@ mod tests {
         let used = "✓Use when another is full";
         assert_eq!(
             rows(work.clone()),
-            [used, "-Move up", "Move down", "Sign in again", "Open folder", "!Remove\u{2026}"]
+            [used, "-Move up", "Move down", "Sign in again", "Open its folder", "!Remove\u{2026}"]
         );
         let new = Account { signed_out: true, ends: (true, true), ..work.clone() };
-        assert_eq!(rows(new), [used, "Open folder", "!Remove\u{2026}"]);
+        assert_eq!(rows(new), [used, "Open its folder", "!Remove\u{2026}"]);
         let claude = Account { def: def("claude"), ends: (false, true), ..work.clone() };
         let plugins = "Copy plugins\u{2026}";
         assert_eq!(
@@ -1007,7 +1056,7 @@ mod tests {
                 "Move up",
                 "-Move down",
                 "Sign in again",
-                "Open folder",
+                "Open its folder",
                 plugins,
                 "!Remove\u{2026}"
             ]
@@ -1031,7 +1080,7 @@ mod tests {
         let account =
             |page: &AgentsPage| page.installed[0].account.as_ref().unwrap().select.clone();
         let shown = cx.update(|_, cx| account(page.read(cx)));
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 0, "System"));
+        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 0, "its own login"));
         // A sync: Home comes in before Work, and Work becomes the default.
         cx.update(|_, cx| {
             let home = json!({"id": "h", "name": "Home", "kind": "login"});

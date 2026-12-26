@@ -34,10 +34,11 @@ use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
     CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell,
-    resolve_spawn_cwd, resolve_start_command, spawn_shell_kind, start_command_lines,
+    resolve_spawn_cwd, resolve_start_command, shell_label, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
     InFolder, SshRef, folder_refusal, identity_file_on_disk, is_valid_session_id,
@@ -395,11 +396,11 @@ impl Launcher {
         self.defaults.iter().find(|(of, _)| *of == agent).map(|(_, id)| id.clone())
     }
 
-    /// The name of the account new panes of Claude Code get, or "System" without one (or with a
+    /// The name of the account new panes of Claude Code get, or the agent's own login's without one (or with a
     /// deleted one).
     pub fn default_account_name(&self) -> &str {
         let id = self.defaults.iter().find(|(of, _)| *of == "claude").map(|(_, id)| id);
-        id.and_then(|id| self.account_name(id)).unwrap_or("System")
+        id.and_then(|id| self.account_name(id)).unwrap_or(OWN_LOGIN)
     }
 
     /// `agent`'s accounts as (id, name), in the config's order.
@@ -938,6 +939,14 @@ impl Launcher {
         spawn_shell_kind(pane.shell.as_deref(), workspace.shell.as_deref(), self.shell)
     }
 
+    /// What the shell `kind` runs here goes by: "Windows PowerShell" for the system's own.
+    pub fn shell_name(&self, kind: ShellKind) -> String {
+        let file = self.shell_spec(kind).file;
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        let name = shell_label(&stem, cfg!(windows));
+        name.split(" (").next().unwrap_or_default().to_owned()
+    }
+
     /// Pane `id`'s question is answered: its agent may ask again.
     pub fn tool_answered(&self, id: PaneId) {
         if let Some(tools) = &self.tools {
@@ -1265,6 +1274,7 @@ mod tests {
     use trunkr_config::repair::{Platform, repair};
     use trunkr_core::agents::find;
     use trunkr_core::names;
+    use trunkr_core::own_login::OWN_LOGIN;
     use trunkr_core::server_place::ServerPlace;
     use trunkr_core::shell::PaneLaunch;
 
@@ -1966,10 +1976,10 @@ mod tests {
         assert_eq!(l.accounts("claude").len(), 5);
         assert_eq!(l.accounts("claude")[0], ("work".to_owned(), "Work".to_owned()));
         assert_eq!(l.default_account_name(), "Work");
-        assert_eq!(launcher(json!({}), None).default_account_name(), "System");
+        assert_eq!(launcher(json!({}), None).default_account_name(), OWN_LOGIN);
         // A deleted default seeds an id that runs as System.
         let gone = json!({"settings": {"defaultClaudeAccountId": "gone"}});
-        assert_eq!(launcher(gone, None).default_account_name(), "System");
+        assert_eq!(launcher(gone, None).default_account_name(), OWN_LOGIN);
     }
 
     fn ssh_profiles() -> serde_json::Value {
@@ -2308,11 +2318,13 @@ mod tests {
                 .err()
                 .expect("refused")
         };
-        assert!(refused(json!({"kind": "profile", "id": "gone"})).contains("no longer exists"));
+        assert!(
+            refused(json!({"kind": "profile", "id": "gone"})).contains("no longer in Settings")
+        );
         assert!(refused(json!({"kind": "profile", "id": "bad"})).contains("ssh would misread"));
         assert!(refused(json!({"kind": "adhoc", "host": "-x"})).starts_with("This SSH address"));
         assert!(refused(json!({"kind": "adhoc", "host": "h", "port": 0})).starts_with("This SSH"));
-        assert!(refused(json!("box")).contains("no longer exists"));
+        assert!(refused(json!("box")).contains("no longer in Settings"));
     }
 
     #[test]

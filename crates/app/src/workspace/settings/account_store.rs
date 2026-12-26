@@ -6,6 +6,7 @@ use gpui::App;
 use serde_json::{Value, json};
 use trunkr_config::paths::{create_private_dir, trunkr_home};
 use trunkr_config::repair::Config;
+use trunkr_core::own_login;
 use trunkr_pulse::accounts::{account_dir, account_key, accounts_of, agent_of, list_of};
 use trunkr_pulse::codex;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
@@ -18,14 +19,14 @@ pub(super) fn accounts(agent: &str, cx: &App) -> Vec<Value> {
     config_of(cx).map(|config| accounts_of(config, agent)).unwrap_or_default()
 }
 
-/// Whether an account can be called `name` beside those of `list` and System; else why not.
+/// Whether an account can be called `name` beside those of `list` and the agent's own login; else why not.
 fn check_name(name: &str, list: &[Value]) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a name".into());
     }
     let same = |other: &str| other.to_lowercase() == name.to_lowercase();
-    if same("System") || list.iter().any(|account| same(text(account, "name"))) {
+    if own_login::is_like(name) || list.iter().any(|account| same(text(account, "name"))) {
         return Err(format!("\u{201c}{name}\u{201d} exists already"));
     }
     Ok(())
@@ -81,7 +82,7 @@ fn with_account(config: &Config, agent: &str, account: Value) -> Config {
     next
 }
 
-/// Account `id` of `agent` gone, with what was set for it: new panes that used it use System, and
+/// Account `id` of `agent` gone, with what was set for it: new panes that used it use its own login, and
 /// nothing is remembered of when it takes over. Its folder stays on the disk.
 pub(super) fn without_account(config: &Config, agent: &str, id: &str) -> Config {
     let mut next = config.clone();
@@ -120,7 +121,7 @@ pub(super) fn moved(config: &Config, agent: &str, id: &str, up: bool) -> Config 
     next
 }
 
-/// The account `agent`'s new panes use from now on; `None` is System.
+/// The account `agent`'s new panes use from now on; `None`: its own login.
 pub(super) fn set_default(agent: &str, id: Option<&str>, cx: &mut App) {
     match agent {
         "claude" => set_setting(cx, "defaultClaudeAccountId", json!(id)),

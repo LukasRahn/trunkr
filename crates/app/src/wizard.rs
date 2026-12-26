@@ -17,6 +17,7 @@ use trunkr_core::confirmed_commands::edited;
 use trunkr_core::folder_input::{completion, resolve_folder_input};
 use trunkr_core::home::short_path;
 use trunkr_core::layout::Rect;
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::permission_mode::{self, BYPASS, MODES};
 use trunkr_core::picker::label_from_cwd;
@@ -87,7 +88,9 @@ pub(crate) fn permission_menu(
     let pick = Rc::new(pick);
     let items = MODES.iter().map(|&(mode, label)| {
         let pick = pick.clone();
-        MenuItem::item(label, move |window, cx| pick(mode, window, cx)).current(mode == now)
+        MenuItem::item(label, move |window, cx| pick(mode, window, cx))
+            .about(permission_mode::about(mode))
+            .current(mode == now)
     });
     open_dropdown(window, cx, MenuFamily::Floating, at, items.collect());
 }
@@ -139,7 +142,7 @@ pub struct Pickers {
     pub groups: Vec<(String, Vec<Pick>)>,
     /// `(id, name)`.
     pub accounts: Vec<(String, String)>,
-    /// What "Default" stands for: the default account's name, or "System".
+    /// What "Default" stands for: the default account's name, or [`OWN_LOGIN`].
     pub default_account: String,
     pub home: String,
 }
@@ -769,7 +772,7 @@ impl Wizard {
         }
         if !accounts.is_empty() {
             let mut names: Vec<SharedString> =
-                vec![format!("Default ({default_account})").into(), "System".into()];
+                vec![format!("Default ({default_account})").into(), OWN_LOGIN.into()];
             names.extend(accounts.iter().map(|(_, name)| SharedString::from(name.clone())));
             let now = match &meta.account {
                 None => 0,
@@ -1367,7 +1370,7 @@ mod tests {
             targets,
             groups: Vec::new(),
             accounts: Vec::new(),
-            default_account: "System".into(),
+            default_account: OWN_LOGIN.into(),
             home: "/".into(),
         }
     }

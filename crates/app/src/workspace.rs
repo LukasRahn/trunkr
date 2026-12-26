@@ -1042,6 +1042,7 @@ impl Workspace {
                 crate::account::window_focused(cx);
                 crate::sync::window_focused(cx);
                 crate::updates::window_focused(cx);
+                crate::helpers::tell(cx);
                 // The OS's reduced motion may have changed meanwhile; a blink that stood still
                 // starts again.
                 trunkr_ui::motion::refresh_os(cx);
@@ -1051,6 +1052,8 @@ impl Workspace {
             }
         })
         .detach();
+        // Once the window is there to say it in.
+        cx.defer(crate::helpers::tell);
         // What Settings (or a sync) changes reaches the window while it runs.
         cx.observe_global_in::<AppConfig>(window, Self::settings_changed).detach();
         // #815: the theme file in use follows the themes folder, and says at the start what is
@@ -3242,6 +3245,11 @@ impl Render for Workspace {
         let root = trunkr_ui::window_root(content, &self.overlay)
             .capture_key_down(cx.listener(Self::way_back_key));
         let ws = cx.weak_entity();
+        // The window's buttons lie over the veil of Settings and of a dialog, which is grey over a
+        // light theme: their dim colour would nearly vanish there.
+        let veiled = self.open.settings.is_some() || self.overlay.read(cx).dialog_count() > 0;
+        let bright = if veiled && t.is_light() { t.text } else { t.text_dim };
+        let buttons = ChromeTheme { text_dim: bright, ..t };
         self.with_hud(root, cx)
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
@@ -3256,7 +3264,7 @@ impl Render for Workspace {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))
             })
             // Last, so they lie over everything.
-            .children(crate::window_chrome::frame(window, &t, move |window, cx| {
+            .children(crate::window_chrome::frame(window, &buttons, move |window, cx| {
                 ws.update(cx, |ws, cx| ws.should_close(window, cx)).unwrap_or(true)
             }))
             .into_any_element()

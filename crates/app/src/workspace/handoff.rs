@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window, WindowHandle};
 use trunkr_core::layout::{self, PaneId};
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::handoff::{
     HANDOFFS_DIR, TICK_MS, Turn, Wait, brief_request_line, brief_written, follow_up_line, look,
@@ -71,7 +72,7 @@ impl Workspace {
         // A removed account's pane runs as System, and Claude account ▸ ticks that (#608).
         let current = self.running_account(self.panes.get(&pane)?, "claude").map(str::to_owned);
         let this = cx.entity().downgrade();
-        let choices = std::iter::once((None, "System".to_owned()))
+        let choices = std::iter::once((None, OWN_LOGIN.to_owned()))
             .chain(self.launcher.accounts("claude").into_iter().map(|(id, name)| (Some(id), name)));
         let items = choices
             .map(|(id, name)| {
@@ -294,7 +295,7 @@ mod tests {
                 pane.set_draft(true);
                 pane.take_sent();
             });
-            view.update(cx, |ws, cx| ws.start_handoff(1, None, "System".into(), window, cx));
+            view.update(cx, |ws, cx| ws.start_handoff(1, None, OWN_LOGIN.into(), window, cx));
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

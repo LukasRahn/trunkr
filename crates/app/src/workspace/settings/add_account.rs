@@ -4,16 +4,17 @@
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Focusable, WeakEntity, Window, div, prelude::*, px};
+use serde_json::json;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::tokens;
+use trunkr_pulse::accounts::account_key;
 use trunkr_ui::{
-    CardHandle, Choice, ChoiceKind, DialogOptions, Problem, TextField, TextFieldOptions, chrome,
-    hsla, open_dialog_handle,
+    CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, Problem, TextField, TextFieldOptions,
+    chrome, hsla, open_dialog_handle, segmented,
 };
 
-use super::account_store::add_account;
+use super::account_store::{add_account, set_entry};
 use super::agents::AgentsPage;
-use super::rows::seg;
 
 /// What the button that adds says: for a login, and for an API key, which needs no tab.
 const SIGN_IN: &str = "Add and sign in";
@@ -24,6 +25,8 @@ pub(super) struct AddAccountForm {
     name: Entity<TextField>,
     key: Entity<TextField>,
     api_key: bool,
+    /// An API key steps in at a limit too: it costs money, so only with this tick.
+    when_full: bool,
     problem: Problem,
     /// A key could be kept: this device has secure storage.
     keystore: bool,
@@ -45,6 +48,7 @@ impl AddAccountForm {
             name: field("Account name", false, cx),
             key: field("sk-ant-\u{2026}", true, cx),
             api_key: false,
+            when_full: false,
             problem: Problem::default(),
             keystore: super::keystore::available(cx),
             added: None,
@@ -57,12 +61,20 @@ impl AddAccountForm {
         let name = self.name.read(cx).text(cx).to_string();
         let key = self.key.read(cx).text(cx).to_string();
         let id = add_account(self.def.id, &name, self.api_key.then_some(key.as_str()), cx)?;
+        if self.api_key && self.when_full {
+            let key = account_key(self.def.id, Some(&id));
+            set_entry(cx, "failoverAccounts", &key, Some(json!(true)));
+        }
         self.added = Some((id, name.trim().to_owned(), !self.api_key));
         Ok(())
     }
 
-    fn pick_kind(&mut self, api_key: bool, cx: &mut Context<Self>) {
+    /// A login or an API key, whose field then has the keyboard.
+    fn pick_kind(&mut self, api_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.api_key = api_key;
+        if api_key {
+            window.focus(&self.key.focus_handle(cx), cx);
+        }
         self.problem.clear();
         if let Some(card) = &self.card {
             card.relabel(1, if api_key { ADD } else { SIGN_IN }, cx);
@@ -86,8 +98,8 @@ impl Render for AddAccountForm {
         let kind = (self.def.id == "claude").then(|| {
             let this = cx.weak_entity();
             let kinds = [("Login", !api), ("API key", api)];
-            let kind = seg("set-account-kind", &kinds, &t, move |i, cx| {
-                let _ = this.update(cx, |form, cx| form.pick_kind(i == 1, cx));
+            let kind = segmented("set-account-kind", &kinds, &t, move |i, window, cx| {
+                let _ = this.update(cx, |form, cx| form.pick_kind(i == 1, window, cx));
             });
             div().flex_none().child(label("Kind")).child(kind)
         });
@@ -109,7 +121,16 @@ impl Render for AddAccountForm {
             .when(api, |d| {
                 let line = "No secure storage: a key cannot be kept";
                 let missing = super::keystore::under_field(self.keystore, line, &t);
+                let full = Checkbox::new("set-account-when-full", self.when_full)
+                    .title("Use when another is full")
+                    .subline("An API key is paid per use")
+                    .on_toggle(cx.listener(|form, on: &bool, _, cx| {
+                        form.when_full = *on;
+                        cx.notify();
+                    }));
                 d.child(div().child(label("API key")).child(self.key.clone()).children(missing))
+                    // Its box stands under the fields, not its own room around it.
+                    .child(div().ml(px(-12.0)).child(full))
             })
             .child(
                 div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(note),
@@ -181,7 +202,8 @@ mod tests {
         cx.update(|window, cx| {
             form.update(cx, |f, cx| {
                 f.name.update(cx, |n, cx| n.set_text("Work", cx));
-                f.pick_kind(true, cx);
+                f.pick_kind(true, window, cx);
+                assert!(f.key.focus_handle(cx).is_focused(window), "typing would be lost");
             });
             window.focus(&form.read(cx).name.focus_handle(cx), cx);
             // Keys go down the frame's tree: the dialog has to be drawn.

@@ -15,10 +15,12 @@ use trunkr_ui::{
     cut_text, flash_refused, hsla, info_tip, menu_anchor, mono_font, open_dropdown,
 };
 
+use super::catalog::whereabouts;
 use super::installed::{
     FILE_TIP, SIGN_IN, State, Wants, key_of, listed, listed_server, newer, signs_in_again,
 };
-use super::scope::{Place, agents, project_choice, readers};
+use super::items::said;
+use super::scope::{Place, agents, any_local, not_there, project_choice, readers};
 use super::{
     LibraryPage, Mine, dialogs, dim, faint, heading, installed_of, page_link, quiet_icon,
     server_of, set_scope, shown_page, tagged, tile,
@@ -43,7 +45,7 @@ struct Shown {
     name: String,
     about: Option<String>,
     /// The small line under the name.
-    kind: &'static str,
+    kind: SharedString,
     state: State,
     scope: Scope,
     /// A server's switch.
@@ -359,6 +361,9 @@ impl LibraryPage {
         if places.is_empty() {
             return None;
         }
+        if !any_local(&places) {
+            return Some(section("Projects", card(t).children(not_there(&places, t)), t));
+        }
         let mine = mine.clone();
         let set = move |scope: Scope, cx: &mut App| set_scope(&mine, scope, cx);
         Some(section("Projects", card(t).child(project_choice(scope, &places, None, t, set)), t))
@@ -368,10 +373,12 @@ impl LibraryPage {
         let entry = listed_server(&server, cx);
         let page = entry.and_then(|entry| entry.homepage.clone());
         let about = entry.map(|entry| entry.description.clone());
-        let (label, program) = match &server.run {
-            Run::Url { .. } => ("Address", false),
-            Run::Program { .. } => ("Runs", true),
+        let (label, url) = match &server.run {
+            Run::Url { url, .. } => ("Address", Some(url.as_str())),
+            Run::Program { .. } => ("Runs", None),
         };
+        let kind = format!("MCP server \u{b7} {}", whereabouts(url).to_lowercase()).into();
+        let program = url.is_none();
         let edited = Mine::Server(server.id.clone());
         let edit = Button::new("lib-detail-edit", "Edit\u{2026}").size(Size::Compact);
         let edit = edit.on_press(cx.listener(move |page, _: &Pressed, window, cx| {
@@ -398,7 +405,8 @@ impl LibraryPage {
                     .child(div().text_color(hsla(t.text_faint)).child("\u{2022}\u{2022}\u{2022}"))
             });
             let keys = div().debug_selector(|| "lib-detail-keys".into()).children(keys);
-            setting_lines("Keys", keys, t)
+            // As the dialog calls them.
+            setting_lines(if program { "Variables" } else { "Headers" }, keys, t)
         });
         Shown {
             state: self.state_of(&server, cx),
@@ -407,11 +415,7 @@ impl LibraryPage {
             shared: false,
             at: server.at,
             about,
-            kind: if program {
-                concat!("Server \u{b7} runs on ", trunkr_core::here!())
-            } else {
-                "Server \u{b7} online"
-            },
+            kind,
             on: Some(server.on),
             rows: std::iter::once(runs).chain(keys).collect(),
             from: page.map(|page| (shown_page(&page), Some(page))),
@@ -430,7 +434,8 @@ impl LibraryPage {
         // Of what is installed, not of the newer one an update would bring.
         let brings = item.brought(entry);
         let brings = (!brings.is_empty()).then(|| {
-            let lines = brings.into_iter().map(|line| div().child(line));
+            let lines = brings.into_iter().enumerate();
+            let lines = lines.map(|(at, line)| said(at, line, false));
             let lines = div().min_w(px(0.0)).text_size(px(tokens::UI_FONT_SM)).children(lines);
             setting_lines("Brings", lines, t)
         });
@@ -438,8 +443,8 @@ impl LibraryPage {
         Shown {
             about: entry.map(|entry| entry.description.clone()),
             kind: match item.kind {
-                Kind::Plugin => "Plugin for Claude Code",
-                _ => "Skill for Claude Code",
+                Kind::Plugin => "Plugin for Claude Code".into(),
+                _ => "Skill for Claude Code".into(),
             },
             newer: state.wants == Some(Wants::Update),
             state,
@@ -597,7 +602,7 @@ fn agent_says(
         }
         Holds::Old { .. } => wrong("Not up to date".into()),
         Holds::All { .. } if gets && file.has_another(server) => {
-            plain(Some(format!("Has its own server named {server}")))
+            plain(Some(format!("Has its own MCP server named {server}")))
         }
         Holds::All { .. } if gets => {
             plain(twice.or_else(|| Some(format!("Written to {}", file.shown))))
@@ -731,7 +736,7 @@ mod tests {
         assert_eq!(says(&good, true, false), row(written, false, false, Some(true)));
         assert_eq!(says(&good, false, false), row("", false, false, Some(true)));
         assert_eq!(says(&good, true, true), row("Has its own entry too", false, false, Some(true)));
-        let named = "Has its own server named git";
+        let named = "Has its own MCP server named git";
         assert_eq!(
             says(&file(true, all(&["git"])), true, false),
             row(named, false, false, Some(true))

@@ -49,7 +49,8 @@ impl SettingsPanel {
             .on_press(|_, _, cx| cx.open_url(COMMUNITY_DISCORD_URL));
         let show = Button::new("set-whats-new", "Show")
             .size(Size::Compact)
-            .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::WhatsNew, cx)));
+            // Over the settings, which are there again once it closes.
+            .on_press(|_, window, cx| crate::workspace::onboarding::show_all_news(window, cx));
         let mut help = Vec::new();
         // No notes bundled: no button that shows nothing.
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {

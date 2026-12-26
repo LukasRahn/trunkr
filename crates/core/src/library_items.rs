@@ -321,7 +321,7 @@ impl Item {
         };
         let has = self.has;
         let allowed = (!self.allowed_tools.is_empty())
-            .then(|| format!("Allowed without asking: {}", self.allowed_tools.join("; ")));
+            .then(|| format!("{ALLOWED}{}", self.allowed_tools.join("; ")));
         let hooks = has.hooks.then(|| "Hooks: commands that run by themselves".to_owned());
         let loads = has.load_commands.then(|| "Commands that run when a skill loads".to_owned());
         let monitors =
@@ -337,6 +337,127 @@ impl Item {
         let runs = [allowed, hooks, loads, monitors, bin, mcp, lsp].into_iter().flatten();
         runs.chain(rest.into_iter().flatten()).collect()
     }
+}
+
+const ALLOWED: &str = "Allowed without asking: ";
+
+/// `line` of what an entry brings ([`Item::brings`]) in everyday words: of the tools it allows
+/// without asking, what they let an agent do. The exact list is the line itself.
+pub fn plainly(line: &str) -> String {
+    line.strip_prefix(ALLOWED).and_then(may).unwrap_or_else(|| line.to_owned())
+}
+
+/// How many programs [`may`] names.
+const PROGRAMS: usize = 6;
+
+/// "May run gh commands and change files without asking". `None`: `tools` names none. What is not
+/// known here is counted, never passed over.
+fn may(tools: &str) -> Option<String> {
+    let (mut programs, mut servers) = (Vec::new(), Vec::new());
+    let (mut any, mut scripts, mut changes, mut reads, mut web) =
+        (false, false, false, false, false);
+    let mut others = HashSet::new();
+    let once = |list: &mut Vec<String>, name: &str| {
+        if !list.iter().any(|n| n == name) {
+            list.push(name.to_owned());
+        }
+    };
+    for (name, args) in named(tools) {
+        match name {
+            "Bash" => match program(args) {
+                None => any = true,
+                Some(program) if program.contains(['/', '$']) => scripts = true,
+                Some(program) => once(&mut programs, program),
+            },
+            "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => changes = true,
+            "Read" | "Glob" | "Grep" => reads = true,
+            "WebFetch" | "WebSearch" => web = true,
+            _ => match name.strip_prefix("mcp__") {
+                Some(tool) => {
+                    once(&mut servers, tool.split_once("__").map_or(tool, |(server, _)| server));
+                }
+                None => {
+                    others.insert(name);
+                }
+            },
+        }
+    }
+    let mut does = Vec::new();
+    if any {
+        does.push("run any command".to_owned());
+    } else {
+        let more = programs.len().checked_sub(PROGRAMS).filter(|more| *more > 0);
+        programs.truncate(PROGRAMS);
+        programs.extend(more.map(|more| format!("{more} other")));
+        if !programs.is_empty() {
+            does.push(format!("run {} commands", listed(&programs)));
+        }
+        if scripts {
+            does.push("run its own scripts".to_owned());
+        }
+    }
+    if changes {
+        does.push("change files".to_owned());
+    } else if reads {
+        does.push("read files".to_owned());
+    }
+    if web {
+        does.push("read web pages".to_owned());
+    }
+    if !servers.is_empty() {
+        does.push(format!("use the tools of {}", listed(&servers)));
+    }
+    match others.len() {
+        0 => {}
+        1 => does.push("use 1 other tool".to_owned()),
+        n => does.push(format!("use {n} other tools")),
+    }
+    (!does.is_empty()).then(|| format!("May {} without asking", listed(&does)))
+}
+
+/// "gh, git and node".
+fn listed(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The tools an `allowed-tools` names, each with what stands in its brackets; however the list is
+/// written: with commas, blanks, quotes or dashes between them.
+fn named(tools: &str) -> Vec<(&str, Option<&str>)> {
+    let part = |c: char| c.is_ascii_alphanumeric() || "_-*:.".contains(c);
+    let mut found = Vec::new();
+    let mut rest = tools;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        rest = &rest[at..];
+        let end = rest.find(|c: char| !part(c)).unwrap_or(rest.len());
+        let name = &rest[..end];
+        rest = &rest[end..];
+        let mut args = None;
+        if rest.starts_with('(') {
+            let mut depth = 0;
+            let close = rest.char_indices().find(|(_, c)| {
+                depth += i32::from(*c == '(') - i32::from(*c == ')');
+                depth == 0
+            });
+            let close = close.map_or(rest.len(), |(at, _)| at);
+            args = Some(&rest[1..close]);
+            rest = rest.get(close + 1..).unwrap_or_default();
+        }
+        found.push((name, args));
+    }
+    found
+}
+
+/// The program that `args`, the command of a `Bash(…)`, begins with. `None`: it may be any, as with
+/// a shell.
+fn program(args: Option<&str>) -> Option<&str> {
+    const SHELLS: [&str; 10] =
+        ["bash", "sh", "zsh", "cmd", "powershell", "pwsh", "env", "sudo", "xargs", "eval"];
+    let first = args?.trim().split([' ', ':']).next()?.trim_end_matches('*');
+    (!first.is_empty() && !SHELLS.contains(&first)).then_some(first)
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -1156,6 +1277,43 @@ mod tests {
             let words: Vec<&str> =
                 allowed.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).collect();
             assert!(!fetchers.iter().any(|f| words.contains(f)), "{}: {allowed}", item.id);
+        }
+    }
+
+    /// What an entry may do without asking reads as what that is, and never as less: any command is
+    /// said to be any, and what is not known is counted.
+    #[test]
+    fn what_an_entry_allows_reads_in_everyday_words() {
+        let may = |tools: &str| plainly(&format!("{ALLOWED}{tools}"));
+        let review = "Bash(gh issue view:*), Bash(gh pr diff:*), mcp__github_inline__create";
+        assert_eq!(
+            may(review),
+            "May run gh commands and use the tools of github_inline without asking"
+        );
+        assert_eq!(
+            may("- Bash(stripe *) - Read"),
+            "May run stripe commands and read files without asking"
+        );
+        for any in
+            ["Bash, Read, Edit", "[\"Bash(*)\", \"Write\"]", "Bash(bash:*) Write; Bash(ls *)"]
+        {
+            assert_eq!(may(any), "May run any command and change files without asking", "{any}");
+        }
+        let own = "Bash(${CLAUDE_PLUGIN_ROOT}/x (y) *), WebFetch, Agent(a, b), Skill";
+        assert_eq!(
+            may(own),
+            "May run its own scripts, read web pages and use 2 other tools without asking"
+        );
+        let many: Vec<String> = ('a'..='i').map(|c| format!("Bash({c}{c}:*)")).collect();
+        let many = may(&many.join(", "));
+        assert_eq!(many, "May run aa, bb, cc, dd, ee, ff and 3 other commands without asking");
+        assert_eq!(may("[]"), format!("{ALLOWED}[]"));
+        assert_eq!(plainly("2 skills"), "2 skills");
+        // Every one the lists have says something.
+        let all = [Kind::Skill, Kind::Plugin].into_iter().flat_map(|kind| bundled(kind).items);
+        for item in all.filter(|item| item.allowed_tools.iter().any(|t| t.contains("Bash"))) {
+            let said = plainly(&item.brings()[0]);
+            assert!(said.starts_with("May run "), "{}: {said}", item.id);
         }
     }
 

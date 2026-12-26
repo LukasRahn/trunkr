@@ -611,7 +611,11 @@ mod tests {
         ] {
             assert!(on(label), "{label}: {api:?}");
         }
-        for label in ["About\u{2026}", "Library\u{2026}", "Change folder\u{2026}", "Open folder"] {
+        assert!(
+            api.contains(&("Library\u{2026}".into(), true)),
+            "nothing of it goes there: {api:?}"
+        );
+        for label in ["About\u{2026}", "Change folder\u{2026}", "Open folder"] {
             assert!(!api.iter().any(|(is, _)| is == label), "{label}: {api:?}");
         }
         link(Link::Held, None, cx);

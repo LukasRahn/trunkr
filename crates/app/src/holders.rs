@@ -37,7 +37,7 @@ const REGISTRY: &str = "holders.json";
 /// `bin/`.
 const FOLDER: &str = "holders";
 /// The holder's file name, beside the app and in its copies.
-const BINARY: &str = if cfg!(windows) { "trunkr-holder.exe" } else { "trunkr-holder" };
+pub const BINARY: &str = if cfg!(windows) { "trunkr-holder.exe" } else { "trunkr-holder" };
 /// What a pane's size is until its first frame measures the font, as `pane::Shell` guesses it.
 const GUESS: WindowSize =
     WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
@@ -211,6 +211,12 @@ pub fn of(cx: &gpui::App) -> Option<Arc<Holders>> {
     cx.try_global::<AppHolders>().and_then(|app| app.0.clone())
 }
 
+/// The holder beside the app, if it is there.
+pub fn program() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.with_file_name(BINARY);
+    program.is_file().then_some(program)
+}
+
 /// The holders of one data folder: for the run that owns it (its instance lock) only.
 pub struct Holders {
     /// The data folder.
@@ -227,6 +233,8 @@ pub struct Holders {
     /// go with its next change, one of their own soon ([`Holders::forget`]).
     ended: Mutex<Vec<(String, String)>>,
     copied: OnceLock<Option<PathBuf>>,
+    /// The askpass helper went into the copy too.
+    helper_copied: AtomicBool,
     /// Whether the copy ran here once ([`Holders::copy_runs`]): only a yes is kept.
     copy_ran: Mutex<bool>,
     /// No pane's end ends its holder: until the workspace is up ([`Holders::end_with_panes`]),
@@ -327,6 +335,7 @@ impl Holders {
             registry: Mutex::default(),
             ended: Mutex::default(),
             copied: OnceLock::new(),
+            helper_copied: AtomicBool::new(false),
             copy_ran: Mutex::new(false),
             keeping: AtomicBool::new(true),
         }))
@@ -444,9 +453,21 @@ impl Holders {
                 .inspect_err(|e| {
                     log::error!("the holder was not copied to {}: {e}", bins.display())
                 })
+                .inspect(|holder| {
+                    let helper = holder.with_file_name(HELPER).is_file();
+                    self.helper_copied.store(helper, Ordering::SeqCst);
+                })
                 .ok()
         });
         copied.clone()
+    }
+
+    /// Whether the holder's copy, and the helper's beside it, went since they were made: the panes
+    /// run these.
+    pub fn copies_lost(&self) -> [bool; 2] {
+        let Some(Some(holder)) = self.copied.get() else { return [false; 2] };
+        let helper = self.helper_copied.load(Ordering::SeqCst);
+        [!holder.is_file(), helper && !holder.with_file_name(HELPER).is_file()]
     }
 
     /// The helper a pane's programs run: the copy beside the holder, only where that runs here.
