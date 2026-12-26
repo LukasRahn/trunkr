@@ -72,7 +72,7 @@ pub struct ReleaseNote {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Release {
-    /// Plain `X.Y.Z`, the version of that release.
+    /// Plain `X.Y.Z`, the version of that release; `""` while the coming one has no number yet.
     pub version: &'static str,
     /// Empty for a maintenance release, which shows no card.
     pub notes: &'static [ReleaseNote],
@@ -84,52 +84,39 @@ pub struct Release {
 /// The versions go on from the app before this one, whose own notes are not carried over: the list
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
+    // BEFORE A RELEASE: read these words once more; the release bump writes the version's number.
+    // Until then the entry has none and is no news of any build.
     Release {
-        version: "0.64.0",
+        version: "",
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Terminals keep running",
-                body: Some("Quit or update Trunkr and keep your panes and agents running."),
-            },
-            ReleaseNote {
-                kind: NoteKind::Feature,
-                title: "Your own theme",
+                title: "Projects and their worktrees",
                 body: Some(
-                    "A theme is a file: colours, font and corners. Saved, it shows at once.",
+                    "Each project lists its git worktrees, with their agents and terminals.",
                 ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "About a project",
-                body: Some("A short note on a project. Claude Code reads it and keeps it current."),
-            },
-            ReleaseNote {
-                kind: NoteKind::Feature,
-                title: "Claude's memory on all your devices",
-                body: Some("Settings Sync carries Claude Code's memory notes. You pick which."),
-            },
-            ReleaseNote {
-                kind: NoteKind::Improvement,
-                title: "Sounds and status marks",
-                body: Some("A chime when an agent needs you or is done. One mark per state."),
-            },
-            ReleaseNote {
-                kind: NoteKind::Improvement,
-                title: "Dictation types in",
+                title: "Git beside the panes",
                 body: Some(
-                    "Voice apps paste into panes and text fields on their own. Ctrl+V pastes in a pane on Windows and Linux.",
+                    "Changes, commits, history and pull requests, in the panel on the right.",
                 ),
             },
             ReleaseNote {
-                kind: NoteKind::Improvement,
-                title: "A cat in the title bar",
-                body: Some("She walks, can be petted and watches your agents."),
+                kind: NoteKind::Feature,
+                title: "Any site in a browser pane",
+                body: Some("Pick an element of the page and send it to an agent."),
             },
             ReleaseNote {
-                kind: NoteKind::Improvement,
-                title: "Premium on your account",
-                body: Some("A gold ring on your avatar, and how long Premium runs."),
+                kind: NoteKind::Feature,
+                title: "Several accounts per agent",
+                body: Some("At a limit an agent goes on under the next account that has room."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "One Library for your agents",
+                body: Some("MCP servers, skills and plugins, and which project gets them."),
             },
         ],
     },
@@ -162,13 +149,8 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,
-                title: "Activity",
-                body: Some("Every agent and its state, from the title bar."),
-            },
-            ReleaseNote {
-                kind: NoteKind::Improvement,
-                title: "OpenCode and Codex in Pulse",
-                body: Some("Their panes show working and ready, like Claude Code."),
+                title: "OpenCode and Codex show their state",
+                body: Some("Working and ready in their panes, like Claude Code."),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -489,7 +471,10 @@ mod tests {
 
     #[test]
     fn the_changelog_keeps_its_shape() {
-        let versions: Vec<Version> = CHANGELOG.iter().map(|r| v(r.version)).collect();
+        // Only the coming one may be without its number, and no start tells of it then.
+        let coming = CHANGELOG.iter().take_while(|r| r.version.is_empty()).count();
+        assert!(coming <= 1);
+        let versions: Vec<Version> = CHANGELOG[coming..].iter().map(|r| v(r.version)).collect();
         assert!(versions.windows(2).all(|w| w[0] > w[1]), "newest first, no version twice");
         for note in CHANGELOG.iter().flat_map(|r| r.notes) {
             assert!(!note.title.trim().is_empty());

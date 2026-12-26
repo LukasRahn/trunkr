@@ -5,24 +5,36 @@
   </picture>
 </p>
 
-Trunkr is a native terminal workspace for running AI coding agents and shells side by side:
-tabs, splits and workspaces, git worktrees, SSH and SFTP, and a live status of every Claude Code,
-Codex or OpenCode session. Written in Rust on [gpui](https://github.com/zed-industries/zed) and
-[`alacritty_terminal`](https://github.com/alacritty/alacritty), for Windows, macOS and Linux.
+Trunkr is a desktop app for working with coding agents such as Claude Code, Codex and OpenCode.
+Your projects stand in the sidebar with their git worktrees, and in each worktree its agents and
+terminals. Changes, files and web pages open beside them.
 
-## Key features
+It is written in Rust on [gpui](https://github.com/zed-industries/zed) and
+[`alacritty_terminal`](https://github.com/alacritty/alacritty), for Windows, macOS and Linux. Most
+of the work and the testing happens on Windows.
 
-- **Agents side by side.** Every pane is a real terminal. Claude Code, Codex and OpenCode run in
-  it as they are, each Claude Code pane under the account you pick for it.
-- **Status at a glance.** Each agent's state (working, waiting for you, done) shows on its pane,
-  in the sidebar and in the title bar, with its context fill and usage.
-- **Workspaces and worktrees.** Save a folder with its layout of panes, and give each agent a git
-  worktree of its own.
-- **SSH and SFTP.** Profiles with stored passwords, keep-alive and reconnect, a file browser, and
-  port forwards you switch on with one click.
+## What it does
+
+- **Projects.** A project is a folder, on your computer or on a server. Trunkr finds its git
+  worktrees by itself and makes new ones, each with an agent or a terminal in it if you like.
+- **Agents.** Trunkr finds the coding agents you have installed and starts them in terminals, as
+  they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
+  who works, who needs you and who is done.
+- **Accounts.** Claude Code, Codex and OpenCode can each have several accounts, and you pick one
+  per agent you start. When a plan reaches its limit, the agent goes on with the same conversation
+  under the next account that has room. You have 10 seconds to stop that, and can switch it off.
+- **Git.** See, stage and commit changes, browse the history, push and pull, and settle conflicts.
+  A note you write on a changed line goes to the agent. Pull requests and their checks need
+  GitHub's `gh`.
+- **Browser pane.** Pick an element of the page and send it to an agent, with a note and a picture.
+- **Servers.** Terminals, agents, git and files over SSH, with saved passwords and reconnect. Copy
+  files over SFTP, and switch on port forwards.
+- **Library.** Install MCP servers for Claude Code, Codex, OpenCode and Gemini CLI, skills for
+  Claude Code (copied for the others) and plugins for Claude Code. You choose which projects get
+  them.
 - **Tools for the agents.** An agent can open a pane, a file or a page, run a command on one of
-  your SSH servers or hand work to another agent; Trunkr asks you first.
-- **MCP servers** for every agent started in Trunkr, **skills and plugins** for Claude Code.
+  your servers, or hand work to another agent. Trunkr asks you first.
+- **Terminals keep running** when you quit Trunkr or it updates.
 - **Settings Sync** through an optional account, end-to-end encrypted.
 - **Signed updates.**
 
@@ -62,10 +74,11 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 
 | Key | Action |
 |---|---|
+| Ctrl+K | Search projects, agents and actions |
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | Next / previous tab |
 | Alt+S / Alt+E | Split right / down |
-| Alt+W twice | Close pane |
+| Alt+W | Close pane |
 | Ctrl+B / Ctrl+J | Show / hide the sidebar / the right sidebar |
 | Ctrl+Shift+B / Ctrl+Shift+J | Keyboard into the projects / the right sidebar |
 | Ctrl+Shift+A | Next agent that waits for you, and its question |
@@ -78,7 +91,7 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | select | Copy |
 | Ctrl+Shift+C / Ctrl+Shift+V, right-click | Copy / paste |
 | drag a gap between panes or beside the sidebar | Resize |
-| drag a tab in the sidebar | Reorder tabs |
+| drag a tab | Reorder tabs |
 | wheel | Scrollback (10 000 lines) |
 
 </details>

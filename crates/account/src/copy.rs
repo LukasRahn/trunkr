@@ -286,34 +286,58 @@ pub fn password_problem(password: &str) -> Option<String> {
         .map(|_| format!("Password must be {PASSWORD_MIN}–{PASSWORD_MAX} characters."))
 }
 
+/// The card's field a refusal is about: it is said under that one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Typed {
+    Email,
+    Password,
+    Username,
+    Code,
+}
+
+/// The field the server's refusal is about, if it is about one.
+pub fn field_of(code: &Code) -> Option<Typed> {
+    match code {
+        Code::InvalidCredentials => Some(Typed::Password),
+        Code::UsernameTaken => Some(Typed::Username),
+        Code::RegistrationFailed | Code::DisposableEmail | Code::MxFailed => Some(Typed::Email),
+        _ => None,
+    }
+}
+
 /// The local checks before a sign-in or register goes out. They only sharpen the message; the
 /// server checks everything again.
-pub fn precheck(mode: Mode, email: &str, password: &str, username: &str) -> Result<(), String> {
+pub fn precheck(
+    mode: Mode,
+    email: &str,
+    password: &str,
+    username: &str,
+) -> Result<(), (Typed, String)> {
+    if mode == Mode::Register
+        && let Some(problem) = username_problem(username)
+    {
+        return Err((Typed::Username, problem));
+    }
     if !is_valid_email(email.trim()) {
-        return Err("Enter a valid email address.".into());
+        return Err((Typed::Email, "Enter a valid email address.".into()));
     }
     if let Some(problem) = password_problem(password) {
-        return Err(problem);
-    }
-    if mode == Mode::Register && !is_valid_username(username.trim()) {
-        return Err(format!(
-            "Username: {USERNAME_MIN}–{USERNAME_MAX} characters. Letters, digits, - and _."
-        ));
+        return Err((Typed::Password, problem));
     }
     Ok(())
 }
 
 /// The reset step's code and new password (#632): the code ready to send, or the line the card
 /// shows instead. The password's rules are sign-up's.
-pub fn reset_precheck(code: &str, password: &str) -> Result<String, String> {
+pub fn reset_precheck(code: &str, password: &str) -> Result<String, (Typed, String)> {
     let code = normalize_reset_code(code);
     if !is_valid_reset_code(&code) {
-        return Err("Enter the 6-digit code from the mail.".into());
+        return Err((Typed::Code, "Enter the 6-digit code from the mail.".into()));
     }
-    if validate_password(password).is_some() {
-        return Err(format!("Password must be {PASSWORD_MIN}–{PASSWORD_MAX} characters."));
+    match password_problem(password) {
+        Some(problem) => Err((Typed::Password, problem)),
+        None => Ok(code),
     }
-    Ok(code)
 }
 
 /// What the card says once the reset code was asked for: the same for every address, as the
@@ -1015,15 +1039,16 @@ mod tests {
         let ok_pw = "a-long-password";
         let check = |mode, e: &str, p: &str, u: &str| precheck(mode, e, p, u).err();
         assert_eq!(
-            check(Mode::Login, "nope", ok_pw, "").as_deref(),
-            Some("Enter a valid email address.")
+            check(Mode::Login, "nope", ok_pw, ""),
+            Some((Typed::Email, "Enter a valid email address.".into()))
         );
         assert_eq!(
-            check(Mode::Login, "a@b.de", "short", "").as_deref(),
-            Some("Password must be 10–128 characters.")
+            check(Mode::Login, "a@b.de", "short", ""),
+            Some((Typed::Password, "Password must be 10–128 characters.".into()))
         );
         assert_eq!(check(Mode::Login, " a@b.de ", ok_pw, ""), None);
-        assert!(check(Mode::Register, "a@b.de", ok_pw, "x").is_some());
+        // As the fields stand, from the top.
+        assert_eq!(check(Mode::Register, "nope", "short", "x").unwrap().0, Typed::Username);
         assert_eq!(check(Mode::Register, "a@b.de", ok_pw, "anna_1"), None);
     }
 
@@ -1141,9 +1166,9 @@ mod tests {
         assert_eq!(reset_precheck(" 123-456 ", "a-long-password"), Ok("123456".into()));
         assert_eq!(
             reset_precheck("12345", "a-long-password").unwrap_err(),
-            "Enter the 6-digit code from the mail."
+            (Typed::Code, "Enter the 6-digit code from the mail.".into())
         );
-        assert!(reset_precheck("123456", "short").unwrap_err().starts_with("Password must be"));
+        assert_eq!(reset_precheck("123456", "short").unwrap_err().0, Typed::Password);
         assert_eq!(submit_label(Mode::Login, Stage::Forgot), "Send code");
         assert_eq!(submit_label(Mode::Login, Stage::Reset), "Set password");
         assert!(reset_sent("ann@b.de").starts_with("If ann@b.de has an account"));

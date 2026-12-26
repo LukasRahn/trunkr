@@ -33,7 +33,8 @@ const rust = (body) => `use x;\n/// doc\npub const CHANGELOG: &[Release] = ${bod
 test('the real CHANGELOG parses', () => {
   const log = loadChangelog()
   assert.ok(Array.isArray(log))
-  for (const r of log) assert.match(r.version, /^\d+\.\d+\.\d+$/)
+  // The coming release has no number until its bump writes it; a tag without its entry is refused.
+  for (const r of log[0].version === '' ? log.slice(1) : log) assert.match(r.version, /^\d+\.\d+\.\d+$/)
   assert.match(readFileSync(ONBOARDING_RS, 'utf8'), /pub const CHANGELOG: &\[Release\] =/)
 })
 

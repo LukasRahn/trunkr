@@ -5,8 +5,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription,
-    WeakEntity, Window, div, prelude::*, px,
+    Context, Div, Entity, Focusable, PathPromptOptions, SharedString, Subscription, WeakEntity,
+    Window, div, prelude::*, px,
 };
 use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -70,15 +70,19 @@ fn usual_parent(
     beside.or_else(kept).unwrap_or_else(|| usual_folder(home))
 }
 
-/// A field's row in a dialog, before the field: the word for it.
+/// A field's row in a dialog, before the field: the word for it, level with the field also when that
+/// says something under itself.
 pub(super) fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
     let label = div()
+        .flex()
         .flex_none()
+        .items_center()
+        .h(px(tokens::CTL_H))
         .w(px(LABEL))
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_dim))
         .child(label);
-    div().flex().items_center().gap(px(tokens::SPACE_SM)).child(label)
+    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
 }
 
 struct CloneDialog {
@@ -91,6 +95,7 @@ struct CloneDialog {
     offered: String,
     /// The name that is taken, while the field has a free one for it.
     taken: Option<String>,
+    /// Why the last try failed. What is wrong with a field, that field says.
     problem: Problem,
     /// Counts the looks at the disk: the answer of an older one is dropped.
     seq: u64,
@@ -234,18 +239,22 @@ impl CloneDialog {
     fn refuse(
         &mut self,
         why: impl Into<SharedString>,
-        field: FocusHandle,
+        field: Entity<TextField>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.problem.set(why);
-        window.focus(&field, cx);
+        field.update(cx, |field, cx| field.refuse(why, window, cx));
         cx.notify();
     }
 
     /// The address is a folder of this device. "Add project" is the way for it, unless it is a
     /// repository without files, which is no project either.
-    fn refuse_folder(&mut self, field: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+    fn refuse_folder(
+        &mut self,
+        field: Entity<TextField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let folder =
             resolve_folder_input(&self.text(&self.address, cx), &self.home, &self.home, WINDOWS);
         let look = cx.background_executor().spawn(async move {
@@ -272,8 +281,10 @@ impl CloneDialog {
             return;
         }
         self.problem.clear();
-        let [address, into, folder] =
-            [&self.address, &self.into, &self.folder].map(|field| field.read(cx).focus_handle(cx));
+        let [address, into, folder] = [&self.address, &self.into, &self.folder].map(Entity::clone);
+        for field in [&address, &into, &folder] {
+            field.update(cx, |field, cx| field.accept(cx));
+        }
         let typed = clone_address(&self.text(&self.address, cx));
         let to = match typed {
             Ok(to) => to.address,
@@ -376,7 +387,7 @@ impl Render for CloneDialog {
             .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
         // Beside the word that this address cannot be cloned. After any other the next try may work.
         let address = self.text(&self.address, cx);
-        let refused = self.problem.is_set() && clone_address(&address).is_err();
+        let refused = self.address.read(cx).refused().is_some() && clone_address(&address).is_err();
         let start = Button::new("clone-start", "Clone")
             .variant(ButtonVariant::Primary)
             .size(Size::Regular)

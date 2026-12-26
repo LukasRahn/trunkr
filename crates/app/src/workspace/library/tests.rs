@@ -116,7 +116,9 @@ fn dialogs(view: &Entity<Workspace>, cx: Cx) -> usize {
 /// Server `id` of the list installed through its dialog, for everybody.
 fn install(id: &str, cx: Cx) {
     let entry = entry(cx, id);
-    cx.update(|window, cx| dialogs::ask_install(entry, Vec::new(), window, cx));
+    cx.update(|window, cx| {
+        dialogs::ask_install(entry, Scope::default(), Vec::new(), window, cx);
+    });
     draw(cx);
     agree(cx);
 }
@@ -126,13 +128,25 @@ fn agree(cx: Cx) {
     click(cx, "button:dialog-choice-1");
 }
 
-/// A server of the user's own through its dialog: why it was refused, if it was.
-fn add_custom(name: &str, target: &str, cx: Cx) -> Option<String> {
-    let form = cx.update(|window, cx| dialogs::ask_custom(Vec::new(), window, cx));
+/// The dialog for a server of the user's own, filled in.
+fn custom_form(name: &str, target: &str, cx: Cx) -> Entity<CustomForm> {
+    let form =
+        cx.update(|window, cx| dialogs::ask_custom(Scope::default(), Vec::new(), window, cx));
     draw(cx);
     cx.update(|_, cx| CustomForm::fill(&form, name, target, cx));
+    form
+}
+
+/// A server of the user's own through its dialog: why it was refused, if it was.
+fn add_custom(name: &str, target: &str, cx: Cx) -> Option<String> {
+    let form = custom_form(name, target, cx);
     press(cx, "enter");
-    let error = cx.update(|_, cx| form.read(cx).error.as_ref().map(|e| e.to_string()));
+    let error = cx.update(|_, cx| {
+        let form = form.read(cx);
+        let fields = [&form.name, &form.target].map(|field| field.read(cx).refused());
+        let said = fields.into_iter().flatten().next().or(form.error.as_deref());
+        said.map(str::to_owned)
+    });
     if error.is_some() {
         press(cx, "escape");
     }
@@ -490,15 +504,17 @@ fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
         let git = app::servers(cx).remove(0);
         let entry = cx.global::<McpCatalog>().catalog.entries.iter();
         let entry = entry.filter(|e| e.id != git.id).find(|e| e.inputs.is_empty()).unwrap().clone();
-        dialogs::ask_install(entry, pick, window, cx)
+        dialogs::ask_install(entry, Scope::default(), pick, window, cx)
     });
     draw(cx);
     click(cx, "lib-scope-change");
     click_second(cx, "lib-scope-projects");
     click(cx, "button:dialog-choice-1");
     assert_eq!(dialogs(&view, cx), 1, "kept for nobody");
-    let error = cx.update(|_, cx| form.read(cx).error.clone().unwrap_or_default());
-    assert_eq!(error.as_ref(), "Choose at least one project.");
+    let refused = |cx: Cx| cx.update(|_, cx| form.read(cx).scope_refused(cx));
+    assert_eq!(refused(cx).as_deref(), Some("Choose at least one project"));
+    click(cx, "lib-scope-project-0");
+    assert_eq!(refused(cx), None, "it is right by now");
 }
 
 /// #629: a key the server needs is asked for at the install; left empty, the dialog stays with the
@@ -508,17 +524,22 @@ fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
 fn an_install_without_its_key_stays_open_and_says_why(cx: &mut gpui::TestAppContext) {
     let (view, _page, cx) = library(cx);
     let obsidian = entry(cx, "obsidian");
-    let form = cx.update(|window, cx| dialogs::ask_install(obsidian, Vec::new(), window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::ask_install(obsidian, Scope::default(), Vec::new(), window, cx)
+    });
     draw(cx);
     press(cx, "enter");
     assert_eq!(dialogs(&view, cx), 1, "the dialog closed");
     let error = |cx: Cx| cx.update(|_, cx| form.read(cx).error.clone().unwrap_or_default());
-    assert_eq!(error(cx).as_ref(), "API key is needed.");
+    let refused =
+        |cx: Cx| cx.update(|_, cx| form.read(cx).field(0).read(cx).refused().map(str::to_owned));
+    assert_eq!(refused(cx).as_deref(), Some("API key is needed."));
     assert!(installed(cx).is_empty());
     cx.update(|_, cx| {
         let key = form.read(cx).field(0);
         key.update(cx, |f, cx| f.set_text("sk-secret", cx));
     });
+    assert_eq!(refused(cx), None, "it stays though the key is there");
     press(cx, "enter");
     let stored = cx.update(|_, cx| library::to_setting(&app::servers(cx)).to_string());
     assert!(!stored.contains("sk-secret"), "the key is in the config in the clear");
@@ -547,6 +568,10 @@ fn a_server_is_switched_off_and_removed_on_its_row(cx: &mut gpui::TestAppContext
     hover(cx, "lib-mine-server-time");
     click(cx, "lib-remove-server-time");
     press(cx, "enter");
+    assert_eq!(installed(cx).len(), 1, "Enter deletes nothing");
+    hover(cx, "lib-mine-server-time");
+    click(cx, "lib-remove-server-time");
+    agree(cx);
     assert!(installed(cx).is_empty());
     assert!(drawn(cx, "library-empty"));
 }
@@ -602,6 +627,46 @@ fn a_custom_server_is_added_by_command_or_address(cx: &mut gpui::TestAppContext)
     assert!(plugin.contains("\"my-tools\"") && plugin.contains("https://mcp.example.com/mcp"));
 }
 
+/// An address typed without its scheme is held back at its field; one click puts it right.
+#[gpui::test]
+fn an_address_without_its_scheme_is_one_click_from_right(cx: &mut gpui::TestAppContext) {
+    let (view, _page, cx) = library(cx);
+    let form = custom_form("Docs", "docs.example.com/mcp", cx);
+    assert!(!drawn(cx, "mcp-scheme"));
+    press(cx, "enter");
+    assert_eq!(dialogs(&view, cx), 1, "it was started as a program");
+    click(cx, "mcp-scheme");
+    assert!(!drawn(cx, "mcp-scheme"));
+    cx.update(|_, cx| {
+        let target = form.read(cx).target.read(cx);
+        assert_eq!(target.text(cx).as_ref(), "https://docs.example.com/mcp");
+        assert_eq!(target.refused(), None);
+    });
+    agree(cx);
+    assert!(installed(cx)[0].is_online());
+}
+
+/// From a project's Library an install is for that project, until the user says otherwise.
+#[gpui::test]
+fn a_projects_library_installs_for_that_project(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| ws.show_project_library("docs", window, cx));
+    });
+    cx.run_until_parked();
+    let time = entry(cx, "time");
+    for part in [Part::Installed, Part::Servers] {
+        cx.update(|_, cx| page.update(cx, |page, cx| page.go(part, cx)));
+        assert!(drawn(cx, "library-project"), "nothing says whom an install is for");
+    }
+    cx.update(|window, cx| page.update(cx, |page, cx| page.ask_server(time, window, cx)));
+    draw(cx);
+    agree(cx);
+    let scope = installed(cx).remove(0).scope;
+    let gets = ["docs", "shop", "new"].map(|id| scope.in_project(&[id.to_owned()]));
+    assert_eq!(gets, [true, false, false]);
+}
+
 /// #631: a server's Test says on its row what came of it. An edit forgets it, also while it runs:
 /// it was another program's.
 #[gpui::test]
@@ -616,7 +681,7 @@ fn a_test_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
     let tested = |cx: &App| matches!(cx.global::<McpTests>().of("mine"), Some(Some(_)));
     wait_for(cx, "the test's end", tested);
     let failed = state(cx);
-    assert_eq!(failed.line, "no-such-mcp-runner-here was not found");
+    assert_eq!(failed.line, "Program not found: no-such-mcp-runner-here");
     assert!(failed.bad && drawn(cx, "lib-retest-server-mine"), "no Test where it failed");
     cx.update(|_, cx| app::test_with(cx, "mine", || works(12)));
     assert_eq!(state(cx).line, "Checking\u{2026}");
@@ -644,7 +709,9 @@ fn a_test_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
 fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestAppContext) {
     let (view, _page, cx) = library(cx);
     let filesystem = entry(cx, "filesystem");
-    let form = cx.update(|window, cx| dialogs::ask_install(filesystem, Vec::new(), window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::ask_install(filesystem, Scope::default(), Vec::new(), window, cx)
+    });
     draw(cx);
     let fill = |form: &Entity<dialogs::InstallForm>, text: &str, cx: Cx| {
         cx.update(|_, cx| {
@@ -666,8 +733,9 @@ fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestApp
     let server = installed(cx).remove(0);
     let listed = entry(cx, "filesystem");
     let edit = dialogs::Job::Edit(server);
-    let form =
-        cx.update(|window, cx| dialogs::install_dialog(listed, edit, Vec::new(), window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::install_dialog(listed, edit, Scope::default(), Vec::new(), window, cx)
+    });
     assert!(drawn(cx, "mcp-command"), "an edit shows what runs too");
     cx.update(|_, cx| {
         let shown = form.read(cx).field(0).read(cx).text(cx);
@@ -697,7 +765,9 @@ fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestApp
     press(cx, "escape");
     // A custom server's edit: its own dialog, its name and command filled in.
     let mine = installed(cx).remove(1);
-    let form = cx.update(|window, cx| dialogs::custom_dialog(Some(mine), Vec::new(), window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::custom_dialog(Some(mine), Scope::default(), Vec::new(), window, cx)
+    });
     draw(cx);
     cx.update(|_, cx| {
         let (name, target) = (form.read(cx).name.clone(), form.read(cx).target.clone());
@@ -921,7 +991,9 @@ fn a_projects_library_ticks_what_it_gets(cx: &mut gpui::TestAppContext) {
 fn an_update_shows_both_commands_and_keeps_what_was_entered(cx: &mut gpui::TestAppContext) {
     let (view, page, cx) = library(cx);
     let filesystem = entry(cx, "filesystem");
-    let form = cx.update(|window, cx| dialogs::ask_install(filesystem, Vec::new(), window, cx));
+    let form = cx.update(|window, cx| {
+        dialogs::ask_install(filesystem, Scope::default(), Vec::new(), window, cx)
+    });
     draw(cx);
     cx.update(|_, cx| {
         let folder = form.read(cx).field(0);
@@ -1383,7 +1455,7 @@ fn an_import_of_nothing_says_so(cx: &mut gpui::TestAppContext) {
     assert_eq!(dialogs(&view, cx), 0);
 }
 
-/// An address stands on one line with its host apart; a host with no room there is never cut.
+/// An address stands with its host apart, however long that is: it is never cut.
 #[test]
 fn an_address_shows_where_it_leads() {
     let parts = |line: &str| address_parts(line).map(|(_, host, path)| format!("{host} {path}"));
@@ -1393,7 +1465,8 @@ fn an_address_shows_where_it_leads() {
         Some("good.example@evil.example /x")
     );
     assert_eq!(parts("https://a.example\\@b.example").as_deref(), Some("a.example \\@b.example"));
-    assert_eq!(parts(&format!("https://{}.example.com/", "long-".repeat(10))), None);
+    let long = format!("{}.example.com", "long-".repeat(10));
+    assert_eq!(parts(&format!("https://{long}/")), Some(format!("{long} /")));
     assert_eq!(parts("npx -y https://mcp.example.com"), None);
     assert_eq!(parts("Authorization=\u{2022} https://mcp.example.com"), None);
 }
@@ -1474,7 +1547,13 @@ fn a_servers_row_says_what_is_up_with_it() {
     assert_eq!(state(&uvx, None, false), ("uvx notes".into(), false, None));
     let about = read(server_state(&uvx, Some("Keeps notes."), None, false, &missing));
     assert_eq!(about, ("Keeps notes.".into(), false, None), "the list's words say more");
-    assert_eq!(state(&npx, None, false).0, "Needs Node.js, not found here");
+    // What it runs with is not here: the row leads to it, whatever a test said meanwhile.
+    let lacks = state(&npx, None, false);
+    assert!(lacks.0.starts_with("Needs Node.js, which is not on "), "{}", lacks.0);
+    assert_eq!((lacks.1, lacks.2), (true, Some(Wants::Get("Node.js"))));
+    let gone = Verdict::Failed("Program not found: npx".into());
+    assert_eq!(state(&npx, Some(Some(gone)), false), lacks);
+    assert_eq!(state(&npx, Some(Some(works(1))), false).0, "Works \u{b7} 1 tool");
     assert_eq!(state(&program("uvx", false), None, false), ("Off".into(), false, None));
     let locked = state(&uvx, Some(Some(works(1))), true);
     assert_eq!((locked.1, locked.2), (true, Some(Wants::Key)), "an old test hides the key");

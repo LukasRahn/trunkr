@@ -21,11 +21,11 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::names;
 use trunkr_core::shell::find_in_path;
 use trunkr_process::{Io, Launch, spawn};
-use trunkr_pulse::accounts::SystemHomes;
+use trunkr_pulse::accounts::{SystemHomes, Usage};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex;
 use trunkr_pulse::codex::plan::{self, Answer, Used};
-use trunkr_pulse::failover::{self, Mark, Marks, Memory, Pending};
+use trunkr_pulse::failover::{self, Candidate, Mark, Marks, Memory, Pending, Room};
 use trunkr_pulse::limits::Hit;
 use trunkr_ui::mono_ms;
 
@@ -78,6 +78,22 @@ pub fn default_agent(cx: &App) -> Option<&'static AgentDef> {
     set.or(found.first()).map(|(def, _)| *def)
 }
 
+/// `agents` with the default one in front, for a list a new agent is started from; `id` says which
+/// each is.
+pub fn default_first<T>(mut agents: Vec<T>, id: impl Fn(&T) -> &'static str, cx: &App) -> Vec<T> {
+    let first = default_agent(cx).map(|def| def.id);
+    agents.sort_by_key(|agent| Some(id(agent)) != first);
+    agents
+}
+
+/// The agents a new one can be started of here, the default one in front; `None` while the first look
+/// for them still runs.
+pub fn to_start(cx: &App) -> Option<Vec<&'static AgentDef>> {
+    let looked = cx.try_global::<Agents>().is_some_and(|agents| agents.looked_at.is_some());
+    let all = found(cx).iter().map(|(def, _)| *def).collect();
+    looked.then(|| default_first(all, |def| def.id, cx))
+}
+
 /// Where the agents keep what is no account's ("System"), as a pane of this run finds it.
 pub fn system_homes() -> SystemHomes {
     let own = home_env();
@@ -105,6 +121,14 @@ fn whole_path() -> String {
         }
     }
     path
+}
+
+/// Where a program is looked for that is no agent: [`pane_path`], which has what was installed while
+/// this app runs, then the app's own.
+pub(crate) fn search_path() -> String {
+    let own = std::env::var("PATH").unwrap_or_default();
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    format!("{}{sep}{own}", pane_path())
 }
 
 fn on_whole_path(program: &str) -> Option<PathBuf> {
@@ -140,6 +164,8 @@ pub struct Plans {
     /// Where that is kept; `None`: only for this run.
     file: Option<PathBuf>,
     codex: HashMap<String, Asked>,
+    /// What the other agents wrote down of their accounts' plans, as it was last read.
+    read: HashMap<String, Usage>,
     /// The agents whose accounts are all full, as the user was told: until when (ms) that holds, and
     /// when the first has room again, if anybody knows.
     all_full: HashMap<&'static str, (u64, Option<u64>)>,
@@ -175,6 +201,27 @@ pub fn full(key: &str, cx: &App) -> Option<Mark> {
 /// The full accounts.
 pub fn marks(cx: &App) -> Marks {
     cx.try_global::<Plans>().map(|plans| plans.memory.marks.clone()).unwrap_or_default()
+}
+
+/// The plans of `accounts` were read just now. Codex' are not among them: it is asked
+/// ([`ask_codex`]).
+pub fn plans_read(accounts: &[Candidate], cx: &mut App) {
+    let read = &mut cx.default_global::<Plans>().read;
+    for Candidate { key, usage, .. } in accounts {
+        match usage {
+            Some(usage) => drop(read.insert(key.clone(), usage.clone())),
+            None => drop(read.remove(key)),
+        }
+    }
+}
+
+/// What is left of account `key`'s plan as far as it is known; `meter`: a limit of one model that
+/// counts too.
+pub fn room(key: &str, meter: Option<&str>, cx: &App) -> Option<Room> {
+    let plans = cx.try_global::<Plans>()?;
+    let codex = codex_used(key, cx).0.and_then(|used| used.usage.as_ref());
+    let usage = codex.or_else(|| plans.read.get(key));
+    Room::of(key, usage, &plans.memory.marks, meter, epoch_now_ms())
 }
 
 /// Whether `hit` was dealt with before.
@@ -298,6 +345,10 @@ pub fn ask_codex(accounts: Vec<(String, PathBuf)>, cx: &mut App) {
 /// What the Codex installed here says that the account in `folder` has used. Blocks for up to
 /// [`CODEX_WAIT`]; what it started has ended by then.
 fn ask_codex_here(folder: &Path) -> Option<Used> {
+    // A test asks nobody: the Codex on this PC is the user's.
+    if cfg!(test) {
+        return None;
+    }
     let program = on_whole_path("codex")?;
     let mut env = home_env();
     // Never the way into the Trunkr this app was started from.
@@ -340,6 +391,13 @@ pub fn codex_says(key: &str, used: Option<Used>, cx: &mut App) {
     cx.default_global::<Plans>().codex.insert(key.to_owned(), asked);
 }
 
+/// As if the app had started again: what it keeps for one run only is gone.
+#[cfg(test)]
+pub fn plans_restart(cx: &mut App) {
+    let plans = cx.default_global::<Plans>();
+    *plans = Plans { memory: std::mem::take(&mut plans.memory), ..Plans::default() };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,7 +416,9 @@ mod tests {
             cx.update(|cx| {
                 cx.set_global(crate::config::AppConfig(file));
                 cx.set_global(Agents { found, looked_at: Some(0) });
-                default_agent(cx).map(|def| def.id)
+                let first = to_start(cx).unwrap().first().map(|def| def.id);
+                assert_eq!(first, default_agent(cx).map(|def| def.id), "a list begins with it");
+                first
             })
         };
         assert_eq!(set("codex", &["claude", "codex"], cx), Some("codex"));

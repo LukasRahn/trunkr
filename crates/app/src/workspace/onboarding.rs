@@ -6,15 +6,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Canvas, Context, FontWeight, Pixels, ScrollHandle, Window, actions,
-    canvas, div, prelude::*, px, relative,
+    AnyElement, App, Bounds, Canvas, Context, FontWeight, Pixels, Window, actions, canvas, div,
+    prelude::*, px, relative,
 };
 use serde_json::{Value, json};
 use trunkr_config::store::Fallback;
 use trunkr_core::chrome::tokens;
 use trunkr_core::onboarding::{CHANGELOG, NoteKind, Release, UiFlags, whats_new_on_launch};
 use trunkr_pulse::bell::Target;
-use trunkr_ui::{Choice, ChoiceKind, DialogOptions, ScrollArea, chrome, hsla, open_dialog};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, chrome, hsla, open_dialog};
 
 use super::Workspace;
 use super::messages::Message;
@@ -25,6 +25,9 @@ actions!(workspace, [ShowWhatsNew]);
 
 /// The running build, which "What's new" compares with `ui.lastSeenVersion`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// What a build has that is no release: nobody knows its number.
+const NO_NUMBER: &str = "0.0.0";
 
 /// Records where its parent is drawn. The parent must be `relative`. Pinned to the parent's corner:
 /// an absolute child without insets sits at its static position, inside the parent's padding or
@@ -115,8 +118,8 @@ pub(super) fn show_all_news(window: &mut Window, cx: &mut App) {
     show_whats_new(CHANGELOG.iter().collect(), None, window, cx);
 }
 
-/// "What's new in Trunkr X" (`showWhatsNew`), from `from` when it is an update. Nothing to show
-/// puts up nothing, never an empty card.
+/// "What's new in Trunkr X", from `from` when it is an update. Nothing to show puts up nothing,
+/// never an empty card.
 fn show_whats_new(
     releases: Vec<&'static Release>,
     from: Option<String>,
@@ -126,9 +129,12 @@ fn show_whats_new(
     if releases.is_empty() {
         return;
     }
-    let notes = cx.new(|_| WhatsNew { releases, from, scroll: ScrollHandle::new() });
+    let notes = cx.new(|_| WhatsNew { releases, from });
+    let number = Some(VERSION).filter(|number| *number != NO_NUMBER);
+    let title =
+        number.map_or("What's new in Trunkr".into(), |n| format!("What's new in Trunkr {n}"));
     let got_it = Choice::new("Got it", ChoiceKind::Primary, ());
-    let mut opts = DialogOptions::new(format!("What's new in Trunkr {VERSION}"), vec![got_it]);
+    let mut opts = DialogOptions::new(title, vec![got_it]);
     opts.content = Some(notes.into());
     opts.close_button = true;
     opts.width = 560.0;
@@ -139,24 +145,25 @@ fn show_whats_new(
 struct WhatsNew {
     releases: Vec<&'static Release>,
     from: Option<String>,
-    scroll: ScrollHandle,
 }
 
 impl Render for WhatsNew {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, release) in self.releases.iter().enumerate() {
-            rows.push(
+            // The coming one stands under the title alone until it has its number.
+            let number = Some(release.version).filter(|number| !number.is_empty());
+            rows.extend(number.map(|number| {
                 div()
-                    .mt(px(if i == 0 { 0.0 } else { 16.0 }))
-                    .mb(px(8.0))
+                    .mt(px(if i == 0 { 0.0 } else { tokens::SPACE_LG }))
+                    .mb(px(tokens::SPACE_SM))
                     .text_size(px(tokens::UI_FONT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text_faint))
-                    .child(release.version)
-                    .into_any_element(),
-            );
+                    .child(number)
+                    .into_any_element()
+            }));
             for note in release.notes {
                 let glyph = match note.kind {
                     NoteKind::Feature => icons::AGENT,
@@ -200,24 +207,16 @@ impl Render for WhatsNew {
                 );
             }
         }
-        let max = (f32::from(window.viewport_size().height) * 0.52).min(420.0);
         div()
+            .mb(px(tokens::SPACE_LG))
             .children(self.from.as_ref().map(|from| {
                 div()
-                    .mb(px(4.0))
+                    .mb(px(tokens::SPACE_LG))
                     .text_size(px(tokens::UI_FONT_MD))
                     .text_color(hsla(t.text_dim))
                     .child(format!("Updated from {from}"))
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .max_h(px(max))
-                    .mt(px(16.0))
-                    .mb(px(16.0))
-                    .child(ScrollArea::new("whats-new", &self.scroll).fit().children(rows)),
-            )
+            .children(rows)
     }
 }
 

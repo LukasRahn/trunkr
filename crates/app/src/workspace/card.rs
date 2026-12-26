@@ -846,9 +846,9 @@ impl Workspace {
         if let Some(agent) = self.agent_of(pane, cx)
             && let Some(value) = self.account_value(pane, cx)
         {
-            let list = self.account_list(pane, cx);
             let label = format!("{} account", agent.name.trim_end_matches(" Code"));
-            restarts.push(MenuItem::submenu(label, list).right(tag_text(&value)));
+            let row = self.account_menu(label, agent.id, pane, cx);
+            restarts.push(row.right(tag_text(&value)));
         }
         if let Some(value) = self.connection_value(pane) {
             let list = self.connection_list(pane, cx);

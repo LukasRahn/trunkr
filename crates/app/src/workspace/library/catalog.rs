@@ -18,8 +18,8 @@ use trunkr_ui::{
 
 use super::marked::{card_tag, drawn, look};
 use super::{
-    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, lacking, page_link, quiet_icon, server_of,
-    shown_page, tagged, tile,
+    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, lacking, lacks_line, page_link,
+    quiet_icon, server_of, shown_page, tagged, tile,
 };
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
@@ -149,7 +149,7 @@ impl Offer {
 pub(super) fn whereabouts(url: Option<&str>) -> &'static str {
     match url {
         None => concat!("Runs on ", trunkr_core::here!()),
-        Some(url) if is_local_url(url) => concat!("In an app on ", trunkr_core::here!()),
+        Some(url) if is_local_url(url) => concat!("An address on ", trunkr_core::here!()),
         Some(_) => "On the internet",
     }
 }
@@ -519,7 +519,8 @@ impl LibraryPage {
             Offer::Server(entry) => lacking(entry.needs(), &missing.unwrap_or_default()),
             Offer::Item(_) => None,
         };
-        let warning = install.flatten().or(lacks.filter(|_| !installed)).map(|why| (why, true));
+        let lacks = lacks.filter(|_| !installed).map(lacks_line);
+        let warning = install.flatten().or(lacks).map(|why| (why, true));
         let needs = offer.needs().filter(|_| !unreviewed).map(|needs| (needs, false));
         let note = self.tested(mine.as_ref(), cx).or(warning).or(needs);
         let note = note.map(|(text, bad)| {

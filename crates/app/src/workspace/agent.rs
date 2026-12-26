@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use gpui::{App, Context, Pixels, Point, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
@@ -65,6 +65,8 @@ pub(super) struct PaneAgent {
     pub(super) named_itself: bool,
     /// The turn its Codex is in.
     pub(super) codex_turn: Option<CodexTurn>,
+    /// When its last one began.
+    pub(super) codex_began: Option<SystemTime>,
     /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
     pub(super) end_watched: bool,
     /// Where it works, for its tab ([`super::agent_place`]).
