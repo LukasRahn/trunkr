@@ -160,7 +160,10 @@ impl SignInCard {
         match &self.step {
             Step::Asking => (format!("Asking {server}\u{2026}"), false),
             Step::Agree(offer) => {
-                (format!("{server} wants you to sign in with {}.", offer.host()), false)
+                // Where the browser goes, unless that is the server itself.
+                let with = Some(offer.host()).filter(|at| *at != server);
+                let with = with.map(|at| format!(" with {at}")).unwrap_or_default();
+                (format!("{server} wants you to sign in{with}."), false)
             }
             Step::Opening => ("Opening your browser\u{2026}".into(), false),
             Step::Away(_) => ("Finish in your browser".into(), false),
