@@ -427,10 +427,13 @@ impl Workspace {
         // A heading's checkouts say it themselves, but not that their server is unknown.
         let trouble = self.trouble((at, 0));
         let trouble = trouble.filter(|trouble| alone || *trouble == Trouble::NoServer);
-        // One on a server says which that is, or that it is not connected.
+        // One on a server says which that is, and that nothing there is connected. A terminal that is
+        // speaks for itself: only Git and Files are cut off then.
         let there = self.projects.there(project);
+        let live = project.server().is_some_and(|at| self.is_live_on(&at.profile));
         let branch = branch_name(own).filter(|_| alone && there.is_none());
-        let text = there.map(There::says).or(branch.map(|branch| visible_name(&branch)));
+        let text =
+            there.map(|there| there.says(live)).or(branch.map(|branch| visible_name(&branch)));
         let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
         let end = End { trouble, text, cut: Cut::default() };
         let cut = Cut::default();
@@ -440,7 +443,10 @@ impl Workspace {
             let shown = end.text.as_ref().map(|text| (text, Some(&end.cut)));
             tip.extend(checkout_says(own, shown));
         }
-        tip.extend(there.and_then(There::why).map(Said::always));
+        if let Some((why, all)) = there.and_then(There::why) {
+            let why = if live { format!("Git and files: {why}") } else { why };
+            tip.extend([Some(why), all].into_iter().flatten().map(Said::always));
+        }
         tip.extend(self.listing_error(project).map(visible_name).map(Said::always));
         let menu = RowMenu::Project(id.clone());
         let (drag, onto) = (DraggedProject { id: id.clone(), title: title.clone() }, id.clone());
@@ -501,7 +507,9 @@ impl Workspace {
             None => (trouble, self.distance(spot)),
         };
         let end = End { trouble, text, cut: Cut::default() };
-        let faint = self.trouble(spot) == Some(Trouble::Gone) || self.projects.is_old(project);
+        let live = project.server().is_some_and(|at| self.is_live_on(&at.profile));
+        let old = !live && self.projects.is_old(project);
+        let faint = self.trouble(spot) == Some(Trouble::Gone) || old;
         let label = |folded| {
             let label = name(title.clone(), &cut, folded, t);
             if here { label.font_weight(FontWeight::SEMIBOLD) } else { label }

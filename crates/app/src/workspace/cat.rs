@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FillOptions, MouseButton, MouseDownEvent,
-    MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, Render, Task, WeakEntity,
-    Window, canvas, div, point, prelude::*, px,
+    MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, Render, Task, WeakEntity, Window, canvas,
+    div, point, prelude::*, px,
 };
 use serde_json::json;
 use trunkr_core::cat::{self, Agent, AgentState, Cat, Gap, Inputs, Mark, Paint, Picture, Rng};

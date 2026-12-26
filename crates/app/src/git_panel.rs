@@ -847,7 +847,11 @@ impl GitPanel {
         if let State::Open(open) = &mut self.state
             && off.passes()
         {
-            open.stale = Some(off.line());
+            let line = off.line();
+            open.stale = Some(match off {
+                Off::Connecting(_) | Off::Reconnecting(_) => line,
+                _ => format!("Not up to date: {line}"),
+            });
             return;
         }
         // The worktree of a trusted repository gets its trust a moment after git listed it.
@@ -1209,10 +1213,10 @@ impl GitPanel {
         }
     }
 
-    /// "Not up to date": the rows are from an earlier read.
+    /// Why the rows are from an earlier read.
     fn render_stale(&self, open: &Open, t: &ChromeTheme) -> Option<AnyElement> {
         let why = open.stale.as_ref()?;
-        let line = cut_text("git-stale", format!("Not up to date: {why}"));
+        let line = cut_text("git-stale", why.clone());
         let line = line.px(px(tokens::SPACE_MD)).text_color(hsla(t.warning));
         Some(line.flex_none().text_size(px(tokens::UI_FONT_XS)).into_any_element())
     }

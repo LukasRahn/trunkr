@@ -120,7 +120,8 @@ impl Workspace {
         let profile = at.profile.clone();
         let link = match there.link {
             Link::On | Link::Connecting | Link::Retry { .. } => {
-                item("Disconnect", Box::new(move |_, _, cx| Servers::disconnect(&profile, cx)), cx)
+                let act: Act = Box::new(move |_, _, cx| Servers::disconnect(&profile, cx));
+                item("Disconnect Git and files", act, cx)
             }
             Link::Off | Link::Failed(_) | Link::Held => {
                 item("Connect", Box::new(move |_, _, cx| Servers::connect(&profile, cx)), cx)
@@ -131,7 +132,7 @@ impl Workspace {
             let host = Host { to, label: name.clone(), folder: Some(at.folder.clone()) };
             ws.open_sftp_to(Some(host), window, cx);
         });
-        let link = link.tip("Its terminals and agents run on there either way");
+        let link = link.tip("Its terminals and agents run on either way");
         let browse = item("Browse files\u{2026}", browse, cx).tip("Copy files to and from there");
         vec![link, browse, item("Change server\u{2026}", change, cx)]
     }

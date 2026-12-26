@@ -4,18 +4,17 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, App, Context, FontWeight, Task, WeakEntity, Window, div, prelude::*, px, relative,
-};
+use gpui::{AnyElement, App, Context, FontWeight, Task, WeakEntity, Window, div, prelude::*, px};
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
+use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
 use trunkr_core::ssh_guard::{last_visible_line, left_tmux};
 use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
 use trunkr_pulse::{PulseInfo, Status};
-use trunkr_ui::{Button, ButtonVariant, hsla};
+use trunkr_ui::{Button, ButtonVariant, Tip, hsla};
 
 use super::pulse::PanePulse;
 use super::{Message, Workspace};
@@ -25,14 +24,14 @@ const DISCONNECTED: &str = "Disconnected";
 
 /// What an ended pane shows over its screen.
 pub(super) struct Ended {
-    /// The reason ssh left on the screen, under the message.
+    /// The reason ssh left on the screen, for the message's tooltip.
     detail: Option<String>,
     state: EndedState,
 }
 
 enum EndedState {
     /// A keep-alive pane, connecting again at `at` (`Reconnect now` / `Stop`).
-    Waiting { at: Instant, attempt: u32, max: u32, _timer: Task<()> },
+    Waiting { at: Instant, _timer: Task<()> },
     /// `retry`: it never connected.
     Stopped { message: String, retry: bool },
     /// A local shell that exited with `code` (`Restart`); `None`: it ended without one, as one
@@ -141,7 +140,7 @@ impl Workspace {
             Decision::Manual(Stopped::CleanExit)
         };
         let state = match decision {
-            Decision::Retry { delay_s, attempt, max, state } => {
+            Decision::Retry { delay_s, state, .. } => {
                 entry.ladder = state;
                 // Not tied to a window: the pane may dock back or be torn off meanwhile, and its
                 // own window close.
@@ -159,10 +158,10 @@ impl Workspace {
                     });
                 });
                 let at = Instant::now() + Duration::from_secs(delay_s);
-                EndedState::Waiting { at, attempt, max, _timer: timer }
+                EndedState::Waiting { at, _timer: timer }
             }
             Decision::Manual(why) => {
-                EndedState::Stopped { message: ended_message(why, code), retry: false }
+                EndedState::Stopped { message: ended_message(why, evidence), retry: false }
             }
         };
         // The labels: the countdown's, then the end's.
@@ -235,6 +234,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Git and Files are cut off with it: they come back with the same button.
+        let there = self.panes.get(&id).and_then(|pane| pane.launch.server_place());
+        if let Some(at) = there.filter(|_| press != Press::Stop) {
+            self.reach(&Place::here(&at.text(), &at.text()), cx);
+        }
         match press {
             Press::Now => self.restart_ended(id, true, window, cx),
             Press::Stop => self.stop_reconnect(id, cx),
@@ -251,10 +255,9 @@ fn exited_label(code: Option<u32>) -> String {
 /// What the overlay over a pane that `ended` says and offers.
 fn look_of(ended: &Ended) -> EndedLook {
     let (message, buttons) = match &ended.state {
-        EndedState::Waiting { at, attempt, max, .. } => {
+        EndedState::Waiting { at, .. } => {
             let left = at.saturating_duration_since(Instant::now()).as_secs_f32().ceil();
-            let message =
-                format!("Connection lost. Reconnecting in {left}s (attempt {attempt}/{max})");
+            let message = format!("Connection lost. Reconnecting in {left} s");
             (message, vec![(Press::Now, "Reconnect now"), (Press::Stop, "Stop")])
         }
         EndedState::Stopped { message, retry } => {
@@ -313,24 +316,12 @@ pub(super) fn render_ssh_ended(
             })
             .into_any_element()
     });
-    let said = div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(tokens::SPACE_SM))
-        .max_w(px(480.0))
-        .text_center()
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.text)).child(look.message))
-        .when_some(look.detail, |d, detail| {
-            d.child(
-                div()
-                    .font_family(trunkr_ui::term_font())
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .line_height(relative(1.5))
-                    .text_color(hsla(t.text_dim))
-                    .child(detail),
-            )
-        });
+    let message =
+        div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.text)).child(look.message);
+    let said = div().max_w(px(480.0)).text_center().child(match look.detail {
+        Some(detail) => Tip::new(("ssh-why", id), detail, message).into_any_element(),
+        None => message.into_any_element(),
+    });
     let overlay = div()
         .id(("ssh-ended", id))
         .absolute()

@@ -158,7 +158,7 @@ fn files_says_why_a_server_is_out_of_reach(cx: &mut TestAppContext) {
     link(Link::Connecting, cx);
     shows(&["Connecting to build-box\u{2026}", "Cancel"], cx);
     link(Link::Failed("me@build.example: Permission denied (publickey).".into()), cx);
-    shows(&["Permission denied (publickey)", "Connect"], cx);
+    shows(&["Login failed", "Connect"], cx);
     // The server is connected, the way to its files is not.
     hand_out(Err("Login needed".into()), cx);
     link(Link::On, cx);
