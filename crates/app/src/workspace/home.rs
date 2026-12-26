@@ -88,7 +88,8 @@ struct ProjectRow {
     /// "3 worktrees · ~/code/shop".
     line: String,
     opened: u64,
-    missing: bool,
+    /// Why there is no folder to go to.
+    trouble: Option<Trouble>,
     open: bool,
     hidden: bool,
 }
@@ -233,12 +234,13 @@ impl Home {
                 name: visible_name(&project.name),
                 line: visible_name(&lists::project_line(project.checkouts.len(), &folder)),
                 opened: lists::last_opened(config, project),
-                missing: ws.and_then(|ws| ws.trouble((at, 0))) == Some(Trouble::Missing),
+                trouble: ws.and_then(|ws| ws.trouble((at, 0))).filter(|t| t.has_no_folder()),
                 open: open.contains(&at),
                 hidden: project.hidden,
             }
         };
-        let projects = lists::missing_last(found.into_iter().map(row).collect(), |r| r.missing);
+        let rows = found.into_iter().map(row).collect();
+        let projects = lists::missing_last(rows, |r: &ProjectRow| r.trouble.is_some());
         // A hidden project's folder stays out too: hiding must not bring it back as a folder.
         let (home, missing) = (&self.home_dir, &self.missing);
         let found = match &day {
@@ -461,12 +463,13 @@ impl Home {
         ws.update(cx, |ws, cx| ws.workspace_menu_items(id, cx))
     }
 
-    /// "Find folder\u{2026}" of a project whose folder is missing here, as in the sidebar. The
-    /// row's own click stays its own.
+    /// "Find folder\u{2026}" of a project whose folder is missing here, or "Pick a server\u{2026}",
+    /// as in the sidebar. The row's own click stays its own.
     fn find_chip(
         &self,
         ix: usize,
         project: &str,
+        trouble: Trouble,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -484,13 +487,16 @@ impl Home {
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
-            .child(Trouble::Missing.text())
+            .child(trouble.text())
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let id = id.clone();
                 let find =
                     move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-                        ws.pick_project_folder(&id, window, cx)
+                        match trouble {
+                            Trouble::NoServer => ws.pick_project_server(&id, window, cx),
+                            _ => ws.pick_project_folder(&id, window, cx),
+                        }
                     };
                 this.in_window(find, window, cx);
             }))
@@ -581,6 +587,9 @@ impl Workspace {
         let Some(at) = self.projects.built.iter().position(|p| p.id == id) else { return };
         let in_it = |index| self.spot_of_tab(index).is_some_and(|spot| spot.0 == at);
         if let Some(pane) = self.last_pane_of(in_it) {
+            if let Some(place) = self.place_at((at, 0)) {
+                self.reach(&place, cx);
+            }
             self.select_tab_of(pane, window, cx);
         } else if let Some(place) = self.place_at((at, 0)) {
             self.choose(place, window, cx);
@@ -933,6 +942,7 @@ impl Home {
         let rest = div().children(age.map(|age| small(age, t.text_faint)));
         let tags = [("open", r.open, t.text), ("hidden", r.hidden && !r.open, t.text_faint)];
         let tags = tags.into_iter().filter(|(_, on, _)| *on).map(|(text, _, c)| small(text, c));
+        let find = r.trouble.filter(|t| matches!(t, Trouble::Missing | Trouble::NoServer));
         let first = div()
             .flex()
             .items_center()
@@ -941,9 +951,9 @@ impl Home {
             .child(line(("home-project-name", ix), r.name.clone(), tokens::UI_FONT_MD, t.text))
             .children(tags)
             .child(div().flex_1())
-            .when(r.missing, |d| d.child(self.find_chip(ix, &r.id, t, cx)))
+            .children(find.map(|trouble| self.find_chip(ix, &r.id, trouble, t, cx)))
             .child(swap(BUTTON, rest, more));
-        let row = item(("home-project", ix), selected, r.missing, t)
+        let row = item(("home-project", ix), selected, r.trouble.is_some(), t)
             .debug_selector(move || format!("home-project-{ix}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_project(id.clone(), window, cx)
@@ -960,10 +970,13 @@ impl Home {
         let row = hovering(("home-project", ix), row, item_look(selected, t));
         // The texts say themselves whole where they are cut; the card has a word of its own only
         // for a folder that is not there.
-        if !r.missing {
-            return row.into_any_element();
-        }
-        Tip::new(("home-project-tip", ix), "The folder is not on this PC", row).into_any_element()
+        let tip = match r.trouble {
+            None => return row.into_any_element(),
+            Some(Trouble::NoServer) => "Its server is not on this device",
+            Some(Trouble::NotThere) => "The folder is not on its server",
+            Some(_) => "The folder is not on this PC",
+        };
+        Tip::new(("home-project-tip", ix), tip, row).into_any_element()
     }
 
     fn folder_row(&self, ix: usize, f: &FolderRow, t: &ChromeTheme) -> AnyElement {

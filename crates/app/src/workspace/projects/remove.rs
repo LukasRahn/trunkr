@@ -6,12 +6,14 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Context, IntoElement, SharedString, Task, Window, div, prelude::*, px};
 use trunkr_askpass::peer;
 use trunkr_core::chrome::tokens;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{Place, TabFacts, checkout_name, is_local, listing_key, place_of};
+use trunkr_core::projects::{
+    Place, TabFacts, checkout_name, folder_of, has_folder, listing_key, place_of,
+};
 use trunkr_core::session::Tab;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::tree;
@@ -23,7 +25,9 @@ use trunkr_ui::{
 
 use super::manage::REMOVED;
 use super::new_worktree::{NO_GIT, short};
-use super::{WINDOWS, shown_folder};
+use super::there::NOT_CONNECTED;
+use super::{WINDOWS, on_disk, shown_folder};
+use crate::servers;
 use crate::workspace::{Message, Workspace};
 
 /// How long a look takes before the row says that there is one.
@@ -275,6 +279,9 @@ impl Workspace {
         let Some(root) = self.trusted_root(id) else {
             return flash_refused(window, cx, NO_GIT);
         };
+        if !self.is_reachable(&project.folder) {
+            return flash_refused(window, cx, NOT_CONNECTED);
+        }
         let name = checkout_name(checkout, false).unwrap_or_else(|| short(folder));
         let target = Target {
             root,
@@ -310,11 +317,13 @@ impl Workspace {
         true
     }
 
-    /// The panes of this device that run in `folder` or below it, and where.
+    /// The panes that run in `folder` or below it, and where. On a server a pane is where it was
+    /// opened.
     fn panes_in(&self, folder: &str) -> Vec<(PaneId, String)> {
-        let here = self.panes.iter().filter(|(_, p)| p.launch.ssh.is_none());
-        let at = here.filter(|&(&pane, _)| self.is_live(pane)).filter_map(|(&pane, _)| {
-            Some((pane, self.pane_folder(pane)?.to_string_lossy().into_owned()))
+        let live = self.panes.iter().filter(|&(&pane, _)| self.is_live(pane));
+        let at = live.filter_map(|(&pane, p)| match p.launch.ssh {
+            Some(_) => Some((pane, p.launch.server_place()?.text())),
+            None => Some((pane, self.pane_folder(pane)?.to_string_lossy().into_owned())),
         });
         at.filter(|(_, at)| inside(at, folder, WINDOWS)).collect()
     }
@@ -338,11 +347,9 @@ impl Workspace {
         })
         .detach();
         let root = target.root.clone();
-        let look = {
-            let folder = folder.clone();
-            move |git: &Git| git.removal_check(&root, &folder)
-        };
-        self.in_background(window, cx, look, move |ws, check, window, cx| {
+        let (disk, path) = on_disk(&folder);
+        let look = move |git: &Git| git.removal_check(&root, &path);
+        self.in_background_on(&disk, window, cx, look, move |ws, check, window, cx| {
             ws.unmark_removing(&folder, cx);
             match check {
                 Ok(check) => ws.ask_removal(target, check, window, cx),
@@ -436,17 +443,51 @@ impl Workspace {
         let programs =
             shown.panes.iter().filter_map(|pane| self.panes.get(pane)?.view.read(cx).pid());
         let programs: Vec<(u32, u64)> = programs.filter_map(peer::root).collect();
+        // On a server they end with their terminals there, not with the ssh of their panes.
+        let there = shown.panes.iter().filter_map(|pane| {
+            let launch = &self.panes.get(pane)?.launch;
+            Some((launch.server_place()?.profile, launch.ssh_session.clone()?))
+        });
+        let there: Vec<(String, String)> = there.collect();
+        let ends: Vec<Task<bool>> = there
+            .into_iter()
+            .map(|(profile, session)| servers::end_terminal(&profile, &session, cx))
+            .collect();
         self.close_place(&target.place, window, cx);
+        if ends.is_empty() {
+            return self.remove_now(target, shown, programs, window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            for end in ends {
+                end.await;
+            }
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.remove_now(target, shown, programs, window, cx);
+            });
+        })
+        .detach();
+    }
 
-        let Target { root, .. } = target.clone();
-        let panes = self.panes_in(&place.folder).into_iter();
-        let panes: Vec<(String, String)> = panes.map(|(pane, at)| (pane.to_string(), at)).collect();
-        let (folder, check) = (place.folder, shown.check.clone());
+    /// git removes the worktree, once `programs` ended.
+    fn remove_now(
+        &mut self,
+        target: Target,
+        shown: Shown,
+        programs: Vec<(u32, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = target.root.clone();
+        let (disk, folder) = on_disk(&target.place.folder);
+        let panes = self.panes_in(&target.place.folder).into_iter();
+        let panes = panes.map(|(pane, at)| (pane.to_string(), on_disk(&at).1));
+        let panes: Vec<(String, String)> = panes.collect();
+        let check = shown.check.clone();
         let work = move |git: &Git| {
             wait_until_ended(&programs);
             remove(git, &root, &folder, &panes, &check)
         };
-        self.in_background(window, cx, work, move |ws, end, window, cx| {
+        self.in_background_on(&disk, window, cx, work, move |ws, end, window, cx| {
             ws.unmark_removing(&target.place.folder, cx);
             match end {
                 End::More(check) => ws.ask_removal(target, check, window, cx),
@@ -475,8 +516,9 @@ impl Workspace {
         let (built, home) = (&self.projects.built, &self.projects.home);
         let spot = self.spot_of_place(place);
         let there = |tab: &Tab| {
-            let leaf = tree::all_leaves(&tab.tree).into_iter().find(|leaf| is_local(leaf));
-            let folder = leaf.and_then(|leaf| leaf.get("cwd")?.as_str());
+            let leaf = tree::all_leaves(&tab.tree).into_iter().find(|leaf| has_folder(leaf));
+            let folder = leaf.and_then(folder_of);
+            let folder = folder.as_deref();
             let (entry, own) = (tab.workspace_id.as_deref(), tab.place.as_ref());
             spot.is_some()
                 && place_of(&TabFacts { entry, place: own, folder }, built, home, WINDOWS) == spot

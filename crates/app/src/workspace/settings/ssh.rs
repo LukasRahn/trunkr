@@ -24,8 +24,8 @@ use trunkr_core::ssh;
 use trunkr_core::ssh_form::{
     DraftField, PasswordChange, ProfileDraft, advanced_count, draft_from_profile, draft_problem,
     draft_profile, group_meta, missing_members_note, pane_order_line, password_change,
-    picked_profiles, profile_meta, remove_profile, remove_profile_text, save_group, save_profile,
-    toggle_member,
+    picked_profiles, profile_meta, projects_on, remove_profile, remove_profile_text, save_group,
+    save_profile, toggle_member,
 };
 use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
@@ -132,7 +132,8 @@ impl SettingsPanel {
             items.push(list.current(kept).tip("What runs on in tmux on this server"));
             let (of, name) = (id.clone(), name.clone());
             let remove = MenuItem::item("Remove\u{2026}", move |window, cx| {
-                let (title, body) = remove_profile_text(&name, in_groups);
+                let on_it = projects_on(&crate::config::list(cx, "workspaces"), &of);
+                let (title, body) = remove_profile_text(&name, in_groups, &on_it);
                 let of = of.clone();
                 confirm(window, cx, title, body, "Remove profile", "Cancel", move |ok, _, cx| {
                     if ok {
@@ -889,6 +890,26 @@ impl Render for FormError {
 /// The Add (`None`) or Edit profile dialog; `focus_host`: the caret starts in Host (Add, a fresh
 /// copy), else in Name.
 pub(super) fn open_profile(p: Option<Value>, focus_host: bool, window: &mut Window, cx: &mut App) {
+    profile_dialog(p, focus_host, window, cx, |_, _, _| {});
+}
+
+/// The dialog of a new profile, for another dialog that needs one: `done` gets its id, or `None`
+/// after a Cancel.
+pub(in crate::workspace) fn add_profile(
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+) {
+    profile_dialog(None, true, window, cx, done);
+}
+
+fn profile_dialog(
+    p: Option<Value>,
+    focus_host: bool,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+) {
     let editing = p.is_some();
     let form = cx.new(|cx| ProfileForm::new(p.as_ref(), cx));
     let first = {
@@ -924,7 +945,11 @@ pub(super) fn open_profile(p: Option<Value>, focus_host: bool, window: &mut Wind
     opts.focus = 2;
     opts.focus_view = Some(first);
     opts.width = 480.0;
-    let dialog = open_dialog_handle(window, cx, opts, |_, _, _| {});
+    let saved = form.clone();
+    let dialog = open_dialog_handle(window, cx, opts, move |yes, window, cx| {
+        let id = saved.read(cx).editing.clone().filter(|_| yes);
+        done(id, window, cx);
+    });
     form.update(cx, |f, _| f.dialog = dialog);
 }
 

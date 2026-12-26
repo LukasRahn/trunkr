@@ -5,12 +5,17 @@
 use gpui::ClipboardItem;
 use trunkr_core::layout::panes;
 use trunkr_core::path_links::is_network_path;
-use trunkr_core::projects::{GitState, Place, Saved, Trouble, branch_name};
+use trunkr_core::projects::{Place, Saved, Trouble, branch_name};
 use trunkr_core::sftp::visible_name;
+use trunkr_core::ssh::SshRef;
+use trunkr_git::service::Disk;
 
 use super::projects::{RowMenu, locked};
 use super::*;
+use crate::servers::{self, Link, Servers};
+use crate::sftp::Host;
 use crate::workspace::pane_agent::NewAgent;
+use crate::workspace::projects::{agents_there, on_disk};
 use crate::workspace::{EditWorkspace, OpenPicker};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
@@ -38,15 +43,22 @@ fn copy(label: &'static str, text: String) -> MenuItem {
     })
 }
 
+fn is_off(item: &MenuItem) -> bool {
+    matches!(item, MenuItem::Item { disabled: true, .. })
+}
+
 impl Workspace {
-    /// The installed agents, each a new tab in `place` (`None`: in no project).
+    /// The agents to start, each a new tab in `place` (`None`: in no project): the installed ones; on
+    /// a server all of them, those it does not have greyed out.
     pub(in crate::workspace) fn agent_items(
         &self,
         place: Option<&Place>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
-        crate::agents::look_if_old(cx);
-        let found: Vec<_> = crate::agents::found(cx).iter().map(|(def, _)| *def).collect();
+        let there = place.and_then(Place::server);
+        if there.is_none() {
+            crate::agents::look_if_old(cx);
+        }
         let agent = |def: &'static trunkr_core::agents::AgentDef| {
             let place = place.cloned();
             let action = NewAgent { id: Some(def.id.into()), account: None };
@@ -54,22 +66,66 @@ impl Workspace {
                 Box::new(move |ws, window, cx| ws.new_agent_in(&action, place.clone(), window, cx));
             item(def.name, act, cx)
         };
-        found.into_iter().map(agent).collect()
+        let Some(there) = there else {
+            return crate::agents::found(cx).iter().map(|(def, _)| agent(def)).collect();
+        };
+        let name = servers::name(&there.profile, cx).unwrap_or_default();
+        let row = |(def, command): (_, Option<_>)| match command {
+            Some(_) => agent(def).tip("Agents on a server use the login they have there."),
+            None => agent(def).disabled().right("Not found").tip(format!("Not found on {name}")),
+        };
+        let found = servers::agents(&there.profile, cx);
+        agents_there(found.as_deref()).into_iter().map(row).collect()
     }
 
-    /// "New agent" of a project's or a checkout's menu.
-    fn agent_menu(&self, place: &Place, cx: &mut Context<Self>) -> MenuItem {
+    /// "New agent" of a project's or a checkout's menu. `away`: its folder cannot be worked in.
+    fn agent_menu(&self, place: &Place, away: bool, cx: &mut Context<Self>) -> MenuItem {
+        if away {
+            return MenuItem::item("New agent", |_, _| {}).disabled();
+        }
         let agents = self.agent_items(Some(place), cx);
-        if agents.is_empty() {
+        if agents.iter().all(is_off) {
             return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
         }
         MenuItem::submenu("New agent", agents)
     }
 
     fn terminal_item(&self, place: Option<&Place>, cx: &Context<Self>) -> MenuItem {
+        let there = place.and_then(|place| self.server_of(place)?.name.as_ref());
+        let label = there.map_or("Terminal".to_owned(), |name| format!("Terminal on {name}"));
         let place = place.cloned();
         let act: Act = Box::new(move |ws, window, cx| ws.new_tab_in(place.clone(), window, cx));
-        item("Terminal", act, cx)
+        item(label, act, cx)
+    }
+
+    /// What a project's menu has of the server that is on: its connection, its files there and which
+    /// server it is.
+    fn server_items(&self, id: &str, place: &Place, cx: &Context<Self>) -> Vec<MenuItem> {
+        let Some((at, there)) = place.server().zip(self.server_of(place)) else {
+            return Vec::new();
+        };
+        let id = id.to_owned();
+        let change: Act = Box::new(move |ws, window, cx| ws.pick_project_server(&id, window, cx));
+        let Some(name) = there.name.clone() else {
+            return vec![item("Pick a server\u{2026}", change, cx)];
+        };
+        let profile = at.profile.clone();
+        let link = match there.link {
+            Link::On | Link::Connecting | Link::Retry { .. } => {
+                item("Disconnect", Box::new(move |_, _, cx| Servers::disconnect(&profile, cx)), cx)
+            }
+            Link::Off | Link::Failed(_) | Link::Held => {
+                item("Connect", Box::new(move |_, _, cx| Servers::connect(&profile, cx)), cx)
+            }
+        };
+        let browse: Act = Box::new(move |ws, window, cx| {
+            let to = SshRef::Profile { id: at.profile.clone() };
+            let host = Host { to, label: name.clone(), folder: Some(at.folder.clone()) };
+            ws.open_sftp_to(Some(host), window, cx);
+        });
+        let link = link.tip("Its terminals and agents run on there either way");
+        let browse = item("Browse files\u{2026}", browse, cx).tip("Copy files to and from there");
+        vec![link, browse, item("Change server\u{2026}", change, cx)]
     }
 
     /// What can be opened in `place`, `None` in no project: the menu of a row's ＋ and of the
@@ -80,9 +136,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
         let mut items = self.agent_items(place.as_ref(), cx);
-        if items.len() > AGENTS {
-            let more = items.split_off(AGENTS - 1);
-            items.push(MenuItem::submenu("More agents", more));
+        let usable = items.iter().take_while(|item| !is_off(item)).count();
+        if items.len() > AGENTS || usable < items.len() {
+            let more = items.split_off(usable.min(AGENTS - 1));
+            let label = if usable == 0 { "Agents" } else { "More agents" };
+            items.push(MenuItem::submenu(label, more));
         }
         let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let terminal = self.terminal_item(place.as_ref(), cx);
@@ -146,7 +204,7 @@ impl Workspace {
     fn new_worktree_item(&self, at: usize, cx: &Context<Self>) -> Option<MenuItem> {
         let project = self.projects.built.get(at)?;
         let id = project.id.clone();
-        self.trusted_root(&id)?;
+        self.trusted_root(&id).filter(|_| self.is_repo_in_reach(project))?;
         let act: Act = Box::new(move |ws, window, cx| ws.new_worktree(&id, window, cx));
         Some(item("New worktree\u{2026}", act, cx))
     }
@@ -167,7 +225,8 @@ impl Workspace {
         let project = &self.projects.built[at];
         let Some(place) = self.place_at((at, 0)) else { return Vec::new() };
         let trouble = self.trouble((at, 0));
-        let missing = trouble == Some(Trouble::Missing);
+        let missing = trouble.is_some_and(Trouble::has_no_folder);
+        let there = project.server();
         let (id, hidden, folder) = (project.id.clone(), project.hidden, project.folder.clone());
         let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
             let id = id.clone();
@@ -175,7 +234,7 @@ impl Workspace {
         };
         let off = |row: MenuItem| if missing { row.disabled() } else { row };
         let mut items =
-            vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(Some(&place), cx))];
+            vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.new_worktree_item(at, cx));
         if trouble == Some(Trouble::Untrusted) {
             items.push(item("Trust\u{2026}", on(Workspace::ask_project_trust), cx));
@@ -183,21 +242,28 @@ impl Workspace {
         let find = if missing { "Find folder\u{2026}" } else { "Change folder\u{2026}" };
         let hide = if hidden { "Show again" } else { "Hide" };
         let hide_id = id.clone();
+        items.push(MenuItem::Separator);
+        if there.is_some() {
+            items.extend(self.server_items(&id, &place, cx));
+            items.push(MenuItem::Separator);
+        }
         items.extend([
-            MenuItem::Separator,
             item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
             item(
                 hide,
                 Box::new(move |ws, window, cx| ws.hide_project(&hide_id, !hidden, window, cx)),
                 cx,
             ),
-            item(find, on(Workspace::pick_project_folder), cx),
         ]);
         let mut of_agents = Vec::new();
-        of_agents.extend(self.about_row(&id, cx));
-        of_agents.extend(self.library_row(&id, cx));
-        // "Sync Claude memory" (#280): this device's switch for its memory notes.
-        of_agents.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
+        // An agent on a server gets none of these: it runs without this app's tools.
+        if there.is_none() {
+            items.push(item(find, on(Workspace::pick_project_folder), cx));
+            of_agents.extend(self.about_row(&id, cx));
+            of_agents.extend(self.library_row(&id, cx));
+            // "Sync Claude memory" (#280): this device's switch for its memory notes.
+            of_agents.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
+        }
         if !of_agents.is_empty() {
             items.push(MenuItem::Separator);
             items.append(&mut of_agents);
@@ -220,11 +286,11 @@ impl Workspace {
         let project = &self.projects.built[spot.0];
         let checkout = &project.checkouts[spot.1];
         let trouble = self.trouble(spot);
-        let away = matches!(trouble, Some(Trouble::Missing | Trouble::Gone));
+        let away = trouble.is_some_and(Trouble::has_no_folder);
         let off = |row: MenuItem| if away { row.disabled() } else { row };
         let rename = folder.to_owned();
         let mut items = vec![
-            off(self.agent_menu(&place, cx)),
+            self.agent_menu(&place, away, cx),
             off(self.terminal_item(Some(&place), cx)),
             MenuItem::Separator,
             item(
@@ -238,7 +304,7 @@ impl Workspace {
             let label = if checkout.branch.is_some() { "Copy branch" } else { "Copy commit" };
             items.push(copy(label, branch));
         }
-        if project.git == GitState::Repo && self.trusted_root(id).is_some() {
+        if self.is_repo_in_reach(project) && self.trusted_root(id).is_some() {
             let gone = trouble == Some(Trouble::Gone);
             let label = if gone { "Clean up\u{2026}" } else { "Remove worktree\u{2026}" };
             let (id, at) = (id.to_owned(), folder.to_owned());
@@ -361,13 +427,17 @@ impl Workspace {
 }
 
 /// "Open folder" and "Copy path". `away`: the folder is not there. One on the network is only shown,
-/// never looked at.
-fn folder_items(folder: &str, away: bool, cx: &Context<Workspace>) -> [MenuItem; 2] {
+/// never looked at; one on a server cannot be opened from here.
+fn folder_items(folder: &str, away: bool, cx: &Context<Workspace>) -> Vec<MenuItem> {
+    let (disk, plain) = on_disk(folder);
+    if disk != Disk::Here {
+        return vec![copy("Copy path", plain)];
+    }
     let path = folder.to_owned();
     let act: Act = Box::new(move |ws, window, cx| ws.open_in_system(path.clone(), window, cx));
     let open = item("Open folder", act, cx);
     let shut = away || folder.is_empty() || is_network_path(folder);
-    [if shut { open.disabled() } else { open }, copy("Copy path", folder.to_owned())]
+    vec![if shut { open.disabled() } else { open }, copy("Copy path", plain)]
 }
 
 #[cfg(test)]
@@ -450,9 +520,11 @@ mod tests {
             "grid": {"rows": 1, "cols": 1}}]);
         let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
         change(&view, cx, |ws, _, cx| {
-            let keep = ["Terminal", "Find folder", "Change folder", "Open folder", "Hide"];
+            let keep =
+                ["New agent", "Terminal", "Find folder", "Change folder", "Open folder", "Hide"];
             let menu = among(ws.workspace_menu_items("shop", cx), &keep);
-            let want = ["Terminal (off)", "Hide", "Find folder\u{2026}", "Open folder (off)"];
+            let off = ["New agent (off)", "Terminal (off)"];
+            let want = [off[0], off[1], "Hide", "Find folder\u{2026}", "Open folder (off)"];
             assert_eq!(menu, want);
         });
     }

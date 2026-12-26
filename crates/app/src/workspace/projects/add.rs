@@ -15,7 +15,7 @@ use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::folder_input::{completing, completion, resolve_folder_input};
-use trunkr_core::home::{add_recent, inside, same_path, short_path};
+use trunkr_core::home::{inside, same_path, short_path};
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::projects::{
     self, Candidate, CloneAddress, OFFERED, Place, clone_address, folder_candidates, is_path_text,
@@ -25,7 +25,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
 use trunkr_git::agent_folder::checkout_of;
 use trunkr_git::preflight;
-use trunkr_git::service::Git;
+use trunkr_git::service::{Disk, Git};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Choice, ChoiceKind, DialogOptions, Problem,
     Size, TextField, TextFieldEvent, TextFieldOptions, agree, chrome, cut_text, flash_refused,
@@ -34,10 +34,11 @@ use trunkr_ui::{
 
 use super::clone::CloneForm;
 use super::watch::is_whole;
-use super::{WINDOWS, home};
+use super::{WINDOWS, home, on_disk};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
-use crate::workspace::saved::{RECENTS_MAX, names, new_id};
+use crate::workspace::saved::{names, new_id, with_recent};
+use crate::workspace::server_folder::{FolderEvent, Found as FoundThere, ServerFolder};
 use crate::workspace::{AddProject, Workspace};
 
 actions!(add_project, [Previous, Next, Complete]);
@@ -55,11 +56,13 @@ const ON_BUTTON: usize = 24;
 /// otherwise.
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    vec![
+    let mut all = vec![
         KeyBinding::new("up", Previous, c),
         KeyBinding::new("down", Next, c),
         KeyBinding::new("tab", Complete, c),
-    ]
+    ];
+    all.extend(crate::workspace::server_folder::bindings());
+    all
 }
 
 /// A row of the dialog.
@@ -99,6 +102,8 @@ pub(crate) fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
 
 struct AddDialog {
     workspace: WeakEntity<Workspace>,
+    /// Where the project is to run, and its folder where that is a server.
+    there: Entity<ServerFolder>,
     field: Entity<TextField>,
     home: String,
     /// The folders to offer by name; `None` while the disk is asked.
@@ -112,7 +117,7 @@ struct AddDialog {
     checking: bool,
     problem: Problem,
     card: Option<CardHandle>,
-    _events: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl AddDialog {
@@ -124,8 +129,26 @@ impl AddDialog {
             TextFieldEvent::Changed => this.changed(cx),
             TextFieldEvent::Submit => this.submit(window, cx),
         });
+        let there = cx.new(|cx| ServerFolder::of_new(workspace.clone(), window, cx));
+        let on_there = cx.subscribe_in(&there, window, |this, _, event, window, cx| match event {
+            FolderEvent::Moved => {
+                this.problem.clear();
+                if !this.on_server(cx) {
+                    window.focus(&this.field.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }
+            FolderEvent::Take(found) => {
+                this.close(window, cx);
+                let found = found.clone();
+                let _ = this.workspace.update(cx, |ws, cx| ws.add_there(found, window, cx));
+            }
+        });
+        // Whether there is something to add is its to say.
+        cx.observe(&there, |_, _, cx| cx.notify()).detach();
         AddDialog {
             workspace,
+            there,
             field,
             home: home(),
             folders: None,
@@ -136,8 +159,12 @@ impl AddDialog {
             checking: false,
             problem: Problem::default(),
             card: None,
-            _events: events,
+            _events: [events, on_there],
         }
+    }
+
+    fn on_server(&self, cx: &Context<Self>) -> bool {
+        self.there.read(cx).server().is_some()
     }
 
     fn text(&self, cx: &Context<Self>) -> String {
@@ -228,11 +255,17 @@ impl AddDialog {
 
     /// Whether there is something to add.
     fn can_add(&self, cx: &Context<Self>) -> bool {
+        if self.on_server(cx) {
+            return self.there.read(cx).can_take();
+        }
         self.selected.is_some() || is_path_text(&self.text(cx), WINDOWS)
     }
 
     /// The marked row, else the path as it was typed.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_server(cx) {
+            return self.there.update(cx, |there, cx| there.take(cx));
+        }
         if self.checking {
             return;
         }
@@ -430,19 +463,23 @@ impl Render for AddDialog {
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(true, cx)))
             .on_action(cx.listener(Self::on_tab))
             .child(self.field.clone());
+        // A server's folder is asked for by its own part, and nothing is cloned there.
+        let here = !self.on_server(cx);
         div()
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
-            .child(field)
-            .child(self.list(&t, cx))
-            .child(self.problem.line(&t).mb(px(0.0)).px(px(tokens::SPACE_SM)))
+            .child(self.there.clone())
+            .when(here, |d| {
+                d.child(field)
+                    .child(self.list(&t, cx))
+                    .child(self.problem.line(&t).mb(px(0.0)).px(px(tokens::SPACE_SM)))
+            })
             .child(
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .child(browse)
-                    .child(clone)
+                    .when(here, |d| d.child(browse).child(clone))
                     .child(div().flex_1())
                     .child(cancel)
                     .child(add),
@@ -483,14 +520,14 @@ fn look_into(git: &Git, folder: &str, home: &str) -> Found {
     let real = preflight::real(Path::new(folder)).to_string_lossy().into_owned();
     let folder = if same_path(&real, folder, WINDOWS) { real } else { folder.to_owned() };
     let Ok(root) = git.resolve_root(&folder) else { return own(folder, false) };
-    let is_root = is_whole(&root, &folder);
+    let is_root = is_whole(git, &root, &folder);
     let untrusted = is_root && !git.is_trusted(&root);
     let Some(whole) = checkout_of(&root) else { return own(folder, untrusted) };
     let whole = whole.to_string_lossy().into_owned();
     let whole = if WINDOWS { whole.replace('/', "\\") } else { whole };
     // A bare repository has no folder to work in, and one in the home folder is nobody's project.
     let none = !Path::new(&whole).join(".git").exists() || same_path(&whole, home, WINDOWS);
-    if none || is_whole(&whole, &folder) {
+    if none || is_whole(git, &whole, &folder) {
         return own(folder, untrusted);
     }
     Found::Part { folder, untrusted, whole }
@@ -584,6 +621,17 @@ impl Workspace {
         self.add_next(Adding { left: folders.into(), ..Adding::default() }, window, cx);
     }
 
+    /// Makes a project of the folder `found` on a server, or chooses the one it is in already.
+    fn add_there(&mut self, found: FoundThere, window: &mut Window, cx: &mut Context<Self>) {
+        let FoundThere { place, untrusted, whole, .. } = found;
+        let folder = place.text();
+        let found = match whole {
+            Some(whole) => Found::Part { folder, untrusted, whole: whole.text() },
+            None => Found::Own { folder, untrusted },
+        };
+        self.take_in(found, Adding::default(), window, cx);
+    }
+
     /// Folders from the system's file manager let go on the sidebar.
     pub(in crate::workspace) fn drop_folders(
         &mut self,
@@ -608,8 +656,13 @@ impl Workspace {
     fn add_next(&mut self, mut adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = adding.left.pop_front() else { return self.added(adding, window, cx) };
         let home = home();
-        let work = move |git: &Git| look_into(git, &folder, &home);
-        self.in_background(window, cx, work, |ws, found, window, cx| {
+        let (disk, path) = on_disk(&folder);
+        let work = move |git: &Git| match git.is_here() {
+            true => look_into(git, &folder, &home),
+            // Only the whole repository of a folder comes this way, which was looked at already.
+            false => Found::Own { untrusted: !git.is_trusted(&path), folder },
+        };
+        self.in_background_on(&disk, window, cx, work, |ws, found, window, cx| {
             ws.take_in(found, adding, window, cx)
         });
     }
@@ -734,7 +787,12 @@ impl Workspace {
         let name = projects::free_name(&folder_name(folder), &taken);
         let (id, now) = (new_id(), epoch_now_ms());
         let entry = workspaces::new_workspace(&id, &name, folder, (1, 1), now, None, None, None);
-        let next = add_recent(&workspaces::upsert(config, &entry)?, folder, RECENTS_MAX);
+        let next = match on_disk(folder).0 {
+            Disk::Here => workspaces::upsert(config, &entry)?,
+            // Not under the folders of this device.
+            Disk::Server(_) => projects::save_entry(config, &entry, WINDOWS)?,
+        };
+        let next = with_recent(next, folder);
         config::update(cx, |_| next);
         self.refresh_projects(cx);
         self.look_at_project(folder, true, cx);

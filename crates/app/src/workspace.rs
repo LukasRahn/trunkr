@@ -41,6 +41,7 @@ mod pulse;
 mod quit;
 mod saved;
 mod send;
+mod server_folder;
 mod settings;
 mod settings_account;
 mod settings_admin;
@@ -1310,6 +1311,9 @@ impl Workspace {
         if let Some(kept) = self.projects.to_save() {
             ui["projects"] = kept;
         }
+        if let Some((key, kept)) = self.projects.worktrees_to_save() {
+            ui[key] = kept;
+        }
         (snap, ui)
     }
 
@@ -1654,6 +1658,7 @@ impl Workspace {
     }
 
     fn close_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_there(&[id], cx);
         if let Some(tab) = self.detached.panes.get(&id).map(|detached| detached.tab) {
             // Asked from inside its own window, which no handle update reaches while it runs.
             if window.window_handle() == self.window_of(id) {
@@ -2003,6 +2008,7 @@ impl Workspace {
         let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
+        self.end_there(&closed, cx);
         for &id in &closed {
             self.forget_pane(id, cx);
         }
@@ -2141,11 +2147,15 @@ impl Workspace {
             }
             return;
         }
-        // A browser pane has no launch to take over: a fresh one, with the default account.
-        let mut launch = self
-            .panes
-            .get(&self.active)
-            .map_or_else(|| self.launcher.fresh(), |pane| pane.launch.split());
+        // A browser pane has no launch to take over: a fresh one, with the default account. Beside
+        // one in a server's folder it is that folder again.
+        let mut launch = match self.panes.get(&self.active).map(|pane| &pane.launch) {
+            None => self.launcher.fresh(),
+            Some(launch) => match launch.server_place() {
+                Some(there) => PaneLaunch::on_server(&there),
+                None => launch.split(),
+            },
+        };
         if let Some(root) = self.moved_root(self.active, launch.cwd.as_deref(), cx) {
             launch.cwd = Some(root.into());
         }

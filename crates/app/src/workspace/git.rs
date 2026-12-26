@@ -31,6 +31,7 @@ use trunkr_pulse::state::AgentState;
 use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
 
 use super::Workspace;
+use super::projects::from_disk;
 use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::files_panel::OUTSIDE;
 use crate::git_panel::Wanted;
@@ -276,6 +277,9 @@ impl Workspace {
         self.refresh_panes(None, cx).detach();
         // The app's own git call may have added a worktree, removed one or switched a branch.
         self.look_at_projects(cx);
+        if let Some(there) = self.chosen_place().filter(|place| place.server().is_some()) {
+            self.look_at_project(&there.project, true, cx);
+        }
     }
 
     /// [`Workspace::refresh_git`] for one pane only, or for every pane; done once the answers
@@ -367,7 +371,7 @@ impl Workspace {
     }
 
     /// [`Workspace::in_background`] with the git of `disk`.
-    fn in_background_on<T: Send + 'static>(
+    pub(super) fn in_background_on<T: Send + 'static>(
         &self,
         disk: &Disk,
         window: &Window,
@@ -512,6 +516,9 @@ impl Workspace {
             if checkout.folder.is_empty() {
                 return GitWhere::None;
             }
+            if let Some(there) = ServerPlace::of_text(&checkout.folder) {
+                return GitWhere::Server(there);
+            }
             let (path, project) = (checkout.folder.as_str().into(), Some(project.folder.clone()));
             return GitWhere::Local { path, project, reported: false };
         }
@@ -526,8 +533,7 @@ impl Workspace {
 
     /// Tells the servers' connections what is open and what the user looks at.
     pub(super) fn tell_servers(&self, cx: &mut Context<Self>) {
-        let open = self.panes.values().filter_map(|pane| pane.launch.server_place());
-        let open = open.map(|place| place.profile).collect();
+        let open = self.servers_in_use().collect();
         let in_view = match self.git_where() {
             GitWhere::Server(place) => Some(place.profile),
             _ => None,
@@ -537,6 +543,7 @@ impl Workspace {
 
     /// The connection to a server came up, dropped or was given up.
     pub(crate) fn servers_changed(&mut self, cx: &mut Context<Self>) {
+        self.projects_follow_servers(cx);
         self.tell_git_panel(cx);
         if let Some(files) = self.files.clone() {
             // Who changed it may be the panel itself.
@@ -549,12 +556,19 @@ impl Workspace {
         self.projects.built.iter().find(|p| same_path(&p.folder, folder, cfg!(windows)))
     }
 
-    /// Whether the checkout in `path` of the project on `project` may still get that one's trust:
-    /// git's first look at the project runs, or the one at the worktree's own files.
-    pub(crate) fn trust_on_its_way(&self, project: &str, path: &Path) -> bool {
-        let Some(project) = self.project_on(project) else { return false };
+    /// Whether the checkout the tab Git shows, in `at`, may still get its project's trust: git's
+    /// first look at the project runs, or the one at the worktree's own files.
+    pub(crate) fn trust_on_its_way(&self, at: &GitWhere) -> bool {
+        let (project, folder) = match at {
+            GitWhere::Local { path, project: Some(project), .. } => {
+                (self.project_on(project), path.to_string_lossy().into_owned())
+            }
+            GitWhere::Server(there) => (self.project_with(&there.text()), there.text()),
+            _ => return false,
+        };
+        let Some(project) = project else { return false };
         project.git == GitState::Unknown && self.listing_error(project).is_none()
-            || self.projects.is_adopting(&path.to_string_lossy())
+            || self.projects.is_adopting(&folder)
     }
 
     /// The tab Git reads again: the trust of a folder, or what git lists, changed.
@@ -619,17 +633,19 @@ impl Workspace {
         panes.into_iter().filter(on_that_disk).map(|id| (id, self.pane_label(id, cx))).collect()
     }
 
-    /// The checkout in `folder` in front, as a click on its row in the sidebar would do. `false`: no
-    /// project has it.
+    /// The checkout in `folder` of `disk` in front, as a click on its row in the sidebar would do.
+    /// `false`: no project has it.
     pub(crate) fn choose_checkout(
         &mut self,
+        disk: &Disk,
         folder: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(folder) = from_disk(disk, folder) else { return false };
         let there = self.projects.built.iter().enumerate().find_map(|(at, project)| {
             let on =
-                |c: &trunkr_core::projects::Checkout| same_path(&c.folder, folder, cfg!(windows));
+                |c: &trunkr_core::projects::Checkout| same_path(&c.folder, &folder, cfg!(windows));
             Some((at, project.checkouts.iter().position(on)?))
         });
         let Some(place) = there.and_then(|spot| self.place_at(spot)) else { return false };
@@ -672,6 +688,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let own = ServerPlace::new(profile, &root).and_then(|at| self.project_on(&at.text()));
+        if let Some(project) = own.filter(|p| p.git == GitState::Untrusted) {
+            let id = project.id.clone();
+            return self.ask_project_trust(&id, window, cx);
+        }
         let Some(name) = crate::servers::name(profile, cx) else { return };
         let which = format!("On {name}: {}", visible_name(&root));
         let (this, disk) = (cx.weak_entity(), Disk::Server(profile.into()));

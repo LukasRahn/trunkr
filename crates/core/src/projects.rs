@@ -14,6 +14,7 @@ use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
 use crate::pane_names::{clamp_agent_pane_name, is_first_name};
 use crate::path_links::{effective_path, set_path_link, ws_link_key};
+use crate::server_place::ServerPlace;
 use crate::session::Conversation;
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
@@ -22,11 +23,13 @@ use crate::workspace_about;
 use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
 
 mod add;
+mod server;
 
 pub use add::{
     Candidate, CloneAddress, OFFERED, clone_address, folder_candidates, folder_name_problem,
     free_folder, is_path_text, matching, parent_of_newest, save_entry,
 };
+pub use server::{KEPT as KEPT_WORKTREES, last_listings, move_to_server, to_keep};
 
 type Config = Map<String, Value>;
 
@@ -51,7 +54,8 @@ pub struct Project {
     /// all of [`Project::entries`].
     pub id: String,
     pub name: String,
-    /// On this device, after its path links.
+    /// On this device, after its path links; of one on a server the [`ServerPlace::text`], as the
+    /// folders of its checkouts are.
     pub folder: String,
     pub hidden: bool,
     pub git: GitState,
@@ -59,6 +63,13 @@ pub struct Project {
     pub checkouts: Vec<Checkout>,
     /// The ids of all its entries, the lead first.
     pub entries: Vec<String>,
+}
+
+impl Project {
+    /// Its folder on the server it is on; `None`: it is on this device.
+    pub fn server(&self) -> Option<ServerPlace> {
+        ServerPlace::of_text(&self.folder)
+    }
 }
 
 /// One working folder of a project: its own, or one of the repository's worktrees.
@@ -121,6 +132,18 @@ impl Place {
         Place { project: project.to_owned(), folder: folder.to_owned(), from: None }
     }
 
+    /// The checkout in `folder` of the project in `project`, both on the server of `profile`.
+    /// `None`: one of them can be no folder there.
+    pub fn on(profile: &str, project: &str, folder: &str) -> Option<Place> {
+        let text = |folder: &str| Some(ServerPlace::new(profile, folder)?.text());
+        Some(Place { project: text(project)?, folder: text(folder)?, from: None })
+    }
+
+    /// The checkout's folder on the server it is on; `None`: it is on this device.
+    pub fn server(&self) -> Option<ServerPlace> {
+        ServerPlace::of_text(&self.folder)
+    }
+
     pub fn same(&self, other: &Place, windows: bool) -> bool {
         same_path(&self.project, &other.project, windows)
             && same_path(&self.folder, &other.folder, windows)
@@ -148,7 +171,7 @@ pub struct TabFacts<'a> {
     /// The saved entry it shows.
     pub entry: Option<&'a str>,
     pub place: Option<&'a Place>,
-    /// The folder its first local pane started in.
+    /// The folder its first pane with one ([`folder_of`]) started in.
     pub folder: Option<&'a str>,
 }
 
@@ -460,6 +483,32 @@ pub fn is_local(leaf: &Node) -> bool {
     !leaf.get("ssh").is_some_and(js_truthy) && !needs_no_shell(leaf)
 }
 
+/// Whether a pane of `leaf` runs in a folder a project can have: one of this computer, or one of a
+/// server that it was opened in.
+pub fn has_folder(leaf: &Node) -> bool {
+    is_local(leaf) || PaneLaunch::of_leaf(leaf).server_place().is_some()
+}
+
+/// The folder a pane of `leaf` starts in, as projects have it; `None`: none, or it does not say.
+pub fn folder_of(leaf: &Node) -> Option<String> {
+    match PaneLaunch::of_leaf(leaf).server_place() {
+        Some(there) => Some(there.text()),
+        None => text(leaf, "cwd").filter(|_| is_local(leaf)).map(str::to_owned),
+    }
+}
+
+/// The folder of saved entry `w`, as [`Project::folder`] has it.
+pub fn entry_folder(config: &Config, w: &Value) -> String {
+    let root = text(w, "rootCwd").unwrap_or_default();
+    let here = || effective_path(config, root, &ws_link_key(text(w, "id").unwrap_or_default()));
+    entry_server(w).map_or_else(|| here().to_owned(), |there| there.text())
+}
+
+/// The folder on a server that saved entry `w` is on.
+pub fn entry_server(w: &Value) -> Option<ServerPlace> {
+    w.get("server").and_then(ServerPlace::from_json)
+}
+
 /// Whether saved entry `w` holds no layout: one plain terminal, without a command and without a
 /// name the user gave it. A click on its project opens nothing by itself.
 fn is_bare(w: &Value) -> bool {
@@ -472,7 +521,7 @@ fn is_bare(w: &Value) -> bool {
         }
     };
     let plain = |leaf: &Node| {
-        is_local(leaf) && PaneLaunch::of_leaf(leaf).start_command.is_none() && !named(leaf)
+        has_folder(leaf) && PaneLaunch::of_leaf(leaf).start_command.is_none() && !named(leaf)
     };
     saved_panes(w) == 1
         && text(w, "startCommand").is_none_or(|c| c.trim().is_empty())
@@ -493,8 +542,7 @@ pub fn build(look: &Look) -> Vec<Project> {
     for w in list.into_iter().flatten() {
         // Two entries with one id: only the first can be opened.
         let Some(id) = text(w, "id").filter(|id| seen.insert(id)) else { continue };
-        let root = text(w, "rootCwd").unwrap_or_default();
-        let folder = effective_path(look.config, root, &ws_link_key(id));
+        let folder = &*entry_folder(look.config, w);
         let name = text(w, "name").unwrap_or_default().to_owned();
         let saved =
             Saved { id: id.into(), name: name.clone(), panes: saved_panes(w), bare: is_bare(w) };
@@ -707,6 +755,10 @@ pub fn branch_name(checkout: &Checkout) -> Option<String> {
 pub enum Trouble {
     /// The project's folder is not on this device.
     Missing,
+    /// This device has no SSH profile for the project's server.
+    NoServer,
+    /// The project's folder is not on its server.
+    NotThere,
     Untrusted,
     Unsafe,
     /// A worktree whose folder is not there any more.
@@ -714,16 +766,30 @@ pub enum Trouble {
 }
 
 impl Trouble {
-    /// Of checkout `at` of `project`; `missing`: this device does not have the project's folder.
+    /// Of checkout `at` of `project`; `missing`: this device does not have the project's folder, or
+    /// does not know its server.
     pub fn of(project: &Project, at: usize, missing: bool) -> Option<Trouble> {
+        let there = project.server().is_some();
+        if there && missing {
+            return Some(Trouble::NoServer);
+        }
         if at > 0 {
             return project.checkouts.get(at).filter(|c| c.gone).map(|_| Trouble::Gone);
         }
         match project.git {
             _ if missing => Some(Trouble::Missing),
+            _ if there && project.checkouts[0].gone => Some(Trouble::NotThere),
             GitState::Untrusted => Some(Trouble::Untrusted),
             GitState::Unsafe => Some(Trouble::Unsafe),
             GitState::Unknown | GitState::Folder | GitState::Repo => None,
+        }
+    }
+
+    /// Whether there is no folder to work in, as far as this device can tell.
+    pub fn has_no_folder(self) -> bool {
+        match self {
+            Trouble::Missing | Trouble::NoServer | Trouble::NotThere | Trouble::Gone => true,
+            Trouble::Untrusted | Trouble::Unsafe => false,
         }
     }
 
@@ -731,6 +797,8 @@ impl Trouble {
     pub fn text(self) -> &'static str {
         match self {
             Trouble::Missing => "Find folder\u{2026}",
+            Trouble::NoServer => "Pick a server\u{2026}",
+            Trouble::NotThere => "Folder not found",
             Trouble::Untrusted => "Trust\u{2026}",
             Trouble::Unsafe => "No git here",
             Trouble::Gone => "Folder is gone",
@@ -741,6 +809,8 @@ impl Trouble {
     pub fn tip(self, folder: &str, tabs: bool) -> String {
         match self {
             Trouble::Missing => format!("{folder} is not on this PC"),
+            Trouble::NoServer => "Server not on this device".into(),
+            Trouble::NotThere => format!("{folder} is not on the server"),
             Trouble::Untrusted => "A repository can make git run its own commands.".into(),
             Trouble::Unsafe => "This repository's git files point outside it".into(),
             Trouble::Gone if tabs => "Close its tabs to remove this row".into(),
@@ -840,9 +910,9 @@ pub fn about_entry<'a>(
 mod tests {
     use super::*;
 
-    const HOME: &str = "/home/u";
+    pub(super) const HOME: &str = "/home/u";
 
-    fn config(v: Value) -> Config {
+    pub(super) fn config(v: Value) -> Config {
         v.as_object().unwrap().clone()
     }
 

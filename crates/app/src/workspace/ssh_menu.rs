@@ -120,7 +120,8 @@ impl Workspace {
         if let Some(reference) = reference {
             let label = p.ssh_label.clone().unwrap_or_else(|| "ssh".into());
             let browse = move |window: &mut Window, cx: &mut gpui::App| {
-                let target = Some((reference.clone(), label.clone()));
+                let (to, label) = (reference.clone(), label.clone());
+                let target = Some(crate::sftp::Host { to, label, folder: None });
                 let _ = this.update(cx, |ws, cx| ws.open_sftp_to(target, window, cx));
             };
             let tip = "Open the SFTP browser on this pane\u{2019}s SSH target";
@@ -226,14 +227,31 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // It may have gone while the question was up.
-        let Some(old) = self.panes.remove(&pane) else { return };
-        let mut launch = PaneLaunch { ssh: target, ..old.launch.clone() };
-        if launch.ssh != old.launch.ssh {
+        let Some(old) = self.panes.get(&pane).map(|pane| pane.launch.clone()) else { return };
+        let mut launch = PaneLaunch { ssh: target, ..old.clone() };
+        if launch.ssh != old.ssh {
             launch.ssh_folder = None;
         }
         if launch.ssh.is_none() {
             launch.ssh_session = None;
         }
+        self.restart_on(pane, launch, window, cx);
+    }
+
+    /// Pane `pane` starts anew as `launch` says, in the same place, name and colour. What ran in the
+    /// server's folder it leaves ends.
+    pub(super) fn restart_on(
+        &mut self,
+        pane: PaneId,
+        mut launch: PaneLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = |launch: &PaneLaunch| (launch.server_place(), launch.ssh_session.clone());
+        if self.panes.get(&pane).is_some_and(|old| at(&old.launch) != at(&launch)) {
+            self.end_there(&[pane], cx);
+        }
+        let Some(old) = self.panes.remove(&pane) else { return };
         give_ssh_session(&mut launch);
         // Its subscription goes with it, so the old session's end shows nothing.
         drop(old);

@@ -54,6 +54,8 @@ mod tests;
 mod theme_history;
 mod tools;
 
+pub(super) use ssh::add_profile;
+
 pub(super) use agents::FAILOVER;
 use appearance::{ThemeRows, theme_rows};
 use rows::Spots;

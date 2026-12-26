@@ -160,28 +160,37 @@ pub struct SftpWindow {
     _tick: Task<()>,
 }
 
+/// A server for the browser's right side.
+#[derive(Clone)]
+pub(crate) struct Host {
+    pub to: SshRef,
+    pub label: String,
+    /// Shown first; `None`: the home folder there.
+    pub folder: Option<String>,
+}
+
 impl Workspace {
     /// The SFTP browser (`openSftp`): the pane that shows it (#940), else its window; with
-    /// `reference`, the right side connects to it at once.
+    /// `host`, the right side connects to it at once.
     pub(crate) fn open_sftp_to(
         &mut self,
-        reference: Option<(SshRef, String)>,
+        host: Option<Host>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.go_to_block_pane(Block::Sftp, window, cx) {
-            return self.open_sftp_window(reference, window, cx);
+            return self.open_sftp_window(host, window, cx);
         }
-        if let (Some(view), Some((r, label))) = (self.sftp_view(), reference) {
+        if let Some((view, host)) = self.sftp_view().zip(host) {
             let column = view.read(cx).columns[1].clone();
-            cx.defer(move |cx| column.update(cx, |c, cx| c.connect(r, label, cx)));
+            cx.defer(move |cx| column.update(cx, |c, cx| c.connect_to(host, cx)));
         }
     }
 
-    /// The SFTP window, opened or brought forward; with `reference`, connected to it.
+    /// The SFTP window, opened or brought forward; with `host`, connected to it.
     pub(crate) fn open_sftp_window(
         &mut self,
-        reference: Option<(SshRef, String)>,
+        host: Option<Host>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -189,10 +198,10 @@ impl Workspace {
             && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
         {
             // After this update: the column asks the workspace how to open the host.
-            if let Some((r, label)) = reference {
+            if let Some(host) = host {
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |w, _, cx| {
-                        w.columns[1].update(cx, |c, cx| c.connect(r, label, cx));
+                        w.columns[1].update(cx, |c, cx| c.connect_to(host, cx));
                     });
                 });
             }
@@ -217,7 +226,7 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| SftpWindow::new(workspace, reference, false, window, cx))
+            cx.new(|cx| SftpWindow::new(workspace, host, false, window, cx))
         });
         match opened {
             Ok(handle) => self.set_sftp_window(Some(handle)),
@@ -275,7 +284,7 @@ impl SftpWindow {
     /// it (#940), whose overlay, keyboard and close stay the workspace's.
     pub(crate) fn new(
         workspace: WeakEntity<Workspace>,
-        reference: Option<(SshRef, String)>,
+        host: Option<Host>,
         embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -335,10 +344,10 @@ impl SftpWindow {
                 me.update(cx, |w, cx| w.should_close(window, cx)).unwrap_or(true)
             });
         }
-        if let Some((r, label)) = reference {
+        if let Some(host) = host {
             // Once this window is built.
             let column = w.columns[1].clone();
-            window.defer(cx, move |_, cx| column.update(cx, |c, cx| c.connect(r, label, cx)));
+            window.defer(cx, move |_, cx| column.update(cx, |c, cx| c.connect_to(host, cx)));
         }
         w
     }

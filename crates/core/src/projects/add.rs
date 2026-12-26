@@ -12,6 +12,7 @@ use crate::path_links::{
     commit_tree_cwds, effective_path, is_network_path, set_path_link, ws_link_key,
 };
 use crate::picker::{fuzzy_filter, label_from_cwd};
+use crate::server_place::ServerPlace;
 use crate::sftp::{safe_local_name, visible_name};
 use crate::workspaces;
 
@@ -60,7 +61,9 @@ pub fn folder_candidates(
         }
     }
     let mut parents = HashSet::new();
-    for project in projects.iter().filter(|p| !p.folder.is_empty() && !is_network_path(&p.folder)) {
+    let here =
+        |p: &&Project| !p.folder.is_empty() && !is_network_path(&p.folder) && p.server().is_none();
+    for project in projects.iter().filter(here) {
         let Some(parent) = Path::new(&project.folder).parent() else { continue };
         if !parents.insert(path_key(&parent.to_string_lossy(), windows)) {
             continue;
@@ -195,7 +198,10 @@ pub fn parent_of_newest(
     windows: bool,
 ) -> Option<String> {
     let local = |p: &&Project| {
-        !p.folder.is_empty() && !is_network_path(&p.folder) && !same_path(&p.folder, home, windows)
+        !p.folder.is_empty()
+            && !is_network_path(&p.folder)
+            && p.server().is_none()
+            && !same_path(&p.folder, home, windows)
     };
     // A new entry goes to the end of the list.
     let entries = config.get("workspaces")?.as_array()?.iter().rev();
@@ -204,12 +210,19 @@ pub fn parent_of_newest(
     Some(Path::new(&newest.folder).parent()?.to_string_lossy().into_owned())
 }
 
-/// `config` with the new entry `entry`, whose folder is one of this device; an error: the list is
-/// full. Where the entries already on that folder are re-linked to it, this one gets the folder the
-/// other devices know and the re-link too. With this device's folder it would be a project of its
-/// own there, and one whose folder is missing.
+/// `config` with the new entry `entry`, whose folder is one of this device or of a server, as
+/// [`Project::folder`] has it; an error: the list is full. A server's stands under `server`, where
+/// nobody takes it for one of this device. Where the entries already on that folder are re-linked to
+/// it, this one gets the folder the other devices know and the re-link too. With this device's
+/// folder it would be a project of its own there, and one whose folder is missing.
 pub fn save_entry(config: &Config, entry: &Value, windows: bool) -> Result<Config, &'static str> {
     let folder = text(entry, "rootCwd").unwrap_or_default();
+    if let Some(there) = ServerPlace::of_text(folder) {
+        let mut entry = entry.clone();
+        entry["rootCwd"] = "".into();
+        entry["server"] = there.to_json();
+        return workspaces::upsert(config, &entry);
+    }
     let list = config.get("workspaces").and_then(Value::as_array).into_iter().flatten();
     let synced = list.filter_map(|w| Some((text(w, "id")?, text(w, "rootCwd")?)));
     let mut beside = synced.filter(|(id, root)| {

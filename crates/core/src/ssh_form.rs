@@ -7,6 +7,8 @@
 use serde_json::{Value, json};
 
 use crate::js::js_space;
+use crate::projects::entry_server;
+use crate::sftp::visible_name;
 use crate::ssh::{self, ProfilePatch};
 use crate::ssh_options;
 use crate::ssh_tmux;
@@ -291,9 +293,18 @@ pub fn remove_profile(
     next
 }
 
+/// The names of the entries of `workspaces` whose folder is on the server of profile `id`.
+pub fn projects_on(workspaces: &[Value], id: &str) -> Vec<String> {
+    let there = |w: &&Value| entry_server(w).is_some_and(|at| at.profile == id);
+    workspaces.iter().filter(there).map(|w| visible_name(text(w, "name"))).collect()
+}
+
+/// How many projects the removal question names; the others it counts.
+const NAMED: usize = 3;
+
 /// The removal question for profile `name`, which `in_groups` groups name: they open with one pane
-/// fewer afterwards.
-pub fn remove_profile_text(name: &str, in_groups: usize) -> (String, String) {
+/// fewer afterwards. `projects` are on its server and need another one then.
+pub fn remove_profile_text(name: &str, in_groups: usize, projects: &[String]) -> (String, String) {
     let mut body =
         "Panes saved with this profile will show a clear error until you pick another target."
             .to_owned();
@@ -306,6 +317,13 @@ pub fn remove_profile_text(name: &str, in_groups: usize) -> (String, String) {
         body.push_str(&format!(
             " It is also a member of {groups}, which will open with one pane fewer."
         ));
+    }
+    if !projects.is_empty() {
+        let mut names = projects.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+        if projects.len() > NAMED {
+            names.push_str(&format!(" and {} more", projects.len() - NAMED));
+        }
+        body.push_str(&format!(" On its server: {names}. Pick another server for them then."));
     }
     (format!("Remove SSH profile \u{201c}{name}\u{201d}?"), body)
 }
@@ -698,12 +716,27 @@ mod tests {
         let next = remove_profile(bare.as_object().unwrap(), "a");
         assert_eq!(next.get("sshGroups"), None);
         assert_eq!(
-            remove_profile_text("web", 2).1,
+            remove_profile_text("web", 2, &[]).1,
             "Panes saved with this profile will show a clear error until you pick another target. \
              It is also a member of 2 SSH groups, which will open with one pane fewer."
         );
-        assert!(remove_profile_text("web", 1).1.contains("1 SSH group,"));
-        assert!(!remove_profile_text("web", 0).1.contains("member"));
+        assert!(remove_profile_text("web", 1, &[]).1.contains("1 SSH group,"));
+        assert!(!remove_profile_text("web", 0, &[]).1.contains("member"));
+    }
+
+    #[test]
+    fn removing_a_profile_names_the_projects_on_its_server() {
+        let on = |name: &str, profile: &str| {
+            json!({"id": name, "name": name, "rootCwd": "",
+                "server": {"profile": profile, "folder": "/srv/x"}})
+        };
+        let mut all = vec![on("api", "a"), on("web", "b"), json!({"id": "c", "name": "here"})];
+        assert_eq!(projects_on(&all, "a"), ["api"]);
+        let says = |all: &[Value]| remove_profile_text("box", 0, &projects_on(all, "a")).1;
+        assert!(says(&all).ends_with("On its server: api. Pick another server for them then."));
+        all.extend(["b2", "b3", "b4", "b5"].map(|name| on(name, "a")));
+        assert!(says(&all).contains("On its server: api, b2, b3 and 2 more."), "{}", says(&all));
+        assert!(!remove_profile_text("box", 0, &projects_on(&all, "gone")).1.contains("server"));
     }
 
     #[test]

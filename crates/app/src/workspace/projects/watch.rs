@@ -2,6 +2,9 @@
 //! at a handful of small files ([`Git::worktrees_stamp`]) says whether anything changed; git lists
 //! the worktrees only then, and once a minute anyway. All of it off the UI thread and each project
 //! on its own, so a folder that does not answer holds up no other.
+//!
+//! A project on a server is looked at only while that is connected, and less often: there is no
+//! look at files there, git answers every time, one call after the other over one connection.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -13,17 +16,22 @@ use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{Checkout, GitState, Listing, Project, listing_key};
+use trunkr_core::server_place::ServerPlace;
 use trunkr_git::preflight;
-use trunkr_git::service::{Git, NoRoot};
+use trunkr_git::service::{Disk, Git, NoRoot};
 use trunkr_git::worktrees::Row;
 
-use super::WINDOWS;
+use super::{WINDOWS, from_disk, on_disk};
 use crate::workspace::Workspace;
-use crate::workspace::git::{AT_ONCE, service};
+use crate::workspace::git::{AT_ONCE, service_on};
 
 /// How often each project is looked at, while the window is in front and while it is not.
 const IN_FRONT: Duration = Duration::from_secs(3);
 const BEHIND: Duration = Duration::from_secs(30);
+/// How often one on a server is while the user is in it, and one that only has its rows in the list.
+/// None is while the window is not in front.
+const THERE: Duration = Duration::from_secs(15);
+const THERE_BESIDE: Duration = Duration::from_secs(60);
 /// How old a listing gets though nothing seems to have changed: a repository can keep its branches
 /// where the look does not see them.
 const LIST_EVERY: Duration = Duration::from_secs(60);
@@ -66,6 +74,8 @@ struct Watched {
     again: bool,
     /// Git lists at the next look, whatever the stamp says.
     list: bool,
+    /// When the last look began.
+    looked: Option<Instant>,
     last: Option<Last>,
 }
 
@@ -106,6 +116,12 @@ struct Ask {
 
 /// `None`: nothing changed since the last listing.
 fn look(git: &Git, ask: &Ask) -> Option<(Listing, Last)> {
+    if !git.is_here() {
+        let at = Instant::now();
+        let (listing, root, _) = list(git, &ask.folder, ask.now.as_ref());
+        // Never asked whether it is stale: the time alone says when git is asked again.
+        return Some((listing, Last { at, keep: THERE, root, stamp: None, there: Vec::new() }));
+    }
     if !ask.list && ask.last.as_ref().is_some_and(|last| !last.is_stale(git)) {
         return None;
     }
@@ -123,9 +139,12 @@ fn look(git: &Git, ask: &Ask) -> Option<(Listing, Last)> {
     Some((listing, Last { at, keep, root, stamp, there }))
 }
 
-/// Whether `folder` is `root` itself, the root of a repository as git spells it: with every link
-/// resolved.
-pub(super) fn is_whole(root: &str, folder: &str) -> bool {
+/// Whether `folder`, a path on the disk of `git`, is `root` itself, the root of a repository as git
+/// spells it: with every link resolved. A server's was when the project got it.
+pub(super) fn is_whole(git: &Git, root: &str, folder: &str) -> bool {
+    if !git.is_here() {
+        return same_path(root, folder, false);
+    }
     let real = preflight::real(Path::new(folder));
     same_path(root, folder, WINDOWS) || same_path(root, &real.to_string_lossy(), WINDOWS)
 }
@@ -142,14 +161,21 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
         Some(now) => Listing { error: Some(error), ..now.clone() },
         None => Listing { error: Some(error), ..state(GitState::Unknown) },
     };
+    let (disk, path) = on_disk(folder);
     // Not on this device, or on a drive that is not there now.
-    if !Path::new(folder).is_dir() {
+    if git.is_here() && !Path::new(folder).is_dir() {
         return (state(GitState::Unknown), None, None);
     }
-    let root = match git.resolve_root(folder) {
+    let root = match git.resolve_root(&path) {
         Ok(root) => root,
         Err(NoRoot::Unsafe) => return (state(GitState::Unsafe), None, None),
         Err(NoRoot::NotRepo) => return (state(GitState::Folder), None, None),
+        Err(NoRoot::NoFolder) if !git.is_here() => {
+            let own = Checkout { folder: folder.to_owned(), gone: true, ..Checkout::default() };
+            return (Listing { rows: vec![own], ..state(GitState::Folder) }, None, None);
+        }
+        // A server without git has folders all the same.
+        Err(NoRoot::NoGit) if !git.is_here() => return (state(GitState::Folder), None, None),
         // Without git nobody knows what the folder is.
         Err(NoRoot::NoGit | NoRoot::NoFolder) => return (state(GitState::Unknown), None, None),
         Err(NoRoot::Unknown) => return (kept(NO_ANSWER.into()), None, None),
@@ -158,7 +184,7 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
             return (Listing { error, ..state(GitState::Folder) }, None, None);
         }
     };
-    let whole = is_whole(&root, folder);
+    let whole = is_whole(git, &root, &path);
     if !git.is_trusted(&root) {
         let said = if whole { GitState::Untrusted } else { GitState::Folder };
         return (state(said), Some(root), None);
@@ -170,10 +196,11 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
     };
     // The project's own row goes by the project's own spelling, the others by the system's.
     let checkout = |row: Row| {
-        let own = same_path(&row.entry.path, &root, WINDOWS);
-        let path = if WINDOWS { row.entry.path.replace('/', "\\") } else { row.entry.path };
-        Checkout {
-            folder: if own { folder.to_owned() } else { path },
+        let windows = WINDOWS && git.is_here();
+        let own = same_path(&row.entry.path, &root, windows);
+        let path = if windows { row.entry.path.replace('/', "\\") } else { row.entry.path };
+        Some(Checkout {
+            folder: if own { folder.to_owned() } else { from_disk(&disk, &path)? },
             branch: row.entry.branch,
             head: Some(row.entry.head).filter(|head| !head.is_empty()),
             main: row.main,
@@ -181,10 +208,10 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
             gone: row.gone,
             merged: row.merged,
             ..Checkout::default()
-        }
+        })
     };
     let mut rows: Vec<Checkout> =
-        rows.into_iter().filter(|row| !row.entry.bare).map(checkout).collect();
+        rows.into_iter().filter(|row| !row.entry.bare).filter_map(checkout).collect();
     if !whole {
         // A folder in a repository: its branch, but none of the worktrees.
         rows.retain(|row| row.folder == folder);
@@ -219,11 +246,26 @@ impl Workspace {
         .detach();
     }
 
-    /// Looks at every project now: the window came to the front, or git changed something.
+    /// Looks at every project now: the window came to the front, or git changed something. At one on
+    /// a server only when it is time, and it can be seen.
     pub(in crate::workspace) fn look_at_projects(&mut self, cx: &mut Context<Self>) {
-        let folders: Vec<String> =
-            self.projects.built.iter().map(|project| project.folder.clone()).collect();
-        let keys: HashSet<String> = folders.iter().map(|f| listing_key(f, WINDOWS)).collect();
+        let front = cx.active_window().is_some();
+        let chosen = self.chosen_spot().map(|(project, _)| project);
+        let mut folders = Vec::new();
+        for (at, project) in self.projects.built.iter().enumerate() {
+            if project.server().is_some() {
+                let every = if chosen == Some(at) { THERE } else { THERE_BESIDE };
+                let watched = self.projects.watch.by.get(&listing_key(&project.folder, WINDOWS));
+                let looked = watched.and_then(|watched| watched.looked);
+                let seen = front && (chosen == Some(at) || !project.hidden);
+                if !seen || looked.is_some_and(|looked| looked.elapsed() < every) {
+                    continue;
+                }
+            }
+            folders.push(project.folder.clone());
+        }
+        let all = self.projects.built.iter().map(|p| &p.folder);
+        let keys: HashSet<String> = all.map(|f| listing_key(f, WINDOWS)).collect();
         let watch = &mut self.projects.watch;
         watch.by.retain(|key, watched| watched.running || keys.contains(key));
         for folder in folders {
@@ -245,6 +287,10 @@ impl Workspace {
             || same_path(folder, &self.projects.home, WINDOWS);
         if blind {
             self.projects.listings.entry(key).or_insert_with(|| state(GitState::Folder));
+            return;
+        }
+        // Once it is connected git is asked anyway.
+        if !self.is_reachable(folder) {
             return;
         }
         let watch = &mut self.projects.watch;
@@ -313,7 +359,8 @@ impl Workspace {
         self.projects.watch.by.get(&listing_key(folder, WINDOWS))?.last.as_ref()?.root.clone()
     }
 
-    /// Starts the looks that wait, [`AT_ONCE`] at a time.
+    /// Starts the looks that wait, [`AT_ONCE`] at a time. Those on servers wait for each other there,
+    /// and hold up none here.
     fn start_looks(&mut self, cx: &mut Context<Self>) {
         while self.projects.watch.running < AT_ONCE {
             let Some(key) = self.projects.watch.queue.pop_front() else { return };
@@ -326,11 +373,13 @@ impl Workspace {
             let now = self.projects.listings.get(&key).cloned();
             let Some(watched) = self.projects.watch.by.get_mut(&key) else { continue };
             watched.running = true;
+            watched.looked = Some(Instant::now());
             let list = std::mem::take(&mut watched.list);
+            let (disk, _) = on_disk(&folder);
             let ask = Ask { folder, now, last: watched.last.clone(), list };
             let generation = watched.generation;
-            self.projects.watch.running += 1;
-            let git = service(cx);
+            self.projects.watch.running += usize::from(disk == Disk::Here);
+            let git = service_on(&disk, cx);
             let task = cx.background_executor().spawn(async move { look(&git, &ask) });
             cx.spawn(async move |this, cx| {
                 let answer = task.await;
@@ -348,7 +397,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let watch = &mut self.projects.watch;
-        watch.running -= 1;
+        watch.running -= usize::from(ServerPlace::of_text(key).is_none());
         if let Some(watched) = watch.by.get_mut(key) {
             watched.running = false;
             let current = watched.generation == generation;
@@ -391,7 +440,7 @@ impl Workspace {
         // git lists a new worktree before it is done with it: until then it has its own row.
         listing.rows.retain(|row| !self.is_pending(&row.folder));
         if let Some(root) = root.filter(|_| listing.state == GitState::Repo) {
-            self.adopt_worktrees(root, &listing, cx);
+            self.adopt_worktrees(&on_disk(key).0, root, &listing, cx);
         }
         if self.projects.listings.get(key) != Some(&listing) {
             let was = self.projects.listings.insert(key.to_owned(), listing);
@@ -423,16 +472,27 @@ impl Workspace {
 
     /// The worktrees git lists for `root` take its trust, each after a look at its own git files
     /// ([`Git::adopt_linked`]); the panes in one then show its branch at once.
-    fn adopt_worktrees(&mut self, root: String, listing: &Listing, cx: &mut Context<Self>) {
-        let git = service(cx);
+    fn adopt_worktrees(
+        &mut self,
+        disk: &Disk,
+        root: String,
+        listing: &Listing,
+        cx: &mut Context<Self>,
+    ) {
+        let git = service_on(disk, cx);
         let there = listing.rows.iter().filter(|r| !r.gone && !is_network_path(&r.folder));
-        let new: Vec<String> =
-            there.map(|r| r.folder.clone()).filter(|folder| !git.is_trusted(folder)).collect();
+        let new: Vec<String> = there
+            .map(|r| r.folder.clone())
+            .filter(|folder| !git.is_trusted(&on_disk(folder).1))
+            .collect();
         if new.is_empty() {
             return;
         }
         let used = |folder: &String| {
-            self.panes.values().any(|p| inside(&p.cwd.to_string_lossy(), folder, WINDOWS))
+            self.panes.values().any(|p| match p.launch.server_place() {
+                Some(there) => inside(&there.text(), folder, WINDOWS),
+                None => inside(&p.cwd.to_string_lossy(), folder, WINDOWS),
+            })
         };
         // Those with a pane first: its header asks for the trust until then.
         let (used, rest): (Vec<String>, Vec<String>) = new.into_iter().partition(used);
@@ -445,7 +505,8 @@ impl Workspace {
                 let (git, root, keys) = (git.clone(), root.clone(), keys(&some));
                 let adopt = cx.background_executor().spawn(async move {
                     // Not `any`, which stops at the first.
-                    some.iter().filter(|folder| git.adopt_linked(&root, folder)).count() > 0
+                    let adopt = |folder: &&String| git.adopt_linked(&root, &on_disk(folder).1);
+                    some.iter().filter(adopt).count() > 0
                 });
                 let adopted = adopt.await;
                 let _ = this.update(cx, |ws, cx| {

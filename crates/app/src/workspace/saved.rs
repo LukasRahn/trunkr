@@ -15,10 +15,10 @@ use serde_json::{Map, Value};
 use trunkr_core::home::add_recent;
 use trunkr_core::layout::{PaneId, Tab, leaf_id, pane_of};
 use trunkr_core::path_links::{
-    commit_tree_cwds, effective_path, is_network_path, missing_keys, remap_tree_cwds,
-    set_path_link, ws_link_key,
+    commit_tree_cwds, is_network_path, missing_keys, remap_tree_cwds, set_path_link,
 };
 use trunkr_core::projects::{self, Place};
+use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
@@ -145,7 +145,8 @@ impl Workspace {
             return self.show_empty(place, window, cx);
         }
         let canonical = text(w, "rootCwd");
-        let root = effective_path(&config, canonical, &ws_link_key(id)).to_owned();
+        let root = projects::entry_folder(&config, w);
+        let there = projects::entry_server(w);
         let tab = Tab {
             title: text(w, "name").into(),
             tree: Value::Null,
@@ -169,8 +170,7 @@ impl Workspace {
             // A workspace from before trees: its grid, every pane in its folder.
             None => {
                 let (rows, cols) = workspaces::saved_grid(w);
-                let mut cell = Map::from_iter([("cwd".to_owned(), Value::from(root.as_str()))]);
-                self.seed_account(&mut cell);
+                let cell = self.cell_in(&root, Map::new());
                 self.tabs.open_grid((rows, cols), &vec![Some(cell); rows * cols], tab)
             }
         };
@@ -184,8 +184,13 @@ impl Workspace {
                     .is_some_and(|l| l.get("ssh").is_some() && l.get("sshSession").is_none())
             })
             .collect();
-        if self.start_tab(opened, Some(root.as_str()), before, window, cx).is_empty() {
+        // On a server every pane says itself where it runs.
+        let here = there.is_none().then_some(root.as_str());
+        if self.start_tab(opened, here, before, window, cx).is_empty() {
             return;
+        }
+        if let Some(place) = there.and_then(|at| Place::on(&at.profile, &at.folder, &at.folder)) {
+            self.reach(&place, cx);
         }
         if leaves > max {
             self.say(Message::news("Project", format!("Opened {max} of {leaves} panes")), cx);
@@ -199,11 +204,26 @@ impl Workspace {
             }
         }
         let now = epoch_now_ms();
-        config::update(cx, |c| add_recent(&workspaces::touch(c, id, now), &root, RECENTS_MAX));
+        config::update(cx, |c| with_recent(workspaces::touch(c, id, now), &root));
         cx.notify();
     }
 
-    /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its own folder or else `root`, and shows the first. Each starts on a thread of its own
+    /// `cell` of a new grid in the folder `root`, a server's or this device's.
+    fn cell_in(&self, root: &str, mut cell: Map<String, Value>) -> Map<String, Value> {
+        match ServerPlace::of_text(root) {
+            // One with a server of its own stays on that.
+            Some(_) if cell.contains_key("ssh") => {}
+            Some(at) => cell.extend(PaneLaunch::on_server(&at).leaf_meta()),
+            None => {
+                cell.insert("cwd".into(), root.into());
+                self.seed_account(&mut cell);
+            }
+        }
+        cell
+    }
+
+    /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its
+    /// own folder or else `root`, and shows the first. Each starts on a thread of its own
     /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
     /// shown again, or Home when no tab is left. The panes.
     pub(super) fn start_tab(
@@ -568,8 +588,9 @@ impl Workspace {
             return tree;
         }
         let (rows, cols) = workspaces::saved_grid(w);
-        let mut cell = Map::from_iter([("cwd".to_owned(), Value::from(text(w, "rootCwd")))]);
-        self.seed_account(&mut cell);
+        let root = projects::entry_server(w).map(|at| at.text());
+        let root = root.unwrap_or_else(|| text(w, "rootCwd").to_owned());
+        let cell = self.cell_in(&root, Map::new());
         let leaves: Vec<String> = (1..=rows * cols).map(|n| leaf_id(n as PaneId)).collect();
         let leaves: Vec<&str> = leaves.iter().map(String::as_str).collect();
         let mut splits = (1..).map(|n| format!("split-{n}"));
@@ -591,7 +612,7 @@ impl Workspace {
         let start = WizardStart {
             fixed: true,
             name: text(w, "name").into(),
-            folder: effective_path(&config, text(w, "rootCwd"), &ws_link_key(&action.id)).into(),
+            folder: projects::entry_folder(&config, w),
             start_command: text(w, "startCommand").into(),
             panes: saved_panes(&self.layout_of(&action.id, w), &pickers.targets),
             taken: Vec::new(),
@@ -671,10 +692,9 @@ impl Workspace {
         let mut cells = c.cells.clone();
         let picks = cells.iter().any(Option::is_some);
         for cell in &mut cells {
-            let cell = cell.get_or_insert_default();
-            cell.insert("cwd".into(), c.folder.as_str().into());
-            self.seed_account(cell);
+            *cell = Some(self.cell_in(&c.folder, cell.take().unwrap_or_default()));
         }
+        let there = ServerPlace::of_text(&c.folder);
         let tab = Tab {
             title: c.name.clone(),
             tree: Value::Null,
@@ -699,8 +719,9 @@ impl Workspace {
         // Saved before the shells start: they take the entry's command from it. It fits: asked above.
         let folder = c.folder.clone();
         let _ = add_saved(&w, &folder, cx);
+        let here = there.is_none().then_some(folder.as_str());
         let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.start_tab(opened, Some(folder.as_str()), before, window, cx)
+            this.start_tab(opened, here, before, window, cx)
         };
         let started = match clicked {
             true => start(self, window, cx),
@@ -752,11 +773,11 @@ impl Workspace {
         self.close_wizard(window, cx);
     }
 
-    /// This device's folder for workspace `id`: its re-link, else the synced one.
+    /// This device's folder for workspace `id`: its re-link, else the synced one. One on a server has
+    /// its [`ServerPlace::text`].
     pub(super) fn workspace_root(&self, id: &str, cx: &App) -> Option<String> {
         let config = saved_config(cx)?;
-        let w = workspaces::find(&config, id)?;
-        Some(effective_path(&config, text(w, "rootCwd"), &ws_link_key(id)).to_owned())
+        Some(projects::entry_folder(&config, workspaces::find(&config, id)?))
     }
 
     /// Restarts the open tab of workspace `id` in the workspace's folder now (`rerootOpenTab`):
@@ -792,10 +813,17 @@ impl Workspace {
 /// The new entry `w` on `folder` in the config, unless the list is full.
 fn add_saved(w: &Value, folder: &str, cx: &mut App) -> Result<(), &'static str> {
     let Some(config) = saved_config(cx) else { return Ok(()) };
-    let next = projects::save_entry(&config, w, cfg!(windows))?;
-    let next = add_recent(&next, folder, RECENTS_MAX);
+    let next = with_recent(projects::save_entry(&config, w, cfg!(windows))?, folder);
     config::update(cx, |_| next);
     Ok(())
+}
+
+/// `config` with `folder` as the one opened last, unless it is a server's.
+pub(super) fn with_recent(config: Map<String, Value>, folder: &str) -> Map<String, Value> {
+    match ServerPlace::of_text(folder) {
+        Some(_) => config,
+        None => add_recent(&config, folder, RECENTS_MAX),
+    }
 }
 
 /// The folder picker for a synced folder missing on this device (`paths:relink`): the folder

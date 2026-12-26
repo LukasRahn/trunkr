@@ -591,12 +591,14 @@ impl Workspace {
         if let Some(spot) = self.chosen_spot()
             && let Some(place) = self.place_at(spot)
         {
-            let folder = PathBuf::from(&place.folder);
+            // One on a server is no folder of this device.
+            let folder = Some(PathBuf::from(&place.folder));
+            let folder = folder.filter(|f| place.server().is_none() && !f.as_os_str().is_empty());
             return SideContext {
                 shown,
                 name: Some(label(&self.projects.built, spot)),
                 files: crate::files_panel::folder_key(&place.folder),
-                folder: Some(folder).filter(|f| !f.as_os_str().is_empty()),
+                folder,
                 // Without a tab there, the account a new one would take.
                 account: match self.on_empty_place() {
                     true => self.launcher.fresh().account,

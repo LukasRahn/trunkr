@@ -14,9 +14,9 @@ use trunkr_core::projects::{TabFacts, place_of, topic_name};
 use trunkr_core::session::Conversation;
 use trunkr_git::branches::NamedBranch;
 
-use super::WINDOWS;
+use super::{WINDOWS, on_disk};
 use crate::workspace::Workspace;
-use crate::workspace::git::service;
+use crate::workspace::git::service_on;
 
 /// How often a run tries to rename one branch while something else is under way in its worktree.
 const TRIES: u8 = 10;
@@ -93,8 +93,8 @@ impl Workspace {
             let there = |p: &&trunkr_core::projects::Project| {
                 p.checkouts.iter().any(|checkout| same_path(&checkout.folder, &folder, WINDOWS))
             };
-            let Some(project) = self.projects.built.iter().find(there).map(|p| p.folder.clone())
-            else {
+            let project = self.projects.built.iter().find(there).map(|p| p.folder.clone());
+            let Some(project) = project.filter(|project| self.is_reachable(project)) else {
                 continue;
             };
             let tries = self.projects.naming.entry(folder.clone()).or_default();
@@ -103,8 +103,8 @@ impl Workspace {
             }
             tries.running = true;
             tries.done += 1;
-            let git = service(cx);
-            let at = folder.clone();
+            let (disk, at) = on_disk(&folder);
+            let git = service_on(&disk, cx);
             let named = cx.background_spawn(async move {
                 // A topic with nothing in it that a branch can be called.
                 let Some(slug) = topic_branch(&name) else { return NamedBranch::Never };

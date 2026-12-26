@@ -110,6 +110,8 @@ pub struct TipFacts {
     pub plan: Option<String>,
     /// The server the pane is on.
     pub connection: Option<String>,
+    /// Nothing there keeps the pane's program running without the connection.
+    pub ends_with_it: bool,
     pub queued: usize,
 }
 
@@ -142,6 +144,7 @@ pub fn tip(facts: &TipFacts) -> String {
         facts.trouble.clone(),
         used,
         facts.connection.as_ref().map(|on| format!("On {on}")),
+        facts.ends_with_it.then(|| "Ends with the connection".to_owned()),
         queued,
     ];
     let lines: Vec<String> = lines.into_iter().flatten().filter(|l| !l.is_empty()).collect();
@@ -226,6 +229,7 @@ mod tests {
             context: Some("62%".into()),
             plan: Some("week 41% · 5 h 12%".into()),
             connection: Some("build-box".into()),
+            ends_with_it: true,
             queued: 2,
         };
         let said = [
@@ -237,6 +241,7 @@ mod tests {
             "Signed out",
             "Context 62% · week 41% · 5 h 12%",
             "On build-box",
+            "Ends with the connection",
             "2 prompts queued",
         ];
         assert_eq!(tip(&all), said.join("\n"));
