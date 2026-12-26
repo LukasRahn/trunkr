@@ -5,6 +5,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use trunkr_config::repair::Platform;
@@ -129,6 +131,62 @@ fn removing_a_worktree_asks_first_where_git_hides_untracked_files() {
     assert!(!unsaved.exists());
 }
 
+/// The app asks every few seconds: git runs for that only once something was written that changes
+/// the answer, wherever it was done.
+#[test]
+fn a_status_runs_git_only_after_a_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let far = tmp.path().join("far.git");
+    plain(tmp.path(), &["init", "-q", "--bare", path(&far)]);
+    plain(&dir, &["remote", "add", "origin", path(&far)]);
+    plain(&dir, &["push", "-q", "-u", "origin", "main"]);
+    plain(&dir, &["worktree", "add", "-q", "-b", "side", "../side"]);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counter = ran.clone();
+    let run = Box::new(move |call: &Call| {
+        counter.fetch_add(usize::from(call.args.contains(&"status")), Ordering::SeqCst);
+        run_git(call)
+    });
+    let side = real(&tmp.path().join("side"));
+    let mut store = TrustStore::open(None, Platform::current());
+    for root in [&dir, &side] {
+        store.trust(path(root));
+    }
+    let git = Git::new(run, store);
+    // What it says, and how often git ran for it since the last time asked here.
+    let says = |root: &Path| {
+        let GitStatus::Repo(s) = git.status(path(root), None) else { panic!("no status") };
+        let on = s.branch.unwrap_or_default();
+        ((on, s.ahead, s.behind), ran.swap(0, Ordering::SeqCst))
+    };
+    let on = |branch: &str, ahead: Option<i64>| (branch.to_owned(), ahead, ahead.map(|_| 0));
+    for root in [&dir, &side] {
+        says(root);
+        says(root);
+    }
+    assert_eq!(says(&dir), (on("main", Some(0)), 0), "nothing changed");
+    assert_eq!(says(&side), (on("side", None), 0), "nothing changed in the worktree");
+    let settled = |root: &Path, want: (String, Option<i64>, Option<i64>), what: &str| {
+        assert_eq!(says(root), (want.clone(), 1), "{what}");
+        says(root);
+        assert_eq!(says(root), (want, 0), "after {what}");
+    };
+    fs::write(dir.join("new.txt"), "n\n").unwrap();
+    assert_eq!(says(&dir).1, 0, "a new file");
+    plain(&dir, &["add", "new.txt"]);
+    plain(&dir, &["commit", "-qm", "two"]);
+    settled(&dir, on("main", Some(1)), "a commit");
+    plain(&dir, &["push", "-q"]);
+    settled(&dir, on("main", Some(0)), "a push");
+    plain(&dir, &["pack-refs", "--all"]);
+    settled(&dir, on("main", Some(0)), "packed refs");
+    plain(&side, &["checkout", "-qb", "other"]);
+    settled(&side, on("other", None), "a switch in the worktree");
+    plain(&side, &["branch", "-qu", "main"]);
+    settled(&side, ("other".into(), Some(0), Some(1)), "an upstream");
+}
+
 #[test]
 fn the_menu_works_on_a_real_repository() {
     let tmp = tempfile::tempdir().unwrap();
@@ -139,8 +197,7 @@ fn the_menu_works_on_a_real_repository() {
     let GitStatus::Repo(clean) = git.status(root, None) else { panic!("no status") };
     assert_eq!((clean.branch.as_deref(), clean.untracked, clean.unstaged), (Some("main"), 0, 0));
     fs::write(dir.join("new.txt"), "n\n").unwrap();
-    let GitStatus::Repo(dirty) = git.status(root, None) else { panic!("no status") };
-    assert_eq!(dirty.untracked, 1);
+    assert_eq!(git.status(root, None), GitStatus::Repo(clean), "it counts files");
 
     let new = new_worktree(&git, root, "feat/x");
     let beside = real(tmp.path()).join("app.worktrees").join("feat-x");

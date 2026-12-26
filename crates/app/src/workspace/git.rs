@@ -40,8 +40,9 @@ actions!(
     [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, GitPullRequest, SwitchBranch]
 );
 
-/// How often every pane's repository is asked again.
+/// How often every pane's repository is asked again, while the app is in front and while it is not.
 const POLL: Duration = Duration::from_secs(10);
+const BEHIND: Duration = Duration::from_secs(30);
 
 /// What git's answers say about one pane, whose folder decides the repository: the checkout its
 /// agent went to, else the folder its shell reported last, else its start folder.
@@ -259,7 +260,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Ok(round) = this.update(cx, |ws, cx| ws.refresh_panes(None, cx)) {
                 round.await;
-                cx.background_executor().timer(POLL).await;
+                let front = cx.update(|cx| cx.active_window().is_some());
+                cx.background_executor().timer(if front { POLL } else { BEHIND }).await;
             }
         })
         .detach();
@@ -591,11 +593,13 @@ impl Workspace {
     /// are called: those in the tabs of its project, or the loose ones that are in it. None on another
     /// machine, which has other files.
     pub(crate) fn agents_at(&self, at: &RepoAt, cx: &App) -> Vec<(PaneId, gpui::SharedString)> {
-        let panes = match self.chosen_place() {
-            Some(place) => self.agents_in(&place, cx),
+        // Asked as the tab draws.
+        let agent = |&pane: &PaneId| self.ran_agent(pane, cx);
+        let panes: Vec<PaneId> = match self.chosen_place() {
+            Some(place) => self.panes_of(&place).filter(agent).collect(),
             None => (0..self.tabs.count())
                 .flat_map(|index| self.panes_in_tab(index))
-                .filter(|&pane| self.runs_agent(pane, cx) && self.is_on(pane, at))
+                .filter(|pane| agent(pane) && self.is_on(*pane, at))
                 .collect(),
         };
         let on_that_disk = |id: &PaneId| {
