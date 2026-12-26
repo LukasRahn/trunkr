@@ -174,7 +174,7 @@ pub(in crate::workspace) fn more(
 }
 
 /// The line under a row's label. The search index's as it is; else what holds now, in the warning's
-/// colour where something is wrong, with why on hover.
+/// colour where something is wrong: with why on hover, or whole, however long, without one.
 pub(in crate::workspace) struct Line {
     text: SharedString,
     wrong: bool,
@@ -190,6 +190,15 @@ impl From<&'static str> for Line {
 impl Line {
     pub(super) fn wrong(text: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
         Line { text: text.into(), wrong: true, why: Some(why.into()) }
+    }
+
+    pub(super) fn wrong_whole(text: impl Into<SharedString>) -> Self {
+        Line { text: text.into(), wrong: true, why: None }
+    }
+
+    /// It breaks into rows, so it takes the room there is beside the control.
+    fn is_whole(&self) -> bool {
+        self.wrong && self.why.is_none()
     }
 }
 
@@ -220,6 +229,7 @@ pub(super) fn label_block(
         let id = SharedString::from(format!("desc:{text}"));
         let text = match why {
             Some(why) => Tip::new(id, why, div().text_ellipsis().child(text)).into_any_element(),
+            None if wrong => div().child(text).into_any_element(),
             None => trunkr_ui::cut_text(id, text).into_any_element(),
         };
         div()
@@ -241,10 +251,12 @@ pub(in crate::workspace) fn row(
     ctrl: impl IntoElement,
     t: &ChromeTheme,
 ) -> AnyElement {
+    let line: Option<Line> = line.map(Into::into);
+    let whole = line.as_ref().is_some_and(Line::is_whole);
     row_box()
         .justify_between()
         .gap(px(tokens::SPACE_XL))
-        .child(label_block(label, line, info, t))
+        .child(label_block(label, line, info, t).when(whole, |d| d.flex_1()))
         .child(
             div()
                 .flex_none()
@@ -398,6 +410,7 @@ impl RenderOnce for SwitchRow {
             .id(SharedString::from(format!("{id}-label")))
             .debug_selector(move || format!("{id}-label"))
             .min_w(px(0.0))
+            .when(self.line.as_ref().is_some_and(Line::is_whole), |d| d.flex_1())
             .when(!self.disabled, |d| {
                 d.cursor_pointer().on_click(move |_, window, cx| by_label(!on, window, cx))
             })

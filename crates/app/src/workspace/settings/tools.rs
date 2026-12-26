@@ -14,7 +14,7 @@ use super::rows::{
 };
 use super::{Cat, SettingsPanel, page_failed, set_setting, setting, setting_value};
 use crate::config::keystore;
-use crate::helpers::{Program, WHY};
+use crate::helpers::Program;
 use crate::workspace::agent_asks;
 
 /// An agent tool: its own name, its plain one, and what it does.
@@ -146,7 +146,7 @@ impl SettingsPanel {
                 true => set_setting(cx, "agentTools", json!(true)),
                 false => ask_switch_off(window, cx),
             })
-            .line(gone.clone().map(|line| Line::wrong(line, WHY)))
+            .line(gone.clone().map(Line::wrong_whole))
             .into_any_element(),
             off_while(works, irow("set-agent-tools-all", every, t)).into_any_element(),
         ];
@@ -514,6 +514,7 @@ mod tests {
         toggle(cx);
         assert!(on(cx), "the switch did not bring them back");
     }
+
     /// Whatever its switch says: without its helper the page says the tools do not work.
     #[gpui::test]
     fn without_the_helper_the_page_says_so(cx: &mut gpui::TestAppContext) {
@@ -525,8 +526,11 @@ mod tests {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
-            cx.debug_bounds("wrong-Agent tools").is_some()
+            // As wide as the row lets it: what to do about it is a sentence.
+            cx.debug_bounds("wrong-Agent tools")
+                .inspect(|at| assert!(at.size.width > gpui::px(300.0)))
         };
+        let mut wrong = |gone| wrong(gone).is_some();
         assert!(!wrong(vec![]));
         assert!(wrong(vec![Program::Tools]));
         assert!(!wrong(vec![Program::Terminals]), "that is the Terminal page's");
