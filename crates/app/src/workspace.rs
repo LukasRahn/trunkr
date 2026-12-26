@@ -1398,6 +1398,9 @@ impl Workspace {
         let profiles = ssh.map(|_| crate::config::ssh_profiles(cx)).unwrap_or_default();
         let ssh_connection = host_paste::profile_connection(ssh, &profiles);
         let by_line = self.agent_by_line(id, &launch, cx);
+        if let Some((at, session)) = launch.server_place().zip(launch.ssh_session.as_deref()) {
+            crate::servers::take_back(&at.profile, session, cx);
+        }
         let pane = Pane {
             view,
             launch,
@@ -2003,11 +2006,12 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The torn-off ones too, while they are still there.
+        self.end_there(&self.panes_in_tab(index), cx);
         self.take_back_detached(index, cx);
         let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
-        self.end_there(&closed, cx);
         for &id in &closed {
             self.forget_pane(id, cx);
         }

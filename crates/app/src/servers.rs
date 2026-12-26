@@ -13,10 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use gpui::{App, AppContext as _, Global, Task, WindowHandle};
+use gpui::{App, AppContext as _, AsyncApp, Global, Task, WindowHandle};
 use serde_json::{Value, json};
 use trunkr_askpass::{Prompter, tether};
-use trunkr_config::paths::SERVER_TRUST_FILE;
+use trunkr_config::paths::{SERVER_ENDS_FILE, SERVER_TRUST_FILE};
 use trunkr_core::agent_tools::ssh_login;
 use trunkr_core::agents::AGENTS;
 use trunkr_core::sftp::visible_name;
@@ -34,6 +34,10 @@ use crate::config;
 use crate::ssh_ask::{self, Questions};
 use crate::ssh_exec::lease_or_no_questions;
 use crate::workspace::Workspace;
+
+mod ends;
+
+use ends::Ends;
 
 /// How often the connections are looked at.
 const TICK: Duration = Duration::from_millis(250);
@@ -330,6 +334,7 @@ pub struct Servers {
     /// The main window: its launcher starts ssh, and it hears of every change.
     main: WindowHandle<Workspace>,
     trust: ServerTrust,
+    ends: Ends,
     by_profile: HashMap<String, Server>,
     /// The servers something open is on, and the one of what the user looks at.
     open: HashSet<String>,
@@ -470,24 +475,88 @@ fn files_start(
 }
 
 /// Ends the terminal that a pane with the id `session` kept running on server `id`. `false`: nobody
-/// knows whether it did.
+/// knows whether it did. Then it ends once that server is connected again, unless a pane is on it by
+/// then ([`take_back`]).
 pub fn end_terminal(id: &str, session: &str, cx: &mut App) -> Task<bool> {
-    let runner = on(id, cx, |server| lock(&server.line).clone());
     let names = kept_names(session);
-    let Some(runner) = runner else { return Task::ready(names.is_empty()) };
-    cx.background_spawn(async move {
+    let p = profile(id, cx).filter(|_| !names.is_empty() && cx.has_global::<Servers>());
+    let Some(p) = p else { return Task::ready(names.is_empty()) };
+    let off = cx.global_mut::<Servers>().ends.add(id, &login_of(&p), session);
+    let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else {
+        cx.global_mut::<Servers>().ends.save();
+        return Task::ready(false);
+    };
+    let stop = off.clone();
+    let ends = cx.background_spawn(async move {
+        let stopped = || stop.load(Ordering::SeqCst);
         // tmux takes a name for the start of one, unless a `=` says otherwise.
         let mut ends = names.iter().map(|name| {
             let target = format!("={name}");
             let args = ["kill-session", "-t", target.as_str()];
-            match run_there(&runner, Program::Tmux, &args, END_FOR) {
-                // One it does not have is over, and without tmux it ended with the connection.
+            match run_there(&runner, Program::Tmux, &args, END_FOR, &stopped) {
+                // One it does not have is over, and without tmux it ended with the connection: a
+                // pane looks for tmux in the same folders (`PROGRAM_FOLDERS`).
                 Ok(_) | Err(trunkr_remote::Failed::NoProgram) => true,
                 Err(_) => false,
             }
         });
         ends.all(|ended| ended)
+    });
+    let (id, session) = (id.to_owned(), session.to_owned());
+    cx.spawn(async move |cx| {
+        let ended = ends.await;
+        cx.update(|cx| {
+            let ends = &mut cx.global_mut::<Servers>().ends;
+            // Taken back, it may be on the list anew.
+            if ended && !off.load(Ordering::SeqCst) {
+                ends.take_off(&id, &session);
+            }
+            ends.save();
+        });
+        ended
     })
+}
+
+/// A pane is on the terminal `session` of server `id`: whatever was to end it no longer does.
+pub fn take_back(id: &str, session: &str, cx: &mut App) {
+    if cx.has_global::<Servers>() {
+        let ends = &mut cx.global_mut::<Servers>().ends;
+        ends.take_off(id, session);
+        ends.save();
+    }
+}
+
+/// Ends what was to end on server `id` while nothing could tell it, now that `runner` can.
+async fn end_left(id: &str, runner: &Arc<Runner>, cx: &mut AsyncApp) {
+    let left = cx.update(|cx| {
+        let Some(login) = profile(id, cx).map(|p| login_of(&p)) else { return Vec::new() };
+        let Servers { ends, main, .. } = cx.global::<Servers>();
+        let (mut left, main) = (ends.on(id, &login), *main);
+        // The panes of the last run were there before this list was read.
+        let _ =
+            main.update(cx, |ws, _, _| left.retain(|(session, _)| !ws.has_terminal(id, session)));
+        left
+    });
+    if left.is_empty() {
+        return;
+    }
+    let runner = runner.clone();
+    let list = cx.background_spawn(async move {
+        run_there(&runner, Program::Tmux, &["ls", "-F", ends::FORMAT], END_FOR, &|| false)
+    });
+    let list = match list.await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(trunkr_remote::Failed::NoProgram) => String::new(),
+        Err(_) => return,
+    };
+    cx.update(|cx| {
+        for (session, closed) in left {
+            match ends::to_end(&list, &session, closed) {
+                true => end_terminal(id, &session, cx).detach(),
+                false => take_back(id, &session, cx),
+            }
+        }
+    });
 }
 
 fn run_there(
@@ -495,6 +564,7 @@ fn run_there(
     program: Program,
     args: &[&str],
     limit: Duration,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<trunkr_remote::Output, trunkr_remote::Failed> {
     runner.run(&Request {
         program,
@@ -505,26 +575,28 @@ fn run_there(
         limit,
         max_out: 64 * 1024,
         tail: false,
-        cancelled: &|| false,
+        cancelled,
     })
 }
 
-/// Asks server `id`, which just connected, for its tmux, and its login shell which agents it finds.
+/// Ends what is left to end on server `id`, which just connected, then asks it for its tmux, and its
+/// login shell which agents it finds.
 fn find_agents(id: &str, cx: &mut App) {
     let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else { return };
     let id = id.to_owned();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(FIND_AFTER).await;
+        end_left(&id, &runner, cx).await;
         let asked = runner.clone();
         let found = cx.background_spawn(async move {
-            let tmux = match run_there(&asked, Program::Tmux, &["-V"], END_FOR) {
+            let tmux = match run_there(&asked, Program::Tmux, &["-V"], END_FOR, &|| false) {
                 Ok(_) => Some(true),
                 Err(trunkr_remote::Failed::NoProgram) => Some(false),
                 Err(_) => None,
             };
             let commands = AGENTS.iter().flat_map(|def| def.commands.iter().chain(&def.needs));
             let commands: Vec<&str> = commands.copied().collect();
-            let out = run_there(&asked, Program::FindAgents, &commands, FIND_FOR).ok();
+            let out = run_there(&asked, Program::FindAgents, &commands, FIND_FOR, &|| false).ok();
             let said = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
             let found = said.as_deref().and_then(|said| found_agents(said, &commands));
             let found = found.map(|all| all.into_iter().map(str::to_owned).collect::<Vec<_>>());
@@ -563,10 +635,13 @@ impl Servers {
     /// Starts the look at the connections, for the app's life. Nothing connects by itself.
     pub fn install(main: WindowHandle<Workspace>, cx: &mut App) {
         Questions::install(main, cx);
-        let file = config::data_dir(cx).map(|dir| dir.join(SERVER_TRUST_FILE));
+        let file = |name| config::data_dir(cx).map(|dir| dir.join(name));
+        let (trust, mut ends) = (file(SERVER_TRUST_FILE), Ends::open(file(SERVER_ENDS_FILE)));
+        ends.keep(|id| profile(id, cx).is_some());
         cx.set_global(Servers {
             main,
-            trust: ServerTrust::open(file),
+            trust: ServerTrust::open(trust),
+            ends,
             by_profile: HashMap::new(),
             open: HashSet::new(),
             in_view: None,
@@ -580,7 +655,10 @@ impl Servers {
         .detach();
         cx.on_app_quit(|cx| {
             if cx.has_global::<Servers>() {
-                cx.global_mut::<Servers>().by_profile.clear();
+                let this = cx.global_mut::<Servers>();
+                // Those still waiting for their turn too.
+                this.ends.save();
+                this.by_profile.clear();
             }
             async {}
         })
@@ -740,6 +818,13 @@ impl Servers {
             }
         });
         changed(cx);
+    }
+
+    /// The terminals that are to end on server `id`.
+    pub(crate) fn to_end(id: &str, cx: &App) -> Vec<String> {
+        let login = login_of(&profile(id, cx).unwrap());
+        let ends = cx.global::<Servers>().ends.on(id, &login);
+        ends.into_iter().map(|(session, _)| session).collect()
     }
 
     /// From here on whoever asks for the files of server `id` gets `reached`. No ssh is behind it.

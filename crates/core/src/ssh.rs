@@ -280,6 +280,12 @@ pub fn connection_of(p: &Value) -> Value {
     ])
 }
 
+/// The [`profile_destination`] of a profile that connects as `connection` ([`connection_of`]) says.
+pub fn destination_of(connection: &Value) -> String {
+    let [host, port, user] = [0, 1, 2].map(|at| connection.get(at));
+    profile_destination(&json!({"host": host, "port": port, "user": user}))
+}
+
 /// `settings.sshKeyFiles`: profile id → the key file this device connects with (#569), `""` for
 /// none on this device. A key file lives on one device, so this is device-local (never synced); the
 /// profile's own `identityFile` is the synced one.

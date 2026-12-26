@@ -15,13 +15,14 @@ use trunkr_core::projects::{GitState, Place, Project, listing_key, move_to_serve
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_core::ssh::profile_destination;
+use trunkr_core::ssh::{destination_of, profile_destination};
 use trunkr_git::service::Disk;
 use trunkr_ui::confirm;
 
 use super::{Projects, WINDOWS};
 use crate::config;
 use crate::servers::{self, Link, Servers};
+use crate::workspace::host_paste::profile_connection;
 use crate::workspace::settings::Cat;
 use crate::workspace::{Message, Workspace};
 
@@ -197,7 +198,16 @@ impl Workspace {
         self.projects.choosing = profile;
     }
 
-    /// The user closes `panes`: what runs on in them on a server ends too, the agents among it.
+    /// Whether a pane here is on the terminal `session` of server `profile`.
+    pub(crate) fn has_terminal(&self, profile: &str, session: &str) -> bool {
+        self.panes.values().any(|pane| {
+            pane.launch.ssh_session.as_deref() == Some(session)
+                && pane.launch.server_place().is_some_and(|at| at.profile == profile)
+        })
+    }
+
+    /// The user closes `panes`: what runs on in them on a server ends too, the agents among it. Where
+    /// the server cannot be told now, the user is.
     pub(in crate::workspace) fn end_there(&mut self, panes: &[PaneId], cx: &mut Context<Self>) {
         for &id in panes {
             let Some(pane) = self.panes.get(&id) else { continue };
@@ -206,14 +216,33 @@ impl Workspace {
             let title = self.pane_label(id, cx).to_string();
             // Its shell is over already, or never began: nobody has to be told that it runs on.
             let over = pane.refusal.is_some() || self.ssh_panes.get(&id).is_some_and(|s| s.over);
+            let now = profile_connection(pane.launch.ssh.as_ref(), &config::ssh_profiles(cx));
+            let [was, now] =
+                [pane.ssh_connection.as_ref(), now.as_ref()].map(|c| c.map(destination_of));
+            // Its profile is gone, or leads to another server now: nothing reaches this one.
+            if was != now {
+                if let Some(was) = was.filter(|_| !over) {
+                    let line = format!("Still running on {}", visible_name(&was));
+                    self.say(Message::failed(title, line), cx);
+                }
+                continue;
+            }
             let ended = servers::end_terminal(&at.profile, &session, cx);
             cx.spawn(async move |this, cx| {
                 if ended.await || over {
                     return;
                 }
                 let _ = this.update(cx, |ws, cx| {
+                    // Brought back meanwhile.
+                    if ws.has_terminal(&at.profile, &session) {
+                        return;
+                    }
                     let Some(name) = servers::name(&at.profile, cx) else { return };
-                    let said = Message::failed(title, format!("Still running on {name}"));
+                    let until = match servers::link(&at.profile, cx) {
+                        Link::On => "",
+                        _ => " until you connect",
+                    };
+                    let said = Message::failed(title, format!("Still running on {name}{until}"));
                     ws.say(
                         said.action("Show", |ws, window, cx| {
                             ws.open_settings_on(Cat::Servers, window, cx)
@@ -417,11 +446,27 @@ mod tests {
         lines.iter().any(|line| line == says)
     }
 
+    /// The terminal of pane `pane` there.
+    fn session(pane: PaneId) -> String {
+        format!("4ejye77{pane}")
+    }
+
+    /// Pane `pane` connected, as its profile says now.
+    fn runs(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) {
+        change(view, cx, |ws, _, cx| {
+            let profiles = config::ssh_profiles(cx);
+            let pane = ws.panes.get_mut(&pane).unwrap();
+            pane.refusal = None;
+            pane.ssh_connection = profile_connection(pane.launch.ssh.as_ref(), &profiles);
+        });
+    }
+
     /// A tab whose pane `pane` is on the server `profile` in `folder`, in the project in [`API`].
     fn there(pane: PaneId, profile: &str, folder: &str) -> Tab {
         let mut tab = tab(pane, "claude", "", None);
         tab.tree = json!({"type": "leaf", "id": format!("pane-{pane}"),
-            "ssh": {"kind": "profile", "id": profile}, "sshFolder": folder, "sshSession": "4ejye77m"});
+            "ssh": {"kind": "profile", "id": profile}, "sshFolder": folder,
+            "sshSession": session(pane)});
         let own = ServerPlace::new("p1", API).unwrap().text();
         tab.place = Some(Place::here(&own, &own));
         tab
@@ -521,16 +566,85 @@ mod tests {
     fn a_closed_pane_says_what_runs_on(cx: &mut TestAppContext) {
         let tabs = vec![there(1, "p1", API), there(2, "p1", API), tab(3, "3", "/elsewhere", None)];
         let (view, cx) = on_a_server(tabs, cx);
-        let said = |cx: &mut VisualTestContext| {
-            shown(cx).iter().filter(|line| line.contains("Still running")).count()
-        };
-        change(&view, cx, |ws, window, cx| ws.close_pane(1, window, cx));
-        assert_eq!(said(cx), 0);
+        runs(&view, 1, cx);
+        runs(&view, 2, cx);
         change(&view, cx, |ws, window, cx| {
-            ws.panes.get_mut(&2).unwrap().refusal = None;
-            ws.close_pane(2, window, cx);
+            ws.panes.get_mut(&1).unwrap().refusal = Some("no".into());
+            ws.close_pane(1, window, cx);
         });
-        assert!(has(&shown(cx), "Still running on build-box"), "{:?}", shown(cx));
+        assert_eq!(still_running(cx), [""; 0]);
+        change(&view, cx, |ws, window, cx| ws.close_pane(2, window, cx));
+        assert_eq!(still_running(cx), ["Still running on build-box until you connect"]);
+        let to_end = cx.update(|_, cx| Servers::to_end("p1", cx));
+        assert_eq!(to_end, [session(1), session(2)], "they end once it is connected");
+    }
+
+    fn still_running(cx: &mut VisualTestContext) -> Vec<String> {
+        shown(cx).into_iter().filter(|line| line.starts_with("Still running")).collect()
+    }
+
+    /// A pane in a window of its own closes with its tab, and what runs in it there does as well.
+    #[gpui::test]
+    fn a_closed_tab_ends_what_runs_in_its_torn_off_panes(cx: &mut TestAppContext) {
+        let mut both = there(1, "p1", API);
+        let leaves = [both.tree.clone(), there(2, "p1", API).tree];
+        both.tree = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.5, 0.5], "children": leaves});
+        let (view, cx) = on_a_server(vec![both, tab(3, "3", "/elsewhere", None)], cx);
+        runs(&view, 1, cx);
+        runs(&view, 2, cx);
+        crate::workspace::tearoff::tests::tear_off(&view, 2, cx);
+        change(&view, cx, |ws, window, cx| ws.close_tab_at(0, window, cx));
+        cx.update(|_, cx| assert!(!view.read(cx).panes.contains_key(&2)));
+        let said = still_running(cx);
+        assert!(said.iter().all(|line| line == "Still running on build-box until you connect"));
+        assert!(!said.is_empty());
+        assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [session(1), session(2)]);
+    }
+
+    /// Closed while the server could not be told, and opened again: nothing ends it any more.
+    #[gpui::test]
+    fn a_terminal_that_is_back_in_a_tab_is_not_ended(cx: &mut TestAppContext) {
+        let tabs = vec![there(1, "p1", API), tab(3, "3", "/elsewhere", None)];
+        let (view, cx) = on_a_server(tabs, cx);
+        runs(&view, 1, cx);
+        change(&view, cx, |ws, window, cx| ws.close_tab_at(0, window, cx));
+        assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [session(1)]);
+        change(&view, cx, |ws, window, cx| {
+            ws.reopen_tab(&crate::workspace::ReopenTab, window, cx);
+            assert!(ws.has_terminal("p1", &session(1)));
+        });
+        assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [""; 0]);
+    }
+
+    /// Its profile leads to another machine by now, or is gone: no server is told to end what it does
+    /// not have, and the user hears where it runs on.
+    #[gpui::test]
+    fn a_pane_on_a_server_of_before_says_that_it_runs_on(cx: &mut TestAppContext) {
+        let tabs = vec![there(1, "p1", API), there(2, "p1", API), tab(3, "3", "/elsewhere", None)];
+        let (view, cx) = on_a_server(tabs, cx);
+        runs(&view, 1, cx);
+        runs(&view, 2, cx);
+        let profiles = |list: Value, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                config::update(cx, |c| {
+                    let mut c = c.clone();
+                    c.insert("sshProfiles".into(), list);
+                    c
+                })
+            });
+            cx.run_until_parked();
+        };
+        profiles(json!([{"id": "p1", "name": "new-box", "host": "-oNo", "user": "you"}]), cx);
+        link(Link::On, None, cx);
+        change(&view, cx, |ws, window, cx| ws.close_pane(1, window, cx));
+        assert_eq!(still_running(cx), ["Still running on me@-oNo"]);
+        assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [""; 0]);
+        profiles(json!([]), cx);
+        change(&view, cx, |ws, window, cx| ws.close_pane(2, window, cx));
+        let said = still_running(cx);
+        assert!(!said.is_empty() && said.iter().all(|line| line == "Still running on me@-oNo"));
+        assert_eq!(change(&view, cx, |ws, _, _| ws.messages().len()), 2);
     }
 
     /// "Change server…" opens on the folder the project is in and says why its server is not there; one

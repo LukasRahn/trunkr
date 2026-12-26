@@ -17,6 +17,8 @@ pub const CONFIG_FILE: &str = names::CONFIG_FILE;
 pub const TRUST_FILE: &str = "repo-trust.json";
 /// Those on servers, device-local too.
 pub const SERVER_TRUST_FILE: &str = "repo-trust-servers.json";
+/// The terminals on servers that are to end at the next connection, device-local.
+pub const SERVER_ENDS_FILE: &str = "server-ends.json";
 /// The folder of the sync vaults' local stores, one sealed file per account (`trunkr_sync`).
 pub const SYNC_VAULTS_DIR: &str = "sync-vaults";
 
