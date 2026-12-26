@@ -227,6 +227,8 @@ pub(super) struct SidePanel {
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     /// The room beside its list the document took this frame (#940); `None`: all the panes.
     cover_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Round the document in front, with its buttons and fields.
+    cover_focus: FocusHandle,
 }
 
 impl SidePanel {
@@ -254,6 +256,7 @@ impl SidePanel {
             drawn: HashSet::new(),
             panes_at: Rc::default(),
             cover_at: Rc::default(),
+            cover_focus: cx.focus_handle(),
         }
     }
 
@@ -590,7 +593,9 @@ impl Workspace {
         }
         // The document in front closed. The keyboard goes back to the panes only from the
         // document itself (or from nothing): a field elsewhere keeps it.
-        if fx.back && (doc.contains_focused(window, cx) || window.focused(cx).is_none()) {
+        let had = |focus: &FocusHandle| focus.contains_focused(window, cx);
+        let had = had(&self.side.cover_focus) || had(&doc) || window.focused(cx).is_none();
+        if fx.back && had {
             self.keys_to_panes(window, cx);
         }
     }
@@ -865,6 +870,7 @@ impl Workspace {
         self.side.cover_at.set(room);
         let doc = self.side.mounted_doc(self.side.front()?)?;
         let cover = div().id("doc-cover").debug_selector(|| "doc-cover".into()).absolute();
+        let cover = cover.track_focus(&self.side.cover_focus);
         let cover = match room {
             Some(b) => cover.left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height),
             None => cover.inset_0(),
@@ -1106,6 +1112,24 @@ mod tests {
         assert_eq!(docs(cx), 0, "it stands in another checkout's strip");
         change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
         assert_eq!(docs(cx), 1);
+    }
+
+    /// A document closed by a button of its own, not from its text, leaves the keys to the pane too.
+    #[gpui::test]
+    fn a_closed_document_gives_the_keys_back(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop"]);
+        repository(&all, true, cx);
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": &all[0],
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", &all[0], None)], cx);
+        change(&view, cx, |ws, window, cx| ws.open_test_doc(&OpenTestDoc, window, cx));
+        change(&view, cx, |ws, window, cx| window.focus(&ws.side.cover_focus, cx));
+        change(&view, cx, |ws, window, cx| ws.close_doc(DocKind::Note, window, cx));
+        change(&view, cx, |ws, window, cx| {
+            assert!(ws.side.front().is_none());
+            assert!(!ws.side.cover_focus.is_focused(window) && window.focused(cx).is_some());
+        });
     }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
