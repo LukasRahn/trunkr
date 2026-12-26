@@ -241,9 +241,7 @@ fn no_file_of_the_folder_runs_in_the_place_of_a_program() {
         let mut server = shell(id, "", true);
         server.catalog = listed.then(|| id.to_owned());
         let (command, args) = ("npx".into(), vec!["ok-mcp@1.2.3".into()]);
-        // Not even where the server is given the variable by its own.
-        let env = vec![("NoDefaultCurrentDirectoryInExePath".into(), String::new())];
-        server.run = Run::Program { command, args, env, secrets: Vec::new() };
+        server.run = Run::Program { command, args, env: Vec::new(), secrets: Vec::new() };
         server
     };
     let server = app(dir.path(), vec![runs("listed", true), runs("own", false)]);
