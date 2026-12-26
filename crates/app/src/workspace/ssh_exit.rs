@@ -14,7 +14,9 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
 use trunkr_core::ssh_guard::{last_visible_line, left_tmux};
-use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
+use trunkr_core::ssh_reconnect::{
+    Decision, Evidence, Reconnect, Stopped, ended_message, exit_reason_from_log,
+};
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Button, ButtonVariant, hsla};
 
@@ -223,7 +225,7 @@ impl Workspace {
     }
 
     /// Takes pane `id`'s old screen away once the connection being made has lines of its own that
-    /// stay for a moment: an ssh that fails says why and ends at once.
+    /// stay for a moment.
     fn until_connected(id: PaneId, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut lines = 0;
@@ -232,7 +234,7 @@ impl Workspace {
                 let there = this.update(cx, |ws, cx| {
                     let ended = ws.ssh_panes.get(&id).is_none_or(|s| s.ended.is_some());
                     let tail = ws.panes.get(&id).and_then(|p| p.view.read(cx).output_tail());
-                    (!ended).then_some(tail.is_some_and(|tail| last_visible_line(&tail).is_some()))
+                    (!ended).then_some(tail.is_some_and(|tail| connected(&tail)))
                 });
                 match there {
                     Ok(Some(true)) => lines += 1,
@@ -303,6 +305,11 @@ impl Workspace {
             Press::Again => self.restart_ended(id, false, window, cx),
         }
     }
+}
+
+/// Whether a pane's output is that of a connection: ssh saying why there is none is not.
+fn connected(tail: &str) -> bool {
+    last_visible_line(tail).is_some_and(|line| exit_reason_from_log(&line).is_none())
 }
 
 /// The status of a pane whose shell exited with `code`: "Ended" without one, which is no crash.
@@ -786,6 +793,17 @@ mod tests {
             cx.run_until_parked();
         }
         cx.update(|_, cx| assert!(view.read(cx).ssh_ended_look(1).is_none(), "it stays for good"));
+    }
+
+    /// An attempt that fails leaves the old screen where it is, however long its ssh takes to end.
+    #[test]
+    fn an_ssh_that_says_why_it_failed_is_no_connection() {
+        use super::connected;
+        assert!(!connected("\u{1b}[?25h\r\n"));
+        assert!(!connected("ssh: connect to host build.example port 22: Connection refused\r\n"));
+        assert!(!connected("ssh: Could not resolve hostname build.example: No such host is known."));
+        assert!(connected("Welcome to Ubuntu\r\n"));
+        assert!(connected("me@build.example's password: "));
     }
 
     /// #424: a local pane (its launch has no target) whose shell never started says why, with
