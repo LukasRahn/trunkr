@@ -159,7 +159,7 @@ pub(crate) fn put_keys_at(here: Option<Here>) {
 }
 
 /// The focus to the next control inside `around`, `backwards` to the one before, and round at the
-/// ends.
+/// ends: what Tab does in [`tabbing_in`], for a view whose own Tab ends something first.
 pub fn walk(around: &FocusHandle, backwards: bool, window: &mut Window, cx: &mut App) {
     if backwards {
         window.focus_prev(cx);

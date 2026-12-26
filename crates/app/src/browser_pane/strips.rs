@@ -106,9 +106,12 @@ impl BrowserPane {
         let dim = t.text_dim;
         let some = self.found.is_none_or(|found| found.of > 0);
         let step = |id: &'static str, glyph: &'static [u8], tip: &'static str, back: bool| {
-            bar_button(id, glyph, tip.into(), some, dim, t)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.find_next(back, cx)))
+            let find = cx.listener(move |this, _: &Pressed, _, cx| this.find_next(back, cx));
+            bar_button(id, glyph, tip.into(), some, dim, t, find)
         };
+        let close = cx.listener(|this, _: &Pressed, window, cx| this.close_find(window, cx));
+        let close =
+            bar_button("bp-find-close", icons::CLOSE, "Close (Esc)".into(), true, dim, t, close);
         let count = self.found.map(|found| match found.of {
             0 => "No match".to_owned(),
             of => format!("{} of {of}", found.at.max(1)),
@@ -141,21 +144,7 @@ impl BrowserPane {
                     .flex()
                     .child(step("bp-find-prev", icons::CHEVRON_UP, "Previous (Shift+Enter)", true))
                     .child(step("bp-find-next", icons::CHEVRON, "Next (Enter)", false))
-                    .child(
-                        bar_button(
-                            "bp-find-close",
-                            icons::CLOSE,
-                            "Close (Esc)".into(),
-                            true,
-                            dim,
-                            t,
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                this.close_find(window, cx);
-                            },
-                        )),
-                    ),
+                    .child(close),
             )
     }
 

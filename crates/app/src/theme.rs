@@ -128,6 +128,12 @@ pub fn over_fill(t: &ChromeTheme, filled: bool) -> ChromeTheme {
     if filled { ChromeTheme { hover: t.hover_step(), ..*t } } else { *t }
 }
 
+/// What an open file, a diff or a note draws in: it lies over the panes, on their ground
+/// ([`Palette::paper`]).
+pub fn paper(cx: &App) -> Palette {
+    palette(cx).paper()
+}
+
 /// The image behind the panes (#997) and how it is laid.
 pub fn background(cx: &App) -> Option<(Arc<gpui::Image>, &Background)> {
     let theme = cx.try_global::<ActiveTheme>()?;

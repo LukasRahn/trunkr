@@ -5,7 +5,10 @@ use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_ui::{Button, ButtonVariant, Size, cut_text, hsla};
+
+use crate::config::AppConfig;
 
 /// What lies left and right of the text under the head, and of the head's own name.
 pub(crate) const EDGE: f32 = tokens::SPACE_LG;
@@ -76,4 +79,10 @@ impl DocHead {
 pub(crate) fn save_button(id: &'static str, dirty: bool) -> Button {
     let variant = if dirty { ButtonVariant::Primary } else { ButtonVariant::Standard };
     Button::new(id, "Save").variant(variant).size(Size::Compact).disabled(!dirty)
+}
+
+/// The tooltip of the ✕ of a text that can be written in: its key, as Esc only leads to the list.
+pub(crate) fn close_tip(cx: &App) -> String {
+    let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+    crate::resolved_bindings(config).labeled("Close", KeyAction::CloseTab)
 }

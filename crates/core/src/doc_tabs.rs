@@ -31,8 +31,8 @@ pub struct DocRow {
 }
 
 /// What a change asks of the window, in this order: repaint (the rows, the cover), then give the
-/// keyboard to the document `focus`, or back to the terminals (`back`) when the document in front
-/// closed.
+/// keyboard to the document `focus`, or back to what is in front now (`back`), the document under it
+/// or the terminals, when the one in front closed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub changed: bool,
@@ -45,6 +45,9 @@ pub struct DocTabs {
     /// Oldest first, as the strip has them.
     open: Vec<(DocKind, DocInfo)>,
     front: Option<DocKind>,
+    /// The documents the one in front came over, the last on top: when it closes, the user is back
+    /// in the one they left for it.
+    under: Vec<DocKind>,
 }
 
 impl DocTabs {
@@ -102,6 +105,7 @@ impl DocTabs {
     /// The panes come to the front; every document stays open. True when one was in front.
     /// Whoever sent it back owns the keyboard.
     pub fn send_back(&mut self) -> bool {
+        self.under.clear();
         self.front.take().is_some()
     }
 
@@ -110,15 +114,22 @@ impl DocTabs {
             return Effects::default();
         };
         self.open.remove(at);
+        self.under.retain(|under| *under != kind);
         let was_front = self.front == Some(kind);
         if was_front {
-            self.front = None;
+            self.front = self.under.pop();
         }
         Effects { changed: true, focus: None, back: was_front }
     }
 
     fn bring_front(&mut self, kind: DocKind) -> bool {
-        self.front.replace(kind) != Some(kind)
+        let before = self.front.replace(kind);
+        if before == Some(kind) {
+            return false;
+        }
+        self.under.retain(|under| *under != kind);
+        self.under.extend(before);
+        true
     }
 }
 
@@ -201,5 +212,25 @@ mod tests {
         assert!(d.rows().is_empty() && d.front().is_none());
         // A close reported twice (or for a kind never open) changes nothing.
         assert_eq!(d.report(DocKind::Note, None, false), Effects::default());
+    }
+
+    #[test]
+    fn closing_a_document_opened_over_another_leads_back_to_that_one() {
+        let mut d = DocTabs::default();
+        d.report(DocKind::File, info("a.ts", "a.ts"), true);
+        d.report(DocKind::Diff, info("b.ts", "b.ts"), true);
+        d.report(DocKind::Note, info("Note", "Note"), true);
+        // The one between closes behind: nothing in front moves.
+        d.report(DocKind::Diff, None, false);
+        assert_eq!(d.front(), Some(DocKind::Note));
+        let fx = d.report(DocKind::Note, None, false);
+        assert_eq!(fx, Effects { changed: true, focus: None, back: true });
+        assert_eq!(d.front(), Some(DocKind::File));
+        // The panes were in front in between: they are what it was opened over.
+        d.send_back();
+        d.report(DocKind::Note, info("Note", "Note"), true);
+        d.report(DocKind::Note, None, false);
+        assert_eq!(d.front(), None);
+        assert!(d.has(DocKind::File));
     }
 }

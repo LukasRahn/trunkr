@@ -64,9 +64,10 @@ use gpui::{
 };
 use serde_json::Value;
 use trunkr_core::browser_pane::{
-    Device, Engine, FEEDS, Go, LeafState, LivePage, LoadError, PageBox, Refusal, Store, Zone,
-    address, allowed_url, around, error_text, file_input, file_page_parts, here_addresses, host_of,
-    is_feed_url, is_here, may_trust, preview_viewport, scheme_guessed, search_url, shown_address,
+    DEV_PORTS, Device, Engine, FEEDS, Go, LeafState, LivePage, LoadError, PageBox, Refusal, Store,
+    Zone, address, allowed_url, around, error_text, file_input, file_page_parts, here_addresses,
+    host_of, is_feed_url, is_here, may_trust, preview_viewport, scheme_guessed, search_url,
+    shown_address,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
@@ -76,8 +77,9 @@ use trunkr_core::page_files::{FileServer, html_file};
 use trunkr_core::web_history::{Row, RowKind};
 use trunkr_ui::text_input_actions::{Delete, Down, Up};
 use trunkr_ui::{
-    Button, MenuFamily, MenuItem, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions,
-    TextInput, Tip, chrome, cut_text, hsla, info_tip, open_dropdown, ui_font,
+    Button, MenuFamily, MenuItem, Pressed, ScrollArea, Size, TextField, TextFieldEvent,
+    TextFieldOptions, TextInput, Tip, chrome, cut_text, hsla, info_tip, open_dropdown, pressable,
+    tabbing_in, ui_font,
 };
 
 use crate::icons::{self, icon};
@@ -144,20 +146,22 @@ fn is_its_address(title: &str, url: &str) -> bool {
     bare(title) == bare(url)
 }
 
-/// The dev ports a server answers on right now, asked on loopback in both families at once.
+/// Those of `ports` a server answers on right now, asked on loopback in both families at once.
 #[cfg(not(test))]
-fn listening_ports() -> Vec<u16> {
-    use trunkr_core::browser_pane::{DEV_PORTS, dev_url};
+fn listening_ports(ports: Vec<u16>) -> Vec<u16> {
+    use trunkr_core::browser_pane::dev_url;
     let wait = Duration::from_millis(150);
     std::thread::scope(|s| {
-        let asked: Vec<_> = DEV_PORTS
-            .iter()
-            .map(|&(port, _)| s.spawn(move || answers(&here_addresses(&dev_url(port)), wait)))
-            .collect();
-        let up = DEV_PORTS.iter().zip(asked);
-        up.filter_map(|(&(port, _), up)| up.join().unwrap_or(false).then_some(port)).collect()
+        let ask = |port| s.spawn(move || answers(&here_addresses(&dev_url(port)), wait));
+        let asked: Vec<_> = ports.iter().map(|&port| (port, ask(port))).collect();
+        let up =
+            asked.into_iter().filter_map(|(port, up)| up.join().unwrap_or(false).then_some(port));
+        up.collect()
     })
 }
+
+/// The ports the terminals name ([`BrowserPane::ports_from`]).
+type NamedPorts = Box<dyn Fn(&App) -> Vec<u16>>;
 
 /// Whether something takes a connection at one of `places`, each given `wait`.
 fn answers(places: &[std::net::SocketAddr], wait: Duration) -> bool {
@@ -274,8 +278,9 @@ pub struct BrowserPane {
     paused: bool,
     /// The user's own mute: this pane's, not saved.
     muted: bool,
-    /// The dev ports a server answers on, while the start page or the rows show.
+    /// The ports a server answers on, while the start page or the rows show.
     listening: Vec<u16>,
+    named_ports: Option<NamedPorts>,
     /// "Find on page" is open, its field, and how many matches there are.
     finding: bool,
     find: Entity<TextField>,
@@ -415,9 +420,9 @@ impl BrowserPane {
         #[cfg(not(test))]
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok((servers, places)) = this.read_with(cx, |p, _| p.to_ask()) else { break };
+                let Ok((ports, places)) = this.read_with(cx, |p, cx| p.to_ask(cx)) else { break };
                 let ask = async move {
-                    let up = servers.then(listening_ports);
+                    let up = ports.map(listening_ports);
                     (up, answers(&places, Duration::from_millis(300)))
                 };
                 let (up, answers) = cx.background_executor().spawn(ask).await;
@@ -462,6 +467,7 @@ impl BrowserPane {
             paused: false,
             muted: false,
             listening: Vec::new(),
+            named_ports: None,
             finding: false,
             find,
             found: None,
@@ -1078,14 +1084,25 @@ impl BrowserPane {
         }
     }
 
-    /// What to ask this computer now: whether its dev servers are up, and where a page waits for
-    /// its server.
+    /// Where it hears which ports of this computer the terminals name.
+    pub fn ports_from(&mut self, ports: impl Fn(&App) -> Vec<u16> + 'static) {
+        self.named_ports = Some(Box::new(ports));
+    }
+
+    /// What to ask this computer now: the ports a dev server may listen on, those a terminal names
+    /// first, and where a page waits for its server.
     #[cfg_attr(test, allow(dead_code))]
-    fn to_ask(&self) -> (bool, Vec<std::net::SocketAddr>) {
+    fn to_ask(&self, cx: &App) -> (Option<Vec<u16>>, Vec<std::net::SocketAddr>) {
         if self.hidden {
-            return (false, Vec::new());
+            return (None, Vec::new());
         }
-        let servers = self.rows.is_some() || (self.ready() && self.is_empty());
+        let shown = self.rows.is_some() || (self.ready() && self.is_empty());
+        let servers = shown.then(|| {
+            let mut ports = self.named_ports.as_ref().map(|named| named(cx)).unwrap_or_default();
+            let usual = DEV_PORTS.iter().map(|&(port, _)| port);
+            ports.extend(usual.filter(|port| !ports.contains(port)).collect::<Vec<_>>());
+            ports
+        });
         let waits = self.shown.error.as_ref().filter(|e| self.asked.is_none() && e.waits());
         (servers, waits.map(|failed| here_addresses(&failed.url)).unwrap_or_default())
     }
@@ -1274,6 +1291,17 @@ impl BrowserPane {
             self.keys_to_page.set(true);
             cx.notify();
         }
+    }
+
+    /// Whether the keyboard is at something over the page that is no field.
+    fn is_at_a_button(&self, window: &Window, cx: &App) -> bool {
+        let others = [
+            self.focus.clone(),
+            self.field.focus_handle(cx),
+            self.find.focus_handle(cx),
+            self.pick.note().focus_handle(cx),
+        ];
+        self.focus.contains_focused(window, cx) && !others.iter().any(|f| f.is_focused(window))
     }
 
     /// Whether something of the app lies over the whole pane, and where cards lie over the window:
@@ -1750,10 +1778,18 @@ impl Render for BrowserPane {
             this.update(cx, |this, cx| this.render_below(room, &t, window, cx))
         });
         let bar = self.render_bar(&t, cx);
-        self.listen_to_keys(div(), cx)
+        // Tab walks what is over the page; the page's own Tab is its own.
+        tabbing_in(self.listen_to_keys(div(), cx), bar::CONTEXT, &self.focus)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" && this.escape_pick(window, cx).is_break() {
+                if e.keystroke.key != "escape" {
+                    return;
+                }
+                if this.escape_pick(window, cx).is_break() {
+                    cx.stop_propagation();
+                } else if this.shows_a_page() && this.is_at_a_button(window, cx) {
+                    // From a button Tab led to, back into the page.
+                    window.focus(&this.focus, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -2384,6 +2420,58 @@ mod tests {
         cx.update(|_, cx| assert!(field.read(cx).text().contains('x'), "the keys went nowhere"));
     }
 
+    /// Tab in the address field leads on, past the buttons beside it to the start page's rows, and
+    /// Shift+Tab back into the field: it types nothing.
+    #[gpui::test]
+    fn tab_leads_on_from_the_address(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        pane.update_in(cx, |p, window, cx| {
+            p.shown.url.clear();
+            p.state.url.clear();
+            p.asked = None;
+            p.restore_address(cx);
+            p.listening = vec![4321];
+            window.focus(&p.field.focus_handle(cx), cx);
+        });
+        drawn_wide(&host, 900.0, cx);
+        // Preview size, More, and the server that runs here.
+        cx.simulate_keystrokes("tab");
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_keystrokes("shift-tab");
+        let typed = |cx: &mut VisualTestContext| {
+            pane.update_in(cx, |p, window, cx| {
+                assert!(p.field.read(cx).is_focused(window));
+                p.field.read(cx).text()
+            })
+        };
+        assert_eq!(typed(cx), "");
+        for _ in 0..3 {
+            drawn_wide(&host, 900.0, cx);
+            cx.simulate_keystrokes("tab");
+        }
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_keystrokes("enter");
+        let asked = pane.update(cx, |p, _| p.asked.as_ref().map(|asked| asked.url.clone()));
+        assert_eq!(asked.as_deref(), Some("http://localhost:4321/"));
+    }
+
+    /// The ports the terminals name are asked first, and each only once.
+    #[gpui::test]
+    fn the_ports_the_terminals_name_are_asked_too(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        pane.update(cx, |p, cx| {
+            assert_eq!(p.to_ask(cx).0, None, "a page shows");
+            p.shown.url.clear();
+            p.state.url.clear();
+            p.asked = None;
+            p.ports_from(|_| vec![4321, 5173]);
+            let ports = p.to_ask(cx).0.unwrap();
+            assert_eq!((ports[..2].to_vec(), ports.len()), (vec![4321, 5173], DEV_PORTS.len() + 1));
+        });
+    }
+
     /// The leaf's address asked for again, as at a start.
     fn load_leaf(pane: &Entity<BrowserPane>, cx: &mut VisualTestContext) {
         pane.update_in(cx, |p, window, cx| {
@@ -2734,10 +2822,10 @@ mod tests {
             let failed = p.shown.error.as_ref().expect("the error before");
             assert_eq!(failed.url, format!("{local}a"));
             // Its server is asked for, and its page loads as soon as it answers.
-            assert_eq!(p.to_ask().1.len(), 2);
+            assert_eq!(p.to_ask(cx).1.len(), 2);
             p.heard(None, true, window, cx);
             assert_eq!(p.url(), format!("{local}a"));
-            assert!(p.to_ask().1.is_empty(), "one load at a time");
+            assert!(p.to_ask(cx).1.is_empty(), "one load at a time");
 
             p.asked = None;
             p.on_page(PageEvent::Gone, window, cx);

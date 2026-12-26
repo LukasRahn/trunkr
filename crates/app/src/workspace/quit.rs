@@ -712,6 +712,43 @@ pub(super) mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).unsaved_docs(cx), ["notes.txt"]));
     }
 
+    /// Esc in a changed file of the SFTP browser closes nothing and asks nothing; once it is saved,
+    /// Esc leads back to the lists.
+    #[gpui::test]
+    fn esc_in_a_changed_sftp_file_keeps_it_open(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::areas::tests::window(cx);
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::sftp::editor_bindings());
+            view.update(cx, |ws, cx| ws.open_block_pane(Block::Sftp, window, cx));
+        });
+        super::super::areas::tests::draw(cx);
+        let sftp = cx.update(|_, cx| view.read(cx).sftp_view()).expect("the pane's browser");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        let at = path.to_string_lossy().into_owned();
+        sftp.update_in(cx, |w, window, cx| w.edit_for_test(at, window, cx));
+        cx.run_until_parked();
+        super::super::areas::tests::draw(cx);
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("escape");
+        super::super::areas::tests::draw(cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.unsaved_docs(cx), ["notes.txt"]);
+            assert_eq!(ws.overlay.read(cx).top_dialog_title(cx), None);
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        cx.run_until_parked();
+        super::super::areas::tests::draw(cx);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "xone\n");
+        assert!(cx.debug_bounds("sftp-editor-head").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        super::super::areas::tests::draw(cx);
+        assert!(cx.debug_bounds("sftp-editor-head").is_none());
+    }
+
     /// #940: the SFTP browser outlives its pane while its editor has unsaved changes, so nothing
     /// typed there is lost.
     #[gpui::test]

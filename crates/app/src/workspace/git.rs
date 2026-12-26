@@ -1323,6 +1323,15 @@ mod tests {
         Box::leak(format!("{kind}-{}", git(folder, &["rev-parse", rev])).into_boxed_str())
     }
 
+    /// "Go to the commit before" in the menu of the commit `rev`: copy its hash, copy its message, a
+    /// line, a branch at it, a line, and then this.
+    fn go_before(rev: &str, folder: &str, cx: &mut VisualTestContext) {
+        let row = cx.debug_bounds(of_commit("git-commit", folder, rev)).unwrap().center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        draw(cx);
+        click("menu-row-5", cx);
+    }
+
     /// The history lists what the branches lead to with their names, the changes above it; a commit
     /// shows its message and files, a file its diff, and the keys lead on from there.
     #[gpui::test]
@@ -1367,8 +1376,8 @@ mod tests {
         assert_eq!(diff(&view, cx), shown(&["@Line 1", "-b", "+c"]));
         assert_eq!(tip(cx), Some(format!("b.txt \u{b7} {short}")));
 
-        // From the list again: down to the first commit, whose file opens with Enter.
-        click(of_commit("git-parent", shop, "login^"), cx);
+        // The commit's menu leads to the one before it, the first, whose file opens with Enter.
+        go_before("login", shop, cx);
         let first = |cx: &mut VisualTestContext| history(&view, cx).1.map(|(said, _)| said);
         assert_eq!(first(cx).as_deref(), Some("first"));
         cx.simulate_keystrokes("up up up");
@@ -1443,6 +1452,107 @@ mod tests {
         assert_eq!(diff(&view, cx), Some(vec!["@Line 1".to_owned(), "+b".to_owned()]));
     }
 
+    /// Tab leads from the list to the message and on to the button under it: what one types after a
+    /// Tab is the message.
+    #[gpui::test]
+    fn a_commit_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        change(&view, cx, |ws, window, cx| {
+            let list = ws.git_panel.as_ref().unwrap().read(cx).focus();
+            window.focus(&list, cx);
+        });
+        draw(cx);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("Fix the cart");
+        draw(cx);
+        cx.simulate_keystrokes("tab enter");
+        draw(cx);
+        assert_eq!(git(shop, &["log", "-1", "--format=%s"]), "Fix the cart");
+    }
+
+    /// Tab in the branch list closes it and goes on from the branch's name: to the refresh, and then
+    /// to the menu beside it. Shift+Tab closes it too.
+    #[gpui::test]
+    fn tab_closes_the_branch_list_and_goes_on_from_its_name(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        let (_view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        for key in ["shift-tab", "tab"] {
+            click("git-branch", cx);
+            assert!(cx.debug_bounds("git-branches").is_some());
+            cx.simulate_keystrokes(key);
+            draw(cx);
+            assert!(cx.debug_bounds("git-branches").is_none(), "{key}");
+        }
+        assert!(cx.debug_bounds("menu-row-0").is_none());
+        cx.simulate_keystrokes("tab enter");
+        draw(cx);
+        assert!(cx.debug_bounds("menu-row-0").is_some(), "the menu beside the refresh");
+    }
+
+    /// git, with `file` as the settings of its user, never this PC's.
+    fn with_global(file: &Path) -> trunkr_git::run::Run {
+        let file: &'static str = Box::leak(file.to_str().unwrap().to_owned().into_boxed_str());
+        Box::new(move |call| {
+            let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1")];
+            let env: Vec<_> = call.opts.env.iter().copied().chain(own).collect();
+            let opts = trunkr_git::run::Opts { env: env.leak(), ..*call.opts };
+            run_git(&Call { opts: &opts, ..*call })
+        })
+    }
+
+    /// A commit by somebody git does not know asks who that is, and is made once that is said. Until
+    /// then nothing is staged for it.
+    #[gpui::test]
+    fn a_commit_asks_who_commits_where_git_does_not_know(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        for key in ["user.name", "user.email"] {
+            git(shop, &["config", "--unset", key]);
+        }
+        let theirs = dir.path().join("gitconfig");
+        std::fs::write(&theirs, "[user]\n\tuseConfigOnly = true\n").unwrap();
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(shop);
+        cx.update(|cx| use_git(Git::new(with_global(&theirs), store), cx));
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        click("git-message", cx);
+        cx.simulate_input("Fix the cart");
+        draw(cx);
+        let commits = |cx: &mut VisualTestContext| {
+            click("button:git-commit", cx);
+            assert_eq!(question(cx).as_deref(), Some("Who commits?"));
+        };
+        commits(cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(question(cx), None);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"], "something is staged");
+
+        commits(cx);
+        cx.simulate_input("Ada L");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(question(cx).is_some(), "an email is missing");
+        // The keyboard is in the field that is wrong.
+        cx.simulate_input("ada@example.org");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(question(cx), None);
+        let last = git(shop, &["log", "-1", "--format=%an <%ae> %s"]);
+        assert_eq!(last, "Ada L <ada@example.org> Fix the cart");
+    }
+
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.
     #[gpui::test]
     fn a_branch_is_made_at_a_commit(cx: &mut TestAppContext) {
@@ -1504,7 +1614,7 @@ mod tests {
         assert_eq!((rows.len(), rows[0].as_str()), (1_001, "[side] Number 3001"));
         assert_eq!(rows[1_000], "End");
         click(of_commit("git-commit", shop, "side"), cx);
-        click(of_commit("git-parent", shop, "side^"), cx);
+        go_before("side", shop, cx);
         let (rows, picked) = history(&view, cx);
         assert_eq!((rows.len(), rows[3_001].as_str()), (3_002, "first"));
         assert_eq!(picked.unwrap().0, "Number 1");

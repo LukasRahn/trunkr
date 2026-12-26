@@ -8,7 +8,9 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
-use trunkr_git::changes::{Changes, Conflict, Entry, EntryKind, Lines, MAX_ROWS, say_left};
+use trunkr_git::changes::{
+    Changes, Conflict, Entry, EntryKind, Lines, MAX_ROWS, NO_IDENTITY, say_left,
+};
 use trunkr_git::operation::Kind;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
@@ -333,7 +335,7 @@ impl GitPanel {
         let Some(text) = self.draft().map(|draft| draft.text.clone()) else { return };
         self.problem.clear();
         let watch = Watch::default();
-        let (key, message, how) = (at.key(), text.clone(), next.how);
+        let (key, asked, message, how) = (at.key(), at.clone(), text.clone(), next.how);
         let says = if how == How::Amend { "Amending\u{2026}" } else { "Committing\u{2026}" };
         let job = Job::watched(Shows::Commit, says, &watch);
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match how {
@@ -346,6 +348,9 @@ impl GitPanel {
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let left = match done {
                 Ok(left) => left,
+                Err(why) if here && why == NO_IDENTITY => {
+                    return this.ask_identity(asked, window, cx);
+                }
                 Err(why) => return this.failed("Commit", why, here, window, cx),
             };
             // What was typed meanwhile is the next one's.

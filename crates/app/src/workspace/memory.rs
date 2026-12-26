@@ -48,24 +48,23 @@ use super::Workspace;
 use super::send::AgentPane;
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
-use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save};
+use crate::doc_head::{DocHead, EDGE, close_tip, save_button};
+use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save, unmark};
 use crate::icons::{self, icon};
 use crate::list_keys::ListKeys;
 
-actions!(memory, [SaveNote, CloseNote]);
+actions!(memory, [SaveNote, LeaveNote]);
 
 /// How often the open folder is looked at.
 // shortcut: a 1 s poll of one small folder; a file watcher if that ever shows in a profile.
 const WATCH_EVERY: Duration = Duration::from_millis(1000);
 /// The full-text search waits for the typing to pause.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
-/// Esc closes the open note (from the panel or the note), Ctrl+S saves it. Bound with the app's
-/// own keys (`bind_all_keys`), so a live rebinding, which clears every binding, keeps them.
+/// Esc leads out of the open note to the list, Ctrl+S saves it. Bound with the app's own keys
+/// (`bind_all_keys`), so a live rebinding, which clears every binding, keeps them.
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("escape", CloseNote, Some("MemoryPanel")),
-        KeyBinding::new("escape", CloseNote, Some("NoteDoc")),
+        KeyBinding::new("escape", LeaveNote, Some("NoteDoc")),
         KeyBinding::new("secondary-s", SaveNote, Some("NoteDoc")),
     ]
 }
@@ -639,7 +638,16 @@ impl MemoryPanel {
         note.map_or_else(|| slug.to_owned(), |n| n.title.clone())
     }
 
-    /// ✕, Esc, the document's row: closes the note, asking first about an unsaved edit.
+    /// Esc in the open note: what is marked while it is edited, then the keyboard is the list's
+    /// again. It never closes the note.
+    fn leave_note(&mut self, cx: &mut Context<Self>) {
+        let editing = self.open.as_ref().is_some_and(|open| open.editing);
+        if !(editing && unmark(&self.editor, cx)) {
+            cx.emit(DocEvent::ToList);
+        }
+    }
+
+    /// ✕, the document's row: closes the note, asking first about an unsaved edit.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() {
             self.after_question(window, cx, |p, _, cx| p.close_now(cx));
@@ -1445,7 +1453,7 @@ impl MemoryPanel {
             return vec![empty.into_any_element()];
         }
         let mut links: HashMap<&str, usize> = HashMap::new();
-        for l in &self.graph.links {
+        for l in self.graph.links.iter().filter(|l| l.from != l.to) {
             *links.entry(l.from.as_str()).or_default() += 1;
         }
         let keys = self.keys.show(window);
@@ -1459,16 +1467,10 @@ impl MemoryPanel {
                     .open
                     .as_ref()
                     .is_some_and(|o| o.slug == n.slug && Some(&o.at) == at.as_ref());
-                let mut meta: Vec<String> = Vec::new();
-                if !n.tags.is_empty() {
-                    meta.push(n.tags.join(" · "));
-                }
-                if let Some(count) = links.get(n.slug.as_str()) {
-                    meta.push(format!("{count} link{}", if *count == 1 { "" } else { "s" }));
-                }
                 let badge = at.as_ref().filter(|_| self.all.is_some());
                 let badge = badge.map(|at| self.with_account(self.name_and_path(at).0, at));
-                self.row(i, n, at, active, meta.join("  ·  "), badge, t, cx)
+                let mentions = links.get(n.slug.as_str()).map(|count| mentions(*count));
+                self.row(i, n, at, active, badge, mentions, t, cx)
                     .children((keys == Some(i)).then(|| self.keys.ring(i, t)))
                     .into_any_element()
             })
@@ -1482,18 +1484,30 @@ impl MemoryPanel {
         n: &Note,
         at: Option<BucketRef>,
         active: bool,
-        meta: String,
         badge: Option<String>,
+        mentions: Option<String>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let line = |key: &'static str, text: String, size: f32, colour| {
-            trunkr_ui::cut_text((gpui::ElementId::from(("memory-row", i)), key), text)
-                .text_size(px(size))
-                .text_color(hsla(colour))
+        // `more` stands in the line's tooltip, under all of the line.
+        let line = |key: &'static str, text: String, more: Option<String>, size: f32, colour| {
+            let id = (gpui::ElementId::from(("memory-row", i)), key);
+            match more {
+                Some(more) => Tip::new(id, format!("{text}\n{more}"), text)
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+                None => trunkr_ui::cut_text(id, text),
+            }
+            .text_size(px(size))
+            .text_color(hsla(colour))
         };
         let (slug, slug_menu) = (n.slug.clone(), n.slug.clone());
         let (at_open, at_menu) = (at.clone(), at);
+        // What it says, else at least what it is about.
+        let about = n.description.as_deref().map(visible_name);
+        let about = about.or_else(|| (!n.tags.is_empty()).then(|| n.tags.join(" · ")));
         div()
             .id(("memory-row", i))
             .relative()
@@ -1507,9 +1521,9 @@ impl MemoryPanel {
             .cursor_pointer()
             .when(active, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
-            .child(line("title", n.title.clone(), tokens::UI_FONT_MD, t.text))
-            .children(badge.map(|b| line("badge", b, tokens::UI_FONT_XS, t.text_dim)))
-            .when(!meta.is_empty(), |d| d.child(line("meta", meta, tokens::UI_FONT_SM, t.text_dim)))
+            .child(line("title", n.title.clone(), mentions.clone(), tokens::UI_FONT_MD, t.text))
+            .children(badge.map(|b| line("badge", b, None, tokens::UI_FONT_XS, t.text_dim)))
+            .children(about.map(|a| line("about", a, mentions, tokens::UI_FONT_SM, t.text_dim)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(at) = at_open.clone() {
                     this.select(slug.clone(), at, window, cx);
@@ -1548,6 +1562,11 @@ impl MemoryPanel {
         let line = Tip::new("memory-collisions", tip.join("; "), line);
         Some(line.px(px(tokens::SPACE_MD)).py(px(tokens::SPACE_XS)).into_any_element())
     }
+}
+
+/// The tooltip of a note that names others.
+fn mentions(others: usize) -> String {
+    format!("Mentions {others} other note{}", if others == 1 { "" } else { "s" })
 }
 
 /// What the user calls the projects on this device, by the folder name Claude Code keeps their notes
@@ -1613,13 +1632,6 @@ impl Render for MemoryPanel {
         tabbing_in(div(), "MemoryPanel", &self.keys.focus)
             .track_focus(&self.keys.focus)
             .on_key_down(cx.listener(Self::list_key))
-            .on_action(cx.listener(|this, _: &CloseNote, window, cx| {
-                if this.open.is_none() {
-                    // Out of the panel.
-                    cx.propagate();
-                }
-                this.close(window, cx)
-            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1685,7 +1697,7 @@ impl Render for NoteDoc {
             None => (None, HashSet::new()),
         };
         let blocks = raw.map(|raw| self.blocks(&raw));
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let root = div()
             .track_focus(&self.focus)
             .key_context("NoteDoc")
@@ -1719,12 +1731,14 @@ impl Render for NoteDoc {
             buttons.push(Tip::new("note-save-tip", "Save (Ctrl+S)", save).into_any_element());
         } else if found {
             let edit = IconButton::svg("note-edit", IconKind::Header, icons::PENCIL)
+                .chrome(t)
                 .on_press(self.act(|p, window, cx| p.edit(window, cx)));
             buttons.push(Tip::new("note-edit-tip", "Edit", edit).into_any_element());
         }
         let close = IconButton::close("note-close", IconKind::Header)
+            .chrome(t)
             .on_press(self.act(|p, window, cx| p.close(window, cx)));
-        buttons.push(Tip::new("note-close-tip", "Close (Esc)", close).into_any_element());
+        buttons.push(Tip::new("note-close-tip", close_tip(cx), close).into_any_element());
         let head = DocHead {
             id: "memory-doc-title",
             name: title.into(),
@@ -1774,8 +1788,8 @@ impl Render for NoteDoc {
                 p.changed(cx);
             });
         });
-        root.on_action(cx.listener(|this, _: &CloseNote, window, cx| {
-            let _ = this.panel.update(cx, |p, cx| p.close(window, cx));
+        root.on_action(cx.listener(|this, _: &LeaveNote, _, cx| {
+            let _ = this.panel.update(cx, |p, cx| p.leave_note(cx));
         }))
         .on_action(cx.listener(|this, _: &SaveNote, window, cx| {
             let _ = this.panel.update(cx, |p, cx| p.save(None, window, cx));

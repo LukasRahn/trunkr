@@ -1,5 +1,5 @@
-//! What the picked commit says and changed, under the list: its message, who wrote it and when, the
-//! commits it goes back to, and its files.
+//! What the picked commit says and changed, under the list: its message, who wrote it and when, its
+//! number, and its files.
 
 use super::*;
 
@@ -44,16 +44,18 @@ impl History {
             .child(id.short())
             .on_click(move |_, window, cx| copy(id.to_string(), window, cx));
         let hash = Tip::new("git-history-copy-tip", format!("{id}\nCopy"), hash).flex_none();
-        let parents = self.render_parents(commit, t, cx);
         let names = self.listed.read.as_ref().and_then(|read| read.names(id));
         let names = names.map(|names| small().flex().child(cut_text("git-history-names", names)));
+        // A commit far below, asked for in the menu, is read down to.
+        let seeks = self.seek.is_some().then_some("Loading\u{2026}");
         let about = small()
             .flex()
             .flex_none()
-            .flex_wrap()
-            .gap_x(px(tokens::SPACE_MD))
-            .child(cut_text("git-history-who", who_and_when(commit)))
-            .child(div().flex().gap(px(tokens::SPACE_MD)).child(hash).child(parents));
+            .gap(px(tokens::SPACE_MD))
+            .child(cut_text("git-history-who", who_and_when(commit)).min_w(px(0.0)))
+            .children(seeks)
+            .child(div().flex_1())
+            .child(hash.text_color(hsla(t.text_faint)));
         let text = div()
             .flex()
             .flex_col()
@@ -86,42 +88,6 @@ impl History {
             .child(self.render_divider(t, cx))
             .child(text)
             .child(files)
-    }
-
-    fn render_parents(&self, commit: &Commit, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let word = match commit.parents.len() {
-            0 => "first commit",
-            1 => "parent",
-            _ => "parents",
-        };
-        let ends = self.listed.read.as_ref().is_none_or(Read::at_end);
-        let parents = commit.parents.iter().enumerate().map(|(at, &id)| {
-            let listed = self.listed.read.as_ref().is_some_and(|read| read.row_of(id).is_some());
-            let link = div()
-                .id(("git-parent", at))
-                .debug_selector(move || format!("git-parent-{id}"))
-                .child(id.short());
-            if !listed && ends {
-                return Tip::new(("git-parent-tip", at), OLDER, link).into_any_element();
-            }
-            link.cursor_pointer()
-                .text_color(hsla(t.text))
-                .hover(|s| s.underline())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.go_to(id, cx)
-                }))
-                .into_any_element()
-        });
-        let parents: Vec<AnyElement> = parents.collect();
-        let seeks = self.seek.is_some().then_some("Loading\u{2026}");
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(tokens::SPACE_XS))
-            .child(word)
-            .children(parents)
-            .children(seeks)
     }
 
     fn render_files(

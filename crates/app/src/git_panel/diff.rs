@@ -32,7 +32,7 @@ use trunkr_git::diff::{FileDiff, Side};
 use trunkr_git::notes::Lines;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
-use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, chrome, cut_text, hsla, rpx};
+use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, cut_text, hsla, rpx};
 
 use super::changes::{Group, split, why_not_open};
 use super::history::Picked;
@@ -873,8 +873,7 @@ impl DiffDoc {
             let look = Look {
                 columns: this.columns(&sheet, window),
                 held: this.held(),
-                t: *chrome(cx),
-                palette: crate::theme::palette(cx),
+                paper: crate::theme::paper(cx),
             };
             range.map(|at| this.render_line(&sheet, at, &look, cx)).collect()
         });
@@ -981,7 +980,7 @@ impl DiffDoc {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (row, line) = (&sheet.diff.rows[at], &sheet.lines[at]);
-        let (t, columns) = (&look.t, &look.columns);
+        let (t, columns) = (&look.paper.chrome, &look.columns);
         let (sign, colour) = match row.kind {
             DiffKind::Hunk => return self.render_heading(sheet, at, look, cx),
             DiffKind::Add => ("+", Some(t.added)),
@@ -999,7 +998,7 @@ impl DiffDoc {
             })
         };
         let styles = line.tokens.iter().map(|token| {
-            let style = token_style(&look.palette, token.kind);
+            let style = token_style(&look.paper, token.kind);
             (token.range.clone(), style)
         });
         let marked = self.marked.and_then(|marked| marked.part(at, line.text.len()));
@@ -1155,7 +1154,7 @@ impl DiffDoc {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = &look.t;
+        let t = &look.paper.chrome;
         let number = sheet.hunks.partition_point(|&row| row < at);
         let here = self.cursor == Some(number);
         let staged = self.subject.as_ref().is_some_and(|subject| subject.group == Group::Staged);
@@ -1222,13 +1221,12 @@ struct Look {
     columns: Columns,
     /// The lines a note is written on.
     held: Option<Lines>,
-    t: ChromeTheme,
-    palette: Palette,
+    paper: Palette,
 }
 
 impl Render for DiffDoc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let focus = self.focus.clone();
         // The keys of the document are signs and steps in a text that is written in it.
         let typing = !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
