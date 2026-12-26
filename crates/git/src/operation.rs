@@ -228,9 +228,12 @@ fn said(status: &str) -> Option<Operation> {
 }
 
 /// The message git wrote for the merge that is open, without the lines it has for the user. None for
-/// a server's checkout.
+/// a server's checkout: what its git calls a folder is never opened here.
 pub fn merge_message(at: &RepoAt) -> Option<String> {
-    let text = text(&at.git_dir, "MERGE_MSG").filter(|_| at.disk == Disk::Here)?;
+    if at.disk != Disk::Here {
+        return None;
+    }
+    let text = text(&at.git_dir, "MERGE_MSG")?;
     let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
     let message = lines.join("\n").trim().to_owned();
     (!message.is_empty()).then_some(message)
@@ -459,7 +462,9 @@ mod tests {
         fs::write(tmp.path().join("MERGE_MSG"), text).unwrap();
         assert_eq!(merge_message(&at).as_deref(), Some("Merge branch 'x'\n\nWhy."));
         at.disk = Disk::Server("p1".into());
+        let opened = preflight::OPENED.get();
         assert_eq!(merge_message(&at), None, "a folder of that name here is another one");
+        assert_eq!(preflight::OPENED.get(), opened, "a path from a server was opened");
     }
 
     #[test]
