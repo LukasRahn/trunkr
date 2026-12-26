@@ -525,15 +525,15 @@ pub const REATTACH_MARKER: &str = "[Trunkr] Re-attached";
 /// attaches, after `has-session` said which (echoed as two words, so the command line itself never
 /// holds the marker). A session that still runs under the app's former name is the pane's while
 /// there is none under the new one. Without tmux the host gets a plain login shell and a warning.
-/// It holds no single quote, so the outer quoting cannot break. `None` for an invalid id: the pane
-/// connects plainly.
+/// tmux is looked for in [`PROGRAM_FOLDERS`] too. The command holds no single quote, so the outer
+/// quoting cannot break. `None` for an invalid id: the pane connects plainly.
 pub fn keep_alive_command(session_id: &str) -> Option<String> {
     if !is_valid_session_id(session_id) {
         return None;
     }
     Some(format!(
         concat!(
-            "sh -c 'command -v tmux >/dev/null 2>&1 && ",
+            "sh -c 'PATH=$PATH:{folders}; command -v tmux >/dev/null 2>&1 && ",
             "{{ s={new}{id}; tmux has-session -t $s 2>/dev/null || ",
             "{{ tmux has-session -t {former}{id} 2>/dev/null && s={former}{id}; }}; ",
             "tmux has-session -t $s 2>/dev/null && ",
@@ -542,6 +542,7 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
             " || {{ echo \"[Trunkr] tmux not found on this server: this terminal is not kept.\"; ",
             "exec \"${{SHELL:-sh}}\" -l; }}'"
         ),
+        folders = PROGRAM_FOLDERS,
         new = TMUX_PREFIX,
         former = OLD_TMUX_PREFIX,
         id = session_id
@@ -1667,7 +1668,7 @@ mod profile_tests {
     #[test]
     fn the_keep_alive_wrapper_is_exactly_this_one_liner() {
         let want = concat!(
-            "sh -c 'command -v tmux >/dev/null 2>&1 && ",
+            "sh -c 'PATH=$PATH:<folders>; command -v tmux >/dev/null 2>&1 && ",
             "{ s=<session>; tmux has-session -t $s 2>/dev/null || ",
             "{ tmux has-session -t <former> 2>/dev/null && s=<former>; }; ",
             "tmux has-session -t $s 2>/dev/null && ",
@@ -1676,6 +1677,7 @@ mod profile_tests {
             " || { echo \"[Trunkr] tmux not found on this server: this terminal is not kept.\"; ",
             "exec \"${SHELL:-sh}\" -l; }'"
         )
+        .replace("<folders>", PROGRAM_FOLDERS)
         .replace("<session>", &format!("{TMUX_PREFIX}abc12345"))
         .replace("<former>", &format!("{OLD_TMUX_PREFIX}abc12345"));
         let cmd = keep_alive_command("abc12345").unwrap();
