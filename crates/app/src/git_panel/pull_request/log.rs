@@ -22,8 +22,8 @@ pub(super) fn bindings() -> Vec<KeyBinding> {
 
 /// The height of a line.
 const LINE: f32 = 18.0;
-/// Below this width the head leaves out what the keyboard does too.
-const ROOM_FOR_COPY: f32 = 520.0;
+/// Below this width the head leaves out what the keyboard does too, and what the list beside it says.
+const ROOM_FOR_ALL: f32 = 520.0;
 
 /// What the document asks of the panel.
 pub(in crate::git_panel) enum LogOut {
@@ -198,7 +198,8 @@ impl LogDoc {
             Button::new(id, label).size(Size::Compact).disabled(!on)
         };
         let there = self.read.is_some();
-        let copy = (width == 0.0 || width >= ROOM_FOR_COPY).then(|| {
+        let roomy = width == 0.0 || width >= ROOM_FOR_ALL;
+        let copy = roomy.then(|| {
             press("log-copy", "Copy".into(), there).on_press(cx.listener(
                 |this, _: &Pressed, window, cx| {
                     let Some(read) = &this.read else { return };
@@ -239,9 +240,9 @@ impl LogDoc {
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
                     .child(cut_text("log-name", visible_name(&check.name)))
-                    .child(
-                        cut_text("log-about", about.join(" \u{b7} ")).text_color(hsla(t.text_dim)),
-                    ),
+                    .children(roomy.then(|| {
+                        cut_text("log-about", about.join(" \u{b7} ")).text_color(hsla(t.text_dim))
+                    })),
             )
             .children(copy)
             .child(Tip::new("log-again-tip", AGAIN, again).flex_none())
