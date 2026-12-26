@@ -596,7 +596,7 @@ mod tests {
         let place = |folder: &str| Place::here(shop_folder, folder);
         change(&view, cx, |ws, window, cx| {
             ws.show_empty(place(fix), window, cx);
-            ws.begin_rename_tab(1, window, cx);
+            ws.open_picker(&Default::default(), window, cx);
         });
         runs(&view, fix, cx);
         change(&view, cx, |ws, window, cx| {

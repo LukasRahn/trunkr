@@ -247,6 +247,8 @@ pub(super) struct SettingsPanel {
     shown_start: String,
     /// The action whose row records a new chord, while one does.
     recording: Option<KeyAction>,
+    /// The user's own shortcuts from before Reset all, for its Undo.
+    chords_before: Option<Value>,
     /// Search (#581): the field on top of the nav, and the row a pick goes to once it is drawn.
     search: Entity<TextField>,
     reveal: Option<&'static str>,
@@ -394,6 +396,7 @@ impl SettingsPanel {
             start_command,
             shown_start,
             recording: None,
+            chords_before: None,
             search,
             reveal: None,
             keystore: keystore::available(cx),
