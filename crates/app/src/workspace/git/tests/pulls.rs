@@ -212,6 +212,9 @@ fn a_pull_request_is_made_for_the_branch_it_was_asked_for(cx: &mut TestAppContex
     let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
     cx.update(|window, cx| {
         window.dispatch_keystroke(gpui::Keystroke::parse(enter).unwrap(), cx);
+    });
+    // The push has begun, and nothing of it has run yet.
+    cx.update(|window, cx| {
         view.update(cx, |ws, cx| {
             ws.select_tab_of(2, window, cx);
             let context = ws.side_context(SideTab::Git);
