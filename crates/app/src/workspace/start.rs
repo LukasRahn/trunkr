@@ -452,7 +452,9 @@ mod tests {
             alpha["rootCwd"] = json!(dir.path());
             alpha["tree"] = json!({"type": "leaf", "id": layout::leaf_id(pane),
                 "cwd": dir.path().join("2")});
+            view.update(cx, |ws, cx| ws.refresh_missing(cx));
         });
+        cx.run_until_parked();
         let had = |pane: PaneId, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let ws = view.read(cx);

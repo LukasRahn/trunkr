@@ -484,8 +484,8 @@ mod tests {
     #[test]
     fn edit_appends_new_keys_in_spread_order() {
         let out = edit(&cfg(vec![ws("a", 1)]), "a", Some("npm test"), Some("pwsh"));
-        let want = with(ws("a", 1), "name", json!("N"));
-        let want = with(with(want, "startCommand", json!("npm test")), "shell", json!("pwsh"));
+        let want =
+            with(with(ws("a", 1), "startCommand", json!("npm test")), "shell", json!("pwsh"));
         same(&list(&out)[0], &want);
     }
 

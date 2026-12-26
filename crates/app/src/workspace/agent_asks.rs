@@ -5549,8 +5549,8 @@ pub(super) mod tests {
             (ws.tab_label(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
-        // A title the user typed is the name of a pane alone in there; beside another one the card
-        // says both.
+        // A title the user typed is the name of a pane alone in there, which keeps it beside another
+        // one. Called differently, the card says both.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
         let from = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx))
@@ -5560,6 +5560,8 @@ pub(super) mod tests {
             let beside = trunkr_core::layout::Dir::Row;
             assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()))
         });
+        assert_eq!(from(cx), ("From Backend".into(), None));
+        change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_by(1, "Fix login", "user", None)));
         assert_eq!(from(cx), ("From Fix login".into(), Some("in Backend".into())));
     }
 
@@ -6033,6 +6035,13 @@ pub(super) mod tests {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, data.path());
         super::super::ssh_exit::wait_until_ended(&view, cx);
+        // Its shell runs, as that of any agent does.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.ssh_panes.clear();
+                ws.panes.values_mut().for_each(|pane| pane.refusal = None);
+            })
+        });
         let unsent = |typed: &str, cx: &mut VisualTestContext| {
             claude_shows(&view, 1, typed, cx);
             cx.update(|_, cx| {
