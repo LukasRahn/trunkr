@@ -2467,7 +2467,11 @@ impl Render for TerminalView {
                         p.width = bounds.size.width;
                         placement.set(p);
                         let settling = p.wanted.is_some();
-                        let frame = terminal.frame();
+                        let mut frame = terminal.frame();
+                        // Nobody types where the program has ended.
+                        if terminal.exit_code().is_some() {
+                            frame.cursor = None;
+                        }
                         // A cursor that moved starts its blink over, shown.
                         let at = frame.cursor.map(|c| (c.col, c.row));
                         let mut b = blink.get();

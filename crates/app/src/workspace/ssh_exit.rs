@@ -310,18 +310,33 @@ pub(super) fn render_ssh_ended(
             })
             .into_any_element()
     });
+    let said = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .max_w(px(480.0))
+        .text_center()
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.text)).child(look.message))
+        .when_some(look.detail, |d, detail| {
+            d.child(
+                div()
+                    .font_family(trunkr_ui::term_font())
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .line_height(relative(1.5))
+                    .text_color(hsla(t.text_dim))
+                    .child(detail),
+            )
+        });
     let overlay = div()
         .id(("ssh-ended", id))
         .absolute()
         .inset_0()
         .flex()
-        .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(tokens::SPACE_LG))
-        .p(px(tokens::SPACE_XL))
-        // What the pane showed last stays readable under a question, an empty one's cursor not.
-        .bg(hsla(if any { t.bg.with_alpha(0.94) } else { t.bg }))
+        // What the pane showed last stays readable round a question, an empty one's cursor not.
+        .bg(hsla(if any { t.bg.with_alpha(0.4) } else { t.bg }))
         .text_size(px(tokens::UI_FONT_MD))
         // The screen under it takes no clicks while it shows.
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -330,36 +345,22 @@ pub(super) fn render_ssh_ended(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(tokens::SPACE_SM))
-                .max_w(px(480.0))
-                .text_center()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.text))
-                        .child(look.message),
-                )
-                .when_some(look.detail, |d, detail| {
+                .gap(px(tokens::SPACE_LG))
+                .p(px(tokens::SPACE_XL))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                .bg(hsla(t.bg))
+                .child(said)
+                .when(any, |d| {
                     d.child(
                         div()
-                            .font_family(trunkr_ui::term_font())
-                            .text_size(px(tokens::UI_FONT_XS))
-                            .line_height(relative(1.5))
-                            .text_color(hsla(t.text_dim))
-                            .child(detail),
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap(px(tokens::SPACE_SM))
+                            .children(buttons),
                     )
                 }),
-        )
-        .when(any, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(tokens::SPACE_SM))
-                    .children(buttons),
-            )
-        });
+        );
     trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
 }
 
