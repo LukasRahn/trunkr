@@ -62,16 +62,15 @@ fn page(cat: Cat) -> Hit {
     Hit { cat: Some(cat), row: None, label: cat.label(), place: cat.description().into() }
 }
 
-/// What `query` finds among the pages listed now: pages by name and line, then rows by label, line and
-/// ⓘ, then shortcuts by name and agent tools by either name and what they do.
+/// What `query` finds among the pages listed now: pages by their name, then rows by label, line and
+/// ⓘ, then shortcuts by name and agent tools by either name and what they do. Last the pages that
+/// only say it under their name: the setting itself is what was looked for.
 pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
     let cats = SettingsPanel::cats(cx);
     let listed = |page: &str| cats.iter().copied().find(|c| c.label() == page);
-    let mut hits: Vec<Hit> = cats
-        .iter()
-        .filter(|c| index::matches(query, &[c.label(), c.description()]))
-        .map(|&cat| page(cat))
-        .collect();
+    let (named, others): (Vec<Cat>, Vec<Cat>) =
+        cats.iter().partition(|cat| index::matches(query, &[cat.label()]));
+    let mut hits: Vec<Hit> = named.into_iter().map(page).collect();
     for r in index::search(query) {
         if !row_shown(r.id, cx) {
             continue;
@@ -126,6 +125,9 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
             place: "Agent tools".into(),
         }));
     }
+    let says =
+        |cat: &Cat| index::matches(query, &[cat.description(), index::page_words(cat.label())]);
+    hits.extend(others.into_iter().filter(says).map(page));
     hits
 }
 
@@ -192,6 +194,32 @@ impl SettingsPanel {
         self.show_at(cat, hit.row, cx);
     }
 
+    /// The hit Enter goes to: the first, or the one the arrows went to.
+    pub(super) fn marked_hit(&self, cx: &App) -> Option<Hit> {
+        let mut found = hits(&self.search.read(cx).text(cx), cx);
+        (self.hit < found.len()).then(|| found.swap_remove(self.hit))
+    }
+
+    /// The arrows in the search move the mark among what it found.
+    pub(super) fn mark_hit(&mut self, down: bool, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).text(cx);
+        if query.trim().is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        let last = hits(&query, cx).len().saturating_sub(1);
+        self.hit = if down { (self.hit + 1).min(last) } else { self.hit.saturating_sub(1) };
+        // The search stands before them.
+        self.nav_scroll.scroll_to_item(self.hit + 1);
+        cx.notify();
+    }
+
+    /// Something is searched for, and nothing here is called so.
+    pub(super) fn finds_nothing(&self, cx: &App) -> bool {
+        let query = self.search.read(cx).text(cx);
+        !query.trim().is_empty() && hits(&query, cx).is_empty()
+    }
+
     /// Row `id` was drawn on the page now shown: into view, with what it belongs to above it, lit for a
     /// moment. A section's heading (`sec-…`) goes to the page's top, unlit.
     pub(super) fn reveal_row(
@@ -249,6 +277,7 @@ impl SettingsPanel {
             .enumerate()
             .map(|(i, hit)| {
                 let (label, place) = (hit.label, hit.place.clone());
+                let marked = i == self.hit;
                 let item = div()
                     .id(("set-hit", i))
                     .debug_selector(move || format!("set-hit-{i}"))
@@ -258,6 +287,8 @@ impl SettingsPanel {
                     .gap(px(2.0))
                     .p(px(tokens::SPACE_SM))
                     .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                    // Marked as the page that is open is.
+                    .when(marked, |d| d.bg(hsla(t.bg_active)))
                     .child(
                         trunkr_ui::cut_text(("set-hit-name", i), label)
                             .text_size(px(tokens::UI_FONT_MD))
@@ -268,7 +299,10 @@ impl SettingsPanel {
                             .text_size(px(tokens::UI_FONT_XS))
                             .text_color(hsla(t.text_dim)),
                     );
-                let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
+                let look = match marked {
+                    true => HoverLook::default(),
+                    false => HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text),
+                };
                 let go = cx.listener(move |this, _, _, cx| this.go(hit.clone(), cx));
                 hovering(("set-hit-look", i), item, look)
                     .on_press(tokens::RADIUS_SM, go)

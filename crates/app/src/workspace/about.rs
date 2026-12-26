@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, Focusable, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Context, Entity, Focusable, Window, div, prelude::*, px};
 use trunkr_core::chrome::tokens;
 use trunkr_core::flags::Flags;
 use trunkr_core::workspace_about::{self, MAX_BYTES};
@@ -17,10 +17,9 @@ use trunkr_ui::{
 use super::{Message, Workspace};
 use crate::config::AppConfig;
 
-/// The dialog's content: the field, and under it what is wrong with the text or a faint hint.
+/// The dialog's content: the field, and under it a faint hint while it says nothing itself.
 pub(super) struct AboutForm {
     area: Entity<TextArea>,
-    error: Option<SharedString>,
     /// The About's version when the dialog opened: an agent's update since then is said once
     /// before Save writes over it.
     opened: String,
@@ -35,19 +34,17 @@ const CHANGED_MEANWHILE: &str = "An agent changed it meanwhile: Save again to re
 impl Render for AboutForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let (line, colour) = match &self.error {
-            Some(error) => (error.clone(), t.danger),
-            None if crate::sync::shown(cx).is_some() => ("Synced".into(), t.text_faint),
-            None => (SharedString::default(), t.text_faint),
-        };
-        div().flex().flex_col().child(div().mb(px(8.0)).child(self.area.clone())).child(
+        let refused = self.area.read(cx).refused().is_some();
+        let synced = crate::sync::shown(cx).map(|_| "Synced");
+        let hint = (!refused).then(|| {
             div()
-                .mb(px(12.0))
                 .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
                 .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(colour))
-                .child(line),
-        )
+                .text_color(hsla(t.text_faint))
+                .children(synced)
+        });
+        let form = div().flex().flex_col().gap(px(tokens::SPACE_XS)).mb(px(tokens::SPACE_MD));
+        form.child(self.area.clone()).children(hint)
     }
 }
 
@@ -119,7 +116,7 @@ pub(super) fn ask_about(id: &str, window: &mut Window, cx: &mut App) -> Option<E
         area.set_placeholder("What this project is, where its data lives\u{2026}".into(), cx);
         area
     });
-    let form = cx.new(|_| AboutForm { area, error: None, opened, warned: false, initial: current });
+    let form = cx.new(|_| AboutForm { area, opened, warned: false, initial: current });
     show(id, name, form.clone(), window, cx);
     Some(form)
 }
@@ -140,16 +137,10 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
             unsaid && now.as_deref().unwrap_or_default() != workspace_about::normalize(&text)
         };
         let problem = about_problem(&text).or(changed.then(|| CHANGED_MEANWHILE.to_owned()));
-        let ok = problem.is_none();
-        checked.update(cx, |form, cx| {
-            form.warned |= changed;
-            form.error = problem.map(Into::into);
-            cx.notify();
-        });
-        if !ok {
-            window.focus(&check_area.focus_handle(cx), cx);
-        }
-        ok
+        checked.update(cx, |form, _| form.warned |= changed);
+        let Some(problem) = problem else { return true };
+        check_area.update(cx, |area, cx| area.refuse(problem, window, cx));
+        false
     }));
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
     let mut opts = DialogOptions::new("About this project", vec![cancel, save]);
@@ -268,7 +259,7 @@ mod tests {
         let area = cx.update(|_, cx| form.read(cx).area.clone());
         cx.update(|_, cx| area.update(cx, |a, cx| a.set_text("Mine.", cx)));
         click(cx, "button:dialog-choice-1");
-        let error = cx.update(|_, cx| form.read(cx).error.clone());
+        let error = cx.update(|_, cx| form.read(cx).area.read(cx).refused().map(str::to_owned));
         assert_eq!(error.as_deref(), Some(CHANGED_MEANWHILE));
         assert_eq!(about(cx).as_deref(), Some("Agent's."), "not written over yet");
         click(cx, "button:dialog-choice-1");

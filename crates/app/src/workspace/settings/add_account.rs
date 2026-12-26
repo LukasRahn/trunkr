@@ -9,11 +9,11 @@ use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::tokens;
 use trunkr_pulse::accounts::account_key;
 use trunkr_ui::{
-    CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, Problem, TextField, TextFieldOptions,
-    chrome, hsla, open_dialog_handle, segmented,
+    CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, TextField, TextFieldOptions, chrome,
+    hsla, open_dialog_handle, segmented,
 };
 
-use super::account_store::{add_account, set_entry};
+use super::account_store::{accounts, add_account, check_name, set_entry};
 use super::agents::AgentsPage;
 
 /// What the button that adds says: for a login, and for an API key, which needs no tab.
@@ -27,7 +27,6 @@ pub(super) struct AddAccountForm {
     api_key: bool,
     /// An API key steps in at a limit too: it costs money, so only with this tick.
     when_full: bool,
-    problem: Problem,
     /// A key could be kept: this device has secure storage.
     keystore: bool,
     /// The account the dialog added: its id, its name, and whether it is a login.
@@ -49,7 +48,6 @@ impl AddAccountForm {
             key: field("sk-ant-\u{2026}", true, cx),
             api_key: false,
             when_full: false,
-            problem: Problem::default(),
             keystore: super::keystore::available(cx),
             added: None,
             card: None,
@@ -75,7 +73,6 @@ impl AddAccountForm {
         if api_key {
             window.focus(&self.key.focus_handle(cx), cx);
         }
-        self.problem.clear();
         if let Some(card) = &self.card {
             card.relabel(1, if api_key { ADD } else { SIGN_IN }, cx);
         }
@@ -133,9 +130,12 @@ impl Render for AddAccountForm {
                     .child(div().ml(px(-12.0)).child(full))
             })
             .child(
-                div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(note),
+                div()
+                    .mb(px(tokens::SPACE_MD))
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_faint))
+                    .child(note),
             )
-            .child(self.problem.line(&t))
     }
 }
 
@@ -152,14 +152,11 @@ pub(super) fn ask(
     let mut add = Choice::new(SIGN_IN, ChoiceKind::Primary, true);
     add.validate = Some(Rc::new(move |window: &mut Window, cx: &mut App| {
         let Err(why) = check.update(cx, |form, cx| form.add(cx)) else { return true };
-        // The field that wants it: an empty key, else the name.
-        let field = check.update(cx, |form, cx| {
-            form.problem.set(why);
-            cx.notify();
-            let key_missing = form.api_key && form.key.read(cx).text(cx).trim().is_empty();
-            if key_missing { form.key.focus_handle(cx) } else { form.name.focus_handle(cx) }
-        });
-        window.focus(&field, cx);
+        // The field it is about: the name, unless that is fine and the key is not.
+        let form = check.read(cx);
+        let named = check_name(&form.name.read(cx).text(cx), &accounts(form.def.id, cx)).is_ok();
+        let field = if named && form.api_key { &form.key } else { &form.name }.clone();
+        field.update(cx, |field, cx| field.refuse(why, window, cx));
         false
     }));
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
@@ -187,7 +184,6 @@ pub(super) fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::settings::account_store::accounts;
     use crate::workspace::settings::tests::agents_page;
 
     /// Enter with an API key left empty keeps the dialog open with the reason, adds nothing, and
@@ -215,7 +211,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let f = form.read(cx);
-            assert!(f.problem.is_set(), "no reason shown");
+            assert_eq!(f.key.read(cx).refused(), Some("Enter the API key"));
             assert!(f.added.is_none(), "added without a key");
             assert!(accounts("claude", cx).is_empty(), "the config has the account");
             assert!(f.key.focus_handle(cx).is_focused(window), "the cursor is not in the key");

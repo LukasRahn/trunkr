@@ -56,7 +56,7 @@ pub struct McpCatalog {
     /// The last look brought no list that reads.
     pub failed: bool,
     /// What the catalog's runners need and this computer lacks, by its name for the user
-    /// ("Node.js"): looked for on the app's `PATH`, so a hint, not a verdict.
+    /// ("Node.js"): looked for where a pane finds its programs, so a hint, not a verdict.
     pub missing: Vec<&'static str>,
 }
 
@@ -64,7 +64,7 @@ impl Global for McpCatalog {}
 
 /// The catalog's runners this computer lacks ([`McpCatalog::missing`]).
 fn missing() -> Vec<&'static str> {
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = crate::agents::search_path();
     let found = |cmd: &str| library::program_path(cmd, &path, cfg!(windows), Path::is_file);
     RUNNERS.into_iter().filter(|cmd| found(cmd).is_none()).filter_map(library::needs).collect()
 }
@@ -115,8 +115,12 @@ pub fn open(cx: &mut App) {
 }
 
 /// The runners this computer lacks, looked for on a thread of its own: a dead share on PATH
-/// would hold the window up.
-fn look_for_runners(cx: &mut App) {
+/// would hold the window up. Again at each Test and whenever the Library opens: the user may have
+/// just installed one.
+pub fn look_for_runners(cx: &mut App) {
+    if !cx.has_global::<McpCatalog>() {
+        return;
+    }
     let (tx, rx) = async_channel::bounded(1);
     let look = move || drop(tx.send_blocking(missing()));
     if cfg!(test) {
@@ -448,6 +452,7 @@ pub fn ask_addresses(cx: &mut App) {
 /// would do it, and asked for its tools, on a thread of its own, and the row says what came of it.
 /// One test of a server at a time.
 pub fn test(cx: &mut App, server: &Server) {
+    look_for_runners(cx);
     let (open, sign_ins) = (opener(cx), mcp_sign_in::sign_ins(cx));
     let data = crate::config::data_dir(cx).unwrap_or_else(std::env::temp_dir);
     let server = server.clone();
@@ -576,12 +581,9 @@ fn test_program(server: &Server, data: &Path, open: &dyn Fn(&str) -> Option<Stri
     else {
         return Verdict::Failed(probe::one_line(&told.text));
     };
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = crate::agents::search_path();
     let Some(program) = library::program_path(&command, &path, cfg!(windows), Path::is_file) else {
-        return Verdict::Failed(match library::needs(&command) {
-            Some(needs) => format!("{command} was not found: it needs {needs}"),
-            None => format!("{command} was not found"),
-        });
+        return Verdict::Failed(probe::not_found(&command));
     };
     // The account's key first, so that one the user entered for the server stays.
     let kept_back = listed.then(|| (library::ACCOUNT_KEY.to_owned(), None));
@@ -590,11 +592,14 @@ fn test_program(server: &Server, data: &Path, open: &dyn Fn(&str) -> Option<Stri
     // Never the way into a Trunkr this app was started from, of either name.
     let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
     env.extend(ways_in.map(|key| (key.to_owned(), None)));
+    if !env.iter().any(|(key, _)| key == "PATH") {
+        env.push(("PATH".to_owned(), Some(path)));
+    }
     let home = || trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
     let cwd = folder.map_or_else(home, PathBuf::from);
     let running = match spawn(&Launch { program, args }, &cwd, &env) {
         Ok(running) => running,
-        Err(e) => return Verdict::Failed(format!("Did not start: {e}")),
+        Err(e) => return Verdict::no_start(&command, &e),
     };
     running.send(probe::initialize());
     let until = Instant::now() + Duration::from_secs(PROBE_SECS);
@@ -837,7 +842,7 @@ mod tests {
         }
         assert_eq!(
             test_program(&missing, Path::new(""), &open).line(),
-            "npx-that-is-not-here was not found"
+            "Program not found: npx-that-is-not-here"
         );
         // A key that cannot be opened starts nothing.
         let sealed = test_program(&scripted("exit 0", true), Path::new(""), &|_| None).line();

@@ -23,14 +23,15 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_config::paths::home_dir;
 use trunkr_core::agent_tools::{
     ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, GET_CONTEXT,
-    HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE,
-    Outcome, PAGE_PICTURE, PLUGIN_DIR, PaneAsk, READ_OUTPUT, READ_PAGE, RUN_IN_PANE, SEND_TO_PANE,
-    SSH_RUN, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH,
-    TOOLS_ON, UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg,
-    close_tab_arg, create_workspace_args, forward_name_arg, hand_off_args, is_tool, open_file_args,
-    open_folder_path, open_url_arg, page_pane_arg, pane_name_arg, plugin_files, read_output_lines,
-    replace_arg, run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args,
-    ssh_test_args, wait_for_pane_args, with_earlier, workspace_name_arg,
+    HAND_OFF, InCodex, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL,
+    OPEN_WORKSPACE, Outcome, PAGE_PICTURE, PLUGIN_DIR, PaneAsk, READ_OUTPUT, READ_PAGE,
+    RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER,
+    SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args,
+    close_pane_arg, close_tab_arg, codex_config_state, codex_config_without, create_workspace_args,
+    forward_name_arg, hand_off_args, is_tool, open_file_args, open_folder_path, open_url_arg,
+    page_pane_arg, pane_name_arg, plugin_files, read_output_lines, replace_arg, run_in_pane_args,
+    run_on_server_args, send_to_pane_args, ssh_run_args, ssh_test_args, wait_for_pane_args,
+    with_earlier, workspace_name_arg,
 };
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
@@ -652,10 +653,11 @@ pub fn codex_has_tools() -> bool {
         .is_some_and(|(text, helper)| trunkr_core::agent_tools::codex_config_has(&text, helper))
 }
 
-/// Whether Codex's config still names Trunkr's server from before the rename, which starts the
-/// app that was here then.
-pub fn codex_uses_former() -> bool {
-    codex_text().is_some_and(|text| trunkr_core::agent_tools::codex_config_is_former(&text))
+/// How Trunkr's tools stand in Codex's config; no file counts as without them.
+pub fn codex_tools() -> InCodex {
+    let helper = app_helper();
+    let helper = helper.as_deref().and_then(Path::to_str).unwrap_or_default();
+    codex_text().map_or(InCodex::Missing, |text| codex_config_state(&text, helper))
 }
 
 fn codex_text() -> Option<String> {
@@ -689,6 +691,12 @@ pub fn add_tools_to_codex() -> Result<CodexWritten, String> {
     let helper = helper.to_str().ok_or("The helper's path is not plain text.")?;
     let file = codex_config_path().ok_or("No home folder to find Codex's config in.")?;
     Ok(CodexWritten { changed: write_codex(&file, helper)?, file })
+}
+
+/// Trunkr's server taken out of Codex's config again, on the user's click.
+pub fn remove_tools_from_codex() -> Result<bool, String> {
+    let file = codex_config_path().ok_or("No home folder to find Codex's config in.")?;
+    crate::agent_files::rewrite(&file, "Codex's config.toml", codex_config_without)
 }
 
 /// [`add_tools_to_codex`] for the config at `path`, with `helper` as the server's program; whether

@@ -162,6 +162,64 @@ impl fmt::Display for Problem {
     }
 }
 
+impl Problem {
+    /// It as Settings says it, in a sentence, the key as the file has it in brackets after it.
+    /// `PROBLEMS.txt` and an agent get the line itself, which says by how much.
+    pub fn in_words(&self) -> String {
+        let line = self.0.as_str();
+        if let Some(place) = line.strip_prefix("not JSON at ") {
+            return format!("There is a typing mistake at {place}");
+        }
+        let Some((path, why)) = line.split_once(": ") else { return upper_first(line) };
+        // A pair of colours: in the window's own, or on a part's fill.
+        let pair =
+            path.split_once(" on ").or_else(|| Some((why.split_once(" on it is ")?.0, path)));
+        if let Some((word, place)) = pair {
+            let (says, on) = (word_name(word), place_name(place));
+            return format!("{says} is hardly readable on {on} ({word} on {place})");
+        }
+        if why.ends_with("takes no transparency") {
+            return format!("This colour cannot be see-through ({path})");
+        }
+        format!("{} ({path})", upper_first(why))
+    }
+}
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// What a colour for words is of, at the start of a sentence.
+fn word_name(key: &str) -> &'static str {
+    match key.strip_prefix("chrome.").unwrap_or(key) {
+        "textDim" => "The quieter text",
+        "textFaint" => "The faintest text",
+        "warning" => "The colour of warnings",
+        "danger" => "The colour of errors",
+        "accentContrast" => "A button's text",
+        _ => "The text",
+    }
+}
+
+/// Where the words of a colour stand.
+fn place_name(key: &str) -> &'static str {
+    let key = key.split_once('[').map_or(key, |(key, _)| key);
+    match key.strip_suffix(".gradient").unwrap_or(key) {
+        "chrome.bgElev" => "cards and dialogs",
+        "chrome.bgActive" => "a chosen row",
+        "chrome.ground" | "style.ground" => "the ground behind the panes",
+        "chrome.accent" => "the accent colour",
+        "chrome.danger" => "the colour of errors",
+        "style.titleBar" => "the title bar",
+        "style.sidebar" => "the sidebar",
+        "style.tab" => "the tabs",
+        "style.activeTab" => "the open tab",
+        "style.paneHeader" => "the pane headers",
+        _ => "the background",
+    }
+}
+
 /// A theme file as read: refused with the first problem, or good; a key the app does not know
 /// warns but refuses nothing, so a theme for a newer version still loads.
 #[derive(Debug)]
@@ -847,6 +905,35 @@ mod tests {
         assert!(problem.starts_with("base: \"xxx") && problem.contains("…"), "{problem}");
         let short = parse("x", r##"{"chrome":{"bg":"#12"}}"##).theme.unwrap_err().0;
         assert_eq!(short, r##"chrome.bg: "#12" is not a colour"##);
+    }
+
+    /// Settings says a file's mistake in a sentence, with the key as it stands in the file.
+    #[test]
+    fn a_mistake_is_said_in_words() {
+        let words = |t: &str| parse("x", t).theme.unwrap_err().in_words();
+        assert_eq!(words("{\n\"base\": \n"), "There is a typing mistake at line 3, column 0");
+        assert_eq!(words("[]"), "A theme file is one JSON object");
+        assert_eq!(
+            words(r##"{"chrome":{"text":"#1e1e1e","bg":"#202020"}}"##),
+            "The text is hardly readable on the background (chrome.text on chrome.bg)"
+        );
+        assert_eq!(
+            words(r##"{"style":{"titleBar":"#f0f0f0"}}"##),
+            "The text is hardly readable on the title bar (chrome.text on style.titleBar)"
+        );
+        assert_eq!(
+            words(r##"{"style":{"sidebar":{"gradient":["#101010","#f0f0f0"]}}}"##),
+            "The text is hardly readable on the sidebar (chrome.text on style.sidebar.gradient[1])"
+        );
+        assert_eq!(
+            words(r##"{"chrome":{"accent":"red"}}"##),
+            "\"red\" is not a colour (chrome.accent)"
+        );
+        assert_eq!(
+            words(r##"{"chrome":{"bgElev":"#1a1a1a80"}}"##),
+            "This colour cannot be see-through (chrome.bgElev)"
+        );
+        assert_eq!(words(r#"{"base":"neon"}"#), "\"neon\" is not one of the ten themes (base)");
     }
 
     /// #1181: WHEN a colour is refused for its transparency THEN the line says so.

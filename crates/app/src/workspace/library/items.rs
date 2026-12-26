@@ -8,9 +8,7 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Installed, Item, Kind, github_page, plainly};
 use trunkr_core::library_scope::Scope;
@@ -20,7 +18,7 @@ use trunkr_ui::{
 };
 
 use super::scope::{Place, ScopePick};
-use super::{code_box, dim, error_line, faint, field_label, page_link, tagged};
+use super::{code_box, dim, faint, field_label, page_link, tagged};
 use crate::library_items as lib;
 
 /// "3 files, 12 KB".
@@ -59,7 +57,6 @@ struct InstallItem {
     scope: Entity<ScopePick>,
     /// "Details" was opened.
     open: bool,
-    error: Option<SharedString>,
 }
 
 impl InstallItem {
@@ -120,7 +117,6 @@ impl Render for InstallItem {
             .child(runs_code(&t))
             .child(more)
             .children(self.open.then(|| self.details(&t)))
-            .children(error_line(self.error.clone(), &t))
     }
 }
 
@@ -269,27 +265,22 @@ pub(super) fn ask_install(
     let title = format!("Install {}", item.name);
     let job = item.clone();
     let scope = ScopePick::new(scope, Some(item.kind), places, cx);
-    let form = cx.new(|_| InstallItem { item, scope, open: false, error: None });
+    let form = cx.new(|_| InstallItem { item, scope: scope.clone(), open: false });
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
     let mut install = Choice::new("Install", ChoiceKind::Primary, true);
-    let check = form.clone();
+    let pick = scope.clone();
     install.validate = Some(Rc::new(move |_: &mut Window, cx: &mut App| {
-        let why = check.read(cx).scope.read(cx).problem(cx);
-        check.update(cx, |form, cx| {
-            form.error = why.map(SharedString::from);
-            cx.notify();
-        });
-        why.is_none()
+        pick.update(cx, |pick, cx| pick.chosen(cx)).is_some()
     }));
     let mut opts = DialogOptions::new(title, vec![cancel, install]);
-    opts.content = Some(form.clone().into());
+    opts.content = Some(form.into());
     opts.close_button = true;
     // It is read before it is installed: a second Enter closes it.
     opts.focus = 0;
     opts.width = 480.0;
     open_dialog(window, cx, opts, move |install, _, cx| {
         if install {
-            let scope = form.read(cx).scope.read(cx).scope.clone();
+            let scope = scope.read(cx).scope.clone();
             lib::install(cx, &job, scope);
         }
     });

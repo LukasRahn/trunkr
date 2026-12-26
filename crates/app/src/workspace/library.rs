@@ -22,9 +22,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
-    Action, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    actions, div, prelude::*, px,
+    Action, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontFeatures,
+    FontWeight, KeyDownEvent, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity,
+    Window, actions, div, prelude::*, px,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -32,7 +32,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::home::NavKey;
 use trunkr_core::library_items::{Installed, Item, Kind};
-use trunkr_core::library_scope::Scope;
+use trunkr_core::library_scope::{ForProjects, Scope};
 use trunkr_core::mcp_import::{merged, own_entries};
 use trunkr_core::mcp_library::{Entry, Server};
 use trunkr_core::mcp_registry;
@@ -291,6 +291,7 @@ impl LibraryPage {
             self.go(part, cx);
         }
         self.follow_stock(cx);
+        app::look_for_runners(cx);
         self.look(cx);
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
@@ -437,7 +438,7 @@ impl LibraryPage {
     // What a click asks for, wherever it is.
 
     fn ask_server(&self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        dialogs::ask_install(entry, self.places(cx), window, cx);
+        dialogs::ask_install(entry, self.start_scope(cx), self.places(cx), window, cx);
     }
 
     fn ask_item(&self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,7 +447,7 @@ impl LibraryPage {
             return items::ask_update(item, had.clone(), window, cx);
         }
         // Installed already (its files are gone): it stays for whom it was.
-        let scope = had.map(|i| i.scope).unwrap_or_default();
+        let scope = had.map_or_else(|| self.start_scope(cx), |i| i.scope);
         items::ask_install(item, scope, self.places(cx), window, cx);
     }
 
@@ -471,7 +472,7 @@ impl LibraryPage {
     }
 
     fn ask_custom(&self, window: &mut Window, cx: &mut Context<Self>) {
-        dialogs::ask_custom(self.places(cx), window, cx);
+        dialogs::ask_custom(self.start_scope(cx), self.places(cx), window, cx);
     }
 
     fn ask_remove(&self, mine: &Mine, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +488,13 @@ impl LibraryPage {
                 }
             }
         }
+    }
+
+    /// Whom an install is for to begin with: the project the Library was opened for, else everybody.
+    fn start_scope(&self, cx: &App) -> Scope {
+        let project = self.project_place(cx);
+        let only = |place: Place| ForProjects::Only(place.ids.into_iter().collect());
+        Scope { projects: project.map_or_else(Default::default, only), ..Scope::default() }
     }
 
     /// The project the entries are ticked for, while it is there.
@@ -654,8 +662,8 @@ impl LibraryPage {
     }
 
     /// The parts: Installed with how many there are, the others with how many of theirs a search
-    /// found, and of the registry's beside them. A list's categories stand beside them, or the
-    /// project whose entries are ticked.
+    /// found, and of the registry's beside them. A list's categories stand beside them, and the
+    /// project whose entries are ticked and which an install is for.
     fn render_parts(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let query = self.query(cx);
         let count = |part: Part| match (part, query.as_str()) {
@@ -691,7 +699,7 @@ impl LibraryPage {
                 .on_press(cx.listener(|page, _, window, cx| page.category_menu(window, cx)));
             tagged("library-category", button).relative().child(menu_anchor(Align::Right))
         });
-        let project = self.project_place(cx).filter(|_| self.part == Part::Installed);
+        let project = self.project_place(cx);
         let project = project.map(|place| self.project_chip(&place.name, t, cx));
         div()
             .flex()
@@ -700,8 +708,15 @@ impl LibraryPage {
             .justify_between()
             .gap(px(tokens::SPACE_SM))
             .child(div().flex().child(parts))
-            .children(categories)
-            .children(project)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w(px(0.0))
+                    .gap(px(tokens::SPACE_SM))
+                    .children(categories)
+                    .children(project),
+            )
     }
 
     /// Whose entries are ticked: a click shows every entry's switch again.
@@ -959,10 +974,20 @@ fn shown_page(page: &str) -> String {
     at.split('/').take(2).collect::<Vec<_>>().join("/")
 }
 
-/// "Needs Node.js" where this computer has none.
-fn lacking(needs: Option<&'static str>, missing: &[&'static str]) -> Option<String> {
-    let needs = needs.filter(|n| missing.contains(n))?;
-    Some(format!("Needs {needs}, not found here"))
+/// The program an entry `needs`, where this computer has none.
+fn lacking(needs: Option<&'static str>, missing: &[&'static str]) -> Option<&'static str> {
+    needs.filter(|n| missing.contains(n))
+}
+
+/// What a row and a card say of that.
+fn lacks_line(needs: &str) -> String {
+    format!("Needs {needs}, which is not on {}", trunkr_core::here!())
+}
+
+/// "Get uv": to its own site.
+fn get_link(tag: &str, needs: &str, t: &ChromeTheme) -> Option<AnyElement> {
+    let site = trunkr_core::mcp_library::site_of(needs)?;
+    Some(page_link(tag.to_owned(), format!("Get {needs}"), Some(site.to_owned()), t))
 }
 
 fn field_label(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
@@ -983,39 +1008,36 @@ fn shown_command(caption: &'static str, line: String, t: &ChromeTheme) -> Div {
     let shown = match address_parts(&line) {
         None => shown.child(line),
         Some((scheme, host, path)) => {
-            let (scheme, host, path) = (scheme.to_owned(), host.to_owned(), path.to_owned());
-            let long = line.chars().count() > ADDRESS;
-            let row = div()
-                .flex()
-                .whitespace_nowrap()
-                .child(div().flex_none().text_color(hsla(t.text_dim)).child(scheme))
-                .child(div().flex_none().font_weight(FontWeight::BOLD).child(host))
-                .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(path));
+            let scheme = div().flex_none().text_color(hsla(t.text_dim)).child(scheme.to_owned());
+            // A host too long for the line goes on in the next, and the path begins one of its own.
+            let long = host.len() > LONGEST;
+            let place = div().font_weight(FontWeight::BOLD).child(host.to_owned());
+            let place = if long { place.flex_1().min_w(px(0.0)) } else { place.flex_none() };
+            let path = (path != "/").then(|| cut_text("mcp-address-path", path.to_owned()));
+            let row = div().flex().child(scheme).child(place);
             match long {
-                true => shown.child(Tip::new("mcp-address", line, row)),
-                false => shown.child(row),
+                true => shown.child(row).children(path),
+                false => shown.child(row.whitespace_nowrap().children(path)),
             }
         }
     };
     div().child(field_label(caption, t)).child(shown)
 }
 
-/// How many letters of an address a dialog's line holds, and the most its host may have to stand
-/// there whole.
-const ADDRESS: usize = 56;
-const HOST: usize = 48;
+/// How many letters a host may have for a line of the dialog, and for one of the wider dialog that
+/// a longer host gets, each with room for the beginning of the path.
+const HOST: usize = 40;
+const LONGEST: usize = 60;
 
-/// An address as its scheme, its host and the rest. `None`: it is a command, or its host is too long
-/// for a line, where a cut would hide where it leads.
+/// An address as its scheme, its host and the rest; `None`: it is a command.
 fn address_parts(line: &str) -> Option<(&str, &str, &str)> {
     let scheme = ["https://", "http://"].into_iter().find(|scheme| line.starts_with(scheme))?;
     let rest = &line[scheme.len()..];
     let (host, path) = rest.split_at(rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len()));
-    (host.chars().count() <= HOST && !line.contains(char::is_whitespace))
-        .then_some((scheme, host, path))
+    (!line.contains(char::is_whitespace)).then_some((scheme, host, path))
 }
 
-/// The box around what is run or fetched.
+/// The box around what is run or fetched: letter by letter, no two drawn as one.
 fn code_box(t: &ChromeTheme) -> Div {
     div()
         .px(px(10.0))
@@ -1023,6 +1045,7 @@ fn code_box(t: &ChromeTheme) -> Div {
         .bg(hsla(t.bg))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .font_family(mono_font())
+        .font_features(FontFeatures::disable_ligatures())
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text))
 }

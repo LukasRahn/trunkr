@@ -2,11 +2,15 @@
 //! restarts the pane in place and takes its conversation along ([`super::failover`]). Adding and
 //! removing them is Settings' (#23).
 
-use gpui::{App, Context, Window};
-use trunkr_core::agents::{find, of_line};
+use std::rc::Rc;
+
+use gpui::{App, Context, SharedString, Window};
+use trunkr_core::agents::{AgentDef, find, of_line};
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::PaneId;
 use trunkr_core::own_login::{self, OWN_LOGIN};
 use trunkr_core::shell::{PaneLaunch, ShellKind};
+use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::account_key;
 use trunkr_ui::MenuItem;
 
@@ -20,6 +24,18 @@ const HOME_SETTINGS: &str = concat!(
     "Open the terminal in another folder"
 );
 
+/// What a list of accounts says beside `agent`'s account `id` of its plan ([`crate::agents::room`]):
+/// "until 21:10", "full" or "40 % left".
+pub(super) fn room_label(
+    agent: &str,
+    id: Option<&str>,
+    meter: Option<&str>,
+    cx: &App,
+) -> Option<String> {
+    let room = crate::agents::room(&account_key(agent, id), meter, cx)?;
+    Some(room.label(epoch_now_ms()))
+}
+
 impl Workspace {
     /// The account of `agent`'s pane `p` runs it under: its id, unless that names no account, or
     /// another agent's: then it runs as System. The menu's row, its list's ✓ and the restart
@@ -28,14 +44,12 @@ impl Workspace {
         p.launch.account.as_deref().filter(|id| self.launcher.account_agent(id) == Some(agent))
     }
 
-    /// How many open panes are in a conversation of `agent`'s that account `id` keeps.
-    pub(super) fn conversations_on(&self, agent: &str, id: &str) -> usize {
-        let on = |p: &&super::Pane| {
-            p.account_error.is_none()
-                && self.running_account(p, agent) == Some(id)
-                && p.agent.remembered.as_ref().is_some_and(|thread| thread.agent.name() == agent)
+    /// Whether an open pane runs on `agent`'s account `id`: it keeps that until it closes.
+    pub(super) fn open_on(&self, agent: &str, id: &str) -> bool {
+        let on = |p: &super::Pane| {
+            p.account_error.is_none() && self.running_account(p, agent) == Some(id)
         };
-        self.panes.values().filter(on).count()
+        self.panes.values().any(on)
     }
 
     /// The agent whose accounts pane `pane` picks from: the one in it, else its account's, else
@@ -96,9 +110,74 @@ impl Workspace {
         self.launcher.home_settings_win(id, folder).then(|| HOME_SETTINGS.to_owned())
     }
 
-    /// The pane's account to pick, the menu's Account: its own login and every account of its agent, the
-    /// pane's own with ✓, and the way to the accounts in Settings. A pick
-    /// restarts the pane, after a question.
+    /// The accounts a new pane of `def` can run under, its default first: the id of each, `""` for the
+    /// agent's own login, and its name. None where there is only that login.
+    pub(super) fn accounts_to_start(&self, def: &AgentDef) -> Vec<(String, String)> {
+        let accounts = self.launcher.accounts(def.id);
+        if accounts.is_empty() {
+            return accounts;
+        }
+        let default = self.launcher.default_account(def.id).unwrap_or_default();
+        let own = std::iter::once((String::new(), OWN_LOGIN.to_owned()));
+        let mut all: Vec<_> = own.chain(accounts).collect();
+        all.sort_by_key(|(id, _)| *id != default);
+        all
+    }
+
+    /// The account a new pane of `def` runs under where `picked` was picked of
+    /// [`Self::accounts_to_start`]; without a pick the default one.
+    pub(super) fn account_to_start(&self, def: &AgentDef, picked: Option<&str>) -> Option<String> {
+        match picked {
+            Some(id) => (!id.is_empty()).then(|| id.to_owned()),
+            None => self.launcher.default_account(def.id),
+        }
+    }
+
+    /// A menu's row `label` whose list, `rows`, has accounts of `agents`: it says at once what is
+    /// known of their plans, and again once that was read.
+    pub(super) fn plans_submenu(
+        &self,
+        label: impl Into<SharedString>,
+        agents: Vec<Agent>,
+        rows: impl Fn(&Self, &mut Context<Self>) -> Vec<MenuItem> + 'static,
+        cx: &mut Context<Self>,
+    ) -> MenuItem {
+        if agents.is_empty() {
+            return MenuItem::submenu(label, rows(self, cx));
+        }
+        let (this, rows) = (cx.weak_entity(), Rc::new(rows));
+        MenuItem::submenu_lazy(label, move |list, window, cx| {
+            let shown = this.update(cx, |ws, cx| rows(ws, cx));
+            list.ready(shown.unwrap_or_default(), window, cx);
+            let at = window.window_handle();
+            let _ = this.update(cx, |ws, cx| {
+                for &agent in &agents {
+                    let (list, rows) = (list.clone(), rows.clone());
+                    let then = move |ws: &mut Self, _, window: &mut Window, cx: &mut Context<_>| {
+                        let shown = rows(ws, cx);
+                        list.ready(shown, window, cx);
+                    };
+                    ws.read_plans(agent, None, at, |account, _| account.signed_in, then, cx);
+                }
+            });
+        })
+    }
+
+    /// [`Self::account_list`] as a list beside the pane's menu, on the row `label`.
+    pub(super) fn account_menu(
+        &self,
+        label: String,
+        agent: &str,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> MenuItem {
+        let agents = Agent::from_name(agent).into_iter().collect();
+        self.plans_submenu(label, agents, move |ws, cx| ws.account_list(pane, cx), cx)
+    }
+
+    /// The pane's account to pick, the menu's Account: its own login and every account of its agent,
+    /// each with what is left of its plan, the pane's own with ✓, and the way to the accounts in
+    /// Settings. A pick restarts the pane, after a question.
     pub(super) fn account_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let Some(agent) = self.accounts_agent(pane, cx) else { return Vec::new() };
         let accounts = self.launcher.accounts(agent);
@@ -109,14 +188,14 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let choices = std::iter::once((None, OWN_LOGIN.to_owned()))
             .chain(accounts.into_iter().map(|(id, name)| (Some(id), name)));
-        let now = trunkr_core::clock::epoch_now_ms();
-        let name_of = trunkr_core::agents::find(agent).map_or("the agent", |def| def.name);
+        let name_of = find(agent).map_or("the agent", |def| def.name);
+        // The limit the pane's own account met is in the others' way too.
+        let met = crate::agents::full(&account_key(agent, current.as_deref()), cx);
+        let met = met.and_then(|mark| mark.meter);
         let mut items = Vec::new();
         for (id, name) in choices {
             let is = id == current;
-            // A full one can be picked all the same.
-            let mark = crate::agents::full(&account_key(agent, id.as_deref()), cx);
-            let full = mark.map(|mark| mark.until_label(now).unwrap_or_else(|| "full".into()));
+            let left = room_label(agent, id.as_deref(), met.as_deref(), cx);
             let (label, own) = (name, id.is_none());
             let this = this.clone();
             let pick = move |window: &mut Window, cx: &mut gpui::App| {
@@ -128,8 +207,9 @@ impl Workspace {
             // A name too long for the menu ends in "\u{2026}": the tip carries it whole.
             let tip = if own { own_login::which(name_of) } else { label.clone() };
             let item = MenuItem::item(label, pick).current(is).tip(tip);
-            items.push(match full {
-                Some(full) => item.right(full),
+            // A full one can be picked all the same.
+            items.push(match left {
+                Some(left) => item.right(left),
                 None => item,
             });
         }

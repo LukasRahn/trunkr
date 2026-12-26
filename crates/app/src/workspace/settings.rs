@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::SyncShown;
 use trunkr_config::repair::Config;
+use trunkr_core::agent_tools::InCodex;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::shell::{PaneLaunch, shell_options};
 use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::text_input_actions::{Down, Up};
 use trunkr_ui::{
     HoverLook, Hovering, IconButton, IconKind, Pressed, Problem, RowKey, ScrollArea, Select,
     SelectEvent, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
@@ -63,7 +65,6 @@ pub(super) use rows::{
     section, spot, value,
 };
 pub(crate) use search::found_settings;
-use search::hits;
 #[cfg(test)]
 pub(super) use tools::seal_allow;
 pub(super) use tools::{allow_sealed, servers_trusted, trust_servers};
@@ -259,6 +260,9 @@ pub(super) struct SettingsPanel {
     chords_before: Option<Value>,
     /// Search (#581): the field on top of the nav, and the row a pick goes to once it is drawn.
     search: Entity<TextField>,
+    /// Which of its hits is marked.
+    hit: usize,
+    nav_scroll: ScrollHandle,
     reveal: Option<&'static str>,
     /// The keystore opens: API keys and SSH passwords can be stored.
     keystore: bool,
@@ -272,8 +276,8 @@ pub(super) struct SettingsPanel {
     gallery: Option<Entity<gallery_themes::GalleryThemes>>,
     /// The Trunkr account with its sign-in methods and devices (#634), made when it first shows.
     account_page: Option<Entity<super::settings_account::AccountPage>>,
-    /// Codex's config still names the app from before the rename: read when Agent tools shows.
-    codex_former: bool,
+    /// Whether Codex's config has Trunkr's tools: read when Agent tools shows, and after a click.
+    codex: InCodex,
     /// Port forwards' list and editor (#393), made when Servers first shows; the workspace keeps it
     /// while the panel is closed.
     forwards: Option<Entity<forwards::ForwardsEditor>>,
@@ -353,12 +357,15 @@ impl SettingsPanel {
                     cx.notify();
                 }
             }),
-            // Typing filters the nav; Enter goes to the first result.
+            // Typing filters the nav; Enter goes to the marked result, the first at first.
             cx.subscribe(&search, |this, _, e: &TextFieldEvent, cx| match e {
-                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Changed => {
+                    this.hit = 0;
+                    this.nav_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
                 TextFieldEvent::Submit => {
-                    let query = this.search.read(cx).text(cx).to_string();
-                    if let Some(hit) = hits(&query, cx).into_iter().next() {
+                    if let Some(hit) = this.marked_hit(cx) {
                         this.go(hit, cx);
                     }
                 }
@@ -415,6 +422,8 @@ impl SettingsPanel {
             emptied: None,
             chords_before: None,
             search,
+            hit: 0,
+            nav_scroll: ScrollHandle::new(),
             reveal: None,
             keystore: keystore::available(cx),
             _discord_status: None,
@@ -422,7 +431,7 @@ impl SettingsPanel {
             admin: None,
             gallery: None,
             account_page: None,
-            codex_former: false,
+            codex: InCodex::Missing,
             forwards: None,
             leaving: None,
             window: window.window_handle(),
@@ -565,7 +574,7 @@ impl SettingsPanel {
             self.gallery = Some(cx.new(|cx| gallery_themes::GalleryThemes::new(workspace, cx)));
         }
         if cat == Cat::Tools {
-            self.codex_former = crate::agent_tools::codex_uses_former();
+            self.codex = crate::agent_tools::codex_tools();
         }
         if cat == Cat::Account {
             match &self.account_page {
@@ -661,6 +670,7 @@ impl SettingsPanel {
         let mut nav = div()
             .id("settings-nav")
             .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
             .flex()
             .flex_col()
             .flex_none()
@@ -679,6 +689,8 @@ impl SettingsPanel {
                     this.search.update(cx, |f, cx| f.set_text("", cx));
                 }
             }))
+            .capture_action(cx.listener(|this, _: &Up, _, cx| this.mark_hit(false, cx)))
+            .capture_action(cx.listener(|this, _: &Down, _, cx| this.mark_hit(true, cx)))
             .mb(px(tokens::SPACE_SM))
             .child(self.search.clone());
         nav = nav.child(search);
@@ -722,16 +734,10 @@ impl SettingsPanel {
     /// Page Up and Page Down read on, wherever the keyboard is: a page can end in lines Tab does not
     /// go to.
     fn page_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let down = match RowKey::of(&e.keystroke) {
-            Some(RowKey::PageDown) => true,
-            Some(RowKey::PageUp) => false,
-            _ => return,
-        };
+        let key = RowKey::of(&e.keystroke);
+        let Some(key @ (RowKey::PageUp | RowKey::PageDown)) = key else { return };
         cx.stop_propagation();
-        let (offset, view) = (self.scroll.offset(), self.scroll.bounds().size.height);
-        let content = view + self.scroll.max_offset().y;
-        let to = trunkr_ui::page(-f32::from(offset.y), view.into(), content.into(), down);
-        self.scroll.set_offset(Point::new(offset.x, px(-to)));
+        trunkr_ui::read_on(&self.scroll, key);
         cx.notify();
     }
 
@@ -788,8 +794,12 @@ impl SettingsPanel {
             .child(close)
     }
 
-    /// The picked page in its scroll area.
+    /// The picked page in its scroll area. While the search finds nothing it is empty: beside "No
+    /// results" the page that was open would look like one.
     fn render_content(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        if self.finds_nothing(cx) {
+            return div().flex_1();
+        }
         let body = match self.cat {
             Cat::Terminal => self.render_terminal(t, cx),
             Cat::Appearance => self.render_appearance(t, cx),
