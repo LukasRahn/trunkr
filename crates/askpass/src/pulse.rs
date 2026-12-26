@@ -66,8 +66,8 @@ fn payload() -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Starts the worker apart from this process. Nobody waits for it: it has nothing of the hook's open,
-/// whose output Claude Code reads to its end, and is in no folder of the user's.
+/// Starts the worker apart from this process. Nobody waits for it: it has nothing open that the hook
+/// was given, as Claude Code reads an output to its end, and is in no folder of the user's.
 fn start_worker() {
     let Ok(program) = std::env::current_exe() else { return };
     let mut cmd = Command::new(&program);
@@ -80,14 +80,13 @@ fn start_worker() {
     {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-        use windows_sys::Win32::System::Console::{
-            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-        };
         use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
-        // A child gets every handle that may be inherited, and these came that way.
-        for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            // SAFETY: a flag of this process's own handle; one that is none is refused.
-            unsafe { SetHandleInformation(GetStdHandle(std), HANDLE_FLAG_INHERIT, 0) };
+        // A child gets every handle that may be inherited. This process came to more than its own
+        // three that way: PowerShell hands on the output Claude Code reads. They keep their numbers,
+        // which are small multiples of 4.
+        for handle in (4..0x1_0000_usize).step_by(4) {
+            // SAFETY: a flag of this process's own handles; what is none is refused.
+            unsafe { SetHandleInformation(handle as _, HANDLE_FLAG_INHERIT, 0) };
         }
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }

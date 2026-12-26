@@ -74,9 +74,17 @@ fn the_copy_is_the_hook_without_its_arguments_too() {
 }
 
 /// Claude Code reads the hook's output to its end: the worker, which may wait for the network for
-/// seconds, has no part of it.
+/// seconds, has no part of it. Nor of a shell's in between.
 #[test]
 fn nobody_waits_for_the_worker() {
+    worker_goes_on_alone(HELPER, &["--pulse", "stop"]);
+    if cfg!(windows) {
+        let command = format!("& '{HELPER}' --pulse stop");
+        worker_goes_on_alone("powershell", &["-NoProfile", "-Command", &command]);
+    }
+}
+
+fn worker_goes_on_alone(program: &str, args: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let login = r#"{"claudeAiOauth":{"accessToken":"a-login","expiresAt":99999999999999}}"#;
     fs::write(dir.path().join(".credentials.json"), login).unwrap();
@@ -97,7 +105,7 @@ fn nobody_waits_for_the_worker() {
         (asked, rest, ended.map_err(|e| e.kind()), connected.elapsed())
     });
     let before = Instant::now();
-    let stop = start(HELPER, &["--pulse", "stop"], dir.path(), &vars);
+    let stop = start(program, args, dir.path(), &vars);
     assert!(said(stop, r#"{"session_id":"s"}"#).contains("Done"));
     let took = before.elapsed();
     let (asked, rest, ended, lived) = worker.join().unwrap();
