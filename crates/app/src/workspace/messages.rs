@@ -723,7 +723,7 @@ impl Workspace {
         };
         let words = self.read_whole(card, &said, 1.0, words.min_w(px(0.0)));
         let goes = card.target != Target::None;
-        let line = div()
+        div()
             .id(("message", id))
             .debug_selector(|| "message-line".into())
             .occlude()
@@ -746,8 +746,7 @@ impl Workspace {
             .child(div().flex_none().child(mark))
             .child(words)
             .children(self.message_button(card, cx))
-            .child(self.message_close(card, 0, t, cx));
-        line
+            .child(self.message_close(card, 0, t, cx))
     }
 
     /// The button of message `card`.

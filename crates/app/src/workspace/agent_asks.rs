@@ -43,6 +43,7 @@ use trunkr_ui::{
 };
 
 use super::agent_place::Opened;
+use super::projects::shown_folder;
 use super::{Message, OpenFolder, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use trunkr_pulse::bell::{Kind, Target};
@@ -881,9 +882,11 @@ impl Line {
         Line { look: Look::Command, ..Line::from(text.into()) }
     }
 
-    /// The folder it is about, whole on hover.
-    fn folder(path: String) -> Line {
-        Line { look: Look::Folder, whole: Some(path.clone()), ..Line::from(format!("In {path}")) }
+    /// The folder it is about as the sidebar writes it, whole on hover.
+    fn folder(path: &Path) -> Line {
+        let path = path.to_string_lossy().into_owned();
+        let shown = format!("In {}", shown_folder(&path));
+        Line { look: Look::Folder, whole: Some(path), ..Line::from(shown) }
     }
 
     /// Where a pane is or starts, in the words of [`Workspace::spot_words`], and the folder `whole`.
@@ -990,13 +993,13 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         Card::RunInPane { command, cwd } => {
             let read = "The agent can read its output.".into();
-            let folder = Line::folder(cwd.display().to_string());
+            let folder = Line::folder(cwd);
             let lines = vec![Line::command(command), folder, read];
             ("Run in a new pane?".to_owned(), lines, "Run")
         }
         Card::ReplacePane { name, command, cwd, .. } => {
             let ends = "What runs there now ends.".into();
-            let folder = Line::folder(cwd.display().to_string());
+            let folder = Line::folder(cwd);
             let lines = vec![Line::command(command), folder, ends];
             (format!("Restart pane {}?", visible_name(name)), lines, "Run")
         }
@@ -1054,10 +1057,12 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         Card::HandOff { brief, cwd, place, .. } => {
             // Where it starts: the agent's own folder, which its Pulse line names, or another
             // checkout by its name.
-            let folder = cwd.as_ref().map(|d| d.display().to_string());
-            let at = match (place, folder) {
-                (Some(place), whole) => Line::at(place, whole),
-                (None, folder) => folder.map_or("In this pane's folder".into(), Line::folder),
+            let at = match (place, cwd) {
+                (Some(place), cwd) => {
+                    Line::at(place, cwd.as_ref().map(|d| d.display().to_string()))
+                }
+                (None, Some(cwd)) => Line::folder(cwd),
+                (None, None) => "In this pane's folder".into(),
             };
             let gives = "The agent can read it and send it messages.";
             let which = if place.is_some() { "another agent" } else { "an agent beside it" };
@@ -2716,10 +2721,8 @@ impl Workspace {
         }
         let mut cells = vec![None; rows * cols];
         let count = rows * cols;
-        let mut lines = plain(vec![
-            folder.display().to_string(),
-            if count == 1 { "1 pane".to_owned() } else { format!("{count} panes") },
-        ]);
+        let panes_said = if count == 1 { "1 pane".to_owned() } else { format!("{count} panes") };
+        let mut lines = vec![Line::folder(&folder), panes_said.into()];
         let mut chosen = Vec::new();
         let mut commands = false;
         for (i, ask) in panes.iter().enumerate() {
@@ -9792,7 +9795,7 @@ steps"
         let old = terminal(id, cx);
         let shown = label(&view, id, cx);
         let heard = asked(&view, replace(&name, "echo two"), cx);
-        let at = Line::folder(folder.display().to_string());
+        let at = Line::folder(&folder);
         let lines = vec![Line::command("echo two"), at, "What runs there now ends.".into()];
         assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Run"));
         click("Run", cx);
