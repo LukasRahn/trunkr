@@ -124,10 +124,20 @@ pub type Chords = Rc<RefCell<HashSet<String>>>;
 /// What the pane shows of its page.
 #[derive(Clone)]
 pub struct PageState {
+    /// What the engine names, and the address of the page that came last ([`Guard::page`]).
     pub url: String,
+    pub committed: String,
     pub title: String,
     pub can_back: bool,
     pub can_forward: bool,
+}
+
+impl PageState {
+    /// The address of the page shown. WebKit names one that is still on its way there too, over
+    /// the page before it; a page itself never changes its host.
+    pub fn own_url(&self) -> Option<&str> {
+        (host_of(&self.url) == host_of(&self.committed)).then_some(&self.url)
+    }
 }
 
 /// The origins on this computer and its network a pane has shown or was told to open. The pane

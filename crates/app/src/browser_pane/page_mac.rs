@@ -335,11 +335,6 @@ impl Page {
         self.guard().frames_others()
     }
 
-    /// The address of the page shown, by what came: a script never changes its host.
-    pub fn committed(&self) -> String {
-        self.guard().page()
-    }
-
     /// Loads `url`, which the user typed or picked and the caller has judged
     /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
@@ -514,6 +509,7 @@ impl Page {
             let url = self.view.URL().and_then(|u| u.absoluteString());
             Some(PageState {
                 url: url.map(|u| u.to_string()).unwrap_or_default(),
+                committed: self.guard().page(),
                 title: self.view.title().map(|t| t.to_string()).unwrap_or_default(),
                 can_back: self.view.canGoBack(),
                 can_forward: self.view.canGoForward(),

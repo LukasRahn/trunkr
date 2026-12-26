@@ -836,7 +836,8 @@ impl BrowserPane {
             let Some(read) = self.page_state() else { return };
             self.shown.can_back = read.can_back;
             self.shown.can_forward = read.can_forward;
-            let Some(url) = self.address_of(&read.url).filter(|_| self.settled) else { return };
+            let own = read.own_url().filter(|_| self.settled);
+            let Some(url) = own.and_then(|url| self.address_of(url)) else { return };
             self.shown.title = read.title;
             if let Some((page, at)) = &self.recorded
                 && *page == url
@@ -2600,10 +2601,34 @@ mod tests {
     fn page_at(url: &str, title: &str) -> Option<PageState> {
         Some(PageState {
             url: url.into(),
+            committed: url.into(),
             title: title.into(),
             can_back: false,
             can_forward: false,
         })
+    }
+
+    /// WebKit names the address a script of the page sends it to before anything of it is there:
+    /// neither the bar nor the leaf does.
+    #[cfg(page)]
+    #[gpui::test]
+    fn an_address_on_its_way_is_not_the_pages(cx: &mut TestAppContext) {
+        let shop = "https://shop.example/";
+        let (pane, cx) = pane_on(shop, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.made = Made::Ready;
+            p.fake = page_at(shop, "Shop");
+            p.on_page(PageEvent::Commit, window, cx);
+            let bank = "https://bank.example:8443/";
+            p.fake = page_at(bank, "Shop").map(|s| PageState { committed: shop.into(), ..s });
+            p.on_page(PageEvent::Changed, window, cx);
+            assert_eq!((p.shown.url.as_str(), p.state.url.as_str()), (shop, shop));
+            assert_eq!((p.bar_url(), p.field.read(cx).text().as_ref()), (shop, shop));
+            // Its own move within its host counts.
+            p.fake = page_at("https://shop.example/cart", "Cart");
+            p.on_page(PageEvent::Changed, window, cx);
+            assert_eq!(p.state.url, "https://shop.example/cart");
+        });
     }
 
     /// The bar shows an address that failed; the leaf keeps its own until a load succeeds, which
