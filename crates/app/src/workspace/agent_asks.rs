@@ -1912,17 +1912,13 @@ impl Workspace {
         let away =
             |ask: &AgentAsk| self.tabs.tab_of(ask.pane).is_some() && !self.in_sight(ask.pane);
         let away: Vec<bool> = self.asks.iter().map(away).collect();
-        for (ask, away) in self.asks.iter_mut().zip(away) {
-            ask.away = away;
-        }
-        self.tell_questions(cx);
         let mut at_pane: Vec<bool> =
             self.asks.iter().map(|a| self.ask_fits(a.pane, a.needs)).collect();
         // The stack lies over the panes at the window's right edge: while it holds a card,
         // theirs go into it as well, or it would cover them.
         // shortcut: by column alone, so a pane low enough to be clear of a short stack joins it
         // too; compare with the stack's drawn height if that is missed.
-        if self.asks.iter().zip(&at_pane).any(|(ask, at)| !at && !ask.away) {
+        if at_pane.iter().zip(&away).any(|(at, away)| !at && !away) {
             let column = f32::from(window.viewport_size().width) - STACK_WIDTH;
             for (ask, at) in self.asks.iter().zip(&mut at_pane) {
                 let spot = self.drags.pane_bounds.get(&ask.pane);
@@ -1944,8 +1940,12 @@ impl Workspace {
         for (ask, top) in self.asks.iter_mut().zip(tops) {
             moved |= std::mem::replace(&mut ask.top, top) != top && ask.at_pane == Some(true);
         }
-        for (ask, at) in self.asks.iter_mut().zip(at_pane) {
-            if ask.at_pane.replace(at).is_some_and(|was| was != at) {
+        // Its place is nowhere while its pane is away: it comes up in the stack anew after that, and
+        // the others there move as it comes and goes.
+        for (ask, (at, away)) in self.asks.iter_mut().zip(at_pane.into_iter().zip(away)) {
+            let was = ask.at_pane.replace(at).map(|at| (at, ask.away));
+            ask.away = away;
+            if was.is_some_and(|was| was != (at, away)) {
                 moved = true;
                 if self.ask_hover == Some(ask.pane) {
                     self.ask_hover = None;
@@ -1957,6 +1957,7 @@ impl Workspace {
                 }
             }
         }
+        self.tell_questions(cx);
         if moved {
             self.asks_moved();
             // A notify while drawing reaches no view of this frame: asked for the next one.
@@ -5935,6 +5936,47 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "back on screen just now: not for it");
         click_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 0);
+    }
+
+    /// WHEN a question whose pane is too low for a card comes on screen or leaves it, as the user
+    /// changes the tab, THEN no press in that moment answers it or another one in the stack, which
+    /// moves with it.
+    #[gpui::test]
+    fn a_card_that_comes_up_in_the_stack_waits_again(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        cx.simulate_resize(gpui::size(px(900.0), px(260.0)));
+        change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        assert!(told(&view, 1, cx).is_some(), "its card is up in another tab");
+        // No pane of a tab, so its card stays in the stack whatever tab is on screen.
+        change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
+        assert_eq!(placed(&view, 9, cx), Some(false));
+        std::thread::sleep(ASK_GUARD);
+        let settling = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| [1, 9].map(|pane| view.read(cx).ask_settling(pane)))
+        };
+        assert_eq!(settling(cx), [false, false], "up long enough, and nothing moves");
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
+        assert_eq!(settling(cx), [true, true], "it comes up over the other one");
+        assert_eq!(placed(&view, 1, cx), Some(false), "it is at its pane");
+        press_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (2, 2), "meant for what was there before");
+        std::thread::sleep(ASK_GUARD);
+        assert_eq!(settling(cx), [false, false]);
+        // All of its text has been on screen now: that alone lets no press through later.
+        assert!(!cx.update(|_, cx| view.read(cx).ask_unread(1)));
+        change(&view, cx, |ws, _, _| ws.tabs.select(1));
+        assert!(told(&view, 1, cx).is_some());
+        assert_eq!(settling(cx), [true, true], "the other one moves up");
+        std::thread::sleep(ASK_GUARD);
+        change(&view, cx, |ws, _, _| ws.tabs.select(0));
+        press_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (2, 2), "read before, and up just now");
+        click_of(1, "No", cx);
+        assert_eq!(cards(&view, cx), 1, "its moment is over");
     }
 
     /// #557: a message that lies where a card is (it may have come before the card) and goes (a
