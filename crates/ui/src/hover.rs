@@ -11,7 +11,7 @@ use gpui::{
 use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Curve, Tween};
 
-use crate::button::{Handler, Pressed, as_button};
+use crate::button::{Handler, Pressed, as_button, own_focus};
 use crate::{hsla, mono_ms, motion};
 
 /// Where an element is between its look (0) and its hover look (1), and whether a press on it is
@@ -170,7 +170,10 @@ impl RenderOnce for Hovering {
         let a = if self.forced { 1.0 } else { fade.amount(window, cx) };
         let look = self.look;
         let el = match self.press {
-            Some((radius, press)) => as_button(self.el, &self.id, radius, press, window, cx),
+            Some((radius, press)) => {
+                let focus = own_focus(&self.id, window, cx);
+                as_button(self.el, focus, radius, press, window, cx)
+            }
             None => self.el,
         };
         el.when_some(look.bg, |el, (from, to)| el.bg(hsla(between(from, to, a))))

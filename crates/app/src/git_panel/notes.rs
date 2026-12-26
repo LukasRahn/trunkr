@@ -27,8 +27,8 @@ use trunkr_git::notes::{Found, InCommit, Lines, MAX_TEXT, Note, Notes, find, mes
 use trunkr_git::run::Watch;
 use trunkr_ui::{
     AreaLook, Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, TextArea, TextFieldEvent,
-    Tip, chrome, confirm, flash, flash_refused, hsla, menu_anchor, open_dropdown,
-    open_dropdown_above, rpx, ui_font,
+    Tip, confirm, flash, flash_refused, hsla, menu_anchor, open_dropdown, open_dropdown_above, rpx,
+    ui_font,
 };
 
 use super::changes::{Group, find as find_file, grouped, split};
@@ -694,7 +694,7 @@ impl GitPanel {
     /// The strip under the diff: how many notes the checkout has, and what can be done with them.
     /// `None`: it has none.
     pub(super) fn render_notes(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let root = self.key()?;
         let sent = all(cx).of(&root).map(|note| note.sent_at.is_some()).collect::<Vec<_>>();
         let (count, sent) = (sent.len(), sent.iter().filter(|sent| **sent).count());

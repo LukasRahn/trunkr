@@ -387,9 +387,9 @@ impl BrowserPane {
         })
     }
 
-    fn pick_close(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
-        bar_button("bp-pick-close", icons::CLOSE, "Close".into(), true, t.text_dim, t)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_pick(window, cx)))
+    fn pick_close(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let close = cx.listener(|this, _: &Pressed, window, cx| this.close_pick(window, cx));
+        bar_button("bp-pick-close", icons::CLOSE, "Close".into(), true, t.text_dim, t, close)
     }
 
     fn render_taken(

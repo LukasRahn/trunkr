@@ -74,7 +74,10 @@ impl PullRequests {
         match (&kept.found, &kept.trouble) {
             (None, None) => None,
             (None, Some(trouble)) => Some(say_trouble(trouble, here.server.as_deref())),
-            (Some(Found::NoGitHub), _) => Some(say("No GitHub remote", None)),
+            (Some(Found::NoGitHub), _) => {
+                let tip = Some("Pull requests show here once it is".into());
+                Some(Say { tip, ..say("This project is not on GitHub", None) })
+            }
             (Some(Found::Default), _) => Some(say("Pull requests start on another branch", None)),
             (Some(Found::Unpublished), _) if here.standing.fresh => {
                 Some(say("No commits on this branch yet", None))
@@ -297,29 +300,40 @@ impl PullRequests {
     ) -> Div {
         let tally = Tally::of(&pull.checks);
         let colour = if tally.failed > 0 { t.text } else { t.text_dim };
-        let over = |check: &&Check| matches!(check.state, State::Passed | State::Skipped);
-        let now = pull.checks.iter().enumerate().filter(|(_, check)| !over(check));
-        let mut rows: Vec<AnyElement> =
-            now.map(|(at, check)| self.render_check(at, check, kept, t, cx)).collect();
-        if self.all {
-            let rest = pull.checks.iter().enumerate().filter(|(_, check)| over(check));
-            rows.extend(rest.map(|(at, check)| self.render_check(at, check, kept, t, cx)));
-        }
-        let line = cut_text("pull-tally", tally.line());
-        let head = div().text_color(hsla(colour));
         // Those that need nobody are listed on a press.
-        let head = if tally.passed + tally.skipped > 0 {
-            let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
-            let press = cx.listener(|this, _: &ClickEvent, _, cx| {
+        let over = |check: &&Check| matches!(check.state, State::Passed | State::Skipped);
+        let (rest, now): (Vec<_>, Vec<_>) =
+            pull.checks.iter().enumerate().partition(|(_, check)| over(check));
+        let alone = now.is_empty();
+        let mut rows: Vec<AnyElement> =
+            now.into_iter().map(|(at, check)| self.render_check(at, check, kept, t, cx)).collect();
+        let over = Tally { passed: tally.passed, skipped: tally.skipped, ..Tally::default() };
+        let unfolds = |cx: &mut Context<Self>| {
+            row("pull-passed".into(), t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.all = !this.all;
                 cx.notify();
-            });
-            let row = row("pull-passed".into(), t).on_click(press);
+            }))
+        };
+        let line = cut_text("pull-tally", tally.line());
+        let head = div().text_color(hsla(colour));
+        let head = if alone && !rest.is_empty() {
+            let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
             let glyph = icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint));
-            head.child(row.child(glyph).child(line))
+            head.child(unfolds(cx).child(glyph).child(line))
         } else {
             head.flex().items_center().h(px(tokens::ROW_H)).px(px(tokens::SPACE_MD)).child(line)
         };
+        if !alone && !rest.is_empty() {
+            let word = if self.all { "Hide" } else { "Show" };
+            // Under the names, not under the signs before them.
+            let line = div().pl(px(SIGN + tokens::SPACE_SM)).text_color(hsla(t.text_dim));
+            let line = line.child(format!("{word} {}", over.line()));
+            rows.push(unfolds(cx).child(line).into_any_element());
+        }
+        if self.all {
+            let check = |(at, check)| self.render_check(at, check, kept, t, cx);
+            rows.extend(rest.into_iter().map(check));
+        }
         div().flex().flex_col().child(head).children(rows)
     }
 

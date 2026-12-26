@@ -14,23 +14,21 @@ use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::workspace_files::BOM;
 use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
-use trunkr_ui::{
-    IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, chrome, hsla,
-};
+use trunkr_ui::{IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, hsla};
 
 use super::Place;
 use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, Leave, ask_over, ask_save, unreadable};
+use crate::editor_dialogs::{Conflict, Leave, ask_over, ask_save, unmark, unreadable};
 use crate::files_panel::doc::{highlights, mixed_eol_line};
 use crate::theme::ActiveTheme;
 
-actions!(sftp_editor, [SaveFile, CloseFile]);
+actions!(sftp_editor, [SaveFile, LeaveFile]);
 
 const CONTEXT: &str = "SftpEditor";
 
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    vec![KeyBinding::new("secondary-s", SaveFile, c), KeyBinding::new("escape", CloseFile, c)]
+    vec![KeyBinding::new("secondary-s", SaveFile, c), KeyBinding::new("escape", LeaveFile, c)]
 }
 
 /// The editor closed: the folder of its file, to read again, and why the file did not open.
@@ -259,6 +257,14 @@ impl Editor {
         });
     }
 
+    /// Esc: what is marked, then back to the lists the text lies over. A changed text stays, and
+    /// asks nothing: it closes with ✕.
+    fn on_leave(&mut self, _: &LeaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        if !unmark(&self.input, cx) && !self.dirty {
+            self.close(window, cx);
+        }
+    }
+
     /// Runs `then` once the unsaved changes are out of the way, after this update: at once without
     /// any, else after the question; not at all where the user stays, or a save does not go through.
     pub(super) fn leave(
@@ -307,7 +313,7 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let save = save_button("sftp-save", self.dirty).on_press(cx.listener(
             |e, _: &Pressed, window, cx| {
                 // The keyboard stays with the text.
@@ -317,6 +323,7 @@ impl Render for Editor {
         ));
         let close = IconButton::close("sftp-close-editor", IconKind::Header)
             .on_press(cx.listener(|e, _: &Pressed, window, cx| e.close(window, cx)));
+        let close_tip = if self.dirty { "Close" } else { "Close (Esc)" };
         let folder = visible_name(&self.place.fs.parent(&self.path));
         let head = DocHead {
             id: "sftp-editor-path",
@@ -330,7 +337,7 @@ impl Render for Editor {
                 &t,
                 [
                     Tip::new("sftp-save-tip", "Save (Ctrl+S)", save).into_any_element(),
-                    Tip::new("sftp-close-tip", "Close (Esc)", close).into_any_element(),
+                    Tip::new("sftp-close-tip", close_tip, close).into_any_element(),
                 ],
             )
             .debug_selector(|| "sftp-editor-head".into());
@@ -342,7 +349,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .key_context(CONTEXT)
             .on_action(cx.listener(|e, _: &SaveFile, window, cx| e.save(None, window, cx)))
-            .on_action(cx.listener(|e, _: &CloseFile, window, cx| e.close(window, cx)))
+            .on_action(cx.listener(Self::on_leave))
             .size_full()
             .flex()
             .flex_col()

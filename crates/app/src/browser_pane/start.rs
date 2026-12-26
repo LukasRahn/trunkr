@@ -5,11 +5,11 @@ use super::*;
 
 /// The heading over the servers that listen here.
 const ON_THIS_PC: &str = if cfg!(windows) {
-    "ON THIS PC"
+    "On this PC"
 } else if cfg!(target_os = "macos") {
-    "ON THIS MAC"
+    "On this Mac"
 } else {
-    "ON THIS COMPUTER"
+    "On this computer"
 };
 
 /// The widest a row gets.
@@ -48,7 +48,7 @@ impl Rows {
 fn heading(list: &[Row], at: usize) -> Option<&'static str> {
     let server = |row: &Row| matches!(row.kind, RowKind::Server(_));
     let begins = at == 0 || server(&list[at]) != server(&list[at - 1]);
-    begins.then(|| if server(&list[at]) { ON_THIS_PC } else { "RECENT" })
+    begins.then(|| if server(&list[at]) { ON_THIS_PC } else { "Recent" })
 }
 
 /// A row's text and the faint one at its end.
@@ -216,15 +216,14 @@ impl BrowserPane {
         }
         for (ix, row) in rows.list.iter().enumerate() {
             drawn.extend(heading(&rows.list, ix).filter(|_| rows.start).map(title));
-            let row = self.render_row(ix, row, rows.at == Some(ix), engine, t, cx);
-            drawn.push(row.into_any_element());
+            drawn.push(self.render_row(ix, row, rows.at == Some(ix), engine, t, cx));
         }
         if rows.start {
             if rows.list.is_empty() {
                 let line = faint_line("Type an address or a search", t);
                 drawn.push(inset().pt(px(tokens::SPACE_MD)).child(line).into_any_element());
             }
-            drawn.push(title("FEEDS"));
+            drawn.push(title("Feeds"));
             drawn.push(self.render_feeds(t, cx).into_any_element());
         }
         if LIES_UNDER && self.shows_page() {
@@ -265,10 +264,10 @@ impl BrowserPane {
         engine: Engine,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let (text, faint) = row_texts(row, engine);
         let (id, hover, row) = (ElementId::from(("bp-row", ix)), hsla(t.hover), row.clone());
-        div()
+        let el = div()
             .id(id.clone())
             .debug_selector(move || format!("bp-row-{ix}"))
             .flex()
@@ -289,24 +288,25 @@ impl BrowserPane {
                     .text_color(hsla(t.text)),
             )
             .child(
-                cut_text((id, "faint"), faint)
+                cut_text((id.clone(), "faint"), faint)
                     .max_w(relative(0.5))
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint)),
             )
             // The address field keeps the keys: without them the rows would go before the click.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_row(&row, window, cx);
-            }))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        let open =
+            cx.listener(move |this, _: &Pressed, window, cx| this.open_row(&row, window, cx));
+        pressable(id, el, tokens::RADIUS_XS, open).into_any_element()
     }
 
     /// The short-video feeds, side by side.
     fn render_feeds(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let hover = hsla(t.hover);
         let feeds = FEEDS.iter().enumerate().map(|(ix, &(name, url))| {
-            div()
+            let el = div()
                 .id(("bp-feed", ix))
+                .debug_selector(move || format!("bp-feed-{ix}"))
                 .flex()
                 .items_center()
                 .h(px(tokens::ROW_H))
@@ -317,11 +317,12 @@ impl BrowserPane {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .child(name)
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.go(url.to_owned(), None, window, cx);
-                    this.leave_field(window, cx);
-                }))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+            let open = cx.listener(move |this, _: &Pressed, window, cx| {
+                this.go(url.to_owned(), None, window, cx);
+                this.leave_field(window, cx);
+            });
+            pressable(("bp-feed", ix), el, tokens::RADIUS_XS, open)
         });
         div().flex().flex_wrap().gap(px(tokens::SPACE_XS)).children(feeds)
     }
@@ -458,7 +459,7 @@ mod tests {
         let page = |url: &str| Row { kind: RowKind::Page, title: String::new(), url: url.into() };
         let list = vec![Row::server(3000), Row::server(5173), page("https://a.example/")];
         let headings: Vec<_> = (0..3).map(|ix| heading(&list, ix)).collect();
-        assert_eq!(headings, [Some(ON_THIS_PC), None, Some("RECENT")]);
+        assert_eq!(headings, [Some(ON_THIS_PC), None, Some("Recent")]);
         let rows = Rows { list, at: Some(2), refusal: None, start: true };
         assert_eq!([0, 1, 2].map(|at| rows.drawn_at(at)), [1, 2, 4]);
         let typed = Rows { refusal: Some("Not an address"), start: false, ..rows };
