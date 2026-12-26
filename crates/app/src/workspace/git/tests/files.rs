@@ -174,6 +174,30 @@ fn files_says_why_a_server_is_out_of_reach(cx: &mut TestAppContext) {
     hides(&["Login needed", "Connect"], cx);
 }
 
+/// Once the server is connected the tab Git reads: it no longer says that it connects.
+#[gpui::test]
+fn git_reads_as_soon_as_its_server_is_connected(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [app] = &folders(&dir, ["app"]);
+    let (view, cx) = ssh_tab(app, cx);
+    change(&view, cx, |ws, window, cx| {
+        ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+    });
+    link(Link::Connecting, cx);
+    shows(&["Connecting to build-box\u{2026}", "Cancel"], cx);
+    // The frame right after, before git there answered.
+    cx.update(|window, cx| {
+        Servers::fake("p1", Link::On, None, cx);
+        window.defer(cx, |window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    });
+    let said = painted(cx);
+    assert!(said.iter().any(|line| line == "Reading changes\u{2026}"), "{said:?}");
+    assert!(!said.iter().any(|line| line == "Cancel"), "{said:?}");
+}
+
 /// The tree, a file opened, changed and saved, and what somebody else changes there.
 #[gpui::test]
 fn a_file_on_a_server_is_read_and_saved(cx: &mut TestAppContext) {
