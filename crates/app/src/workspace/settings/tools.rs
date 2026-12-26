@@ -3,11 +3,10 @@
 
 use gpui::{AnyElement, App, Context, Div, ElementId, Window, div, prelude::*, px};
 use serde_json::{Value, json};
-use trunkr_core::agent_tools;
+use trunkr_core::agent_tools::{self, InCodex};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::mcp_library::WITHOUT_TOOLS;
-use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, Size, Tip, agree, flash, flash_refused, hsla};
+use trunkr_ui::{Button, ButtonVariant, Size, Tip, agree, flash, flash_refused, hsla};
 
 use super::rows::{
     Line, card, heading, icheck, irow, irow_with, note_row, off_while, row_box, spot, value,
@@ -151,27 +150,10 @@ impl SettingsPanel {
             off_while(works, irow("set-agent-tools-all", every, t)).into_any_element(),
         ];
         let auto = || value(if gone.is_some() { "Not working" } else { "Automatic" }, t);
-        let (label, line) = match self.codex_former {
-            true => ("Update", Some("Codex uses the old app")),
-            false => ("Add to Codex", row_of("set-codex").desc),
-        };
-        let panel = cx.weak_entity();
-        let codex = Button::new("set-codex-tools", label).size(Size::Compact);
-        let codex = codex.disabled(gone.is_some()).on_press(move |_, window, cx| {
-            match agent_asks::add_to_codex() {
-                Ok((true, _)) => flash(window, cx, "Added: from Codex's next start"),
-                Ok((false, _)) => flash(window, cx, "Codex has the tools already"),
-                Err(why) => page_failed(Cat::Tools.label(), why, window, cx),
-            }
-            let _ = panel.update(cx, |panel, cx| {
-                panel.codex_former = crate::agent_tools::codex_uses_former();
-                cx.notify();
-            });
-        });
         let agents = vec![
             irow("set-tools-claude", auto(), t),
             irow("set-tools-opencode", auto(), t),
-            irow_with("set-codex", line, codex, t),
+            self.codex_row(gone.is_some(), t, cx),
         ];
         let tools = TOOL_GROUPS.iter().filter_map(|(title, tools)| {
             let listed = tools.iter().filter(|(tool, ..)| tool_listed(tool));
@@ -196,6 +178,52 @@ impl SettingsPanel {
             .children(tools)
             .child(heading("Commands they ran over SSH", false, t))
             .child(card(ran, t))
+    }
+}
+
+impl SettingsPanel {
+    /// Codex reads its servers from a file of its own: whether the tools are in it, with the click
+    /// that puts them there or takes them out. `gone`: there is no helper to name in it.
+    fn codex_row(&self, gone: bool, t: &ChromeTheme, cx: &Context<Self>) -> AnyElement {
+        let has = self.codex;
+        let file = crate::agent_files::shown(cx, "codex").unwrap_or_else(|| "its config".into());
+        let line = match has {
+            InCodex::Missing => format!("Adds an entry to {file}"),
+            InCodex::Old => "Its entry starts another Trunkr".into(),
+            InCodex::There => format!("Has an entry in {file}"),
+        };
+        let button = |id: &'static str,
+                      label: &'static str,
+                      done: &'static str,
+                      write: fn() -> Result<bool, String>| {
+            let panel = cx.weak_entity();
+            Button::new(id, label).size(Size::Compact).on_press(move |_, window, cx| {
+                match write() {
+                    Ok(_) => flash(window, cx, done),
+                    Err(why) => page_failed(Cat::Tools.label(), why, window, cx),
+                }
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.codex = crate::agent_tools::codex_tools();
+                    cx.notify();
+                });
+            })
+        };
+        let add = |label| {
+            let add = || agent_asks::add_to_codex().map(|(changed, _)| changed);
+            button("set-codex-tools", label, "Added: from Codex's next start", add).disabled(gone)
+        };
+        let remove = || {
+            let (id, done) = ("set-codex-remove", "Removed: from Codex's next start");
+            button(id, "Remove", done, crate::agent_tools::remove_tools_from_codex)
+                .variant(ButtonVariant::Ghost)
+        };
+        let right = div().flex().items_center().gap(px(tokens::SPACE_SM));
+        let right = match has {
+            InCodex::Missing => right.child(add("Add to Codex")),
+            InCodex::Old => right.child(remove()).child(add("Update")),
+            InCodex::There => right.child(value("Added", t)).child(remove()),
+        };
+        irow_with("set-codex", Some(line), right, t)
     }
 }
 
