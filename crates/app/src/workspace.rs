@@ -558,6 +558,8 @@ struct Open {
     settings_page: Option<settings::Cat>,
     /// The Ctrl+K picker.
     picker: Option<(Entity<Picker>, Subscription)>,
+    /// Where the title bar's search pill was drawn last.
+    picker_pill: Rc<Cell<Bounds<Pixels>>>,
     /// The prompt list (#355), for one pane.
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
     /// The workspace wizard.
@@ -2409,9 +2411,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.open.picker.take().is_some() {
-            cx.notify();
-            return;
+        if let Some((picker, _)) = self.open.picker.as_ref() {
+            let picker = picker.clone();
+            return self.picker_closed(&picker, &PickerEvent::Closed(None), window, cx);
         }
         // One card over the window at a time; the keyboard goes back where the prompt list took
         // it from, so the picker gives it back there too.
@@ -2444,7 +2446,11 @@ impl Workspace {
                 (p.id, (mark, self.pane_state(p.id, cx)))
             })
             .collect();
-        picker.update(cx, |picker, cx| picker.set_marks(marks, cx));
+        let pill = self.open.picker_pill.clone();
+        picker.update(cx, |picker, cx| {
+            picker.set_marks(marks, cx);
+            picker.set_button(pill);
+        });
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);
         self.open.picker = Some((picker, events));
         cx.notify();
