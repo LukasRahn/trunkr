@@ -42,7 +42,14 @@ impl Workspace {
         let wide = Self::row_width(window);
         let across = self.panes_across();
         let keys = self.side.has_keys(window, cx);
+        let over = self.side.over_at();
         self.side.lay_out(wide, sidebar, across, keys);
+        if self.side.over_at() != over {
+            // The agents' questions have their places already: the next frame gives them those beside
+            // it.
+            let workspace = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(workspace));
+        }
         let panel = self.side.beside();
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
         let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };

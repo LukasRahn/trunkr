@@ -1960,12 +1960,19 @@ impl Workspace {
     }
 
     /// Whether pane `id` can show its card itself (#557): it is on screen and was drawn with room
-    /// for a card, as high as this one `needs` where a frame found that out.
+    /// for a card, as high as this one `needs` where a frame found that out, and the side panel does
+    /// not lie over that.
     fn ask_fits(&self, id: PaneId, needs: Option<f32>) -> bool {
         let on_screen = self.in_sight(id);
-        let size = self.drags.pane_bounds.get(&id).map(|s| s.bounds.get().size).unwrap_or_default();
-        let (width, height) = (f32::from(size.width), f32::from(size.height));
-        on_screen && width >= AT_PANE_MIN.0 && height >= needs.unwrap_or(0.0).max(AT_PANE_MIN.1)
+        let at = self.drags.pane_bounds.get(&id).map(|s| s.bounds.get()).unwrap_or_default();
+        let (width, height) = (f32::from(at.size.width), f32::from(at.size.height));
+        let left = gpui::point(at.right() - px(AT_PANE_MIN.0), at.top());
+        let place = Bounds::from_corners(left, at.bottom_right());
+        let under = self.side.over_at().is_some_and(|panel| panel.intersects(&place));
+        on_screen
+            && !under
+            && width >= AT_PANE_MIN.0
+            && height >= needs.unwrap_or(0.0).max(AT_PANE_MIN.1)
     }
 
     /// Where each card is drawn this frame (#557): inside its pane, or in the stack at the top
@@ -6489,6 +6496,63 @@ pub(super) mod tests {
             notice_time(CLOSE_NOTICE, cx);
             assert!(heard.try_recv().is_ok_and(|o| !o.is_error), "it stands for good: {line}");
         }
+    }
+
+    /// WHEN the side panel lies over the pane whose agent asks THEN its question is in the stack,
+    /// over the panel, whether the panel came first or not and wherever it was before, and a press
+    /// in the moment the panel goes answers nothing. A pane the panel leaves free keeps its card.
+    #[gpui::test]
+    fn a_question_under_the_side_panel_is_in_the_stack(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        cx.simulate_resize(gpui::size(px(1000.0), px(800.0)));
+        change(&view, cx, |ws, _, cx| {
+            ws.sidebar.visible = true;
+            // The frame of a pane that asks blinks otherwise, which brings frames by itself.
+            let off = trunkr_core::motion::Mode::Off;
+            trunkr_ui::motion::set(
+                cx,
+                trunkr_core::motion::Motion { mode: off, ..Default::default() },
+            );
+        });
+        // What the frames ask for themselves, a second of them at most: whether that is all of it.
+        let settle = |cx: &mut VisualTestContext| {
+            (0..50).any(|_| {
+                cx.run_until_parked();
+                let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+                std::thread::sleep(Duration::from_millis(if asked > 0 { 20 } else { 0 }));
+                asked == 0
+            })
+        };
+        let panel = |open: bool, cx: &mut VisualTestContext| {
+            assert!(settle(cx), "something asks for frames all the time");
+            change(&view, cx, |ws, window, cx| match open {
+                true => ws.side.show(super::super::side_panel::SideTab::Files),
+                false => ws.close_over(window, cx),
+            });
+            settle(cx);
+            let at = |a: &AgentAsk| (a.pane, a.at_pane);
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                assert_eq!(ws.side.over_at().is_some(), open, "it is not over the panes");
+                ws.asks.iter().map(at).collect::<Vec<_>>()
+            })
+        };
+        panel(true, cx);
+        ask(&view, 2, here.path().to_path_buf(), cx);
+        for _ in 0..2 {
+            assert_eq!(panel(true, cx), [(2, Some(false))], "it lies under the panel");
+            std::thread::sleep(ASK_GUARD);
+            assert_eq!(panel(false, cx), [(2, Some(true))]);
+            press_of(2, "Open", cx);
+            press_of(2, "No", cx);
+            assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "meant for the panel");
+        }
+        click_of(2, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        assert_eq!(panel(true, cx), [(1, Some(true))], "nothing lies over it");
     }
 
     /// #688: the messages at the top right go under the agents' questions there, never over them.
