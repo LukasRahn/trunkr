@@ -148,7 +148,6 @@ impl SettingsPanel {
             .id(("set-key", i))
             .flex()
             .justify_end()
-            .min_w(px(120.0))
             .px(px(tokens::SPACE_SM))
             .py(px(tokens::SPACE_XS))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
