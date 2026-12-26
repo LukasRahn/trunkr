@@ -609,6 +609,8 @@ struct Quit {
 struct CloseArm {
     pane: Option<PaneId>,
     epoch: u64,
+    /// The press took the state's mark away: its room stays free, so the × stays under the pointer.
+    kept: bool,
 }
 
 /// What was known of a tab before something in it closed ([`Workspace::after_close`]).
@@ -1787,6 +1789,7 @@ impl Workspace {
         }
         self.close_arm.pane = Some(id);
         self.close_arm.epoch += 1;
+        self.close_arm.kept = false;
         let epoch = self.close_arm.epoch;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLOSE_ARM).await;
