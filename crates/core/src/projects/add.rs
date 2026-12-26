@@ -452,7 +452,7 @@ mod tests {
             [folder("notes", false), folder("api", true), folder("Web", true), folder(below, true)];
         assert_eq!(offered[..4], new);
         let there = Candidate { added: true, ..folder("shop", true) };
-        assert_eq!(offered[4..], [there.clone()]);
+        assert_eq!(offered[4..], std::slice::from_ref(&there)[..]);
 
         let found = matching(&offered, "web", &at("home"), windows);
         assert_eq!(found.first(), Some(&folder("Web", true)));

@@ -88,7 +88,7 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     sign_in(&view, "w", cx);
     // Claude Code keeps System's beside its folder.
     write(&two.tmp.path().join("home").join(".claude.json"), &login("system"));
-    let (first, _) = reset(3);
+    let (first, resets) = reset(3);
     let from = two.log(&view, None, cx);
     meet(&view, &from, "row-1", first, cx);
     assert_eq!(card(&view, 1, cx), Some(("Work".into(), 10)));
@@ -124,12 +124,11 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"], "it is through");
 
     // Work is full too, and System still is.
-    let (_, resets) = reset(3);
     meet(&view, &to, "row-2", first + 3_600_000, cx);
     assert_eq!(card(&view, 1, cx), None);
     let line = format!("All Claude Code accounts are full until{}", &resets["Resets at".len()..]);
     let said = news(&view, cx)[0].clone();
-    assert_eq!(said, ("Claude Code".to_owned(), line));
+    assert_eq!(said, ("fix".to_owned(), line), "by the pane's own name");
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     pass(COUNT * 2, cx);
     assert_eq!(leaf_account(&view, 1, cx), "w");

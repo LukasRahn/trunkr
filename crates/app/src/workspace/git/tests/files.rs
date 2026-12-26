@@ -268,7 +268,7 @@ fn a_dropped_connection_keeps_what_was_typed(cx: &mut TestAppContext) {
     type_in(&view, "zero ", cx);
     first.session().disconnect();
     retry(cx);
-    shows(&["Not up to date: Connecting to build-box\u{2026}", "notes.md"], cx);
+    shows(&["Not up to date: Reconnecting to build-box\u{2026}", "notes.md"], cx);
     save(cx);
     shows(&["Connection lost"], cx);
     assert_eq!(open(&view, cx), is("notes.md", "zero one\n", true));
@@ -277,7 +277,7 @@ fn a_dropped_connection_keeps_what_was_typed(cx: &mut TestAppContext) {
     hides(&["New file\u{2026}"], cx);
     hand_out(Ok(second), cx);
     link(Link::On, cx);
-    hides(&["Not up to date: Connecting to build-box\u{2026}", "Connection lost"], cx);
+    hides(&["Not up to date: Reconnecting to build-box\u{2026}", "Connection lost"], cx);
     save(cx);
     assert_eq!(open(&view, cx), is("notes.md", "zero one\n", false));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "zero one\n");

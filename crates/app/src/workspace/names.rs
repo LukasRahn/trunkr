@@ -505,7 +505,7 @@ mod tests {
             for pane in 1..=3 {
                 let launch = PaneLaunch::default();
                 if pane > 1 {
-                    assert!(ws.tabs.split(1, Dir::Row, pane, &launch));
+                    assert!(ws.tabs.split(pane - 1, Dir::Row, pane, &launch));
                 }
                 start(ws, pane, None, window, cx);
             }

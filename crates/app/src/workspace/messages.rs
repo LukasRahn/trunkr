@@ -796,7 +796,7 @@ impl Workspace {
         }
         let news = self.messages.bell.news();
         let says_it_now = |target: &Target| pane_of(target).is_some_and(|id| needing.contains(&id));
-        let news: Vec<_> = news.into_iter().filter(|e| !says_it_now(&e.target)).collect();
+        let news: Vec<_> = news.iter().filter(|e| !says_it_now(&e.target)).collect();
         for id in needing.iter().copied() {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();

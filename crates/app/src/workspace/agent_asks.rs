@@ -5410,10 +5410,18 @@ pub(super) mod tests {
             (ws.tab_label(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
-        // A title the user typed: the card says it.
+        // A title the user typed is the name of a pane alone in there; beside another one the card
+        // says both.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx));
-        assert_eq!(from, ("From Fix login".into(), Some("in Backend".into())));
+        let from = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx))
+        };
+        assert_eq!(from(cx), ("From Backend".into(), None));
+        change(&view, cx, |ws, _, _| {
+            let beside = trunkr_core::layout::Dir::Row;
+            assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()))
+        });
+        assert_eq!(from(cx), ("From Fix login".into(), Some("in Backend".into())));
     }
 
     /// #557: a card sits inside its pane while that is on screen with room for it. Behind a

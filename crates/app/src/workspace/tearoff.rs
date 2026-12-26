@@ -980,15 +980,16 @@ pub(super) mod tests {
             detail: Some("Delete 3 files in the build folders?".into()),
             ..Default::default()
         };
+        tear_off(&view, 2, cx);
+        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
+        // Pressed before the agent asked: from then on Close asks as well.
+        own.update(cx, |_, window, cx| view.update(cx, |ws, cx| ws.close_press(2, window, cx)))
+            .unwrap();
         cx.update(|_, cx| {
             let pane = view.read(cx).panes[&2].view.clone();
             pane.update(cx, |pane, cx| pane.set_status(asking, cx));
         });
         cx.run_until_parked();
-        tear_off(&view, 2, cx);
-        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
-        own.update(cx, |_, window, cx| view.update(cx, |ws, cx| ws.close_press(2, window, cx)))
-            .unwrap();
         let mut win = VisualTestContext::from_window(own.into(), &cx.cx);
         let draw = |win: &mut VisualTestContext| {
             win.update(|window, cx| {

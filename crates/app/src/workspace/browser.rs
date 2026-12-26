@@ -627,6 +627,8 @@ mod tests {
         let title = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).pane_label(1, cx).to_string())
         };
+        assert_eq!(title(cx), "Web", "its tab has a name, and it is alone there");
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.untitle(0)));
         assert_eq!(title(cx), "localhost:5173");
         let rename = |name: &str, by: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {

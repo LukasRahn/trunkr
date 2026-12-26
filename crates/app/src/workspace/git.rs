@@ -1027,7 +1027,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
         change(&view, cx, |ws, window, cx| ws.select_tab_of(3, window, cx));
-        assert_eq!(says(&view, cx), ["Not a git repository"]);
+        assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
     }
 
     /// Nothing runs in a folder the user did not vouch for, and a click there asks first.

@@ -524,7 +524,9 @@ impl Workspace {
                 this.close_press(id, window, cx);
             }
         });
-        let close = row_button(("close-pane", id), icons::CLOSE, t).on_click(close_pane);
+        let close = row_button(("close-pane", id), icons::CLOSE, t)
+            .debug_selector(move || format!("pane-row-close-{id}"))
+            .on_click(close_pane);
         let state = self.pane_state(id, cx);
         let ended = !self.no_shell(id) && !self.is_live(id);
         let detached = self.detached.panes.contains_key(&id);
@@ -922,7 +924,7 @@ pub(super) fn body<E: IntoElement>(
     let marked = mark.is_some();
     let says = says.map(|says| {
         let says = div().flex().flex_none().items_center().h_full().child(says);
-        says.max_w(gpui::relative(0.65))
+        says.max_w(gpui::relative(0.72))
     });
     let rest = div()
         .size_full()

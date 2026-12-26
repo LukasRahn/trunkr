@@ -907,6 +907,10 @@ mod tests {
         })
     }
 
+    /// What the user is asked of one folder with git in it, and of several.
+    const ONE: &str = "Is this folder yours, or from somebody you trust?";
+    const ALL: &str = "Are these folders yours, or from somebody you trust?";
+
     fn add(view: &Entity<Workspace>, folders: &[&String], cx: &mut VisualTestContext) {
         let folders = folders.iter().map(|folder| folder.to_string()).collect();
         change(view, cx, |ws, window, cx| ws.add_projects(folders, window, cx));
@@ -1001,13 +1005,13 @@ mod tests {
             })
         };
         add(&view, &[shop], cx);
-        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust \u{201c}shop\u{201d}?"));
+        assert_eq!(asked(&view, cx)[0].as_deref(), Some(ONE));
         assert_eq!(state("shop", cx), Some(GitState::Untrusted));
         click("button:dialog-choice-1", cx);
         assert_eq!(state("shop", cx), Some(GitState::Repo));
 
         add(&view, &[docs, api], cx);
-        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust these 2 repositories?"));
+        assert_eq!(asked(&view, cx)[0].as_deref(), Some(ALL));
         click("button:dialog-choice-1", cx);
         for name in ["docs", "api"] {
             assert_eq!(state(name, cx), Some(GitState::Repo), "{name}");
@@ -1045,7 +1049,7 @@ mod tests {
         add(&view, &[&api], cx);
         click("button:dialog-choice-2", cx);
         assert_eq!(listed(&view, cx), [row("web", &web), row("shop", shop)]);
-        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust \u{201c}shop\u{201d}?"));
+        assert_eq!(asked(&view, cx)[0].as_deref(), Some(ONE));
         cx.simulate_keystrokes("escape");
 
         let id = cx.update(|_, cx| view.read(cx).projects.built[1].id.clone());

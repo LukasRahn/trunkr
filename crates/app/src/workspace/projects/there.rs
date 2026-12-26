@@ -494,7 +494,7 @@ mod tests {
 
     /// A tab whose pane `pane` is on the server `profile` in `folder`, in the project in [`API`].
     fn there(pane: PaneId, profile: &str, folder: &str) -> Tab {
-        let mut tab = tab(pane, "claude", "", None);
+        let mut tab = tab(pane, &format!("claude {pane}"), "", None);
         tab.tree = json!({"type": "leaf", "id": format!("pane-{pane}"),
             "ssh": {"kind": "profile", "id": profile}, "sshFolder": folder,
             "sshSession": session(pane)});
@@ -508,6 +508,7 @@ mod tests {
     #[gpui::test]
     fn the_rows_follow_the_connection(cx: &mut TestAppContext) {
         let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        change(&view, cx, |ws, _, _| ws.sidebar.dragged = Some(400.0));
         let row = |state: &str| format!("build-box \u{b7} {state}");
         assert!(has(&shown(cx), &row("offline")), "{:?}", shown(cx));
         cx.update(|_, cx| assert_eq!(servers::link("p1", cx), Link::Off));

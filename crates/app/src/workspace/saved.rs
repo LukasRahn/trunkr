@@ -1742,11 +1742,10 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
-    /// The first tab saved in a new project is the project's own layout: nothing is asked, its
-    /// name stays and no second entry comes. The next one asks for a name and stands on the
-    /// checkout too, wherever its shell went.
+    /// Every tab saved in a project asks for a name, the first one too: the tab's own stands in the
+    /// field, never the project's. It is one of the checkout, wherever its shell went.
     #[gpui::test]
-    fn the_first_tab_saved_in_a_project_is_its_layout(cx: &mut TestAppContext) {
+    fn a_tab_saved_in_a_project_asks_for_its_name(cx: &mut TestAppContext) {
         use crate::workspace::projects::tests::{change, folders, tab, window};
         let root = tempfile::tempdir().unwrap();
         let [shop] = &folders(&root, ["shop"]);
@@ -1754,22 +1753,27 @@ pub(super) mod tests {
         std::fs::create_dir(&web).unwrap();
         let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
             "grid": {"rows": 1, "cols": 1}}]);
-        let mut two = tab(1, "1", shop, None);
+        let mut two = tab(1, "Tests", shop, None);
         two.tree = json!({"type": "split", "id": "s", "direction": "row", "sizes": [0.5, 0.5],
             "children": [two.tree, {"type": "leaf", "id": "pane-3", "cwd": web}]});
         let (view, cx) = window(entries, vec![two, tab(2, "2", &web, None)], cx);
         change(&view, cx, |ws, window, cx| ws.prompt_save_tab(1, window, cx));
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            let overlay = ws.overlay.read(cx);
-            assert_eq!(overlay.dialog_count(), 0, "it asks for a name");
-            assert_eq!(overlay.last_flash().as_deref(), Some("Saved in \u{201c}Shop\u{201d}"));
-            assert_eq!(ws.tabs.title(0), "Shop");
-            assert_eq!(ws.tabs.tab_of_workspace("shop"), Some(0));
+            assert_eq!(ws.overlay.read(cx).dialog_count(), 1);
+            assert_eq!(ws.tabs.tab_of_workspace("shop"), None);
+        });
+        // As the field has it: nothing typed.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.title(0), "Tests");
             let config = &cx.global::<AppConfig>().0.config;
-            assert_eq!(config["workspaces"].as_array().unwrap().len(), 1);
-            let entry = workspaces::find(config, "shop").unwrap();
-            assert_eq!((&entry["name"], workspaces::saved_panes(entry)), (&json!("Shop"), 2));
+            let entries = config["workspaces"].as_array().unwrap();
+            let entries: Vec<_> =
+                entries.iter().map(|e| (&e["name"], workspaces::saved_panes(e))).collect();
+            assert_eq!(entries, [(&json!("Shop"), 1), (&json!("Tests"), 2)]);
         });
 
         change(&view, cx, |ws, window, cx| ws.prompt_save_tab(2, window, cx));
@@ -1782,7 +1786,7 @@ pub(super) mod tests {
             assert_eq!(built.len(), 1, "the saved tab is a project of its own");
             let saved: Vec<&str> =
                 built[0].checkouts[0].saved.iter().map(|saved| saved.name.as_str()).collect();
-            assert_eq!(saved, ["Shop", "Agents"]);
+            assert_eq!(saved, ["Shop", "Tests", "Agents"]);
         });
     }
 

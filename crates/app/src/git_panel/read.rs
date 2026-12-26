@@ -296,12 +296,9 @@ mod tests {
     #[test]
     fn a_failed_connection_says_what_went_wrong_in_a_few_words() {
         for (why, short) in [
-            (
-                "ssh: connect to host build.example port 22: Connection refused",
-                "Connection refused",
-            ),
-            ("me@build.example: Permission denied (publickey).", "Permission denied (publickey)"),
-            ("Host key verification failed.", "Host key verification failed"),
+            ("ssh: connect to host build.example port 22: Connection refused", "Not reachable"),
+            ("me@build.example: Permission denied (publickey).", "Login failed"),
+            ("Host key verification failed.", "Server not verified"),
             ("Login needed", "Login needed"),
         ] {
             let off = Off::NoConnection(why.into());

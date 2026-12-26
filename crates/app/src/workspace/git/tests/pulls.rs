@@ -223,7 +223,7 @@ fn a_pull_request_is_made_for_the_branch_it_was_asked_for(cx: &mut TestAppContex
         });
     });
     cx.run_until_parked();
-    assert_eq!(says(&view, cx), ["Not a git repository"]);
+    assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
     assert_eq!(git(far, &["rev-parse", "login"]), head(shop), "it was pushed");
     assert_eq!(asked(&hub)[..1], ["pr create"]);
 }

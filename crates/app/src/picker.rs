@@ -740,12 +740,16 @@ mod tests {
         let all = entries(&config, &lists, For::Everything);
         let lines: Vec<(&str, &str)> =
             all.iter().map(|e| (e.label.as_str(), e.detail.as_str())).collect();
+        // As this system writes them.
+        let paths = ["/code/site", "/code/api", "/mnt/backend"];
+        let [site, api, backend] =
+            paths.map(|path| if cfg!(windows) { path.replace('/', "\\") } else { path.into() });
         assert_eq!(
             lines,
             [
-                ("site", "/code/site"),
-                ("api", "/code/api"),
-                ("Backend", "/mnt/backend"),
+                ("site", &*site),
+                ("api", &*api),
+                ("Backend", &*backend),
                 ("core", "root@core.lan:2222 · Lab"),
                 ("bastion", "~/.ssh/config"),
             ]
