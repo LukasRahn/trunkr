@@ -155,7 +155,8 @@ impl Agent {
         AGENT_NAMES.iter().find(|(a, ..)| *a == self).map_or("", |&(.., l)| l)
     }
 
-    fn from_name(name: &str) -> Option<Agent> {
+    /// The agent called `name` there; `None` for one that reports nothing of its own.
+    pub fn from_name(name: &str) -> Option<Agent> {
         AGENT_NAMES.iter().find(|(_, n, _)| *n == name).map(|&(a, ..)| a)
     }
 }

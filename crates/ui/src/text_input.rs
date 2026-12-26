@@ -199,6 +199,8 @@ pub struct TextInput {
     reveal_unfocused: bool,
     /// Without the focus the view stands at the text's end.
     end_shown: bool,
+    /// How often the text changed: whoever judged it knows whether it still is that text.
+    edits: u64,
     layout: Option<Layout>,
     /// The widest row drawn since the text last changed: how far the view scrolls sideways.
     widest: Pixels,
@@ -230,6 +232,7 @@ impl TextInput {
             reveal: true,
             reveal_unfocused: false,
             end_shown: false,
+            edits: 0,
             layout: None,
             widest: px(0.0),
             selecting: false,
@@ -248,6 +251,10 @@ impl TextInput {
     /// Long lines go on in the next row instead of scrolling sideways.
     pub fn set_wrap(&mut self, on: bool) {
         self.wrap = on;
+    }
+
+    pub(crate) fn edits(&self) -> u64 {
+        self.edits
     }
 
     pub fn wraps(&self) -> bool {
@@ -373,6 +380,7 @@ impl TextInput {
         self.reveal = true;
         self.caret_on = true;
         if edited {
+            self.edits += 1;
             self.widest = px(0.0);
             cx.emit(TextFieldEvent::Changed);
         }

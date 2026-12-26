@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{AnyElement, App, Context, WeakEntity, Window, div, prelude::*, px};
+use gpui::{AnyElement, AnyWindowHandle, App, Context, WeakEntity, Window, div, prelude::*, px};
 use trunkr_core::agents::find;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -107,17 +107,54 @@ impl Workspace {
     /// Finds out off the UI's thread what the accounts have left, for pane `pane` that stopped at
     /// `stop`.
     fn look_for_room(&self, pane: PaneId, stop: Stop, cx: &mut Context<Self>) {
+        let (agent, provider) = (stop.hit.agent, stop.hit.provider.clone());
+        let asks = follows(stop.from.clone());
+        let then = move |ws: &mut Self, all, window: &mut Window, cx: &mut Context<Self>| {
+            ws.room_found(pane, &stop, all, window, cx)
+        };
+        self.read_plans(agent, provider, self.main_window, asks, then, cx);
+    }
+
+    /// Pane `pane` waits at `hit` since before the app started: whether another account has room is
+    /// worked out anew, for the line under its terminal. That was told already.
+    pub(in crate::workspace) fn learn_room(&self, pane: PaneId, hit: &Hit, cx: &mut Context<Self>) {
+        let (agent, meter) = (hit.agent, hit.meter.clone());
+        if !self.switches(agent, cx) || agents::first_room(agent.name(), cx).is_some() {
+            return;
+        }
+        let Some(from) = self.plan_of(pane, agent) else { return };
+        let asks = follows(from.clone());
+        let then = move |_: &mut Self, all: Vec<_>, _: &mut Window, cx: &mut Context<Self>| {
+            let goes = next(&all, &from, &agents::marks(cx), meter.as_deref(), epoch_now_ms());
+            if let Next::Full { first, until } = goes {
+                agents::all_full(agent.name(), first, until, cx);
+                cx.notify();
+            }
+        };
+        self.read_plans(agent, hit.provider.clone(), self.main_window, asks, then, cx);
+    }
+
+    /// Finds out off the UI's thread what `agent`'s accounts have left, and calls `then` with all of
+    /// them in `window`. Codex is asked for that, about those that `asks` picks out of all: it takes
+    /// its time.
+    pub(in crate::workspace) fn read_plans(
+        &self,
+        agent: Agent,
+        provider: Option<String>,
+        window: AnyWindowHandle,
+        asks: impl Fn(&Candidate, &[Candidate]) -> bool + 'static,
+        then: impl FnOnce(&mut Self, Vec<Candidate>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let config = cx.try_global::<AppConfig>().map(|config| config.0.config.clone());
-        let hit = &stop.hit;
-        let read =
-            self.launcher.candidates(config.unwrap_or_default(), hit.agent, hit.provider.clone());
-        let main = self.main_window;
+        let read = self.launcher.candidates(config.unwrap_or_default(), agent, provider);
         cx.spawn(async move |this, cx| {
-            let all = cx.background_executor().spawn(async move { read() }).await;
-            if stop.hit.agent == Agent::Codex {
-                let Ok(asked) = this.update(cx, |ws, cx| ws.ask_codex_of(&all, &stop, cx)) else {
-                    return;
-                };
+            let mut all = cx.background_executor().spawn(async move { read() }).await;
+            if agent == Agent::Codex {
+                let asked = all.iter().filter(|account| asks(account, &all));
+                let asked = asked.map(|account| account.key.clone()).collect();
+                let asked = this.update(cx, |ws, cx| ws.ask_codex_of(asked, cx));
+                let Ok(asked) = asked else { return };
                 for _ in 0..ANSWERS {
                     let waits = this.read_with(cx, |_, cx| agents::codex_answers(&asked, cx));
                     if !waits.unwrap_or(false) {
@@ -126,22 +163,29 @@ impl Workspace {
                     cx.background_executor().timer(ANSWER).await;
                 }
             }
-            let _ = main.update(cx, |_, window, cx| {
-                this.update(cx, |ws, cx| ws.room_found(pane, &stop, all, window, cx))
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| {
+                    if agent == Agent::Codex {
+                        for account in &mut all {
+                            let used = agents::codex_used(&account.key, cx).0;
+                            account.usage = used.and_then(|used| used.usage.clone());
+                        }
+                    } else {
+                        agents::plans_read(&all, cx);
+                    }
+                    then(ws, all, window, cx);
+                })
             });
         })
         .detach();
     }
 
-    /// Asks Codex about the accounts of `all` that could take over from `stop`'s; their keys.
-    fn ask_codex_of(&self, all: &[Candidate], stop: &Stop, cx: &mut App) -> Vec<String> {
-        let Some(from) = all.iter().find(|account| account.key == stop.from) else {
-            return Vec::new();
-        };
+    /// Asks Codex about its accounts `keys`: the ones there is a folder of.
+    fn ask_codex_of(&self, keys: Vec<String>, cx: &mut App) -> Vec<String> {
         let system = account_key(Agent::Codex.name(), None);
-        let asked = all.iter().filter(|account| account.may_follow(from)).filter_map(|account| {
-            let id = (account.key != system).then_some(account.key.as_str());
-            Some((account.key.clone(), self.launcher.codex_home(id)?))
+        let asked = keys.into_iter().filter_map(|key| {
+            let folder = self.launcher.codex_home(Some(key.as_str()).filter(|id| *id != system))?;
+            Some((key, folder))
         });
         let asked: Vec<_> = asked.collect();
         let keys = asked.iter().map(|(key, _)| key.clone()).collect();
@@ -155,7 +199,7 @@ impl Workspace {
         &mut self,
         pane: PaneId,
         stop: &Stop,
-        mut all: Vec<Candidate>,
+        all: Vec<Candidate>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -169,12 +213,6 @@ impl Workspace {
         };
         if self.quit.under_way {
             return;
-        }
-        if stop.hit.agent == Agent::Codex {
-            for account in &mut all {
-                account.usage =
-                    agents::codex_used(&account.key, cx).0.and_then(|used| used.usage.clone());
-            }
         }
         let now = epoch_now_ms();
         let agent = stop.hit.agent.name();
@@ -488,6 +526,14 @@ impl Workspace {
     pub(in crate::workspace) fn count_look(&self, pane: PaneId) -> Option<CountLook> {
         let Phase::Counting(count) = self.failover.get(&pane)? else { return None };
         Some(CountLook { to: count.name.clone(), left: count.left })
+    }
+}
+
+/// Picks the accounts that could take over from account `from`.
+fn follows(from: String) -> impl Fn(&Candidate, &[Candidate]) -> bool {
+    move |account, all| {
+        let from = all.iter().find(|account| account.key == from);
+        from.is_some_and(|from| account.may_follow(from))
     }
 }
 

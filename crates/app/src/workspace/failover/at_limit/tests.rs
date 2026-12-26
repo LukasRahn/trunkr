@@ -131,15 +131,27 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let line = format!("All Claude Code accounts are full. The first has room at{at}");
     assert_eq!(news(&view, cx)[0], ("fix".to_owned(), line.clone()));
     let waits = cx.update(|_, cx| view.read(cx).waits_line(1, cx));
-    assert_eq!(waits, Some(line), "it says so under its terminal too");
+    assert_eq!(waits, Some(line.clone()), "it says so under its terminal too");
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     pass(COUNT * 2, cx);
     assert_eq!(leaf_account(&view, 1, cx), "w");
     assert!(two.starts.lock().unwrap().is_empty());
 
-    // Another pane there meets it: that is no news.
     let before = lines(&view, cx).len();
     let hit = claude_hit(to.ancestors().nth(3).unwrap(), SID, 0.0).unwrap();
+    // After a restart the pane finds the limit it knows, and says the same of the others.
+    cx.update(|window, cx| {
+        agents::plans_restart(cx);
+        view.update(cx, |ws, cx| {
+            ws.panes.get_mut(&1).unwrap().limit.wait_at(None);
+            ws.limit_met(1, &hit, window, cx);
+        })
+    });
+    let waits = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).waits_line(1, cx));
+    until(cx, "what the others have", |cx| waits(cx).as_ref() == Some(&line));
+    assert_eq!(lines(&view, cx).len(), before, "told again");
+
+    // Another pane there meets it: that is no news.
     let hit = Hit { event: "claude:row-3".into(), ..hit };
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.limit_met(2, &hit, window, cx)));
     cx.run_until_parked();

@@ -5,8 +5,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription,
-    WeakEntity, Window, div, prelude::*, px,
+    Context, Div, Entity, Focusable, PathPromptOptions, SharedString, Subscription, WeakEntity,
+    Window, div, prelude::*, px,
 };
 use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -16,7 +16,8 @@ use trunkr_core::home::{same_path, short_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{
-    Place, clone_address, folder_name_problem, free_folder, parent_of_newest, usual_folder,
+    A_FOLDER, NO_FILES, Place, clone_address, folder_name_problem, free_folder, has_no_files,
+    parent_of_newest, usual_folder,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
@@ -69,15 +70,19 @@ fn usual_parent(
     beside.or_else(kept).unwrap_or_else(|| usual_folder(home))
 }
 
-/// A field's row in a dialog, before the field: the word for it.
+/// A field's row in a dialog, before the field: the word for it, level with the field also when that
+/// says something under itself.
 pub(super) fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
     let label = div()
+        .flex()
         .flex_none()
+        .items_center()
+        .h(px(tokens::CTL_H))
         .w(px(LABEL))
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_dim))
         .child(label);
-    div().flex().items_center().gap(px(tokens::SPACE_SM)).child(label)
+    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
 }
 
 struct CloneDialog {
@@ -90,6 +95,7 @@ struct CloneDialog {
     offered: String,
     /// The name that is taken, while the field has a free one for it.
     taken: Option<String>,
+    /// Why the last try failed. What is wrong with a field, that field says.
     problem: Problem,
     /// Counts the looks at the disk: the answer of an older one is dropped.
     seq: u64,
@@ -233,13 +239,41 @@ impl CloneDialog {
     fn refuse(
         &mut self,
         why: impl Into<SharedString>,
-        field: FocusHandle,
+        field: Entity<TextField>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.problem.set(why);
-        window.focus(&field, cx);
+        field.update(cx, |field, cx| field.refuse(why, window, cx));
         cx.notify();
+    }
+
+    /// The address is a folder of this device. "Add project" is the way for it, unless it is a
+    /// repository without files, which is no project either.
+    fn refuse_folder(
+        &mut self,
+        field: Entity<TextField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder =
+            resolve_folder_input(&self.text(&self.address, cx), &self.home, &self.home, WINDOWS);
+        let look = cx.background_executor().spawn(async move {
+            let folder = folder.filter(|folder| !is_network_path(folder));
+            folder.is_some_and(|folder| has_no_files(Path::new(&folder)))
+        });
+        self.checking = true;
+        self.seq += 1;
+        let seq = self.seq;
+        cx.spawn_in(window, async move |this, cx| {
+            let bare = look.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.seq == seq {
+                    this.checking = false;
+                    this.refuse(if bare { NO_FILES } else { A_FOLDER }, field, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -247,11 +281,14 @@ impl CloneDialog {
             return;
         }
         self.problem.clear();
-        let [address, into, folder] =
-            [&self.address, &self.into, &self.folder].map(|field| field.read(cx).focus_handle(cx));
+        let [address, into, folder] = [&self.address, &self.into, &self.folder].map(Entity::clone);
+        for field in [&address, &into, &folder] {
+            field.update(cx, |field, cx| field.accept(cx));
+        }
         let typed = clone_address(&self.text(&self.address, cx));
         let to = match typed {
             Ok(to) => to.address,
+            Err(why) if why == A_FOLDER => return self.refuse_folder(address, window, cx),
             Err(why) => return self.refuse(why, address, window, cx),
         };
         let Some(parent) = self.parent(cx) else {
@@ -348,10 +385,13 @@ impl Render for CloneDialog {
         let cancel = Button::new("clone-cancel", "Cancel")
             .size(Size::Regular)
             .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        // Beside the word that this address cannot be cloned. After any other the next try may work.
+        let address = self.text(&self.address, cx);
+        let refused = self.address.read(cx).refused().is_some() && clone_address(&address).is_err();
         let start = Button::new("clone-start", "Clone")
             .variant(ButtonVariant::Primary)
             .size(Size::Regular)
-            .disabled(self.checking || self.text(&self.address, cx).is_empty())
+            .disabled(self.checking || refused || address.is_empty())
             .on_press(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         div()
             .flex()
@@ -504,7 +544,7 @@ pub(super) mod tests {
     use trunkr_git::trust::TrustStore;
 
     use super::*;
-    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use crate::workspace::projects::tests::{change, folders, shown, tab, window};
 
     const ADDRESS: &str = "https://example.test/acme/shop.git";
     /// More looks than any of these clones needs.
@@ -729,7 +769,11 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_clone_that_cannot_work_does_not_begin(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
-        let [code] = &folders(&root, ["code"]);
+        let [code, bare] = &folders(&root, ["code", "shop.git"]);
+        for part in ["objects", "refs"] {
+            fs::create_dir(Path::new(bare).join(part)).unwrap();
+        }
+        fs::write(Path::new(bare).join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let _end = git(cx);
         let (view, cx) = window(json!([]), vec![tab(1, "1", "/elsewhere", None)], cx);
         let tries = |address: &str, into: &str, cx: &mut VisualTestContext| {
@@ -739,10 +783,17 @@ pub(super) mod tests {
             cx.run_until_parked();
             assert!(says(&view, cx).is_empty(), "{address} into {into}");
             assert_eq!(title(&view, cx).as_deref(), Some("Clone a repository"));
+            let lines = shown(cx);
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
             assert_eq!(title(&view, cx), None);
+            lines
         };
+        // A folder of this device: "Add project" takes it, unless it has no files to work on.
+        for (folder, why) in [(code, A_FOLDER), (bare, NO_FILES)] {
+            let lines = tries(folder, code, cx);
+            assert!(lines.iter().any(|line| line == why), "{folder}: {lines:?}");
+        }
         tries("ext::sh -c touch% /tmp/x", code, cx);
         tries("--upload-pack=x", code, cx);
         tries(ADDRESS, &format!("{code}x"), cx);

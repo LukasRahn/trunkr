@@ -13,7 +13,7 @@ use gpui::{
 };
 use trunkr_core::chrome::ChromeTheme;
 
-use crate::keys::{put_keys_at, take_keys_at};
+use crate::keys::{RowKey, put_keys_at, take_keys_at};
 use crate::{chrome, hsla};
 
 /// The gutter's width; it takes room beside the content while the content overflows.
@@ -49,9 +49,26 @@ pub fn offset_for_thumb(top: f32, viewport: f32, content: f32) -> f32 {
 }
 
 /// A click in the gutter below (`down`) or above the thumb: one viewport further.
-pub fn page(offset: f32, viewport: f32, content: f32, down: bool) -> f32 {
+pub(crate) fn page(offset: f32, viewport: f32, content: f32, down: bool) -> f32 {
     let max = (content - viewport).max(0.0);
     (if down { offset + viewport } else { offset - viewport }).clamp(0.0, max)
+}
+
+/// Page Up and Page Down read on in what `handle` scrolls, Home and End go to its ends. Whether it
+/// was one of them.
+pub fn read_on(handle: &ScrollHandle, key: RowKey) -> bool {
+    let (mut offset, max) = (handle.offset(), handle.max_offset().y);
+    let view = handle.bounds().size.height;
+    let turned = |down| page(-f32::from(offset.y), view.into(), (view + max).into(), down);
+    offset.y = -match key {
+        RowKey::PageUp => px(turned(false)),
+        RowKey::PageDown => px(turned(true)),
+        RowKey::First => px(0.0),
+        RowKey::Last => max,
+        _ => return false,
+    };
+    handle.set_offset(offset);
+    true
 }
 
 /// Scrolls just enough to show `row`, as it was drawn last, with `over` and `under` px of the list

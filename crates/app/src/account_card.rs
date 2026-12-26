@@ -16,7 +16,7 @@ use gpui::{
 };
 use trunkr_account::contract::Code;
 use trunkr_account::copy::{
-    self, Mode, RESET_CODE_FAILED, Stage, error_text, login_error_text, precheck,
+    self, Mode, RESET_CODE_FAILED, Stage, Typed, error_text, login_error_text, precheck,
     provider_error_text, reset_precheck, reset_sent, submit_label, totp_value,
 };
 use trunkr_account::manager::link_kept;
@@ -223,6 +223,35 @@ impl AccountCard {
         field.read(cx).text(cx).to_string()
     }
 
+    /// `why` of what was typed: it stands under its field until that changes.
+    fn refuse(
+        &mut self,
+        (field, why): (Typed, impl Into<SharedString>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = None;
+        let field = match field {
+            Typed::Email => &self.email,
+            Typed::Password => &self.password,
+            Typed::Username => &self.username,
+            Typed::Code if self.stage == Stage::Totp => &self.totp,
+            Typed::Code => &self.reset_code,
+        };
+        field.update(cx, |field, cx| field.refuse(why, window, cx));
+        cx.notify();
+    }
+
+    /// What was said is over: the next try, or another step of the card.
+    fn calm(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        let fields = [&self.email, &self.password, &self.username, &self.totp, &self.reset_code];
+        for field in fields {
+            field.update(cx, |field, cx| field.accept(cx));
+        }
+    }
+
+    /// What is about none of the fields.
     fn fail(
         &mut self,
         text: impl Into<SharedString>,
@@ -248,7 +277,7 @@ impl AccountCard {
         self.mode = mode;
         self.stage = Stage::Details;
         self.hint = None;
-        self.error = None;
+        self.calm(cx);
         window.focus(&self.first_field(cx), cx);
         cx.notify();
     }
@@ -300,7 +329,7 @@ impl AccountCard {
         if self.settled || self.busy.is_some() {
             return;
         }
-        self.error = None;
+        self.calm(cx);
         if self.stage == Stage::Totp {
             return self.submit_totp(window, cx);
         }
@@ -318,7 +347,7 @@ impl AccountCard {
         let password = Self::text(&self.password, cx);
         let username = Self::text(&self.username, cx).trim().to_owned();
         if let Err(e) = precheck(mode, &email, &password, &username) {
-            return self.fail(e, None, window, cx);
+            return self.refuse(e, window, cx);
         }
         let remember = self.remember;
         let task = match mode {
@@ -360,6 +389,10 @@ impl AccountCard {
             }
             // A newer submit owns the card.
             Some(Err(e)) if e.code == Code::Superseded => {}
+            Some(Err(e)) if copy::field_of(&e.code).is_some() => {
+                let field = copy::field_of(&e.code).unwrap_or(Typed::Email);
+                self.refuse((field, error_text(&e.code)), window, cx);
+            }
             Some(Err(e)) => {
                 let focus = match mode {
                     Mode::Login => self.password.focus_handle(cx),
@@ -374,10 +407,7 @@ impl AccountCard {
     fn submit_totp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = match totp_value(&Self::text(&self.totp, cx), self.backup) {
             Ok(v) => v,
-            Err(e) => {
-                let focus = self.totp.focus_handle(cx);
-                return self.fail(e, Some(focus), window, cx);
-            }
+            Err(e) => return self.refuse((Typed::Code, e), window, cx),
         };
         self.busy = Some("Verifying…");
         cx.notify();
@@ -401,12 +431,8 @@ impl AccountCard {
                             this.fail(error_text(&e.code), Some(focus), window, cx);
                         } else {
                             this.totp.update(cx, |f, cx| f.set_text("", cx));
-                            this.fail(
-                                "That code did not work. Try again.",
-                                Some(focus),
-                                window,
-                                cx,
-                            );
+                            let why = "That code did not work. Try again.";
+                            this.refuse((Typed::Code, why), window, cx);
                         }
                     }
                     // The proof is gone: back to the password, and say so.
@@ -430,7 +456,7 @@ impl AccountCard {
         if self.busy.is_some() {
             return;
         }
-        self.error = None;
+        self.calm(cx);
         self.stage = Stage::Forgot;
         self.hint = Some("We email you a code to set a new password.".into());
         window.focus(&self.email.focus_handle(cx), cx);
@@ -442,7 +468,7 @@ impl AccountCard {
         if self.busy.is_some() {
             return;
         }
-        self.error = None;
+        self.calm(cx);
         self.hint = None;
         self.stage = Stage::Details;
         window.focus(&self.password.focus_handle(cx), cx);
@@ -452,8 +478,8 @@ impl AccountCard {
     fn submit_forgot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = Self::text(&self.email, cx).trim().to_owned();
         if !trunkr_account::contract::is_valid_email(&email) {
-            let focus = self.email.focus_handle(cx);
-            return self.fail("Enter a valid email address.", Some(focus), window, cx);
+            let why = "Enter a valid email address.";
+            return self.refuse((Typed::Email, why), window, cx);
         }
         self.busy = Some("Sending code\u{2026}");
         cx.notify();
@@ -485,10 +511,7 @@ impl AccountCard {
         let password = Self::text(&self.password, cx);
         let code = match reset_precheck(&Self::text(&self.reset_code, cx), &password) {
             Ok(code) => code,
-            Err(e) => {
-                let focus = self.reset_code.focus_handle(cx);
-                return self.fail(e, Some(focus), window, cx);
-            }
+            Err(e) => return self.refuse(e, window, cx),
         };
         self.busy = Some("Setting password\u{2026}");
         cx.notify();
@@ -506,8 +529,7 @@ impl AccountCard {
                 Some(Err(e)) if e.code == Code::Superseded => {}
                 Some(Err(e)) if e.code == Code::InvalidCode => {
                     this.reset_code.update(cx, |f, cx| f.set_text("", cx));
-                    let focus = this.reset_code.focus_handle(cx);
-                    this.fail(RESET_CODE_FAILED, Some(focus), window, cx);
+                    this.refuse((Typed::Code, RESET_CODE_FAILED), window, cx);
                 }
                 Some(Err(e)) => this.fail(error_text(&e.code), None, window, cx),
                 None => this.fail(error_text(&Code::Network), None, window, cx),
@@ -528,7 +550,7 @@ impl AccountCard {
         if self.settled || self.busy.is_some() {
             return;
         }
-        self.error = None;
+        self.calm(cx);
         let Some(flow) = account::manager(cx).and_then(|(m, _)| m.oauth_flow(provider)) else {
             return self.fail(error_text(&Code::ProviderFailed), None, window, cx);
         };
@@ -593,10 +615,9 @@ impl AccountCard {
 
     /// The link step's password.
     fn submit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.password.focus_handle(cx);
         let password = Self::text(&self.password, cx);
         if password.is_empty() {
-            return self.fail("Enter your password.", Some(focus), window, cx);
+            return self.refuse((Typed::Password, "Enter your password."), window, cx);
         }
         self.busy = Some("Linking\u{2026}");
         cx.notify();
@@ -616,7 +637,7 @@ impl AccountCard {
             // The link is still held: stay on the password.
             Some(Err(e)) if e.code == Code::InvalidCredentials => {
                 self.password.update(cx, |f, cx| f.set_text("", cx));
-                self.fail("Wrong password. Try again.", Some(focus), window, cx);
+                self.refuse((Typed::Password, "Wrong password. Try again."), window, cx);
             }
             // Too many tries (#654), or no decision: held too, for a try later.
             Some(Err(e)) if link_kept(&e.code) => {
@@ -755,7 +776,7 @@ impl Render for AccountCard {
             Some(small(div().mt(px(12.0))).child(link("auth-link-back", "Back", &t).on_click(
                 cx.listener(|this, _, window, cx| {
                     if this.busy.is_none() {
-                        this.error = None;
+                        this.calm(cx);
                         this.abandon_totp(cx);
                         window.focus(&this.email.focus_handle(cx), cx);
                     }
@@ -769,7 +790,7 @@ impl Render for AccountCard {
                     .child(link("auth-use-backup", toggle, &t).on_click(cx.listener(
                         |this, _, window, cx| {
                             let on = !this.backup;
-                            this.error = None;
+                            this.calm(cx);
                             this.set_backup(on, cx);
                             window.focus(&this.totp.focus_handle(cx), cx);
                         },
@@ -778,7 +799,7 @@ impl Render for AccountCard {
                     .child(link("auth-totp-back", "Back", &t).on_click(cx.listener(
                         |this, _, window, cx| {
                             if this.busy.is_none() {
-                                this.error = None;
+                                this.calm(cx);
                                 this.abandon_totp(cx);
                                 window.focus(&this.password.focus_handle(cx), cx);
                             }
@@ -798,7 +819,7 @@ impl Render for AccountCard {
                     .child(link("auth-reset-again", "Send a new code", &t).on_click(cx.listener(
                         |this, _, window, cx| {
                             if this.busy.is_none() {
-                                this.error = None;
+                                this.calm(cx);
                                 this.submit_forgot(window, cx);
                             }
                         },
@@ -889,8 +910,16 @@ mod tests {
     }
 
     fn error(cx: &mut VisualTestContext) -> Option<String> {
-        let card = card(cx);
-        cx.update(|_, cx| card.read(cx).error.as_ref().map(ToString::to_string))
+        cx.update(|_, cx| said(cx))
+    }
+
+    /// What the card says of the last try, under a field or over its button.
+    fn said(cx: &App) -> Option<String> {
+        let card = open_card_view(cx)?;
+        let card = card.read(cx);
+        let fields = [&card.email, &card.password, &card.username, &card.totp, &card.reset_code];
+        let refused = || fields.into_iter().find_map(|field| field.read(cx).refused());
+        card.error.as_deref().or_else(refused).map(str::to_owned)
     }
 
     fn signed_in(cx: &App) -> bool {
@@ -929,6 +958,12 @@ mod tests {
         type_into(cx, |c| &c.password, "a-long-password");
         submit(cx);
         assert_eq!(error(cx).as_deref(), Some("Enter a valid email address."));
+        // It stands under the address, and goes with the first letter there.
+        let email = card(cx).read_with(cx, |c, _| c.email.clone());
+        assert!(email.read_with(cx, |f, _| f.refused().is_some()));
+        type_into(cx, |c| &c.email, "nope@");
+        cx.run_until_parked();
+        assert_eq!(error(cx), None);
         // Only the card's question for the provider buttons went out.
         assert!(fake.calls().iter().all(|c| c.path == "/v1/oauth/providers"));
     }
@@ -1057,9 +1092,7 @@ mod tests {
         type_into(cx, |c| &c.email, "ann@b.de");
         type_into(cx, |c| &c.password, "a-long-password");
         submit(cx);
-        settle(cx, |cx| {
-            idle_card(cx) && open_card_view(cx).is_some_and(|c| c.read(cx).error.is_some())
-        });
+        settle(cx, |cx| idle_card(cx) && said(cx).is_some());
         assert_eq!(error(cx).as_deref(), Some("Invalid email or password."));
         assert!(cx.update(|_, cx| !signed_in(cx)));
     }
@@ -1082,10 +1115,7 @@ mod tests {
         type_into(cx, |c| &c.totp, "654321");
         submit(cx);
         settle(cx, |cx| {
-            idle_card(cx)
-                && open_card_view(cx).is_some_and(|c| {
-                    c.read(cx).error.as_deref() == Some("That code did not work. Try again.")
-                })
+            idle_card(cx) && said(cx).as_deref() == Some("That code did not work. Try again.")
         });
         let c = card(cx);
         assert_eq!(cx.update(|_, cx| c.read(cx).stage), Stage::Totp);
@@ -1108,12 +1138,8 @@ mod tests {
             // What the proxy in front of a restarting API answers: no body of ours.
             _ => resp(502, json!({})),
         });
-        let failed_with = |line: &'static str| {
-            move |cx: &App| {
-                idle_card(cx)
-                    && open_card_view(cx).is_some_and(|c| c.read(cx).error.as_deref() == Some(line))
-            }
-        };
+        let failed_with =
+            |line: &'static str| move |cx: &App| idle_card(cx) && said(cx).as_deref() == Some(line);
         cx.update(|window, cx| open(Mode::Login, window, cx));
         type_into(cx, |c| &c.email, "ann@b.de");
         type_into(cx, |c| &c.password, "server-is-down");
@@ -1213,9 +1239,7 @@ mod tests {
         type_into(cx, |c| &c.reset_code, "000000");
         type_into(cx, |c| &c.password, "a-new-password");
         submit(cx);
-        settle(cx, |cx| {
-            idle_card(cx) && open_card_view(cx).is_some_and(|c| c.read(cx).error.is_some())
-        });
+        settle(cx, |cx| idle_card(cx) && said(cx).is_some());
         assert_eq!(error(cx).as_deref(), Some(RESET_CODE_FAILED));
         assert_eq!(stage(cx), Stage::Reset);
         let c = card(cx);

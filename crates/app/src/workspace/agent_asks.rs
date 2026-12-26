@@ -3471,7 +3471,12 @@ impl Workspace {
         // A server's without which one that is.
         let plain = |folder: &str| super::projects::on_disk(folder).1;
         let workspace = level.own.as_ref().or(level.ids.first()).and_then(|id| {
-            let name = Self::entry_name(id, cx);
+            // The saved tab by its own name, also where a project stands on it.
+            let own = index.filter(|_| level.own.is_some());
+            let name = match own {
+                Some(index) => self.workspace_name(index, cx),
+                None => self.entry_name(id, cx),
+            };
             Some(serde_json::json!({"name": name, "folder": plain(&self.workspace_root(id, cx)?)}))
         });
         let project = index.and_then(|i| self.spot_of_tab(i)).map(|(at, checkout)| {
@@ -3869,8 +3874,11 @@ impl Workspace {
             .map(str::to_owned)
     }
 
-    /// The name of saved entry `id`; None once it is gone.
-    fn entry_name(id: &str, cx: &App) -> Option<String> {
+    /// What saved entry `id` is called, its project where it stands for one; None once it is gone.
+    fn entry_name(&self, id: &str, cx: &App) -> Option<String> {
+        if let Some(project) = self.project_of_entry(id).filter(|project| project.id == id) {
+            return Some(project.name.clone());
+        }
         let config = &cx.try_global::<crate::config::AppConfig>()?.0.config;
         let entry = trunkr_core::workspaces::find(config, id)?;
         Some(text(entry, "name").unwrap_or_default().to_owned())
@@ -3885,7 +3893,7 @@ impl Workspace {
         let Some(entry) = self.about_entry_of_pane(pane, cx) else { return Outcome::ok("") };
         let lead = self.project_of_entry(&entry).map(|project| project.id.clone());
         let id = lead.filter(|lead| !about_held(lead, cx)).unwrap_or_else(|| entry.clone());
-        let Some(name) = Self::entry_name(&id, cx) else { return Outcome::ok("") };
+        let Some(name) = self.entry_name(&id, cx) else { return Outcome::ok("") };
         let folder = self.workspace_root(&id, cx).unwrap_or_default();
         let about = about_of(&entry, cx);
         Outcome::ok(workspace_about::start_text(&name, &folder, about.as_deref()))
@@ -3904,7 +3912,7 @@ impl Workspace {
     ) {
         let entry = self.about_entry_of_pane(pane, cx);
         let named = |id: String| {
-            let own = Self::entry_name(&id, cx)?;
+            let own = self.entry_name(&id, cx)?;
             // A saved tab with an About of its own is named after its project.
             let project = self.project_of_entry(&id).filter(|p| p.id != id);
             let name = project.map(|p| format!("{} \u{b7} {own}", p.name)).unwrap_or(own);
@@ -5727,9 +5735,16 @@ pub(super) mod tests {
         assert_eq!(cx.update(|_, cx| view.read(cx).tab_label(0, cx).to_string()), "Fix login");
         let line = |cx: &mut VisualTestContext| told(&view, 1, cx).expect("nothing says it asks");
         assert!(line(cx).starts_with("Fix login: open "), "{}", line(cx));
-        // A title the user typed comes first.
+        // A title the user typed is the name of a pane alone in there.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
         assert!(line(cx).starts_with("Backend: open "), "{}", line(cx));
+        // Beside another one, called differently, the line says both.
+        change(&view, cx, |ws, _, _| {
+            let beside = trunkr_core::layout::Dir::Row;
+            assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()));
+            assert!(ws.tabs.rename_by(1, "Fix login", "user", None));
+        });
+        assert!(line(cx).starts_with("Backend, Fix login: open "), "{}", line(cx));
     }
 
     /// #557: a card sits inside its pane while that is on screen with room for it, else at the
@@ -6183,6 +6198,32 @@ pub(super) mod tests {
                 format!("\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n{rule}\r\n\u{276f} {typed}\r\n{rule}");
             claude.read(cx).feed_output(screen.as_bytes());
         });
+    }
+
+    /// WHEN a pane closes whose agent rests THEN a prompt typed there and not sent is asked about, one
+    /// taken back is not.
+    #[gpui::test]
+    fn a_close_asks_about_a_prompt_that_was_not_sent(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, data.path());
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        // Its shell runs, as that of any agent does.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.ssh_panes.clear();
+                ws.panes.values_mut().for_each(|pane| pane.refusal = None);
+            })
+        });
+        let unsent = |typed: &str, cx: &mut VisualTestContext| {
+            claude_shows(&view, 1, typed, cx);
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                ws.panes[&1].view.read(cx).set_draft(true);
+                ws.ends_in(&[1], cx).unsent
+            })
+        };
+        assert_eq!(unsent("Fix the login", cx), 1);
+        assert_eq!(unsent("", cx), 0);
     }
 
     fn claude_at_prompt(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) {

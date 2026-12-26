@@ -10,12 +10,11 @@ use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
-use trunkr_core::settings_index::row_of;
 use trunkr_core::theme_file::{Palette, Problem};
 use trunkr_ui::motion::{self, Motion};
 use trunkr_ui::{Button, MenuItem, Select, SelectEvent, Size, flash_refused};
 
-use super::rows::{Line, card, heading, icheck, irow, irow_with, more, seg};
+use super::rows::{Line, card, heading, icheck, irow, more, row, seg};
 use super::{
     Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value, theme_history,
 };
@@ -79,20 +78,27 @@ fn short(name: &SharedString, group: usize) -> SharedString {
     cut.map_or_else(|| name.clone(), |cut| cut.to_owned().into())
 }
 
-/// What the theme files with a mistake are, for the row of their folder: how many, and on hover
-/// each with its reason.
-fn broken_files(cx: &App) -> Option<Line> {
-    let files = cx.try_global::<crate::theme_files::ThemeFiles>()?;
-    let of = |(id, (read, _)): (&String, &(Result<(), Problem>, _))| {
-        Some(format!("{id}.json: {}", read.as_ref().err()?))
+/// The theme files with a mistake, under the row of their folder: what is wrong in words, the line
+/// `PROBLEMS.txt` has on hover, and a way to the file.
+fn broken_files<'a>(t: &ChromeTheme, cx: &'a App) -> Vec<AnyElement> {
+    let Some(files) = cx.try_global::<crate::theme_files::ThemeFiles>() else { return Vec::new() };
+    let wrong = |(id, (read, _)): (&'a String, &'a (Result<(), Problem>, _))| {
+        Some((id, read.as_ref().err()?))
     };
-    let broken: Vec<String> = files.look.problems.iter().filter_map(of).collect();
-    let said = match broken.len() {
-        0 => return None,
-        1 => "1 file has a mistake".to_owned(),
-        n => format!("{n} files have a mistake"),
+    let of = |(i, (id, problem)): (usize, (&String, &Problem))| {
+        let name = format!("{id}.json");
+        let file = files.dir.as_ref().map(|dir| dir.join(&name));
+        let open = Button::new(("set-theme-broken", i), "Open file").size(Size::Compact).on_press(
+            move |_, _, cx| {
+                if let Some(file) = &file {
+                    cx.open_with_system(file);
+                }
+            },
+        );
+        let line = Line::wrong(problem.in_words(), problem.to_string());
+        row(name, Some(line), None, open, t)
     };
-    Some(Line::wrong(said, broken.join("\n")))
+    files.look.problems.iter().filter_map(wrong).enumerate().map(of).collect()
 }
 
 /// Settings' Open folder (#815): the themes folder in the system's file manager, with its guide.
@@ -157,7 +163,7 @@ impl SettingsPanel {
 
     pub(super) fn render_appearance(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let frame = FrameSize::parse(setting_value(cx, "frameSize").and_then(Value::as_str));
-        let rows = vec![
+        let mut rows = vec![
             irow(
                 "set-theme",
                 div()
@@ -168,15 +174,15 @@ impl SettingsPanel {
                     .children(theme_history::history_button(cx)),
                 t,
             ),
-            irow_with(
+            irow(
                 "set-theme-folder",
-                broken_files(cx).or(row_of("set-theme-folder").desc.map(Into::into)),
                 Button::new("set-theme-folder-button", "Open folder")
                     .size(Size::Compact)
                     .on_press(|_, window, cx| open_theme_folder(window, cx)),
                 t,
             ),
         ];
+        rows.extend(broken_files(t, cx));
         let mut panes = vec![irow(
             "set-framesize",
             seg("set-framesize", &FRAMES.map(|(l, f)| (l, f == frame)), t, |i, cx| {

@@ -476,7 +476,9 @@ impl OverlayHost {
 
     /// What the top dialog says went wrong at the last try ([`crate::open_work`]), for a check.
     pub fn top_dialog_problem<'a>(&self, cx: &'a App) -> Option<&'a str> {
-        self.dialogs.last()?.1.read(cx).problem.text()
+        let dialog = self.dialogs.last()?.1.read(cx);
+        let field = || dialog.field.as_ref()?.read(cx).refused();
+        dialog.problem.text().or_else(field)
     }
 
     /// The top dialog's text under its title, for a check of its words.

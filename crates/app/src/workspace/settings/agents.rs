@@ -27,8 +27,8 @@ use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed,
-    Problem, Select, SelectEvent, Size, Tip, agree, chrome, cut_text, flash, flash_refused, hsla,
-    open_dialog, pressable,
+    Problem, Select, SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash,
+    flash_refused, hsla, open_dialog, pressable,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -41,6 +41,7 @@ use super::{
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::agent_mark;
+use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
@@ -184,14 +185,13 @@ fn room_line(
     Some(UsageLine { full: true, resets: resets.flatten(), ..say(text, tip.join("\n")) })
 }
 
-/// What the question about removing a login says: the conversations of the `open` terminals still on
-/// it are in its folder, where no other account looks.
-fn folder_stays(open: usize) -> String {
-    let stays = "Its folder stays on this device".to_owned();
-    match open {
-        0 => stays + ".",
-        1 => stays + ", with the conversation of 1 open terminal.",
-        n => format!("{stays}, with the conversations of {n} open terminals."),
+/// What the question about removing an account says: what becomes of the panes `open` on it, and
+/// where a login's chats stay (`folder`); without one it is an API key, which goes.
+fn what_goes(open: bool, folder: Option<&str>) -> String {
+    let panes = if open { "Open panes keep it until they close.\n" } else { "" };
+    match folder {
+        Some(folder) => format!("{panes}Your chats stay in {folder}."),
+        None => format!("{panes}Its key is deleted."),
     }
 }
 
@@ -572,14 +572,13 @@ impl AgentsPage {
         let Some(id) = account.id.clone() else { return };
         let title = format!("Remove account \u{201c}{}\u{201d}?", account.name);
         let agent = account.def.id;
-        let body = match account.login {
-            true => {
-                let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
-                folder_stays(ws.map_or(0, |ws| ws.read(cx).conversations_on(agent, &id)))
-            }
-            false => "Its key is deleted.".into(),
-        };
-        agree(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
+        let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
+        let open = ws.is_some_and(|ws| ws.read(cx).open_on(agent, &id));
+        let folder = trunkr_home().filter(|_| account.login);
+        let folder = folder.and_then(|home| account_dir(&home, agent, &id));
+        let folder = folder.map(|dir| shown_folder(&dir.to_string_lossy()));
+        let body = what_goes(open, folder.as_deref());
+        confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
             if remove {
                 crate::config::update(cx, |config| without_account(config, agent, &id));
             }
@@ -825,6 +824,9 @@ impl AgentsPage {
             rows.push(fold.into_any_element());
         }
         if self.missing_open {
+            let how = "Install one and it appears above by itself. Trunkr looks for the program \
+                       named on the right.";
+            rows.push(note_row(how, t));
             rows.extend(missing.into_iter().map(|def| {
                 let command = value(def.commands[0], t).font_family(trunkr_ui::mono_font());
                 Self::agent_line(def, false, t).child(command).into_any_element()

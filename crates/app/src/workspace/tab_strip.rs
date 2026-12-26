@@ -401,13 +401,7 @@ impl Workspace {
 
     /// The inline field over the title of the tab holding `pane`, in its chip.
     fn rename_in_strip(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.is_some() {
-            return;
-        }
-        self.begin_rename_tab(pane, window, cx);
-        if let Some(rename) = &mut self.renaming {
-            rename.at = RenameAt::Strip;
-        }
+        self.rename_tab_at(pane, RenameAt::Strip, window, cx);
     }
 
     /// The menu of the chip of the tab holding `pane`, opened at `at`.

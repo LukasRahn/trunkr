@@ -132,19 +132,19 @@ fn passphrase_dialog(
     );
     opts.content = Some(content.into());
     opts.focus = 1;
-    opts.focus_view = Some(pass.focus_handle(cx));
+    opts.field = Some(pass.clone());
     opts.close_button = true;
     let take = move |(), card: CardHandle, window: &mut Window, cx: &mut App| {
         let typed = |f: &Entity<TextField>| Zeroizing::new(f.read(cx).text(cx).to_string());
         let (p, c) = (typed(&pass), typed(&again));
         let Some(problem) = passphrase_problem(&p, &c) else {
-            card.starts_at(&pass.focus_handle(cx), cx);
+            card.starts_in(&pass, cx);
             return work(p, card, window, cx);
         };
         // A mismatch is the confirmation's to fix; anything else the passphrase's.
         let mismatch = !p.is_empty() && problem.starts_with("Passphrases");
         let field = if mismatch { &again } else { &pass };
-        card.starts_at(&field.focus_handle(cx), cx);
+        card.starts_in(field, cx);
         card.fail(problem, window, cx);
     };
     open_work(window, cx, opts, take, on_dismiss);
@@ -332,13 +332,13 @@ fn unlock_dialog(
     );
     opts.content = Some(content.clone().into());
     opts.focus = 1;
-    opts.focus_view = Some(pass.focus_handle(cx));
+    opts.field = Some(pass.clone());
     opts.close_button = true;
     let take = move |(), card: CardHandle, window: &mut Window, cx: &mut App| {
         let c = content.read(cx);
         let (secret, kind, field) = (c.secret(cx), c.kind, c.field().clone());
         // Refused, the next try begins in the field that shows, and replaces what is in it.
-        card.starts_at(&field.focus_handle(cx), cx);
+        card.starts_in(&field, cx);
         if secret.is_empty() {
             let what = if kind == Secret::Passphrase { "passphrase" } else { "recovery key" };
             return card.fail(format!("Enter your {what}."), window, cx);

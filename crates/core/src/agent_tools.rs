@@ -240,7 +240,7 @@ pub(crate) fn put_codex_entry_right(entry: &mut Item, helper: &str) -> bool {
 /// parse, `mcp_servers` is no table, or someone else's server has the name, and it is not touched.
 /// Comments and order stay.
 pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String> {
-    let refused = || "Codex's config.toml could not be read: Trunkr left it as it is.".to_owned();
+    let refused = || CODEX_UNREAD.to_owned();
     let mut doc: DocumentMut = config.parse().map_err(|_| refused())?;
     // (`get_mut` would add the key it looks for.)
     if doc.get("mcp_servers").is_some() {
@@ -302,14 +302,55 @@ pub fn codex_config_has(config: &str, helper: &str) -> bool {
     codex_config(config, helper) == Ok(None)
 }
 
-/// Whether Codex's `config` still has Trunkr's server under its former name, where it starts the
-/// app from before: [`codex_config`] replaces it.
-pub fn codex_config_is_former(config: &str) -> bool {
-    config.parse::<DocumentMut>().is_ok_and(|doc| {
-        let entry = doc.get("mcp_servers").and_then(|s| s.get(names::OLD_TOOLS_PLUGIN));
-        entry.is_some_and(is_codex_entry)
-    })
+/// Codex's `config` without Trunkr's server, under its name now or its former one. `Ok(None)`: it
+/// is not there. Someone else's server of that name stays, and so does what the user wrote above
+/// the entry.
+pub fn codex_config_without(config: &str) -> Result<Option<String>, String> {
+    let mut doc: DocumentMut = config.parse().map_err(|_| CODEX_UNREAD.to_owned())?;
+    let mut above = String::new();
+    let mut changed = false;
+    if let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
+        for name in [PLUGIN, names::OLD_TOOLS_PLUGIN] {
+            if !servers.get(name).is_some_and(is_codex_entry) {
+                continue;
+            }
+            changed = true;
+            let gone = servers.remove(name);
+            let prefix = gone.as_ref().and_then(Item::as_table).map(|t| t.decor().prefix());
+            let prefix = prefix.flatten().and_then(|p| p.as_str()).unwrap_or_default();
+            if prefix.contains('#') {
+                above.push_str(prefix);
+            }
+        }
+    }
+    if !above.is_empty() {
+        let end = format!("{above}{}", doc.trailing().as_str().unwrap_or_default());
+        doc.set_trailing(end);
+    }
+    Ok(changed.then(|| doc.to_string()))
 }
+
+/// How Trunkr's server stands in Codex's config.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InCodex {
+    #[default]
+    Missing,
+    /// It starts another Trunkr: the one from before the rename, or one of another folder.
+    Old,
+    There,
+}
+
+/// [`InCodex`] for the text `config`, where `helper` is the program it should name. One that cannot
+/// be read counts as without.
+pub fn codex_config_state(config: &str, helper: &str) -> InCodex {
+    match codex_config_has(config, helper) {
+        true => InCodex::There,
+        false if codex_config_without(config).is_ok_and(|w| w.is_some()) => InCodex::Old,
+        false => InCodex::Missing,
+    }
+}
+
+const CODEX_UNREAD: &str = "Codex's config.toml could not be read: Trunkr left it as it is.";
 
 /// Whether a `settings.json` of Claude Code's allows or denies a tool of Trunkr's plugin by its
 /// former name: neither holds any more, so Claude asks for those. Only read: the rules are the
@@ -3745,7 +3786,8 @@ mod tests {
              \"{OLD_TOOLS_TOKEN_VAR}\",\n]\nstartup_timeout_sec = 30\n\n\
              [mcp_servers.docs]\ncommand = \"npx\"\n"
         );
-        assert!(codex_config_is_former(&former) && !codex_config_has(&former, helper));
+        let state = |text: &str| codex_config_state(text, helper);
+        assert_eq!(state(&former), InCodex::Old);
         let text = codex_config(&former, helper).unwrap().unwrap();
         let want = former
             .replace(&format!("[mcp_servers.{OLD_TOOLS_PLUGIN}]"), "[mcp_servers.trunkr]")
@@ -3753,17 +3795,17 @@ mod tests {
             .replace(OLD_TOOLS_SOCK_VAR, SOCK_VAR)
             .replace(OLD_TOOLS_TOKEN_VAR, TOKEN_VAR);
         assert_eq!(text, want);
-        assert!(codex_config_has(&text, helper) && !codex_config_is_former(&text));
+        assert_eq!(state(&text), InCodex::There);
 
         // Both there: one stays, today's.
         let both = codex_config("", helper).unwrap().unwrap() + "\n" + &former;
         let one = codex_config(&both, helper).unwrap().unwrap();
-        assert!(!codex_config_is_former(&one) && codex_config_has(&one, helper), "{one}");
+        assert_eq!(state(&one), InCodex::There, "{one}");
         assert_eq!(one.matches("[mcp_servers.").count(), 2, "{one}");
 
         // Someone else's server under the former name, and one under today's.
         let theirs = format!("[mcp_servers.{OLD_TOOLS_PLUGIN}]\ncommand = \"their-server\"\n");
-        assert!(!codex_config_is_former(&theirs));
+        assert_eq!((state(&theirs), codex_config_without(&theirs)), (InCodex::Missing, Ok(None)));
         assert!(codex_config(&theirs, helper).unwrap().unwrap().starts_with(&theirs));
         let taken = format!("{former}\n[mcp_servers.trunkr]\ncommand = \"their-server\"\n");
         assert!(codex_config(&taken, helper).is_err());
@@ -3774,6 +3816,25 @@ mod tests {
                        args = [\"--mcp-run\", \"trunkr\"]\n";
         let text = codex_config(library, helper).unwrap().unwrap();
         assert!(codex_config_has(&text, helper) && !text.contains("--mcp-run"), "{text}");
+    }
+
+    /// What was added goes again, and nothing else: the file is as it was before.
+    #[test]
+    fn codexs_entry_goes_and_the_rest_stays() {
+        let helper = "/new/trunkr-askpass";
+        for mine in [
+            "",
+            "# my settings\nmodel = \"gpt-6\"\n\n[mcp_servers.docs]\ncommand = \"npx\"\n",
+            "[mcp_servers.docs]\ncommand = \"npx\"\n\n# args = [\"old\"]\n",
+        ] {
+            let added = codex_config(mine, helper).unwrap().unwrap();
+            assert_eq!(codex_config_state(&added, helper), InCodex::There);
+            assert_eq!(codex_config_state(&added, "/another/helper"), InCodex::Old);
+            assert_eq!(codex_config_without(&added).unwrap().as_deref(), Some(mine));
+            assert_eq!(codex_config_without(mine), Ok(None));
+            assert_eq!(codex_config_state(mine, helper), InCodex::Missing);
+        }
+        assert!(codex_config_without("model = [").is_err());
     }
 
     /// Only rules for the former plugin's tools count, wherever its servers are.

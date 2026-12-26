@@ -96,6 +96,8 @@ pub enum MenuItem {
         right: Option<SharedString>,
         current: bool,
         checkable: bool,
+        /// What a click on the row itself does, or Enter; without it that opens the list.
+        on_select: Option<OnSelect>,
         content: SubmenuContent,
     },
     /// A bold line that is not a choice.
@@ -181,6 +183,7 @@ impl MenuItem {
             right: None,
             current: false,
             checkable: false,
+            on_select: None,
             content: SubmenuContent(Rc::new(RefCell::new(state))),
         }
     }
@@ -207,6 +210,15 @@ impl MenuItem {
             remove: None,
             on_select: Rc::new(on_select),
         }
+    }
+
+    /// A submenu's row that is a choice itself, the usual one of its list: a click or Enter takes it.
+    /// Its list opens under the pointer, or with Right.
+    pub fn chooses(mut self, on_select: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        if let MenuItem::Submenu { on_select: chosen, .. } = &mut self {
+            *chosen = Some(Rc::new(on_select));
+        }
+        self
     }
 
     /// An × at the row's right end: a click on it closes the menu and runs `on_remove`.
@@ -433,8 +445,10 @@ impl MenuState {
         self.sub_mark = Some(next_row(&self.sub_items(), true, None, true).unwrap_or(0));
     }
 
+    /// Its rows came, or came anew: the mark stays where it is on a row that can have it.
     pub(crate) fn submenu_ready(&mut self) {
-        if self.sub_mark.is_some() {
+        let Some(at) = self.sub_mark else { return };
+        if !self.sub_items().get(at).is_some_and(|item| item.markable(true)) {
             self.enter_submenu();
         }
     }
@@ -465,6 +479,9 @@ impl MenuState {
             ("left", _) => {
                 self.hover.close();
                 return MenuKey::Done;
+            }
+            ("enter" | "space", Some(MenuItem::Submenu { on_select: Some(on_select), .. })) => {
+                return MenuKey::Choose(on_select.clone());
             }
             ("right" | "enter" | "space", Some(MenuItem::Submenu { .. })) => {
                 return at.map_or(MenuKey::Done, MenuKey::Open);
@@ -969,7 +986,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                 })
                 .into_any_element()
         }
-        MenuItem::Submenu { label, right, current, .. } => {
+        MenuItem::Submenu { label, right, current, on_select, .. } => {
             let open = !nested && menu.hover.open() == Some(i);
             let body = div()
                 .flex()
@@ -984,12 +1001,16 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             if nested {
                 return shell.into_any_element();
             }
-            let bounds = menu.row_bounds.clone();
+            let (bounds, chosen) = (menu.row_bounds.clone(), on_select.clone());
             shell
                 .cursor_pointer()
                 .on_hover(over_row)
-                .on_click(move |_, window, cx| {
-                    with_host(window, cx, |h, window, cx| h.open_submenu(i, window, cx));
+                .on_click(move |_, window, cx| match &chosen {
+                    Some(on_select) => {
+                        close(window, cx);
+                        on_select(window, cx);
+                    }
+                    None => with_host(window, cx, |h, window, cx| h.open_submenu(i, window, cx)),
                 })
                 .child(record(move |b| {
                     if let Some(slot) = bounds.borrow_mut().get_mut(i) {

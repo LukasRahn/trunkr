@@ -67,13 +67,21 @@ impl Workspace {
         // A question in the middle of a turn does not end it.
         let asks = info.status == Status::Waiting && p.agent.codex_turn.is_some();
         let works = codex && (info.status == Status::Working || asks) && !ssh;
-        match (works, p.agent.codex_turn) {
+        // Its rows are found by the time it began: when Codex said so, not when that was read.
+        let began = p.view.read(cx).turn_began(info);
+        // One that was over before anybody looked.
+        let unseen = began.filter(|_| codex && !ssh && p.agent.codex_turn.is_none());
+        let unseen = unseen.filter(|began| p.agent.codex_began.is_none_or(|last| *began > last));
+        let unseen = unseen.map(|began| CodexTurn { began, found: false });
+        match (works, p.agent.codex_turn.or(unseen.filter(|_| !works))) {
             (true, None) => {
-                let began = SystemTime::now();
+                let began = began.unwrap_or_else(SystemTime::now);
+                p.agent.codex_began = Some(began);
                 p.agent.codex_turn = Some(CodexTurn { began, found: false });
                 self.look_for_thread(pane, began, LOOK_AFTER, cx);
             }
             (false, Some(turn)) => {
+                p.agent.codex_began = Some(turn.began);
                 p.agent.codex_turn = None;
                 if codex {
                     if !turn.found {
@@ -416,7 +424,8 @@ mod tests {
     }
 
     /// An agent started for another one goes on with its account if it is the same agent, System
-    /// too, else with the default of its own. A removed account keeps the conversations in it.
+    /// too, else with the default of its own. A pane counts for its account before its agent says a
+    /// word.
     #[gpui::test]
     fn an_agent_beside_another_has_an_account_of_its_own(cx: &mut gpui::TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
@@ -431,6 +440,11 @@ mod tests {
         }));
         let config = config.unwrap();
         view.update(cx, |ws, _| ws.launcher.reload(&config));
+        let on = |ws: &Workspace| ["w", "h"].map(|id| ws.open_on("claude", id));
+        view.update(cx, |ws, _| {
+            ws.panes.get_mut(&1).unwrap().launch.account = Some("w".into());
+            assert_eq!(on(ws), [true, false]);
+        });
         // Pane 1 runs `agent` on `account`: the account of a pane it starts `line` in.
         let beside =
             |agent, account: Option<&str>, line: &str, cx: &mut gpui::VisualTestContext| {
@@ -452,7 +466,6 @@ mod tests {
         assert_eq!(beside(Agent::Claude, None, "claude", cx), None, "System, as picked");
         assert_eq!(beside(Agent::Claude, None, "codex", cx), None);
         assert_eq!(beside(Agent::Claude, Some("h"), "claude", cx).as_deref(), Some("h"));
-        let on = |ws: &Workspace, id| ws.conversations_on("claude", id);
-        view.read_with(cx, |ws, _| assert_eq!((on(ws, "h"), on(ws, "w")), (1, 0)));
+        view.read_with(cx, |ws, _| assert_eq!(on(ws), [false, true]));
     }
 }

@@ -120,6 +120,8 @@ pub struct Ends {
     pub waiting: usize,
     /// Agents at rest whose conversation would not come back.
     pub open: usize,
+    /// Prompts typed at an agent at rest and not sent.
+    pub unsent: usize,
     /// Programs in a shell.
     pub commands: usize,
     /// Connections to a server.
@@ -144,6 +146,11 @@ impl Ends {
             ),
             each(self.waiting, "An agent in it waits for you.", "agents in it wait for you."),
             each(self.open, "An agent in it is still open.", "agents in it are still open."),
+            each(
+                self.unsent,
+                "A prompt you typed there was not sent.",
+                "prompts you typed there were not sent.",
+            ),
             each(
                 self.commands,
                 "A command in it is still running.",

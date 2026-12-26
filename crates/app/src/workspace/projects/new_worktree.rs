@@ -22,6 +22,7 @@ use trunkr_git::branches::{Branch, Branches};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
+use trunkr_pulse::Agent;
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
 use trunkr_ui::{
@@ -34,9 +35,11 @@ use super::clone::{LABEL, Stand, WIDTH, field_row};
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
 use super::there::NOT_CONNECTED;
-use super::{WINDOWS, agents_there, from_disk, on_disk, with_ui};
+use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder_on, with_ui};
+use crate::agents;
 use crate::config::{self, AppConfig};
 use crate::servers::{self, Link, Servers};
+use crate::workspace::accounts::room_label;
 use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
@@ -100,8 +103,14 @@ struct Form {
     /// The full name of the branch a new one starts from; `None`: the usual one.
     from: Option<String>,
     start: Option<Start>,
+    /// The account its agent starts under, where that has several: an id, `""` for its own login.
+    account: Option<String>,
     message: String,
 }
+
+/// An agent with several accounts, and those a new pane of it can have, the default one first
+/// ([`Workspace::accounts_to_start`]).
+type Accounts = (&'static AgentDef, Vec<(String, String)>);
 
 /// The branch of the new worktree, in the words of the dialog.
 #[derive(Clone)]
@@ -137,13 +146,6 @@ fn branch_label(branch: &Branch) -> String {
 /// Why there can be no branch beside `there`, whose name is a part of it or the other way round.
 fn barred_by(there: &Branch) -> String {
     format!("Not possible: \u{201c}{}\u{201d} is a branch", branch_label(there))
-}
-
-/// A worktree's folder as a dialog says it: `shop.worktrees/fix`.
-pub(super) fn short(folder: &str) -> String {
-    let (_, folder) = on_disk(folder);
-    let parts: Vec<&str> = folder.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
-    visible_name(&parts[parts.len().saturating_sub(2)..].join("/"))
 }
 
 /// The folder of the worktree for `branch` beside the repository `main` on `disk`.
@@ -184,6 +186,9 @@ struct NewDialog {
     wanted: Option<String>,
     starts: Vec<Start>,
     start: Entity<Select>,
+    accounts: Vec<Accounts>,
+    /// Which of them, while the agent that starts has several.
+    account: Option<Entity<Select>>,
     message: Entity<TextArea>,
     /// Where the new folder goes.
     folder: String,
@@ -204,9 +209,9 @@ impl NewDialog {
     fn new(
         workspace: WeakEntity<Workspace>,
         (project, disk, root): (String, Disk, String),
+        accounts: Vec<Accounts>,
         form: Form,
-        why: Option<&str>,
-        again: Option<u64>,
+        (why, again): (Option<&str>, Option<u64>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -219,11 +224,14 @@ impl NewDialog {
         });
         let mut starts: Vec<Start> = match &disk {
             Disk::Here => {
-                crate::agents::found(cx).iter().map(|(def, _)| Start::Agent(def)).collect()
+                let agents = agents::to_start(cx).unwrap_or_default();
+                agents.into_iter().map(Start::Agent).collect()
             }
             Disk::Server(id) => {
-                let all = agents_there(servers::agents(id, cx).as_deref()).into_iter();
-                all.filter(|(_, at)| at.is_some()).map(|(def, _)| Start::Agent(def)).collect()
+                let mut all = agents_there(servers::agents(id, cx).as_deref());
+                all.retain(|(_, at)| at.is_some());
+                let all = agents::default_first(all, |(def, _)| def.id, cx);
+                all.into_iter().map(|(def, _)| Start::Agent(def)).collect()
             }
         };
         starts.extend([Start::Terminal, Start::Nothing]);
@@ -244,7 +252,10 @@ impl NewDialog {
                 TextFieldEvent::Changed => this.changed(cx),
                 TextFieldEvent::Submit => this.submit(window, cx),
             }),
-            cx.subscribe(&start, |this, _, _: &SelectEvent, cx| this.changed(cx)),
+            cx.subscribe(&start, |this, _, _: &SelectEvent, cx| {
+                this.list_accounts(None, cx);
+                this.changed(cx);
+            }),
             // The server is back: git is asked again.
             cx.observe_global_in::<Servers>(window, |this, window, cx| {
                 let on =
@@ -271,6 +282,8 @@ impl NewDialog {
             wanted: form.from,
             starts,
             start,
+            accounts,
+            account: None,
             message,
             folder: String::new(),
             looks: Watch::default(),
@@ -281,10 +294,35 @@ impl NewDialog {
             card: None,
             _events: events,
         };
+        this.list_accounts(form.account.as_deref(), cx);
         this.show_placeholder(cx);
         this.look_for_folder(cx);
         this.ask_git(window, cx);
         this
+    }
+
+    /// The accounts of the agent that starts, if it has several.
+    fn its_accounts(&self, cx: &Context<Self>) -> Option<&Accounts> {
+        let Start::Agent(def) = self.started(cx) else { return None };
+        self.accounts.iter().find(|(of, _)| of.id == def.id)
+    }
+
+    /// Another agent starts: its accounts to pick from, at `wanted` or its default one.
+    fn list_accounts(&mut self, wanted: Option<&str>, cx: &mut Context<Self>) {
+        let its = self.its_accounts(cx).map(|accounts| {
+            let at = accounts.1.iter().position(|(id, _)| Some(id.as_str()) == wanted);
+            (account_labels(accounts, cx), at.unwrap_or(0))
+        });
+        self.account =
+            its.map(|(labels, at)| cx.new(|cx| Select::new(Size::Regular, labels, at, cx)));
+    }
+
+    /// The plans of the accounts were read.
+    fn plans_read(&self, cx: &mut Context<Self>) {
+        let labels = self.its_accounts(cx).map(|accounts| account_labels(accounts, cx));
+        if let Some((select, labels)) = self.account.as_ref().zip(labels) {
+            select.update(cx, |select, cx| select.relabel(labels, cx));
+        }
     }
 
     fn ask_git(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -468,7 +506,9 @@ impl NewDialog {
         };
         // Tried again, an unnamed one is free to become another.
         let typed = if unnamed { String::new() } else { branch.clone() };
-        let form = Form { branch: typed, from, start: Some(start), message };
+        let account = self.its_accounts(cx).zip(self.account.as_ref());
+        let account = account.map(|((_, all), at)| all[at.read(cx).selected()].0.clone());
+        let form = Form { branch: typed, from, start: Some(start), account, message };
         self.close(window, cx);
         let (project, again) = (self.project.clone(), self.again);
         let _ = self.workspace.update(cx, |ws, cx| {
@@ -486,7 +526,7 @@ impl NewDialog {
         let shown =
             self.workspace.update(cx, |ws, cx| ws.choose_checkout(&disk, &folder, window, cx));
         if !shown.unwrap_or(false) {
-            let folder = visible_name(&folder);
+            let folder = shown_folder_on(&disk, &folder);
             flash_refused(window, cx, format!("It is checked out in {folder}"));
         }
     }
@@ -512,7 +552,7 @@ impl NewDialog {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
             None => String::new(),
             _ if self.has_no_commit() => NO_COMMIT.into(),
-            Some(Named::New) => format!("Folder {}", short(&self.folder)),
+            Some(Named::New) => return self.folder_line(t),
             Some(Named::Local(_)) => "Opens the branch you have".into(),
             Some(Named::Remote(there)) => format!("Opens {}", branch_label(there)),
             Some(Named::Open(_)) => "Open in another worktree already".into(),
@@ -520,6 +560,14 @@ impl NewDialog {
         };
         let line = Problem::default().line(t).text_color(hsla(t.text_faint));
         line.child(cut_text("worktree-line", says)).into_any_element()
+    }
+
+    /// Where the new worktree goes. A long path loses its start: the end is what is new.
+    fn folder_line(&self, t: &ChromeTheme) -> AnyElement {
+        let folder = shown_folder_on(&self.disk, &self.folder);
+        let folder = cut_text("worktree-line", folder).text_ellipsis_start();
+        let line = Problem::default().line(t).text_color(hsla(t.text_faint));
+        line.flex().gap(px(tokens::SPACE_XS)).child("Folder").child(folder).into_any_element()
     }
 }
 
@@ -556,6 +604,9 @@ impl Render for NewDialog {
         // Nothing starts in a worktree that is only shown.
         let start = fill(self.start.clone().into_any_element());
         let start = (!open).then(|| field_row("Start", &t).child(start));
+        let account = self.account.clone().filter(|_| !open);
+        let account =
+            account.map(|account| field_row("Account", &t).child(fill(account.into_any_element())));
         let message = (!open && self.started(cx).takes_message()).then(|| {
             let area = self.message.clone().into_any_element();
             // One line in the end: Enter creates, as in the field above.
@@ -588,6 +639,7 @@ impl Render for NewDialog {
             .child(div().ml(px(LABEL + tokens::SPACE_SM)).child(line))
             .children(from)
             .children(start)
+            .children(account)
             .children(message)
             .child(
                 div()
@@ -606,7 +658,21 @@ fn last_start(starts: &[Start], cx: &gpui::App) -> Option<Start> {
     let config = &cx.try_global::<AppConfig>()?.0.config;
     let last = config.get("ui").and_then(|ui| ui.get(LAST)?.as_str());
     let last = last.and_then(|id| starts.iter().find(|start| start.id() == id)).copied();
-    last.or_else(|| crate::agents::default_agent(cx).map(Start::Agent))
+    last.or_else(|| agents::default_agent(cx).map(Start::Agent))
+}
+
+/// The names of `accounts`, each with what is left of its plan as far as that is known.
+fn account_labels((def, all): &Accounts, cx: &gpui::App) -> Vec<SharedString> {
+    let label = |(id, name): &(String, String)| {
+        let id = Some(id.as_str()).filter(|id| !id.is_empty());
+        match room_label(def.id, id, None, cx) {
+            // Alone in the closed field it would be the login that ends then.
+            Some(time) if time.starts_with("until") => format!("{name} \u{b7} full {time}").into(),
+            Some(left) => format!("{name} \u{b7} {left}").into(),
+            None => name.clone().into(),
+        }
+    };
+    all.iter().map(label).collect()
 }
 
 impl Workspace {
@@ -617,8 +683,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::agents::look_if_old(cx);
-        let form = Form { branch: String::new(), from: None, start: None, message: String::new() };
+        agents::look_if_old(cx);
+        let (branch, message) = (String::new(), String::new());
+        let form = Form { branch, from: None, start: None, account: None, message };
         self.ask_worktree(id, form, None, None, window, cx);
     }
 
@@ -647,8 +714,22 @@ impl Workspace {
         };
         let title = format!("New worktree \u{b7} {}", visible_name(&project.name));
         let (disk, _) = on_disk(&project.folder);
+        // On a server an agent has the login it has there.
+        let agents = Some(()).filter(|()| disk == Disk::Here).and_then(|()| agents::to_start(cx));
+        let accounts = agents.into_iter().flatten().map(|def| (def, self.accounts_to_start(def)));
+        let accounts: Vec<Accounts> = accounts.filter(|(_, all)| !all.is_empty()).collect();
+        let several: Vec<_> =
+            accounts.iter().filter_map(|(def, _)| Agent::from_name(def.id)).collect();
         let (at, this) = ((id.to_owned(), disk, root), cx.weak_entity());
-        let dialog = cx.new(|cx| NewDialog::new(this, at, form, why, again, window, cx));
+        let dialog =
+            cx.new(|cx| NewDialog::new(this, at, accounts, form, (why, again), window, cx));
+        for agent in several {
+            let (dialog, window) = (dialog.downgrade(), window.window_handle());
+            let then = move |_: &mut Self, _, _: &mut Window, cx: &mut Context<Self>| {
+                let _ = dialog.update(cx, |dialog, cx| dialog.plans_read(cx));
+            };
+            self.read_plans(agent, None, window, |account, _| account.signed_in, then, cx);
+        }
         let focus = dialog.read(cx).branch.focus_handle(cx);
         let opts = CardOptions {
             title: title.into(),
@@ -748,7 +829,8 @@ impl Workspace {
         let place = Place::here(project, &new.path);
         let stayed = self.stayed(stand);
         let start = form.start.unwrap_or(Start::Nothing);
-        let pane = self.start_in(start, &place, stayed, window, cx);
+        let account = form.account.as_deref();
+        let pane = self.start_in((start, account), &place, stayed, window, cx);
         if stayed && pane.is_none() {
             self.go_to_place(place.clone(), window, cx);
         }
@@ -787,11 +869,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A tab with `start` in `place`, in front or behind what the user is at. Its pane; `None`: there
-    /// is nothing to start.
+    /// A tab with `start` (an agent under the picked `account`) in `place`, in front or behind what
+    /// the user is at. Its pane; `None`: there is nothing to start.
     fn start_in(
         &mut self,
-        start: Start,
+        (start, account): (Start, Option<&str>),
         place: &Place,
         front: bool,
         window: &mut Window,
@@ -799,7 +881,7 @@ impl Workspace {
     ) -> Option<PaneId> {
         let launch = match start {
             Start::Agent(def) => {
-                let account = self.launcher.default_account(def.id);
+                let account = self.account_to_start(def, account);
                 self.agent_in(def, account.as_deref(), place, cx)
             }
             Start::Terminal => self.terminal_in(Some(place)),
@@ -876,6 +958,11 @@ mod tests {
         shown(cx).iter().any(|line| line.contains(text))
     }
 
+    /// The end of the path of the shop's worktree `name`.
+    fn in_worktrees(name: &str) -> String {
+        format!("shop.worktrees{}{name}", std::path::MAIN_SEPARATOR)
+    }
+
     /// The dialog closes at once, a row under the project says what git does, and then the user is in
     /// a terminal there, with the project's shell and without its start command. The next time the
     /// branch leads to that worktree.
@@ -886,7 +973,7 @@ mod tests {
         real_repository(shop, true, cx);
         let (view, cx) = on(shop, TERMINAL, cx);
         ask(&view, "fix/login", cx);
-        assert!(has("Folder shop.worktrees/fix-login", cx), "{:?}", shown(cx));
+        assert!(has(&in_worktrees("fix-login"), cx), "{:?}", shown(cx));
         assert!(!has("Message", cx), "a terminal is told nothing");
         enter(cx);
         assert_eq!(title(&view, cx), None, "the dialog stays while git works");
@@ -896,7 +983,7 @@ mod tests {
 
         until(&view, cx, all_made);
         let [project, folder] = chosen(&view, cx).unwrap();
-        assert_eq!((&project, short(&folder)), (shop, "shop.worktrees/fix-login".into()));
+        assert_eq!((&project, &folder), (shop, &beside(&Disk::Here, shop, "fix/login")));
         assert_eq!(plain(&folder, &["branch", "--show-current"]), "fix/login");
         change(&view, cx, |ws, _, cx| {
             assert_eq!(ws.messages(), []);
@@ -966,6 +1053,44 @@ mod tests {
         });
     }
 
+    /// The agent of a new worktree runs under the account picked for it. Without several there is no
+    /// such row.
+    #[gpui::test]
+    fn a_new_worktree_takes_an_account(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let found = vec![(trunkr_core::agents::find("claude").unwrap(), "echo claude")];
+        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
+        let (view, cx) = on(shop, "claude", cx);
+        ask(&view, "fix", cx);
+        assert!(!has("Account", cx), "{:?}", shown(cx));
+        cx.simulate_keystrokes("escape");
+        change(&view, cx, |ws, _, cx| {
+            config::update(cx, |c| {
+                let mut c = c.clone();
+                let accounts = json!([{"id": "w", "name": "Work", "kind": "login"}]);
+                c.insert("claudeAccounts".into(), accounts);
+                c
+            });
+            ws.launcher.reload(&cx.global::<AppConfig>().0.config);
+        });
+        ask(&view, "fix", cx);
+        let own = trunkr_core::own_login::OWN_LOGIN;
+        assert!(has("Account", cx) && has(own, cx), "{:?}", shown(cx));
+        // From the name over "From" and "Start"; the arrow picks the next one.
+        cx.simulate_keystrokes("tab tab tab down");
+        assert!(has("Work", cx), "{:?}", shown(cx));
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        enter(cx);
+        until(&view, cx, all_made);
+        change(&view, cx, |ws, window, cx| {
+            let account = ws.panes[&ws.active].launch.account.clone();
+            assert_eq!(account.as_deref(), Some("w"));
+            ws.close_pane(ws.active, window, cx);
+        });
+    }
+
     /// Where the user is, in words, and the branch checked out there.
     fn called(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> (String, String) {
         let [_, folder] = chosen(view, cx).unwrap();
@@ -984,7 +1109,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
         let (view, cx) = on(shop, "claude", cx);
         ask(&view, "", cx);
-        assert!(has(BY_AGENT, cx) && has("Folder shop.worktrees/work-1", cx), "{:?}", shown(cx));
+        assert!(has(BY_AGENT, cx) && has(&in_worktrees("work-1"), cx), "{:?}", shown(cx));
         enter(cx);
         assert!(has(NEW_WORK, cx) && !has("work-1", cx), "{:?}", shown(cx));
         until(&view, cx, all_made);
@@ -999,7 +1124,7 @@ mod tests {
         let (name, branch) = ("Shop \u{b7} Fix the login".to_owned(), "fix-the-login".to_owned());
         assert_eq!(called(&view, cx), (name.clone(), branch.clone()));
         let [_, folder] = chosen(&view, cx).unwrap();
-        assert_eq!(short(&folder), "shop.worktrees/work-1", "programs run in it");
+        assert_eq!(folder, beside(&Disk::Here, shop, "work-1"), "programs run in it");
 
         // Neither a later title nor another agent changes it; its own word does.
         change(&view, cx, |ws, _, cx| ws.converse(agent, "a", Some("Write the tests"), cx));
@@ -1030,7 +1155,7 @@ mod tests {
 
         // The folder is still called work-1. Nothing starts without a name but an agent.
         ask(&view, "", cx);
-        assert!(has("Folder shop.worktrees/work-2", cx), "{:?}", shown(cx));
+        assert!(has(&in_worktrees("work-2"), cx), "{:?}", shown(cx));
         cx.simulate_keystrokes("escape");
         cx.update(|_, cx| config::update(cx, |c| with_ui(c, LAST, NOTHING)));
         ask(&view, "", cx);
@@ -1119,7 +1244,7 @@ mod tests {
         enter(cx);
         assert_eq!(says(&view, cx), ["Creating\u{2026}"], "the old row stayed, or none is there");
         until(&view, cx, all_made);
-        assert_eq!(short(&chosen(&view, cx).unwrap()[1]), "shop.worktrees/login");
+        assert_eq!(chosen(&view, cx).unwrap()[1], beside(&Disk::Here, shop, "login"));
     }
 
     /// git lists the new worktree while it still fills it: it has the row that says so, and no other.

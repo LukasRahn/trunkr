@@ -23,11 +23,17 @@ use crate::workspace_about;
 use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
 
 mod add;
+mod called;
 mod server;
 
 pub use add::{
-    Candidate, CloneAddress, OFFERED, clone_address, folder_candidates, folder_name_problem,
-    free_folder, is_path_text, matching, parent_of_newest, save_entry, usual_folder,
+    A_FOLDER, Candidate, CloneAddress, NO_FILES, OFFERED, clone_address, folder_candidates,
+    folder_name_problem, free_folder, has_no_files, is_path_text, matching, parent_of_newest,
+    save_entry, usual_folder,
+};
+pub(crate) use called::PROJECT_NAME;
+pub use called::{
+    folder_name, leads_new, named_by_folder, names, project_name, rename_project, rename_tab,
 };
 pub use server::{KEPT as KEPT_WORKTREES, last_listings, move_to_server, to_keep};
 
@@ -455,6 +461,42 @@ impl Kept {
         self.topics.retain(|(f, _)| !same_path(f, folder, windows));
     }
 
+    /// What `was` had of a project that was removed since and is there again: its saved `entries`,
+    /// and its checkouts in `folders`.
+    pub fn take_back(&mut self, was: &Kept, entries: &[String], folders: &[&str], windows: bool) {
+        for (at, id) in was.order.iter().enumerate().filter(|(_, id)| entries.contains(id)) {
+            if !self.order.contains(id) {
+                self.order.insert(at.min(self.order.len()), id.clone());
+            }
+        }
+        for id in was.folded.iter().filter(|id| entries.contains(id)) {
+            if !self.folded.contains(id) {
+                self.folded.push(id.clone());
+            }
+        }
+        let new = |folder: &str, there: Vec<&String>| {
+            folders.iter().any(|own| same_path(own, folder, windows))
+                && !there.iter().any(|other| same_path(other, folder, windows))
+        };
+        for folder in &was.folded_checkouts {
+            if new(folder, self.folded_checkouts.iter().collect()) {
+                self.folded_checkouts.push(folder.clone());
+            }
+        }
+        for (to, was) in [(&mut self.names, &was.names), (&mut self.hosts, &was.hosts)] {
+            for (folder, said) in was {
+                if new(folder, to.iter().map(|(there, _)| there).collect()) {
+                    to.push((folder.clone(), said.clone()));
+                }
+            }
+        }
+        for (folder, topic) in &was.topics {
+            if new(folder, self.topics.iter().map(|(there, _)| there).collect()) {
+                self.topics.push((folder.clone(), topic.clone()));
+            }
+        }
+    }
+
     /// Without what no longer exists: projects that are gone and, once git has said what there is
     /// for every one of `projects`, the folders none of them has. Before that a folder may just not
     /// be listed yet, and those on a server stay while a project there may be away.
@@ -519,7 +561,7 @@ pub fn entry_server(w: &Value) -> Option<ServerPlace> {
 }
 
 /// Whether saved entry `w` holds no layout: one plain terminal, without a command and without a
-/// name the user gave it. A click on its project opens nothing by itself.
+/// name the user gave it or the tab. A click on its project opens nothing by itself.
 fn is_bare(w: &Value) -> bool {
     let named = |leaf: &Node| {
         let Some(name) = text(leaf, "name") else { return false };
@@ -533,6 +575,7 @@ fn is_bare(w: &Value) -> bool {
         has_folder(leaf) && PaneLaunch::of_leaf(leaf).start_command.is_none() && !named(leaf)
     };
     saved_panes(w) == 1
+        && w.get(PROJECT_NAME).is_none()
         && text(w, "startCommand").is_none_or(|c| c.trim().is_empty())
         && w.get("tree")
             .and_then(normalize_tree)
@@ -553,8 +596,7 @@ pub fn build(look: &Look) -> Vec<Project> {
         let Some(id) = text(w, "id").filter(|id| seen.insert(id)) else { continue };
         let folder = &*entry_folder(look.config, w);
         let name = text(w, "name").unwrap_or_default().to_owned();
-        let saved =
-            Saved { id: id.into(), name: name.clone(), panes: saved_panes(w), bare: is_bare(w) };
+        let saved = Saved { id: id.into(), name, panes: saved_panes(w), bare: is_bare(w) };
         let known = found.iter_mut().find(|p| groups(folder) && same(&p.folder, folder));
         if let Some(project) = known {
             // Hiding marks every entry, so one that is not marked shows the project.
@@ -569,7 +611,7 @@ pub fn build(look: &Look) -> Vec<Project> {
         let own = Checkout { folder: folder.into(), saved: vec![saved], ..Checkout::default() };
         found.push(Project {
             id: id.into(),
-            name,
+            name: project_name(w).to_owned(),
             folder: folder.into(),
             hidden: is_hidden(w),
             git: GitState::Unknown,
@@ -777,6 +819,16 @@ pub enum Trouble {
 /// Why the user is asked to trust a folder, and what "Not now" means.
 pub const TRUST_WHY: &str =
     "Git runs programs that a folder brings along, so it stays off until you trust it";
+
+/// The question whether the user vouches for `folders`, as they are called: its title and its text.
+pub fn trust_question(folders: &[String]) -> (&'static str, String) {
+    let (title, ask) = match folders {
+        [_] => ("Trust this folder?", "Is it yours"),
+        _ => ("Trust these folders?", "Are they yours"),
+    };
+    let names = folders.join(", ");
+    (title, format!("{ask}, or from somebody you trust? {TRUST_WHY}.\n{names}"))
+}
 
 /// Why nothing of a project shows whose server's profile is not here.
 pub const NO_SERVER: &str = concat!("Its server is not set up on ", crate::here!());
@@ -1490,6 +1542,37 @@ mod tests {
         assert!(kept.name_by(&of("b"), "Cart", false) && !kept.name_by(&of("a"), "Old", false));
         kept.prune(&built(&c, &HashMap::new()), true, false);
         assert!(kept.topics.is_empty(), "the worktree is gone");
+    }
+
+    /// A project that was removed by mistake is again where it was and as it was, and what the user
+    /// changed meanwhile stays.
+    #[test]
+    fn a_project_that_comes_back_is_as_it_was() {
+        let named = |folder: &str, name: &str| (folder.to_owned(), name.to_owned());
+        let topic = |name: &str| Topic { name: Some(name.into()), ..Topic::default() };
+        let was = Kept {
+            order: ["docs", "shop", "api"].map(String::from).into(),
+            folded: vec!["shop".into(), "docs".into()],
+            folded_checkouts: vec!["/w/cart".into(), "/w/other".into()],
+            names: vec![named("/w/cart", "Cart"), named("/w/other", "Other")],
+            topics: vec![("/w/cart".into(), topic("The cart"))],
+            hosts: vec![named("/w/cart", "/code/shop")],
+        };
+        let mut now = Kept {
+            order: ["docs", "api"].map(String::from).into(),
+            names: vec![named("/w/other", "New name")],
+            ..Kept::default()
+        };
+        now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
+        let want = Kept {
+            folded: vec!["shop".into()],
+            folded_checkouts: vec!["/w/cart".into()],
+            names: vec![named("/w/other", "New name"), named("/w/cart", "Cart")],
+            ..was.clone()
+        };
+        assert_eq!(now, want);
+        now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
+        assert_eq!(now, want, "twice");
     }
 
     #[test]

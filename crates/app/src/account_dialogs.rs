@@ -32,9 +32,9 @@ use trunkr_account::{AuthStatus, LoginOk, Reproof};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::ChoiceKind;
 use trunkr_ui::{
-    Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Problem, Size,
-    TextField, TextFieldEvent, TextFieldOptions, chrome, flash, flash_result, hsla, open_card,
-    open_dialog, open_work,
+    Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, OneField,
+    Size, TextField, TextFieldEvent, TextFieldOptions, chrome, flash, flash_result, hsla,
+    one_field, open_card, open_dialog, open_work,
 };
 use zeroize::Zeroizing;
 
@@ -110,10 +110,9 @@ impl Ask {
             ],
         );
         opts.body = body.map(Into::into);
-        opts.content =
-            Some(content.unwrap_or_else(|| cx.new(|_| FieldContent(input.clone())).into()));
+        opts.content = Some(content.unwrap_or_else(|| cx.new(|_| OneField(input.clone())).into()));
         opts.focus = 1;
-        opts.focus_view = Some(input.focus_handle(cx));
+        opts.field = Some(input.clone());
         opts.close_button = true;
         let take = move |(), card: CardHandle, window: &mut Window, cx: &mut App| {
             let typed = Zeroizing::new(input.read(cx).text(cx).to_string());
@@ -127,14 +126,6 @@ impl Ask {
             }
         };
         open_work(window, cx, opts, take, on_dismiss);
-    }
-}
-
-struct FieldContent(Entity<TextField>);
-
-impl Render for FieldContent {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().mb(px(8.0)).child(self.0.clone())
     }
 }
 
@@ -208,7 +199,6 @@ pub fn username(change: bool, initial: &str, window: &mut Window, cx: &mut App) 
 
 pub struct UsernameForm {
     field: Entity<TextField>,
-    problem: Problem,
     busy: bool,
     change: bool,
     handle: Option<CardHandle>,
@@ -232,14 +222,7 @@ impl UsernameForm {
                 this.save(window, cx);
             }
         });
-        UsernameForm {
-            field,
-            problem: Problem::default(),
-            busy: false,
-            change,
-            handle: None,
-            _subscription: subscription,
-        }
+        UsernameForm { field, busy: false, change, handle: None, _subscription: subscription }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -254,12 +237,9 @@ impl UsernameForm {
         }
         let name = self.field.read(cx).text(cx).trim().to_owned();
         if let Some(problem) = username_problem(&name) {
-            self.problem.set(problem);
-            window.focus(&self.field.focus_handle(cx), cx);
-            cx.notify();
-            return;
+            return self.field.update(cx, |field, cx| field.refuse(problem, window, cx));
         }
-        self.problem.clear();
+        self.field.update(cx, |field, cx| field.accept(cx));
         self.busy = true;
         cx.notify();
         let task = account::run(cx, move |m| m.set_profile(Some(&name), None));
@@ -269,11 +249,10 @@ impl UsernameForm {
                 this.busy = false;
                 match username_save(&r) {
                     UsernameSave::Saved | UsernameSave::Abandon => this.close(window, cx),
-                    UsernameSave::Retry(message) => {
-                        this.problem.set(message);
-                        this.field.update(cx, |f, cx| f.select_all(cx));
-                        window.focus(&this.field.focus_handle(cx), cx);
-                    }
+                    UsernameSave::Retry(message) => this.field.update(cx, |f, cx| {
+                        f.select_all(cx);
+                        f.refuse(message, window, cx);
+                    }),
                 }
                 cx.notify();
             })
@@ -306,8 +285,7 @@ impl Render for UsernameForm {
             .flex()
             .flex_col()
             .child(body_text(username_body(), &t))
-            .child(div().mb(px(8.0)).child(self.field.clone()))
-            .child(self.problem.line(&t))
+            .child(one_field(&self.field))
             .child(div().flex().justify_end().gap(px(12.0)).child(cancel).child(save))
     }
 }
@@ -1502,10 +1480,13 @@ mod tests {
         assert_eq!(dialogs(cx), 1);
         type_name(cx, "x");
         let f = form(cx);
-        assert!(cx.update(|_, cx| f.read(cx).problem.is_set()));
+        let refused = |cx: &mut VisualTestContext| {
+            let field = f.read_with(cx, |f, _| f.field.clone());
+            field.read_with(cx, |field, _| field.refused().map(str::to_owned))
+        };
+        assert!(refused(cx).is_some());
         type_name(cx, "taken");
-        let problem = cx.update(|_, cx| f.read(cx).problem.clone());
-        assert_eq!(problem.text(), Some("This username is already taken."));
+        assert_eq!(refused(cx).as_deref(), Some("This username is already taken."));
         type_name(cx, "ann_1");
         assert_eq!(dialogs(cx), 0);
         assert_eq!(cx.update(|_, cx| account::state(cx).username), Some(Some("ann_1".into())));
@@ -1528,7 +1509,8 @@ mod tests {
             cx.update(ensure_username);
             type_name(cx, "ann_1");
             let f = form(cx);
-            assert!(cx.update(|_, cx| f.read(cx).problem.is_set()), "the server fails");
+            let field = f.read_with(cx, |f, _| f.field.clone());
+            assert!(field.read_with(cx, |f, _| f.refused().is_some()), "the server fails");
             assert_eq!(dialogs(cx), 1);
             cx.simulate_keystrokes(way);
             assert_eq!(dialogs(cx), 0, "{way}: it stays over the window");
