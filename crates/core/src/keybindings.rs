@@ -1133,7 +1133,7 @@ mod tests {
     #[test]
     fn verdict_same_and_ok() {
         assert_eq!(verdict("Ctrl+B", &win(), WIN), Verdict::Same);
-        assert_eq!(verdict("Ctrl+Shift+B", &win(), WIN), Verdict::Ok);
+        assert_eq!(verdict("Ctrl+Shift+U", &win(), WIN), Verdict::Ok);
         assert_eq!(verdict("F5", &win(), WIN), Verdict::Ok);
     }
 
@@ -1150,7 +1150,7 @@ mod tests {
     #[test]
     fn the_win_key_is_refused_and_cmd_is_fine_on_macos() {
         assert_eq!(verdict("Win+B", &win(), WIN), Verdict::Refuse(Refusal::WinKey));
-        assert_eq!(verdict("Shift+Cmd+B", &mac(), MAC), Verdict::Ok);
+        assert_eq!(verdict("Shift+Cmd+U", &mac(), MAC), Verdict::Ok);
     }
 
     #[test]
