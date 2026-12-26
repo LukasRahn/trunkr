@@ -1388,7 +1388,7 @@ impl Render for GitPanel {
             // They have keys of their own.
             if self.keys.focus.is_focused(window) {
                 let own = match self.part {
-                    Part::PullRequest => self.pulls.read(cx).focus(),
+                    Part::PullRequest => self.pulls.read(cx).keys_at(window),
                     _ => self.history.read(cx).focus(),
                 };
                 window.defer(cx, move |window, cx| window.focus(&own, cx));

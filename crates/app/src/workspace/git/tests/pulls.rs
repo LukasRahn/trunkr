@@ -357,6 +357,42 @@ fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
     assert!(got.starts_with(told) && got.contains("> assertion failed: 1 == 2"), "{got}");
 }
 
+/// Tab leads through the checks and Enter opens one. Esc in its log comes back to it, and Tab goes on
+/// to the next.
+#[gpui::test]
+fn the_checks_are_read_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, ..] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let mut open = pull(3, "login", &head(shop));
+    open["statusCheckRollup"] = json!([
+        check("lint", "FAILURE", 1),
+        check("test", "FAILURE", 2),
+        check("build", "SUCCESS", 3)
+    ]);
+    hub.lock().unwrap().pull = Some(open);
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
+    assert_eq!(seen(&view, cx)[0], "#3 Open");
+    asked(&hub);
+    // "Open on GitHub" comes before them.
+    for (keys, job) in [("tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
+        cx.simulate_keystrokes(keys);
+        assert!(log(&view, cx).is_some(), "{keys}");
+        let calls = std::mem::take(&mut hub.lock().unwrap().calls);
+        assert!(calls.iter().any(|call| call.contains(job)), "{keys}: {calls:?}");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(log(&view, cx), None);
+    }
+    assert!(cx.debug_bounds("pull-check-2").is_none());
+    cx.simulate_keystrokes("tab enter");
+    draw(cx);
+    assert!(cx.debug_bounds("pull-check-2").is_some(), "those that passed are listed");
+}
+
 /// GitHub is asked while somebody looks, not again for what was just said, and no more than once at
 /// a time. What it said stays while it says nothing new.
 #[gpui::test]

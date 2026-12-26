@@ -143,7 +143,6 @@ impl PullRequests {
         let into = div()
             .id("pull-base")
             .debug_selector(|| "pull-base".into())
-            .relative()
             .flex()
             .items_center()
             .min_w(px(0.0))
@@ -151,17 +150,14 @@ impl PullRequests {
             .h(px(tokens::ROW_H))
             .px(px(tokens::SPACE_SM))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-            .cursor_pointer()
             .hover(|s| s.bg(hsla(t.hover)))
             .child(cut_text("pull-base-name", format!("Into {base}")))
             .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
-            .child(menu_anchor(Align::Left))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    this.base_menu(e.position, window, cx)
-                }),
-            );
+            .child(menu_anchor(Align::Left));
+        let bases = cx.listener(|this, _: &Pressed, window, cx| {
+            this.base_menu(window.mouse_position(), window, cx)
+        });
+        let into = pressable("pull-base", into, tokens::RADIUS_XS, bases);
         let draft = Checkbox::new("pull-draft", new.draft).title("Draft").dense().on_toggle(
             cx.listener(|this, draft: &bool, _, cx| {
                 if let Some(form) = this.form() {
@@ -246,9 +242,9 @@ impl PullRequests {
         let pull = &shown.pull;
         let open = pull.stage == Stage::Open;
         let url = pull.url();
-        let page = nav_button("pull-open", icons::OUTSIDE, t)
-            .debug_selector(|| "pull-open".into())
-            .on_click(move |_, _, cx| open_link(&url, cx));
+        let page = nav_button("pull-open", icons::OUTSIDE, t).debug_selector(|| "pull-open".into());
+        let show = move |_: &Pressed, _: &mut Window, cx: &mut App| open_link(&url, cx);
+        let page = pressable("pull-open", page, tokens::RADIUS_XS, show);
         let title = div()
             .flex()
             .items_start()
@@ -317,18 +313,20 @@ impl PullRequests {
         let mut rows: Vec<AnyElement> =
             now.into_iter().map(|(at, check)| self.render_check(at, check, kept, t, cx)).collect();
         let over = Tally { passed: tally.passed, skipped: tally.skipped, ..Tally::default() };
-        let unfolds = |cx: &mut Context<Self>| {
-            row("pull-passed".into(), t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let unfolds = |row: gpui::Stateful<Div>, cx: &mut Context<Self>| {
+            let unfold = cx.listener(|this, _: &Pressed, _, cx| {
                 this.all = !this.all;
                 cx.notify();
-            }))
+            });
+            pressable("pull-passed", row, tokens::RADIUS_XS, unfold).into_any_element()
         };
+        let over_row = || row("pull-passed".into(), t);
         let line = cut_text("pull-tally", tally.line());
         let head = div().text_color(hsla(colour));
         let head = if alone && !rest.is_empty() {
             let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
             let glyph = icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint));
-            head.child(unfolds(cx).child(glyph).child(line))
+            head.child(unfolds(over_row().child(glyph).child(line), cx))
         } else {
             head.flex().items_center().h(px(tokens::ROW_H)).px(px(tokens::SPACE_MD)).child(line)
         };
@@ -337,7 +335,7 @@ impl PullRequests {
             // Under the names, not under the signs before them.
             let line = div().pl(px(SIGN + tokens::SPACE_SM)).text_color(hsla(t.text_dim));
             let line = line.child(format!("{word} {}", over.line()));
-            rows.push(unfolds(cx).child(line).into_any_element());
+            rows.push(unfolds(over_row().child(line), cx));
         }
         if self.all {
             let check = |(at, check)| self.render_check(at, check, kept, t, cx);
@@ -415,20 +413,23 @@ impl PullRequests {
         // With a word of its own it is told, else only a name that is cut.
         let name = if check.note.is_some() { name } else { name.when_cut() };
         let (own, menu) = (check.clone(), check.clone());
-        let opens = check.page.is_some();
-        row(id, t)
-            .when(!opens, |d| d.cursor_default())
+        let row = row(id.clone(), t)
             .child(icon(glyph, SIGN).flex_none().text_color(hsla(colour)))
             .child(name.flex_1().min_w(px(0.0)))
             .child(end)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_check(&own, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     this.check_menu(menu.clone(), e.position, window, cx)
                 }),
-            )
-            .into_any_element()
+            );
+        // It has nothing to open.
+        if check.page.is_none() {
+            return row.cursor_default().into_any_element();
+        }
+        let open =
+            cx.listener(move |this, _: &Pressed, window, cx| this.open_check(&own, window, cx));
+        pressable(id, row, tokens::RADIUS_XS, open).into_any_element()
     }
 
     /// What can be done with an open one, and why it cannot be merged.

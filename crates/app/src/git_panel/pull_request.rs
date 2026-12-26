@@ -38,6 +38,7 @@ use trunkr_ui::{
     AreaLook, Button, ButtonVariant, Checkbox, MenuFamily, MenuItem, Pressed, ReadText, ScrollArea,
     Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, cut_text,
     flash, flash_by, flash_refused, hsla, menu_anchor, mono_ms, motion, open_dropdown, open_menu,
+    pressable,
 };
 
 use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
@@ -294,6 +295,8 @@ pub(super) struct PullRequests {
     slow: bool,
     /// The checks that passed are listed.
     all: bool,
+    /// The check whose log was opened last.
+    opened: Option<FocusHandle>,
     title: Entity<TextField>,
     text: Entity<TextArea>,
     /// Where the button for the agent was painted last.
@@ -342,6 +345,7 @@ impl PullRequests {
             by_hand: false,
             slow: false,
             all: false,
+            opened: None,
             title,
             text,
             tell_at: Rc::default(),
@@ -369,6 +373,12 @@ impl PullRequests {
         self.focus.clone()
     }
 
+    /// Where the keyboard goes on after a log: at the check it is of, while that is listed.
+    pub(super) fn keys_at(&self, window: &Window) -> FocusHandle {
+        let listed = |check: &&FocusHandle| self.focus.contains(check, window);
+        self.opened.as_ref().filter(listed).unwrap_or(&self.focus).clone()
+    }
+
     /// The branch on screen.
     fn key(&self) -> Option<Key> {
         self.here.as_ref()?.key()
@@ -394,6 +404,7 @@ impl PullRequests {
                 self.watch.cancel();
                 self.pace.forget();
                 (self.by_hand, self.slow, self.all) = (false, false, false);
+                self.opened = None;
                 self.scroll = ScrollHandle::new();
                 self.here = here;
                 self.keep(key);
@@ -780,11 +791,13 @@ impl PullRequests {
     }
 
     /// A press on a check: the log of one that failed here, else its page.
-    fn open_check(&mut self, check: &Check, cx: &mut Context<Self>) {
+    fn open_check(&mut self, check: &Check, window: &Window, cx: &mut Context<Self>) {
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
         match (&check.page, check.job) {
             (_, Some(_)) if check.state == State::Failed => {
-                cx.emit(PullOut::Log(Box::new(shown.pull.clone()), check.clone()))
+                let log = PullOut::Log(Box::new(shown.pull.clone()), check.clone());
+                self.opened = window.focused(cx);
+                cx.emit(log)
             }
             (Some(page), _) => open_link(page, cx),
             (None, _) => {}
@@ -802,8 +815,8 @@ impl PullRequests {
         let mut items = Vec::new();
         if let (Some(job), State::Failed) = (check.job, check.state) {
             let (this, own) = (cx.weak_entity(), check.clone());
-            items.push(MenuItem::item("Open log", move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.open_check(&own, cx));
+            items.push(MenuItem::item("Open log", move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.open_check(&own, window, cx));
             }));
             let (this, pull) = (cx.weak_entity(), shown.pull.clone());
             items.push(MenuItem::item(AGAIN, move |_, cx| {
