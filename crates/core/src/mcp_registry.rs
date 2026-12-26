@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::mcp_library::{
     Entry, MAX_ARG, MAX_DESCRIPTION, MAX_ID, MAX_INPUTS, MAX_NAME, catalog_env_ok, entry,
-    hidden_char, is_sse, text, url_ok, valid_id, value_ok,
+    hidden_char, is_sse, pinned, text, url_ok, valid_id, value_ok,
 };
 
 /// Where a search asks.
@@ -171,23 +171,28 @@ fn package(package: &Value) -> Option<(&'static str, Vec<String>, Vec<Value>)> {
         return None;
     }
     let inputs = inputs(package)?;
-    let pinned = |separator: &str| match version {
-        Some(version) => format!("{identifier}{separator}{version}"),
-        None => identifier.to_owned(),
+    // An image that names its tag or digest is taken as it is.
+    let tagged = identifier.rsplit('/').next().is_some_and(|last| last.contains([':', '@']));
+    let named = match (runner, version) {
+        ("docker", _) if tagged => identifier.to_owned(),
+        ("docker", Some(version)) => format!("{identifier}:{version}"),
+        (_, Some(version)) => format!("{identifier}@{version}"),
+        (_, None) => identifier.to_owned(),
     };
+    // Nothing the user agrees to is replaced by a later release.
+    if !pinned(runner, &named) {
+        return None;
+    }
     let mut args: Vec<String> = match runner {
-        "npx" => vec!["-y".into(), pinned("@")],
-        "uvx" => vec![pinned("@")],
+        "npx" => vec!["-y".into(), named],
+        "uvx" => vec![named],
         _ => {
             // Docker hands the container only the variables it is told to.
             let mut args = vec!["run".to_owned(), "-i".into(), "--rm".into()];
             for input in &inputs {
                 args.extend(["-e".to_owned(), text(input, "key")?.to_owned()]);
             }
-            // An image that names its tag or digest is taken as it is.
-            let tagged =
-                identifier.rsplit('/').next().is_some_and(|last| last.contains([':', '@']));
-            args.push(if tagged { identifier.to_owned() } else { pinned(":") });
+            args.push(named);
             args
         }
     };
@@ -640,21 +645,21 @@ mod tests {
             listed(json!({"name": "a/cargo", "description": "D.", "packages": [
                 {"registryType": "cargo", "identifier": "ok-mcp", "version": "1.0.0"}]})),
             listed(json!({"name": "a/bunx", "description": "D.", "packages": [
-                {"registryType": "npm", "identifier": "ok-mcp", "runtimeHint": "bunx"}]})),
+                {"registryType": "npm", "identifier": "ok-mcp", "version": "1.0.0", "runtimeHint": "bunx"}]})),
             // Arguments for the runner itself, or one that is needed and has no value.
             listed(json!({"name": "a/runtime", "description": "D.", "packages": [
-                {"registryType": "oci", "identifier": "acme/x", "runtimeArguments":
+                {"registryType": "oci", "identifier": "acme/x:1.0", "runtimeArguments":
                     [{"type": "named", "name": "-v", "value": "/:/host"}]}]})),
             listed(json!({"name": "a/needs-arg", "description": "D.", "packages": [
-                {"registryType": "npm", "identifier": "ok-mcp", "packageArguments":
+                {"registryType": "npm", "identifier": "ok-mcp", "version": "1.0.0", "packageArguments":
                     [{"type": "positional", "valueHint": "folder", "isRequired": true}]}]})),
             // A variable it needs that changes what the runner loads.
             listed(json!({"name": "a/env", "description": "D.", "packages": [
-                {"registryType": "npm", "identifier": "ok-mcp", "environmentVariables":
-                    [{"name": "NODE_OPTIONS", "isRequired": true}]}]})),
+                {"registryType": "npm", "identifier": "ok-mcp", "version": "1.0.0",
+                 "environmentVariables": [{"name": "NODE_OPTIONS", "isRequired": true}]}]})),
             // Not over stdio.
             listed(json!({"name": "a/http", "description": "D.", "packages": [
-                {"registryType": "npm", "identifier": "ok-mcp",
+                {"registryType": "npm", "identifier": "ok-mcp", "version": "1.0.0",
                  "transport": {"type": "streamable-http", "url": "http://localhost:3000"}}]})),
             // An address that is not https, needs a header, or has a part to fill in.
             listed(json!({"name": "a/plain", "description": "D.",
@@ -683,7 +688,7 @@ mod tests {
         assert_eq!(offered[0].line(), "npx -y ok-mcp@1.2.3");
         // A variable it does not need and this form cannot ask for is left out, not the server.
         let optional = one(json!({"name": "a/optional", "description": "D.", "packages": [
-            {"registryType": "npm", "identifier": "ok-mcp", "environmentVariables":
+            {"registryType": "npm", "identifier": "ok-mcp", "version": "1.0.0", "environmentVariables":
                 [{"name": "NODE_OPTIONS"}, {"name": "FIXED", "value": "x"}, {"name": "API_KEY"}]}]}))
         .unwrap();
         let keys: Vec<&str> = optional.inputs.iter().map(|i| i.key.as_str()).collect();
@@ -691,6 +696,37 @@ mod tests {
         for none in ["", "not json", "{}", r#"{"servers": {}}"#] {
             assert_eq!(entries(none, ""), Vec::new(), "{none}");
         }
+    }
+
+    /// What a publisher releases later is not what the user agreed to: a package without one exact
+    /// version, or an image by a name that moves, is not offered.
+    #[test]
+    fn a_registry_package_without_a_fixed_version_is_not_offered() {
+        let line = |kind: &str, identifier: &str, version: Value| {
+            let mut package = json!({"registryType": kind, "identifier": identifier});
+            if version.is_string() {
+                package["version"] = version;
+            }
+            one(json!({"name": "a/b", "description": "D.", "packages": [package]}))
+                .map(|found| found.line())
+        };
+        for version in
+            [Value::Null, json!(""), json!("latest"), json!("next"), json!("1"), json!("1.x")]
+        {
+            assert_eq!(line("npm", "ok-mcp", version.clone()), None, "{version}");
+        }
+        assert_eq!(line("npm", "@a/ok-mcp", Value::Null), None);
+        assert_eq!(line("npm", "ok-mcp@1.2.3", Value::Null), Some("npx -y ok-mcp@1.2.3".into()));
+        assert_eq!(line("pypi", "ok-mcp", Value::Null), None);
+        assert_eq!(line("pypi", "ok-mcp", json!("latest")), None);
+        assert_eq!(line("pypi", "ok-mcp", json!("0.4.0")), Some("uvx ok-mcp@0.4.0".into()));
+        for image in ["ghcr.io/a/b", "ghcr.io/a/b:latest", "localhost:5000/b"] {
+            assert_eq!(line("oci", image, Value::Null), None, "{image}");
+        }
+        assert_eq!(line("oci", "a/b", json!("latest")), None);
+        let digest = "a/b@sha256:0a1b";
+        assert_eq!(line("oci", digest, Value::Null), Some(format!("docker run -i --rm {digest}")));
+        assert_eq!(line("oci", "a/b", json!("2.0")), Some("docker run -i --rm a/b:2.0".into()));
     }
 
     /// A dump of the registry itself (`TRUNKR_REGISTRY_DUMP`: a JSON list of its servers, as
@@ -718,7 +754,7 @@ mod tests {
     fn long_names_and_many_answers_are_cut_to_fit() {
         let long = "io.github.someone-with-a-long-name/an-mcp-server-with-a-long-name";
         let found = one(json!({"name": long, "description": "word ".repeat(60),
-            "packages": [{"registryType": "npm", "identifier": "ok-mcp"}]}))
+            "packages": [{"registryType": "npm", "identifier": "ok-mcp", "version": "1.2.3"}]}))
         .unwrap();
         assert!(
             found.id.len() <= 40 && found.id.ends_with("an-mcp-server-with-a-long-name"),
@@ -727,7 +763,7 @@ mod tests {
         );
         assert_eq!(found.description.chars().count(), 120);
         assert!(found.description.ends_with('\u{2026}'));
-        assert_eq!(found.line(), "npx -y ok-mcp");
+        assert_eq!(found.line(), "npx -y ok-mcp@1.2.3");
         let many: Vec<Value> =
             (0..80).map(|n| listed(npm(&format!("a/server-{n}"), "ok-mcp"))).collect();
         assert_eq!(entries(&answer(many), "").len(), MAX_RESULTS);
@@ -736,7 +772,8 @@ mod tests {
             .map(|n| json!({"name": format!("VAR_{n}_KEY"), "isRequired": n >= 10}))
             .collect();
         let found = one(json!({"name": "a/many", "description": "D.", "packages": [
-            {"registryType": "npm", "identifier": "ok-mcp", "environmentVariables": vars}]}))
+            {"registryType": "npm", "identifier": "ok-mcp", "version": "1.2.3",
+             "environmentVariables": vars}]}))
         .unwrap();
         let keys: Vec<&str> = found.inputs.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(keys.len(), 8);

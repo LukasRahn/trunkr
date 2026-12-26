@@ -77,6 +77,35 @@ pub const BUNDLED: &str = include_str!("mcp_catalog.json");
 /// What a catalog entry may run: a package runner, never a program of its own naming.
 pub const RUNNERS: [&str; 3] = ["npx", "uvx", "docker"];
 
+/// Whether `package`, as `runner` (one of [`RUNNERS`]) takes it, names one version: what runs is
+/// then what the user agreed to, whatever its publisher releases later. An image's tag can still be
+/// pushed again, only a digest cannot.
+pub(crate) fn pinned(runner: &str, package: &str) -> bool {
+    let version = |version: &str, parts: usize| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".+-".contains(c);
+        let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+        let mut numbers = version.split(['-', '+']).next().unwrap_or_default().split('.');
+        version.starts_with(|c: char| c.is_ascii_digit())
+            && version.chars().all(plain)
+            && (0..parts).all(|_| numbers.next().is_some_and(number))
+    };
+    match runner {
+        // All three numbers: npm reads fewer as the newest of a line.
+        "npx" => {
+            package.rsplit_once('@').is_some_and(|(name, v)| !name.is_empty() && version(v, 3))
+        }
+        "uvx" => {
+            let named = package.split_once("==").or_else(|| package.split_once('@'));
+            named.is_some_and(|(_, v)| version(v, 0))
+        }
+        _ => {
+            let image = package.rsplit('/').next().unwrap_or_default();
+            let tag = image.split_once(':').map(|(_, tag)| tag);
+            package.contains("@sha256:") || tag.is_some_and(|t| !t.is_empty() && t != "latest")
+        }
+    }
+}
+
 pub(crate) const MAX_ID: usize = 40;
 pub(crate) const MAX_NAME: usize = 40;
 pub(crate) const MAX_DESCRIPTION: usize = 120;
@@ -1738,29 +1767,21 @@ mod tests {
     /// was reviewed, not what a package's publisher pushed since (#630).
     #[test]
     fn every_package_of_the_bundled_catalog_is_pinned() {
-        fn exact(version: &str) -> bool {
-            let version = version.strip_prefix('v').unwrap_or(version);
-            version.starts_with(|c: char| c.is_ascii_digit())
-                && version.chars().all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
+        let npm = |word: &str| pinned("npx", word);
+        let pypi = |word: &str| pinned("uvx", word);
+        let image = |word: &str| pinned("docker", word);
+        assert!(npm("x@1.2.3") && npm("@a/x@4.0.0-beta.8"));
+        for loose in ["@playwright/mcp", "x@latest", "x@1", "x@1.2", "x@1.2.x", "@1.2.3", "x@next"]
+        {
+            assert!(!npm(loose), "{loose}");
         }
-        let npm = |word: &str| {
-            let at = word.rfind('@').filter(|&at| at > 0);
-            at.is_some_and(|at| exact(&word[at + 1..]))
-        };
-        let pypi = |word: &str| {
-            let (_, version) =
-                word.split_once("==").or_else(|| word.split_once('@')).unwrap_or_default();
-            exact(version)
-        };
-        let image = |word: &str| {
-            let last = word.rsplit('/').next().unwrap_or_default();
-            word.contains("@sha256:") || last.split_once(':').is_some_and(|(_, tag)| exact(tag))
-        };
-        assert!(!npm("@playwright/mcp@latest") && !npm("@playwright/mcp") && npm("x@1.2.3"));
-        assert!(!pypi("mcp-server-git") && pypi("mcp-server-git==1.0") && !image("a/b:latest"));
+        assert!(pypi("mcp-server-git==1.0") && pypi("x@0.0.1a8"));
+        assert!(!pypi("mcp-server-git") && !pypi("x@latest"));
+        assert!(image("ghcr.io/a/b:v2.2.0") && image("a/b@sha256:0f"));
+        assert!(!image("a/b:latest") && !image("localhost:5000/b") && !image("a/b"));
         for entry in bundled().entries {
             let EntryRun::Program { command, args } = &entry.run else { continue };
-            let pinned = match (command.as_str(), args.first().map(String::as_str)) {
+            let fixed = match (command.as_str(), args.first().map(String::as_str)) {
                 ("npx", _) => args.iter().find(|a| !a.starts_with('-')).is_some_and(|a| npm(a)),
                 ("uvx", Some("--from")) => args.get(1).is_some_and(|a| pypi(a)),
                 ("uvx", _) => args.first().is_some_and(|a| pypi(a)),
@@ -1780,13 +1801,14 @@ mod tests {
                             }
                         }
                     }
-                    found.is_some_and(image)
+                    // Stricter than a found server's: a number, not a name that moves.
+                    found.is_some_and(|w| image(w) && w.contains(|c: char| c.is_ascii_digit()))
                 }
                 // Docker's own command (its MCP Toolkit): no package of the list's naming.
                 ("docker", _) => true,
                 _ => false,
             };
-            assert!(pinned, "{} runs a package that is not pinned: {}", entry.id, entry.line());
+            assert!(fixed, "{} runs a package that is not pinned: {}", entry.id, entry.line());
         }
     }
 
