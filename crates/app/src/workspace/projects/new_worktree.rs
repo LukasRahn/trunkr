@@ -34,7 +34,7 @@ use super::clone::{LABEL, Stand, WIDTH, field_row};
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
 use super::there::NOT_CONNECTED;
-use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder, with_ui};
+use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder_on, with_ui};
 use crate::config::{self, AppConfig};
 use crate::servers::{self, Link, Servers};
 use crate::workspace::git::service_on;
@@ -479,7 +479,7 @@ impl NewDialog {
         let shown =
             self.workspace.update(cx, |ws, cx| ws.choose_checkout(&disk, &folder, window, cx));
         if !shown.unwrap_or(false) {
-            let folder = visible_name(&folder);
+            let folder = shown_folder_on(&disk, &folder);
             flash_refused(window, cx, format!("It is checked out in {folder}"));
         }
     }
@@ -517,8 +517,8 @@ impl NewDialog {
 
     /// Where the new worktree goes. A long path loses its start: the end is what is new.
     fn folder_line(&self, t: &ChromeTheme) -> AnyElement {
-        let folder = from_disk(&self.disk, &self.folder).unwrap_or_else(|| self.folder.clone());
-        let folder = cut_text("worktree-line", shown_folder(&folder)).text_ellipsis_start();
+        let folder = shown_folder_on(&self.disk, &self.folder);
+        let folder = cut_text("worktree-line", folder).text_ellipsis_start();
         let line = Problem::default().line(t).text_color(hsla(t.text_faint));
         line.flex().gap(px(tokens::SPACE_XS)).child("Folder").child(folder).into_any_element()
     }

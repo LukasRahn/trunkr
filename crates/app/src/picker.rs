@@ -26,7 +26,6 @@ use trunkr_core::picker::{
     ssh_backspace_fill, start_selection, without_favorite,
 };
 use trunkr_core::projects::Project;
-use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::{self, Destination, SshRef, parse_destination};
 use trunkr_core::wizard::ssh_ref_json;
 use trunkr_pulse::state::AgentState;
@@ -39,7 +38,7 @@ use trunkr_ui::{
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
 use crate::workspace::library;
-use crate::workspace::projects::{ShowProject, ShowWorktree};
+use crate::workspace::projects::{ShowProject, ShowWorktree, shown_folder};
 use crate::workspace::{
     AddProject, AddServer, CloneRepository, ConnectServer, FindInPane, GitFetch, GitHistory,
     GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh,
@@ -309,7 +308,7 @@ impl Picker {
         let (label, detail) = (entry.label.clone(), entry.detail.clone());
         let tip = match &entry.target {
             // Its row names the project; where it is stands nowhere else.
-            Target::Checkout { folder, .. } => visible_name(folder),
+            Target::Checkout { folder, .. } => shown_folder(folder),
             _ if detail.is_empty() => label.clone(),
             _ => detail.clone(),
         };
