@@ -23,18 +23,17 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
 use trunkr_core::ssh;
 use trunkr_core::ssh_form::{
-    DraftField, GroupProblem, PasswordChange, ProfileDraft, advanced_count, draft_from_profile,
-    draft_problem, draft_profile, group_meta, missing_members_note, password_change,
-    picked_profiles, profile_meta, projects_on, remove_profile, remove_profile_text, save_group,
-    save_profile, toggle_member,
+    DraftField, PasswordChange, ProfileDraft, advanced_count, draft_from_profile, draft_problem,
+    draft_profile, group_meta, missing_members_note, password_change, picked_profiles,
+    profile_meta, projects_on, remove_profile, remove_profile_text, save_group, save_profile,
+    toggle_member,
 };
 use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
-    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip,
-    Validate, agree, chrome, cut_text, flash_refused, hsla, info_tip, open_dialog,
-    open_dialog_handle, pressable,
+    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate, agree,
+    chrome, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle, pressable,
 };
 
 use super::rows::{add_row, hash};
@@ -308,9 +307,8 @@ struct ProfileForm {
     keep_alive: bool,
     remove_password: bool,
     more: bool,
-    /// Why it was refused and at which field, with the form that was: shown only while the form is
-    /// still that one, as a Test's line.
-    error: Option<(ProfileDraft, DraftField, String)>,
+    /// The key file that was refused, and why: shown only while the field has that one.
+    key_refused: Option<(Option<String>, String)>,
     /// What came of the last Test (#706), with the form it tested: shown only while the form is
     /// still that one ([`ProfileForm::test_line`]).
     test: Option<(ProfileDraft, TestLine)>,
@@ -435,7 +433,7 @@ impl ProfileForm {
         // Only for the synced key: the line says to pick one for this device.
         let key_missing =
             d.identity_file == synced_key && d.identity_file.as_deref().is_some_and(key_not_here);
-        let form = ProfileForm {
+        ProfileForm {
             editing: p.map(|p| text(p, "id").to_owned()),
             has_password,
             host: field("server.example.com or 10.0.0.1", &d.host, false, cx),
@@ -452,38 +450,12 @@ impl ProfileForm {
             key_missing,
             keep_alive: d.keep_alive,
             remove_password: false,
-            error: None,
+            key_refused: None,
             test: None,
             run: ssh_test_run,
             keystore: super::keystore::available(cx),
             dialog: None,
-        };
-        for field in [&form.host, &form.port, &form.name, &form.password] {
-            cx.subscribe(field, |form, _, _: &TextFieldEvent, cx| form.mark_wrong(cx)).detach();
         }
-        form
-    }
-
-    /// The field that was refused has the red border, and no other.
-    fn mark_wrong(&self, cx: &mut Context<Self>) {
-        let wrong = self.error_line(cx).map(|(at, _)| at);
-        let fields = [
-            (DraftField::Host, &self.host),
-            (DraftField::Port, &self.port),
-            (DraftField::Name, &self.name),
-            (DraftField::Password, &self.password),
-        ];
-        for (at, field) in fields {
-            field.clone().update(cx, |field, cx| field.set_invalid(wrong == Some(at), cx));
-        }
-        cx.notify();
-    }
-
-    /// Why the form was refused, for under the field `at`.
-    fn wrong_at(&self, at: DraftField, t: &ChromeTheme, cx: &App) -> Option<Div> {
-        let (_, why) = self.error_line(cx).filter(|(wrong, _)| *wrong == at)?;
-        let line = div().mt(px(tokens::SPACE_XS)).text_size(px(tokens::UI_FONT_SM));
-        Some(line.text_color(hsla(t.danger)).child(why.clone()))
     }
 
     fn draft(&self, cx: &App) -> ProfileDraft {
@@ -516,12 +488,13 @@ impl ProfileForm {
     /// Saves the form as it stands: `true` when it was, else the reason shows and the caret goes
     /// to the field it is about.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.accept(cx);
         let mut d = self.draft(cx);
         // What the dialog checks alone comes first; the keystore after it.
         if let Some((field, problem)) = draft_problem(&d) {
             return self.refuse(field, problem, window, cx);
         }
-        let Some(change) = self.password(&d, cx) else { return false };
+        let Some(change) = self.password(&d, window, cx) else { return false };
         let profiles = list(cx, "sshProfiles");
         let fresh = new_id();
         let id = self.editing.clone().unwrap_or_else(|| fresh.clone());
@@ -567,15 +540,19 @@ impl ProfileForm {
 
     /// What the password field means for a save or a test: a typed password encrypted as the
     /// keystore stores it. `None`: no keystore, and the reason shows.
-    fn password(&mut self, d: &ProfileDraft, cx: &mut Context<Self>) -> Option<PasswordChange> {
+    fn password(
+        &self,
+        d: &ProfileDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PasswordChange> {
         let enc = if d.password.trim_matches(trunkr_core::js::js_space).is_empty() {
             None
         } else {
             match encrypt(&d.password, cx) {
                 Ok(enc) => Some(enc),
                 Err(e) => {
-                    self.error = Some((self.draft(cx), DraftField::Password, e));
-                    self.mark_wrong(cx);
+                    self.password.update(cx, |field, cx| field.refuse(e, window, cx));
                     return None;
                 }
             }
@@ -603,13 +580,14 @@ impl ProfileForm {
         if self.test_line(cx) == Some(&TestLine::Running) {
             return;
         }
+        self.accept(cx);
         let mut d = self.draft(cx);
         let tested = d.clone();
         if let Some((field, problem)) = draft_problem(&d) {
             self.refuse(field, problem, window, cx);
             return;
         }
-        let Some(change) = self.password(&d, cx) else { return };
+        let Some(change) = self.password(&d, window, cx) else { return };
         d.identity_file = self.key_file(d.identity_file.take());
         let profiles = list(cx, "sshProfiles");
         let p = match draft_profile(&profiles, self.editing.as_deref(), &d, &change) {
@@ -619,7 +597,6 @@ impl ProfileForm {
                 return;
             }
         };
-        self.error = None;
         let heard = match (self.run)(&p, window, cx) {
             Ok(heard) => heard,
             Err(why) => {
@@ -653,12 +630,6 @@ impl ProfileForm {
     fn test_line(&self, cx: &App) -> Option<&TestLine> {
         let (tested, line) = self.test.as_ref()?;
         (*tested == self.draft(cx)).then_some(line)
-    }
-
-    /// Why the form as it stands was refused, and at which field; an edit takes that away.
-    fn error_line(&self, cx: &App) -> Option<(DraftField, &String)> {
-        let (refused, at, why) = self.error.as_ref()?;
-        (*refused == self.draft(cx)).then_some((*at, why))
     }
 
     /// "Open in pane", after a test that met a host key this device does not know (#706): saved
@@ -695,22 +666,34 @@ impl ProfileForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.error = Some((self.draft(cx), at, problem));
         // In the fold: open it, or what is wrong is in a hidden field.
         self.more |= matches!(at, DraftField::Options | DraftField::Key);
-        let target = match at {
-            DraftField::Host => Some(self.host.focus_handle(cx)),
-            DraftField::Port => Some(self.port.focus_handle(cx)),
-            DraftField::Name => Some(self.name.focus_handle(cx)),
-            DraftField::Password => Some(self.password.focus_handle(cx)),
-            DraftField::Options => Some(self.options.focus_handle(cx)),
-            DraftField::Key => None,
+        let field = match at {
+            DraftField::Host => &self.host,
+            DraftField::Port => &self.port,
+            DraftField::Name => &self.name,
+            DraftField::Options => {
+                self.options.update(cx, |area, cx| area.refuse(problem, window, cx));
+                cx.notify();
+                return false;
+            }
+            DraftField::Key => {
+                self.key_refused = Some((self.identity_file.clone(), problem));
+                cx.notify();
+                return false;
+            }
         };
-        if let Some(target) = target {
-            window.focus(&target, cx);
-        }
-        self.mark_wrong(cx);
+        field.update(cx, |field, cx| field.refuse(problem, window, cx));
+        cx.notify();
         false
+    }
+
+    /// The next try begins.
+    fn accept(&mut self, cx: &mut Context<Self>) {
+        self.key_refused = None;
+        for field in [&self.host, &self.port, &self.name, &self.password] {
+            field.update(cx, |field, cx| field.accept(cx));
+        }
     }
 
     fn pick_key(&mut self, cx: &mut Context<Self>) {
@@ -850,6 +833,11 @@ impl Render for ProfileForm {
                     .child("Key not on this device"),
             )
         });
+        let refused = self.key_refused.as_ref().filter(|(key, _)| *key == self.identity_file);
+        let key_refused = refused.map(|(_, why)| {
+            let line = div().mt(px(tokens::SPACE_XS)).text_size(px(tokens::UI_FONT_SM));
+            line.text_color(hsla(t.danger)).child(why.clone())
+        });
         let options_label = div()
             .flex()
             .items_center()
@@ -867,11 +855,7 @@ impl Render for ProfileForm {
             .child(labelled(
                 "Key file",
                 true,
-                div().flex().flex_col().child(key_row).children(key_gone).children(self.wrong_at(
-                    DraftField::Key,
-                    &t,
-                    cx,
-                )),
+                div().flex().flex_col().child(key_row).children(key_gone).children(key_refused),
                 &t,
             ))
             .child(labelled("Run after connecting", true, self.init_command.clone(), &t))
@@ -880,8 +864,7 @@ impl Render for ProfileForm {
                     .mb(px(12.0))
                     // The mark is higher than a label's line: the field stays as near as the others'.
                     .child(div().mt(px(-4.0)).mb(px(4.0)).child(options_label))
-                    .child(self.options.clone())
-                    .children(self.wrong_at(DraftField::Options, &t, cx)),
+                    .child(self.options.clone()),
             )
             .child(div().mb(px(4.0)).child(check(
                 "ssh-prof-keepalive",
@@ -891,27 +874,22 @@ impl Render for ProfileForm {
                 |f, on| f.keep_alive = on,
             )));
         let line = "No secure storage: a password cannot be kept";
-        let password = div()
-            .child(self.password.clone())
-            .children(super::keystore::under_field(self.keystore, line, &t))
-            .children(self.wrong_at(DraftField::Password, &t, cx));
-        let name = div().child(self.name.clone()).children(self.wrong_at(DraftField::Name, &t, cx));
+        let password = div().child(self.password.clone()).children(super::keystore::under_field(
+            self.keystore,
+            line,
+            &t,
+        ));
         let pair = |a: Div, b: Div| div().flex().gap(px(tokens::SPACE_MD)).child(a).child(b);
-        // The port's field is too narrow for a line: it ends where the field does.
-        let under = |line: Div| line.mt(px(-8.0)).mb(px(12.0));
-        let address = self.wrong_at(DraftField::Host, &t, cx).map(under);
-        let port = self.wrong_at(DraftField::Port, &t, cx).map(|line| under(line).text_right());
         let half = |field: Div| field.flex_1().min_w(px(0.0));
         div()
             .flex()
             .flex_col()
-            .child(labelled("Name", true, name, &t))
+            .child(labelled("Name", true, self.name.clone(), &t))
             .child(pair(
                 half(labelled("Host", false, self.host.clone(), &t)),
-                labelled("Port", true, self.port.clone(), &t).flex_none().w(px(104.0)),
+                // As wide as what it says when it is wrong.
+                labelled("Port", true, self.port.clone(), &t).flex_none().w(px(136.0)),
             ))
-            .children(address)
-            .children(port)
             .child(pair(
                 half(labelled("User", true, self.user.clone(), &t)),
                 half(labelled("Password", true, password, &t)),
@@ -1051,8 +1029,8 @@ struct GroupForm {
     profiles: Vec<Value>,
     /// Members this device has no profile for (Edit): saving drops them.
     note: Option<String>,
-    /// What is missing, each beside its own field.
-    problem: GroupProblem,
+    /// What is wrong with the picks.
+    servers_wrong: Option<String>,
 }
 
 impl GroupForm {
@@ -1080,12 +1058,11 @@ impl GroupForm {
                     .map(|p| text(p, "id").to_owned())
                     .collect();
                 self.profiles = profiles;
-                let wrong = problem.name.is_some();
-                self.name.update(cx, |name, cx| name.set_invalid(wrong, cx));
-                if wrong {
-                    window.focus(&self.name.focus_handle(cx), cx);
-                }
-                self.problem = problem;
+                self.name.update(cx, |name, cx| match problem.name {
+                    Some(why) => name.refuse(why, window, cx),
+                    None => name.accept(cx),
+                });
+                self.servers_wrong = problem.servers;
                 cx.notify();
                 false
             }
@@ -1138,7 +1115,7 @@ impl Render for GroupForm {
             let key = ("ssh-grp-pick", hash(&id));
             let pick = cx.listener(move |this, _: &Pressed, _, cx| {
                 this.picked = toggle_member(&this.picked, &id);
-                this.problem.servers = None;
+                this.servers_wrong = None;
                 cx.notify();
             });
             chips = chips.child(pressable(key, chip, 14.0, pick));
@@ -1150,19 +1127,17 @@ impl Render for GroupForm {
                 .text_color(hsla(colour))
                 .child(text)
         };
-        let wrong = |why: &Option<String>| why.clone().map(|why| under(why, t.danger));
         let order = "They open side by side in the order you click them.".to_owned();
         let servers = div()
             .child(chips)
             .child(under(order, t.text_dim))
-            .children(wrong(&self.problem.servers))
+            .children(self.servers_wrong.clone().map(|why| under(why, t.danger)))
             .children(self.note.clone().map(|note| under(note, t.warning)));
-        let name = div().child(self.name.clone()).children(wrong(&self.problem.name));
         div()
             .flex()
             .flex_col()
             .pb(px(tokens::SPACE_SM))
-            .child(labelled("Name", false, name, &t))
+            .child(labelled("Name", false, self.name.clone(), &t))
             .child(labelled("Servers", false, servers, &t))
     }
 }
@@ -1183,20 +1158,13 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     let name = g.as_ref().map(|g| text(g, "name").to_owned()).unwrap_or_default();
     let form = cx.new(|cx| {
         let name = field("e.g. Web servers", &name, false, cx);
-        cx.subscribe(&name, |form: &mut GroupForm, name, event: &TextFieldEvent, cx| {
-            if *event == TextFieldEvent::Changed && form.problem.name.take().is_some() {
-                name.update(cx, |name, cx| name.set_invalid(false, cx));
-                cx.notify();
-            }
-        })
-        .detach();
         GroupForm {
             editing: g.as_ref().map(|g| text(g, "id").to_owned()),
             name,
             picked,
             profiles,
             note: missing_members_note(missing),
-            problem: GroupProblem::default(),
+            servers_wrong: None,
         }
     });
     let first = form.read(cx).name.focus_handle(cx);
@@ -1243,7 +1211,7 @@ mod tests {
                 form.update(cx, |f, cx| {
                     f.name.update(cx, |t, cx| t.set_text(name, cx));
                     f.init_command.update(cx, |t, cx| t.set_text(init, cx));
-                    assert!(f.save(window, cx), "{:?}", f.error_line(cx));
+                    assert!(f.save(window, cx));
                 })
             })
         };
@@ -1344,9 +1312,9 @@ mod tests {
         // No host: Save's refusal, and nothing runs.
         assert_eq!(test(" ", "1", cx), None);
         let error = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| form.read(cx).error_line(cx).map(|(at, why)| (at, why.clone())))
+            cx.update(|_, cx| form.read(cx).host.read(cx).refused().map(str::to_owned))
         };
-        assert_eq!(error(cx), Some((DraftField::Host, "Enter a host".into())));
+        assert_eq!(error(cx).as_deref(), Some("Enter a host"));
         // It goes with the edit that answers it, not with the next press.
         cx.update(|_, cx| form.update(cx, |f, cx| f.host.update(cx, |t, cx| t.set_text("b", cx))));
         assert_eq!(error(cx), None, "the reason outlived what it was about");
@@ -1458,7 +1426,7 @@ mod tests {
             cx.update(|window, cx| {
                 form.update(cx, |f, cx| {
                     f.identity_file = key.map(str::to_owned);
-                    assert!(f.save(window, cx), "{:?}", f.error_line(cx));
+                    assert!(f.save(window, cx));
                 })
             })
         };
@@ -1538,7 +1506,7 @@ mod tests {
         cx.update(|window, cx| {
             form.update(cx, |f, cx| {
                 f.name.update(cx, |t, cx| t.set_text("box 2", cx));
-                assert!(f.save(window, cx), "{:?}", f.error_line(cx));
+                assert!(f.save(window, cx));
             })
         });
         let c = config(cx);
