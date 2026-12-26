@@ -825,6 +825,10 @@ enum Needs {
     Repo,
     /// The worktree the user is in, not its project's own folder.
     Worktree,
+    /// An active pane whose terminal ended.
+    Ended,
+    /// An active pane whose server is gone.
+    Lost,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -851,7 +855,9 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 44] = [
+pub static ACTIONS: [ActionDef; 46] = [
+    act("restart", "Restart", "start again retry terminal", Needs::Ended, None),
+    act("reconnect", "Reconnect", "retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -962,6 +968,10 @@ pub struct ActionState {
     pub has_repo: bool,
     /// The user is in a worktree beside its project's own folder.
     pub has_worktree: bool,
+    /// The active pane's terminal ended, and can start again.
+    pub restarts: bool,
+    /// The active pane's connection ended, and can be made again.
+    pub reconnects: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -975,6 +985,8 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Project => s.has_project,
         Needs::Repo => s.has_repo,
         Needs::Worktree => s.has_worktree,
+        Needs::Ended => s.restarts,
+        Needs::Lost => s.reconnects,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1705,6 +1717,8 @@ mod tests {
             has_project: true,
             has_repo: true,
             has_worktree: true,
+            restarts: true,
+            reconnects: true,
         }
     }
 
@@ -1798,6 +1812,8 @@ mod tests {
         assert!(!hidden.contains(&"hide-project") && hidden.contains(&"new-worktree"));
         let own_folder = ids(&ActionState { has_worktree: false, ..state(&ALL_FLAGS) });
         assert!(!own_folder.contains(&"remove-worktree"));
+        let runs = ids(&ActionState { restarts: false, reconnects: false, ..state(&ALL_FLAGS) });
+        assert!(!runs.contains(&"restart") && !runs.contains(&"reconnect"));
     }
 
     /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.

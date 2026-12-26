@@ -21,7 +21,7 @@ use trunkr_ui::{OverlayHost, chrome, hsla, stepping_in, ui_font};
 use super::Workspace;
 use super::card::{cut_line, header_button, header_icon, header_name, header_named, name_and_hint};
 use super::failover::{CountLook, render_count, render_waits};
-use super::ssh_exit::{EndedLook, render_ssh_ended};
+use super::ssh_exit::{EndedLook, render_ssh_ended, with_ended_keys};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
 use crate::window_chrome;
@@ -185,7 +185,10 @@ impl Render for PaneWindow {
         let waits = shared.as_ref().and_then(|header| header.waits.clone());
         let waits = waits.map(|line| render_waits(line, pane, ws(), &t));
         let header = self.render_header(shared, &t, window, cx);
-        let ended = self.ended.clone().map(|look| render_ssh_ended(look, pane, ws(), &t, cx));
+        let screen = with_ended_keys(div(), self.ended.as_ref(), pane, ws());
+        let keys = self.terminal.read(cx).focus_handle().clone();
+        let ended = self.ended.clone();
+        let ended = ended.map(|look| render_ssh_ended(look, pane, keys, ws(), &t, cx));
         let count = self.count.clone().map(|look| render_count(look, pane, ws(), &t, cx));
         // Out here the window is the frame (`body.pane-window`): the pane fills it, with no card,
         // line or corner of its own.
@@ -198,7 +201,7 @@ impl Render for PaneWindow {
             .font_family(ui_font())
             .child(header)
             .child(
-                div()
+                screen
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
@@ -1077,7 +1080,9 @@ pub(super) mod tests {
             // The shell runs in this checkout, and git may have told of it already.
             .filter(|(label, _)| label != "Git")
             .collect();
-        let want = ["Bring back to the tab", "Colour", "Copy path", "Connection", "Close pane"];
+        // It never started here, so what starts it comes first.
+        let want =
+            ["Retry", "Bring back to the tab", "Colour", "Copy path", "Connection", "Close pane"];
         let want = want.map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }

@@ -81,9 +81,11 @@ impl Workspace {
         let spot = self.card_spot(id, cx);
         let t = *chrome(cx);
         let look = self.card_look(id, &t, cx);
-        let ended = self
-            .ssh_ended_look(id)
-            .map(|ended| ssh_exit::render_ssh_ended(ended, id, cx.weak_entity(), &t, cx));
+        let ended = self.ssh_ended_look(id);
+        let (ws, keys) = (cx.weak_entity(), view.read(cx).focus_handle().clone());
+        let terminal = ssh_exit::with_ended_keys(div(), ended.as_ref(), id, ws);
+        let ended = ended
+            .map(|ended| ssh_exit::render_ssh_ended(ended, id, keys, cx.weak_entity(), &t, cx));
         let count = self
             .count_look(id)
             .map(|count| failover::render_count(count, id, cx.weak_entity(), &t, cx));
@@ -107,7 +109,7 @@ impl Workspace {
         Self::card_drops(card, id, &t, cx)
             .child(header)
             .child(
-                div()
+                terminal
                     .debug_selector(move || format!("pane-terminal-{id}"))
                     .flex_1()
                     .min_h(px(0.0))
@@ -747,6 +749,11 @@ impl Workspace {
             }
         };
         let mut items = Vec::new();
+        // What it waits for, while it has ended.
+        if let Some(label) = self.starts_again(pane) {
+            let again = on(|ws, pane, _, window, cx| ws.start_again(pane, window, cx));
+            items.extend([MenuItem::item(label, again), MenuItem::Separator]);
+        }
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
         // Nor has it the header field a rename types into.
         let detached = self.detached.panes.contains_key(&pane);

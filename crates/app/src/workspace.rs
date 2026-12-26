@@ -187,7 +187,8 @@ actions!(
         RenameProject,
         RemoveWorktree,
         RenameTab,
-        RenamePane
+        RenamePane,
+        StartAgain
     ]
 );
 
@@ -2637,6 +2638,9 @@ impl Workspace {
         let leaf = layout::leaf_id(self.active);
         let project = self.chosen_project();
         let shown = |id: &String| self.project_of_entry(id).is_some_and(|p| !p.hidden);
+        // Whether the pane in front, which ended, is one on a server.
+        let ended = self.starts_again(self.active).filter(|_| has_tab);
+        let ended = ended.and(self.panes.get(&self.active)).map(|pane| pane.launch.ssh.is_some());
         let state = ActionState {
             flags: picker_flags(),
             has_tab,
@@ -2646,6 +2650,8 @@ impl Workspace {
             has_project: self.page.is_none() && project.as_ref().is_some_and(shown),
             has_repo: project.as_ref().is_some_and(|id| self.trusted_root(id).is_some()),
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
+            restarts: ended == Some(false),
+            reconnects: ended == Some(true),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3140,6 +3146,9 @@ impl Workspace {
             .on_action(cx.listener(Self::remove_chosen_worktree))
             .on_action(cx.listener(Self::rename_active_tab))
             .on_action(cx.listener(Self::rename_active_pane))
+            .on_action(
+                cx.listener(|ws, _: &StartAgain, window, cx| ws.start_again(ws.active, window, cx)),
+            )
             .on_action(cx.listener(Self::go_to_projects))
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))

@@ -6281,6 +6281,8 @@ pub(super) mod tests {
     /// The user's Enter in pane 2, as the key goes in; by now long enough ago that no message
     /// waits for their typing.
     fn user_enters(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        // The test's panes have no shell; an Enter in one that ended would start it again.
+        change(view, cx, |ws, _, _| drop(ws.ssh_panes.remove(&2)));
         let helper = cx.update(|window, cx| {
             let helper = view.read(cx).panes[&2].view.clone();
             let focus = helper.read(cx).focus_handle().clone();
