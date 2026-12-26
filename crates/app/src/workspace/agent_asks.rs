@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Pixels, Stateful, Window, div,
-    prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Pixels, Stateful, Task, Window,
+    div, prelude::*, px, relative,
 };
 use trunkr_core::agent_tools::{
     ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
@@ -43,10 +43,14 @@ use trunkr_ui::{
 };
 
 use super::agent_place::Opened;
+use super::conversation::STILL_THERE;
 use super::projects::shown_folder;
 use super::{Message, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
+use crate::pane::{LIST_AGE, lately};
+use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::bell::{Kind, Target};
+use trunkr_pulse::{Agent, Key, PulseInfo};
 
 mod keys;
 
@@ -535,6 +539,10 @@ pub(super) struct AgentAsk {
     /// Whether a frame since the notice's last tick had all of it on screen, its Cancel too: it
     /// counts down only then.
     on_screen: Rc<Cell<bool>>,
+    /// The conversation its agent asked in, as far as the pane knew it.
+    talk: Option<Thread>,
+    /// Looks whether its agent still runs ([`Workspace::watch_asker`]).
+    _asker: Task<()>,
 }
 
 /// How long a click's picture waits for the window's next frame without the card (#1025).
@@ -555,11 +563,17 @@ fn counts_down(card: &Card) -> bool {
     matches!(card, Card::ClosePane { command: Some(_), .. })
 }
 
-/// A notice's title with the whole seconds it has `left` (#951).
+/// The whole seconds a notice has `left` (#951): "8 s".
+fn seconds(left: Duration) -> String {
+    format!("{} s", left.as_millis().div_ceil(1000))
+}
+
+/// A notice's title with the time it has `left` (#951).
 fn notice_title(card: &Card, left: Duration) -> String {
-    let secs = left.as_millis().div_ceil(1000);
     match card {
-        Card::ClosePane { name, .. } => format!("Pane {} closes in {secs} s", visible_name(name)),
+        Card::ClosePane { name, .. } => {
+            format!("Pane {} closes in {}", visible_name(name), seconds(left))
+        }
         _ => card_text(card).0,
     }
 }
@@ -722,40 +736,6 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::Held(_)
         | Card::SendToPane { .. }
         | Card::WindowPicture => Some(Vec::new()),
-    }
-}
-
-/// Whether `card` goes when its pane starts again (`forget_started`): the old session's card for
-/// an SSH server, a pane it reads back or an entry it adds (#724), a saved tab it creates or opens
-/// or a forward it switches on (#740), whose click would hold for the new one, and a page or a
-/// picture of the window nobody is left to look at (#1025). Every card is named, no `_`: a new one
-/// says here whether it stays (#865).
-fn session_bound(card: &Card) -> bool {
-    match card {
-        Card::SshRun(_)
-        | Card::RunInPane { .. }
-        | Card::ReplacePane { .. }
-        | Card::RunOnServer { .. }
-        | Card::AddSsh(_)
-        | Card::AddForward { .. }
-        | Card::CreateWorkspace { .. }
-        | Card::PortForward { .. }
-        | Card::SendToPane { .. }
-        | Card::ShowPage(_)
-        | Card::WindowPicture => true,
-        Card::OpenWorkspace { ssh, .. } => *ssh,
-        Card::OpenFolder(_)
-        | Card::SwitchFolder { .. }
-        | Card::OpenUrl(_)
-        | Card::ShowFile { .. }
-        | Card::ClosePane { .. }
-        | Card::CloseTab { .. }
-        | Card::HandOff { .. }
-        | Card::StopForward { .. }
-        | Card::SetTheme { .. }
-        | Card::RenamePane(_)
-        | Card::ReplaceAbout { .. }
-        | Card::Held(_) => false,
     }
 }
 
@@ -1647,6 +1627,8 @@ impl Workspace {
             servers,
             countdown,
             on_screen: Rc::default(),
+            talk: self.panes.get(&pane).and_then(|p| p.agent.remembered.clone()),
+            _asker: self.watch_asker(pane, cx),
         });
         if auto {
             let (this, main) = (cx.entity().downgrade(), self.main_window);
@@ -1782,31 +1764,25 @@ impl Workspace {
         asks.then(|| (asks_in_short(&ask.card), ask.asked))
     }
 
-    /// What the message `key` says of a pane that is not on screen: where it is and what it asks,
-    /// "Shop, Cart: run npm run dev?", or how long its notice has left. `None` for any other
-    /// message.
+    /// What the message `key` says of a pane that is not on screen: what it asks, "Run npm run
+    /// dev?", or what its notice does and when, "Closes in 8 s: Tests"; then where, "Shop, Cart".
+    /// `None` for any other message.
     pub(super) fn question_line(&self, key: &str, cx: &App) -> Option<(String, String)> {
         let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
-        let asks = match &ask.countdown {
-            // All of its card: its time runs only while that can be read.
-            Some(left) => {
-                let lines = card_text(&ask.card).1.into_iter().map(|line| line.text);
-                let title = notice_title(&ask.card, left.get());
-                std::iter::once(title).chain(lines).collect::<Vec<_>>().join(" \u{b7} ")
+        let asks = match (&ask.countdown, &ask.card) {
+            (Some(left), Card::ClosePane { name, .. }) => {
+                format!("Closes in {}: {}", seconds(left.get()), visible_name(name))
             }
-            None => asks_in_short(&ask.card),
+            _ => asks_in_short(&ask.card),
         };
         // As any other message about a pane names it.
         let pane = self.pane_label(ask.pane, cx).to_string();
         let place: Vec<String> =
             self.home_of_pane(ask.pane, cx).into_iter().chain([pane]).collect();
-        let mut words = asks.chars();
-        let small = words.next().map(|first| first.to_lowercase().to_string());
-        let asks = small.unwrap_or_default() + words.as_str();
-        Some((place.join(", "), asks))
+        Some((asks, place.join(", ")))
     }
 
-    /// The line `key` was on screen with all of its words: a notice's time runs then.
+    /// The line `key` was on screen with all of what happens: a notice's time runs then.
     pub(super) fn question_read(&self, key: &str) -> Option<Rc<Cell<bool>>> {
         let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
         ask.countdown.as_ref().map(|_| ask.on_screen.clone())
@@ -1863,6 +1839,9 @@ impl Workspace {
             let mut card = trunkr_pulse::bell::Card::new(kind, target, "", "");
             card.key = Some(key);
             if notice {
+                // What runs in the pane it closes, on hover.
+                let lines = card_text(&ask.card).1.into_iter().map(|line| line.text);
+                card.why = Some(lines.collect::<Vec<_>>().join("\n")).filter(|why| !why.is_empty());
                 let cancel = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     ws.press(pane, false, window, cx)
                 };
@@ -3743,12 +3722,63 @@ impl Workspace {
         self.keeps_name.remove(&id);
         // The pages it opened are no longer those of an agent that sees them.
         self.browsers.by_agent.retain(|_, (by, _)| *by != id);
-        let gone = self.asks.iter().position(|a| a.pane == id && session_bound(&a.card));
-        if let Some(at) = gone {
-            self.asks.remove(at);
-            self.asks_moved();
-            self.launcher.tool_answered(id);
+        self.forget_question(id);
+    }
+
+    /// The agent that asked in pane `id` is gone, or another starts there: its question goes
+    /// unanswered, whatever it asks, and nothing of it is done. Only a command the pane holds back
+    /// (#500) still asks: that one is the pane's own.
+    fn forget_question(&mut self, id: PaneId) -> bool {
+        let asked = |a: &AgentAsk| a.pane == id && !matches!(a.card, Card::Held(_));
+        let Some(at) = self.asks.iter().position(asked) else { return false };
+        drop_brief(&self.asks.remove(at).card);
+        self.asks_moved();
+        self.launcher.tool_answered(id);
+        true
+    }
+
+    /// The agent in pane `id` ended ([`Self::forget_question`]), and the pane stays.
+    pub(super) fn asker_gone(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        if self.forget_question(id) {
+            // A held pane that showed it has no card yet (#500).
+            self.raise_held_cards(cx);
+            cx.notify();
         }
+    }
+
+    /// Pane `id`'s agent says `info`: that its session is over, `/clear` too, ends what it asked in
+    /// it. Not the end of another one, as a second agent that it started says there as well; nor
+    /// what a program's own report says (OSC 7501), which anything in the pane can print.
+    pub(super) fn session_over(&mut self, id: PaneId, info: &PulseInfo, cx: &mut Context<Self>) {
+        if info.key != Some(Key::Idle) || info.agent == Agent::Program {
+            return;
+        }
+        let talk = self.asks.iter().find(|a| a.pane == id).and_then(|a| a.talk.as_ref());
+        let other = |talk: &Thread| {
+            talk.agent != info.agent || info.sid.as_ref().is_some_and(|sid| *sid != talk.id)
+        };
+        if !talk.is_some_and(other) {
+            self.asker_gone(id, cx);
+        }
+    }
+
+    /// As long as pane `pane`'s question is up: looks every [`STILL_THERE`] whether its shell still
+    /// runs a program. The agent that asked runs in there (`peer::made_for`), so without one it is
+    /// gone, also when it was ended before it could say so.
+    fn watch_asker(&self, pane: PaneId, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STILL_THERE).await;
+                let pid = this.update(cx, |ws, cx| ws.panes.get(&pane)?.view.read(cx).pid());
+                let Ok(Some(pid)) = pid else { return };
+                let since = lately(LIST_AGE);
+                let runs = async move { trunkr_askpass::peer::has_children(pid, since) };
+                if !cx.background_executor().spawn(runs).await {
+                    let _ = this.update(cx, |ws, cx| ws.asker_gone(pane, cx));
+                    return;
+                }
+            }
+        })
     }
 
     /// The user typed into pane `id`: if an agent started it, it is theirs now. Not while an SSH
@@ -4162,14 +4192,13 @@ impl Workspace {
     /// Pane `id` is closed: its card goes, unanswered. A held command's card goes on to another
     /// pane that holds it and has no card (#500): the others still wait for its answer.
     pub(super) fn forget_ask(&mut self, id: PaneId) {
-        self.asks.iter().filter(|a| a.pane == id).for_each(|a| drop_brief(&a.card));
-        if let Some(at) = self.asks.iter().position(|a| a.pane == id) {
+        let held = self.asks.iter().enumerate().find_map(|(at, a)| match &a.card {
+            Card::Held(command) if a.pane == id => Some((at, command)),
+            _ => None,
+        });
+        if let Some((at, command)) = held {
             let free = |p: &PaneId| *p != id && !self.asks.iter().any(|a| a.pane == *p);
-            let heir = match &self.asks[at].card {
-                Card::Held(command) => self.held_by(command).into_iter().find(free),
-                _ => None,
-            };
-            match heir {
+            match self.held_by(command).into_iter().find(free) {
                 Some(p) => {
                     let ask = &mut self.asks[at];
                     (ask.pane, ask.at_pane) = (p, None);
@@ -4864,6 +4893,8 @@ pub(super) mod tests {
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
+        // The end of a pane's shell takes its question along: not one that the test asks later.
+        super::super::ssh_exit::wait_until_ended(&view, cx);
         (view, cx)
     }
 
@@ -4886,7 +4917,7 @@ pub(super) mod tests {
             let (ws, key) = (view.read(cx), question_key(pane));
             let shown = ws.messages.stack.visible();
             shown.iter().find(|m| m.key.as_deref() == Some(&*key))?;
-            ws.question_line(&key, cx).map(|(place, asks)| format!("{place}: {asks}"))
+            ws.question_line(&key, cx).map(|(asks, place)| format!("{asks} \u{b7} {place}"))
         });
         let card: &'static str = format!("agent-ask-text-probe-{pane}").leak();
         assert!(line.is_none() || cx.debug_bounds(card).is_none(), "its card is drawn too");
@@ -4995,6 +5026,8 @@ pub(super) mod tests {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
         let folder = here.path().to_path_buf();
+        // Its shell runs, as that of any agent does: Enter starts an ended one again.
+        change(&view, cx, |ws, _, _| ws.ssh_panes.clear());
         ask(&view, 1, folder.clone(), cx);
         // Past the misclick guard, so only the focus rules can keep the keys out.
         std::thread::sleep(ASK_GUARD);
@@ -5013,6 +5046,140 @@ pub(super) mod tests {
             let opened = ws.panes.keys().copied().find(|&id| id != 1).unwrap();
             assert_eq!(ws.panes[&opened].cwd, folder);
         });
+    }
+
+    /// `run_in_pane` as pane `pane`'s agent calls it, in `folder`.
+    fn run_there(
+        pane: u64,
+        folder: &Path,
+    ) -> impl FnOnce(crate::agent_tools::Reply) -> ToolRequest {
+        let cwd = folder.to_path_buf();
+        move |reply| ToolRequest::RunInPane { pane, command: "echo hi".into(), cwd, reply }
+    }
+
+    /// WHEN the shell of the pane whose agent asks something ends THEN the question is gone, its
+    /// card and its line alike: Run takes no press any more, nothing starts, the call that waited
+    /// hears no yes, and nothing says that the pane waits for the user.
+    #[gpui::test]
+    fn a_question_goes_with_the_program_that_asked(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        for away in [false, true] {
+            change(&view, cx, |ws, window, cx| match away {
+                true => ws.show_home(window, cx),
+                false => ws.page = None,
+            });
+            cx.update(|_, cx| view.read(cx).launcher.agent_tools().unwrap().mark_asking(1));
+            let heard = asked(&view, run_there(1, here.path()), cx);
+            assert_eq!(told(&view, 1, cx).is_some(), away);
+            assert!(cx.update(|_, cx| view.read(cx).question_of(1).is_some()));
+            let run = cx.debug_bounds("agent-ask-1-Run").filter(|_| !away);
+            assert_eq!(run.is_some(), !away);
+            std::thread::sleep(ASK_GUARD);
+            cx.update(|_, cx| view.update(cx, |ws, cx| ws.shell_exited(1, cx)));
+            cx.run_until_parked();
+            if let Some(run) = run {
+                cx.simulate_click(run.center(), gpui::Modifiers::none());
+            }
+            change(&view, cx, |ws, window, cx| ws.press(1, true, window, cx));
+            assert_eq!((told(&view, 1, cx), cards(&view, cx)), (None, 0));
+            assert!(heard.try_recv().is_err(), "it heard an answer");
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                assert!(ws.question_of(1).is_none() && ws.panes.len() == 1, "it ran");
+                assert!(crate::config::confirmed_here(cx).is_empty(), "it was agreed to");
+            });
+            assert!(!asking(&view, 1, cx), "the next agent there cannot ask");
+        }
+    }
+
+    /// WHEN such a pane starts again THEN its question is gone whatever it asked. A command the
+    /// pane itself holds back asks on, whatever ends in there.
+    #[gpui::test]
+    fn a_restart_takes_any_question_but_a_held_command(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        for card in [Card::OpenFolder(here.path().into()), question(), Card::WindowPicture] {
+            change(&view, cx, |ws, _, cx| ws.put_card(1, card, Some(noreply()), cx));
+            assert_eq!(cards(&view, cx), 1);
+            change(&view, cx, |ws, window, cx| {
+                ws.start_pane(1, PaneLaunch::default(), window, cx);
+            });
+            assert_eq!(cards(&view, cx), 0);
+        }
+        change(&view, cx, |ws, window, cx| {
+            ws.put_card(1, Card::Held("echo hi".into()), None, cx);
+            ws.start_pane(1, PaneLaunch::default(), window, cx);
+            ws.shell_exited(1, cx);
+        });
+        pulse(&view, 1, trunkr_pulse::Status::Idle, trunkr_pulse::Key::Idle, cx);
+        assert_eq!(cards(&view, cx), 1, "nothing asks whether the command may run");
+    }
+
+    /// WHEN the agent quits and its shell goes on THEN its question goes as it says so. Not when a
+    /// second one that it started there ends, nor for a report that any program can print.
+    #[gpui::test]
+    fn a_question_goes_with_the_session_that_asked(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        let says = |agent, key: Key, sid: &str, cx: &mut VisualTestContext| {
+            let (status, sid) = (key.status(), Some(sid.to_owned()));
+            let info = PulseInfo { agent, status, key: Some(key), sid, ..PulseInfo::default() };
+            let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+            cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(info, cx)));
+            cx.run_until_parked();
+            cards(&view, cx)
+        };
+        assert_eq!(says(Agent::Claude, Key::Thinking, "one", cx), 0);
+        let heard = asked(&view, run_there(1, here.path()), cx);
+        assert_eq!(says(Agent::Claude, Key::Idle, "two", cx), 1, "another one's end");
+        assert_eq!(says(Agent::Program, Key::Idle, "one", cx), 1, "a program's word");
+        assert_eq!(says(Agent::Claude, Key::Done, "one", cx), 1, "its turn is over, not it");
+        assert_eq!(says(Agent::Claude, Key::Idle, "one", cx), 0);
+        assert!(heard.try_recv().is_err(), "it heard an answer");
+    }
+
+    /// WHEN the agent is ended before it can say so THEN its question goes once its shell runs no
+    /// program any more, and stays as long as it runs one.
+    #[gpui::test]
+    fn a_question_goes_once_its_shell_runs_nothing(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        // Pane 1's shell runs a program, as an agent is one, and pane 2's none.
+        let runs = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" };
+        change(&view, cx, |ws, window, cx| {
+            let start_command = Some(runs.to_owned());
+            let launch = PaneLaunch { start_command, ..PaneLaunch::default() };
+            ws.start_once(&[runs.to_owned()], window, cx, |ws, window, cx| {
+                ws.start_pane(1, launch, window, cx);
+                ws.start_pane(2, PaneLaunch::default(), window, cx);
+            });
+        });
+        let busy = |pane: PaneId, cx: &mut VisualTestContext| {
+            let pid = cx.update(|_, cx| view.read(cx).panes[&pane].view.read(cx).pid());
+            pid.map(|pid| trunkr_askpass::peer::has_children(pid, Instant::now()))
+        };
+        let settled = (0..500).any(|_| {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+            (busy(1, cx), busy(2, cx)) == (Some(true), Some(false))
+        });
+        assert!(settled, "the shells did not start in 10 s");
+        for pane in [1, 2] {
+            change(&view, cx, |ws, _, cx| ws.put_card(pane, question(), Some(noreply()), cx));
+        }
+        let asks = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).asks.iter().map(|a| a.pane).collect::<Vec<_>>())
+        };
+        assert_eq!(asks(cx), [1, 2]);
+        for _ in 0..3 {
+            cx.executor().advance_clock(STILL_THERE);
+            cx.run_until_parked();
+        }
+        assert_eq!(asks(cx), [1]);
+        for pane in [1, 2] {
+            change(&view, cx, |ws, window, cx| ws.close_pane(pane, window, cx));
+        }
     }
 
     #[gpui::test]
@@ -5866,7 +6033,6 @@ pub(super) mod tests {
     fn a_question_names_the_tab_as_the_sidebar_does(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 1, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         change(&view, cx, |ws, _, _| {
             ws.tabs.rename_tab(0, "Tab 1");
             assert!(ws.tabs.rename_by(1, "Fix login", "agent", None));
@@ -5875,17 +6041,17 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         assert_eq!(cx.update(|_, cx| view.read(cx).tab_label(0, cx).to_string()), "Fix login");
         let line = |cx: &mut VisualTestContext| told(&view, 1, cx).expect("nothing says it asks");
-        assert!(line(cx).starts_with("Fix login: open "), "{}", line(cx));
+        assert!(line(cx).ends_with("? \u{b7} Fix login"), "{}", line(cx));
         // A title the user typed is the name of a pane alone in there.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        assert!(line(cx).starts_with("Backend: open "), "{}", line(cx));
+        assert!(line(cx).ends_with("? \u{b7} Backend"), "{}", line(cx));
         // Beside another one, called differently, the line says both.
         change(&view, cx, |ws, _, _| {
             let beside = trunkr_core::layout::Dir::Row;
             assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()));
             assert!(ws.tabs.rename_by(1, "Fix login", "user", None));
         });
-        assert!(line(cx).starts_with("Backend, Fix login: open "), "{}", line(cx));
+        assert!(line(cx).ends_with("? \u{b7} Backend, Fix login"), "{}", line(cx));
     }
 
     /// #557: a card sits inside its pane while that is on screen with room for it, else at the
@@ -5897,7 +6063,6 @@ pub(super) mod tests {
     fn a_card_sits_at_its_pane_while_that_has_room_on_screen(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         ask(&view, 1, here.path().to_path_buf(), cx);
         assert!(at_pane(&view, cx), "on screen, with room");
         assert_eq!(told(&view, 1, cx), None);
@@ -5967,8 +6132,6 @@ pub(super) mod tests {
     fn a_card_that_moved_with_its_pane_waits_again(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        // Their shells' end draws the window in its own time, which is no move of a pane.
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         ask(&view, 1, here.path().to_path_buf(), cx);
         assert!(at_pane(&view, cx));
         std::thread::sleep(ASK_GUARD);
@@ -6009,7 +6172,6 @@ pub(super) mod tests {
     fn a_card_that_comes_up_in_the_stack_waits_again(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 1, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.simulate_resize(gpui::size(px(900.0), px(260.0)));
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         ask(&view, 1, here.path().to_path_buf(), cx);
@@ -6050,7 +6212,6 @@ pub(super) mod tests {
     fn a_card_the_search_covered_waits_once_that_is_gone(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
         let second = label(&view, 2, cx);
         let search = |query: &str, cx: &mut VisualTestContext| {
@@ -6094,7 +6255,6 @@ pub(super) mod tests {
     fn the_stack_waits_again_where_it_begins_elsewhere(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 1, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
         change(&view, cx, |ws, window, cx| {
             ws.side.show(super::super::side_panel::SideTab::Git);
@@ -6127,7 +6287,6 @@ pub(super) mod tests {
     fn a_message_that_goes_makes_the_cards_under_it_wait_again(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         // Pane 2 reaches the window's top right, where the messages are; pane 1 does not.
         ask(&view, 1, here.path().to_path_buf(), cx);
         ask(&view, 2, here.path().to_path_buf(), cx);
@@ -6157,7 +6316,6 @@ pub(super) mod tests {
     fn messages_go_under_the_questions(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         // A pane on no tab, as one in a window of its own: its question is in the stack at the top
         // right.
         change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
@@ -6187,7 +6345,6 @@ pub(super) mod tests {
     fn messages_go_under_a_question_at_its_pane(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         // Pane 2 is the right one of two: its card is at the window's top right.
         ask(&view, 2, here.path().to_path_buf(), cx);
         assert_eq!(placed(&view, 2, cx), Some(true), "not at its pane");
@@ -6209,8 +6366,6 @@ pub(super) mod tests {
     fn a_card_too_long_for_its_pane_is_whole_at_the_top_right(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        // Their shells' end draws the window in its own time: a frame too many below.
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         // Room for a card, not for this one's text: twelve lines of a held command.
         cx.simulate_resize(gpui::size(px(1200.0), px(360.0)));
         draw(cx);
@@ -6388,7 +6543,6 @@ pub(super) mod tests {
     fn what_was_read_at_its_pane_counts_in_the_stack(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.simulate_resize(gpui::size(px(1200.0), px(900.0)));
         let command = (1..=12).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
         change(&view, cx, |ws, _, cx| ws.put_card(1, Card::Held(command), None, cx));
@@ -6464,7 +6618,6 @@ pub(super) mod tests {
     fn a_close_asks_about_a_prompt_that_was_not_sent(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, data.path());
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         // Its shell runs, as that of any agent does.
         cx.update(|_, cx| {
             view.update(cx, |ws, _| {
@@ -6543,7 +6696,6 @@ pub(super) mod tests {
     ) {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
         let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         let line = sent_line(&view, cx);
@@ -6634,7 +6786,6 @@ pub(super) mod tests {
         use trunkr_core::clock::epoch_now_ms;
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
         let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         let line = sent_line(&view, cx);
@@ -6700,7 +6851,6 @@ pub(super) mod tests {
         use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         helper_of_1(&view, cx);
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
@@ -6760,7 +6910,6 @@ pub(super) mod tests {
     ) -> (Entity<Workspace>, Entity<crate::pane::TerminalView>, String, &'a mut VisualTestContext)
     {
         let (view, cx) = setup_with(cx, data, 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
         let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         helper_of_1(&view, cx);
@@ -7047,7 +7196,6 @@ pub(super) mod tests {
         use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         let name = cx.update(|_, cx| view.read(cx).pane_handle(2, cx));
         let wait = |secs: u64| {
             let target = name.clone();
@@ -7337,6 +7485,7 @@ pub(super) mod tests {
             panes: vec![Default::default()],
             reply,
         };
+        super::super::ssh_exit::wait_until_ended(&view, cx);
         // A card takes a click only in the window in front.
         cx.update(|window, _| window.activate_window());
         let heard = asked(&view, create, cx);
@@ -8516,6 +8665,11 @@ pub(super) mod tests {
             })
         });
         click("Start", cx);
+        assert_eq!((cards(&view, cx), kept()), (0, 0));
+        // So it does when the pane starts again.
+        assert!(!done(&view, hand("# Fix login\nsteps"), cx).is_error);
+        assert_eq!((cards(&view, cx), kept()), (1, 1));
+        change(&view, cx, |ws, window, cx| ws.start_pane(1, PaneLaunch::default(), window, cx));
         assert_eq!((cards(&view, cx), kept()), (0, 0));
         assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), 1, "nothing started");
         assert!(
@@ -10243,7 +10397,6 @@ steps"
     fn a_notice_without_room_under_the_questions_is_in_the_title_bar(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.simulate_resize(gpui::size(px(1280.0), px(600.0)));
         let helpers = [run_by(&view, 1, here.path(), cx), run_by(&view, 1, here.path(), cx)];
         change(&view, cx, |ws, window, cx| {
@@ -10277,6 +10430,31 @@ steps"
         assert_eq!(told(&view, 1, cx), None);
         notice_time(CLOSE_NOTICE * 2, cx);
         assert!(kept(helpers[1].0, cx) && heard.try_recv().is_err(), "it closed unseen");
+    }
+
+    /// WHEN such a notice is a line in the title bar that is too long for it THEN the place is cut,
+    /// not what happens, and its time runs; not while the name of what closes is cut.
+    #[gpui::test]
+    fn a_notices_line_loses_the_place_and_not_what_happens(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        let long = "the login form and all of its tests, once more from the start";
+        for (closes, place, runs) in [(long, "A", false), ("B", long, true)] {
+            change(&view, cx, |ws, _, _| ws.page = None);
+            let (new, _) = run_by(&view, 1, here.path(), cx);
+            change(&view, cx, |ws, window, cx| {
+                assert!(ws.tabs.rename_by(1, place, "agent", None));
+                assert!(ws.tabs.rename_by(new, closes, "agent", None));
+                ws.show_home(window, cx);
+            });
+            let heard = asked(&view, close_of(1, closes), cx);
+            let line = told(&view, 1, cx).expect("nothing says that it closes");
+            assert!(line.starts_with(&format!("Closes in 10 s: {closes} \u{b7} ")), "{line}");
+            notice_time(CLOSE_NOTICE, cx);
+            assert_eq!(heard.try_recv().is_ok_and(|o| !o.is_error), runs, "{line}");
+            change(&view, cx, |ws, window, cx| ws.press(1, false, window, cx));
+        }
     }
 
     /// #951, #680: a notice counts only while all of it is on screen and all of its text was, as
@@ -10429,7 +10607,6 @@ steps"
     fn close_tab_and_get_context_name_a_tab_as_the_sidebar_does(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 1, None);
-        super::super::ssh_exit::wait_until_ended(&view, cx);
         change(&view, cx, |ws, _, _| {
             ws.tabs.rename_tab(0, "Tab 1");
             assert!(ws.tabs.rename_by(1, "Fix login", "agent", None));

@@ -20,8 +20,8 @@ use crate::pane::{LIST_AGE, lately};
 
 /// How long after a turn began its first rows are looked for: they are on the disk by then.
 const LOOK_AFTER: Duration = Duration::from_secs(4);
-/// How often a pane whose Codex conversation is known is asked whether Codex still runs.
-const STILL_THERE: Duration = Duration::from_secs(2);
+/// How often a pane is asked whether its agent still runs: Codex, or one whose question is up.
+pub(super) const STILL_THERE: Duration = Duration::from_secs(2);
 /// How long a start may take until its Codex runs: with none by then, there is none.
 const START: Duration = Duration::from_secs(60);
 /// How long a shell may run programs of its own as it starts (its profile's).

@@ -63,9 +63,6 @@ const BAR_LEAST: f32 = 200.0;
 const BAR_MOST: f32 = 480.0;
 /// The characters of a place's name that stand before what is said in the bell's list.
 const HOME_FITS: usize = 20;
-/// Names of so many characters a line never cuts, and as little of longer ones as it keeps.
-const PLACE_FITS: usize = 16;
-const PLACE_LEAST: f32 = 72.0;
 const BAR_GAP: f32 = 6.0;
 
 /// The pane a message is about.
@@ -715,39 +712,29 @@ impl Workspace {
         let join = |parts: [&str; 2], by: &str| {
             parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(by)
         };
-        // "Shop, Cart: Waits for your answer". A title that says what happened is followed by why,
-        // not by where: a click leads there.
-        let asks = card.key.as_deref().and_then(|key| self.question_line(key, cx));
-        let (place, line) = asks.unwrap_or_else(|| {
-            let (title, home, line) = self.words_of(card, cx);
-            let home = home.unwrap_or_default();
-            match card.by_pane {
-                true => (join([&home, &title], ", "), line),
-                false => (
-                    String::new(),
-                    join([&title, if line.is_empty() { &home } else { &line }], ": "),
-                ),
-            }
-        });
-        let said = join([&place, &line], ": ");
-        // Too long for the bar, the names are cut before what the message says.
-        let cut = || div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis();
-        let line = cut().child(join([if place.is_empty() { "" } else { ":" }, &line], " "));
-        let place = (!place.is_empty()).then(|| {
-            if place.chars().count() <= PLACE_FITS {
-                return div().flex_none().whitespace_nowrap().child(place);
-            }
-            // What its box has left over beside "…" is before it, not before the colon.
-            let mut place = cut().min_w(px(PLACE_LEAST)).text_right().child(place);
-            place.style().flex_shrink = Some(1000.0);
-            place
-        });
-        let words = div().flex().min_w(px(0.0)).overflow_hidden().children(place).child(line);
+        // "Waits for your answer · Shop, Cart": what happens, then where, so a bar without the
+        // room for all of it cuts the place. A title that says what happened is followed by why, not
+        // by where: a click leads there.
+        let (title, home, line) = self.words_of(card, cx);
+        let home = home.unwrap_or_default();
+        let (line, place) = if (card.by_pane || title.is_empty()) && !line.is_empty() {
+            (line, join([&home, &title], ", "))
+        } else {
+            (join([&title, if line.is_empty() { &home } else { &line }], ": "), String::new())
+        };
+        let said = join([&line, &place], " \u{b7} ");
+        let cut = |words: String| {
+            let words = div().child(words).min_w(px(0.0));
+            words.overflow_hidden().whitespace_nowrap().text_ellipsis()
+        };
+        let place = (!place.is_empty()).then(|| format!(" \u{b7} {place}"));
+        let place = place.map(|place| cut(place).text_color(hsla(t.text_dim)));
+        let line = self.read_whole(card, &line, 1.0, cut(line.clone())).flex_none().max_w_full();
+        let words = div().flex().min_w(px(0.0)).overflow_hidden().child(line).children(place);
         let words = match &card.why {
             Some(why) => Tip::new("message-line-tip", format!("{said}\n{why}"), words),
-            None => Tip::new("message-line-tip", said.clone(), words).when_cut(),
+            None => Tip::new("message-line-tip", said, words).when_cut(),
         };
-        let words = self.read_whole(card, &said, 1.0, words.min_w(px(0.0)));
         let goes = card.target != Target::None;
         div()
             .id(("message", id))
@@ -770,7 +757,7 @@ impl Workspace {
                 ws.click_message(id, window, cx);
             }))
             .child(div().flex_none().child(mark))
-            .child(words)
+            .child(words.min_w(px(0.0)))
             .children(self.message_button(card, false, cx))
             .child(self.message_close(card, 0, t, cx))
     }
@@ -875,11 +862,11 @@ impl Workspace {
     }
 
     /// What message `card` says: its title, where the pane it is about is, and its line. A
-    /// question's is all in its line, as it stands now, and has no title.
+    /// question's line is what it asks now, and it has no title.
     fn words_of(&self, card: &Card<Run>, cx: &App) -> (SharedString, Option<String>, String) {
-        if let Some((place, asks)) = card.key.as_deref().and_then(|key| self.question_line(key, cx))
+        if let Some((asks, place)) = card.key.as_deref().and_then(|key| self.question_line(key, cx))
         {
-            return (SharedString::default(), None, format!("{place}: {asks}"));
+            return (SharedString::default(), Some(place), asks);
         }
         let title = self.title_now(&card.target, card.by_pane, &card.title, cx);
         let home = pane_of(&card.target).and_then(|id| self.home_of_pane(id, cx));
@@ -887,18 +874,18 @@ impl Workspace {
         (title, home, card.line.clone())
     }
 
-    /// `words`, which show `said` in `rows` rows at most. A notice's time runs while all of them
-    /// can be read ([`Self::question_read`]).
-    fn read_whole(&self, card: &Card<Run>, said: &str, rows: f32, words: impl IntoElement) -> Div {
+    /// `words`, which begin with what happens, `line`, in `rows` rows at most. A notice's time runs
+    /// while all of that can be read ([`Self::question_read`]).
+    fn read_whole(&self, card: &Card<Run>, line: &str, rows: f32, words: impl IntoElement) -> Div {
         let read = card.key.as_deref().and_then(|key| self.question_read(key));
-        let said = said.to_owned();
+        let line = line.to_owned();
         let probe = read.map(|read| {
             let probe = gpui::canvas(
                 move |area, window, _| {
                     // Rows break at a word: the last part of one is no room.
                     let room = area.size.width * if rows > 1.0 { rows * 0.85 } else { 1.0 };
                     let room = Bounds::new(area.origin, gpui::size(room, area.size.height));
-                    if !trunkr_ui::overflows(&said, room, window) {
+                    if !trunkr_ui::overflows(&line, room, window) {
                         read.set(true);
                     }
                 },
@@ -924,8 +911,9 @@ impl Workspace {
         let mark = trunkr_ui::mark(shape, colour, t.bg_elev, 9.0);
         let (title, home, line) = self.words_of(card, cx);
         let untitled = title.is_empty();
-        // What is about a pane begins with where that is.
-        let said = [home.unwrap_or_default(), line].into_iter().filter(|part| !part.is_empty());
+        // What happens, then where, as in the title bar.
+        let said = [&*line, home.as_deref().unwrap_or_default()];
+        let said = said.into_iter().filter(|part| !part.is_empty());
         let said = said.collect::<Vec<_>>().join(" \u{b7} ");
         let title = cut_text(("message-title", id), title)
             .flex_1()
@@ -936,8 +924,8 @@ impl Workspace {
             .message_close(card, index, t, cx)
             // One that does not go by itself says how it goes.
             .when(!card.stays(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()));
-        let line = div().line_clamp(2).text_ellipsis().child(said.clone());
-        let line = self.read_whole(card, &said, 2.0, line);
+        let words = div().line_clamp(2).text_ellipsis().child(said.clone());
+        let line = self.read_whole(card, &line, 2.0, words);
         let fits =
             if card.action.is_some() && card.or.is_none() { LINE_FITS_BESIDE } else { LINE_FITS };
         let long = said.chars().count() > fits;
