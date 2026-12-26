@@ -95,6 +95,8 @@ const LABEL_WIDTH: f32 = 60.0;
 const SHADOW_ROOM: f32 = 72.0;
 /// How far the stack at the top right reaches into the window, without its shadow's room.
 const STACK_WIDTH: f32 = CARD_WIDTH + 12.0 + GUTTER;
+/// The least height a card has in the stack for its text to scroll in, in however low a window.
+const MIN_STACKED: f32 = 200.0;
 /// Between a card at its pane (#557) and the pane's frame.
 const AT_PANE_MARGIN: f32 = 10.0;
 /// What a pane's card must measure at least for its agent's card to sit in it (#557): that card's
@@ -497,6 +499,8 @@ pub(super) struct AgentAsk {
     at_pane: Option<bool>,
     /// Measures its text at its pane: what a pane too short for it cut off.
     scroll: gpui::ScrollHandle,
+    /// Its text in the stack, where the window is too short for it.
+    stacked: gpui::ScrollHandle,
     /// The least height of its pane's card that shows it whole, once a frame cut it there: what
     /// is agreed to is all of it, so until then it is in the stack.
     needs: Option<f32>,
@@ -1542,6 +1546,7 @@ impl Workspace {
             shown,
             at_pane: None,
             scroll: gpui::ScrollHandle::new(),
+            stacked: gpui::ScrollHandle::new(),
             needs: None,
             drawn: Rc::default(),
             seen: Rc::default(),
@@ -3919,15 +3924,17 @@ impl Workspace {
         self.forget_started(id);
     }
 
-    /// Pane `ask.pane`'s card. In the stack (`from`: whose it is) it is as tall as its text. At
-    /// its pane (#557, no `from`: the pane says it) it is too, as [`Self::place_asks`] sees to: a
+    /// Pane `ask.pane`'s card. In the stack (`from`: whose it is, and the height there is) it is as
+    /// tall as its text; where the window is too short for that, the text scrolls and its buttons
+    /// stay in sight. A notice does not: its time runs only while all of it is on screen. At its
+    /// pane (#557, no `from`: the pane says it) it is as tall too, as [`Self::place_asks`] sees to: a
     /// pane too short for it cuts the text for one frame, in which the card takes no press
     /// ([`Self::ask_settling`]). The scroll area asks for the next frame when its content starts
     /// to overflow, and that frame has the card in the stack.
     fn ask_card(
         &self,
         ask: &AgentAsk,
-        from: Option<(String, Option<String>)>,
+        from: Option<((String, Option<String>), Pixels)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let pane = ask.pane;
@@ -4099,8 +4106,19 @@ impl Workspace {
             card.child(whole.absolute().top_0().left_0().size_full())
         });
         match from {
-            Some((who, tab)) => card
-                .child(text)
+            Some(((who, tab), room)) => card
+                .flex()
+                .flex_col()
+                .flex_none()
+                .map(|card| match ask.countdown {
+                    Some(_) => card.child(text),
+                    None => card.max_h(room).child(
+                        ScrollArea::new(("agent-ask-stacked", pane as usize), &ask.stacked)
+                            .chrome(base)
+                            .fit()
+                            .child(text),
+                    ),
+                })
                 .child(
                     // One line, however long the names: a tab coming on screen changes it, and
                     // must not move the buttons under the pointer. The pane's name gives way
@@ -4108,6 +4126,7 @@ impl Workspace {
                     div()
                         .mt(px(8.0))
                         .flex()
+                        .flex_none()
                         .gap(px(4.0))
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_dim))
@@ -4184,8 +4203,9 @@ impl Workspace {
     }
 
     /// The open questions that are not at their pane (#557: it is on another tab, hidden or too
-    /// small), one card each, under the title bar at the right. Taller than the window (a 16-pane
-    /// workspace, several agents), the stack scrolls, so every button stays in reach.
+    /// small), one card each, under the title bar at the right. No card is taller than the window
+    /// ([`Self::ask_card`]); taller together (a 16-pane workspace, several agents), the stack
+    /// scrolls, so every button stays in reach.
     pub(super) fn render_agent_asks(
         &self,
         // The cards draw in the base theme's colours (`asking_chrome`), not the window's.
@@ -4198,21 +4218,6 @@ impl Workspace {
         if stacked.is_empty() {
             return None;
         }
-        let cards: Vec<Stateful<Div>> = stacked
-            .into_iter()
-            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask, cx)), cx))
-            .collect();
-        // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
-        // no click (the panes under it keep theirs), and the cards where they always were.
-        let room = SHADOW_ROOM;
-        let stack = div()
-            .pt(px(8.0))
-            .pl(px(room))
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(8.0))
-            .children(cards);
         // Under Settings' header while it is open, clear of its × (#675).
         // Else beside the side panel, as the messages: its head and its fields stay free.
         let (top, right) = if self.open.settings.is_some() {
@@ -4221,6 +4226,22 @@ impl Workspace {
             (TITLE_BAR_HEIGHT, self.asks_right(window))
         };
         let height = window.viewport_size().height - px(top);
+        // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
+        // no click (the panes under it keep theirs), and the cards where they always were.
+        let room = SHADOW_ROOM;
+        let tallest = (height - px(8.0 + room)).max(px(MIN_STACKED));
+        let cards: Vec<Stateful<Div>> = stacked
+            .into_iter()
+            .map(|ask| self.ask_card(ask, Some((self.ask_from(ask, cx), tallest)), cx))
+            .collect();
+        let stack = div()
+            .pt(px(8.0))
+            .pl(px(room))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.0))
+            .children(cards);
         // Where it lies, for the messages at the top right, which go under it (#688). They are
         // built before it: a stack that grew or shrank draws the window once more.
         let at = self.asks_at.clone();
@@ -5742,6 +5763,11 @@ pub(super) mod tests {
         // No needs no reading.
         change(&view, cx, |ws, window, cx| ws.press(3, false, window, cx));
         assert_eq!(cards(&view, cx), 1);
+        draw(cx);
+        draw(cx);
+        // Its text scrolls in it: its buttons are in sight all the while.
+        let no = cx.debug_bounds("agent-ask-2-No").expect("its buttons are drawn");
+        assert!(no.bottom() < px(480.0), "its buttons lie below the window: {no:?}");
         // The wheel, a step at a time, down to the end.
         let first = cx.debug_bounds("agent-ask-text-probe-2").expect("its text is drawn");
         let at = gpui::point(first.center().x, px(200.0));
@@ -8674,6 +8700,33 @@ steps"
         let line = line(cx).expect("a line for the commands");
         assert_eq!(line, "Runs 2 start commands");
         assert_eq!(line.whole.as_deref(), Some("npm run dev\nnpm test\nnpm start"));
+    }
+
+    /// The card for a project on a server, saved without panes: its folder without the profile's id,
+    /// where its pane logs in, and no start command, which a pane on a server does not run.
+    #[gpui::test]
+    fn the_card_of_a_project_on_a_server_says_where_it_logs_in(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, data.path());
+        cx.update(|_, cx| {
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                let box_ = serde_json::json!({"id": "p1", "name": "build-box", "host": "build.example", "user": "me"});
+                c.insert("sshProfiles".into(), serde_json::json!([box_]));
+                let api = serde_json::json!({"id": "w-api", "name": "Api", "rootCwd": "",
+                    "startCommand": "npm run dev", "server": {"profile": "p1", "folder": "/srv/api"}});
+                c.insert("workspaces".into(), serde_json::json!([api]));
+                c
+            })
+        });
+        let confirmed = ["npm run dev".to_owned()];
+        change(&view, cx, |ws, _, _| ws.launcher.set_confirmed(&confirmed));
+        let open = |reply| ToolRequest::OpenWorkspace { pane: 1, name: "api".into(), reply };
+        let _heard = asked(&view, open, cx);
+        let lines = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card).1);
+        assert_eq!(lines[..2], ["/srv/api", "SSH build-box"].map(|l| Line::from(l.to_owned())));
+        assert!(lines.iter().any(|line| line.contains("build.example")), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("start command")), "{lines:?}");
     }
 
     /// #616: `open_workspace` finds a saved workspace by its name in any case and asks; Open opens
