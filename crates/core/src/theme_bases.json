@@ -85,7 +85,7 @@
       "accentContrast": "#fff6f1",
       "danger": "#a8324f",
       "warning": "#7e5900",
-      "added": "#6fb36f"
+      "added": "#266329"
     },
     "terminal": {
       "foreground": "#2b2b2b",
@@ -289,7 +289,7 @@
       "accentContrast": "#0e161c",
       "danger": "#fc989f",
       "warning": "#ebcb8b",
-      "added": "#6fb36f"
+      "added": "#86cb86"
     },
     "terminal": {
       "foreground": "#d8dee9",
@@ -357,7 +357,7 @@
       "accentContrast": "#1a1425",
       "danger": "#ff8a84",
       "warning": "#f1fa8c",
-      "added": "#6fb36f"
+      "added": "#86cb86"
     },
     "terminal": {
       "foreground": "#f8f8f2",
@@ -425,7 +425,7 @@
       "accentContrast": "#1d2021",
       "danger": "#ff7d69",
       "warning": "#fabd2f",
-      "added": "#6fb36f"
+      "added": "#86cb86"
     },
     "terminal": {
       "foreground": "#ebdbb2",
@@ -629,7 +629,7 @@
       "accentContrast": "#f4fbfa",
       "danger": "#c30c17",
       "warning": "#7c5c01",
-      "added": "#6fb36f"
+      "added": "#266329"
     },
     "terminal": {
       "foreground": "#586e75",

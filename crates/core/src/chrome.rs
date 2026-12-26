@@ -3,8 +3,9 @@
 //!
 //! `text_faint` stands as far from `text_dim` as 4.5:1 on `bg` and `bg_elev` allows (#529). Where
 //! that left no visible step below dim text (Nord, Gruvbox) or dim text itself was under 4.5:1
-//! (Solarized Light), `text_dim` is nearer to `text` too. `danger` and `warning` are words as well as
-//! fills: they keep 4.5:1 wherever a menu, a dialog or a panel writes them, under the pointer too.
+//! (Solarized Light), `text_dim` is nearer to `text` too. `danger`, `warning` and `added` are words
+//! as well as fills: they keep 4.5:1 wherever a menu, a dialog or a panel writes them, under the
+//! pointer too.
 
 use crate::contrast::{ensure_contrast_ratio, relative_luminance};
 use crate::palette::{Rgb, ThemeId};
@@ -70,8 +71,11 @@ impl Rgba {
     }
 }
 
-/// The added diff lines' green in every built-in theme (`ChromeTheme::added`).
+/// The added diff lines' green (`ChromeTheme::added`) in the built-in dark themes whose cards are
+/// near black, in the three with lighter ones, and in the light ones.
 const ADDED: Rgba = Rgba::hex(0x6fb36f);
+const ADDED_BRIGHT: Rgba = Rgba::hex(0x86cb86);
+const ADDED_DEEP: Rgba = Rgba::hex(0x266329);
 
 /// Pulse's state colours (`theme_file::STATE_DEFAULTS`) in every built-in theme.
 const STATES: [Rgba; 6] = {
@@ -110,8 +114,7 @@ pub struct ChromeTheme {
     pub accent_contrast: Rgba,
     pub danger: Rgba,
     pub warning: Rgba,
-    /// A diff's added lines (#815): the same green in every built-in theme, which a theme file can
-    /// change.
+    /// A diff's added lines and their count (#815), which a theme file can change.
     pub added: Rgba,
     /// The agents' state colours (#815), in `theme_file::STATE_KEYS`' order: Pulse's in every
     /// built-in theme; see [`ChromeTheme::state`].
@@ -161,7 +164,7 @@ impl ChromeTheme {
         accent_contrast: Rgba::hex(0xfff6f1),
         danger: Rgba::hex(0xa8324f),
         warning: Rgba::hex(0x7e5900),
-        added: ADDED,
+        added: ADDED_DEEP,
         states: STATES,
     };
 
@@ -227,7 +230,7 @@ impl ChromeTheme {
         accent_contrast: Rgba::hex(0x0e161c),
         danger: Rgba::hex(0xfc989f),
         warning: Rgba::hex(0xebcb8b),
-        added: ADDED,
+        added: ADDED_BRIGHT,
         states: STATES,
     };
 
@@ -249,7 +252,7 @@ impl ChromeTheme {
         accent_contrast: Rgba::hex(0x1a1425),
         danger: Rgba::hex(0xff8a84),
         warning: Rgba::hex(0xf1fa8c),
-        added: ADDED,
+        added: ADDED_BRIGHT,
         states: STATES,
     };
 
@@ -271,7 +274,7 @@ impl ChromeTheme {
         accent_contrast: Rgba::hex(0x1d2021),
         danger: Rgba::hex(0xff7d69),
         warning: Rgba::hex(0xfabd2f),
-        added: ADDED,
+        added: ADDED_BRIGHT,
         states: STATES,
     };
 
@@ -338,7 +341,7 @@ impl ChromeTheme {
         accent_contrast: Rgba::hex(0xf4fbfa),
         danger: Rgba::hex(0xc30c17),
         warning: Rgba::hex(0x7c5c01),
-        added: ADDED,
+        added: ADDED_DEEP,
         states: STATES,
     };
 
@@ -650,14 +653,15 @@ mod tests {
         }
     }
 
-    /// What says that something is gone for good, or went wrong, reads wherever it is written: in a
-    /// menu, a dialog and a panel, the row under the pointer included.
+    /// What says that something is gone for good, went wrong or was added reads wherever it is
+    /// written: in a menu, a dialog and a panel, the row under the pointer included.
     #[test]
-    fn delete_and_warning_words_read_in_every_theme() {
+    fn delete_warning_and_added_words_read_in_every_theme() {
         for id in crate::palette::ThemeId::ALL {
             let (t, name) = (id.chrome(), id.id());
             for on in [t.bg, t.ground, t.bg_elev, t.hover, t.hover_on(t.bg_elev)] {
-                for (what, colour) in [("danger", t.danger), ("warning", t.warning)] {
+                let words = [("danger", t.danger), ("warning", t.warning), ("added", t.added)];
+                for (what, colour) in words {
                     let read = ratio(colour, on);
                     assert!(read >= 4.5, "{name}: {what} on {on:?} at {read:.2}");
                 }
