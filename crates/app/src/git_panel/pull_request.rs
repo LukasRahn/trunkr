@@ -312,15 +312,9 @@ impl PullRequests {
         cx: &mut Context<Self>,
     ) -> Self {
         let title = cx.new(|cx| {
-            let size = Size::Compact;
-            let placeholder = "Title".into();
-            TextField::new(TextFieldOptions { size, placeholder, ..Default::default() }, cx)
+            TextField::new(TextFieldOptions { size: Size::Compact, ..Default::default() }, cx)
         });
-        let text = cx.new(|cx| {
-            let mut area = TextArea::new(5, "", cx).look(AreaLook::Panel).wraps(cx).grows(14);
-            area.set_placeholder("Text".into(), cx);
-            area
-        });
+        let text = cx.new(|cx| TextArea::new(5, "", cx).look(AreaLook::Panel).wraps(cx).grows(14));
         let typed = |this: &mut Self, event: &TextFieldEvent, cx: &mut Context<Self>| {
             if *event == TextFieldEvent::Changed {
                 this.typed(cx);
@@ -434,6 +428,11 @@ impl PullRequests {
     pub(super) fn hint(&mut self, cx: &mut Context<Self>) {
         self.pace.hint();
         self.poke(cx);
+    }
+
+    /// Whether GitHub is asked right now because the user wanted it.
+    pub(super) fn is_asked(&self) -> bool {
+        self.by_hand
     }
 
     /// ⟳ and "Try again".

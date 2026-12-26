@@ -3,8 +3,9 @@
 //! file shows as a diff ([`super::diff`]) or, with Ctrl, in Files.
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
@@ -106,14 +107,14 @@ pub(super) fn next_commit(
 ) -> Next {
     let count = |group: Group| changes.entries.iter().filter(|entry| group.holds(entry)).count();
     let (staged, unstaged) = (count(Group::Staged), count(Group::Changes));
-    let files =
-        |n: usize| if n == 1 { "Commit 1 file".into() } else { format!("Commit {n} files") };
+    let files = |n: usize| {
+        if n == 1 { "Commit 1 file".into() } else { format!("Commit {} files", grouped(n)) }
+    };
     let (how, label) = match () {
         _ if amend => (How::Amend, "Amend".to_owned()),
         _ if operation == Some(Kind::Merge) => (How::Merge, "Commit merge".to_owned()),
         _ if staged > 0 => (How::Staged, files(staged)),
-        _ if unstaged == 1 => (How::All, files(1)),
-        _ if unstaged > 1 => (How::All, format!("Commit all {unstaged}")),
+        _ if unstaged > 0 => (How::All, files(unstaged)),
         _ => (How::All, "Commit".to_owned()),
     };
     let why_not = match operation {
@@ -121,13 +122,17 @@ pub(super) fn next_commit(
         _ if count(Group::Conflicts) > 0 => Some("Resolve the conflicts first"),
         _ if how == How::All && unstaged == 0 => Some("Nothing to commit"),
         _ if how == How::All && changes.cut => Some("Too many changes for one step. Stage some"),
-        _ if !written => Some("Write a message first"),
+        _ if !written => Some(NO_MESSAGE),
         _ => None,
     };
     Next { how, label, why_not }
 }
 
-/// The letter of `entry` in `group`, and the word for it.
+/// What a commit lacks while nothing is written: the one reason the field above the button ends.
+const NO_MESSAGE: &str = "Write a message first";
+
+/// The letter of `entry` in `group`, and the word for it. A new file has the same one before the
+/// commit and in it.
 fn letter(entry: &Entry, group: Group) -> (char, &'static str) {
     let letter = match group {
         Group::Conflicts => return ('!', "Conflict"),
@@ -135,8 +140,8 @@ fn letter(entry: &Entry, group: Group) -> (char, &'static str) {
         Group::Changes => entry.tree,
     };
     match letter {
-        '?' => ('N', "New"),
-        'A' | 'C' => ('A', "Added"),
+        '?' if entry.kind == EntryKind::Folder => ('N', "New folder"),
+        '?' | 'A' | 'C' => ('N', "New file"),
         'D' => ('D', "Deleted"),
         'R' => ('R', "Renamed"),
         'T' => ('T', "Type changed"),
@@ -146,7 +151,7 @@ fn letter(entry: &Entry, group: Group) -> (char, &'static str) {
 
 fn letter_colour(letter: char, t: &ChromeTheme) -> Rgba {
     match letter {
-        'N' | 'A' => t.added,
+        'N' => t.added,
         'D' | '!' => t.danger,
         _ => t.warning,
     }
@@ -468,6 +473,14 @@ impl GitPanel {
             }
             None => button.into_any_element(),
         };
+        // A press on the grey button leads to what it waits for.
+        let write = cx.listener(|this, _: &ClickEvent, window, cx| {
+            window.focus(&this.message.focus_handle(cx), cx);
+        });
+        let button = div()
+            .id("git-commit-why")
+            .when(why == Some(NO_MESSAGE), |d| d.on_click(write))
+            .child(button);
         let beside = |id: &'static str| {
             Button::new(id, "Cancel").variant(ButtonVariant::Ghost).size(Size::Compact)
         };
@@ -491,7 +504,7 @@ impl GitPanel {
             .flex_col()
             .flex_none()
             .gap(px(tokens::SPACE_SM))
-            .px(px(tokens::SPACE_SM))
+            .px(px(tokens::SPACE_MD))
             .pb(px(tokens::SPACE_XS))
             .when(open.is_clean(), |d| d.pb(px(tokens::SPACE_SM)))
             .text_color(hsla(t.text))
@@ -645,8 +658,6 @@ impl GitPanel {
     ) -> AnyElement {
         let id =
             |what: &str| SharedString::from(format!("git-{what}-{}-{}", group.label(), entry.path));
-        let mark = letter_mark(entry, group, t);
-        let word = letter(entry, group).1;
         let end = match entry.conflict {
             Some(conflict) => {
                 let during = open.operation.as_ref().map(|open| open.kind);
@@ -695,7 +706,7 @@ impl GitPanel {
             .text_size(px(tokens::UI_FONT_MD))
             .when(shown, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(if shown { t.hover_on(t.bg_active) } else { t.hover })))
-            .child(Tip::new(id("letter"), word, mark).flex_none())
+            .child(letter_mark(id("letter"), entry, group, t))
             .child(name(id("name"), entry, t))
             .child(end)
             .children(ring)
@@ -962,17 +973,17 @@ pub(super) fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> 
     }
 }
 
-/// The letter of a row, in the colour of what it stands for.
-pub(super) fn letter_mark(entry: &Entry, group: Group, t: &ChromeTheme) -> Div {
-    let (letter, _) = letter(entry, group);
-    div()
-        .flex_none()
+/// The letter of a row, in the colour of what it stands for, with its word on hover.
+pub(super) fn letter_mark(id: SharedString, entry: &Entry, group: Group, t: &ChromeTheme) -> Tip {
+    let (letter, word) = letter(entry, group);
+    let mark = div()
         .w(px(12.0))
         .text_center()
         .text_size(px(tokens::UI_FONT_SM))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(letter_colour(letter, t)))
-        .child(letter.to_string())
+        .child(letter.to_string());
+    Tip::new(id, word, mark).flex_none()
 }
 
 /// `+12 −3`; "binary"; nothing while they are not counted.
@@ -1075,7 +1086,7 @@ mod tests {
         let said = |how, label: &str, why| (how, label.to_owned(), why);
         let both = [&*staged, &*open, "? c"];
         assert_eq!(next(&both, None, false, true), said(How::Staged, "Commit 1 file", None));
-        assert_eq!(next(&both[1..], None, false, true), said(How::All, "Commit all 2", None));
+        assert_eq!(next(&both[1..], None, false, true), said(How::All, "Commit 2 files", None));
         assert_eq!(next(&["? c"], None, false, true), said(How::All, "Commit 1 file", None));
         assert_eq!(next(&both, None, true, true), said(How::Amend, "Amend", None));
         let merge = Some(Kind::Merge);
@@ -1094,6 +1105,16 @@ mod tests {
         assert!(next_commit(&cut, None, false, true).why_not.is_some());
         let some = Changes { cut: true, ..changes(&both) };
         assert_eq!(next_commit(&some, None, false, true).why_not, None);
+    }
+
+    /// Where a commit's files are listed they read as staged ones do.
+    #[test]
+    fn a_new_file_has_the_same_letter_before_and_in_the_commit() {
+        let found = changes(&["? new.md", &changed("A.", "new.rs"), "? docs/"]);
+        let said = |at: usize, group| letter(&found.entries[at], group);
+        assert_eq!(said(0, Group::Changes), ('N', "New file"));
+        assert_eq!(said(1, Group::Staged), ('N', "New file"));
+        assert_eq!(said(2, Group::Changes), ('N', "New folder"));
     }
 
     #[test]

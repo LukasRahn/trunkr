@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
@@ -17,10 +17,15 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StyledText, Subscription, Task, TextRun, WeakEntity,
     Window, actions, div, prelude::*, px, relative,
 };
+use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::clock::{epoch_ms, epoch_now_ms};
+use trunkr_core::home::age;
 use trunkr_core::layout::PaneId;
 use trunkr_core::markdown::{self, Block, Link, Rich};
 use trunkr_core::server_place::ServerPlace;
+use trunkr_core::sftp::visible_name;
+use trunkr_git::agent_folder::checkout_of;
 use trunkr_pulse::memory::sync::signature;
 use trunkr_pulse::memory::{
     Bucket, BucketRef, Profile, create_memory_note, delete_memory_note, group_buckets,
@@ -43,7 +48,7 @@ use super::send::AgentPane;
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard};
+use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save};
 use crate::icons::{self, icon};
 use crate::list_keys::ListKeys;
 
@@ -68,7 +73,6 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
 #[derive(Default)]
 struct AllView {
     refs: HashMap<String, BucketRef>,
-    labels: HashMap<String, String>,
     /// Every bucket's own notes: a wikilink names a note of the bucket it is written in.
     slugs: HashMap<BucketRef, HashSet<String>>,
 }
@@ -102,10 +106,12 @@ pub struct MemoryPanel {
     home: Option<String>,
     /// The bucket on screen; `None` without a pane.
     bucket: Option<BucketRef>,
-    /// The active pane's bucket and folder: what the head's tooltip compares with, and the name of a
-    /// bucket that has no notes yet.
+    /// The bucket of the checkout the user is in, and the folder it is kept for: its repository's
+    /// own, whichever worktree that is.
     pane_bucket: Option<BucketRef>,
     pane_cwd: Option<String>,
+    /// What the user's projects are called, by the folder name Claude Code keeps their notes under.
+    names: HashMap<String, String>,
     /// The user is in a server's folder, whose notes are on that server.
     there: bool,
     all: Option<AllView>,
@@ -123,7 +129,7 @@ pub struct MemoryPanel {
     editor: Entity<TextInput>,
     doc: Entity<NoteDoc>,
     shown: bool,
-    /// Counts the contexts followed: an "Unsaved changes" answer from before the last one is
+    /// Counts the contexts followed: an answer about unsaved changes from before the last one is
     /// out of date (#890).
     follow_gen: u64,
     /// The bucket the user did not want to go to over an unsaved edit: not asked again until the
@@ -176,6 +182,7 @@ impl MemoryPanel {
             bucket: None,
             pane_bucket: None,
             pane_cwd: None,
+            names: HashMap::new(),
             there: false,
             all: None,
             graph: Graph::default(),
@@ -236,8 +243,17 @@ impl MemoryPanel {
         let generation = self.follow_gen;
         self.profiles = profiles(cx);
         self.there = context.files.as_deref().and_then(ServerPlace::of_text).is_some();
-        let cwd = context.folder.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let folder = context.folder.as_ref().map(|p| p.to_string_lossy().into_owned());
+        // Claude Code keeps one memory for a repository, whichever of its worktrees it runs in.
+        let cwd = folder.map(|folder| match checkout_of(&folder) {
+            Some(own) => own.to_string_lossy().into_owned(),
+            None => folder,
+        });
         let project = cwd.as_deref().map(mangle_project_dir).filter(|p| !p.is_empty());
+        self.names = project_names(cx);
+        if let Some((bucket, name)) = project.clone().zip(context.project.clone()) {
+            self.names.insert(bucket, name);
+        }
         let profile = context.account.clone().unwrap_or_else(|| "default".into());
         let next = project.map(|project| BucketRef { profile, project });
         if next == self.bucket {
@@ -257,29 +273,19 @@ impl MemoryPanel {
             return;
         }
         let slug = self.open.as_ref().map(|o| o.slug.clone()).unwrap_or_default();
-        let mut opts = DialogOptions::new(
-            "Unsaved changes",
-            vec![
-                Choice::new("Discard", ChoiceKind::Danger, Switch::Discard),
-                Choice::new("Cancel", ChoiceKind::Normal, Switch::Stay),
-                Choice::new("Save", ChoiceKind::Primary, Switch::Save),
-            ],
-        );
-        opts.body = Some(format!("Save changes to “{slug}” before switching?").into());
-        opts.dismiss = 1;
-        opts.focus = 2;
         let this = cx.weak_entity();
-        open_dialog(window, cx, opts, move |choice, window, cx| {
+        ask_save(&self.title_of(&slug), window, cx, move |choice, window, cx| {
             let _ = this
                 .update(cx, |p, cx| p.switch_answered(generation, choice, next, cwd, window, cx));
         });
     }
 
-    /// "Unsaved changes" answered for the move to `next`, asked at context `generation`.
+    /// The question about unsaved changes was answered, for the move to `next`, asked at context
+    /// `generation`.
     fn switch_answered(
         &mut self,
         generation: u64,
-        choice: Switch,
+        choice: Leave,
         next: Option<BucketRef>,
         cwd: Option<String>,
         window: &mut Window,
@@ -292,14 +298,14 @@ impl MemoryPanel {
         }
         let stay = match choice {
             // Cancel abandons the switch, not the note.
-            Switch::Stay => {
+            Leave::Stay => {
                 self.declined = Some(next.clone());
                 true
             }
-            Switch::Discard => false,
+            Leave::DontSave => false,
             // A save that fails keeps the edit, and the panel where it was. One that asks first, as
             // the note changed on disk, goes on by that answer.
-            Switch::Save => {
+            Leave::Save => {
                 let then = Move { generation, next: next.clone(), cwd: cwd.clone() };
                 !self.save(Some(then), window, cx)
             }
@@ -308,8 +314,8 @@ impl MemoryPanel {
             self.switch_to(next, cwd, cx);
             return;
         }
-        // The panel stays on the note but knows where the pane is now: the head's tooltip no
-        // longer says so, and the bucket menu marks the pane's folder, the way there later.
+        // The panel stays on the note but knows where the user is now: the bucket menu marks it,
+        // the way there later.
         self.pane_bucket = next;
         self.pane_cwd = cwd;
         self.changed(cx);
@@ -331,7 +337,7 @@ impl MemoryPanel {
 
     /// A bucket the user picked from the header, as opposed to the active pane's.
     fn pick(&mut self, r: BucketRef, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_discard(window, cx, move |p, _, cx| p.show_bucket(Some(r), cx));
+        self.after_question(window, cx, move |p, _, cx| p.show_bucket(Some(r), cx));
     }
 
     /// Puts `r`'s list on screen, the open note closed. The search, if any, runs again there.
@@ -368,10 +374,10 @@ impl MemoryPanel {
         }));
     }
 
-    /// The All view: one list merged from every bucket on disk, each row badged with its
-    /// profile. The view Claude Code cannot produce for itself. A snapshot: nothing is watched.
+    /// The All view: one list merged from every bucket on disk, each row naming its project. The
+    /// view Claude Code cannot produce for itself. A snapshot: nothing is watched.
     fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_discard(window, cx, |p, _, cx| {
+        self.after_question(window, cx, |p, _, cx| {
             p.close_now(cx);
             p.all = Some(AllView::default());
             p.problem.clear();
@@ -394,12 +400,11 @@ impl MemoryPanel {
                 let own = graph.notes.iter().filter(|n| !n.ghost).map(|n| n.slug.clone());
                 all.slugs.insert(b.id.clone(), own.collect());
                 for n in graph.notes.into_iter().filter(|n| !n.ghost) {
-                    // The first bucket wins a name both have; the badge says which.
+                    // The first bucket wins a name both have; the row says which.
                     if all.refs.contains_key(&n.slug) {
                         continue;
                     }
                     all.refs.insert(n.slug.clone(), b.id.clone());
-                    all.labels.insert(n.slug.clone(), b.profile_label.clone());
                     notes.push(n);
                 }
             }
@@ -602,7 +607,7 @@ impl MemoryPanel {
             self.report(true, cx);
             return;
         }
-        self.after_discard(window, cx, move |p, _, cx| {
+        self.after_question(window, cx, move |p, _, cx| {
             p.open = Some(OpenNote {
                 slug: slug.clone(),
                 at: at.clone(),
@@ -636,7 +641,7 @@ impl MemoryPanel {
     /// ✕, Esc, the document's row: closes the note, asking first about an unsaved edit.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() {
-            self.after_discard(window, cx, |p, _, cx| p.close_now(cx));
+            self.after_question(window, cx, |p, _, cx| p.close_now(cx));
         }
     }
 
@@ -661,7 +666,7 @@ impl MemoryPanel {
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_discard(window, cx, |p, window, cx| {
+        self.after_question(window, cx, |p, window, cx| {
             if let Some(open) = &mut p.open {
                 open.editing = false;
             }
@@ -769,9 +774,9 @@ impl MemoryPanel {
         });
     }
 
-    /// Runs `then` once an unsaved edit is out of the way: at once without one, else after
-    /// "Discard unsaved changes?" was answered Discard. Keep editing does nothing.
-    fn after_discard(
+    /// Runs `then` once an unsaved edit is out of the way: at once without one, else after the
+    /// question. Cancel, and a save that does not go through, leave the note as it is.
+    fn after_question(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -781,10 +786,20 @@ impl MemoryPanel {
             then(self, window, cx);
             return;
         }
-        let name = self.open.as_ref().map(|o| o.slug.clone()).unwrap_or_default();
+        let name = self.open.as_ref().map(|o| self.title_of(&o.slug)).unwrap_or_default();
         let this = cx.weak_entity();
-        ask_discard(&name, window, cx, move |window, cx| {
-            let _ = this.update(cx, |p, cx| then(p, window, cx));
+        ask_save(&name, window, cx, move |choice, window, cx| {
+            let _ = this.update(cx, |p, cx| {
+                let goes = match choice {
+                    Leave::Save => p.save(None, window, cx),
+                    choice => choice == Leave::DontSave,
+                };
+                if goes {
+                    then(p, window, cx);
+                } else if choice == Leave::Stay {
+                    window.focus(&p.editor.focus_handle(cx), cx);
+                }
+            });
         });
     }
 
@@ -794,7 +809,7 @@ impl MemoryPanel {
     /// (#667). Opens the note to edit. In All it goes into the bucket shown last.
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.bucket.clone() else { return };
-        self.after_discard(window, cx, move |p, window, cx| {
+        self.after_question(window, cx, move |p, window, cx| {
             p.ask_new_note(target, None, window, cx)
         });
     }
@@ -820,7 +835,7 @@ impl MemoryPanel {
         if self.real_notes_in(&at).contains(&slug) {
             return self.select(slug, at, window, cx);
         }
-        self.after_discard(window, cx, move |p, window, cx| {
+        self.after_question(window, cx, move |p, window, cx| {
             p.ask_new_note(at, Some((slug, label)), window, cx)
         });
     }
@@ -992,7 +1007,7 @@ impl MemoryPanel {
         let moves_open =
             !copy && self.open.as_ref().is_some_and(|o| o.slug == slug && o.at == from);
         if moves_open && self.dirty(cx) {
-            self.after_discard(window, cx, move |p, window, cx| {
+            self.after_question(window, cx, move |p, window, cx| {
                 p.transfer_now(slug, from, to, copy, window, cx)
             });
             return;
@@ -1219,9 +1234,9 @@ impl MemoryPanel {
         )
     }
 
-    /// The bucket rows both menus share: a caption per account, then each folder by its name and,
-    /// after it, faint, the folder it sits in, the note count when asked for, "here now" and
-    /// "this pane".
+    /// The bucket rows both menus share: a caption per account where there are several, then each
+    /// project by its name and, after it, faint, the folder it sits in, the note count when asked
+    /// for, "here now" and "this project".
     fn bucket_rows(
         &self,
         counts: bool,
@@ -1232,7 +1247,9 @@ impl MemoryPanel {
     ) -> Vec<MenuItem> {
         let mut items = Vec::new();
         for group in group_buckets(&self.buckets, self.home.as_deref()) {
-            items.push(MenuItem::Caption(group.profile_label.into()));
+            if self.profiles.len() > 1 {
+                items.push(MenuItem::Caption(group.profile_label.into()));
+            }
             for row in group.rows {
                 let mark = marked(&row.id);
                 let here = mark && inert;
@@ -1245,11 +1262,12 @@ impl MemoryPanel {
                     meta.push("here now".into());
                 }
                 if self.pane_bucket.as_ref() == Some(&row.id) {
-                    meta.push("this pane".into());
+                    meta.push("this project".into());
                 }
                 meta.retain(|m| !m.is_empty());
                 let on = pick(row.id.clone());
-                let mut item = MenuItem::item(row.name.clone(), move |window, cx| on(window, cx));
+                let name = self.names.get(&row.id.project).cloned().unwrap_or(row.name);
+                let mut item = MenuItem::item(name, move |window, cx| on(window, cx));
                 item = item.current(mark);
                 if !meta.is_empty() {
                     item = item.meta(meta.join(" · "));
@@ -1260,34 +1278,47 @@ impl MemoryPanel {
         items
     }
 
-    /// "Work · Trunkr · this pane": a bucket the way the note menu names it.
+    /// "Shop, Claude's memory": whose note it is, as its head and its menu say it.
     fn place_of(&self, r: &BucketRef) -> String {
-        for group in group_buckets(&self.buckets, self.home.as_deref()) {
-            if let Some(row) = group.rows.iter().find(|row| row.id == *r) {
-                let pane = if self.pane_bucket.as_ref() == Some(r) { " · this pane" } else { "" };
-                return format!("{} · {}{pane}", group.profile_label, row.name);
-            }
-        }
-        r.project.clone()
+        self.with_account(format!("{}, Claude’s memory", self.name_and_path(r).0), r)
     }
 
-    /// The header's title and its tooltip: the folder's own name, the profile and whole path on
-    /// hover. A bucket with no notes yet is not on disk's list, so the pane's folder names it.
+    /// `says`, and the account of `r` where there are several.
+    fn with_account(&self, says: String, r: &BucketRef) -> String {
+        let label = self.profiles.iter().find(|p| p.id == r.profile).map(|p| p.label.as_str());
+        match label.filter(|_| self.profiles.len() > 1) {
+            Some(label) => format!("{says} · {label}"),
+            None => says,
+        }
+    }
+
+    /// What `r` is called, as its project is, else as its folder, and that folder. One with no notes
+    /// yet is not on the disk's list: the folder the user is in names it.
+    fn name_and_path(&self, r: &BucketRef) -> (String, String) {
+        let listed = self.buckets.iter().find(|b| b.id == *r).and_then(|b| b.cwd.clone());
+        let panes = || self.pane_cwd.clone().filter(|_| self.pane_bucket.as_ref() == Some(r));
+        let path = listed.or_else(panes).unwrap_or_else(|| r.project.clone());
+        let folder = path.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(&path);
+        let name = self.names.get(&r.project).cloned().unwrap_or_else(|| folder.to_owned());
+        (name, path)
+    }
+
+    /// The header's title and its tooltip: the project, its whole path on hover.
     fn heading(&self) -> (String, String) {
         if self.all.is_some() {
-            return ("All memories".into(), "Notes merged from every memory on disk".into());
+            return ("All memories".into(), "The notes of every project".into());
         }
-        let Some(r) = &self.bucket else { return ("Memory".into(), "No pane selected".into()) };
-        let b = self.buckets.iter().find(|b| b.id == *r);
-        let own = self.pane_bucket.as_ref() == Some(r);
-        let path = b
-            .and_then(|b| b.cwd.clone())
-            .or_else(|| self.pane_cwd.clone().filter(|_| own))
-            .unwrap_or_else(|| r.project.clone());
-        let name = path.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(&path).to_owned();
-        let tip = b.map_or(path.clone(), |b| format!("{} · {path}", b.profile_label));
-        let tip = if own { format!("{tip}\nThis pane's folder") } else { tip };
-        (name, tip)
+        let Some(r) = &self.bucket else {
+            return ("Memory".into(), "What Claude Code notes down about a project".into());
+        };
+        let (name, path) = self.name_and_path(r);
+        (name, self.with_account(path, r))
+    }
+
+    /// When the note `slug` was last changed: "3 h ago".
+    fn changed_at(&self, slug: &str) -> Option<String> {
+        let at: SystemTime = self.graph.notes.iter().find(|n| n.slug == slug)?.mtime?;
+        age(epoch_ms(at), epoch_now_ms())
     }
 
     // ---- drawing ----
@@ -1329,7 +1360,7 @@ impl MemoryPanel {
                 pressable("memory-picker", picker, tokens::RADIUS_SM, pick).into_any_element()
             }
         };
-        let (new_tip, reveal_tip) = ("New note", "Reveal in file manager");
+        let (new_tip, reveal_tip) = ("New note", "Show in folder");
         let new = IconButton::svg("memory-new", IconKind::Header, icons::PLUS)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.new_note(window, cx)));
         let reveal = IconButton::svg("memory-reveal", IconKind::Header, icons::FOLDER)
@@ -1342,21 +1373,32 @@ impl MemoryPanel {
             .p(px(tokens::SPACE_XS))
             .child(Tip::new("memory-title", tip, picker).min_w(px(0.0)))
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tokens::SPACE_XS))
-                    .child(Tip::new("memory-new-tip", new_tip, new))
-                    .child(Tip::new("memory-reveal-tip", reveal_tip, reveal)),
-            )
+            .when(self.has_notes_to_show(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(tokens::SPACE_XS))
+                        .child(Tip::new("memory-new-tip", new_tip, new))
+                        .child(Tip::new("memory-reveal-tip", reveal_tip, reveal)),
+                )
+            })
+    }
+
+    /// Some project's notes are on screen, or would be if it had any: there is something to search
+    /// and to add to.
+    fn has_notes_to_show(&self) -> bool {
+        self.bucket.is_some() || self.all.is_some()
     }
 
     /// Said where no note is listed.
     fn empty_line(&self) -> &'static str {
-        if self.bucket.is_none() && self.all.is_none() {
-            if self.there { "Memory on a server is not shown" } else { "No pane" }
+        if !self.has_notes_to_show() {
+            match self.there {
+                true => "Memory of agents on a server is not shown here",
+                false => "Open a project to see its notes",
+            }
         } else if !self.query.is_empty() {
             "No matches"
         } else if self.buckets.is_empty() {
@@ -1433,7 +1475,8 @@ impl MemoryPanel {
                 if let Some(count) = links.get(n.slug.as_str()) {
                     meta.push(format!("{count} link{}", if *count == 1 { "" } else { "s" }));
                 }
-                let badge = self.all.as_ref().and_then(|all| all.labels.get(&n.slug)).cloned();
+                let badge = at.as_ref().filter(|_| self.all.is_some());
+                let badge = badge.map(|at| self.with_account(self.name_and_path(at).0, at));
                 self.row(i, n, at, active, meta.join("  ·  "), badge, t, cx)
                     .children((keys == Some(i)).then(|| self.keys.ring(i, t)))
                     .into_any_element()
@@ -1516,12 +1559,17 @@ impl MemoryPanel {
     }
 }
 
-/// What the unsaved-changes question answered on a bucket switch.
-#[derive(Clone, Copy)]
-enum Switch {
-    Discard,
-    Stay,
-    Save,
+/// What the user calls the projects on this device, by the folder name Claude Code keeps their notes
+/// under.
+fn project_names(cx: &App) -> HashMap<String, String> {
+    let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+    let entries = config.and_then(|c| c.get("workspaces")).and_then(Value::as_array);
+    let named = |entry: &Value| {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
+        let folder = text("rootCwd").filter(|f| ServerPlace::of_text(f).is_none())?;
+        Some((mangle_project_dir(folder), visible_name(text("name")?)))
+    };
+    entries.into_iter().flatten().filter_map(named).collect()
 }
 
 impl SideTabView for MemoryPanel {
@@ -1587,7 +1635,7 @@ impl Render for MemoryPanel {
             .child(self.render_header(&t, cx))
             .children(self.problem.row("memory-problem", &t, clear))
             .children(self.render_hidden(&t))
-            .child(search)
+            .when(self.has_notes_to_show(), |d| d.child(search))
             .child(
                 div()
                     .flex_1()
@@ -1659,7 +1707,10 @@ impl Render for NoteDoc {
         let Some(open) = &p.open else { return root };
         let dirty = p.dirty(cx);
         let title = p.title_of(&open.slug);
-        let place = p.place_of(&open.at);
+        let place = match p.changed_at(&open.slug) {
+            Some(when) => format!("{} · changed {when}", p.place_of(&open.at)),
+            None => p.place_of(&open.at),
+        };
         let found = open.stamp.is_some();
         let mut buttons: Vec<AnyElement> = Vec::new();
         if open.editing {
@@ -1687,6 +1738,7 @@ impl Render for NoteDoc {
             name: title.into(),
             place: Some(place.into()),
             dirty,
+            on_name_twice: None,
         };
         let bar = head.draw(&t, buttons);
         let body = if open.editing {
@@ -2056,8 +2108,41 @@ mod tests {
                 panel.read(cx).empty_line()
             })
         };
-        assert_eq!(says(Some("ssh:p1:/srv/api")), "Memory on a server is not shown");
-        assert_eq!(says(None), "No pane");
+        let there = "Memory of agents on a server is not shown here";
+        assert_eq!(says(Some("ssh:p1:/srv/api")), there);
+        assert_eq!(says(None), "Open a project to see its notes");
+    }
+
+    /// Claude Code keeps one memory for a repository: in a worktree the panel shows that one, under
+    /// the project's name, and a new note goes there.
+    #[gpui::test]
+    fn a_worktree_shows_its_projects_notes(cx: &mut TestAppContext) {
+        let (panel, cx, context, root) = setup(cx, &[]);
+        // As git writes it: macOS's temp folder lies behind a link.
+        let base = root.path().canonicalize().unwrap();
+        let plain = base.to_string_lossy().strip_prefix(r"\\?\").map(PathBuf::from);
+        let base = plain.unwrap_or(base);
+        let (own, beside) = (base.join("shop"), base.join("fix"));
+        let git_dir = own.join(".git").join("worktrees").join("fix");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::create_dir_all(&beside).unwrap();
+        let text = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        fs::write(beside.join(".git"), format!("gitdir: {}\n", text(&git_dir))).unwrap();
+        fs::write(git_dir.join("gitdir"), format!("{}\n", text(&beside.join(".git")))).unwrap();
+        fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+        for folder in [&own, &beside] {
+            let project = Some("Shop".to_owned());
+            let to = SideContext { folder: Some(folder.clone()), project, ..context.clone() };
+            cx.update(|window, cx| panel.update(cx, |p, cx| p.follow(&to, window, cx)));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let p = panel.read(cx);
+                let bucket = p.bucket.clone().expect("a bucket");
+                assert_eq!(bucket.project, mangle_project_dir(&own.to_string_lossy()));
+                assert_eq!(p.heading().0, "Shop");
+                assert_eq!(p.place_of(&bucket), "Shop, Claude’s memory");
+            });
+        }
     }
 
     #[gpui::test]
@@ -2082,7 +2167,7 @@ mod tests {
         });
     }
 
-    /// Acceptance (#890): the pane's folder changes twice while "Unsaved changes" is up; the
+    /// Acceptance (#890): the pane's folder changes twice while the question is up; the
     /// older question, answered last, changes nothing: the panel ends where the pane is.
     #[gpui::test]
     fn an_older_unsaved_changes_answer_leaves_the_panel_where_the_pane_is(cx: &mut TestAppContext) {
@@ -2116,12 +2201,12 @@ Body
                 })
             }));
         }
-        // C's answered first (Discard), then B's (Save).
+        // C's answered first (Don't save), then B's (Save).
         cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.switch_answered(
                     asked[1],
-                    Switch::Discard,
+                    Leave::DontSave,
                     Some(bucket(c)),
                     Some(c.into()),
                     window,
@@ -2129,7 +2214,7 @@ Body
                 );
                 p.switch_answered(
                     asked[0],
-                    Switch::Save,
+                    Leave::Save,
                     Some(bucket(b)),
                     Some(b.into()),
                     window,

@@ -23,13 +23,17 @@ use serde::Deserialize;
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::doc_tabs::{DocInfo, DocKind, DocRow, DocTabs, Effects};
-use trunkr_core::layout::Dir;
+use trunkr_core::layout::{self, Dir};
 use trunkr_core::projects::{Place, label};
 use trunkr_core::server_place::ServerPlace;
-use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
+use trunkr_core::sftp::visible_name;
+use trunkr_core::sidebar::{
+    PANEL_UNSET, PanelDrag, chosen_panel_width, panel_beside, panel_width_in, stored_panel_width,
+};
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{HoverLook, RowKey, flash_refused, hovering, hsla};
 
+use super::sidebar::NARROW_WINDOW;
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
     FocusUp, GUTTER, GoToPanel, NewTab, NextPane, PaneId, PrevPane, ReopenTab, SplitDown,
@@ -142,6 +146,8 @@ pub struct SideContext {
     pub shown: bool,
     /// The checkout the user is in, in words: "shop · fix/header". `None`: a loose tab, or none.
     pub name: Option<String>,
+    /// The project of it alone: "shop".
+    pub project: Option<String>,
     /// Its folder, for a loose tab the active pane's, and the active pane's Claude account:
     /// Memory's bucket is profile × project.
     pub folder: Option<PathBuf>,
@@ -162,8 +168,8 @@ pub trait SideTabView: Render + EventEmitter<DocEvent> {
     fn focus(&self) -> FocusHandle;
     /// The open document's view, drawn over the panes while it is in front.
     fn doc_view(&self) -> AnyView;
-    /// Where the keyboard goes while the document is in front: the document, not the caret in its
-    /// text.
+    /// Where the keyboard goes while the document is in front: to the caret of a text that can be
+    /// typed in, else to the document.
     fn doc_focus(&self, cx: &App) -> FocusHandle;
     /// Close the document, asking first about unsaved changes, and emit [`DocEvent::Closed`]
     /// once it is gone. A user who keeps editing keeps it, and nothing is emitted.
@@ -194,13 +200,23 @@ struct MountedDoc {
 
 /// The right panel's state.
 pub(super) struct SidePanel {
-    /// Drawn now. A narrow window hides it; Ctrl+J still shows it there (#532).
+    /// Drawn now. Where it has no room it hides; Ctrl+J still shows it there (#532).
     visible: bool,
-    /// While the window is narrow: the setting from before, which the config keeps.
+    /// The user opened it since the last frame: it shows even without room.
+    asked: bool,
+    /// While it has no room beside the panes: the setting from before, which the config keeps.
     wide: Option<bool>,
-    /// As the user set it; a narrow window draws it narrower
-    /// ([`fit_side_columns`](trunkr_core::sidebar::fit_side_columns)).
-    width: f32,
+    /// The window is narrower than [`NARROW_WINDOW`].
+    narrow: bool,
+    /// The width the user dragged it to; `None`: its own, which goes by the window.
+    dragged: Option<f32>,
+    own_width: f32,
+    /// How wide it stands beside the panes; `None`: it is hidden, or lies over them because they
+    /// would get too narrow ([`panel_beside`]).
+    beside: Option<f32>,
+    over: bool,
+    /// Where it lay over them last.
+    over_at: Rc<Cell<Bounds<Pixels>>>,
     tab: SideTab,
     docs: DocTabs,
     /// The checkout each open document was opened in; `None`: with a loose tab in front.
@@ -217,6 +233,8 @@ pub(super) struct SidePanel {
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     /// The room beside its list the document took this frame (#940); `None`: all the panes.
     cover_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Round the document in front, with its buttons and fields.
+    cover_focus: FocusHandle,
 }
 
 impl SidePanel {
@@ -228,10 +246,14 @@ impl SidePanel {
         let tab = get("sidePanelTab").and_then(Value::as_str).and_then(SideTab::from_id);
         SidePanel {
             visible: get("knowledgePanelVisible").and_then(Value::as_bool).unwrap_or(false),
+            asked: false,
             wide: None,
-            width: clamp_panel_width(
-                get("knowledgePanelWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
-            ),
+            narrow: false,
+            dragged: chosen_panel_width(get("knowledgePanelWidth").and_then(Value::as_f64)),
+            own_width: PANEL_UNSET,
+            beside: None,
+            over: false,
+            over_at: Rc::default(),
             tab: tab.unwrap_or(SideTab::Git),
             docs: DocTabs::default(),
             docs_at: HashMap::new(),
@@ -241,40 +263,71 @@ impl SidePanel {
             drawn: HashSet::new(),
             panes_at: Rc::default(),
             cover_at: Rc::default(),
+            cover_focus: cx.focus_handle(),
         }
     }
 
-    /// Shown on `tab`, in a narrow window too (#532).
+    /// Shown on `tab`, without room for it too (#532).
     pub(super) fn show(&mut self, tab: SideTab) {
-        self.visible = true;
+        (self.visible, self.asked) = (true, true);
         self.tab = tab;
     }
 
-    /// The panel's stored width while it is shown, for the side columns' fit.
+    /// The width it is to have while it is shown.
     pub(super) fn shown_width(&self) -> Option<f32> {
-        self.visible.then_some(self.width)
+        self.visible.then(|| self.dragged.unwrap_or(self.own_width))
     }
 
-    /// For a window `width` wide, as the sidebar ([`super::sidebar::step_aside`]).
+    /// What it takes from the row the sidebar and the panes share.
+    pub(super) fn beside(&self) -> Option<f32> {
+        self.beside
+    }
+
+    /// Where it lies over the panes, while it does.
+    pub(super) fn over_at(&self) -> Option<Bounds<Pixels>> {
+        self.over.then(|| self.over_at.get()).filter(|at| !at.is_empty())
+    }
+
+    /// Finds its place in this frame's row, `row` wide with a sidebar of `sidebar`: beside `across`
+    /// panes side by side. Where it loses its room (a smaller window, one more pane) it steps aside
+    /// and comes back with it; one the user opens there lies over the panes.
+    pub(super) fn lay_out(&mut self, row: f32, sidebar: Option<f32>, across: usize) {
+        let width = self.dragged.unwrap_or(self.own_width);
+        let beside = panel_beside(row, sidebar, width, GUTTER, across);
+        let room = beside.is_some() && !self.narrow;
+        if !room && self.wide.is_none() {
+            self.wide = Some(self.visible);
+            self.visible &= self.asked;
+        } else if room && let Some(setting) = self.wide.take() {
+            self.visible |= setting;
+        }
+        self.asked = false;
+        self.beside = beside.filter(|_| self.visible);
+        self.over = self.visible && beside.is_none();
+    }
+
+    /// A page shows, which it is not beside.
+    pub(super) fn under_page(&mut self) {
+        (self.beside, self.over) = (None, false);
+    }
+
     pub(super) fn fit_window(&mut self, width: f32) {
-        super::sidebar::step_aside(&mut self.visible, &mut self.wide, width);
+        self.own_width = panel_width_in(width);
+        self.narrow = width < NARROW_WINDOW;
     }
 
-    /// What the autosave writes into `ui`: the setting, which a narrow window leaves be.
+    /// What the autosave writes into `ui`: the setting, which a missing room leaves be.
     pub(super) fn ui(&self) -> [(&'static str, Value); 3] {
-        let (width, shown) = self.as_set();
         [
-            ("knowledgePanelVisible", shown.into()),
-            // Whole pixels.
-            ("knowledgePanelWidth", f64::from(width).round().into()),
+            ("knowledgePanelVisible", self.wide.unwrap_or(self.visible).into()),
+            ("knowledgePanelWidth", stored_panel_width(self.dragged).into()),
             ("sidePanelTab", self.tab.id().into()),
         ]
     }
 
-    /// The width and whether the panel shows, as the user set them (not as a narrow window
-    /// draws them).
-    fn as_set(&self) -> (f32, bool) {
-        (self.width, self.wide.unwrap_or(self.visible))
+    #[cfg(test)]
+    pub(super) fn set_width_for_test(&mut self, width: f32) {
+        self.dragged = Some(width);
     }
 
     /// The document in front of the panes.
@@ -380,7 +433,48 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.side.visible = !self.side.visible;
+        self.side.asked = self.side.visible;
         cx.notify();
+    }
+
+    /// How many panes share the row's width now: a document or a maximized pane has it alone.
+    pub(super) fn panes_across(&self) -> usize {
+        let one = !self.panes_in_front() || self.maximized_in_tab().is_some();
+        if one { 1 } else { layout::across(self.tabs.active()) }
+    }
+
+    /// The panel that lies over the panes goes: a press beside it, or Esc. The keyboard goes back to
+    /// the panes, unless it is there.
+    pub(super) fn close_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.side.over {
+            return;
+        }
+        self.side.visible = false;
+        if !self.pane_has_keys(window, cx) {
+            self.keys_to_panes(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn pane_has_keys(&self, window: &Window, cx: &App) -> bool {
+        let pane = self.panes.get(&self.active);
+        pane.is_some_and(|pane| pane.view.read(cx).focus_handle().is_focused(window))
+    }
+
+    /// Esc takes the panel off the panes: before a terminal, which has a use for every key
+    /// (`first`), and after anything else that does.
+    pub(super) fn escape_over(
+        &mut self,
+        e: &KeyDownEvent,
+        first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let esc = e.keystroke.key == "escape" && !e.keystroke.modifiers.modified();
+        if esc && self.side.over && self.pane_has_keys(window, cx) == first {
+            self.close_over(window, cx);
+            cx.stop_propagation();
+        }
     }
 
     /// The panel shown on a tab, with the keyboard in it (the picker's Git, Files and Memory,
@@ -417,9 +511,18 @@ impl Workspace {
         let (_, tab) = self.side_tabs();
         let Some(focus) = self.side.mount(tab).map(|mount| mount.focus.clone()) else { return };
         if focus.contains_focused(window, cx) {
-            self.keys_to_panes(window, cx);
+            self.leave_panel(window, cx);
         } else if self.bring_tab(tab, window, cx) {
             window.focus(&focus, cx);
+        }
+    }
+
+    /// The keyboard out of the panel to the middle; one that lies over the panes goes.
+    fn leave_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.over {
+            self.close_over(window, cx);
+        } else {
+            self.keys_to_panes(window, cx);
         }
     }
 
@@ -542,7 +645,9 @@ impl Workspace {
         // The document in front closed. The keyboard goes back only from the document itself (or
         // from nothing), as a field elsewhere keeps it: to the list it was opened from by key, else
         // to the panes.
-        if fx.back && (doc.contains_focused(window, cx) || window.focused(cx).is_none()) {
+        let had = |focus: &FocusHandle| focus.contains_focused(window, cx);
+        let had = had(&self.side.cover_focus) || had(&doc) || window.focused(cx).is_none();
+        if fx.back && had {
             let tab = SideTab::of(kind);
             let list = self.side.mount(tab).filter(|_| self.side.drawn.contains(&tab));
             match list.filter(|_| self.side.from_list == Some(kind)) {
@@ -661,6 +766,7 @@ impl Workspace {
             return SideContext {
                 shown,
                 name: Some(label(&self.projects.built, spot)),
+                project: self.projects.built.get(spot.0).map(|p| visible_name(&p.name)),
                 files: crate::files_panel::folder_key(&place.folder),
                 folder,
                 // Without a tab there, the account a new one would take.
@@ -677,6 +783,7 @@ impl Workspace {
         SideContext {
             shown,
             name: None,
+            project: None,
             folder: started.or_else(|| pane.map(|p| p.cwd.clone())),
             account,
             files: self.files_id(at).filter(|_| open),
@@ -752,7 +859,7 @@ impl Workspace {
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                         if RowKey::of(&e.keystroke) == Some(RowKey::Leave) {
                             cx.stop_propagation();
-                            this.keys_to_panes(window, cx);
+                            this.leave_panel(window, cx);
                         }
                     }))
                     .flex_1()
@@ -787,7 +894,8 @@ impl Workspace {
                     let row = Self::row_width(window);
                     let sidebar = this.sidebar.visible.then_some(this.sidebar.width());
                     let x = event.position.x.into();
-                    let drag = PanelDrag::begin(x, row, sidebar, this.side.width, GUTTER);
+                    let Some(width) = this.side.beside else { return };
+                    let drag = PanelDrag::begin(x, row, sidebar, width, GUTTER);
                     this.drags.divider = Some(Drag::Panel(drag));
                     cx.stop_propagation();
                     cx.notify();
@@ -798,7 +906,29 @@ impl Workspace {
     /// A drag of the panel's divider moved to `x`.
     pub(super) fn drag_panel(&mut self, drag: PanelDrag, x: f32, window: &Window) {
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
-        self.side.width = drag.width_at(x, Self::row_width(window), sidebar, GUTTER);
+        let row = Self::row_width(window);
+        let width = drag.width_at(x, row, sidebar, GUTTER);
+        let width = panel_beside(row, sidebar, width, GUTTER, self.panes_across());
+        // A press on the grip alone chooses no width, and none pushes the panel over the panes.
+        if width.is_some() && width != self.side.beside {
+            self.side.dragged = width;
+        }
+    }
+
+    /// Records where the panel lies over the panes, and draws the window again when that changed:
+    /// a web page leaves it its room ([`Self::over_at`](SidePanel::over_at)).
+    pub(super) fn track_over(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (at, workspace) = (self.side.over_at.clone(), cx.entity_id());
+        canvas(
+            move |bounds, window, _| {
+                if at.replace(bounds) != bounds {
+                    window.on_next_frame(move |_, cx| cx.notify(workspace));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
     }
 
     /// The document in front, as a card over the panes: their place, a pane's fill and border.
@@ -809,6 +939,7 @@ impl Workspace {
         self.side.cover_at.set(room);
         let doc = self.side.mounted_doc(self.side.front()?)?;
         let cover = div().id("doc-cover").debug_selector(|| "doc-cover".into()).absolute();
+        let cover = cover.track_focus(&self.side.cover_focus);
         let cover = match room {
             Some(b) => cover.left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height),
             None => cover.inset_0(),
@@ -1056,6 +1187,24 @@ mod tests {
         assert_eq!(docs(cx), 0, "it stands in another checkout's strip");
         change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
         assert_eq!(docs(cx), 1);
+    }
+
+    /// A document closed by a button of its own, not from its text, leaves the keys to the pane too.
+    #[gpui::test]
+    fn a_closed_document_gives_the_keys_back(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop"]);
+        repository(&all, true, cx);
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": &all[0],
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", &all[0], None)], cx);
+        change(&view, cx, |ws, window, cx| ws.open_test_doc(&OpenTestDoc, window, cx));
+        change(&view, cx, |ws, window, cx| window.focus(&ws.side.cover_focus, cx));
+        change(&view, cx, |ws, window, cx| ws.close_doc(DocKind::Note, window, cx));
+        change(&view, cx, |ws, window, cx| {
+            assert!(ws.side.front().is_none());
+            assert!(!ws.side.cover_focus.is_focused(window) && window.focused(cx).is_some());
+        });
     }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {

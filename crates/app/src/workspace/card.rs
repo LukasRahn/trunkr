@@ -324,10 +324,10 @@ impl Workspace {
         let drag = PaneDrag { pane: id, label: title.clone() };
         let workspace = cx.weak_entity();
         let mark = self.render_mark(id, &frame, t, cx);
-        // An agent's mark comes and goes, a click into a done pane takes it: its room stays, so
-        // the buttons left of it keep their place and a second click does not hit another one.
-        let agent = mark.is_none() && self.agent_of(id, cx).is_some();
-        let kept = if agent { mark_room(&frame) } else { 0.0 };
+        // A press of a done pane's × takes its mark away: its room stays until the second press, or
+        // the × would go from under the pointer.
+        let kept = mark.is_none() && look.armed && self.close_arm.kept;
+        let kept = if kept { mark_room(&frame) } else { 0.0 };
         let beside = if mark.is_some() { mark_room(&frame) } else { 0.0 };
         // Where the armed close's own button lies.
         let close = frame.header_h - HEADER_PAD + ICON_GAP + kept;
@@ -422,11 +422,13 @@ impl Workspace {
         let close = header_button(("close", id), icons::CLOSE, tip, frame, t)
             .debug_selector(move || format!("pane-close-{id}"))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let marked = this.pane_state(id, cx).is_some();
                 // The press did not reach the card (no drag from a button), so it activates here.
                 this.activate(id, window, cx);
                 // The second click of a double-click is no confirmation.
                 if event.click_count() < 2 {
                     this.close_press(id, window, cx);
+                    this.close_arm.kept = marked;
                 }
             }));
         let right = HEADER_PAD + beside;
@@ -623,7 +625,7 @@ impl Workspace {
                 });
             }
         };
-        let mut items = vec![MenuItem::swatches(colours, pick)];
+        let mut items = Vec::new();
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
         // Nor has it the header field a rename types into.
         let detached = self.detached.panes.contains_key(&pane);
@@ -632,10 +634,11 @@ impl Workspace {
         let terminal = self.panes.contains_key(&pane);
         if terminal && !detached {
             items.push(MenuItem::item(
-                "Rename",
+                "Rename\u{2026}",
                 on(|ws, pane, _, window, cx| ws.begin_rename(pane, window, cx)),
             ));
         }
+        items.push(MenuItem::submenu("Colour", vec![MenuItem::swatches(colours, pick)]));
         if !detached {
             let right =
                 MenuItem::item("Split right", lay(|ws, window, cx| ws.split(Dir::Row, window, cx)));
@@ -709,18 +712,18 @@ impl Workspace {
             })
         });
         section([self.git_item(pane, cx), folder].into_iter().flatten().collect());
-        // What restarts the terminal.
+        // What restarts the terminal, after a question that says so. An account is its agent's.
         let mut restarts = Vec::new();
-        if let Some(value) = self.account_value(pane, cx) {
+        if let Some(agent) = self.agent_of(pane, cx)
+            && let Some(value) = self.account_value(pane, cx)
+        {
             let list = self.account_list(pane, cx);
-            restarts.push(MenuItem::submenu("Account", list).right(tag_text(&value)));
+            let label = format!("{} account", agent.name.trim_end_matches(" Code"));
+            restarts.push(MenuItem::submenu(label, list).right(tag_text(&value)));
         }
         if let Some(value) = self.connection_value(pane) {
             let list = self.connection_list(pane, cx);
             restarts.push(MenuItem::submenu("Connection", list).right(tag_text(&value)));
-        }
-        if !restarts.is_empty() {
-            restarts.insert(0, MenuItem::Caption("Restarts the terminal".into()));
         }
         section(restarts);
         let close = MenuItem::item(
@@ -1332,7 +1335,7 @@ mod tests {
                 _ => None,
             })
         };
-        let (rename, close) = (row("Rename", cx).unwrap(), row("Close pane", cx).unwrap());
+        let (rename, close) = (row("Rename\u{2026}", cx).unwrap(), row("Close pane", cx).unwrap());
         // Ctrl+Tab while the menu is open: another tab is on screen.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.open_tab(3, &PaneLaunch::default())));
         cx.update(|window, cx| {
@@ -1355,7 +1358,7 @@ mod tests {
         let items = cx.update(|_, cx| {
             view.update(cx, |ws, cx| ws.header_menu_items(99, gpui::point(px(0.0), px(0.0)), cx))
         });
-        let mut want = vec!["Split right", "Split down"];
+        let mut want = vec!["Colour", "Split right", "Split down"];
         if Flags::this_build().browser_pane {
             want.push("Browser beside");
         }
@@ -1371,7 +1374,7 @@ mod tests {
         let items = cx.update(|_, cx| {
             view.update(cx, |ws, cx| ws.header_menu_items(1, gpui::point(px(0.0), px(0.0)), cx))
         });
-        let mut want = vec!["Rename", "Split right", "Split down"];
+        let mut want = vec!["Rename\u{2026}", "Colour", "Split right", "Split down"];
         if Flags::this_build().browser_pane {
             want.push("Browser beside");
         }
@@ -1395,7 +1398,7 @@ mod tests {
         };
         assert!(right_of("Split right").is_some(), "no shortcut on Split right");
         assert!(right_of("Close pane").is_some(), "no shortcut on Close pane");
-        assert!(right_of("Rename").is_none());
+        assert!(right_of("Rename\u{2026}").is_none());
     }
 
     /// #674: the ⋯ button's menu hangs off it, and the button stays while the menu is open,
