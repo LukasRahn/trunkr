@@ -1975,6 +1975,7 @@ impl Workspace {
                 _ if info.is_some() => {
                     let spoke = info.is_some_and(|info| info.status == trunkr_pulse::Status::Done);
                     ends.open += usize::from(spoke && pane.agent.remembered.is_none());
+                    ends.unsent += usize::from(pane.view.read(cx).has_unsent());
                 }
                 _ => ends.commands += usize::from(self.runs_something(id, since, cx)),
             }

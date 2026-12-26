@@ -6026,6 +6026,25 @@ pub(super) mod tests {
         });
     }
 
+    /// WHEN a pane closes whose agent rests THEN a prompt typed there and not sent is asked about, one
+    /// taken back is not.
+    #[gpui::test]
+    fn a_close_asks_about_a_prompt_that_was_not_sent(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, data.path());
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        let unsent = |typed: &str, cx: &mut VisualTestContext| {
+            claude_shows(&view, 1, typed, cx);
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                ws.panes[&1].view.read(cx).set_draft(true);
+                ws.ends_in(&[1], cx).unsent
+            })
+        };
+        assert_eq!(unsent("Fix the login", cx), 1);
+        assert_eq!(unsent("", cx), 0);
+    }
+
     fn claude_at_prompt(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) {
         claude_shows(view, pane, "", cx);
     }
