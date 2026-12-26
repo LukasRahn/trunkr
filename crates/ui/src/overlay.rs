@@ -220,9 +220,9 @@ pub(crate) fn types_for(cx: &App) -> Option<Duration> {
     QUIET.checked_sub(since).filter(|left| !left.is_zero())
 }
 
-/// What was under the pointer is gone (a pane or a message closed by its ×), and what moved there
-/// is not what the user pointed at: until the pointer moves no tooltip shows, and a × asks
-/// [`pointer_rests`] before it closes anything.
+/// What was under the pointer is gone (a pane closed by its ×, a message by its button), and what
+/// moved there is not what the user pointed at: until the pointer moves no tooltip shows, and such a
+/// button asks [`pointer_rests`] before it does anything.
 pub fn rest_pointer(window: &Window, cx: &mut App) {
     if let Some(host) = OverlayHost::for_window(window, cx) {
         host.update(cx, |h, cx| {

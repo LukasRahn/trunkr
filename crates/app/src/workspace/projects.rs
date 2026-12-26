@@ -1100,6 +1100,8 @@ pub(super) mod tests {
                 });
             }
             assert_eq!(held(cx), [true, false]);
+            // To the project and back: a pointer that rests presses no second Undo.
+            cx.simulate_mouse_move(gpui::Point::default(), None, gpui::Modifiers::none());
             change(&view, cx, |ws, window, cx| ws.remove_project(&["docs".into()], window, cx));
             cx.cx.update(|cx| cx.global_mut::<SettingsSync>().state.foreign.clear());
             assert_eq!(held(cx), [false; 2], "it is gone");
