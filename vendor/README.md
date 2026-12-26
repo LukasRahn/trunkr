@@ -24,6 +24,8 @@ one.
   used by `wrap_line`, `truncate_wrapped_line` and the layout of wrapped text).
 - `KeystrokeEvent::is_held` tells a keystroke interceptor that a key is held down, as the key event
   itself does: a chord that closes something counts once per press.
+- `Window::is_covered` says, while a frame is painted, whether something that takes the mouse lies
+  over a hitbox in it, or nothing of that shows: an agent's question counts only while it lies free.
 - Each change in the code is marked with a `Trunkr:` comment.
 
 A path crate has no source, so two checks see it differently: `ci/notices/check.sh` lets

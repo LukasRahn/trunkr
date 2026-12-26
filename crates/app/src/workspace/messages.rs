@@ -483,12 +483,11 @@ impl Workspace {
     }
 
     /// A message gone from under the pointer sends no hover-out: nothing points at its pane any
-    /// more. The agents' questions it lay over wait again ([`Self::ask_uncovered`]).
+    /// more.
     fn message_gone(&mut self) {
         let visible = self.messages.stack.visible();
         let gone = self.messages.hover.is_some_and(|id| !visible.iter().any(|c| c.id == id));
         self.messages.hover.take_if(|_| gone);
-        self.ask_uncovered(self.messages.at.get());
     }
 
     /// The pane a card points at while the pointer is on it: an agent's question's (#557), or a
@@ -760,6 +759,7 @@ impl Workspace {
             .child(words.min_w(px(0.0)))
             .children(self.message_button(card, false, cx))
             .child(self.message_close(card, 0, t, cx))
+            .children(card.key.as_deref().and_then(|key| self.question_place(key)))
     }
 
     /// The button of message `card`, or the quieter one beside it (`or`).
@@ -885,9 +885,7 @@ impl Workspace {
                     // Rows break at a word: the last part of one is no room.
                     let room = area.size.width * if rows > 1.0 { rows * 0.85 } else { 1.0 };
                     let room = Bounds::new(area.origin, gpui::size(room, area.size.height));
-                    if !trunkr_ui::overflows(&line, room, window) {
-                        read.set(true);
-                    }
+                    read.on_screen.set(!trunkr_ui::overflows(&line, room, window));
                 },
                 |_, _, _, _| {},
             );
@@ -989,7 +987,8 @@ impl Workspace {
                         d.child(row().text_color(hsla(t.text_dim)).child(line).children(beside))
                     })
                     .children(under)
-            }));
+            }))
+            .children(card.key.as_deref().and_then(|key| self.question_place(key)));
         // Each message comes in once; a new one about the same pane comes in anew.
         let entrance = SharedString::from(format!("message-in-{id}-{}", card.at));
         motion::card_in(el, entrance, MESSAGE_IN_MS, Side::Above, Curve::EASE, cx)

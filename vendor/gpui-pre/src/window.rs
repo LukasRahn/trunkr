@@ -5338,6 +5338,21 @@ impl Window {
         hitbox
     }
 
+    /// Trunkr: whether something lies over `hitbox` in the frame being painted: a hitbox above it
+    /// takes the mouse from a part of what its content mask lets show. So it is where nothing of it
+    /// shows, or the frame does not have it. Only the paint phase knows: every hitbox of the frame is
+    /// there by then, those of the views it took over as they were too.
+    pub fn is_covered(&self, hitbox: &Hitbox) -> bool {
+        self.invalidator.debug_assert_paint();
+        let shown = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+        let above = |over: &&Hitbox| {
+            let there = over.bounds.intersect(&over.content_mask.bounds).intersect(&shown);
+            over.id == hitbox.id || over.behavior != HitboxBehavior::Normal && !there.is_empty()
+        };
+        let top = self.next_frame.hitboxes.iter().rev().find(above);
+        shown.is_empty() || top.is_none_or(|top| top.id != hitbox.id)
+    }
+
     /// Set a hitbox which will act as a control area of the platform window.
     ///
     /// This method should only be called as part of the paint phase of element drawing.

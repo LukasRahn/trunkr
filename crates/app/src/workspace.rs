@@ -493,8 +493,6 @@ pub struct Workspace {
     asks_at: Rc<Cell<Bounds<Pixels>>>,
     /// Where that stack began in the last frame, while it held a card.
     asks_began: Option<(f32, f32)>,
-    /// Whether something of the app lay over the questions in the last frame.
-    asks_under: bool,
     /// The card under the update pill (#685).
     update_notice: titlebar::UpdateNotice,
     /// Whether this run looked once at offering Codex Trunkr's tools (#445).
@@ -914,7 +912,6 @@ impl Workspace {
             asks_scroll: gpui::ScrollHandle::new(),
             asks_at: Rc::default(),
             asks_began: None,
-            asks_under: false,
             update_notice: titlebar::UpdateNotice::default(),
             codex_offered: false,
             started: HashMap::new(),
@@ -3491,6 +3488,7 @@ impl Render for Workspace {
                 trunkr_ui::in_plain_font(|| self.render_agent_asks(&t, window, cx))
                     .map(trunkr_ui::plain_font),
             )
+            .children(self.watch_asks())
             .children(self.render_update_notice(&t, window, cx))
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))

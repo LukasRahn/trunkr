@@ -44,8 +44,8 @@ impl Workspace {
         if self.card_with_keys(window) == Some(pane) {
             return;
         }
-        if let Some(ask) = self.asks.iter_mut().find(|a| a.pane == pane) {
-            ask.shown = Instant::now();
+        if let Some(ask) = self.asks.iter().find(|a| a.pane == pane) {
+            ask.sight.shown.set(Instant::now());
             window.focus(&ask.no, cx);
             cx.notify();
         }
@@ -66,7 +66,7 @@ impl Workspace {
         if held.control || held.alt || held.platform {
             return;
         }
-        let unread = !ask.seen.borrow().whole();
+        let unread = !ask.sight.seen.borrow().whole();
         let back = key == "left" || key == "tab" && held.shift;
         let scroll = if ask.at_pane == Some(true) { &ask.scroll } else { &ask.stacked };
         let page = scroll.bounds().size.height * 0.8;

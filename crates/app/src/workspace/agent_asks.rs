@@ -501,9 +501,8 @@ pub(super) struct AgentAsk {
     once: bool,
     /// The Once button's focus, no Tab stop either.
     once_focus: FocusHandle,
-    /// When it came up or last moved: a press sooner than [`ASK_GUARD`] was meant for what was
-    /// under the pointer before.
-    shown: Instant,
+    /// What the frames show of it.
+    sight: Rc<Sight>,
     /// When it came up (`mono_ms`), for how long its pane has waited.
     asked: u64,
     /// The folder it names is in a project of the window, so its path is cut in the middle. Any
@@ -528,21 +527,93 @@ pub(super) struct AgentAsk {
     needs: Option<f32>,
     /// Where the last frame drew it at its pane, for the messages (#688).
     drawn: Rc<Cell<Bounds<Pixels>>>,
-    /// What of its text has been on screen (#680), at its pane and in the stack alike: its yes
-    /// (Allow, Once, …) takes a press only once all of it was.
-    seen: Rc<RefCell<SeenText>>,
     /// The SSH profiles it logs in to as it came up ([`servers_of`], #663): its yes logs in to
     /// those only, and keeps them for a setting.
     servers: Option<Vec<(String, serde_json::Value)>>,
     /// A notice's time left (#951, [`counts_down`]): it does what it says once that ran out.
     countdown: Option<Rc<Cell<Duration>>>,
-    /// Whether a frame since the notice's last tick had all of it on screen, its Cancel too: it
-    /// counts down only then.
-    on_screen: Rc<Cell<bool>>,
     /// The conversation its agent asked in, as far as the pane knew it.
     talk: Option<Thread>,
     /// Looks whether its agent still runs ([`Workspace::watch_asker`]).
     _asker: Task<()>,
+}
+
+/// What the frames show of a question: of its card, at its pane or in the stack, or of its line
+/// among the messages.
+pub(super) struct Sight {
+    /// When it came up, last moved or came free under a pointer that was not on it: a press sooner
+    /// than [`ASK_GUARD`] was meant for what was under the pointer before.
+    shown: Cell<Instant>,
+    /// Since when nothing lies over it; `None` while something does.
+    free: Cell<Option<Instant>>,
+    /// Whether the last frame had the pointer on it.
+    pointed: Cell<bool>,
+    /// What of its text has been on screen (#680), at its pane and in the stack alike: its yes
+    /// (Allow, Once, …) takes a press only once all of it was.
+    seen: RefCell<SeenText>,
+    /// Whether a frame since the notice's last tick had all of it on screen with nothing over it,
+    /// its Cancel too: it counts down only then.
+    pub(super) on_screen: Cell<bool>,
+    /// Where it was drawn last, all of it.
+    at: RefCell<Option<gpui::Hitbox>>,
+    /// The part of the card's text that shows there: from where to where, and how high it is.
+    text: Cell<(f32, f32, f32)>,
+}
+
+impl Sight {
+    fn new() -> Rc<Sight> {
+        Rc::new(Sight {
+            shown: Cell::new(Instant::now()),
+            free: Cell::default(),
+            pointed: Cell::default(),
+            seen: RefCell::default(),
+            on_screen: Cell::default(),
+            at: RefCell::default(),
+            text: Cell::default(),
+        })
+    }
+
+    /// The last child of what shows the question, over all of it.
+    fn place(self: &Rc<Sight>) -> AnyElement {
+        let sight = self.clone();
+        let place = move |area, window: &mut Window, _: &mut App| {
+            let at = window.insert_hitbox(area, gpui::HitboxBehavior::Normal);
+            sight.at.replace(Some(at));
+        };
+        let place = gpui::canvas(place, |_, _, _, _| {});
+        place.absolute().top_0().left_0().size_full().into_any_element()
+    }
+
+    /// A frame is painted: whether the question lies free in it. The frame itself says so, by what
+    /// takes the mouse there: a menu, a dialog, the side panel over the panes, or whatever else.
+    /// Only while it does is it read, and only then does a notice's time run. Free again, it waits
+    /// as one that came up: a press meant for what lay over it may come once more. Not with the
+    /// pointer on it already: what closed lay beside that, and the press was for the question.
+    /// `line`: it is one of the messages', which says itself whether its words fit.
+    fn painted(&self, line: bool, window: &mut Window) {
+        let at = self.at.borrow();
+        let pointed = at.as_ref().is_some_and(|at| at.is_hovered(window));
+        let pointed = self.pointed.replace(pointed);
+        let Some(at) = at.as_ref().filter(|at| !window.is_covered(at)) else {
+            self.free.set(None);
+            return self.on_screen.set(false);
+        };
+        if self.free.get().is_none() {
+            let now = Instant::now();
+            self.free.set(Some(now));
+            if !pointed {
+                self.shown.set(now);
+            }
+        }
+        // Give or take a pixel the layout leaves over.
+        let cut = at.size - at.bounds.intersect(&at.content_mask.bounds).size;
+        let whole = cut.width <= px(1.0) && cut.height <= px(1.0);
+        self.on_screen.set(whole && (!line || self.on_screen.get()));
+        let (top, bottom, height) = self.text.get();
+        if !line && self.seen.borrow_mut().saw(top, bottom, height) {
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
 }
 
 /// How long a click's picture waits for the window's next frame without the card (#1025).
@@ -1592,7 +1663,6 @@ impl Workspace {
                         || super::settings::allow_sealed(t, cx))
             })
             && servers.as_ref().is_some_and(|s| super::settings::servers_trusted(s, cx));
-        let shown = Instant::now();
         let once = false;
         let lines = card_text(&card).1;
         let folder = lines.iter().find(|l| l.look == Look::Folder).and_then(|l| l.whole.as_ref());
@@ -1612,7 +1682,7 @@ impl Workspace {
             auto,
             once,
             once_focus,
-            shown,
+            sight: Sight::new(),
             asked: trunkr_ui::mono_ms(),
             known,
             at_pane: None,
@@ -1623,10 +1693,8 @@ impl Workspace {
             stacked: gpui::ScrollHandle::new(),
             needs: None,
             drawn: Rc::default(),
-            seen: Rc::default(),
             servers,
             countdown,
-            on_screen: Rc::default(),
             talk: self.panes.get(&pane).and_then(|p| p.agent.remembered.clone()),
             _asker: self.watch_asker(pane, cx),
         });
@@ -1705,11 +1773,12 @@ impl Workspace {
             return false;
         }
         // Whether a frame since the last tick had all of it on screen.
-        let seen = self.asks[at].on_screen.replace(false);
-        // Behind another window, the lock screen or a dialog it waits, and needs no frame until
-        // then: the card stays up and goes on where it stopped.
+        let sight = self.asks[at].sight.clone();
+        let seen = sight.on_screen.replace(false);
+        // Behind another window, the lock screen or what lies over it, it waits, and needs no frame
+        // until then: the card stays up and goes on where it stopped.
         let in_front = window.is_window_active() && crate::global_key::app_in_front();
-        if !in_front || self.asks_covered(cx) {
+        if !in_front || sight.free.get().is_none() {
             return true;
         }
         // The next frame tells again, and shows its seconds.
@@ -1718,7 +1787,7 @@ impl Workspace {
         // press yet while the pointer rests where another one's button was.
         let away = self.asks[at].away;
         let unpressed =
-            if away { self.message_under_rest(window, cx) } else { self.ask_unread(pane) };
+            if away { self.message_under_rest(window, cx) } else { self.yes_waits(pane) };
         if !seen || self.ask_settling(pane) || unpressed {
             return true;
         }
@@ -1733,16 +1802,16 @@ impl Workspace {
         true
     }
 
-    /// Whether something of the app lies over the questions (#951): a dialog, a menu or
-    /// the boot screen takes the click meant for them, and the picker and the prompt list may
-    /// cover the stack.
-    fn asks_covered(&self, cx: &App) -> bool {
-        let overlay = self.overlay.read(cx);
-        overlay.dialog_count() > 0
-            || overlay.menu_open()
-            || self.open.picker.is_some()
-            || self.open.prompts.is_some()
-            || self.boot != super::Boot::Gone
+    /// Tells every question what the frame shows of it, from the window itself: a card at its pane
+    /// is not painted again for a menu that opens over it.
+    pub(super) fn watch_asks(&self) -> Option<AnyElement> {
+        let asks: Vec<_> = self.asks.iter().map(|a| (a.sight.clone(), a.away)).collect();
+        // The boot screen takes no mouse while it fades, so no frame knows that it lies there.
+        let watch = !asks.is_empty() && self.boot == super::Boot::Gone;
+        let painted = move |_, _, window: &mut Window, _: &mut App| {
+            asks.iter().for_each(|(sight, line)| sight.painted(*line, window));
+        };
+        watch.then(|| gpui::canvas(|_, _, _| {}, painted).absolute().size_0().into_any_element())
     }
 
     /// A call that waited is refused with `why`: its pane may ask again.
@@ -1782,10 +1851,16 @@ impl Workspace {
         Some((asks, place.join(", ")))
     }
 
-    /// The line `key` was on screen with all of what happens: a notice's time runs then.
-    pub(super) fn question_read(&self, key: &str) -> Option<Rc<Cell<bool>>> {
+    /// The line `key` is on screen with all of what happens: a notice's time runs then.
+    pub(super) fn question_read(&self, key: &str) -> Option<Rc<Sight>> {
         let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
-        ask.countdown.as_ref().map(|_| ask.on_screen.clone())
+        ask.countdown.as_ref().map(|_| ask.sight.clone())
+    }
+
+    /// The last child of the message `key` where that stands for a question.
+    pub(super) fn question_place(&self, key: &str) -> Option<AnyElement> {
+        let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
+        Some(ask.sight.place())
     }
 
     /// Whether pane `id` has a question and is not on screen.
@@ -1899,7 +1974,7 @@ impl Workspace {
     /// changes place waits again ([`ASK_GUARD`]), and so do the others, which move in the stack;
     /// its hover stays behind with the place it left. The next frame draws every pane's card again,
     /// whatever asked for this one: one left as it was would show a card twice, or nowhere. So does
-    /// each when the stack begins elsewhere, and when what lay over it is gone.
+    /// each when the stack begins elsewhere.
     pub(super) fn place_asks(&mut self, window: &Window, cx: &mut Context<Self>) {
         // A card whose text the last frame cut at its pane goes into the stack, whole, until the
         // pane has the height it lacked.
@@ -1963,14 +2038,6 @@ impl Workspace {
         let began = std::mem::replace(&mut self.asks_began, begins);
         moved |= began.is_some() && begins.is_some() && began != begins;
         self.tell_questions(cx);
-        // The search, a menu or a dialog closed: a press meant for that may come once more, and hits
-        // what it covered. One beside it closes it too, and is for the card the pointer is on.
-        let covered = self.asks_covered(cx);
-        if std::mem::replace(&mut self.asks_under, covered) && !covered {
-            let (now, on) = (Instant::now(), self.asked_pane());
-            let under = |a: &&mut AgentAsk| !a.away && Some(a.pane) != on;
-            self.asks.iter_mut().filter(under).for_each(|a| a.shown = now);
-        }
         if moved {
             self.asks_moved();
             // A notify while drawing reaches no view of this frame: asked for the next one.
@@ -1979,9 +2046,9 @@ impl Workspace {
         }
     }
 
-    /// Whether pane `pane`'s card takes no press now. It came up or moved a moment ago: the press
-    /// was meant for what was under the pointer before ([`ASK_GUARD`]); a card at its pane moves
-    /// with it. Or the last frame drew it at a pane that cut it, in its text or because the pane
+    /// Whether pane `pane`'s card takes no press now. It came up, moved or came free a moment ago:
+    /// the press was meant for what was under the pointer before ([`ASK_GUARD`]); a card at its pane
+    /// moves with it. Or the last frame drew it at a pane that cut it, in its text or because the pane
     /// has no room for a card any more: nothing is agreed to unseen, and the next frame has it in
     /// the stack, whole.
     fn ask_settling(&self, pane: PaneId) -> bool {
@@ -1989,14 +2056,23 @@ impl Workspace {
         let spot = self.drags.pane_bounds.get(&pane).and_then(|s| s.moved.get());
         self.asks.iter().filter(|a| a.pane == pane).any(|a| {
             let cut = || text_cut(&a.scroll).is_some() || !self.ask_fits(pane, a.needs);
-            just(a.shown) || (a.at_pane == Some(true) && (spot.is_some_and(just) || cut()))
+            just(a.sight.shown.get())
+                || (a.at_pane == Some(true) && (spot.is_some_and(just) || cut()))
         })
     }
 
     /// Whether pane `pane`'s card has text that was not all on screen yet (#680): a long command
     /// whose end lies below what the card or the stack shows. Its yes waits for that; No does not.
     fn ask_unread(&self, pane: PaneId) -> bool {
-        self.asks.iter().any(|a| a.pane == pane && !a.seen.borrow().whole())
+        self.asks.iter().any(|a| a.pane == pane && !a.sight.seen.borrow().whole())
+    }
+
+    /// Whether pane `pane`'s yes takes no press now, on top of what holds for every button
+    /// ([`Self::takes_press`]): there is more to read, or the card has not lain free for
+    /// [`ASK_GUARD`], whoever closed what lay over it.
+    fn yes_waits(&self, pane: PaneId) -> bool {
+        let lain = |a: &AgentAsk| a.sight.free.get().is_some_and(|at| at.elapsed() >= ASK_GUARD);
+        self.ask_unread(pane) || self.asks.iter().any(|a| a.pane == pane && !lain(a))
     }
 
     /// Who a card in the stack is from. A pane's name can be an agent's: shown as it is.
@@ -2023,7 +2099,7 @@ impl Workspace {
 
     /// A click on a button of pane `pane`'s card.
     fn press(&mut self, pane: PaneId, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.takes_press(pane, window) && !(yes && self.ask_unread(pane)) {
+        if self.takes_press(pane, window) && !(yes && self.yes_waits(pane)) {
             self.answer(pane, yes, window, cx);
         }
     }
@@ -2031,7 +2107,7 @@ impl Workspace {
     /// A click on Once of pane `pane`'s `ssh_run` card (#555): this one command runs, the next
     /// asks again. Too soon after the card came up or moved, as [`Self::press`].
     fn press_once(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.takes_press(pane, window) || self.ask_unread(pane) {
+        if !self.takes_press(pane, window) || self.yes_waits(pane) {
             return;
         }
         let Some(ask) = self.asks.iter_mut().find(|a| a.pane == pane) else { return };
@@ -2040,21 +2116,6 @@ impl Workspace {
         }
         ask.once = true;
         self.answer(pane, true, window, cx);
-    }
-
-    /// A message went, by a click on it or by its time. The messages, which lay at `messages`, can
-    /// be over the cards at the panes (#557), so a card in a pane they reached may be uncovered
-    /// under the pointer: it waits again ([`ASK_GUARD`]), and a press meant for the message answers
-    /// nothing. Only those: the stack lies over the messages, and a press on a card far from them
-    /// must not be lost.
-    pub(super) fn ask_uncovered(&mut self, messages: Bounds<Pixels>) {
-        let now = Instant::now();
-        for ask in self.asks.iter_mut().filter(|a| a.at_pane == Some(true)) {
-            let pane = self.drags.pane_bounds.get(&ask.pane).map(|s| s.bounds.get());
-            if pane.is_some_and(|pane| pane.intersects(&messages)) {
-                ask.shown = now;
-            }
-        }
     }
 
     /// The pane whose question the pointer is on (#557).
@@ -2079,7 +2140,7 @@ impl Workspace {
     /// in a stack scrolled to its end, the ones above it down. Each waits again.
     fn asks_moved(&mut self) {
         let now = Instant::now();
-        self.asks.iter_mut().for_each(|a| a.shown = now);
+        self.asks.iter().for_each(|a| a.sight.shown.set(now));
         // A card gone from under the pointer sends no hover-out: its pane's next card would dim
         // the others at once.
         self.ask_hover = self.asked_pane();
@@ -4248,7 +4309,7 @@ impl Workspace {
             _ => None,
         };
         // A yes waits until all of the text was on screen (#680), and its tooltip says so.
-        let unread = !ask.seen.borrow().whole();
+        let unread = !ask.sight.seen.borrow().whole();
         let unread_tip = move |id: &'static str, button: Button| {
             let id = (id, pane as usize);
             if unread {
@@ -4359,18 +4420,15 @@ impl Workspace {
         // A new port forward's card shows the way it takes (#690).
         let picture = matches!(ask.card, Card::AddForward { .. })
             .then(|| crate::port_forward::picture::mini(t, cx));
-        // What it asks, and what of that each frame has on screen (#680): inside the card's own
-        // scroll area at its pane, the stack's in the stack, the window's.
-        let seen = ask.seen.clone();
+        // What it asks, and what of that this frame shows (#680): inside the card's own scroll area
+        // at its pane, the stack's in the stack, the window's.
+        let sight = ask.sight.clone();
         let probe = gpui::canvas(
             move |area, window, _| {
                 let shown = window.content_mask().bounds.intersect(&area);
                 let top = f32::from(shown.top() - area.top());
                 let bottom = top + f32::from(shown.size.height);
-                let height = f32::from(area.size.height);
-                if seen.borrow_mut().saw(top, bottom, height) {
-                    window.on_next_frame(|window, _| window.refresh());
-                }
+                sight.text.set((top, bottom, f32::from(area.size.height)));
             },
             |_, _, _, _| {},
         )
@@ -4434,25 +4492,7 @@ impl Workspace {
             .border_color(hsla(t.border_active))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)]);
-        // A notice counts down only while all of it is on screen (#951): its seconds and Cancel.
-        let card = card.when(ask.countdown.is_some(), |card| {
-            let on_screen = ask.on_screen.clone();
-            let whole = gpui::canvas(
-                move |area, window, _| {
-                    let shown = window.content_mask().bounds.intersect(&area).size;
-                    // Give or take a pixel the layout leaves over.
-                    let slack = px(1.0);
-                    if shown.width >= area.size.width - slack
-                        && shown.height >= area.size.height - slack
-                    {
-                        on_screen.set(true);
-                    }
-                },
-                |_, _, _, _| {},
-            );
-            card.child(whole.absolute().top_0().left_0().size_full())
-        });
-        match from {
+        let card = match from {
             Some((who, room)) => card
                 .flex()
                 .flex_col()
@@ -4490,7 +4530,8 @@ impl Workspace {
                         .child(text),
                 )
                 .child(buttons),
-        }
+        };
+        card.child(ask.sight.place())
     }
 
     /// Pane `id`'s card inside its frame (#557), under the header at the right, while
@@ -4814,7 +4855,8 @@ pub(super) mod tests {
     use super::*;
     use crate::config::AppConfig;
     use crate::pane::Shell;
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use crate::prompt_list::PromptList;
+    use gpui::{Entity, Render, TestAppContext, VisualTestContext};
     use trunkr_core::agent_tools::{ALLOW_ALL, ALLOWED};
     use trunkr_core::layout::Tabs;
     use trunkr_core::palette::ThemeId;
@@ -6279,34 +6321,174 @@ pub(super) mod tests {
         assert!(!no(cx).1);
     }
 
-    /// #557: a message that lies where a card is (it may have come before the card) and goes (a
-    /// click on it here; its time takes the same way) may uncover a card's buttons under the
-    /// pointer: a card in a pane the messages reached waits again, and no other, whose press would
-    /// be lost for nothing.
+    /// WHEN a question comes up where a message stands, which gives way to it, THEN a press meant for
+    /// the message answers nothing. Up long enough, it takes a press right after a message beside it
+    /// went: that lay over none of it.
     #[gpui::test]
-    fn a_message_that_goes_makes_the_cards_under_it_wait_again(cx: &mut TestAppContext) {
+    fn a_card_that_comes_up_where_a_message_stood_waits(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        // Pane 2 reaches the window's top right, where the messages are; pane 1 does not.
-        ask(&view, 1, here.path().to_path_buf(), cx);
-        ask(&view, 2, here.path().to_path_buf(), cx);
-        assert!(at_pane(&view, cx));
-        assert_eq!(placed(&view, 2, cx), Some(true));
         change(&view, cx, |ws, _, cx| {
             ws.say(Message::news("One", "Something happened").pane(1), cx);
         });
+        draw(cx);
+        let before = cx.debug_bounds("message-0").expect("the message is drawn");
+        cx.simulate_mouse_move(before.center(), None, gpui::Modifiers::none());
+        std::thread::sleep(ASK_GUARD);
+        // Pane 2 reaches the window's top right, where the messages are.
+        ask(&view, 2, here.path().to_path_buf(), cx);
+        assert_eq!(placed(&view, 2, cx), Some(true));
+        let text = cx.debug_bounds("agent-ask-text-probe-2").expect("the card is drawn");
+        assert!(text.intersects(&before), "it came up elsewhere: {text:?} {before:?}");
+        press_of(2, "Open", cx);
+        press_of(2, "No", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "meant for the message");
         std::thread::sleep(ASK_GUARD);
         draw(cx);
-        let card = cx.debug_bounds("message-0").expect("the message is drawn");
-        cx.simulate_click(card.center(), gpui::Modifiers::none());
+        let now = cx.debug_bounds("message-0").expect("the message is drawn");
+        assert!(now.top() > text.bottom(), "it lies over the question: {now:?} {text:?}");
+        cx.simulate_click(now.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         cx.update(|_, cx| assert!(view.read(cx).messages().is_empty(), "the message went"));
-        press_of(2, "No", cx);
-        assert_eq!(cards(&view, cx), 2, "uncovered a moment ago: not for it");
+        press_of(2, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2), "the click was lost");
+    }
+
+    /// WHEN a click in the prompt list picks a prompt with a gap, and the list, down to one line,
+    /// leaves the question it covered free THEN the second press of a double click there answers
+    /// nothing, although the pointer rests on its yes, and one a moment later does.
+    #[gpui::test]
+    fn a_card_a_shrinking_list_leaves_free_waits_again(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        change(&view, cx, |ws, window, cx| {
+            ws.sidebar.visible = false;
+            let prompt = |at: u32| trunkr_pulse::prompts::Prompt {
+                id: at.to_string(),
+                title: format!("Prompt {at}"),
+                tags: vec![],
+                body: "Fix {{what}}".into(),
+            };
+            let (dir, prompts) = (here.path().to_path_buf(), (0..12).map(prompt).collect());
+            let list = cx
+                .new(|cx| PromptList::new(2, dir, prompts, vec![], Default::default(), window, cx));
+            let events = cx.subscribe_in(&list, window, Workspace::prompts_closed);
+            ws.open.prompts = Some((list, events));
+        });
+        let asks_gap = |cx: &mut VisualTestContext| {
+            let list = cx.update(|_, cx| view.read(cx).open.prompts.as_ref().map(|p| p.0.clone()));
+            list.map(|list| cx.update(|_, cx| list.read(cx).asking().is_some()))
+        };
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        assert!(at_pane(&view, cx));
+        std::thread::sleep(ASK_GUARD);
+        let yes = cx.debug_bounds("agent-ask-1-Open").expect("the card is drawn").center();
+        cx.simulate_mouse_move(yes, None, gpui::Modifiers::none());
+        assert_eq!(asks_gap(cx), Some(false));
+        cx.simulate_click(yes, gpui::Modifiers::none());
+        assert_eq!(asks_gap(cx), Some(true), "no row of the list lies over the yes");
+        // The hover the next frames find under the pointer.
+        draw(cx);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).ask_hover), Some(1), "it is not free");
+        cx.simulate_click(yes, gpui::Modifiers::none());
+        assert_eq!(asks_gap(cx), None, "a press beside the list closes it");
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "agreed to unseen");
+        click_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2), "its moment is over");
+    }
+
+    /// The workspace with something over it that it knows nothing of.
+    struct Covered {
+        ws: Entity<Workspace>,
+        cover: Option<Bounds<Pixels>>,
+    }
+
+    impl Render for Covered {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cover = self.cover.map(|at| {
+                let cover = div().absolute().left(at.left()).top(at.top());
+                let cover = cover.w(at.size.width).h(at.size.height).occlude();
+                // Over the line in the title bar too, which lies over the dialogs.
+                gpui::deferred(cover).with_priority(trunkr_ui::OVER_DIALOGS + 1)
+            });
+            div().relative().size_full().child(self.ws.clone()).children(cover)
+        }
+    }
+
+    /// WHEN anything of the window lies over a corner of a question THEN nothing of it counts as
+    /// read, a notice's time stands still, in its card and in its line among the messages, and once
+    /// that is gone no yes counts for a moment. A No does where the pointer is on the card already.
+    #[gpui::test]
+    fn a_question_counts_only_while_it_lies_free(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        let window = cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| Covered { ws: view.clone(), cover: None })
+        });
+        // Over the lower left corner of what is drawn as `name`, whose buttons are at the right.
+        let cover = |name: Option<&'static str>, cx: &mut VisualTestContext| {
+            draw(cx);
+            let at = name.map(|name| cx.debug_bounds(name).expect("it is drawn").bottom_left());
+            let at = at.map(|at| at - gpui::point(px(2.0), px(6.0)));
+            cx.update(|_, cx| {
+                window.update(cx, |window, cx| {
+                    window.cover = at.map(|at| Bounds::new(at, gpui::size(px(6.0), px(6.0))));
+                    cx.notify();
+                })
+            });
+            // This frame alone: nothing of a pane's card is drawn again for it.
+            cx.run_until_parked();
+        };
+        let text = "agent-ask-text-probe-1";
+        // One that comes up under it, where the same one just was.
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        cover(Some(text), cx);
+        change(&view, cx, |ws, _, cx| {
+            ws.asks.clear();
+            ws.put_card(1, Card::OpenFolder(here.path().into()), None, cx);
+        });
+        std::thread::sleep(ASK_GUARD);
+        assert!(unread(&view, 1, cx), "read under what lies over it");
+        press_of(1, "Open", cx);
+        assert_eq!(cards(&view, cx), 1, "agreed to unseen");
+        cx.simulate_mouse_move(gpui::point(px(1.0), px(1.0)), None, gpui::Modifiers::none());
+        cover(None, cx);
+        assert!(!unread(&view, 1, cx));
+        press_of(1, "Open", cx);
         press_of(1, "No", cx);
-        assert_eq!(cards(&view, cx), 1, "far from the messages: its press counts");
-        click_of(2, "No", cx);
-        assert_eq!(cards(&view, cx), 0);
+        assert_eq!(cards(&view, cx), 1, "free a moment ago: not for it");
+        // The pointer is on it now, and something beside it opens and closes.
+        cover(Some(text), cx);
+        std::thread::sleep(ASK_GUARD);
+        cover(None, cx);
+        press_of(1, "Open", cx);
+        assert_eq!(cards(&view, cx), 1, "a yes to what did not lie free");
+        press_of(1, "No", cx);
+        assert_eq!(cards(&view, cx), 0, "the click was lost");
+
+        for line in [false, true] {
+            change(&view, cx, |ws, _, _| ws.page = None);
+            let (new, name) = run_by(&view, 1, here.path(), cx);
+            if line {
+                change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+            }
+            let heard = asked(&view, close_of(1, &name), cx);
+            cover(Some(if line { "message-line" } else { text }), cx);
+            notice_time(CLOSE_NOTICE * 2, cx);
+            assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx), "line: {line}");
+            assert!(heard.try_recv().is_err(), "it closed unseen");
+            cover(None, cx);
+            if line {
+                let id = line_of_1(&view, cx).expect("nothing says that it closes").0;
+                let cancel = format!("button:message-action-{id}").leak();
+                super::super::pulse::tests::click_on(cancel, cx);
+                assert!(heard.try_recv().is_err(), "free a moment ago: not for it");
+            }
+            notice_time(CLOSE_NOTICE, cx);
+            assert!(heard.try_recv().is_ok_and(|o| !o.is_error), "it stands for good: {line}");
+        }
     }
 
     /// #688: the messages at the top right go under the agents' questions there, never over them.
@@ -10338,7 +10520,7 @@ steps"
         let heard = asked(&view, close_of(1, &name), cx);
         let line = line_of_1(&view, cx).expect("nothing says that it closes");
         cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.asks[0].shown = Instant::now());
+            view.update(cx, |ws, _| ws.asks[0].sight.shown.set(Instant::now()));
         });
         super::super::pulse::tests::click_on("message-close-0", cx);
         assert_eq!(line_of_1(&view, cx), Some(line), "up just now: not for it");
@@ -10382,7 +10564,7 @@ steps"
         assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
         assert!(heard.try_recv().is_err(), "a press meant for the Undo cancelled it");
         draw(cx);
-        cx.update(|_, cx| assert!(view.read(cx).asks[0].on_screen.get(), "it is cut"));
+        cx.update(|_, cx| assert!(view.read(cx).asks[0].sight.on_screen.get(), "it is cut"));
         let moved = at + gpui::point(px(-20.0), px(2.0));
         cx.simulate_mouse_move(moved, None, gpui::Modifiers::none());
         notice_time(CLOSE_NOTICE, cx);
@@ -10988,9 +11170,9 @@ steps"
                 ws.put_card(9, question(), None, cx);
             })
         });
-        let before = cx.update(|_, cx| view.read(cx).asks[1].shown);
+        let before = cx.update(|_, cx| view.read(cx).asks[1].sight.shown.get());
         click_of(8, "No", cx);
-        let after = cx.update(|_, cx| view.read(cx).asks[0].shown);
+        let after = cx.update(|_, cx| view.read(cx).asks[0].sight.shown.get());
         assert!(after > before, "it moved under the pointer: it waits again");
         click_of(9, "No", cx);
         assert_eq!(cards(&view, cx), 0);
