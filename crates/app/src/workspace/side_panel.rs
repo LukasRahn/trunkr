@@ -206,6 +206,9 @@ pub(super) struct SidePanel {
     visible: bool,
     /// The user opened it since the last frame: it shows even without room.
     asked: bool,
+    /// It lay over the panes as the user opened it there or typed in it: it does wherever its room
+    /// goes, until they close it.
+    held: bool,
     /// While it has no room beside the panes: the setting from before, which the config keeps.
     wide: Option<bool>,
     /// The window is narrower than [`NARROW_WINDOW`].
@@ -249,6 +252,7 @@ impl SidePanel {
         SidePanel {
             visible: get("knowledgePanelVisible").and_then(Value::as_bool).unwrap_or(false),
             asked: false,
+            held: false,
             wide: None,
             narrow: false,
             dragged: chosen_panel_width(get("knowledgePanelWidth").and_then(Value::as_f64)),
@@ -292,14 +296,16 @@ impl SidePanel {
 
     /// Finds its place in this frame's row, `row` wide with a sidebar of `sidebar`: beside `across`
     /// panes side by side. Where it loses its room (a smaller window, one more pane) it steps aside
-    /// and comes back with it; one the user opens there lies over the panes.
-    pub(super) fn lay_out(&mut self, row: f32, sidebar: Option<f32>, across: usize) {
+    /// and comes back with it; one the user opens there, or that has the keyboard (`keys`) as that
+    /// happens, lies over the panes.
+    pub(super) fn lay_out(&mut self, row: f32, sidebar: Option<f32>, across: usize, keys: bool) {
         let width = self.dragged.unwrap_or(self.own_width);
         let beside = panel_beside(row, sidebar, width, GUTTER, across);
         let room = beside.is_some() && !self.narrow;
+        self.held |= self.visible && !room && (self.asked || (keys && self.wide.is_none()));
         if !room && self.wide.is_none() {
             self.wide = Some(self.visible);
-            self.visible &= self.asked;
+            self.visible &= self.held;
         } else if room && let Some(setting) = self.wide.take() {
             self.visible |= setting;
         }
@@ -330,6 +336,11 @@ impl SidePanel {
     #[cfg(test)]
     pub(super) fn set_width_for_test(&mut self, width: f32) {
         self.dragged = Some(width);
+    }
+
+    #[cfg(test)]
+    pub(super) fn visible_for_test(&self) -> bool {
+        self.visible
     }
 
     /// The document in front of the panes.
@@ -436,6 +447,7 @@ impl Workspace {
     ) {
         self.side.visible = !self.side.visible;
         self.side.asked = self.side.visible;
+        self.side.held &= self.side.visible;
         cx.notify();
     }
 
@@ -451,7 +463,7 @@ impl Workspace {
         if !self.side.over {
             return;
         }
-        self.side.visible = false;
+        (self.side.visible, self.side.held) = (false, false);
         if !self.pane_has_keys(window, cx) {
             self.keys_to_panes(window, cx);
         }
