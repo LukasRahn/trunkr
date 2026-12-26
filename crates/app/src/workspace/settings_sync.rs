@@ -259,7 +259,7 @@ fn details_rows(
                 link("set-sync-report", "Copy details & report")
                     .on_press(|_, window, cx| flows::report_bug(window, cx)),
             );
-        rows.push(row("Did something not sync?", None, None, ctrl, t));
+        rows.push(row("Did something not sync?", None::<&'static str>, None, ctrl, t));
     }
     rows
 }

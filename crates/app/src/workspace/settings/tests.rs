@@ -31,15 +31,6 @@ fn a_tool_row_is_a_plain_name_and_what_it_does() {
     for name in names {
         assert!(tools().any(|(tool, ..)| *tool == name), "{name} has no row");
     }
-    // All tools' tip names what always asks (#627: a close of what the agent did not start
-    // too), and what it leaves to a tool's own Allow, switch_workspace_folder too (#554, #641)
-    // and what run_in_pane and open_workspace start on a server (#663).
-    let all = index::ALLOW_ALL_INFO;
-    assert!(all.contains("closing a pane the agent did not start"), "{all}");
-    let own = "Only their own Allow lets through a new project or saved tab (its commands and \
-        SSH panes too), closing a tab, port forwards, a project's move to another folder, a \
-        command in a new SSH pane and a saved tab with SSH panes";
-    assert!(all.contains(own), "{all}");
     // What can act without a card says no "asks" of its own: Ask and Allow are beside it.
     for (tool, _, line) in tools() {
         assert!(!(has_choice(tool) && line.to_lowercase().contains("asks")), "{tool}: {line}");
@@ -114,10 +105,10 @@ fn a_long_description_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
     cx.simulate_resize(gpui::size(px(640.0), px(600.0)));
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
     draw_now(cx);
-    let desc = cx.debug_bounds("desc-Wheel in full-screen apps").expect("the wheel's description");
-    let ctrl = cx.debug_bounds("ctrl-Wheel in full-screen apps").expect("the wheel's control");
+    let desc = cx.debug_bounds("desc-Zoom").expect("the wheel's description");
+    let ctrl = cx.debug_bounds("ctrl-Zoom").expect("the wheel's control");
     assert!(desc.right() <= ctrl.left(), "under the control: {desc:?} / {ctrl:?}");
-    let whole = row_of("set-wheel").desc.expect("a description");
+    let whole = row_of("set-zoom").desc.expect("a description");
     let fits = cx.update(|window, _| {
         let style = window.text_style();
         let size = px(tokens::UI_FONT_SM);
@@ -256,6 +247,12 @@ fn theme_labels(cx: &mut gpui::VisualTestContext) -> (Vec<String>, usize) {
     })
 }
 
+/// The row the Theme select shows.
+fn shown_theme(cx: &mut gpui::VisualTestContext) -> String {
+    let (labels, at) = theme_labels(cx);
+    labels[at].clone()
+}
+
 fn pick(panel: &gpui::Entity<SettingsPanel>, choice: ThemePick, cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_theme(choice, cx)));
 }
@@ -270,10 +267,15 @@ fn settings_lists_theme_files_after_the_built_in_ones(cx: &mut gpui::TestAppCont
         cx.update(|_, cx| cx.global::<Spots>().at.borrow().contains_key("set-theme-folder"));
     assert!(drawn, "Open folder is not drawn");
     let (labels, at) = theme_labels(cx);
-    let builtin: Vec<String> = ThemeId::ALL.iter().map(|t| t.label().to_owned()).collect();
-    assert_eq!(labels[..ThemeId::ALL.len()], builtin[..]);
-    let rest = ["Soft (dark)", "Forest", "Zed"];
-    assert_eq!(labels[ThemeId::ALL.len()..], rest, "shipped first, then by name, not broken");
+    let of = |light: bool| -> Vec<&str> {
+        ThemeId::ALL.iter().filter(|t| t.is_light() == light).map(|t| t.label()).collect()
+    };
+    // The dark ones, those the app ships after its own; the light ones; the user's by name.
+    let all = [of(false), vec!["Soft (dark)"], of(true), vec!["Forest", "Zed"]].concat();
+    assert_eq!(labels, all, "one that is broken is not among them");
+    // It is not left out in silence: its folder's row says so.
+    draw_now(cx);
+    assert!(cx.debug_bounds("wrong-Theme files").is_some(), "nothing says that a file is broken");
     assert_eq!(at, 0, "the config's Graphite");
     cx.update(|_, cx| assert_eq!(panel.read(cx).theme.read(cx).selected(), 0));
 }
@@ -315,7 +317,7 @@ fn picking_the_soft_theme_softens_the_terminal_only(cx: &mut gpui::TestAppContex
         assert_eq!(shown.terminal.ansi[1], trunkr_core::palette::Rgb::hex(0xdc8c95));
         assert_eq!(shown.chrome.states, Palette::builtin(ThemeId::Graphite).chrome.states);
     });
-    assert_eq!(theme_labels(cx).1, ThemeId::ALL.len(), "Soft is the row shown");
+    assert!(shown_theme(cx).contains("Soft"), "{}", shown_theme(cx));
 }
 
 #[gpui::test]
@@ -333,8 +335,7 @@ fn picking_a_built_in_theme_ends_the_theme_file(cx: &mut gpui::TestAppContext) {
         assert_eq!(shown.palette, Palette::builtin(ThemeId::Light));
         assert_eq!(shown.file, None);
     });
-    let light = ThemeId::ALL.iter().position(|t| *t == ThemeId::Light);
-    assert_eq!(Some(theme_labels(cx).1), light);
+    assert_eq!(shown_theme(cx), ThemeId::Light.label());
 }
 
 /// #815: after the way back the select shows Graphite, as the window does, though the
@@ -343,10 +344,9 @@ fn picking_a_built_in_theme_ends_the_theme_file(cx: &mut gpui::TestAppContext) {
 fn after_the_way_back_the_theme_select_shows_graphite(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     cx.update(|_, cx| set_setting(cx, "theme", json!("nord")));
-    let at = |theme: ThemeId| ThemeId::ALL.iter().position(|t| *t == theme);
-    assert_eq!(Some(theme_labels(cx).1), at(ThemeId::Nord));
+    assert_eq!(shown_theme(cx), ThemeId::Nord.label());
     cx.update(|_, cx| view.update(cx, |ws, cx| ws.way_back(cx)));
-    assert_eq!(Some(theme_labels(cx).1), at(ThemeId::Graphite));
+    assert_eq!(shown_theme(cx), ThemeId::Graphite.label());
     cx.update(|_, cx| assert_eq!(setting_value(cx, "theme"), Some(&json!("nord"))));
 }
 
@@ -529,7 +529,7 @@ fn every_tool_that_can_go_without_a_card_has_ask_and_allow(cx: &mut gpui::TestAp
     tools_page(&view, cx);
     for &(tool, ..) in tools().filter(|(tool, ..)| tool_listed(tool)) {
         let shown = tool_control(tool, cx).size.width > px(0.0);
-        assert_eq!(shown, has_choice(tool), "{tool}");
+        assert!(shown, "{tool} says neither Ask and Allow nor why it has none");
     }
     // #1025: a picture of the window asks, and only its own Allow lets it through.
     let picture = agent_tools::WINDOW_PICTURE;
@@ -546,17 +546,14 @@ fn every_tool_that_can_go_without_a_card_has_ask_and_allow(cx: &mut gpui::TestAp
     assert!(tools().any(|(tool, ..)| *tool == test) && !has_choice(test));
     // A new SSH profile has its row, and no Allow: it always asks.
     let add = agent_tools::ADD_SSH;
-    let row = tools().find(|(tool, ..)| *tool == add).expect("its row");
-    assert!(row.2.ends_with("Always asks.") && !has_choice(add), "{row:?}");
-    assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
+    assert!(tools().any(|(tool, ..)| *tool == add) && !has_choice(add));
+    assert_eq!(goes_as(add), "Always asks");
     // #690: a new port forward has its row where the build has port forwards, and no Allow:
     // the row says it always asks.
     let add = agent_tools::ADD_FORWARD;
-    let row = tools().find(|(tool, ..)| *tool == add).expect("its row");
-    assert!(row.2.ends_with("Always asks.") && !has_choice(add), "{row:?}");
-    if Flags::this_build().port_forwards {
-        assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
-    } else {
+    assert!(tools().any(|(tool, ..)| *tool == add) && !has_choice(add));
+    assert_eq!(goes_as(add), "Always asks");
+    if !Flags::this_build().port_forwards {
         assert!(!agent_tools::is_tool(add), "offered without port forwards");
     }
 }
@@ -1239,7 +1236,7 @@ fn search_finds_the_agent_rows_and_skips_a_sync_that_is_not_there(cx: &mut gpui:
     cx.update(|_, cx| {
         let cx: &App = cx;
         let rows = |q: &str| hits(q, cx).into_iter().filter_map(|h| h.row).collect::<Vec<_>>();
-        assert_eq!(rows("opencode"), ["set-resume-sessions", "set-tools-opencode"]);
+        assert_eq!(rows("opencode"), ["set-tools-opencode", "set-resume-sessions"]);
         assert!(rows("claude code").contains(&"set-tools-claude"));
         assert!(rows("trust this device").is_empty(), "a row that does not show");
         assert!(index::search("trust this device").iter().any(|r| r.id == "set-sync-trust"));
@@ -1433,7 +1430,10 @@ fn the_search_leads_to_the_library(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
     let found = cx.update(|_, cx| hits("library", cx));
-    assert_eq!((found[0].label, found[0].place.as_str()), ("Library", "Servers, skills, plugins"));
+    assert_eq!(
+        (found[0].label, found[0].place.as_str()),
+        ("Library", "MCP servers, skills, plugins")
+    );
     let search = cx.update(|_, cx| panel.read(cx).search.clone());
     search.update(cx, |f, cx| f.set_text("library", cx));
     search.update(cx, |_, cx| cx.emit(TextFieldEvent::Submit));

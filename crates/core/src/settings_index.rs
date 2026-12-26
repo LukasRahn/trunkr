@@ -1,6 +1,8 @@
 //! Settings search (#581): the rows Settings can be searched for, with the words each one shows.
 //! The pages draw these rows from this table, so a test in the app proves every one is drawn.
 
+use crate::palette::ThemeId;
+
 /// A Settings row: its page (as the nav names it), its section, its id (the element the search
 /// scrolls to), its label, the line under it and its ⓘ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,16 +26,20 @@ const fn row(
     Row { page, section, id, label, desc, tip }
 }
 
-/// All tools' ⓘ (#621; Allow all's, #483; what it leaves alone, #641).
-pub const ALLOW_ALL_INFO: &str = "Allow: what an agent asks for runs at once, without a card, \
-    commands in new panes too. Ask: a card asks you first. Each tool below can differ. Only their \
-    own Allow lets through a new project or saved tab (its commands and SSH panes too), closing a \
-    tab, port forwards, a project's move to another folder, a command in a new SSH pane and a \
-    saved tab with SSH panes (they log in with what Trunkr keeps, to a server you allowed on a \
-    card while its settings stay the same), and a look at a web page. Always asking: opening a \
-    website, other commands on your SSH servers, a new SSH profile or port forward, closing a \
-    pane the agent did not start, a message to one and switching off a port forward it did not \
-    switch on. On this device only.";
+/// Most tools' ⓘ (#621; Allow all's, #483; what it leaves alone, #641).
+pub const ALLOW_MOST_INFO: &str = "Allow: what an agent asks for runs at once, commands in new \
+    panes too. A tool this leaves out has its own choice below, or always asks.";
+
+/// The key this system's shortcuts are with, as the user reads it.
+macro_rules! ctrl {
+    ($before:literal, $after:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!($before, "Cmd", $after)
+        } else {
+            concat!($before, "Ctrl", $after)
+        }
+    };
+}
 
 /// Settings › Agents: what tells the user of an agent that waits.
 pub const NEEDS_YOU: &str = "When an agent needs you";
@@ -73,7 +79,7 @@ pub const ROWS: &[Row] = &[
         "Shell & rendering",
         "set-zoom",
         "Zoom",
-        Some("What Ctrl/Cmd + and \u{2212} change."),
+        Some(ctrl!("What ", " + and \u{2212} change.")),
         Some("Global changes every pane, Per pane only the focused one."),
     ),
     row(
@@ -90,19 +96,24 @@ pub const ROWS: &[Row] = &[
         "set-keep-terminals",
         "Keep terminals running",
         Some("When Trunkr quits."),
-        Some(
-            "Kept terminals run on, and the next start shows them again. The button ends all \
-             terminals now, the ones no tab shows too.",
-        ),
+        Some("Kept terminals run on, and the next start shows them again."),
+    ),
+    row(
+        "Terminal",
+        "Shell & rendering",
+        "set-end-terminals",
+        "End all running terminals",
+        Some("The ones no tab shows too."),
+        None,
     ),
     row(
         "Terminal",
         "Shell & rendering",
         "set-wheel",
-        "Wheel in full-screen apps",
-        Some("For apps that don't take the mouse."),
+        "Mouse wheel in full-screen programs",
+        Some("In vim, less and the like."),
         Some(
-            "Arrow keys suit vim and less. Page Up/Down lets Claude Code scroll its history \
+            "Line by line suits vim and less. Page by page lets Claude Code scroll its history \
              inside tmux.",
         ),
     ),
@@ -131,7 +142,7 @@ pub const ROWS: &[Row] = &[
         "set-startcmd",
         "Run on open",
         Some("Typed into every new local terminal, one line each."),
-        Some("Ctrl/Cmd+Enter applies it, and so does closing Settings."),
+        Some(ctrl!("", "+Enter applies it, and so does closing Settings.")),
     ),
     // Appearance
     row("Appearance", "Theme", "set-theme", "Theme", None, None),
@@ -183,7 +194,7 @@ pub const ROWS: &[Row] = &[
         "set-chord-hints",
         "Shortcut hints",
         Some("While you hold a modifier key."),
-        Some("Hold Alt or Ctrl (Cmd on macOS), and the shortcut you type shows big at the bottom."),
+        Some(ctrl!("Hold Alt or ", ", and the shortcut you type shows big at the bottom.")),
     ),
     row(
         "Keyboard",
@@ -322,9 +333,9 @@ pub const ROWS: &[Row] = &[
         "Agent tools",
         "",
         "set-agent-tools-all",
-        "All tools",
-        Some("Ask first, or allow without asking."),
-        Some(ALLOW_ALL_INFO),
+        "Most tools",
+        Some("Your servers, websites and new projects still ask."),
+        Some(ALLOW_MOST_INFO),
     ),
     row("Agent tools", "Agents", "set-tools-claude", "Claude Code", None, None),
     row("Agent tools", "Agents", "set-tools-opencode", "OpenCode", None, None),
@@ -351,10 +362,10 @@ pub const ROWS: &[Row] = &[
     // Servers
     row(
         "Servers",
-        "SSH profiles",
+        "Your servers",
         "set-ssh-add",
-        "Add profile",
-        Some("Hosts from ~/.ssh/config are offered as they are."),
+        "Add server",
+        Some("Servers from your SSH config appear in the search too."),
         Some("A stored password is encrypted with the keychain of your computer."),
     ),
     row(
@@ -362,8 +373,8 @@ pub const ROWS: &[Row] = &[
         "Groups",
         "set-sshgrp-add",
         "Add group",
-        Some("Several SSH profiles at once."),
-        Some("Pick a group for a new tab, and it opens one pane per profile."),
+        Some("Several servers at once."),
+        Some("Pick a group for a new tab, and it opens one pane per server."),
     ),
     row(
         "Servers",
@@ -382,7 +393,7 @@ pub const ROWS: &[Row] = &[
         "Trunkr account",
         "set-account-signedout",
         "Not signed in",
-        Some("With an account your settings sync, and the leaderboard can list you."),
+        Some("With an account your settings sync between your devices."),
         None,
     ),
     row(
@@ -487,8 +498,8 @@ pub const ROWS: &[Row] = &[
     row("Account", SYNC_AREAS_IN, "set-sync-area-workspaces", "Projects", None, None),
     row("Account", SYNC_AREAS_IN, "set-sync-area-claude-accounts", "Claude accounts", None, None),
     row("Account", SYNC_AREAS_IN, "set-sync-area-claude-logins", "Claude logins", None, None),
-    row("Account", SYNC_AREAS_IN, "set-sync-area-ssh-profiles", "SSH profiles", None, None),
-    row("Account", SYNC_AREAS_IN, "set-sync-area-ssh-groups", "SSH groups", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-ssh-profiles", "Servers", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-ssh-groups", "Server groups", None, None),
     row("Account", SYNC_AREAS_IN, "set-sync-area-favorites", "Favorites", None, None),
     row(
         "Account",
@@ -505,7 +516,10 @@ pub const ROWS: &[Row] = &[
         "set-discord-presence",
         "Show Trunkr in my Discord status",
         Some("How many tabs, panes and agents, and since when."),
-        Some("Needs the Discord app on this computer. Everyone who sees your profile sees it."),
+        Some(
+            "Everyone who sees your profile sees it. Nothing there? In Discord, turn on sharing \
+             under Settings \u{2192} Activity Privacy.",
+        ),
     ),
     row(
         "Account",
@@ -524,17 +538,6 @@ pub const ROWS: &[Row] = &[
         Some(
             "The tokens you used with Claude Code in the last 30 days, for everyone who sees your \
               Discord profile.",
-        ),
-    ),
-    row(
-        "Account",
-        "Discord",
-        "set-discord-status",
-        "Discord status",
-        None,
-        Some(
-            "Connected, but nothing shows? In Discord, open Settings \u{2192} Activity Privacy \
-             and turn on sharing your detected activity.",
         ),
     ),
     // Updates & help
@@ -559,6 +562,32 @@ pub const ROWS: &[Row] = &[
     ),
 ];
 
+/// Plain words a row is looked for by and does not say itself. The Theme row is found by every
+/// built-in theme's name too.
+const WORDS: &[(&str, &str)] = &[
+    ("set-theme", "dark light colour colours color colors look skin"),
+    ("set-theme-folder", "colour colours color colors own custom"),
+    ("set-font-size", "text letters bigger smaller"),
+    ("set-zoom", "text size bigger smaller"),
+    ("set-framesize", "size bigger smaller"),
+    ("set-scrollback", "history buffer"),
+    ("set-keep-terminals", "quit exit close background"),
+    ("set-autocopy", "mouse clipboard"),
+    ("set-cat", "pet animal"),
+    ("set-panemod", "alt ctrl keyboard"),
+    ("set-keys-reset", "keys keyboard hotkeys keybindings"),
+    ("set-account-add-claude", "login log in sign in api key"),
+    ("set-account-add-codex", "login log in sign in"),
+    ("set-account-add-opencode", "login log in sign in"),
+    ("set-pulse-1", "popup notify"),
+    ("set-sounds", "noise chime mute volume"),
+    ("set-ssh-add", "host ssh login key"),
+    ("set-account-signedout", "login log in sign in register password"),
+    ("set-account-methods", "login log in"),
+    ("set-totp", "login 2fa"),
+    ("set-update", "upgrade new version"),
+];
+
 /// Row `id` of the table; a page asking for one it lacks is a bug.
 pub fn row_of(id: &str) -> &'static Row {
     ROWS.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no Settings row {id}"))
@@ -570,18 +599,33 @@ pub fn matches(query: &str, texts: &[&str]) -> bool {
     !query.is_empty() && texts.iter().any(|t| t.to_lowercase().contains(&query))
 }
 
-/// The rows whose label, line under it or ⓘ holds `query`, in the table's order; then the ones that
-/// hold each of its words, there or in their section's title ("codex account").
+/// The rows `query` finds, the surest first: those whose label holds it, then the line under it,
+/// then the row's further words ([`WORDS`]), then its ⓘ; last the ones that hold each of its words
+/// somewhere, in their section's title too ("codex account"). Within each in the table's order.
 pub fn search(query: &str) -> Vec<&'static Row> {
-    let texts = |r: &Row| [r.label, r.desc.unwrap_or_default(), r.tip.unwrap_or_default()];
-    let whole = |r: &&Row| matches(query, &texts(r));
-    let by_word = |r: &&Row| {
-        let [label, desc, tip] = texts(r);
-        let mut words = query.split_whitespace().peekable();
-        words.peek().is_some() && words.all(|word| matches(word, &[r.section, label, desc, tip]))
+    let words_of = |r: &Row| WORDS.iter().find(|(id, _)| *id == r.id).map_or("", |(_, w)| *w);
+    let rank = |r: &Row| {
+        let (desc, tip) = (r.desc.unwrap_or_default(), r.tip.unwrap_or_default());
+        let themes = || ThemeId::ALL.iter().any(|theme| matches(query, &[theme.label()]));
+        let words = || {
+            let mut words = query.split_whitespace().peekable();
+            let all = [r.section, r.label, desc, tip, words_of(r)];
+            words.peek().is_some() && words.all(|word| matches(word, &all))
+        };
+        Some(match () {
+            // What a device syncs is named like the thing itself, which has a place of its own.
+            () if r.section == SYNC_AREAS_IN && words() => 4,
+            () if matches(query, &[r.label]) => 0,
+            () if matches(query, &[desc]) => 1,
+            () if matches(query, &[words_of(r)]) || r.id == "set-theme" && themes() => 2,
+            () if matches(query, &[tip]) => 3,
+            () if words() => 4,
+            () => return None,
+        })
     };
-    let rest = ROWS.iter().filter(|r| !whole(r) && by_word(r));
-    ROWS.iter().filter(whole).chain(rest).collect()
+    let mut found: Vec<_> = ROWS.iter().filter_map(|r| Some((rank(r)?, r))).collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]
@@ -615,6 +659,33 @@ mod tests {
         assert_eq!(ids("claude accounts")[0], "set-new-panes-claude", "a phrase first");
     }
 
+    /// The words people type for a thing, whatever the app calls it, find it first.
+    #[test]
+    fn plain_words_find_what_they_mean() {
+        for (word, row) in [
+            ("dark", "set-theme"),
+            ("light", "set-theme"),
+            ("colour", "set-theme"),
+            ("color", "set-theme"),
+            ("nord", "set-theme"),
+            ("font", "set-font-size"),
+            ("size", "set-font-size"),
+            ("text", "set-font-size"),
+            ("sound", "set-sounds"),
+            ("login", "set-account-add-claude"),
+            ("password", "set-account-methods"),
+            ("keyboard", "set-panemod"),
+            ("key", "set-panemod"),
+            ("update", "set-update"),
+            ("port forward", "set-pf-restore"),
+        ] {
+            assert_eq!(search(word).first().map(|r| r.id), Some(row), "{word}");
+        }
+        for (id, _) in WORDS {
+            row_of(id);
+        }
+    }
+
     /// A page that is none anymore, and a row that went into another one, is still found by its old
     /// name, on the page that has it now.
     #[test]
@@ -635,12 +706,11 @@ mod tests {
         }
     }
 
-    /// An ⓘ says in two sentences what the user can do about it. All tools' is a list of what each
-    /// answer means, and Agent tools' ends with what it does not guard: both are there for safety.
+    /// An ⓘ says in two sentences what the user can do about it. Agent tools' ends with what it does
+    /// not guard, which is there for safety.
     #[test]
     fn an_info_text_is_short() {
-        let whole = ["set-agent-tools", "set-agent-tools-all"];
-        for r in ROWS.iter().filter(|r| !whole.contains(&r.id)) {
+        for r in ROWS.iter().filter(|r| r.id != "set-agent-tools") {
             let tip = r.tip.unwrap_or_default();
             let sentences = tip.split(". ").filter(|s| !s.is_empty()).count();
             assert!(sentences <= 2 && tip.len() <= 170, "{}: {tip}", r.id);

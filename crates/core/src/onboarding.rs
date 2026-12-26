@@ -101,10 +101,8 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "About a workspace",
-                body: Some(
-                    "A short note on a saved workspace. Claude Code reads it and keeps it current.",
-                ),
+                title: "About a project",
+                body: Some("A short note on a project. Claude Code reads it and keeps it current."),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -257,7 +255,7 @@ pub const CHANGELOG: &[Release] = &[
                 kind: NoteKind::Improvement,
                 title: "Your setup came along",
                 body: Some(
-                    "Settings, workspaces and sync carry over; the old data stays as a backup.",
+                    "Settings, projects and sync carry over; the old data stays as a backup.",
                 ),
             },
             ReleaseNote {

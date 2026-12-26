@@ -7,22 +7,25 @@ use serde_json::json;
 use trunkr_core::chrome::ChromeTheme;
 use trunkr_discord::presence_enabled;
 
-use super::rows::{card, icheck, irow, section, value};
+use super::rows::{card, icheck, section};
 use super::{Cat, SettingsPanel, config_of, set_setting};
 
 /// Where the section starts.
 pub(super) const SECTION: &str = "sec-discord";
 
-/// What Discord shows, each part of it a switch, and whether it is connected.
+/// What Discord shows, each part of it a switch.
 pub(super) fn render(t: &ChromeTheme, cx: &App) -> Div {
     let on = config_of(cx).is_none_or(presence_enabled);
     let project = config_of(cx).is_some_and(trunkr_discord::show_workspace);
     let tokens = config_of(cx).is_some_and(trunkr_discord::show_tokens);
-    let status = cx.try_global::<crate::Discord>().map_or("Off", |d| d.0.status().label());
+    // On, the switch's line says whether Discord shows it now.
+    let status = cx.try_global::<crate::Discord>().filter(|_| on).map(|d| d.0.status());
+    let status = status.and_then(|status| status.label()).map(Into::into);
     let rows = vec![
         icheck("set-discord-presence", on, |on, _, cx| {
             set_setting(cx, "discordPresence", json!(on))
         })
+        .line(status)
         .into_any_element(),
         icheck("set-discord-workspace", project, |on, _, cx| {
             set_setting(cx, "discordShowWorkspace", json!(on))
@@ -34,7 +37,6 @@ pub(super) fn render(t: &ChromeTheme, cx: &App) -> Div {
         })
         .under(on)
         .into_any_element(),
-        irow("set-discord-status", value(status, t), t),
     ];
     div().child(section(SECTION, "Discord", false, t)).child(card(rows, t))
 }

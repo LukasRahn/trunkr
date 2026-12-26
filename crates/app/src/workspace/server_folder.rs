@@ -202,6 +202,12 @@ impl ServerFolder {
         }
     }
 
+    /// The server `profile` picked, as from the list.
+    pub fn pick(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_again(&Row::Server(profile.to_owned()), window, cx);
+        self.moved(window, cx);
+    }
+
     /// The list anew, with `row` picked.
     fn list_again(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.rows.first().filter(|row| matches!(row, Row::Unknown | Row::Here));

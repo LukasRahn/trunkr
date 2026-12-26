@@ -75,6 +75,14 @@ pub enum SelectEvent {
     Changed(usize),
 }
 
+/// What stands under an entry of the open list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptionLine {
+    pub text: &'static str,
+    /// In the warning colour: the entry has a price.
+    pub warns: bool,
+}
+
 /// The field over an open list.
 struct Search {
     field: Entity<TextField>,
@@ -83,6 +91,10 @@ struct Search {
 
 pub struct Select {
     options: Vec<SharedString>,
+    /// What stands under each entry, for those that have a line.
+    lines: Vec<OptionLine>,
+    /// What stands over an entry that begins a group, by its place.
+    headings: Vec<(usize, SharedString)>,
     search: Option<Search>,
     selected: usize,
     /// While open: the entry under the keyboard or pointer.
@@ -113,6 +125,8 @@ impl Select {
         let selected = selected.min(options.len().saturating_sub(1));
         Select {
             options,
+            lines: Vec::new(),
+            headings: Vec::new(),
             search: None,
             selected,
             highlighted: selected,
@@ -126,6 +140,18 @@ impl Select {
             window_active: false,
             opened: 0,
         }
+    }
+
+    /// With a line under every entry of the open list.
+    pub fn with_lines(mut self, lines: Vec<OptionLine>) -> Self {
+        self.lines = lines;
+        self
+    }
+
+    /// With a heading over each entry named, which begins a group.
+    pub fn with_headings(mut self, headings: Vec<(usize, SharedString)>) -> Self {
+        self.headings = headings;
+        self
     }
 
     /// With a field over the open list that narrows it: for a list too long to look through.
@@ -344,7 +370,26 @@ impl Select {
             .map(|i| {
                 let label = &self.options[i];
                 let current = i == self.selected;
-                div()
+                let line = self.lines.get(i).map(|line| {
+                    let colour = if line.warns { t.warning } else { t.text_dim };
+                    div()
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .text_color(hsla(colour))
+                        .child(line.text)
+                });
+                // One child with its entry, so the list scrolls by entries.
+                let heading = self.headings.iter().find(|(at, _)| *at == i).map(|(_, heading)| {
+                    div()
+                        .when(i > 0, |d| d.mt(px(tokens::SPACE_SM)))
+                        .py(px(tokens::MENU_ITEM_PAD_Y))
+                        .px(px(tokens::MENU_ITEM_PAD_X))
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(hsla(t.text_dim))
+                        .child(heading.clone())
+                });
+                let row = div()
                     .id(("option", i))
                     .min_h(px(tokens::MENU_ROW_H))
                     .py(px(tokens::MENU_ITEM_PAD_Y))
@@ -370,13 +415,22 @@ impl Select {
                         this.change(i, cx);
                     }))
                     // A long one (an SSH host, a theme file) ends in "…" and shows whole on hover.
-                    .child(crate::cut_text(("select-option-label", i), label.clone()).flex_1())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(crate::cut_text(("select-option-label", i), label.clone()))
+                            .children(line),
+                    )
                     // Its room is every row's, so the list is as wide whichever is chosen.
                     .child(
                         crate::icons::icon(crate::icons::CHECK, 14.0)
                             .text_color(hsla(t.text))
                             .when(!current, |d| d.invisible()),
-                    )
+                    );
+                div().flex_none().children(heading).child(row)
             })
             .collect();
         let note = note.map(|note| {
@@ -399,7 +453,7 @@ impl Select {
                 .flex_col()
                 .min_w(box_bounds.size.width)
                 .max_w(px(360.0))
-                .max_h(px(320.0))
+                .max_h(px(if self.lines.is_empty() { 320.0 } else { 440.0 }))
                 .p(px(tokens::MENU_PAD))
                 .bg(hsla(t.bg_elev))
                 .border_1()

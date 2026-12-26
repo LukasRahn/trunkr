@@ -67,6 +67,8 @@ pub struct Message {
     kind: Kind,
     title: String,
     line: String,
+    /// What more there is to say, on hover.
+    why: Option<&'static str>,
     target: Target,
     action: Option<(&'static str, Run)>,
     key: Option<&'static str>,
@@ -77,7 +79,8 @@ pub struct Message {
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
-        Message { kind, title, line, target: Target::None, action: None, key: None, counted: false }
+        let (why, target, action, key) = (None, Target::None, None, None);
+        Message { kind, title, line, why, target, action, key, counted: false }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -86,6 +89,11 @@ impl Message {
 
     pub fn failed(title: impl Into<String>, line: impl Into<String>) -> Self {
         Self::new(Kind::Failed, title, line)
+    }
+
+    /// `why` when the pointer is on its line.
+    pub fn why(self, why: &'static str) -> Self {
+        Message { why: Some(why), ..self }
     }
 
     /// Where a click on it goes.
@@ -217,6 +225,7 @@ impl Workspace {
         entry.filter(|_| by_pane).into_iter().for_each(|entry| bell.goes_by_pane(entry));
         let mut card = Card::new(m.kind, m.target, &m.title, &m.line);
         card.by_pane = by_pane;
+        card.why = m.why;
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.key = m.key.map(str::to_owned);
         card.entry = entry;
@@ -541,8 +550,10 @@ impl Workspace {
             }))
             .child("\u{d7}");
         let line = div().line_clamp(2).text_ellipsis().child(card.line.clone());
-        let line = if card.line.chars().count() > LINE_FITS {
-            let tip = Tip::new(("message-line", id), card.line.clone(), line);
+        let long = card.line.chars().count() > LINE_FITS;
+        let more: Vec<&str> = long.then_some(&*card.line).into_iter().chain(card.why).collect();
+        let line = if !more.is_empty() {
+            let tip = Tip::new(("message-line", id), more.join("\n"), line);
             tip.flex_1().min_w(px(0.0)).into_any_element()
         } else {
             line.flex_1().min_w(px(0.0)).into_any_element()

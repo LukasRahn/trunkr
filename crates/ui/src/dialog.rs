@@ -586,10 +586,25 @@ fn open<T: Clone + 'static>(
             .detach();
         });
     }
+    keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));
     window.focus(&keys, cx);
     Some(handle)
+}
+
+/// What had the keys can go with the press on it ("Change…" makes room for what it changes): they
+/// stay in the card then, or Esc and Tab would reach nothing.
+fn keep_keys(view: &Entity<DialogView>, window: &mut Window, cx: &mut App) {
+    view.update(cx, |_, cx| {
+        cx.on_focus_lost(window, |dialog, window, cx| {
+            let near = window.focus_lost_restore_target(cx);
+            if let Some(near) = near.filter(|near| dialog.card_focus.contains(near, window)) {
+                window.focus(&near, cx);
+            }
+        })
+        .detach();
+    });
 }
 
 /// What a card shows: its content brings its own controls and keeps the card open across work
@@ -713,6 +728,7 @@ pub fn open_card(
         guard: None,
         typing: false,
     });
+    keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));
     window.focus(&opts.focus, cx);

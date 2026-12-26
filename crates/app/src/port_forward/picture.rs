@@ -412,10 +412,13 @@ fn tunnel(p: &Picture, look: Look, t: &ChromeTheme, cx: &App) -> Div {
     let (mut left, mut right) = (half(), half());
     match p.scene.blocked {
         Some(Part::ServerTag) => {
-            let tip = "The server cannot reach this PC directly";
-            right = right.child(blocked(tip, false, look, t));
+            let tip = "Without the forward the server cannot reach this PC";
+            right = right.child(blocked(tip, false, t)).child(not_directly(t));
         }
-        Some(_) => left = left.child(blocked("Not reachable from here directly", true, look, t)),
+        Some(_) => {
+            let tip = "Without the forward this cannot be reached from here";
+            left = left.child(blocked(tip, true, t)).child(not_directly(t));
+        }
         None => {}
     }
     let above = 2;
@@ -432,17 +435,12 @@ fn tunnel(p: &Picture, look: Look, t: &ChromeTheme, cx: &App) -> Div {
         .child(pipe("pf-tunnel", look, p.scene.towards_pc, MID, t, cx))
 }
 
-/// The dashed line from a tag to the wall, ending in an ✕ there. It starts at the machine's icon,
-/// under the tag, which is drawn over it.
-fn blocked(tip: &'static str, from_left: bool, look: Look, t: &ChromeTheme) -> Tip {
-    let alpha = if look == Look::On { 0.3 } else { 0.7 };
-    let line = div()
-        .flex_1()
-        .h(px(2.0))
-        .border_t_2()
-        .border_dashed()
-        .border_color(hsla(t.danger.with_alpha(alpha)));
-    let cross = icons::icon(icons::CLOSE, 11.0).text_color(hsla(t.danger));
+/// The dashed line from a tag to the wall, ending in an ✕ there: the way that does not exist, in
+/// grey, as nothing failed. It starts at the machine's icon, under the tag, which is drawn over it.
+fn blocked(tip: &'static str, from_left: bool, t: &ChromeTheme) -> Tip {
+    let line =
+        div().flex_1().h(px(2.0)).border_t_2().border_dashed().border_color(hsla(t.text_faint));
+    let cross = icons::icon(icons::CLOSE, 11.0).text_color(hsla(t.text_dim));
     let row = div().flex().items_center().gap(px(3.0)).size_full();
     let row = if from_left { row.child(line).child(cross) } else { row.child(cross).child(line) };
     Tip::new("pf-blocked", tip, row)
@@ -451,6 +449,27 @@ fn blocked(tip: &'static str, from_left: bool, look: Look, t: &ChromeTheme) -> T
         .h(px(12.0))
         .left(px(if from_left { 0.0 } else { 3.0 }))
         .right(px(if from_left { 3.0 } else { 0.0 }))
+}
+
+/// What the dashed line is, over it. In a way too narrow for the words they wrap under the strip's
+/// end, out of sight.
+fn not_directly(t: &ChromeTheme) -> Div {
+    div()
+        .absolute()
+        .top(px(TAG_MID - 6.0 - LABEL_H))
+        .left_0()
+        .right_0()
+        .h(px(LABEL_H))
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .whitespace_nowrap()
+        .text_size(px(tokens::UI_FONT_XS))
+        .line_height(px(LABEL_H))
+        .text_color(hsla(t.text_dim))
+        .child(div().w(px(1.0)).h(px(LABEL_H)))
+        .child("not directly")
 }
 
 /// The wall: `above` rows of bricks, the hole the tunnel goes through, `below` rows; over it the

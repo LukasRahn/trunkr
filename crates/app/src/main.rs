@@ -15,6 +15,7 @@ mod find_bar;
 mod gallery;
 mod git_panel;
 mod global_key;
+mod helpers;
 mod holders;
 mod icons;
 mod launch;

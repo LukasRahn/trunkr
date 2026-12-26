@@ -9,31 +9,26 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::theme_file;
 use trunkr_core::theme_history::{Entry, Kind};
-use trunkr_ui::{
-    Align, Button, MenuFamily, MenuItem, Pressed, Size, Tip, menu_anchor, open_dropdown,
-};
+use trunkr_ui::{Align, Button, MenuFamily, MenuItem, Pressed, Size, menu_anchor, open_dropdown};
 
 use super::{Cat, page_failed};
 use crate::theme_files::{self, ThemeFiles};
 use crate::theme_history::{self as history, Gone};
 
-/// The History button beside the Theme select, its menu hanging off it; disabled while there is
-/// nothing to go back to.
-pub(super) fn history_button(cx: &App) -> AnyElement {
-    let empty = history_items(cx).is_empty();
-    let button = Button::new("set-theme-history", "History")
-        .size(Size::Compact)
-        .disabled(empty)
-        .on_press(|_: &Pressed, window, cx| {
+/// The History button beside the Theme select, its menu hanging off it; only while there is
+/// something to go back to.
+pub(super) fn history_button(cx: &App) -> Option<AnyElement> {
+    if history_items(cx).is_empty() {
+        return None;
+    }
+    let button = Button::new("set-theme-history", "History").size(Size::Compact).on_press(
+        |_: &Pressed, window, cx| {
             let (at, items) = (window.mouse_position(), history_items(cx));
             open_dropdown(window, cx, MenuFamily::Floating, at, items);
-        });
+        },
+    );
     let button = div().relative().child(button).child(menu_anchor(Align::Left));
-    if empty {
-        Tip::new("set-theme-history-tip", "No earlier versions yet", button).into_any_element()
-    } else {
-        button.into_any_element()
-    }
+    Some(button.into_any_element())
 }
 
 /// The versions of the theme file in use, newest first and the newest checked, then "Deleted"

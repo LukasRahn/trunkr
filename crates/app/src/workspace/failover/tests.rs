@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use trunkr_core::layout::{Dir, Tabs};
+use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::theme_file::Palette;
 use trunkr_pulse::memory::mangle_project_dir;
@@ -188,7 +189,7 @@ fn the_accounts_are_those_of_the_agent_in_the_pane(cx: &mut TestAppContext) {
         let names = names.iter().chain(&["Agent settings"]).map(|n| (*n).to_owned());
         (names.collect::<Vec<_>>(), Some(current.to_owned()))
     };
-    let claudes = list(&["System", "Work", "Play"], "System");
+    let claudes = list(&[OWN_LOGIN, "Work", "Play"], OWN_LOGIN);
     assert_eq!(accounts(&view, 1, cx), claudes);
     assert_eq!(accounts(&view, 2, cx), claudes, "no agent in it: Claude Code's");
     let set = |account: Option<&str>, info: Option<PulseInfo>, cx: &mut Cx| {
@@ -203,10 +204,10 @@ fn the_accounts_are_those_of_the_agent_in_the_pane(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     set(Some("s"), None, cx);
-    assert_eq!(accounts(&view, 2, cx), list(&["System", "Shop"], "Shop"), "its account's agent");
+    assert_eq!(accounts(&view, 2, cx), list(&[OWN_LOGIN, "Shop"], "Shop"), "its account's agent");
     let codex = PulseInfo { agent: Agent::Codex, ..PulseInfo::default() };
     set(Some("w"), Some(codex), cx);
-    assert_eq!(accounts(&view, 2, cx), list(&["System", "Shop"], "System"), "Codex runs in it");
+    assert_eq!(accounts(&view, 2, cx), list(&[OWN_LOGIN, "Shop"], OWN_LOGIN), "Codex runs in it");
     set(Some("s"), Some(claude_in(SID)), cx);
     assert_eq!(accounts(&view, 2, cx), claudes, "Claude Code runs in it");
     // An agent that has one login for all.
@@ -233,7 +234,7 @@ fn a_picked_account_goes_on_with_the_conversation(cx: &mut TestAppContext) {
             ws.panes.get_mut(&1).unwrap().launch.start_command = Some("claude --model opus".into());
         })
     });
-    pick(&view, 1, "System", cx);
+    pick(&view, 1, OWN_LOGIN, cx);
     assert_eq!(dialogs(cx), 0, "the one it runs under");
     pick(&view, 1, "Work", cx);
     assert_eq!(dialogs(cx), 1);

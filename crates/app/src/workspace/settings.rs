@@ -43,7 +43,6 @@ mod help;
 mod keys;
 mod keystore;
 mod needs_you;
-mod own_tools;
 mod rows;
 mod search;
 mod ssh;
@@ -182,11 +181,11 @@ impl Cat {
     fn description(self) -> &'static str {
         match self {
             Cat::Terminal => "Shell, font, scrolling and the clipboard.",
-            Cat::Appearance => "Theme, size and motion.",
+            Cat::Appearance => "Theme, pane headers and motion.",
             Cat::Keys => "Shortcuts for panes and the app.",
             Cat::Agents => "Their accounts, what they may do, and how they reach you.",
             Cat::Tools => "What agents can ask Trunkr for.",
-            Cat::Servers => "SSH servers, groups of them, and port forwards.",
+            Cat::Servers => "Computers you reach over SSH, groups of them, and port forwards.",
             Cat::Account => "Your Trunkr account, Sync and Discord.",
             Cat::Help => "Version, updates and help.",
             Cat::Admin => "Accounts and invite codes.",
@@ -219,14 +218,16 @@ impl Cat {
 
 pub(super) enum SettingsEvent {
     Closed,
-    /// Updates & help's "Show": the panel closes and every release's notes come up.
-    WhatsNew,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.
     SignIn(agents::SignIn),
     /// Updates & help's "Restart & install": the panel closes and the restart is asked.
     RestartToUpdate,
     /// A search found the Library, which is a page of the window.
     Library,
+    /// A server's "Open terminal": a tab on it.
+    Server(super::OpenSsh),
+    /// Its "Add project there…", by its id.
+    ProjectOn(String),
 }
 
 pub(super) struct SettingsPanel {
@@ -247,10 +248,13 @@ pub(super) struct SettingsPanel {
     start_command: Entity<TextArea>,
     /// What `start_command` showed when the panel opened ([`crate::config::confirm_typed`]).
     shown_start: String,
-    /// The action whose row records a new chord, while one does.
+    /// The action whose row records a new chord, while one does, and why it took the last one not.
     recording: Option<KeyAction>,
     /// What had the keyboard before it: that row's shortcut.
     recording_from: Option<FocusHandle>,
+    refused: Option<String>,
+    /// The action that just lost its chord to another one.
+    emptied: Option<KeyAction>,
     /// The user's own shortcuts from before Reset all, for its Undo.
     chords_before: Option<Value>,
     /// Search (#581): the field on top of the nav, and the row a pick goes to once it is drawn.
@@ -366,6 +370,8 @@ impl SettingsPanel {
                 if this.theme_from != theme_rows(cx) {
                     this.themes_changed(cx);
                 }
+                // A file with a mistake is in no list: its folder's row says so.
+                cx.notify();
             }),
             // A recording row never outlives the window's focus: the next chord would bind unasked.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -402,6 +408,8 @@ impl SettingsPanel {
             shown_start,
             recording: None,
             recording_from: None,
+            refused: None,
+            emptied: None,
             chords_before: None,
             search,
             reveal: None,
@@ -484,7 +492,7 @@ impl SettingsPanel {
             (Cat::Agents, page) => page,
             _ => None,
         };
-        if cat == Cat::Appearance && self.gallery.is_none() && Flags::this_build().gallery {
+        if cat == Cat::Appearance && self.gallery.is_none() && crate::theme_gallery::is_open() {
             let workspace = self.workspace.clone();
             self.gallery = Some(cx.new(|cx| gallery_themes::GalleryThemes::new(workspace, cx)));
         }
@@ -786,7 +794,7 @@ impl SettingsPanel {
             .on_action(cx.listener(|this, e: &RecordKey, _, cx| {
                 if let Some(action) = KeyAction::from_id(&e.id) {
                     this.show_cat(Cat::Keys, cx);
-                    this.recording = Some(action);
+                    this.record(action);
                 }
             }))
     }
@@ -1074,9 +1082,8 @@ impl Workspace {
                 self.show_library(None, window, cx);
             }
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
-            SettingsEvent::WhatsNew => {
-                self.show_whats_new_action(&super::onboarding::ShowWhatsNew, window, cx);
-            }
+            SettingsEvent::Server(to) => self.open_ssh(to, window, cx),
+            SettingsEvent::ProjectOn(server) => self.add_project_on(Some(server), window, cx),
             SettingsEvent::RestartToUpdate => {
                 self.restart_to_update(&super::titlebar::RestartToUpdate, window, cx);
             }

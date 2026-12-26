@@ -68,6 +68,8 @@ pub(super) struct BranchList {
     /// The full name of the one checked out.
     here: Option<String>,
     lines: Vec<Line>,
+    /// Why what is typed makes no new branch, where another branch stands in its way.
+    clash: Option<String>,
     /// More match than are listed.
     more: usize,
     selected: Option<usize>,
@@ -85,6 +87,16 @@ fn in_order(branches: Vec<Branch>) -> Vec<Branch> {
     remote.retain(|far| !local.iter().any(|near| near.name == far.name));
     local.append(&mut remote);
     local
+}
+
+/// The local branch that stands in the way of a new one `name`: git keeps a branch as a file, so
+/// none can be called as the folder of another, or the other way round.
+fn clash<'a>(all: &'a [Branch], name: &str) -> Option<&'a str> {
+    let under = |name: &str, folder: &str| {
+        name.strip_prefix(folder).is_some_and(|rest| !folder.is_empty() && rest.starts_with('/'))
+    };
+    let mut local = all.iter().filter(|branch| branch.remote.is_none()).map(|b| b.name.as_str());
+    local.find(|other| under(other, name) || under(name, other))
 }
 
 /// The lines for what is typed, and how many more match: each word is in the name, or in the
@@ -105,7 +117,8 @@ fn lines(all: &[Branch], typed: &str) -> (Vec<Line>, usize) {
     found.truncate(MOST);
     let mut found: Vec<Line> = found.into_iter().map(Line::Branch).collect();
     let taken = all.iter().any(|branch| branch.name == name);
-    if !name.is_empty() && !taken && validate_branch_name(name).is_none() {
+    let free = !taken && clash(all, name).is_none();
+    if !name.is_empty() && free && validate_branch_name(name).is_none() {
         found.push(Line::New(name.to_owned()));
     }
     (found, more)
@@ -134,6 +147,7 @@ impl BranchList {
             all: in_order(branches.all),
             here: branches.here,
             lines: Vec::new(),
+            clash: None,
             more: 0,
             selected: None,
             scroll: ScrollHandle::new(),
@@ -151,6 +165,10 @@ impl BranchList {
         let typed = self.input.read(cx).text();
         (self.lines, self.more) = lines(&self.all, &typed);
         let name = typed.trim();
+        self.clash = clash(&self.all, name).map(|other| {
+            let (name, other) = (visible_name(name), visible_name(other));
+            format!("No new branch \u{201c}{name}\u{201d}: there is a \u{201c}{other}\u{201d}")
+        });
         let exact = |line: &Line| matches!(line, Line::Branch(at) if self.all[*at].name == name);
         // The one here is no choice, so Enter right away takes the next.
         let first = self.lines.iter().position(exact);
@@ -314,7 +332,7 @@ impl BranchList {
                 .child(text)
                 .into_any_element()
         };
-        if self.lines.is_empty() {
+        if self.lines.is_empty() && self.clash.is_none() {
             let typed = self.input.read(cx).text();
             // Why it is no name for a new one either.
             let why = validate_branch_name(typed.trim()).filter(|_| !typed.trim().is_empty());
@@ -335,6 +353,10 @@ impl BranchList {
         }
         if self.more > 0 {
             rows.push(note(format!("{} more. Type to find them", self.more)));
+        }
+        if let Some(clash) = self.clash.clone() {
+            let clash = div().debug_selector(|| "git-branch-clash".into()).child(note(clash));
+            rows.push(clash.into_any_element());
         }
         rows
     }
@@ -430,6 +452,17 @@ mod tests {
         // Enter takes the one typed in full, not a newer one with more to its name.
         let both = [branch("refs/heads/main-2", None), branch("refs/heads/main", None)];
         assert_eq!(lines(&both, "main").0, [Line::Branch(1), Line::Branch(0)]);
+        // git makes none beside one that is, or has, its folder.
+        assert_eq!(shown("feat"), [Line::Branch(0), Line::Branch(1)]);
+        assert_eq!(clash(&all, "feat"), Some("feat/login"));
+        assert_eq!(
+            (shown("feat/login/x"), clash(&all, "feat/login/x")),
+            (vec![], Some("feat/login"))
+        );
+        assert_eq!(
+            (clash(&all, "fea"), clash(&all, "feat/log"), clash(&all, "")),
+            (None, None, None)
+        );
         // One of a remote is followed, not made anew.
         assert_eq!(shown("feat/logout"), [Line::Branch(1)]);
     }

@@ -173,10 +173,30 @@ pub(in crate::workspace) fn more(
     Tip::new(id, "More", button).flex_none()
 }
 
-/// A label with its ⓘ, and its description under it.
+/// The line under a row's label. The search index's as it is; else what holds now, in the warning's
+/// colour where something is wrong, with why on hover.
+pub(in crate::workspace) struct Line {
+    text: SharedString,
+    wrong: bool,
+    why: Option<SharedString>,
+}
+
+impl From<&'static str> for Line {
+    fn from(text: &'static str) -> Self {
+        Line { text: text.into(), wrong: false, why: None }
+    }
+}
+
+impl Line {
+    pub(super) fn wrong(text: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
+        Line { text: text.into(), wrong: true, why: Some(why.into()) }
+    }
+}
+
+/// A label with its ⓘ, and its line under it.
 pub(super) fn label_block(
     label: &'static str,
-    desc: Option<&'static str>,
+    line: Option<impl Into<Line>>,
     info: Option<(&'static str, &'static str)>,
     t: &ChromeTheme,
 ) -> Div {
@@ -196,14 +216,19 @@ pub(super) fn label_block(
         .child(label)
         .children(tip);
     // Too narrow for it beside the control, the line ends in "…" and shows whole on hover (#960).
-    let line = desc.map(|desc| {
+    let line = line.map(Into::into).map(|Line { text, wrong, why }| {
+        let id = SharedString::from(format!("desc:{text}"));
+        let text = match why {
+            Some(why) => Tip::new(id, why, div().text_ellipsis().child(text)).into_any_element(),
+            None => trunkr_ui::cut_text(id, text).into_any_element(),
+        };
         div()
             .mt(px(2.0))
             .min_w(px(0.0))
             .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .debug_selector(move || format!("desc-{label}"))
-            .child(trunkr_ui::cut_text(SharedString::from(format!("desc:{desc}")), desc))
+            .text_color(hsla(if wrong { t.warning } else { t.text_dim }))
+            .debug_selector(move || format!("{}-{label}", if wrong { "wrong" } else { "desc" }))
+            .child(text)
     });
     div().min_w(px(0.0)).flex().flex_col().child(title).children(line)
 }
@@ -211,7 +236,7 @@ pub(super) fn label_block(
 /// `label` on the left, `ctrl` on the right.
 pub(in crate::workspace) fn row(
     label: &'static str,
-    desc: Option<&'static str>,
+    line: Option<impl Into<Line>>,
     info: Option<(&'static str, &'static str)>,
     ctrl: impl IntoElement,
     t: &ChromeTheme,
@@ -219,7 +244,7 @@ pub(in crate::workspace) fn row(
     row_box()
         .justify_between()
         .gap(px(tokens::SPACE_XL))
-        .child(label_block(label, desc, info, t))
+        .child(label_block(label, line, info, t))
         .child(
             div()
                 .flex_none()
@@ -241,8 +266,8 @@ pub(in crate::workspace) fn check(
     info: Option<&'static str>,
     toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> SwitchRow {
-    let toggle = Rc::new(toggle);
-    SwitchRow { id, on, title, sub, info, indent: false, disabled: false, beside: None, toggle }
+    let (toggle, line) = (Rc::new(toggle), sub.map(Into::into));
+    SwitchRow { id, on, title, line, info, indent: false, disabled: false, beside: None, toggle }
 }
 
 /// An indexed on/off row (#581): `check` with the index's words.
@@ -272,7 +297,7 @@ pub(in crate::workspace) fn irow(
 /// [`irow`] with `line` under its label in place of the index's.
 pub(super) fn irow_with(
     id: &'static str,
-    line: Option<&'static str>,
+    line: Option<impl Into<Line>>,
     ctrl: impl IntoElement,
     t: &ChromeTheme,
 ) -> AnyElement {
@@ -324,7 +349,7 @@ pub(in crate::workspace) struct SwitchRow {
     id: &'static str,
     on: bool,
     title: &'static str,
-    sub: Option<&'static str>,
+    line: Option<Line>,
     info: Option<&'static str>,
     indent: bool,
     disabled: bool,
@@ -342,6 +367,12 @@ impl SwitchRow {
 
     pub(in crate::workspace) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled |= disabled;
+        self
+    }
+
+    /// `line` in place of its own, where there is one.
+    pub(super) fn line(mut self, line: Option<Line>) -> Self {
+        self.line = line.or(self.line);
         self
     }
 
@@ -370,7 +401,7 @@ impl RenderOnce for SwitchRow {
             .when(!self.disabled, |d| {
                 d.cursor_pointer().on_click(move |_, window, cx| by_label(!on, window, cx))
             })
-            .child(label_block(self.title, self.sub, info, &t));
+            .child(label_block(self.title, self.line, info, &t));
         // `row`'s layout; only the text dims here, the switch greys itself out.
         let row = row_box()
             .justify_between()

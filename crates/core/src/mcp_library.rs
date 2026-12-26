@@ -1653,15 +1653,9 @@ pub fn parse_spawn(reply: &str) -> Option<Spawn> {
     Some(Spawn::Program { command, args, env, listed, folder })
 }
 
-/// What removing Trunkr's own tools costs, for the dialog that asks: each line one thing that
-/// stops working.
-pub const WITHOUT_TOOLS: [&str; 5] = [
-    "Agents can no longer open folders, files or pages in Trunkr.",
-    "No command in a new pane, no hand-off to a fresh agent.",
-    "No SSH commands or port forwards through your saved profiles.",
-    "Agents stop naming their panes.",
-    "Every agent started in Trunkr loses them, not just one.",
-];
+/// What switching the agent tools off costs, for the dialog that asks.
+pub const WITHOUT_TOOLS: &str = "Agents can then no longer open files, pages or panes in Trunkr, \
+    hand work over or use your servers.\nYou can switch them on again here.";
 
 #[cfg(test)]
 mod tests {

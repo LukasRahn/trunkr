@@ -72,11 +72,13 @@ impl SettingsPanel {
             if group == Group::App {
                 let way_back = trunkr_core::keybindings::way_back_chord(MAC);
                 let tabs = ["Ctrl+PageUp", "Ctrl+PageDown"];
-                let menu = "Or the menu key. Fixed";
+                let menu = "Or the menu key. It cannot be changed.";
+                let fixed = "It cannot be changed.";
+                let any = "Works from any theme. It cannot be changed.";
                 rows.extend([
-                    fixed_row("Previous and next tab", &tabs, "Fixed", t),
+                    fixed_row("Previous and next tab", &tabs, fixed, t),
                     fixed_row("Menu of the pane", &["Shift+F10"], menu, t),
-                    fixed_row("Back to default", &[way_back], "Graphite, from any theme. Fixed", t),
+                    fixed_row("Back to the Graphite theme", &[way_back], any, t),
                 ]);
             }
             page = page.child(heading(title, false, t)).child(card(rows, t));
@@ -134,9 +136,12 @@ impl SettingsPanel {
         let overridden = bindings.is_override(action);
         let caps = match bindings.chord(action) {
             _ if recording => {
-                div().italic().text_color(hsla(t.text_dim)).child("Press keys\u{2026}")
+                div().text_color(hsla(t.text_dim)).child("Press keys, Backspace for none")
             }
             Some(chord) => key_caps(chord, overridden, t),
+            None if self.emptied == Some(action) => {
+                div().text_color(hsla(t.warning)).child("No shortcut now")
+            }
             None => div().text_color(hsla(t.text_faint)).child("\u{2014}"),
         };
         let cell = div()
@@ -152,7 +157,7 @@ impl SettingsPanel {
             .when(recording, |d| d.border_1().border_color(hsla(t.ring())))
             .child(caps);
         let record = cx.listener(move |this, _: &Pressed, window, cx| {
-            this.recording = Some(action);
+            this.record(action);
             this.recording_from = window.focused(cx);
             // The keys come to the card itself, past every field's own keys.
             window.focus(&this.focus, cx);
@@ -169,6 +174,15 @@ impl SettingsPanel {
             KeyAction::BringToFront => crate::global_key::refused(cx),
             _ => None,
         };
+        let why = self.refused.clone().filter(|_| recording).map(|why| {
+            div()
+                .debug_selector(|| "set-key-why".into())
+                .pr(px(tokens::SPACE_SM))
+                .pb(px(tokens::SPACE_SM))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.warning))
+                .child(why)
+        });
         key_line(t)
             .child(
                 div()
@@ -192,7 +206,7 @@ impl SettingsPanel {
                             .child(why.says())
                     })),
             )
-            .child(cell)
+            .child(div().flex().flex_col().items_end().child(cell).children(why))
             .child(back_slot().children(back))
             .into_any_element()
     }
@@ -210,6 +224,11 @@ impl SettingsPanel {
         true
     }
 
+    /// `action`'s row waits for its keys.
+    pub(super) fn record(&mut self, action: KeyAction) {
+        (self.recording, self.refused, self.emptied) = (Some(action), None, None);
+    }
+
     /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the new
     /// shortcut, as `record_verdict` judges it.
     pub(super) fn record_key(
@@ -220,7 +239,7 @@ impl SettingsPanel {
     ) {
         let Some(action) = self.recording else { return };
         cx.stop_propagation();
-        self.problem.clear();
+        self.refused = None;
         let k = &e.keystroke;
         let m = &k.modifiers;
         let plain = !(m.control || m.alt || m.shift || m.platform);
@@ -242,27 +261,32 @@ impl SettingsPanel {
         match record_verdict(&chord, action, &bindings, MAC) {
             Verdict::Same => _ = self.end_recording(window, cx),
             // The row keeps recording, for another try.
-            Verdict::Refuse(why) => self.problem.set(refusal_text(why, &chord)),
+            Verdict::Refuse(why) => self.refused = Some(refusal_text(why, &chord)),
             Verdict::Ok => {
                 self.end_recording(window, cx);
                 edit_settings(cx, |s| set_binding(s, action, Some(&chord)));
             }
             Verdict::Conflict(holder) => {
                 self.end_recording(window, cx);
-                let body = format!("{chord} is {}. Use it here instead?", holder.def().name);
-                agree(window, cx, "Already used", body, "Use here", "Cancel", move |ok, _, cx| {
+                let title = format!("Use {chord} for {}?", action.def().name);
+                let holds = holder.def().name;
+                let body = format!("{holds} uses it now. It will have no shortcut then.");
+                let panel = cx.weak_entity();
+                agree(window, cx, title, body, "Use here", "Cancel", move |ok, _, cx| {
                     if ok {
                         edit_settings(cx, |s| {
                             set_binding(s, holder, None);
                             set_binding(s, action, Some(&chord));
                         });
+                        let _ = panel.update(cx, |panel, _| panel.emptied = Some(holder));
                     }
                 });
             }
             Verdict::Warn(warning) => {
                 self.end_recording(window, cx);
-                let body = warning_text(warning, &chord);
-                agree(window, cx, "Bind anyway?", body, "Bind", "Cancel", move |ok, _, cx| {
+                let title = format!("Use {chord}?");
+                let body = warning_text(warning);
+                agree(window, cx, title, body, "Use it", "Cancel", move |ok, _, cx| {
                     if ok {
                         edit_settings(cx, |s| set_binding(s, action, Some(&chord)));
                     }
@@ -333,7 +357,7 @@ fn key_caps(chord: &str, overridden: bool, t: &ChromeTheme) -> Div {
     })
 }
 
-/// Why a shortcut is refused: the page says it until the next key.
+/// Why a shortcut is refused: its row says it until the next key.
 fn refusal_text(why: Refusal, chord: &str) -> String {
     match why {
         Refusal::WinKey => "The Windows key belongs to the system.".into(),
@@ -342,20 +366,17 @@ fn refusal_text(why: Refusal, chord: &str) -> String {
         Refusal::NeedsModifier => "Needs a modifier (Ctrl or Alt), or an F-key.".into(),
         Refusal::System => format!("{chord} belongs to the system; Trunkr never sees it."),
         Refusal::Zoom => format!("{chord} is zoom, which cannot be changed."),
-        Refusal::WayBack => format!("{chord} is Back to default, which cannot be changed."),
+        Refusal::WayBack => format!("{chord} always goes back to the Graphite theme."),
     }
 }
 
-/// The warnings, which ask before binding.
-fn warning_text(warning: Warning, chord: &str) -> String {
+/// What a shortcut that works costs, asked before it is taken.
+fn warning_text(warning: Warning) -> &'static str {
     match warning {
-        Warning::AltGr => "Ctrl+Alt is AltGr on many keyboards, which types characters like @ \
-            and {. Bind it anyway?"
-            .into(),
-        Warning::ControlCode => format!(
-            "{chord} is a control code every terminal program reads (Ctrl+C stops a program). \
-             Bind it anyway? The shell will never see it again."
-        ),
+        Warning::AltGr => "On many keyboards it types a character, such as @ or {.",
+        Warning::ControlCode => {
+            "Programs in a terminal use it, as Ctrl+C to stop one. They will not get it then."
+        }
     }
 }
 

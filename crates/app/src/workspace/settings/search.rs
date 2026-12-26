@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, App, Context, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, App, Context, SharedString, Window, div, point, prelude::*, px};
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::address_unconfirmed;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
@@ -11,6 +11,7 @@ use trunkr_core::keybindings::{Group, actions_for};
 use trunkr_core::settings_index as index;
 use trunkr_ui::{HoverLook, hovering, hsla};
 
+use super::appearance::{ThemePick, theme_rows};
 use super::help::notices_file;
 use super::keys::MAC;
 use super::rows::Spots;
@@ -31,7 +32,8 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
         | "set-totp"
         | "set-account-logout"
         | "set-account-delete" => signed_in,
-        "set-keep-terminals" => crate::holders::of(cx).is_some(),
+        "set-keep-terminals" => super::terminal::keeps_terminals(cx),
+        "set-end-terminals" => crate::holders::of(cx).is_some(),
         "set-whats-new" => !trunkr_core::onboarding::CHANGELOG.is_empty(),
         "set-notices" => notices_file().is_some(),
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
@@ -80,11 +82,25 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
         }
         let place = match r.section {
             // The page's own name again would say nothing.
-            _ if cat.is_none() => "Servers, skills, plugins".to_owned(),
+            _ if cat.is_none() => "MCP servers, skills, plugins".to_owned(),
             "" => r.page.to_owned(),
             section => format!("{} \u{b7} {section}", r.page),
         };
         hits.push(Hit { cat, row: Some(r.id), label: r.label, place });
+    }
+    // A theme by its name, one of the user's files too.
+    let theme = |(name, _): &&(SharedString, ThemePick)| index::matches(query, &[name]);
+    let (themes, _) = theme_rows(cx);
+    if let Some((name, _)) = themes.iter().find(theme)
+        && !hits.iter().any(|hit| hit.row == Some("set-theme"))
+    {
+        let place = format!("Appearance \u{b7} {name}");
+        hits.push(Hit {
+            cat: Some(Cat::Appearance),
+            row: Some("set-theme"),
+            label: "Theme",
+            place,
+        });
     }
     if cats.contains(&Cat::Keys) {
         let keys = actions_for(MAC, crate::global_key::SUPPORTED)
