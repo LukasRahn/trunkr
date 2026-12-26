@@ -5293,29 +5293,50 @@ pub(super) mod tests {
         }
     }
 
-    /// The user is typing in a pane when the agent asks: their keys stay there and never answer.
+    /// The user is typing in a pane when the agent asks: their keys go to its program and never
+    /// answer. Once that has ended, Enter starts the pane again, and the question goes unanswered
+    /// with the agent that asked it.
     #[gpui::test]
     fn keys_meant_for_a_pane_never_answer(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).focus_handle().clone());
+        let (shell, runs) = Shell::silent("");
+        change(&view, cx, |ws, window, cx| {
+            ws.ssh_panes.clear();
+            ws.new_pane(1, shell, PaneLaunch::default(), window, cx);
+        });
+        let program = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+        let pane = cx.update(|_, cx| program.read(cx).focus_handle().clone());
         cx.update(|window, cx| window.focus(&pane, cx));
-        let cwd = here.path().to_path_buf();
-        send(
-            &view,
-            ToolRequest::RunInPane { pane: 1, command: "ls".into(), cwd, reply: noreply() },
-            cx,
-        );
-        std::thread::sleep(ASK_GUARD);
+        let asks = |cx: &mut VisualTestContext| {
+            let (reply, heard) = std::sync::mpsc::sync_channel(1);
+            let cwd = here.path().to_path_buf();
+            send(&view, ToolRequest::RunInPane { pane: 1, command: "ls".into(), cwd, reply }, cx);
+            std::thread::sleep(ASK_GUARD);
+            heard
+        };
+        let heard = asks(cx);
         cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| program.read(cx).take_sent()), "\t\r", "its program's keys");
         assert_eq!(cards(&view, cx), 1, "still asking");
+        assert!(heard.try_recv().is_err_and(|e| e == std::sync::mpsc::TryRecvError::Empty));
         assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), 1, "nothing ran");
         assert!(asking(&view, 1, cx));
         assert!(cx.update(|window, _| pane.is_focused(window)), "the keyboard stayed");
         // Answered with a click, the keyboard is still the pane's.
         click("No", cx);
         assert!(cx.update(|window, _| pane.is_focused(window)));
+
+        drop(runs);
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        let heard = asks(cx);
+        assert_eq!(cards(&view, cx), 1);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cards(&view, cx), 0, "what asked is gone");
+        assert!(heard.try_recv().is_err_and(|e| e == std::sync::mpsc::TryRecvError::Disconnected));
+        assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), 1, "nothing ran");
     }
 
     /// The shortcut leads to a card, whose keys then answer as a click does: not in the first
@@ -9108,15 +9129,10 @@ steps"
             assert!(entries.is_empty(), "sealed into the config: {entries:?}");
             let ws = view.read(cx);
             assert!(ws.panes.values().all(|p| p.held.is_none()), "held back at this start");
-            // Any later start (the workspace opened again, an SSH profile's init) asks for it.
+            // Any later start asks for it (the workspace opened again; the launcher's tests have
+            // an SSH profile's init).
             let again = PaneLaunch { start_command: Some(command.into()), ..PaneLaunch::default() };
             assert_eq!(ws.launcher.launch(9, &again).held.as_deref(), Some(command));
-            let profile = serde_json::json!({"id": "web", "name": "Web", "host": "web.lan",
-                "user": "root", "initCommand": command});
-            let ssh = serde_json::json!({"kind": "profile", "id": "web"});
-            let ssh = PaneLaunch { ssh: Some(ssh), ..PaneLaunch::default() };
-            let init = ws.launcher.launch_pane(9, &ssh, &PaneLaunch::default(), &[profile]);
-            assert_eq!(init.unwrap().held.as_deref(), Some(command), "typed after the login");
         });
     }
 
