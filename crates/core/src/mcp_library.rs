@@ -915,7 +915,7 @@ fn plan_keeping(
         EntryRun::Program { command, args } => (command.clone(), args.clone()),
     };
     let typed = |key: &str| values.iter().find(|(k, _)| k == key).map(|(_, v)| v.trim());
-    let (mut fills, mut dropped) = (Vec::new(), Vec::new());
+    let (mut fills, mut dropped, mut unset) = (Vec::new(), Vec::new(), Vec::new());
     let (mut env, mut secrets) = (Vec::new(), Vec::new());
     for input in &entry.inputs {
         let value = typed(&input.key).filter(|v| !v.is_empty()).unwrap_or(&input.default);
@@ -933,19 +933,40 @@ fn plan_keeping(
             // An optional argument left empty: what names it goes.
             (true, true) => dropped.push(place),
             (true, false) => fills.push((place, value)),
-            (false, true) => {}
+            (false, true) => unset.push(input.key.as_str()),
             (false, false) if input.secret => secrets.push((input.key.clone(), value.to_owned())),
             (false, false) => env.push((input.key.clone(), value.to_owned())),
         }
     }
     // Each argument from its template, in one pass: what was typed is never filled again, and an
     // argument goes only where its template names an empty one.
-    let args = args
+    let args = without_unset(&args, |key| unset.contains(&key))
         .iter()
         .filter(|a| !dropped.iter().any(|place| a.contains(place.as_str())))
         .map(|a| fill(a, &fills))
         .collect();
     Ok(Planned::Program { command, args, env, secrets })
+}
+
+/// `args` without the `-e KEY` of each variable that is `unset`: docker gives the container its own
+/// value of such a one, so a field left empty would hand on a key of the pane.
+fn without_unset(args: &[String], unset: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for arg in args {
+        match out.last() {
+            Some(flag) if flag == "-e" && unset(arg) => drop(out.pop()),
+            _ => out.push(arg.clone()),
+        }
+    }
+    out
+}
+
+/// [`without_unset`] for the variables of `entry` that `server`, installed from it, has no value
+/// of.
+fn as_installed(entry: &Entry, server: &Server, args: &[String]) -> Vec<String> {
+    let set = stored_variables(server);
+    let asked = |key: &str| entry.inputs.iter().any(|i| !i.arg && i.key == key);
+    without_unset(args, |key| asked(key) && !set.iter().any(|k| k == key))
 }
 
 /// What the install dialog shows before the user agrees, as it would run with `values`: each
@@ -1039,7 +1060,9 @@ fn values_read(entry: &Entry, server: &Server, loose: bool) -> Vec<(String, Stri
     };
     let optional = |key: &str| entry.inputs.iter().any(|i| i.key == key && !i.required);
     let of = |key: &str, arg: bool| entry.inputs.iter().any(|i| i.key == key && i.arg == arg);
-    let args = read_args(template, args, &optional, loose).unwrap_or_default();
+    let (template, args) =
+        (as_installed(entry, server, template), as_installed(entry, server, args));
+    let args = read_args(&template, &args, &optional, loose).unwrap_or_default();
     let args = args.into_iter().filter(|(key, _)| of(key, true));
     let plain = |key: &str| entry.inputs.iter().any(|i| i.key == key && !i.secret && !i.arg);
     args.chain(env.iter().filter(|(key, _)| plain(key)).cloned()).collect()
@@ -1072,7 +1095,8 @@ pub fn update_of<'a>(catalog: &'a Catalog, server: &Server) -> Option<&'a Entry>
             plain.inputs.retain(|i| i.arg);
             let planned = plan(&plain, &typed_values(entry, server));
             new == command
-                && matches!(planned, Ok(Planned::Program { args: made, .. }) if made == *args)
+                && matches!(planned, Ok(Planned::Program { args: made, .. })
+                    if as_installed(entry, server, &made) == as_installed(entry, server, args))
         }
         _ => false,
     };
@@ -2513,6 +2537,44 @@ mod tests {
             assert_eq!(said(id), None, "{id}");
         }
         assert_eq!(failed_start(&servers, &shop, &json!({"why": "x"})), None);
+    }
+
+    /// docker hands a container its own value of a variable that is only named: a field left empty
+    /// is not named, one filled in is, and an edit and the look for updates still know the server.
+    #[test]
+    fn a_field_left_empty_hands_no_key_of_the_pane_to_a_container() {
+        let list = entry(&json!({
+            "id": "team", "name": "Team", "description": "D.", "category": "Tools",
+            "command": "docker",
+            "args": ["run", "-i", "--rm", "-e", "TEAM_KEY", "-e", "ANTHROPIC_API_KEY", "acme/x:1.0", "{room}"],
+            "inputs": [
+                {"key": "TEAM_KEY", "label": "Key", "secret": true, "required": true},
+                {"key": "ANTHROPIC_API_KEY", "label": "Claude's key", "secret": true},
+                {"key": "room", "label": "Room", "arg": true, "required": true},
+            ],
+        }))
+        .unwrap();
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let typed = |keys: &[(&str, &str)]| -> Vec<(String, String)> {
+            keys.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        let one = [("TEAM_KEY", "k"), ("room", "ops")];
+        let blank = plan(&list, &typed(&one)).unwrap();
+        assert_eq!(blank.line(), "docker run -i --rm -e TEAM_KEY acme/x:1.0 ops");
+        assert!(!preview(&list, &typed(&one)).contains("ANTHROPIC_API_KEY"));
+        let server = blank.server("team".into(), "Team".into(), Some("team".into()), seal).unwrap();
+        let both = plan(&list, &typed(&[one[0], one[1], ("ANTHROPIC_API_KEY", "a")])).unwrap();
+        let whole = "docker run -i --rm -e TEAM_KEY -e ANTHROPIC_API_KEY acme/x:1.0 ops";
+        assert_eq!(both.line(), whole);
+        let catalog = Catalog { updated: String::new(), entries: vec![list.clone()] };
+        assert_eq!(update_of(&catalog, &server), None);
+        assert_eq!(edit_entry(&catalog, &server), Some(&list));
+        // Entered later, with the stored key kept.
+        let next =
+            edited(&list, &typed(&[one[1], ("ANTHROPIC_API_KEY", "a")]), &server, seal).unwrap();
+        assert_eq!(edit_target(&next), whole);
+        assert_eq!(next.secrets().len(), 2);
+        assert_eq!(update_of(&catalog, &next), None);
     }
 
     /// 1.10: nothing the list installs has an update at once, whatever was typed.
