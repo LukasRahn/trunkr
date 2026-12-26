@@ -823,16 +823,17 @@ impl Render for ProfileForm {
             .child(
                 div()
                     .mb(px(12.0))
-                    .child(div().mb(px(8.0)).child(options_label))
+                    // The mark is higher than a label's line: the field stays as near as the others'.
+                    .child(div().mt(px(-4.0)).mb(px(4.0)).child(options_label))
                     .child(self.options.clone()),
             )
-            .child(check(
+            .child(div().mb(px(12.0)).child(check(
                 "ssh-prof-keepalive",
                 self.keep_alive,
                 "Keep terminals running (tmux)",
                 Some("Needs tmux on the server. Reconnects and reattaches after a network drop."),
                 |f, on| f.keep_alive = on,
-            ));
+            )));
         let line = "No secure storage: a password cannot be kept";
         let password = div().child(self.password.clone()).children(super::keystore::under_field(
             self.keystore,

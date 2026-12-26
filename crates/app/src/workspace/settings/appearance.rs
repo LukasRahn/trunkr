@@ -71,6 +71,14 @@ fn group_of(pick: &ThemePick, cx: &App) -> usize {
     }
 }
 
+/// A theme's name below its group's heading, which says dark or light already. A file of the user's
+/// keeps the name they gave it.
+fn short(name: &SharedString, group: usize) -> SharedString {
+    let end = [" (dark)", " (light)"].get(group);
+    let cut = end.and_then(|end| name.strip_suffix(end));
+    cut.map_or_else(|| name.clone(), |cut| cut.to_owned().into())
+}
+
 /// What the theme files with a mistake are, for the row of their folder: how many, and on hover
 /// each with its reason.
 fn broken_files(cx: &App) -> Option<Line> {
@@ -102,7 +110,7 @@ impl SettingsPanel {
     /// The Theme select, its rows as [`theme_rows`] has them now.
     pub(super) fn theme_select(cx: &mut Context<Self>) -> (Entity<Select>, Subscription) {
         let (rows, at) = theme_rows(cx);
-        let labels = rows.iter().map(|(label, _)| label.clone()).collect();
+        let labels = rows.iter().map(|(label, pick)| short(label, group_of(pick, cx))).collect();
         let first = |group| rows.iter().position(|(_, pick)| group_of(pick, cx) == group);
         let headings = GROUPS.iter().enumerate();
         let headings = headings.filter_map(|(i, name)| Some((first(i)?, (*name).into()))).collect();

@@ -401,14 +401,16 @@ impl LibraryPage {
         let label = format!("Show {} from the MCP Registry", offers.len());
         let show = Button::new("library-registry-open", label)
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Text)
+            .fold(false)
             .on_press(cx.listener(|page, _, window, cx| {
                 page.registry_open = true;
                 // The button goes, and the keyboard is not to go with it.
                 window.focus(&page.search.focus_handle(cx), cx);
                 cx.notify();
             }));
-        Some(page.child(line().child(tagged("library-registry-open", show)).child(tip)))
+        let show = tagged("library-registry-open", show).ml(px(-8.0));
+        Some(page.child(line().child(show).child(tip)))
     }
 
     /// `offers` as cards, as many side by side as `width` holds.
