@@ -223,7 +223,8 @@ impl BrowserPane {
         self.picture_is(self.pick.count, None, cx);
     }
 
-    /// The picture of pick `count` is there, or will not be: the first word counts.
+    /// The picture of pick `count` is there, or will not be: the first word counts. The element is
+    /// framed on the page from now on, which the picture was not to show.
     pub(super) fn picture_is(
         &mut self,
         count: usize,
@@ -235,17 +236,30 @@ impl BrowserPane {
             && matches!(taken.picture, Picture::Pending)
         {
             taken.picture = picture.map_or(Picture::None, Picture::There);
+            self.tell_page("mark");
             cx.notify();
         }
+    }
+
+    /// Calls the page's side for `act`, whose answer nobody waits for.
+    fn tell_page(&self, act: &'static str) {
+        #[cfg(page)]
+        self.with_page(|page| page.run(&script(act), Box::new(|_| {})));
+        #[cfg(not(page))]
+        let _ = act;
     }
 
     /// Nobody can click in the page any more: a pick under way ends there and here.
     pub(super) fn drop_pick(&mut self) {
         if self.pick.waits() {
-            self.pick.stage = None;
-            #[cfg(page)]
-            self.with_page(|page| page.run(&script("end"), Box::new(|_| {})));
+            self.end_pick();
         }
+    }
+
+    /// The pick is over, and nothing of it stays on the page.
+    fn end_pick(&mut self) {
+        self.pick.stage = None;
+        self.tell_page("end");
     }
 
     /// The page a pick waits in went.
@@ -258,8 +272,7 @@ impl BrowserPane {
 
     /// The strip goes, and the page has the keys again.
     fn close_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drop_pick();
-        self.pick.stage = None;
+        self.end_pick();
         if self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
             self.keys_to_page(window, cx);
@@ -311,7 +324,7 @@ impl BrowserPane {
 
     /// The element is in the agent's prompt, which has the keys now.
     pub(crate) fn pick_is_added(&mut self, cx: &mut Context<Self>) {
-        self.pick.stage = None;
+        self.end_pick();
         cx.notify();
     }
 

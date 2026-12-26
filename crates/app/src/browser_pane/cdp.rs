@@ -690,6 +690,16 @@ mod tests {
             got(&real.box_of()),
             format!("{:?}", save.rect).replace(".0", "").replace(' ', "")
         );
+        // The frame it keeps lets a press through to the page, and goes with the pick.
+        real.run(&pick::script("mark"));
+        assert_eq!(real.run(none).as_deref(), Some("1"), "no frame round what was picked");
+        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            real.mouse(kind, 110.0, at);
+        }
+        assert_eq!(real.run(none).as_deref(), Some("click"), "the frame takes the press");
+        real.run("delete document.body.dataset.got; ''");
+        real.run(&pick::script("end"));
+        assert_eq!(real.run(none).as_deref(), Some("0"), "the frame stays");
         // Up to its parent, whose HTML has no secret and nothing that runs.
         let picked = real.pick();
         real.mouse("mouseMoved", 110.0, at);
