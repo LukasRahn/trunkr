@@ -235,7 +235,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let title = format!("Switch to “{}”?", self.account_label(account.as_deref()));
-        let body = format!("The pane restarts{goes}.");
+        let mut body = format!("The pane restarts{goes}.");
+        if let Some(ends) = self.ends_in(&[pane], cx).said() {
+            body = format!("{body} {ends}");
+        }
         self.ask_anew(pane, (title, body, "Switch".into()), window, cx, move |ws, window, cx| {
             ws.activate_unless_detached(pane, window, cx);
             ws.move_pane(pane, account, Say::Nothing, window, cx);

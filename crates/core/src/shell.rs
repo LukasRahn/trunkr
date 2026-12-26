@@ -575,14 +575,18 @@ pub fn shell_choices(
 }
 
 /// The question before a pane restarts with another shell (`shellSwitchConfirm`): title, body,
-/// confirm label. `kind` `None` is the default shell.
-pub fn shell_switch_confirm(kind: Option<&str>, windows: bool) -> (String, String, String) {
+/// confirm label. `kind` `None` is the one from Settings; `ends`: what stops with it, if anything.
+pub fn shell_switch_confirm(
+    kind: Option<&str>,
+    windows: bool,
+    ends: &str,
+) -> (String, String, String) {
     let name = match kind {
         Some(kind) => format!("\u{201c}{}\u{201d}", shell_label(kind, windows)),
         None => "the shell from Settings".into(),
     };
-    let body = format!("This terminal restarts with {name}.");
-    ("Switch shell".into(), body, "Restart terminal".into())
+    let body = format!("This restarts the terminal with {name}. {ends}");
+    ("Switch shell".into(), body.trim_end().into(), "Restart terminal".into())
 }
 
 #[cfg(test)]
@@ -591,11 +595,14 @@ mod tests {
 
     #[test]
     fn a_shell_switch_names_the_shell_or_the_default() {
-        let (title, body, ok) = shell_switch_confirm(Some("pwsh"), true);
+        let (title, body, ok) = shell_switch_confirm(Some("pwsh"), true, "npm run dev stops.");
         assert_eq!((&*title, &*ok), ("Switch shell", "Restart terminal"));
-        assert_eq!(body, "This terminal restarts with \u{201c}PowerShell 7 (pwsh)\u{201d}.");
-        let (_, body, _) = shell_switch_confirm(None, false);
-        assert_eq!(body, "This terminal restarts with the shell from Settings.");
+        assert_eq!(
+            body,
+            "This restarts the terminal with \u{201c}PowerShell 7 (pwsh)\u{201d}. npm run dev stops."
+        );
+        let (_, body, _) = shell_switch_confirm(None, false, "");
+        assert_eq!(body, "This restarts the terminal with the shell from Settings.");
     }
 
     #[test]

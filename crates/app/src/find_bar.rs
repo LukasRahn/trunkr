@@ -8,6 +8,7 @@ use gpui::{
     prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::find_text::count_label;
 use trunkr_ui::{IconButton, IconKind, TextField, Tip, hsla};
 
 use crate::icons;
@@ -63,31 +64,34 @@ fn note(field: &Entity<TextField>, over: Over) -> impl IntoElement + use<> {
 }
 
 /// Who shows it places it; in little room its field gives way. `steps`: whether the arrows have
-/// room. `count` is "2/7", empty while nothing is typed.
+/// room; they go nowhere while there is no more than one match. `count` is `query`'s: the match it
+/// stands on, and how many there are.
 pub(crate) fn find_bar(
     over: Over,
     field: Entity<TextField>,
-    count: Option<String>,
+    query: &str,
+    count: (Option<usize>, usize),
     steps: bool,
     t: &ChromeTheme,
     on: impl Fn(FindPress, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
     let id = if over == Over::Terminal { "find" } else { "file-find" };
-    let button = |n: usize, icon, tip: &'static str, press| {
+    let button = |n: usize, icon, tip: &'static str, press, acts: bool| {
         let on = on.clone();
         let button = IconButton::svg((id, n), IconKind::Header, icon)
+            .disabled(!acts)
             .on_press(move |_, window, cx| on(press, window, cx));
         Tip::new((id, n + 10), tip, button).flex_none()
     };
-    let count = count.map(|count| {
-        div()
-            .flex_none()
-            .min_w(px(32.0))
-            .whitespace_nowrap()
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
-            .child(count)
-    });
+    let (at, len) = count;
+    let label = count_label(query, at, len);
+    let count = div()
+        .flex_none()
+        .min_w(px(32.0))
+        .whitespace_nowrap()
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(t.text_dim))
+        .child(label);
     div()
         .id(id)
         .flex()
@@ -105,10 +109,11 @@ pub(crate) fn find_bar(
         .occlude()
         .child(note(&field, over))
         .child(div().w(px(220.0)).min_w(px(0.0)).mr(px(tokens::SPACE_XS)).child(field))
-        .children(count)
+        .child(count)
         .when(steps, |d| {
-            d.child(button(1, icons::CHEVRON_UP, "Previous (Shift+Enter)", FindPress::Previous))
-                .child(button(2, icons::CHEVRON, "Next (Enter)", FindPress::Next))
+            let (up, down) = (icons::CHEVRON_UP, icons::CHEVRON);
+            d.child(button(1, up, "Previous (Shift+Enter)", FindPress::Previous, len > 1))
+                .child(button(2, down, "Next (Enter)", FindPress::Next, len > 1))
         })
-        .child(button(3, icons::CLOSE, "Close (Esc)", FindPress::Close))
+        .child(button(3, icons::CLOSE, "Close (Esc)", FindPress::Close, true))
 }

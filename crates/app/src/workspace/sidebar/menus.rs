@@ -401,7 +401,7 @@ impl Workspace {
         let can_save = tab.is_some_and(|tab| !panes(&tab.tree).is_empty());
         let save = item("Save tab\u{2026}", on(Workspace::prompt_save_tab), cx);
         let mut items = vec![
-            item("Rename", on(Workspace::begin_rename_tab), cx),
+            item("Rename\u{2026}", on(Workspace::begin_rename_tab), cx),
             if can_save { save } else { save.disabled() },
         ];
         if self.addable_folder(pane).is_some() {
@@ -617,7 +617,10 @@ mod tests {
         let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
         let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
         let save = "Save tab\u{2026}";
-        assert_eq!(read(items.clone()), ["Rename", save, "Add as project", "--", "Close tab"]);
+        assert_eq!(
+            read(items.clone()),
+            ["Rename\u{2026}", save, "Add as project", "--", "Close tab"]
+        );
         pick(items, save, cx);
         cx.simulate_input("Solo");
         cx.simulate_keystrokes("enter");

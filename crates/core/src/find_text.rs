@@ -70,12 +70,13 @@ pub fn step(len: usize, current: Option<usize>, forward: bool) -> Option<usize> 
     })
 }
 
-/// The count beside the field: "2/5", "0/0" for none, nothing without a query.
+/// The count beside the field: "2/5", "None", nothing without a query.
 pub fn count_label(query: &str, current: Option<usize>, len: usize) -> String {
-    if query.is_empty() {
-        return String::new();
+    match (query, len) {
+        ("", _) => String::new(),
+        (_, 0) => "None".into(),
+        _ => format!("{}/{len}", current.map_or(0, |i| i + 1)),
     }
-    format!("{}/{len}", current.map_or(0, |i| i + 1))
 }
 
 #[cfg(test)]
@@ -114,7 +115,7 @@ mod tests {
         assert_eq!(step(3, None, false), Some(2));
         assert_eq!(step(0, Some(1), true), None);
         assert_eq!(count_label("a", Some(1), 3), "2/3");
-        assert_eq!(count_label("zz", None, 0), "0/0");
+        assert_eq!(count_label("zz", None, 0), "None");
         assert_eq!(count_label("", None, 0), "");
     }
 }

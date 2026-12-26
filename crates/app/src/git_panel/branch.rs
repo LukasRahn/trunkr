@@ -22,17 +22,13 @@ use trunkr_ui::{
 
 use super::branch_list::{BranchList, Pick};
 use super::changes::grouped;
-use super::history::scope_name;
 use super::remote::{why_not_force, why_not_pull, why_not_push};
 use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::servers::{self, Servers};
 use crate::workspace::onboarding::probe;
 use crate::workspace::side_panel::GitWhere;
-use crate::workspace::{branch_check, git_on, nav_button};
-
-/// What the choice of History's branches keeps beside the parts: its first letters.
-const SCOPE_LEAST: f32 = 56.0;
+use crate::workspace::{BUTTON, branch_check, git_on, nav_button};
 
 /// The branch, else the commit a detached HEAD is at.
 fn head(status: &RepoStatus) -> String {
@@ -148,9 +144,8 @@ impl GitPanel {
             .child(Tip::new("git-more-tip", "More", more).flex_none())
     }
 
-    /// The parts of the tab under the branch, and beside the history which commits it lists.
+    /// The parts of the tab under the branch.
     pub(super) fn render_parts(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let history = self.part == Part::History;
         // The changes carry their own counts.
         let count = open.changes.entries.len();
         let count = (self.part != Part::Changes && count > 0).then(|| grouped(count));
@@ -177,36 +172,6 @@ impl GitPanel {
         };
         let faint = |text: String| div().text_color(hsla(t.text_faint)).child(text);
         let changes = part("git-part-changes", "Changes", Part::Changes).children(count.map(faint));
-        let scope = history.then(|| {
-            let name = scope_name(self.history.read(cx).scope());
-            let scope = div()
-                .id("git-history-scope")
-                .debug_selector(|| "git-history-scope".into())
-                .relative()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_XS))
-                .h(px(24.0))
-                .px(px(tokens::SPACE_SM))
-                .rounded(rpx(tokens::RADIUS_XS))
-                .cursor_pointer()
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.bg(hsla(t.hover)))
-                .child(cut_text("git-history-scope-name", name))
-                .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
-                .child(menu_anchor(Align::Right))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                        let at = e.position;
-                        this.history.update(cx, |history, cx| history.scope_menu(at, window, cx));
-                    }),
-                );
-            // What the parts leave it; a line of its own only in a very narrow panel.
-            let rest = div().flex().flex_1().flex_basis(px(SCOPE_LEAST)).min_w(px(0.0));
-            rest.justify_end().child(scope)
-        });
         div()
             .flex()
             .flex_none()
@@ -214,15 +179,15 @@ impl GitPanel {
             .items_center()
             .gap(px(tokens::SPACE_XS))
             .px(px(tokens::SPACE_XS))
-            .pb(px(tokens::SPACE_XS))
+            .pb(px(tokens::SPACE_MD))
             .text_size(px(tokens::UI_FONT_XS))
             .child(changes)
             .child(part("git-part-history", "History", Part::History))
             .child(part("git-part-pull", "Pull request", Part::PullRequest))
-            .children(scope)
     }
 
-    /// ⟳: what is new at the remote. Without one it looks at the files again.
+    /// ⟳: what is new at the remote and of the pull request. Without a remote it looks at the files
+    /// again.
     fn render_fetch(
         &self,
         open: &Open,
@@ -230,6 +195,13 @@ impl GitPanel {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Tip {
+        // GitHub may take longer than the fetch, which has a ring of its own.
+        let asks = self.part == Part::PullRequest && self.pulls.read(cx).is_asked();
+        if asks && self.job().is_none_or(|job| job.shows != Shows::Line) {
+            let ring = motion::spinner("git-asks", 14.0, hsla(t.text_dim), cx);
+            let room = div().flex().items_center().justify_center().size(px(BUTTON));
+            return Tip::new("git-fetch-tip", "Asking GitHub", room.child(ring)).flex_none();
+        }
         let remote = open.standing.has_remote();
         let button =
             nav_button("git-fetch", icons::RELOAD, t)
@@ -239,8 +211,8 @@ impl GitPanel {
                 }));
         let tip = match fetched {
             _ if !remote => "Refresh".to_owned(),
-            Some(age) => format!("Fetch \u{b7} last {age}"),
-            None => "Fetch".into(),
+            Some(age) => format!("Refresh \u{b7} last {age}"),
+            None => "Refresh".into(),
         };
         Tip::new("git-fetch-tip", tip, button).flex_none()
     }

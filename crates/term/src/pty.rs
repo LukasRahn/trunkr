@@ -519,6 +519,8 @@ pub struct Terminal {
     search_text: Mutex<Option<String>>,
     /// The last text Ctrl+F found nothing for, while nothing came since (#863).
     missed: Mutex<Option<search::Missed>>,
+    /// Where the matches of the last text it did find are.
+    counted: Mutex<Option<search::Counted>>,
     /// An ssh pane's guards (stored password, init lines) while they are armed.
     guard: Ending,
     /// A [`Terminal::pending`]'s: what the user typed, kept for its program.
@@ -603,6 +605,7 @@ impl Terminal {
             last_mouse: Mutex::new(None),
             search_text: Mutex::new(None),
             missed: Mutex::new(None),
+            counted: Mutex::new(None),
             guard: Ending(None),
             typed: Some(Mutex::new(typed)),
             #[cfg(feature = "test-support")]
@@ -749,6 +752,7 @@ impl Terminal {
             last_mouse: Mutex::new(None),
             search_text: Mutex::new(None),
             missed: Mutex::new(None),
+            counted: Mutex::new(None),
             guard,
             typed: None,
             #[cfg(feature = "test-support")]
@@ -1010,8 +1014,8 @@ impl Terminal {
 
     /// Ctrl+F: finds `text` after (`backwards`: before) the selection, selects it and scrolls it
     /// into view; every match on screen is marked from now on. `same`: the selection was found
-    /// for this same text (Enter again), else the text changed (typing).
-    pub fn search(&self, text: &str, backwards: bool, same: bool) {
+    /// for this same text (Enter again), else the text changed (typing). Returns where it stands.
+    pub fn search(&self, text: &str, backwards: bool, same: bool) -> search::Stand {
         *self.search_text.lock().unwrap() = (!text.is_empty()).then(|| text.to_owned());
         let mut term = self.term.lock();
         let changes = self.shared.changes.load(Ordering::Relaxed);
@@ -1039,14 +1043,22 @@ impl Terminal {
                 let want = search::offset_to_show(&term, &m) as i32;
                 let now = term.grid().display_offset() as i32;
                 term.scroll_display(Scroll::Delta(want - now));
+                let mut counted = self.counted.lock().unwrap();
+                let known = counted.take().filter(|c| c.covers(text, changes));
+                let known = known.unwrap_or_else(|| search::Counted::new(&term, text, changes));
+                counted.insert(known).stand(&m)
             }
-            None => term.selection = None,
+            None => {
+                term.selection = None;
+                (None, 0)
+            }
         }
     }
 
     /// The search bar closed: no marks, no selected match.
     pub fn end_search(&self) {
         *self.search_text.lock().unwrap() = None;
+        *self.counted.lock().unwrap() = None;
         self.term.lock().selection = None;
     }
 

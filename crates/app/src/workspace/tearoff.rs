@@ -1080,8 +1080,8 @@ pub(super) mod tests {
             // The shell runs in this checkout, and git may have told of it already.
             .filter(|(label, _)| label != "Git")
             .collect();
-        let want = ["Bring back to the tab", "Copy path", "Connection", "Close pane"]
-            .map(|row| (row.to_string(), None));
+        let want = ["Bring back to the tab", "Colour", "Copy path", "Connection", "Close pane"];
+        let want = want.map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }
 

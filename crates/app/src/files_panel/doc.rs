@@ -1,4 +1,4 @@
-//! The open file as a document over the panes: a head with the unsaved dot, the path, rename, Save
+//! The open file as a document over the panes: a head with the unsaved dot, the path, its menu, Save
 //! and close, and the text with its syntax colours. Its line breaks are the file's own only on
 //! disk: the editor holds `\n` and a save puts back the terminator the read found (#504). A save
 //! names the version it replaces and is refused when the file changed since (#503); the conflict
@@ -8,8 +8,8 @@ use std::ops::Range;
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
-    HighlightStyle, KeyBinding, SharedString, Subscription, Window, actions, div, prelude::*, px,
-    relative,
+    HighlightStyle, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    Subscription, Window, actions, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
@@ -23,8 +23,8 @@ use trunkr_core::theme_file::Palette;
 use trunkr_core::workspace_files::{BOM, FileError, FileText};
 use trunkr_sftp::Files;
 use trunkr_ui::{
-    FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField, TextFieldEvent,
-    TextFieldOptions, TextInput, Tip, chrome, hsla,
+    Align, FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField,
+    TextFieldEvent, TextFieldOptions, TextInput, Tip, chrome, hsla, menu_anchor,
 };
 
 use crate::doc_head::{DocHead, EDGE, save_button};
@@ -32,6 +32,7 @@ use crate::editor_dialogs::{Conflict, ask_over};
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::icons;
 use crate::theme::ActiveTheme;
+use crate::workspace::nav_button;
 
 actions!(files, [Save, CloseFile, InsertTab, FindInFile, CloseFind, FindPrev]);
 
@@ -69,8 +70,10 @@ struct FindBar {
 
 /// What the head's buttons and keys ask of the panel.
 pub enum DocOut {
-    /// ✎: change the open file's path.
+    /// A double-click on its name: change the open file's path.
     Rename,
+    /// "…", pressed there: what can be done with the file.
+    Menu(Point<Pixels>),
     /// ✕ or Esc: close it, asking first about unsaved changes.
     Close,
 }
@@ -102,8 +105,7 @@ type Written = Result<(), FileError>;
 type AfterSave = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub struct FileDoc {
-    /// The document itself, which takes the keys when it comes in front: not the caret, so keys
-    /// typed blind change nothing.
+    /// The document itself: a click beside the text leaves the keys here.
     focus: FocusHandle,
     input: Entity<TextInput>,
     open: Option<Open>,
@@ -154,8 +156,9 @@ impl FileDoc {
         }
     }
 
-    pub fn focus(&self) -> FocusHandle {
-        self.focus.clone()
+    /// Where the keys go when the file comes in front: to the caret, so that typing edits it.
+    pub fn focus(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
     }
 
     pub fn path(&self) -> Option<&str> {
@@ -214,6 +217,18 @@ impl FileDoc {
             }
             cx.notify();
         }
+    }
+
+    /// Back to the text as last read or saved: the user does not want what was typed since.
+    pub fn drop_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        open.cut_off = None;
+        let saved = open.saved.clone();
+        self.after_save = None;
+        self.problem.clear();
+        self.input.update(cx, |input, cx| input.set_text_keep_caret(&saved, cx));
+        self.dirty = false;
+        self.colour(cx);
     }
 
     /// Types `text` at the caret, as a key press would.
@@ -618,7 +633,7 @@ impl FileDoc {
 
     fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let bar = self.find.as_ref()?;
-        let count = find_text::count_label(&bar.query, bar.current, bar.matches.len());
+        let count = (bar.current, bar.matches.len());
         let this = cx.weak_entity();
         let pressed = move |press, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -632,7 +647,7 @@ impl FileDoc {
                 this.step_find(press == FindPress::Next, cx);
             });
         };
-        let bar = find_bar(Over::Document, bar.field.clone(), Some(count), true, t, pressed);
+        let bar = find_bar(Over::Document, bar.field.clone(), &bar.query, count, true, t, pressed);
         let bar = bar.debug_selector(|| "file-find".into()).key_context(FIND_CONTEXT);
         // The room it has: never past the file's left edge.
         let room = div()
@@ -693,9 +708,22 @@ impl Render for FileDoc {
             Some((folder, name)) => (Some(folder.to_owned().into()), name.to_owned()),
             None => (None, path),
         };
-        let head = DocHead { id: "file-head", name: name.into(), place: folder, dirty: self.dirty };
-        let rename = IconButton::svg("file-rename", IconKind::Header, icons::PENCIL)
-            .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(DocOut::Rename)));
+        let this = cx.weak_entity();
+        let rename = move |_: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |_, cx| cx.emit(DocOut::Rename));
+        };
+        let head = DocHead {
+            id: "file-head",
+            name: name.into(),
+            place: folder,
+            dirty: self.dirty,
+            on_name_twice: Some(Box::new(rename)),
+        };
+        let more = nav_button("file-more", icons::MORE, &t).child(menu_anchor(Align::Right));
+        let more = more.debug_selector(|| "file-more".into()).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, e: &MouseDownEvent, _, cx| cx.emit(DocOut::Menu(e.position))),
+        );
         let close = IconButton::close("file-close", IconKind::Header)
             .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(DocOut::Close)));
         let save = save_button("file-save", self.dirty).on_press(cx.listener(
@@ -708,8 +736,8 @@ impl Render for FileDoc {
         let head = head.draw(
             &t,
             [
-                Tip::new("file-rename-tip", "Rename or move", rename).into_any_element(),
                 Tip::new("file-save-tip", "Save (Ctrl+S)", save).into_any_element(),
+                Tip::new("file-more-tip", "More", more).into_any_element(),
                 Tip::new("file-close-tip", "Close (Esc)", close).into_any_element(),
             ],
         );
@@ -782,7 +810,7 @@ mod doc_tests {
             window.activate_window();
             doc.update(cx, |d, cx| {
                 d.show(dir.path().to_owned(), "a.txt".into(), file, cx);
-                window.focus(&d.focus(), cx);
+                window.focus(&d.focus(cx), cx);
             });
         });
         draw(cx);

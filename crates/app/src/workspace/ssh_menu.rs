@@ -137,6 +137,16 @@ impl Workspace {
         items
     }
 
+    /// What a restart of pane `pane` ends, by name: "npm run dev stops."; `None` where nothing runs.
+    fn restart_ends(&self, pane: PaneId, cx: &Context<Self>) -> Option<String> {
+        let agent = self.agent_of(pane, cx).map(|agent| agent.name.to_owned());
+        let command = || self.panes.get(&pane)?.view.read(cx).command().map(String::from);
+        match agent.or_else(command) {
+            Some(what) => Some(format!("{what} stops.")),
+            None => self.loses(pane, cx).then(|| "What runs in it stops.".into()),
+        }
+    }
+
     /// A pick of another shell (`switchPaneShell`): nothing for the one the pane has; else, once
     /// confirmed, the pane restarts with it.
     fn ask_shell(
@@ -149,7 +159,8 @@ impl Workspace {
         if self.panes.get(&pane).is_none_or(|p| p.launch.shell == kind) {
             return;
         }
-        let asked = shell_switch_confirm(kind.as_deref(), cfg!(windows));
+        let ends = self.restart_ends(pane, cx).unwrap_or_default();
+        let asked = shell_switch_confirm(kind.as_deref(), cfg!(windows), &ends);
         self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
             ws.switch_shell(pane, kind, window, cx)
         });
@@ -210,7 +221,9 @@ impl Workspace {
     ) {
         let Some(p) = self.panes.get(&pane) else { return };
         let own = p.launch.start_command.clone();
-        let asked = switch_confirm(target.as_ref().map(|_| name.as_str()), own.as_deref());
+        let ends = self.restart_ends(pane, cx).unwrap_or_default();
+        let to = target.as_ref().map(|_| name.as_str());
+        let asked = switch_confirm(to, own.as_deref(), &ends);
         self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
             ws.switch_target(pane, target, window, cx)
         });

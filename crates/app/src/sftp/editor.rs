@@ -20,7 +20,7 @@ use trunkr_ui::{
 
 use super::Place;
 use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, ask_discard, ask_over, unreadable};
+use crate::editor_dialogs::{Conflict, Leave, ask_over, ask_save, unreadable};
 use crate::files_panel::doc::{highlights, mixed_eol_line};
 use crate::theme::ActiveTheme;
 
@@ -57,6 +57,8 @@ pub struct Editor {
     cut_off: Option<String>,
     dirty: bool,
     saving: bool,
+    /// Runs once the text as it is then is saved; a save that does not go through drops it.
+    after_save: Option<AfterSave>,
     /// What the last save or reload failed at, under the head until the next one.
     problem: Problem,
     focus: FocusHandle,
@@ -64,6 +66,8 @@ pub struct Editor {
     _input: Subscription,
     _theme: Subscription,
 }
+
+type AfterSave = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 impl EventEmitter<Closed> for Editor {}
 
@@ -96,6 +100,7 @@ impl Editor {
             cut_off: None,
             dirty: false,
             saving: false,
+            after_save: None,
             problem: Problem::default(),
             focus: cx.focus_handle(),
             _task: None,
@@ -181,10 +186,20 @@ impl Editor {
                         this.saved = text.clone();
                         this.cut_off = None;
                         this.dirty = this.input.read(cx).text() != text;
+                        match this.after_save.take_if(|_| !this.dirty) {
+                            Some(next) => window.defer(cx, next),
+                            // Typed while it wrote: that is saved too.
+                            None if this.after_save.is_some() => this.save(None, window, cx),
+                            None => {}
+                        }
                     }
                     Saved::Conflict => this.ask_conflict(window, cx),
-                    Saved::Refused(message) => this.failed(visible_name(&message), cx),
+                    Saved::Refused(message) => {
+                        this.after_save = None;
+                        this.failed(visible_name(&message), cx);
+                    }
                     Saved::CutOff(message) => {
+                        this.after_save = None;
                         (this.cut_off, this.dirty) = (Some(content), true);
                         this.failed(visible_name(&message), cx);
                     }
@@ -207,8 +222,11 @@ impl Editor {
         let cut_off = self.cut_off.is_some();
         ask_over(&self.name(), cut_off, window, cx, move |pick, window, cx| {
             let _ = this.update(cx, |e, cx| match pick {
-                Conflict::Reload => e.load(window, cx),
-                Conflict::Cancel => {}
+                Conflict::Reload => {
+                    e.after_save = None;
+                    e.load(window, cx);
+                }
+                Conflict::Cancel => e.after_save = None,
                 Conflict::Overwrite => e.save(Some(SaveExpect::Overwrite), window, cx),
             });
         });
@@ -235,12 +253,34 @@ impl Editor {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        self.leave(window, cx, move |_, cx| {
+            let _ = this.update(cx, |e, cx| e.close_now(cx));
+        });
+    }
+
+    /// Runs `then` once the unsaved changes are out of the way, after this update: at once without
+    /// any, else after the question; not at all where the user stays, or a save does not go through.
+    pub(super) fn leave(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
         if !self.dirty {
-            return self.close_now(cx);
+            return window.defer(cx, then);
         }
         let this = cx.weak_entity();
-        ask_discard(&self.name(), window, cx, move |_, cx| {
-            let _ = this.update(cx, |e, cx| e.close_now(cx));
+        ask_save(&self.name(), window, cx, move |choice, window, cx| {
+            let _ = this.update(cx, |e, cx| match choice {
+                Leave::Stay => window.focus(&e.input.focus_handle(cx), cx),
+                Leave::DontSave => window.defer(cx, then),
+                Leave::Save => {
+                    e.after_save = Some(Box::new(then));
+                    // One on its way runs it when it lands.
+                    e.save(None, window, cx);
+                }
+            });
         });
     }
 
@@ -283,6 +323,7 @@ impl Render for Editor {
             name: self.name().into(),
             place: Some(format!("{} \u{b7} {folder}", self.place.label).into()),
             dirty: self.dirty,
+            on_name_twice: None,
         };
         let bar = head
             .draw(

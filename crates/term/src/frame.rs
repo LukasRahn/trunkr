@@ -88,7 +88,8 @@ pub fn frame<T: EventListener>(term: &Term<T>, theme: &Theme) -> Frame {
 }
 
 /// [`frame`], with the cells of `marks` (search matches, in reading order as
-/// [`crate::search::visible`] gives them) on the theme's match colour.
+/// [`crate::search::visible`] gives them) on the theme's match colour, and the one that is selected,
+/// where the search stands, on its strongest.
 pub fn frame_with<T: EventListener>(term: &Term<T>, theme: &Theme, marks: &[Match]) -> Frame {
     // The last cell's look: neighbours mostly share theirs, and the contrast is costly.
     let mut last: Option<(Look, (Style, Option<Rgb>))> = None;
@@ -97,6 +98,10 @@ pub fn frame_with<T: EventListener>(term: &Term<T>, theme: &Theme, marks: &[Matc
     let colors = content.colors;
     let mut rows: Vec<RowBuilder> =
         (0..term.screen_lines()).map(|_| RowBuilder::default()).collect();
+    let stands = |m: &Match| {
+        content.selection.is_some_and(|s| !s.is_block && (s.start, s.end) == (m.start, m.end))
+    };
+    let on_match = marks.iter().any(stands);
     let mut marks = marks.iter().peekable();
 
     for indexed in content.display_iter {
@@ -117,7 +122,10 @@ pub fn frame_with<T: EventListener>(term: &Term<T>, theme: &Theme, marks: &[Matc
         }
         let selected = content.selection.is_some_and(|s| s.contains(indexed.point));
         let marked = marks.peek().is_some_and(|m| m.start <= indexed.point);
-        let mark = marked.then_some(theme.search.matched);
+        let (selected, mark) = match selected && on_match {
+            true => (false, Some(theme.search.active_match)),
+            false => (selected, marked.then_some(theme.search.matched)),
+        };
         let glyph_is_background = treat_glyph_as_background_color(u32::from(cell.c));
         let look = (cell.fg, cell.bg, cell.flags, glyph_is_background, selected, mark);
         let (style, background) = match last {
@@ -202,8 +210,8 @@ fn resolve(
     }
     let mut dim = flags.contains(Flags::DIM);
     let glyph_is_background = treat_glyph_as_background_color(u32::from(cell.c));
-    // A search match is a decoration under the selection: the selection (the found match)
-    // covers it, as in xterm's `CellColorResolver`.
+    // A search match is a decoration under the selection, which covers it, as in xterm's
+    // `CellColorResolver`.
     if !selected && let Some(mark) = mark {
         bg = Some(mark);
     }
@@ -647,9 +655,15 @@ mod tests {
             f.rows[0].backgrounds.iter().map(|s| (s.col, s.cells, s.color)).collect();
         assert_eq!(
             spans,
-            vec![(0, 2, GRAPHITE.search.matched), (3, 2, GRAPHITE.selection)],
-            "a match on the match colour, the found one in the selection's"
+            vec![(0, 2, GRAPHITE.search.matched), (3, 2, GRAPHITE.search.active_match)],
+            "the found match stands out from the others"
         );
+        // What the user selects is a selection, over a match too.
+        let mut selection = Selection::new(SelectionType::Simple, at(1), Side::Left);
+        selection.update(at(2), Side::Right);
+        term.selection = Some(selection);
+        let f = frame_with(&term, &GRAPHITE, &marks);
+        assert!(f.rows[0].backgrounds.iter().all(|s| s.color != GRAPHITE.search.active_match));
     }
 
     #[test]

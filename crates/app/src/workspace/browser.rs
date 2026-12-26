@@ -256,13 +256,14 @@ impl Workspace {
     }
 
     /// Where the cards lie that stay up for long: the messages (#394), the update card (#685),
-    /// the agents' questions. They take only their own part of a page. All the last frame's: a
-    /// card that moved asks for one more frame.
+    /// the agents' questions, the side panel while it has no room beside the panes. They take only
+    /// their own part of a page. All the last frame's: a card that moved asks for one more frame.
     fn cards_over(&self, cx: &App) -> Vec<Bounds<Pixels>> {
         let messages = !self.messages.stack.visible().is_empty();
         let messages = messages.then(|| self.messages.at.get());
         let asks = self.asks_at_panes().chain(self.asks_stack_at());
-        messages.into_iter().chain(self.update_notice_at(cx)).chain(asks).collect()
+        let cards = messages.into_iter().chain(self.update_notice_at(cx)).chain(asks);
+        cards.chain(self.side.over_at()).collect()
     }
 
     /// Where the page that has the keyboard lies, if one has it.
@@ -296,7 +297,11 @@ impl Workspace {
                     this.tabs.set_browser(id, state.clone());
                     cx.notify();
                 }
-                BrowserEvent::Activate => this.activate(id, window, cx),
+                BrowserEvent::Activate => {
+                    // The press was the page's: none of the window's own sees it.
+                    this.close_over(window, cx);
+                    this.activate(id, window, cx)
+                }
                 BrowserEvent::OpenTab { url, background } => {
                     this.open_browser_tab(url, *background, id, window, cx);
                 }

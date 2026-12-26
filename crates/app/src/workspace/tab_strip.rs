@@ -375,14 +375,14 @@ impl Workspace {
         };
         let window = match self.own_window(&docked) {
             Ok(pane) => item(
-                "Open in window",
+                "Move to new window",
                 Box::new(move |ws, window, cx| ws.tear_off(pane, at, window, cx)),
                 cx,
             ),
-            Err(why) => MenuItem::item("Open in window", |_, _| {}).disabled().tip(why),
+            Err(why) => MenuItem::item("Move to new window", |_, _| {}).disabled().tip(why),
         };
         let rename = item(
-            "Rename",
+            "Rename\u{2026}",
             Box::new(move |ws, window, cx| ws.rename_in_strip(pane, window, cx)),
             cx,
         );
@@ -610,8 +610,12 @@ mod tests {
             })
         };
         let want = |save: &str, window: bool| {
-            let rows =
-                [("Rename", true), (save, true), ("Open in window", window), ("Close tab", true)];
+            let rows = [
+                ("Rename\u{2026}", true),
+                (save, true),
+                ("Move to new window", window),
+                ("Close tab", true),
+            ];
             rows.map(|(label, on)| (label.to_owned(), on)).to_vec()
         };
         assert_eq!(rows(1, cx), want("Edit commands\u{2026}", true));

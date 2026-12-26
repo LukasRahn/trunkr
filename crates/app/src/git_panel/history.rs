@@ -23,6 +23,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::home::age;
+use trunkr_core::placement::Align;
 use trunkr_git::github::Remote;
 use trunkr_git::graph::{Graph, Oid, Row};
 use trunkr_git::history::{
@@ -33,14 +34,14 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     Button, MenuFamily, MenuItem, Pressed, ReadText, Size, Tip, UniformScroll, chrome, cut_text,
-    flash, flash_refused, hsla, open_dropdown, open_menu, rpx,
+    flash, flash_refused, hsla, menu_anchor, open_dropdown, open_menu, rpx,
 };
 
 use super::changes::{Group, grouped, letter_mark, lines, name};
 use super::graph::{Dot, Look, paint_row};
 use super::{PATIENCE, middle, running};
 use crate::account::{clock_label, date_label};
-use crate::icons;
+use crate::icons::{self, icon};
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{git_on, nav_button};
@@ -84,6 +85,15 @@ const KEPT: usize = 4;
 const LEAST: f32 = 100.0;
 
 const OLDER: &str = "Older commits: git log";
+
+/// A list at least this wide names the branches in its rows. A narrower one leaves them to the
+/// tooltip and the opened commit: the subject comes first.
+const NAMES_FROM: f32 = 380.0;
+/// What the names take of a row's texts at most.
+const NAMES_SHARE: f32 = 1.0 / 3.0;
+/// The dot between two names with the room beside it, and "+12" after them.
+const BETWEEN: f32 = 12.0;
+const COUNTED: f32 = 24.0;
 
 /// What the history asks of the panel.
 pub(super) enum HistoryOut {
@@ -236,6 +246,12 @@ impl Read {
     /// How many rows stand above the first commit.
     fn above(&self) -> usize {
         usize::from(self.lanes.changes)
+    }
+
+    /// The branches and tags at a commit.
+    fn names(&self, id: Oid) -> Option<String> {
+        let labels = self.labels.get(&id)?.iter().map(|label| label.whole.as_str());
+        Some(labels.collect::<Vec<_>>().join(", "))
     }
 
     fn row_of(&self, id: Oid) -> Option<usize> {
@@ -615,10 +631,6 @@ impl History {
         .detach();
     }
 
-    pub(super) fn scope(&self) -> Scope {
-        self.listed.scope
-    }
-
     fn choose_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if self.listed.scope != scope {
             self.listed.scope = scope;
@@ -632,13 +644,38 @@ impl History {
         }
     }
 
+    /// Which commits are listed, over them.
+    fn render_scope(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let scope = div()
+            .id("git-history-scope")
+            .debug_selector(|| "git-history-scope".into())
+            .relative()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .h(px(24.0))
+            .px(px(tokens::SPACE_SM))
+            .rounded(rpx(tokens::RADIUS_XS))
+            .cursor_pointer()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_dim))
+            .hover(|s| s.bg(hsla(t.hover)))
+            .child(cut_text("git-history-scope-name", scope_name(self.listed.scope)))
+            .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
+            .child(menu_anchor(Align::Left))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.scope_menu(e.position, window, cx)
+                }),
+            );
+        let line = div().flex().flex_none().px(px(tokens::SPACE_XS)).pb(px(tokens::SPACE_XS));
+        line.child(scope)
+    }
+
     /// The menu of which commits are listed.
-    pub(super) fn scope_menu(
-        &mut self,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn scope_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let item = |scope: Scope| {
             let this = this.clone();
@@ -881,15 +918,15 @@ impl History {
             let line = div().text_color(hsla(t.text_faint)).child("No commits yet");
             return middle().child(line).into_any_element();
         }
-        let rows = cx.processor(|this, range: Range<usize>, _, cx| {
+        let rows = cx.processor(|this, range: Range<usize>, window, cx| {
             let Some(read) = &this.listed.read else { return Vec::new() };
             let wanted = !read.at_end() && range.end + NEAR > read.commits.len();
             let t = *chrome(cx);
             let width = f32::from(this.body_at.get().size.width);
             let look = Look::new(&crate::theme::palette(cx), &t, read.lanes.widest, width);
             let look = Rc::new(look);
-            let made =
-                range.map(|row| this.render_line(read, read.line(row), &look, &t, cx)).collect();
+            let line = |row| this.render_line(read, read.line(row), &look, &t, window, cx);
+            let made = range.map(line).collect();
             if wanted {
                 this.more(cx);
             }
@@ -919,6 +956,7 @@ impl History {
         line: Line,
         look: &Rc<Look>,
         t: &ChromeTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let note = |text: &'static str| {
@@ -927,7 +965,7 @@ impl History {
             row.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
         };
         match line {
-            Line::Commit(at) => self.render_commit_row(read, at, look, t, cx),
+            Line::Commit(at) => self.render_commit_row(read, at, look, t, window, cx),
             Line::Changes => self.render_changes_row(read, look, t, cx),
             Line::End if read.at_end() => {
                 let most = format!("The list ends at {}", grouped(MOST));
@@ -973,6 +1011,7 @@ impl History {
         at: usize,
         look: &Rc<Look>,
         t: &ChromeTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (commit, row) = (&read.commits[at], &read.lanes.rows[at]);
@@ -983,7 +1022,11 @@ impl History {
         // The names stand out from the subject beside them, which is dim for a merge.
         let plain = hsla(if row.merge { t.text } else { t.text_dim });
         let colour = if row.colour == 0 { plain } else { look.colour(row.colour) };
-        let labels = read.labels.get(&id).map(|labels| render_labels(labels, colour, plain, t));
+        let width = f32::from(self.body_at.get().size.width);
+        let names = (width >= NAMES_FROM).then(|| (width - look.width()) * NAMES_SHARE);
+        let labels = names.and_then(|room| Some((read.labels.get(&id)?, room)));
+        let labels =
+            labels.map(|(labels, room)| render_labels(labels, room, colour, plain, t, window));
         let subject = div()
             .flex_1()
             .min_w(px(0.0))
@@ -1034,10 +1077,7 @@ impl History {
         else {
             return String::new();
         };
-        let names = read.labels.get(&commit.id).map(|labels| {
-            labels.iter().map(|label| label.whole.as_str()).collect::<Vec<_>>().join(", ")
-        });
-        let said = [Some(subject(commit)), names, Some(who_and_when(commit))];
+        let said = [Some(subject(commit)), read.names(commit.id), Some(who_and_when(commit))];
         let said = said.into_iter().flatten().chain([commit.id.to_string()]);
         said.collect::<Vec<_>>().join("\n")
     }
@@ -1150,22 +1190,60 @@ fn short_age(when: i64, now_ms: u64) -> String {
     said.trim_end_matches(" ago").replace(" days", " d").replace(" day", " d")
 }
 
-/// The names at a commit: two at most, and how many more there are. Its branches are in `colour`, its
+/// How many of the names `widths` wide stand in `room`: the first, cut where it has to be, and each
+/// other only whole. The rest is counted.
+fn names_in(widths: &[f32], room: f32) -> usize {
+    let mut taken = widths.first().copied().unwrap_or_default();
+    let others = widths.iter().enumerate().skip(1);
+    let fit = others.take_while(|&(at, width)| {
+        taken += BETWEEN + width;
+        let counted = if at + 1 < widths.len() { COUNTED } else { 0.0 };
+        taken + counted <= room
+    });
+    widths.len().min(1) + fit.count()
+}
+
+/// How wide a name is drawn.
+fn name_width(label: &Label, window: &Window) -> f32 {
+    let mut font = gpui::font(trunkr_ui::ui_font());
+    if label.kind == LabelKind::Here {
+        font.weight = FontWeight::SEMIBOLD;
+    }
+    let text = SharedString::from(label.text.clone());
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(text, px(tokens::UI_FONT_XS), &[run], None);
+    f32::from(line.width)
+}
+
+/// The names at a commit in `room`, and how many more there are. Its branches are in `colour`, its
 /// line's.
-fn render_labels(labels: &[Label], colour: gpui::Hsla, plain: gpui::Hsla, t: &ChromeTheme) -> Div {
-    let (shown, more) = labels.split_at(labels.len().min(2));
-    let brief = |label: &Label| label.text.chars().count() <= 8;
+fn render_labels(
+    labels: &[Label],
+    room: f32,
+    colour: gpui::Hsla,
+    plain: gpui::Hsla,
+    t: &ChromeTheme,
+    window: &Window,
+) -> Div {
+    let widths: Vec<f32> = labels.iter().map(|label| name_width(label, window)).collect();
+    let (shown, more) = labels.split_at(names_in(&widths, room));
     let label = |at: usize| {
         let label = &shown[at];
         let short = label.kind == LabelKind::Remote && !label.text.contains('/');
-        // A brief name stays whole; beside one that does the second gives way.
-        let whole = brief(label) && (at == 0 || !brief(&shown[0]));
         div()
             .min_w(px(0.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .when(whole, |d| d.flex_none())
+            // Only a lone one is cut.
+            .when(shown.len() > 1, |d| d.flex_none())
             .text_color(match label.kind {
                 LabelKind::Here | LabelKind::Branch => colour,
                 LabelKind::Remote if short => hsla(t.text_dim),
@@ -1182,7 +1260,7 @@ fn render_labels(labels: &[Label], colour: gpui::Hsla, plain: gpui::Hsla, t: &Ch
         .flex_none()
         .items_center()
         .gap(px(tokens::SPACE_XS))
-        .max_w(relative(0.5))
+        .max_w(px(room))
         .overflow_hidden()
         .text_size(px(tokens::UI_FONT_XS));
     for at in 0..shown.len() {
@@ -1247,9 +1325,18 @@ impl Render for History {
             .size_full()
             .flex()
             .flex_col()
-            .child(probe(&self.body_at))
-            .child(self.render_list(&t, cx))
-            .children(details)
+            .child(self.render_scope(&t, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(probe(&self.body_at))
+                    .child(self.render_list(&t, cx))
+                    .children(details),
+            )
             .children(self.dragging.then(|| self.drag(cx)))
     }
 }
@@ -1387,6 +1474,17 @@ mod tests {
         assert!(listed.pick.is_some(), "it may stand further down");
         listed.replace(read(6..9, false, false));
         assert!(listed.pick.is_none());
+    }
+
+    /// A second name is whole or one of those that are counted, never a lone "…".
+    #[test]
+    fn a_row_names_what_fits_and_counts_the_rest() {
+        assert_eq!(names_in(&[], 100.0), 0);
+        assert_eq!(names_in(&[200.0], 100.0), 1, "the first is cut");
+        assert_eq!(names_in(&[60.0, 80.0, 10.0], 100.0), 1);
+        assert_eq!(names_in(&[40.0, 40.0], 100.0), 2);
+        assert_eq!(names_in(&[40.0, 40.0, 40.0], 100.0), 1, "no room for the number");
+        assert_eq!(names_in(&[40.0, 40.0, 40.0], 120.0), 2);
     }
 
     #[test]
