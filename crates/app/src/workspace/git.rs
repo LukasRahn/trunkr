@@ -27,7 +27,6 @@ use trunkr_git::run::run_git;
 use trunkr_git::service::{Disk, Git, NoRoot, PaneRoot, RepoAt, Trust};
 use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
-use trunkr_pulse::state::AgentState;
 use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
 
 use super::Workspace;
@@ -589,9 +588,7 @@ impl Workspace {
 
     /// Whether an agent works in the checkout `at`.
     pub(crate) fn agent_works_in(&self, at: &RepoAt, cx: &App) -> bool {
-        self.panes
-            .keys()
-            .any(|&id| self.pane_state(id, cx) == Some(AgentState::Working) && self.is_on(id, at))
+        self.panes.keys().any(|&id| self.agent_works(id, cx) && self.is_on(id, at))
     }
 
     /// Whether pane `id` is in the checkout `at`. Where git has not told its repository (yet), its

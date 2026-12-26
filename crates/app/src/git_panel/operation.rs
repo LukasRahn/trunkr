@@ -9,8 +9,8 @@ use trunkr_git::changes::{Conflict, Entry, EntryKind};
 use trunkr_git::operation::{Choice, Go, Kind, Operation, Resolved};
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{
-    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, confirm, cut_text, hsla,
-    menu_anchor, mono_ms, open_dropdown,
+    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, agree, confirm, cut_text,
+    hsla, menu_anchor, mono_ms, open_dropdown,
 };
 
 use super::changes::{Later, NO_NAME, split};
@@ -322,7 +322,7 @@ impl GitPanel {
                     }
                     let body = "The lines with <<<<<<< and >>>>>>> stay in it.";
                     let (panel, yes) = (cx.weak_entity(), "Mark resolved anyway");
-                    confirm(window, cx, title, body, yes, "Cancel", move |sure, window, cx| {
+                    agree(window, cx, title, body, yes, "Cancel", move |sure, window, cx| {
                         if sure {
                             let _ = panel.update(cx, |this, cx| {
                                 this.resolve(on, entry, choice, true, window, cx)

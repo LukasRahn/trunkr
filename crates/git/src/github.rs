@@ -531,7 +531,7 @@ impl PullRequest {
         };
         let parts = [
             count(tally.failed, "failed", "failed"),
-            count(tally.running, "still runs", "still run"),
+            count(tally.running, "is still running", "are still running"),
         ];
         let said: Vec<String> = parts.into_iter().flatten().collect();
         (!said.is_empty()).then(|| format!("{}.", said.join(", ")))
@@ -1307,7 +1307,7 @@ mod tests {
             {"name": "c", "status": "QUEUED", "conclusion": ""},
         ]});
         let pull = pull(checks);
-        assert_eq!(pull.doubts().as_deref(), Some("2 checks failed, 1 check still runs."));
+        assert_eq!(pull.doubts().as_deref(), Some("2 checks failed, 1 check is still running."));
         assert!(pull.runs());
     }
 

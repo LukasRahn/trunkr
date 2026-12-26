@@ -48,7 +48,7 @@ impl Render for ToolsWarning {
 /// is the default and what Esc chooses.
 pub(super) fn ask_switch_off(window: &mut Window, cx: &mut App) {
     let keep = Choice::new("Keep", ChoiceKind::Primary, false);
-    let off = Choice::new("Switch off anyway", ChoiceKind::Danger, true);
+    let off = Choice::new("Switch off anyway", ChoiceKind::Normal, true);
     let mut opts = DialogOptions::new("Switch off Trunkr's own tools?", vec![keep, off]);
     opts.content = Some(cx.new(|_| ToolsWarning).into());
     opts.width = 480.0;

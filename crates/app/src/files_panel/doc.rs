@@ -29,7 +29,7 @@ use trunkr_ui::{
 
 use crate::doc_head::{DocHead, EDGE, save_button};
 use crate::editor_dialogs::{Conflict, ask_over};
-use crate::find_bar::{FindPress, find_bar};
+use crate::find_bar::{FindPress, Over, find_bar};
 use crate::icons;
 use crate::theme::ActiveTheme;
 
@@ -632,7 +632,7 @@ impl FileDoc {
                 this.step_find(press == FindPress::Next, cx);
             });
         };
-        let bar = find_bar("file-find", bar.field.clone(), Some(count), true, t, pressed);
+        let bar = find_bar(Over::Document, bar.field.clone(), Some(count), true, t, pressed);
         let bar = bar.debug_selector(|| "file-find".into()).key_context(FIND_CONTEXT);
         // The room it has: never past the file's left edge.
         let room = div()

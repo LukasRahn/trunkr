@@ -7,7 +7,7 @@ use trunkr_core::agents::{find, of_line};
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_pulse::accounts::account_key;
-use trunkr_ui::{MenuItem, confirm};
+use trunkr_ui::MenuItem;
 
 use super::Workspace;
 use super::failover::{Say, Stays};
@@ -151,9 +151,19 @@ impl Workspace {
                 None => item,
             });
         }
-        // Settings draws in the main window: picked in a torn-off one, that comes forward (#612).
-        let main = self.main_window;
-        let settings = move |window: &mut Window, cx: &mut gpui::App| {
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::item("Agent settings", self.accounts_page(cx)));
+        items
+    }
+
+    /// Opens the accounts in Settings, which draws in the main window: picked in a torn-off one, that
+    /// comes forward (#612).
+    pub(super) fn accounts_page(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&mut Window, &mut gpui::App) + use<> {
+        let (this, main) = (cx.weak_entity(), self.main_window);
+        move |window, cx| {
             let open = |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| ws.open_settings_on(Cat::Agents, window, cx));
             };
@@ -165,10 +175,7 @@ impl Workspace {
                     open(window, cx);
                 });
             }
-        };
-        items.push(MenuItem::Separator);
-        items.push(MenuItem::item("Agent settings", settings));
-        items
+        }
     }
 
     /// Another account picked there: the pane goes on under it once confirmed. The question says
@@ -225,15 +232,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let title = format!("Switch to “{}”?", self.account_label(account.as_deref()));
-        let body = format!("The pane restarts{goes}. Commands running in it end.");
-        let this = cx.entity().downgrade();
-        confirm(window, cx, title, body, "Switch", "Cancel", move |ok, window, cx| {
-            if ok {
-                let _ = this.update(cx, |ws, cx| {
-                    ws.activate_unless_detached(pane, window, cx);
-                    ws.move_pane(pane, account, Say::Nothing, window, cx);
-                });
-            }
+        let body = format!("The pane restarts{goes}.");
+        self.ask_anew(pane, (title, body, "Switch".into()), window, cx, move |ws, window, cx| {
+            ws.activate_unless_detached(pane, window, cx);
+            ws.move_pane(pane, account, Say::Nothing, window, cx);
         });
     }
 

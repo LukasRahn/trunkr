@@ -13,7 +13,7 @@ use trunkr_git::operation::Kind;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
-    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, UniformScroll, confirm, flash,
+    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, UniformScroll, agree, flash,
     flash_by, flash_refused, hsla, open_menu, rpx,
 };
 
@@ -365,7 +365,7 @@ impl GitPanel {
         }
         let this = cx.weak_entity();
         let (title, body) = ("Amend a pushed commit?", "The next push has to overwrite it.");
-        confirm(window, cx, title, body, "Amend", "Cancel", move |yes, window, cx| {
+        agree(window, cx, title, body, "Amend", "Cancel", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |this, cx| this.fill_amend(at, head, window, cx));
             }

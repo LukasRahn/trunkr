@@ -26,8 +26,7 @@ use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, Pressed, Problem, Select,
-    SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash, flash_refused, hsla,
-    open_dialog,
+    SelectEvent, Size, Tip, agree, chrome, cut_text, flash, flash_refused, hsla, open_dialog,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -550,7 +549,7 @@ impl AgentsPage {
             }
             false => "Its key is deleted.".into(),
         };
-        confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
+        agree(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
             if remove {
                 crate::config::update(cx, |config| without_account(config, agent, &id));
             }

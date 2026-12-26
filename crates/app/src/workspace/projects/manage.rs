@@ -13,7 +13,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
 use trunkr_core::{home::same_path, layout::PaneId};
 use trunkr_git::service::{Git, PaneRoot, Trust};
-use trunkr_ui::{CheckText, PromptOptions, confirm, flash, flash_refused, prompt};
+use trunkr_ui::{CheckText, PromptOptions, agree, confirm, flash, flash_refused, prompt};
 
 use super::watch::is_whole;
 use super::{WINDOWS, change_server, on_disk};
@@ -353,7 +353,7 @@ impl Workspace {
             _ => body += &format!(" Its {saved} saved tabs are deleted on every device."),
         }
         let (this, ids) = (cx.weak_entity(), project.entries.clone());
-        confirm(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
+        agree(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |ws, cx| ws.remove_entries(&ids, window, cx));
             }
@@ -374,7 +374,7 @@ impl Workspace {
         let title = format!("Delete saved tab \u{201c}{name}\u{201d}?");
         let body = "It is deleted on every device. Files on disk stay.";
         let (this, id) = (cx.weak_entity(), id.to_owned());
-        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
+        agree(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |ws, cx| ws.delete_saved(id, window, cx));
             }

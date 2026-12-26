@@ -14,7 +14,7 @@ use trunkr_core::mcp_library::{self as library, Entry, EntryRun, Server};
 use trunkr_core::mcp_registry;
 use trunkr_ui::{
     AreaLook, Checkbox, Choice, ChoiceKind, DialogOptions, TextArea, TextField, TextFieldOptions,
-    chrome, confirm, flash_refused, hsla, info_tip, open_dialog,
+    agree, chrome, flash_refused, hsla, info_tip, open_dialog,
 };
 
 use super::scope::{Place, ScopePick};
@@ -26,7 +26,7 @@ pub(super) fn ask_remove(server: Server, window: &mut Window, cx: &mut App) {
     let title = format!("Remove {}?", server.name);
     let gone = if server.signed_in { "Its sign-in" } else { "A key stored for it" };
     let body = format!("Agents started from now on no longer have it. {gone} is deleted.");
-    confirm(window, cx, title, body, "Remove", "Cancel", move |remove, _, cx| {
+    agree(window, cx, title, body, "Remove", "Cancel", move |remove, _, cx| {
         if remove {
             app::remove(cx, &server.id);
         }
@@ -42,12 +42,7 @@ pub(super) fn ask(
     cx: &mut App,
     act: impl FnOnce(&mut App) + 'static,
 ) {
-    let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
-    let yes = Choice::new(label, ChoiceKind::Primary, true);
-    let mut opts = DialogOptions::new(title, vec![cancel, yes]);
-    opts.body = Some(body.into());
-    opts.focus = 1;
-    open_dialog(window, cx, opts, move |yes, _, cx| {
+    agree(window, cx, title, body, label, "Cancel", move |yes, _, cx| {
         if yes {
             act(cx);
         }

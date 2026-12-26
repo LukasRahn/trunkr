@@ -696,9 +696,9 @@ impl PullRequests {
         };
         let name = way_name(way);
         let title = format!("{name} #{}?", pull.number);
-        let into = format!("It goes into {}.", visible_name(&pull.base));
+        let into = format!("Goes into {}.", visible_name(&pull.base));
         let body = match pull.doubts() {
-            Some(doubts) => format!("{doubts} {into}"),
+            Some(doubts) => format!("{into} {doubts}"),
             None => into,
         };
         let this = cx.weak_entity();

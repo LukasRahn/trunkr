@@ -395,14 +395,12 @@ impl Workspace {
         let folder = format!("\u{2026}/{}", short(&target.place.folder));
         let lines = says(&folder, &shown.check, (agents, terminals), saved.len());
         let lost = all_lost(&shown.check, shown.unsaved.as_deref());
-        let (what, yes) = match (shown.check.gone, lost.is_empty()) {
-            (true, _) => ("Clean up", Choice::new("Clean up", ChoiceKind::Primary, true)),
-            (_, true) => ("Remove worktree", Choice::new("Remove", ChoiceKind::Primary, true)),
-            (_, false) => {
-                let yes = Choice::new("Remove and lose them", ChoiceKind::Danger, true);
-                ("Remove worktree", yes)
-            }
+        let (what, yes, kind) = match (shown.check.gone, lost.is_empty()) {
+            (true, _) => ("Clean up", "Clean up", ChoiceKind::Primary),
+            (_, true) => ("Remove worktree", "Remove", ChoiceKind::Danger),
+            (_, false) => ("Remove worktree", "Remove and lose them", ChoiceKind::Danger),
         };
+        let yes = Choice::new(yes, kind, true);
         let question = Question { folder: target.place.folder.clone(), lines, lost };
         let title = format!("{what} \u{201c}{}\u{201d}?", target.name);
         let no = Choice::new("Cancel", ChoiceKind::Normal, false);
