@@ -1079,6 +1079,39 @@ pub(super) mod tests {
         assert!(cx.update(|_, cx| view.read(cx).page.is_some()), "no start page");
     }
 
+    /// An Undo is no "Keep": a project another account's sync brought in is still that account's when
+    /// it is back, before a sync round has looked at it and after one.
+    #[gpui::test]
+    fn a_project_of_another_account_comes_back_as_that_accounts(cx: &mut TestAppContext) {
+        use crate::sync::{SettingsSync, held_back, tests as sync};
+        let (_vault, _dir, signed_in) = sync::signed_in_with_sync(cx);
+        signed_in.update(|_, cx| sync::brought_in(cx, "workspaces", "docs", "other@x.de"));
+        let (view, cx) = setup(&mut signed_in.cx, Vec::new());
+        let held = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ["docs", "shop"].map(|id| held_back(cx, "workspaces", id)))
+        };
+        for round in [false, true] {
+            if round {
+                cx.cx.update(|cx| {
+                    let state = &mut cx.global_mut::<SettingsSync>().state;
+                    state.areas = Some(Default::default());
+                    state.foreign = vec![("workspaces", "docs".into())];
+                });
+            }
+            assert_eq!(held(cx), [true, false]);
+            change(&view, cx, |ws, window, cx| ws.remove_project(&["docs".into()], window, cx));
+            cx.cx.update(|cx| cx.global_mut::<SettingsSync>().state.foreign.clear());
+            assert_eq!(held(cx), [false; 2], "it is gone");
+            let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no word of it");
+            clone::tests::click(&format!("button:message-action-{id}"), cx);
+            assert_eq!(held(cx), [true, false]);
+            // Any later change of the config.
+            cx.update(|_, cx| crate::config::set_setting(cx, "theme", json!("nord")));
+            cx.run_until_parked();
+            assert_eq!(held(cx), [true, false]);
+        }
+    }
+
     /// The projects lead a moved repository's tabs along, and find their folder for every entry.
     /// Only an open saved tab is asked about, as its panes run in the old folder.
     #[gpui::test]

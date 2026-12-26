@@ -20,6 +20,7 @@ use trunkr_ui::{CheckText, PromptOptions, agree, confirm, flash, flash_refused, 
 use super::watch::is_whole;
 use super::{WINDOWS, change_server, on_disk, shown_folder};
 use crate::config::{self, AppConfig};
+use crate::sync::Whose;
 use crate::workspace::git::ask_trust;
 use crate::workspace::{Message, Workspace};
 
@@ -29,6 +30,7 @@ pub(super) const REMOVED: &str = "This project was removed";
 struct RemovedProject {
     project: Project,
     taken: Taken,
+    whose: Whose,
     kept: Kept,
     /// Its open saved tabs, which run on as plain ones: the entry and the root each was opened with.
     tabs: Vec<(TabKey, String, String)>,
@@ -476,6 +478,7 @@ impl Workspace {
         let next_place = self.on_empty_place().then(|| self.after_leaving(&project)).flatten();
         let back = RemovedProject {
             taken: config.map(|c| Taken::of(c, entries)).unwrap_or_default(),
+            whose: Whose::of(cx, entries),
             kept: self.projects.kept.clone(),
             tabs: tabs.collect(),
             was_in: self.chosen_place().filter(|_| next_place.is_some()),
@@ -496,6 +499,7 @@ impl Workspace {
             Some(Err(why)) => return flash_refused(window, cx, why),
             None => return,
         };
+        back.whose.put_back(cx);
         config::update(cx, |_| next);
         for (key, id, root) in &back.tabs {
             let index = (0..self.tabs.count()).find(|&i| self.tabs.tab_key(i) == Some(*key));

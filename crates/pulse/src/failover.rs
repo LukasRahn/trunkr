@@ -186,12 +186,12 @@ impl Room {
         Some(Room::Left(100 - counts.map(|limit| limit.pct.min(100)).max()?))
     }
 
-    /// "until 21:10", "full" or "40 % left", at `now`.
+    /// "full until 21:10", "full" or "40 % left", at `now`.
     pub fn label(self, now: u64) -> String {
         match self {
             Room::Full(until) => {
                 let time = until.and_then(|at| time_label(at as f64, now as f64));
-                time.map_or("full".into(), |time| format!("until {time}"))
+                time.map_or("full".into(), |time| format!("full until {time}"))
             }
             Room::Left(percent) => format!("{percent} % left"),
         }
@@ -453,7 +453,7 @@ mod tests {
 
         let full = read(2 * HOUR, &[limit("five_hour", 100, Some(soon))]);
         assert_eq!(room(&full), Some(Room::Full(Some(soon))));
-        assert!(Room::Full(Some(soon)).label(NOW).starts_with("until "));
+        assert!(Room::Full(Some(soon)).label(NOW).starts_with("full until "));
         assert_eq!(room(&read(0, &[limit("five_hour", 100, None)])), Some(Room::Full(None)));
         assert_eq!(Room::Full(None).label(NOW), "full");
 
