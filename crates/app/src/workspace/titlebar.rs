@@ -1,9 +1,9 @@
 //! The title bar: the toggle of the sidebar, the brand (Home), Ctrl+K's button, the free stretch
-//! that moves the window, the update pill (#34), the tools, the bell ([`super::messages`]) and the
+//! that moves the window, the bell ([`super::messages`]), the update pill (#34), the tools and the
 //! toggle of the side panel (#437); on Windows the window's own buttons, drawn here because the
 //! window has no frame. Nothing folds: the free stretch gives way first, then Ctrl+K's button is an
-//! icon. Being offline is the account button's line. Under the update pill, once per start, the
-//! card that says an update is ready (#685). The window's own title is told from here too.
+//! icon. Being offline is the account button's line. The update pill opens and closes the
+//! card under it, which installs the update (#685). The window's own title is told from here too.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,9 +17,10 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::dialog::{Running, quit_question, unsaved_line};
 use trunkr_core::flags::Flags;
 use trunkr_core::header_fit;
-use trunkr_core::layout::PaneId;
 use trunkr_core::keybindings::{Action as KeyAction, ResolvedBindings};
+use trunkr_core::layout::PaneId;
 use trunkr_core::projects;
+use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
     Align, Button, ButtonVariant, HoverLook, IconButton, IconKind, MenuFamily, MenuItem, Tip,
@@ -30,9 +31,10 @@ use trunkr_update::status::Phase;
 // The update pill's and Settings' "Restart & install".
 actions!(workspace, [RestartToUpdate]);
 
+use super::agent_asks::{note_on_device, noted_on_device};
 use super::parts::Part;
 use super::sidebar::item;
-use super::{OpenPrompts, Pane, ToggleSidePanel, ToggleSidebar, Workspace};
+use super::{Message, OpenPrompts, Pane, ToggleSidePanel, ToggleSidebar, Workspace};
 use crate::config::AppConfig;
 use crate::icons;
 use crate::window_chrome::{self, TITLE_BAR_HEIGHT};
@@ -45,6 +47,9 @@ pub(super) fn sftp_running(cx: &App) -> usize {
     let engine = cx.try_global::<crate::sftp::SftpEngine>();
     engine.map_or(0, |e| e.0.snapshot().iter().filter(|s| !s.state.finished()).count())
 }
+
+/// The device's note (`ui`, never synced) of the version whose "Update ready" was said.
+const UPDATE_TOLD: &str = "updateTold";
 
 /// The update card: its width, the room it keeps from the window's edges, and how far below the
 /// pill it hangs.
@@ -59,13 +64,12 @@ const NOTICE_BODY: &str = "Trunkr ends every terminal, installs it and reopens."
 /// The same while terminals run in their holders (#765): an update leaves them running.
 const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Terminals run on.";
 
-/// The card under the update pill (#685): up while an update is staged, until its ✕ or its button;
-/// then only the pill stays, for the rest of the app start. Read from the status as it is, so an
-/// update staged before the window came opens it too.
+/// The card under the update pill (#685): it opens with the pill or the message "Update ready", and
+/// goes with the pill, its × or its button.
 #[derive(Default)]
 pub(super) struct UpdateNotice {
-    /// Closed or acted on this start.
-    closed: bool,
+    /// The version it was opened for: one that comes later does not open it by itself.
+    open_for: Option<Option<String>>,
     /// Where the pill was drawn last ([`pill_probe`]).
     pill: Rc<Cell<Bounds<Pixels>>>,
     /// Where the card was drawn last: it covers the browser pages it reaches.
@@ -87,7 +91,8 @@ enum BarItem {
 
 /// The items on each side of Ctrl+K's button and the free stretch, from the left.
 const LEFT: [BarItem; 2] = [BarItem::Sidebar, BarItem::Brand];
-const RIGHT: [BarItem; 4] = [BarItem::Update, BarItem::Tools, BarItem::Bell, BarItem::Panel];
+/// The bell first: a message is a line in the free stretch right beside it.
+const RIGHT: [BarItem; 4] = [BarItem::Bell, BarItem::Update, BarItem::Tools, BarItem::Panel];
 
 impl Workspace {
     /// The title bar in its place in the window: a cached part ([`super::parts`]) in the strip
@@ -515,12 +520,38 @@ impl Workspace {
         self.running_in(&panes, cx)
     }
 
-    /// The card's title while it is up: not closed this start, with an update staged.
+    /// The card's title while it is up.
     fn update_notice_title(&self, cx: &App) -> Option<String> {
-        if self.update_notice.closed {
-            return None;
+        let status = crate::updates::status(cx);
+        let title = status.notice_title()?;
+        (self.update_notice.open_for == Some(status.new_version)).then_some(title)
+    }
+
+    /// The card of the update that is ready, under its pill.
+    pub(super) fn open_update_notice(&mut self, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
+        self.update_notice.open_for = Some(crate::updates::status(cx).new_version);
+        cx.notify();
+    }
+
+    fn close_update_notice(&mut self, cx: &mut Context<Self>) {
+        self.update_notice.open_for = None;
+        cx.notify();
+    }
+
+    /// Says once per version that an update is ready.
+    pub(super) fn tell_update(&mut self, cx: &mut Context<Self>) {
+        let status = crate::updates::status(cx);
+        if status.phase != Phase::Downloaded {
+            return;
         }
-        crate::updates::status(cx).notice_title()
+        let version = status.new_version.unwrap_or_default();
+        if noted_on_device(UPDATE_TOLD, version.clone(), cx) {
+            return;
+        }
+        note_on_device(UPDATE_TOLD, version.clone(), cx);
+        let line = format!("Trunkr {version}");
+        self.say(Message::news("Update ready", line.trim_end()).at(Target::Update), cx);
     }
 
     /// Where the card lay in the last frame while it is up, for the browser pages under it.
@@ -544,17 +575,12 @@ impl Workspace {
         }
         let (left, top, arrow) = notice_place(pill, f32::from(window.viewport_size().width));
         let (fill, line) = (hsla(t.bg_elev), hsla(t.border));
-        let close = IconButton::close("update-notice-close", IconKind::Close).on_press(
-            cx.listener(|ws, _, _, cx| {
-                ws.update_notice.closed = true;
-                cx.notify();
-            }),
-        );
+        let close = IconButton::close("update-notice-close", IconKind::Close)
+            .on_press(cx.listener(|ws, _, _, cx| ws.close_update_notice(cx)));
         let install = Button::new("update-notice-install", "Restart & install")
             .variant(ButtonVariant::Primary)
             .on_press(cx.listener(|ws, _, window, cx| {
-                ws.update_notice.closed = true;
-                cx.notify();
+                ws.close_update_notice(cx);
                 ws.restart_to_update(&RestartToUpdate, window, cx);
             }));
         // Its right end clear of the close button.
@@ -692,14 +718,14 @@ fn pill_probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> gpui::Canvas<()> {
     .size_full()
 }
 
-/// The update pill, once an update is staged: a click asks to restart and install. `at` learns
-/// where it lies, for its card.
+/// The update pill, once an update is staged: a click opens its card and closes it. `at` learns
+/// where it lies, for that card.
 fn update_pill(
     t: &ChromeTheme,
     at: &Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<Workspace>,
 ) -> Option<Tip> {
-    let title = crate::updates::status(cx).pill_title()?;
+    let title = crate::updates::status(cx).notice_title()?;
     let pill = div()
         .id("update-btn")
         .debug_selector(|| "update-btn".into())
@@ -718,8 +744,9 @@ fn update_pill(
         .text_size(px(19.0))
         .line_height(px(19.0))
         .text_color(hsla(t.text))
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.restart_to_update(&RestartToUpdate, window, cx)
+        .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| match ws.update_notice_title(cx) {
+            Some(_) => ws.close_update_notice(cx),
+            None => ws.open_update_notice(cx),
         }))
         .child("\u{27f3}");
     let pill = hovering("update-btn", pill, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
@@ -759,7 +786,7 @@ fn item_width(item: BarItem, cx: &App) -> f32 {
         BarItem::Brand => 125.0,
         // The pill with its margin.
         BarItem::Update => {
-            if crate::updates::status(cx).pill_title().is_some() {
+            if crate::updates::status(cx).notice_title().is_some() {
                 36.0
             } else {
                 0.0
@@ -973,9 +1000,8 @@ mod tests {
     }
 
     const ORDER: [&str; 6] =
-        ["sidebar-btn", "brand", "search-pill", "tools-btn", "tool-bell", "side-panel-btn"];
+        ["sidebar-btn", "brand", "search-pill", "tool-bell", "tools-btn", "side-panel-btn"];
 
-    /// The bar's buttons, in their order.
     /// The bar's buttons, in their order.
     #[gpui::test]
     fn the_title_bar_draws_its_buttons_in_order(cx: &mut TestAppContext) {
@@ -1182,8 +1208,8 @@ mod tests {
     }
 
     /// An update staged as the updater says it: the window follows.
-    fn stage(cx: &mut VisualTestContext) {
-        cx.update(|_, cx| crate::updates::staged_for_test(cx, "0.63.0"));
+    fn stage(version: &str, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| crate::updates::staged_for_test(cx, version));
         cx.run_until_parked();
         draw_twice(cx);
     }
@@ -1205,43 +1231,67 @@ mod tests {
         draw_twice(cx);
     }
 
-    /// #685: no card without a staged update; a staged one opens it under the pill, its ✕ closes
-    /// it and leaves the pill, and the update found staged again opens nothing this start.
+    /// WHEN an update is ready THEN no card opens by itself: the pill opens it under itself and
+    /// closes it, and its ✕ closes it and leaves the pill. One that came for a version the card was
+    /// not opened for stays closed.
     #[gpui::test]
-    fn a_staged_update_opens_its_card_once_under_the_pill(cx: &mut TestAppContext) {
+    fn the_update_pill_opens_and_closes_its_card(cx: &mut TestAppContext) {
         let (view, cx) = notice_window(cx);
         draw_twice(cx);
-        assert!(cx.debug_bounds("update-notice").is_none(), "a card without an update");
-        stage(cx);
+        assert!(cx.debug_bounds("update-btn").is_none(), "a pill without an update");
+        stage("0.63.0", cx);
+        assert!(cx.debug_bounds("update-notice").is_none(), "the card opened by itself");
+        press("update-btn", cx);
         let pill = cx.debug_bounds("update-btn").expect("the pill is drawn");
-        let card = cx.debug_bounds("update-notice").expect("a staged update opens its card");
+        let card = cx.debug_bounds("update-notice").expect("the pill opens its card");
+        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 0));
         // Its arrow above it, in the room the probe spans.
         let at = cx.update(|_, cx| view.read(cx).update_notice.at.get());
         assert_eq!(card.top() - at.top(), px(ARROW_H), "no room for the arrow above the card");
         assert!(card.top() > pill.bottom(), "the card does not hang under the pill");
         let middle = pill.center().x;
         assert!(card.left() < middle && middle < card.right(), "the card is not under the pill");
+        press("update-btn", cx);
+        assert!(cx.debug_bounds("update-notice").is_none(), "a second press left the card up");
+        press("update-btn", cx);
         press("update-notice-close", cx);
         assert!(cx.debug_bounds("update-notice").is_none(), "the \u{2715} left the card up");
         assert!(cx.debug_bounds("update-btn").is_some(), "the pill went with the card");
-        stage(cx);
-        assert!(cx.debug_bounds("update-notice").is_none(), "the card opened again");
+        press("update-btn", cx);
+        stage("0.64.0", cx);
+        assert!(cx.debug_bounds("update-notice").is_none(), "the next one opened by itself");
     }
 
-    /// #685: an update staged before the window came (a slow start) opens the card too.
+    /// WHEN an update is ready THEN one message says so, once per version on this device: a click
+    /// on it, or on its row in the bell, opens the card.
     #[gpui::test]
-    fn an_update_staged_before_the_window_opens_its_card(cx: &mut TestAppContext) {
-        cx.update(|cx| crate::updates::staged_for_test(cx, "0.63.0"));
-        let (_view, cx) = notice_window(cx);
-        draw_twice(cx);
-        assert!(cx.debug_bounds("update-notice").is_some(), "no card for an early update");
+    fn an_update_is_told_once_per_version(cx: &mut TestAppContext) {
+        let (view, cx) = notice_window(cx);
+        let told = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).messages.bell.news().len())
+        };
+        stage("0.63.0", cx);
+        cx.update(|_, cx| {
+            let said = view.read(cx).messages();
+            assert_eq!(said, [("Update ready".to_owned(), "Trunkr 0.63.0".to_owned())]);
+        });
+        press("message-0", cx);
+        assert!(cx.debug_bounds("update-notice").is_some(), "it leads nowhere");
+        stage("0.63.0", cx);
+        assert_eq!(told(cx), 1, "told again");
+        // As the next start does with an update that still waits.
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.tell_update(cx)));
+        assert_eq!(told(cx), 1, "told again by the next start");
+        stage("0.64.0", cx);
+        assert_eq!(told(cx), 2, "the next version is not told");
     }
 
-    /// #685: the card's "Restart & install" closes it and asks to restart, as the pill does.
+    /// #685: the card's "Restart & install" closes it and asks to restart.
     #[gpui::test]
     fn the_cards_button_asks_to_restart(cx: &mut TestAppContext) {
         let (view, cx) = notice_window(cx);
-        stage(cx);
+        stage("0.63.0", cx);
+        press("update-btn", cx);
         press("update-notice-install", cx);
         assert!(cx.debug_bounds("update-notice").is_none(), "the card stayed up");
         cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 1));

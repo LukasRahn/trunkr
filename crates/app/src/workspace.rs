@@ -966,6 +966,7 @@ impl Workspace {
             this.note_loaded_state(cx);
             this.start_autosave(cx);
             this.tell_whats_new(cx);
+            this.tell_update(cx);
             if let Some(warning) = crate::config::load_warning(cx) {
                 this.say(Message::failed("Settings", warning), cx);
             }
@@ -1032,8 +1033,12 @@ impl Workspace {
         }
         // Its line also says how sync stands.
         cx.observe_global::<crate::sync::SettingsSync>(|_, cx| cx.notify()).detach();
-        // The title bar's update pill, and its card (#685).
-        cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify()).detach();
+        // The title bar's update pill with its card (#685), and the one message about it.
+        cx.observe_global::<crate::updates::Updates>(|this, cx| {
+            this.tell_update(cx);
+            cx.notify();
+        })
+        .detach();
         // The title bar's tool badges count what runs (#579), the forwards column draws each
         // one's state (#940). Only when that changes: its tick touches the global four times a
         // second.

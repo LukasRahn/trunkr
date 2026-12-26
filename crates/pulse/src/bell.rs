@@ -29,6 +29,8 @@ pub enum Target {
     Page(&'static str),
     /// The About of a project or a saved tab, by its entry's id.
     About(String),
+    /// The card of the update that is ready.
+    Update,
 }
 
 /// The longest title and line shown, in UTF-16 units; the views cut to what fits.

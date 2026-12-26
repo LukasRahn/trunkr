@@ -130,16 +130,8 @@ impl UpdateStatus {
         }
     }
 
-    /// The title-bar pill's tooltip, while there is something to click.
-    pub fn pill_title(&self) -> Option<String> {
-        (self.phase == Phase::Downloaded).then(|| match &self.new_version {
-            Some(v) => format!("Update {v} ready, click to restart & install"),
-            None => "Update ready, click to restart & install".into(),
-        })
-    }
-
-    /// The title of the card under the pill (#685), while there is something to install: checking
-    /// and downloading stay silent.
+    /// What the title bar's pill and its card (#685) say while there is something to install:
+    /// checking and downloading stay silent.
     pub fn notice_title(&self) -> Option<String> {
         (self.phase == Phase::Downloaded).then(|| match &self.new_version {
             Some(v) => format!("Update {v} is ready"),
@@ -202,19 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_shows_only_a_staged_update() {
-        assert_eq!(
-            downloaded().pill_title().as_deref(),
-            Some("Update 0.58.0 ready, click to restart & install")
-        );
-        assert_eq!(UpdateStatus::idle("0.57.0", None).pill_title(), None);
+    fn a_build_that_never_checks_says_why() {
         let dev = UpdateStatus::idle("0.0.0", Some(Unavailable::DevBuild));
         assert_eq!(dev.unavailable_label(), "Updates unavailable (dev build)");
         let platform = UpdateStatus::idle("0.0.0", Some(Unavailable::Platform)).unavailable_label();
         assert_eq!(platform, "Automatic updates are not available for this install");
     }
 
-    /// #685: the card opens only for an update there is to install.
+    /// #685: the pill and its card are there only for an update there is to install.
     #[test]
     fn the_card_names_only_a_staged_update() {
         assert_eq!(downloaded().notice_title().as_deref(), Some("Update 0.58.0 is ready"));
