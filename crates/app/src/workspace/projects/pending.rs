@@ -6,14 +6,17 @@ use std::sync::mpsc::{TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use trunkr_core::home::same_path;
 use trunkr_core::projects::Project;
 use trunkr_git::run::Watch;
 use trunkr_git::service::Git;
+use trunkr_sftp::engine::Engine;
 
 use super::{WINDOWS, on_disk};
+use crate::sftp::SftpEngine;
 use crate::workspace::git::service_on;
+use crate::workspace::titlebar::sftp_running;
 use crate::workspace::{Message, Workspace};
 
 /// How often a row asks how far its work is.
@@ -241,9 +244,19 @@ impl Workspace {
         again(self, key, &why, window, cx);
     }
 
-    /// What a quit says of the work it ends, after what it says already.
-    pub(in crate::workspace) fn with_pending(&self, says: Option<String>) -> Option<String> {
+    /// What a quit says of the work and the SFTP transfers it ends, after what it says already.
+    pub(in crate::workspace) fn with_pending(
+        &self,
+        says: Option<String>,
+        cx: &App,
+    ) -> Option<String> {
+        let transfers = match sftp_running(cx) {
+            0 => None,
+            1 => Some("A transfer is running and will be cancelled.".to_owned()),
+            n => Some(format!("{n} transfers are running and will be cancelled.")),
+        };
         let mut lines: Vec<&str> = says.as_deref().into_iter().collect();
+        lines.extend(transfers.as_deref());
         for pending in self.projects.pending.iter().filter(|pending| pending.runs()) {
             if !lines.contains(&pending.begun.words.quit) {
                 lines.push(pending.begun.words.quit);
@@ -252,13 +265,19 @@ impl Workspace {
         (!lines.is_empty()).then(|| lines.join(" "))
     }
 
-    /// The app ends: what is being made ends too, and clears away what it made so far.
-    pub(in crate::workspace) fn quit_pending(&mut self) {
+    /// The app ends: what is being made or transferred ends too, and clears away what it made so
+    /// far.
+    pub(in crate::workspace) fn quit_pending(&mut self, cx: &App) {
         let pending = &self.projects.pending;
         pending.iter().for_each(|pending| pending.watch.cancel());
+        let engine = cx.try_global::<SftpEngine>().map(|engine| &engine.0);
+        if let Some(engine) = engine {
+            engine.cancel_all();
+        }
+        let copies = || engine.is_some_and(Engine::is_running);
         let until = Instant::now() + QUIT_WAIT;
         let over = |p: &Pending| p.thread.as_ref().is_none_or(JoinHandle::is_finished);
-        while !pending.iter().all(over) && Instant::now() < until {
+        while (copies() || !pending.iter().all(over)) && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
         }
     }

@@ -720,13 +720,20 @@ impl BrowserPane {
     /// A key the page has given back ([`PageKeys`]): the browser's or the app's to act on. The
     /// page keeps the keyboard unless what the key does takes it.
     #[cfg(page)]
-    pub(super) fn key_from_page(&self, stroke: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn key_from_page(
+        &self,
+        stroke: &str,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(key) = gpui::Keystroke::parse(stroke) else { return };
+        let press = KeyDownEvent { keystroke: key, is_held: held, prefer_character_input: false };
         window.focus(&self.focus, cx);
         let this = cx.entity().downgrade();
         // Its action may be this pane's, which is in use until this event is done.
         window.defer(cx, move |window, cx| {
-            window.dispatch_keystroke(key, cx);
+            window.dispatch_event(gpui::PlatformInput::KeyDown(press), cx);
             let _ = this.update(cx, |this, _| {
                 if !this.focus.is_focused(window) {
                     this.release_keys();

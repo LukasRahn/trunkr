@@ -40,7 +40,7 @@ use crate::window_chrome::{self, TITLE_BAR_HEIGHT};
 const SFTP_LOOK: Duration = Duration::from_secs(1);
 
 /// The SFTP transfers not finished yet.
-fn sftp_running(cx: &App) -> usize {
+pub(super) fn sftp_running(cx: &App) -> usize {
     let engine = cx.try_global::<crate::sftp::SftpEngine>();
     engine.map_or(0, |e| e.0.snapshot().iter().filter(|s| !s.state.finished()).count())
 }
@@ -498,7 +498,7 @@ impl Workspace {
             Some(_) => quit_question(self.live_outside_holders(cx), &[]).map(|s| format!(" {s}")),
             None => None,
         };
-        let pending = self.with_pending(None).map(|line| format!(" {line}"));
+        let pending = self.with_pending(None, cx).map(|line| format!(" {line}"));
         let ending = ending.unwrap_or_default() + &pending.unwrap_or_default();
         Some(format!("Update{version} is ready. {body}{ending}{lost} Continue?"))
     }

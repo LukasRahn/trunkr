@@ -248,6 +248,56 @@ fn a_click_beside_a_dialog_closes_it_and_presses_nothing_under_it(cx: &mut TestA
     assert_eq!(pressed.get(), 1, "the button under the backdrop was pressed");
 }
 
+/// What was typed in a form is not gone by a click beside it: Esc, Cancel and the ✕ close it.
+#[gpui::test]
+fn a_click_beside_a_form_leaves_it_open(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let pressed = root.read_with(cx, |r, _| r.pressed.clone());
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    let told = answer.clone();
+    cx.update(|window, cx| {
+        let opts = trunkr_ui::PromptOptions {
+            title: "Name".into(),
+            initial: "".into(),
+            placeholder: "".into(),
+            ok_label: "Save".into(),
+            cancel_label: "Cancel".into(),
+            validate: None,
+        };
+        trunkr_ui::prompt(window, cx, opts, move |name, _, _| told.borrow_mut().push(name));
+    });
+    frame(cx);
+    cx.simulate_input("Typed");
+    click(cx, UNDER);
+    assert_eq!(dialogs(&root, cx), 1, "a click beside the form closed it");
+    assert_eq!(pressed.get(), 0, "the button under the backdrop was pressed");
+    // The keyboard is still in its field.
+    cx.simulate_input(" on");
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!(*answer.borrow(), vec![Some("Typed on".to_owned())]);
+
+    cx.update(|window, cx| {
+        let content = cx.new(|cx| Content { focus: cx.focus_handle(), pressed: Rc::default() });
+        let opts = CardOptions {
+            title: "Card".into(),
+            focus: content.read(cx).focus.clone(),
+            content: content.into(),
+            width: 380.0,
+            form: true,
+            can_dismiss: None,
+            close_button: false,
+        };
+        open_card(window, cx, opts, |_, _| {}).unwrap();
+    });
+    frame(cx);
+    click(cx, UNDER);
+    assert_eq!(dialogs(&root, cx), 1, "a click beside the card closed it");
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 0);
+}
+
 #[gpui::test]
 fn a_right_click_on_a_dialog_reaches_nothing_under_it(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
@@ -454,6 +504,7 @@ fn a_card_closed_under_a_dialog_leaves_it_the_keys(cx: &mut TestAppContext) {
             content: AnyView::from(content),
             focus,
             width: 380.0,
+            form: false,
             can_dismiss: None,
             close_button: false,
         };
@@ -576,6 +627,7 @@ fn tab_stays_in_a_card_without_buttons(cx: &mut TestAppContext) {
             content: content.into(),
             focus: first.clone(),
             width: 380.0,
+            form: false,
             can_dismiss: None,
             close_button: false,
         };

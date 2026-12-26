@@ -362,7 +362,7 @@ pub fn username_problem(typed: &str) -> Option<String> {
 pub enum UsernameSave {
     Saved,
     /// The session went with a 401: the name has no account left to belong to. The dialog goes
-    /// (the start prompt has no other way out) and comes back after the next sign-in.
+    /// and comes back after the next sign-in.
     Abandon,
     /// Stays up with this line and an armed button.
     Retry(&'static str),

@@ -957,7 +957,7 @@ impl PageView {
         let stroke = stroke_of(event);
         let is = self.ivars().chords.borrow().contains(&stroke);
         if is {
-            self.ivars().guard.send(PageEvent::Key(stroke));
+            self.ivars().guard.send(PageEvent::Key(stroke, event.isARepeat()));
         }
         is
     }

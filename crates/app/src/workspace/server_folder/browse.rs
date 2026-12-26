@@ -99,6 +99,7 @@ pub(super) fn open(
         content: view.clone().into(),
         focus: view.read(cx).focus.clone(),
         width: WIDTH,
+        form: false,
         can_dismiss: None,
         close_button: false,
     };
