@@ -218,6 +218,27 @@ fn an_answer_has_nothing_of_what_ran_before() {
     assert_eq!((out.stdout, out.stderr), (b"next\n".to_vec(), Vec::new()));
 }
 
+/// Others write to the folder its own is in. One that is gone, or that somebody put there instead,
+/// gets nothing: the next connection makes its own.
+#[test]
+fn a_folder_that_is_not_its_own_any_more_ends_the_connection() {
+    let Some(tools) = tools() else { return };
+    for link in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = start(&tools, tmp.path());
+        assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+        let own = std::fs::read_dir(tmp.path()).unwrap().next().unwrap().unwrap().path();
+        std::fs::remove_dir_all(&own).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        if link {
+            std::os::unix::fs::symlink(other.path(), &own).unwrap();
+        }
+        assert_eq!(run.run(&ask(&["--version"], "/")), Err(Failed::Lost), "a link: {link}");
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+    }
+}
+
 #[test]
 fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     let Some(tools) = tools() else { return };

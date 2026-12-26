@@ -134,12 +134,17 @@ job() {
 }
 
 printf '\ntrunkr-runner 1 %s\n' "$(uname -s)"
-# Beside the job, so that the end of the connection, or a `stop`, reaches what runs.
+# Beside the job, so that the end of the connection, or a `stop`, reaches what runs. The folder is in
+# one that every user of the server writes to: gone or not ours any more (a sweep of /tmp), it is
+# over, and the next connection makes its own.
 while read -r l; do
   set -- $l
   case $1 in
     stop) end 2>/dev/null ;;
-    [1-9]*) job "$@" </dev/null & ;;
+    [1-9]*)
+      [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 1
+      job "$@" </dev/null &
+      ;;
   esac
 done
 end 2>/dev/null
