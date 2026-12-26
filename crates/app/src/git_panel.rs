@@ -12,6 +12,7 @@ mod branch_list;
 mod changes;
 mod diff;
 mod discard;
+mod drafts;
 mod graph;
 mod history;
 mod marked;
@@ -54,9 +55,10 @@ use crate::workspace::{Message, Workspace, git_on, say};
 use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
+use drafts::DraftFile;
 use history::{Here, History, HistoryOut, Picked};
 use notes::Strip;
-pub(crate) use notes::forget_notes;
+pub(crate) use notes::{Unsaved, forget_notes};
 use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
 pub(crate) use pull_request::use_gh;
@@ -150,7 +152,8 @@ impl Open {
     }
 }
 
-/// The message of a commit to come, one for each checkout. In memory only.
+/// The message of a commit to come, one for each checkout. What the user wrote of it outlasts the app
+/// ([`DraftFile`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Draft {
     text: String,
@@ -301,6 +304,7 @@ pub struct GitPanel {
     message: Entity<TextArea>,
     /// `message` holds the text of the one on screen, `message_of`.
     drafts: HashMap<String, Draft>,
+    draft_file: DraftFile,
     message_of: Option<String>,
     /// The keyboard goes into the message as soon as that shows.
     wants_keys: bool,
@@ -386,7 +390,8 @@ impl GitPanel {
         let picks = cx.subscribe_in(&history, window, |this, _, out: &HistoryOut, window, cx| {
             this.hear_history(out, window, cx)
         });
-        let pulls = cx.new(|cx| PullRequests::new(this.clone(), cx));
+        let (draft_file, begun) = DraftFile::open(cx);
+        let pulls = cx.new(|cx| PullRequests::new(this.clone(), begun.pulls, cx));
         let log = cx.new(|cx| LogDoc::new(this, cx));
         let asks = [
             cx.subscribe_in(&pulls, window, |this, _, out: &PullOut, window, cx| {
@@ -423,7 +428,8 @@ impl GitPanel {
             busy: HashMap::new(),
             problem: Problem::default(),
             message,
-            drafts: HashMap::new(),
+            drafts: drafts::begun(begun.commits).collect(),
+            draft_file,
             message_of: None,
             wants_keys: false,
             wanted: None,

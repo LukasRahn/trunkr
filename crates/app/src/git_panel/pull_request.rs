@@ -24,11 +24,13 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
+use trunkr_git::drafts::Pull;
 use trunkr_git::github::{
     Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
     installed,
 };
 use trunkr_git::graph::Oid;
+use trunkr_git::notes::same_checkout;
 use trunkr_git::remote::Standing;
 use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
@@ -186,7 +188,8 @@ enum Does {
     Logs,
 }
 
-/// A pull request to be made, as the user left it. In memory only.
+/// A pull request to be made, as the user left it. What they wrote outlasts the app
+/// ([`PullRequests::written`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Form {
     new: New,
@@ -298,7 +301,12 @@ pub(super) struct PullRequests {
 impl EventEmitter<PullOut> for PullRequests {}
 
 impl PullRequests {
-    pub(super) fn new(panel: WeakEntity<GitPanel>, cx: &mut Context<Self>) -> Self {
+    /// `begun`: what was written in the last run ([`Self::written`]).
+    pub(super) fn new(
+        panel: WeakEntity<GitPanel>,
+        begun: Vec<Pull>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title = cx.new(|cx| {
             let size = Size::Compact;
             let placeholder = "Title".into();
@@ -323,7 +331,13 @@ impl PullRequests {
             focus: cx.focus_handle(),
             here: None,
             shown: false,
-            kept: HashMap::new(),
+            kept: begun
+                .into_iter()
+                .map(|Pull { root, branch, new }| {
+                    let form = Some(Form { new, own: true });
+                    ((root, branch), Kept { form, ..Kept::default() })
+                })
+                .collect(),
             pace: Pace::default(),
             epoch: 0,
             watch: Watch::default(),
@@ -336,6 +350,21 @@ impl PullRequests {
             scroll: ScrollHandle::new(),
             _typed: typed,
         }
+    }
+
+    /// What the user wrote and did not create yet.
+    pub(super) fn written(&self) -> Vec<Pull> {
+        let pull = |((root, branch), kept): (&Key, &Kept)| {
+            let new = kept.form.as_ref().filter(|form| form.own)?.new.clone();
+            let empty = new.title.is_empty() && new.text.is_empty();
+            (!empty).then(|| Pull { root: root.clone(), branch: branch.clone(), new })
+        };
+        self.kept.iter().filter_map(pull).collect()
+    }
+
+    /// The checkout `root` is gone.
+    pub(super) fn forget(&mut self, root: &str) {
+        self.kept.retain(|(key, _), _| !same_checkout(key, root));
     }
 
     pub(super) fn focus(&self) -> FocusHandle {

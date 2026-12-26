@@ -234,6 +234,35 @@ fn what_is_written_for_a_pull_request_stays(cx: &mut TestAppContext) {
     assert_eq!(says(&view, cx), Vec::<String>::new(), "what went wrong is over");
 }
 
+/// What the user wrote for a pull request is there after a restart, a proposal is made anew, and once
+/// it is created nothing of it is kept.
+#[gpui::test]
+fn what_is_written_for_a_pull_request_stays_when_the_app_ends(cx: &mut TestAppContext) {
+    let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let _hub = at_github(all, cx);
+    let [shop, ..] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let kept = || std::fs::read_to_string(data.path().join("git-drafts.json")).unwrap_or_default();
+    let (view, cx1) = started(data.path(), shop, cx);
+    click("git-part-pull", cx1);
+    assert_eq!(seen(&view, cx1), ["New", "Add b", "It was missing.", "main"]);
+    change(&view, cx1, |ws, _, cx| ws.flush(cx));
+    assert_eq!(kept(), "", "nobody wrote it");
+    click("pull-title", cx1);
+    cx1.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    cx1.simulate_input("My own words");
+    change(&view, cx1, |ws, _, cx| ws.flush(cx));
+
+    let (view, cx2) = started(data.path(), shop, cx);
+    click("git-part-pull", cx2);
+    assert_eq!(seen(&view, cx2), ["New", "My own words", "It was missing.", "main"]);
+    click("button:pull-create", cx2);
+    assert_eq!(seen(&view, cx2)[0], "#7 Open");
+    change(&view, cx2, |ws, _, cx| ws.flush(cx));
+    assert!(!kept().contains("My own words"), "{}", kept());
+}
+
 /// The checks that failed go to the agent with the ends of their logs; one alone opens over the
 /// panes, and Esc closes it.
 #[gpui::test]

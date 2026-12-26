@@ -1212,7 +1212,11 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
-                let Ok(job) = this.update(cx, |this, cx| this.persist(cx)) else { break };
+                let left = this.update(cx, |this, cx| (this.persist(cx), this.unsaved_drafts(cx)));
+                let Ok((job, drafts)) = left else { break };
+                if let Some(drafts) = drafts {
+                    cx.background_spawn(async move { drafts.save() }).await;
+                }
                 let Some(SaveJob { saver, ticket, config, key }) = job else { continue };
                 let saved = cx.background_spawn(async move { saver.save(ticket, &config) });
                 match saved.await {
@@ -1233,6 +1237,11 @@ impl Workspace {
             async {}
         });
         self.autosave.quit_hook = Some(quit);
+    }
+
+    /// What was written for a commit or a pull request and is not in its file yet.
+    fn unsaved_drafts(&self, cx: &mut gpui::App) -> Option<crate::git_panel::Unsaved> {
+        self.git_panel.as_ref()?.update(cx, |git, cx| git.unsaved_drafts(cx))
     }
 
     /// Writes the session now, on this thread: the app is about to end.
@@ -1256,6 +1265,9 @@ impl Workspace {
         // The notes are written when the app quits, which comes behind this.
         if let Some(git) = &self.git_panel {
             git.update(cx, |git, cx| git.keep_note(cx));
+        }
+        if let Some(drafts) = self.unsaved_drafts(cx) {
+            drafts.save();
         }
         if self.font_save.is_some() {
             self.save_font_size(cx);
