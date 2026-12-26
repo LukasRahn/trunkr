@@ -561,6 +561,12 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Where else a program is on a server: a shell that is no login shell seldom has the folders of
+/// `brew` in its `PATH`. One list for all that looks for tmux there, or a pane runs in one that the
+/// connection which ends it does not find.
+pub const PROGRAM_FOLDERS: &str = "$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:\
+    /home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin";
+
 /// The remote command of a pane in a server's folder, as one argv element. It runs in tmux, also
 /// where the profile does not ask for that. A session that runs already is attached, after a line
 /// that says so and its agent's last state. Without tmux the pane is a plain login shell in the
@@ -574,7 +580,7 @@ pub fn project_command(session_id: &str, place: &InFolder) -> Option<String> {
     }
     let vars = format!(
         "d={} n={TMUX_PREFIX}{session_id} o={OLD_TMUX_PREFIX}{session_id} h=$HOME/{HOST_DIR} \
-         f={CLAUDE_STATUS} s={TMUX_STATE} c={}\n",
+         f={CLAUDE_STATUS} s={TMUX_STATE} c={}\nPATH=$PATH:{PROGRAM_FOLDERS}\n",
         quoted(place.folder),
         quoted(place.claude_status.unwrap_or_default()),
     );
@@ -584,10 +590,8 @@ pub fn project_command(session_id: &str, place: &InFolder) -> Option<String> {
 /// The shell script of [`project_command`], the same for every pane: `d` the folder, `n` the tmux
 /// session and `o` its name under the app's former name, `h` the app's folder there, `f` the file
 /// in it that gets the settings `c`, `s` the option with the agent's last state. In a folder that is
-/// not there no agent runs, which the pane is told as by an agent that ended. A shell that is no
-/// login shell seldom has the folders of `brew` in its `PATH`.
+/// not there no agent runs, which the pane is told as by an agent that ended.
 const PROJECT_SCRIPT: &str = r#"
-PATH=$PATH:/usr/local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin
 say() { printf '[Trunkr] %s\n' "$1"; }
 state() { printf '\033]777;trunkr;%s\007' "$1"; }
 put_status() {
@@ -1732,7 +1736,7 @@ mod profile_tests {
     #[test]
     fn a_pane_in_a_servers_folder_runs_in_tmux_there() {
         let script = project_script("/srv/it's $(x)", Some("{\"a\":\"'\"}")).unwrap();
-        let vars = script.lines().next().unwrap();
+        let (vars, rest) = script.split_once('\n').unwrap();
         assert_eq!(
             vars,
             format!(
@@ -1741,7 +1745,7 @@ mod profile_tests {
             )
         );
         // The rest of it is the same for every pane.
-        assert_eq!(script[vars.len() + 1..], *PROJECT_SCRIPT);
+        assert_eq!(rest, format!("PATH=$PATH:{PROGRAM_FOLDERS}\n{PROJECT_SCRIPT}"));
         for bad in ["", "srv", "/srv/../etc", "/srv\n", "~/x"] {
             assert_eq!(project_script(bad, None), None, "{bad:?}");
         }

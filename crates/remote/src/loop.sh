@@ -10,9 +10,10 @@ unset CDPATH DISPLAY WAYLAND_DISPLAY @REPO@
 
 # Whole folders alone: a program is looked for after the change into a checkout, whose own `git` a
 # `.` in PATH would find.
+v=$PATH:@FOLDERS@
 P=
 IFS=:
-for v in $PATH "$HOME/.local/bin" /usr/local/bin /opt/homebrew/bin /usr/bin /bin; do
+for v in $v; do
   case $v in /*) P=$P:$v ;; esac
 done
 IFS=' '
