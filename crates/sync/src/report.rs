@@ -78,8 +78,8 @@ impl Area {
             Area::Workspaces => "Projects",
             Area::ClaudeAccounts => "Claude accounts",
             Area::ClaudeSessions => "Claude logins",
-            Area::SshProfiles => "SSH profiles",
-            Area::SshGroups => "SSH groups",
+            Area::SshProfiles => "Servers",
+            Area::SshGroups => "Server groups",
             Area::Favorites => "Favorites",
             Area::Themes => "Theme files",
         }

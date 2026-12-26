@@ -23,6 +23,7 @@ use std::{fs, thread};
 use gpui::{App, Global};
 use serde_json::json;
 use trunkr_config::atomic::write_atomic;
+use trunkr_core::flags::Flags;
 use trunkr_core::gallery::{self, Entry, Gallery, InstalledTheme, Place, Removal};
 use trunkr_core::library_items::{Installed, Item, Kind, MAX_CATALOG};
 use trunkr_core::theme_file::{self, Palette, ThemeFile};
@@ -110,6 +111,12 @@ fn floor(cx: &App) -> u64 {
 fn kept_files(cx: &App) -> Option<(PathBuf, PathBuf)> {
     let data = crate::config::data_dir(cx)?;
     Some((data.join(gallery::CATALOG_FILE), data.join(gallery::SIG_FILE)))
+}
+
+/// Whether this build has a gallery to show: the flag, and a key to check its list with. Without
+/// one every list is refused, and there would be nothing but an empty part.
+pub fn is_open() -> bool {
+    Flags::this_build().gallery && (cfg!(test) || !UpdateKeys::gallery().is_empty())
 }
 
 /// The gallery's themes showed: the list is there from now on (the kept one while it checks out,
