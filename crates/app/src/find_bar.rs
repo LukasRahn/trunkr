@@ -1,7 +1,12 @@
 //! The bar that searches a terminal or an open file: the field, where the search stands, and its
 //! steps. Enter, Shift+Enter and Esc in the field do what the buttons do.
 
-use gpui::{App, Div, Entity, Stateful, Window, div, prelude::*, px};
+use std::cell::RefCell;
+
+use gpui::{
+    App, Bounds, Div, Entity, Global, Pixels, Stateful, WeakEntity, Window, WindowId, canvas, div,
+    prelude::*, px,
+};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::{IconButton, IconKind, TextField, Tip, hsla};
 
@@ -14,16 +19,57 @@ pub(crate) enum FindPress {
     Close,
 }
 
+/// What a find bar searches, and lies over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Over {
+    Terminal,
+    Document,
+}
+
+/// Where each find bar was drawn last, by its field: a closed one's is gone.
+#[derive(Default)]
+struct Drawn(RefCell<Vec<(WeakEntity<TextField>, Over, WindowId, Bounds<Pixels>)>>);
+
+impl Global for Drawn {}
+
+/// Where the find bars over `over` are in `window`, so what comes up unasked keeps clear of them.
+pub(crate) fn drawn_at(over: Over, window: &Window, cx: &App) -> Vec<Bounds<Pixels>> {
+    let Some(drawn) = cx.try_global::<Drawn>() else { return Vec::new() };
+    let mut drawn = drawn.0.borrow_mut();
+    drawn.retain(|(field, ..)| field.upgrade().is_some());
+    let here = window.window_handle().window_id();
+    drawn.iter().filter(|(_, at, w, _)| (*at, *w) == (over, here)).map(|(.., at)| *at).collect()
+}
+
+/// Notes where the bar of `field` is drawn, and draws the window once more when that is news.
+fn note(field: &Entity<TextField>, over: Over) -> impl IntoElement + use<> {
+    let field = field.downgrade();
+    let note = move |at: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let here = window.window_handle().window_id();
+        let mut drawn = cx.default_global::<Drawn>().0.borrow_mut();
+        let old = drawn.iter().position(|(f, ..)| *f == field);
+        let new = (field, over, here, at);
+        match old {
+            Some(i) if drawn[i] == new => return,
+            Some(i) => drawn[i] = new,
+            None => drawn.push(new),
+        }
+        window.on_next_frame(|window, _| window.refresh());
+    };
+    canvas(note, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+}
+
 /// Who shows it places it; in little room its field gives way. `steps`: whether the arrows have
 /// room. `count` is "2/7", empty while nothing is typed.
 pub(crate) fn find_bar(
-    id: &'static str,
+    over: Over,
     field: Entity<TextField>,
     count: Option<String>,
     steps: bool,
     t: &ChromeTheme,
     on: impl Fn(FindPress, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
+    let id = if over == Over::Terminal { "find" } else { "file-find" };
     let button = |n: usize, icon, tip: &'static str, press| {
         let on = on.clone();
         let button = IconButton::svg((id, n), IconKind::Header, icon)
@@ -54,6 +100,7 @@ pub(crate) fn find_bar(
         .font_family(trunkr_ui::ui_font())
         // Clicks on the bar stay on it, never reach the text under it.
         .occlude()
+        .child(note(&field, over))
         .child(div().w(px(220.0)).min_w(px(0.0)).mr(px(tokens::SPACE_XS)).child(field))
         .children(count)
         .when(steps, |d| {

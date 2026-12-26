@@ -91,9 +91,6 @@ const CONTEXT: &str = "Settings";
 const CARD_TOP: f32 = 44.0;
 /// The header's height.
 const HEAD_H: f32 = 56.0;
-/// Where the card's header ends, from the window's top, its border included: the agents' cards
-/// at the top right stack under it, clear of its × (#675).
-pub(super) const HEAD_BOTTOM: f32 = CARD_TOP + 1.0 + HEAD_H;
 const SEARCH_CONTEXT: &str = "SettingsSearch";
 /// The card at its widest and highest: a page's rows and their controls stay within one glance.
 const CARD_W: f32 = 1040.0;
@@ -1009,6 +1006,13 @@ impl Workspace {
             panel.show_at(page, spot, cx);
             window.focus(&panel.focus, cx);
         });
+    }
+
+    /// Settings goes: what the user goes to lies under it.
+    pub(super) fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.open.settings {
+            panel.clone().update(cx, |panel, cx| panel.close(cx));
+        }
     }
 
     fn settings_event(

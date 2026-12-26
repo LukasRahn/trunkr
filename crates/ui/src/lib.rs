@@ -27,7 +27,6 @@ mod text_field;
 mod text_input;
 mod theme;
 mod tooltip;
-mod typing;
 
 use gpui::{App, InteractiveElement, KeyBinding, actions};
 use trunkr_core::chrome::ChromeTheme;
@@ -94,7 +93,6 @@ pub use theme::{
     mono_font, set_chrome, shadow, term_font, ui_font,
 };
 pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text, overflows};
-pub use typing::{note_typing, typing_at};
 
 /// The two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px, the
 /// settings).
@@ -120,7 +118,6 @@ pub fn init(cx: &mut App) {
         cx.set_global(Chrome(ChromeTheme::GRAPHITE));
     }
     theme::init_fonts(cx);
-    cx.set_global(typing::Noted::default());
     cx.bind_keys(button::bindings());
     cx.bind_keys(text_input::bindings());
     cx.bind_keys(select::bindings());
