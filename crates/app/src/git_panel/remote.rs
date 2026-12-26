@@ -263,6 +263,8 @@ impl GitPanel {
         choices.push(Choice::new("Merge", ChoiceKind::Primary, Some(Join::Merge)));
         let mut ask = DialogOptions::new("Both sides have new commits", choices);
         ask.body = Some(body.into());
+        // It comes once the server answered: an Enter by then is meant for something else.
+        ask.guarded = true;
         let (this, epoch) = (cx.weak_entity(), self.epoch);
         open_dialog(window, cx, ask, move |how, window, cx| {
             let Some(how) = how else { return };

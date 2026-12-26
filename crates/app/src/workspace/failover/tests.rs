@@ -13,6 +13,7 @@ use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Agent, PulseInfo, Status};
 use trunkr_ui::MenuItem;
 
+use super::super::pulse::tests::click_on;
 use super::*;
 use crate::config::AppConfig;
 use crate::icons::PaneMark;
@@ -243,7 +244,7 @@ fn a_picked_account_goes_on_with_the_conversation(cx: &mut TestAppContext) {
     pick(&view, 1, "Work", cx);
     assert_eq!(dialogs(cx), 1);
     assert_eq!((two.starts.lock().unwrap().len(), to.exists()), (0, false), "nothing ends yet");
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("enter");
     until(cx, "the pane under Work", |cx| runs(&view, 1, cx));
     // The command was never confirmed on this device, so the agent starts alone.
     let start = two.starts.lock().unwrap().pop().unwrap();
@@ -346,7 +347,7 @@ fn a_pane_nobody_said_a_word_in_just_restarts(cx: &mut TestAppContext) {
     for (pane, name, account) in [(1, "Work", "w"), (2, "Play", "p")] {
         pick(&view, pane, name, cx);
         assert_eq!(dialogs(cx), 1);
-        cx.simulate_keystrokes("tab enter");
+        click_on("button:dialog-choice-1", cx);
         until(cx, "the pane's start", |cx| runs(&view, pane, cx));
         assert_eq!(two.starts.lock().unwrap().pop().unwrap().lines, Vec::<String>::new());
         assert_eq!(leaf_account(&view, pane, cx), account);
@@ -389,7 +390,7 @@ fn a_conversation_that_waits_goes_along_to_another_account(cx: &mut TestAppConte
         write(&two.log(&view, own, cx), "a word\n");
         pick(&view, 1, name, cx);
         assert_eq!(dialogs(cx), 1);
-        cx.simulate_keystrokes("tab enter");
+        click_on("button:dialog-choice-1", cx);
         until(cx, "the pane's start", |cx| runs(&view, 1, cx));
         let start = two.starts.lock().unwrap().pop().unwrap();
         assert_eq!(start.lines, [format!("claude --resume {SID}")], "to {name}");

@@ -813,10 +813,35 @@ pub fn agree(
     no: impl Into<SharedString>,
     on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
+    open_dialog(window, cx, main_and_no(title, body, yes, no), on_close);
+}
+
+/// As [`agree`], for a question that only follows on work the user started: they may type elsewhere
+/// by then, so it is guarded, and Enter is the no.
+pub fn agree_later(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    yes: impl Into<SharedString>,
+    no: impl Into<SharedString>,
+    on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    let mut opts = main_and_no(title, body, yes, no);
+    opts.guarded = true;
+    open_dialog(window, cx, opts, on_close);
+}
+
+fn main_and_no(
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    yes: impl Into<SharedString>,
+    no: impl Into<SharedString>,
+) -> DialogOptions<bool> {
     let yes = Choice::new(yes, ChoiceKind::Primary, true);
     let mut opts = DialogOptions::new(title, vec![Choice::new(no, ChoiceKind::Normal, false), yes]);
     opts.body = Some(body.into());
-    open_dialog(window, cx, opts, on_close);
+    opts
 }
 
 /// The field and the error line of a prompt.

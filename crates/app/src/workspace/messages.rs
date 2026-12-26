@@ -440,7 +440,14 @@ impl Workspace {
         self.hold_messages(window, cx);
         let room = Stack::<Run>::ROOM.saturating_sub(self.asks_stacked()).max(1);
         self.messages.stack.set_room(room, mono_ms());
-        let pointed = self.messages.at.get().contains(&window.mouse_position());
+        let (left, wide) = self.messages_column(window);
+        // From where the column begins: a question answered over them leaves them where they are.
+        let begins = px(self.column_top(left, left + wide, window, cx));
+        let column = move |at: Bounds<Pixels>| {
+            Bounds::from_corners(gpui::point(at.left(), begins.min(at.top())), at.bottom_right())
+        };
+        let at = self.messages.at.get();
+        let pointed = !at.is_empty() && column(at).contains(&window.mouse_position());
         let visible = self.messages.stack.visible();
         let ids: Vec<u64> = visible.iter().map(|card| card.id).collect();
         self.messages.column.borrow_mut().settle(&ids, pointed);
@@ -457,7 +464,6 @@ impl Workspace {
                 None => div().h(px(spot.high)).into_any_element(),
             });
         }
-        let (left, wide) = self.messages_column(window);
         let (top, waits) = self.messages_top(left, wide, pointed, window, cx);
         let (at, beside) = (self.messages.at.clone(), self.panes_area());
         let panes = self.panes_area_cell();
@@ -472,7 +478,7 @@ impl Workspace {
                 }
                 if waits {
                     window.on_mouse_event(move |e: &MouseMoveEvent, _, window, _| {
-                        if !area.contains(&e.position) {
+                        if !column(area).contains(&e.position) {
                             window.refresh();
                         }
                     });
@@ -652,7 +658,8 @@ impl Workspace {
     /// panes.
     pub(super) fn column_top(&self, left: f32, right: f32, window: &Window, cx: &App) -> f32 {
         let header = crate::theme::frame(cx).header_h;
-        let under = TITLE_BAR_HEIGHT + super::tab_strip::HEIGHT + header;
+        let card = TITLE_BAR_HEIGHT + super::tab_strip::HEIGHT + f32::from(trunkr_ui::line());
+        let under = card + header;
         if self.page.is_some() || self.open.settings.is_some() {
             return under + GAP;
         }
@@ -813,7 +820,9 @@ impl Workspace {
     ) -> Option<Div> {
         self.open.settings.as_ref()?;
         let at = self.messages.bell_at.get();
-        let over = div().absolute().left(at.left()).top(at.top());
+        // On the bar's own ground: the bell's colour was made for that, not for the dim.
+        let over = div().absolute().left(at.left()).top(at.top()).bg(hsla(t.ground));
+        let over = over.rounded(trunkr_ui::rpx(tokens::RADIUS_XS));
         (!at.is_empty()).then(|| over.child(self.bell_button(t, cx)))
     }
 
@@ -1266,7 +1275,7 @@ mod tests {
         let panes = place(cx);
         let size = cx.update(|window, _| window.viewport_size());
         assert!(panes.0 > size.width / 2.0 && panes.1 < size.height / 2.0, "{panes:?}");
-        let header = at("pane-more-2", cx).expect("pane 2's header");
+        let header = at("pane-title-2", cx).expect("pane 2's header");
         assert!(panes.1 >= header.bottom(), "over pane 2's buttons: {panes:?} {header:?}");
         for id in [2, 1] {
             activate(&view, id, cx);
@@ -1317,8 +1326,12 @@ mod tests {
         // The same with a click on the message.
         activate(&view, 1, cx);
         settings(true, cx);
+        set_status(&view, 2, Status::Working, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().pulse.forget_told())
+        });
         set_status(&view, 2, Status::Done, cx);
-        draw(cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).messages().len(), 1, "nothing was said"));
         click_on("message-0", cx);
         settings(false, cx);
         cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "it leads elsewhere"));
@@ -1350,9 +1363,12 @@ mod tests {
         // The button that went with its message had not taken the keyboard along.
         let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).focus_handle().clone());
         assert!(cx.update(|window, _| pane.is_focused(window)), "the keyboard went elsewhere");
-        // The next one begins the column anew, under the title bar.
+        // The next one comes in under it, and with the pointer away they close up.
         tell(&view, Message::news("three", "Discarded"), cx);
-        assert!(at("message-0", cx).expect("the third").top() < below.top());
+        assert_eq!(at("message-0", cx), Some(below), "the second one moved for the third");
+        cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
+        draw(cx);
+        assert!(at("message-0", cx).expect("the second").top() < below.top());
     }
 
     /// The messages and the agents' questions stand beside the side panel, so its

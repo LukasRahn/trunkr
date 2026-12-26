@@ -220,8 +220,8 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     assert!(counts && lines(&view, cx)[0] != said);
     switch(false, cx);
     pass(COUNT, cx);
-    left_alone(&view, &two, cx);
     assert_eq!(lines(&view, cx)[0], said);
+    left_alone(&view, &two, cx);
 }
 
 /// The account that was announced fills up while the card counts: the card names the next one, and

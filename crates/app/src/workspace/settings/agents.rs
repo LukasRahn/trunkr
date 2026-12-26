@@ -965,7 +965,7 @@ mod tests {
     }
 
     /// An account's ⋯ fits its account: System has only the switch, an API key no login and
-    /// no folder; Remove… comes last and red. The rows are built, never run.
+    /// no folder; Remove… comes last. The rows are built, never run.
     #[test]
     fn an_account_menu_fits_its_account() {
         let page = WeakEntity::new_invalid();
@@ -993,10 +993,10 @@ mod tests {
         let used = "✓Use when another is full";
         assert_eq!(
             rows(work.clone()),
-            [used, "-Move up", "Move down", "Sign in again", "Open folder", "!Remove\u{2026}"]
+            [used, "-Move up", "Move down", "Sign in again", "Open folder", "Remove\u{2026}"]
         );
         let new = Account { signed_out: true, ends: (true, true), ..work.clone() };
-        assert_eq!(rows(new), [used, "Open folder", "!Remove\u{2026}"]);
+        assert_eq!(rows(new), [used, "Open folder", "Remove\u{2026}"]);
         let claude = Account { def: def("claude"), ends: (false, true), ..work.clone() };
         let plugins = "Copy plugins\u{2026}";
         assert_eq!(
@@ -1008,11 +1008,11 @@ mod tests {
                 "Sign in again",
                 "Open folder",
                 plugins,
-                "!Remove\u{2026}"
+                "Remove\u{2026}"
             ]
         );
         let key = Account { login: false, used: false, ends: (true, true), ..claude };
-        assert_eq!(rows(key), ["Use when another is full", "!Remove\u{2026}"]);
+        assert_eq!(rows(key), ["Use when another is full", "Remove\u{2026}"]);
         assert_eq!(rows(Account { id: None, ..work }), [used]);
     }
 

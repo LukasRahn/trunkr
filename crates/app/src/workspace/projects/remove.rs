@@ -811,7 +811,8 @@ mod tests {
         fs::remove_dir_all(&fix).unwrap();
         ask(&view, &fix, cx);
         assert_eq!(title(&view, cx).as_deref(), Some("Clean up \u{201c}fix\u{201d}?"));
-        yes(cx);
+        // No file is deleted, so Enter is the yes.
+        cx.simulate_keystrokes("enter");
         until(&view, cx, |ws| ws.projects.removing.is_empty());
         assert_eq!(plain(&shop, &["worktree", "list"]).lines().count(), 1);
         cx.update(|_, cx| assert_eq!(view.read(cx).projects.built[0].checkouts.len(), 1));

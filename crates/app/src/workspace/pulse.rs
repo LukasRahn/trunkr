@@ -853,6 +853,15 @@ pub(super) mod tests {
         set_info(view, id, PulseInfo { status, needs_approval: true, ..Default::default() }, cx);
     }
 
+    /// Pane `id` has waited for the user since `since` (`mono_ms`).
+    fn waits_since(view: &Entity<Workspace>, id: PaneId, since: i64, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.panes.get_mut(&id).unwrap().pulse.wait.as_mut().unwrap().since = since;
+            })
+        });
+    }
+
     pub(in crate::workspace) fn set_info(
         view: &Entity<Workspace>,
         id: PaneId,
@@ -881,6 +890,7 @@ pub(super) mod tests {
     fn a_waiting_panes_row_keeps_its_name(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
         ask_approval(&view, 2, cx);
+        waits_since(&view, 2, -5 * MIN as i64, cx);
         let narrowest = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH;
         cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(narrowest)));
         let look = |icon: f32, least: f32, cx: &mut VisualTestContext| {
@@ -995,7 +1005,7 @@ pub(super) mod tests {
     }
 
     /// Each state is one mark in the pane's row and its header, and an idle agent has none; only one
-    /// that needs the user says how long.
+    /// that needs the user says how long, once that is a minute.
     #[gpui::test]
     fn a_state_is_one_mark_in_the_row_and_the_header(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
@@ -1011,6 +1021,8 @@ pub(super) mod tests {
         set_status(&view, 2, Status::Working, cx);
         assert_eq!(shown(cx), [true, true, false], "at work");
         set_status(&view, 2, Status::Waiting, cx);
+        assert_eq!(shown(cx), [true, true, false], "just now");
+        waits_since(&view, 2, -5 * MIN as i64, cx);
         assert_eq!(shown(cx), [true; 3], "waiting");
         set_status(&view, 2, Status::Done, cx);
         assert_eq!(shown(cx), [true, true, false], "done");
@@ -1127,7 +1139,7 @@ pub(super) mod tests {
         assert_eq!(age(&view, cx).as_deref(), Some("12m"));
         let wait = cx.update(|_, cx| view.read(cx).panes[&1].pulse.wait).expect("a wait");
         assert_eq!(wait.escalations, 1, "a reminder right behind its notice");
-        assert_eq!(cx.update(|_, cx| view.read(cx).messages().len()), 1, "nobody heard of it");
+        assert_eq!(cx.update(|_, cx| view.read(cx).bell_rings), 1, "nobody heard of it");
         set_status(&view, 1, Status::Working, cx);
         assert_eq!(age(&view, cx).as_deref(), Some("now"));
     }
@@ -1160,7 +1172,7 @@ pub(super) mod tests {
         assert_eq!(age(&view, cx).as_deref(), Some("20m"));
         cx.update(|_, cx| {
             assert_eq!(view.read(cx).pane_state(1, cx), Some(AgentState::Done));
-            assert_eq!(view.read(cx).messages().len(), 1, "nobody heard of it");
+            assert_eq!(view.read(cx).messages.bell.unread(), 1, "nobody heard of it");
         });
     }
 
@@ -1204,11 +1216,7 @@ pub(super) mod tests {
         set_status(&view, 1, Status::Waiting, cx);
         set_status(&view, 3, Status::Waiting, cx);
         // Pane 3 has waited longer.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.panes.get_mut(&3).unwrap().pulse.wait.as_mut().unwrap().since = -1_000;
-            })
-        });
+        waits_since(&view, 3, -1_000, cx);
         assert_eq!(jump(cx), 3, "not the longest wait first");
         assert_eq!(jump(cx), 1, "not the next one waiting");
         assert_eq!(jump(cx), 3, "not round again");
@@ -1217,11 +1225,10 @@ pub(super) mod tests {
             view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(Some(None)));
         });
         let round = [jump(cx), jump(cx), jump(cx)];
-        assert!(round.contains(&2), "it skips the one at its limit: {round:?}");
+        assert_eq!(round, [1, 2, 3], "it skips the one at its limit");
         cx.update(|_, cx| {
             view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(None));
         });
-        assert_eq!(jump(cx), 3);
         // A torn-off pane takes the keys in its own window and leaves the active pane as it was:
         // the next press goes on from the pane it went to.
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));

@@ -1226,8 +1226,7 @@ mod tests {
     /// that, and the way back is offered.
     #[gpui::test]
     fn a_close_closes_at_once_and_offers_the_way_back(cx: &mut TestAppContext) {
-        let (view, cx) = two_panes(cx);
-        crate::workspace::ssh_exit::wait_until_ended(&view, cx);
+        let (view, cx) = crate::workspace::pulse::tests::setup(cx, 2);
         let front = cx.update(|_, cx| view.read(cx).active);
         let id = 3 - front;
         draw(cx);

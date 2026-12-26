@@ -37,6 +37,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask_trust_of(id, false, window, cx);
+    }
+
+    /// [`Self::ask_project_trust`]; `follows`: right after the project came into the list.
+    pub(super) fn ask_trust_of(
+        &mut self,
+        id: &str,
+        follows: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self.project_of_entry(id) else { return };
         let (name, id, folder) = (project.name.clone(), id.to_owned(), project.folder.clone());
         // A sync can bring one, or point its server at another machine.
@@ -44,7 +55,7 @@ impl Workspace {
         let there = self.projects.there(project);
         let which = there.map_or_else(|| visible_name(&path), |there| there.folder(&path));
         let this = cx.weak_entity();
-        ask_trust(&name, which, window, cx, move |window, cx| {
+        ask_trust(&name, which, follows, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
         });
     }

@@ -5611,8 +5611,8 @@ pub(super) mod tests {
     }
 
     /// #688: the messages at the top right go under the agents' questions there, never over them.
-    /// They stay there when a question is answered, so none slips under the click that did it; the
-    /// next message is at the top again.
+    /// They stay there when a question is answered, so none slips under the click that did it, until
+    /// the pointer is away.
     #[gpui::test]
     fn messages_go_under_the_questions(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -5637,7 +5637,7 @@ pub(super) mod tests {
         draw(cx);
         let still = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(still.top() >= card.top(), "it moved under the click: {still:?}");
-        change(&view, cx, |ws, _, cx| ws.say(Message::news("One", "Something else"), cx));
+        cx.simulate_mouse_move(gpui::point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
         draw(cx);
         let card = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(card.top() < no.top(), "it stayed down: {card:?}");

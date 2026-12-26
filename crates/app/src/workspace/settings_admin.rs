@@ -494,9 +494,9 @@ mod tests {
         let bob = cx.update(|_, cx| page.read(cx).users[1].clone());
         page.update_in(cx, |p, window, cx| p.set_disabled(&bob, true, window, cx));
         cx.run_until_parked();
-        // Nothing yet: the question is up, Cancel focused.
+        // Nothing yet: the question is up.
         assert!(!fake.calls().iter().any(|c| c.path.ends_with("/disable")));
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let calls = fake.calls();
         assert!(calls.iter().any(|c| c.path == "/v1/admin/users/2/disable"));

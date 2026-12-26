@@ -570,7 +570,7 @@ mod tests {
         lost.store(true, SeqCst);
         change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
         assert!(has(&shown(cx), "Try again"), "{:?}", shown(cx));
-        click("worktree-again", cx);
+        click("button:worktree-again", cx);
         assert!(has(&shown(cx), "Try again"), "still no answer, and no way on");
         // It is back, and the connection is told of.
         lost.store(false, SeqCst);
