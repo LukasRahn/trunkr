@@ -14,7 +14,8 @@ pub(crate) enum FindPress {
     Close,
 }
 
-/// `steps`: whether the arrows have room. `count` is "2/7", empty while nothing is typed.
+/// Who shows it places it; in little room its field gives way. `steps`: whether the arrows have
+/// room. `count` is "2/7", empty while nothing is typed.
 pub(crate) fn find_bar(
     id: &'static str,
     field: Entity<TextField>,
@@ -40,10 +41,8 @@ pub(crate) fn find_bar(
     });
     div()
         .id(id)
-        .absolute()
-        .top(px(tokens::SPACE_SM))
-        .right(px(tokens::SPACE_LG))
         .flex()
+        .min_w(px(0.0))
         .items_center()
         .gap(px(tokens::SPACE_XS))
         .p(px(tokens::SPACE_XS))

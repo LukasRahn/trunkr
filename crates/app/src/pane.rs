@@ -17,6 +17,7 @@ use gpui::{
     actions, canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
 };
 use trunkr_core::agents::TitleRule;
+use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
     model_switch_input, model_switch_sequence,
@@ -2229,6 +2230,9 @@ impl TerminalView {
         };
         let bar_ui = find_bar("find", bar.field.clone(), None, wide, &t, pressed)
             .debug_selector(|| "find-bar".into())
+            .absolute()
+            .top(px(tokens::SPACE_SM))
+            .right(px(tokens::SPACE_LG))
             .when(measured > px(0.0), |d| d.max_w((pane - px(28.0)).max(px(0.0))))
             .on_key_down(cx.listener(Self::find_key));
         // It fades in when it opens.

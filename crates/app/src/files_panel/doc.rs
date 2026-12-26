@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
-    HighlightStyle, KeyBinding, SharedString, Stateful, Subscription, Window, actions, div,
-    prelude::*, px, relative,
+    HighlightStyle, KeyBinding, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
@@ -579,7 +579,7 @@ impl FileDoc {
         cx.notify();
     }
 
-    fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let bar = self.find.as_ref()?;
         let count = find_text::count_label(&bar.query, bar.current, bar.matches.len());
         let this = cx.weak_entity();
@@ -596,7 +596,14 @@ impl FileDoc {
             });
         };
         let bar = find_bar("file-find", bar.field.clone(), Some(count), true, t, pressed);
-        Some(bar.key_context(FIND_CONTEXT))
+        let bar = bar.debug_selector(|| "file-find".into()).key_context(FIND_CONTEXT);
+        // The room it has: never past the file's left edge.
+        let room = div()
+            .absolute()
+            .top(px(tokens::SPACE_SM))
+            .left(px(tokens::SPACE_SM))
+            .right(px(tokens::SPACE_LG));
+        Some(room.flex().justify_end().child(bar))
     }
 
     /// Tab types a tab while the caret is in the text, and moves on elsewhere.
@@ -795,6 +802,20 @@ mod doc_tests {
             assert!(d.find.is_none());
             assert!(d.is_open(), "Esc in the find field closed the file");
         });
+    }
+
+    /// In a narrow file the field gives way: what is typed in it stays in view.
+    #[gpui::test]
+    fn the_find_bar_stays_inside_a_narrow_file(cx: &mut TestAppContext) {
+        let (doc, cx, _dir) = doc_showing("one two", cx);
+        for width in [900.0, 330.0, 240.0] {
+            cx.simulate_resize(gpui::size(px(width), px(400.0)));
+            cx.update(|window, cx| doc.update(cx, |d, cx| d.open_find(&FindInFile, window, cx)));
+            draw(cx);
+            let bar = cx.debug_bounds("file-find").expect("the bar is not up");
+            assert!(bar.left() >= px(0.0) && bar.right() <= px(width), "{width}: {bar:?}");
+            press(cx, "escape");
+        }
     }
 
     /// `text` typed at the start of the file, then saved over the disk.
