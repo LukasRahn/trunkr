@@ -1378,7 +1378,8 @@ impl Workspace {
         let events = Self::pane_events(id, &view, window, cx);
         let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
         let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
-        if refusal.is_some() || held.is_some() || account_error.is_some() {
+        // One that ran on is in its conversation, with its account or without.
+        if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
             agent.not_started();
         }
         let started = std::time::Instant::now();
@@ -1417,6 +1418,9 @@ impl Workspace {
         self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
+        if !attached {
+            self.forget_told(id);
+        }
         if held.is_some() {
             self.hold_command(cx);
         }

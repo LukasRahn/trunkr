@@ -97,6 +97,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The request's Enter would send the user's words with it.
+        let draft = self.panes.get(&pane).is_some_and(|p| p.view.read(cx).has_draft());
+        if draft && self.send_route(pane, cx) == Some(Route::Type) {
+            return flash_refused(window, cx, "Your own text waits in the prompt");
+        }
         if !self.handoffs.insert(pane) {
             return flash_refused(window, cx, "Already handing off");
         }
@@ -270,6 +275,34 @@ mod tests {
                 assert!(!ws.maximized.contains(&2));
                 assert!(ws.maximized.contains(&3));
             })
+        });
+    }
+
+    /// The request is an Enter at Claude's prompt: it would send what the user typed there so far.
+    #[gpui::test]
+    fn no_handoff_begins_behind_the_users_own_words(cx: &mut TestAppContext) {
+        use crate::workspace::send::tests::{CLAUDE, setup};
+        use trunkr_pulse::{Key, PulseInfo, Status};
+        let (view, cx) = setup(cx);
+        let info =
+            PulseInfo { status: Status::Idle, key: Some(Key::Ready), ..PulseInfo::default() };
+        cx.update(|window, cx| {
+            let pane = view.read(cx).panes[&1].view.clone();
+            pane.update(cx, |pane, cx| {
+                pane.feed_output(CLAUDE.as_bytes());
+                pane.set_status(info, cx);
+                pane.set_draft(true);
+                pane.take_sent();
+            });
+            view.update(cx, |ws, cx| ws.start_handoff(1, None, "System".into(), window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.panes[&1].view.read(cx).take_sent(), "");
+            assert!(ws.handoffs.is_empty() && ws.messages().is_empty());
+            let said = ws.overlay.read(cx).last_flash();
+            assert_eq!(said.as_deref(), Some("Your own text waits in the prompt"));
         });
     }
 

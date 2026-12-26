@@ -3,9 +3,9 @@
 //! removing them is Settings' (#23).
 
 use gpui::{App, Context, Window};
-use trunkr_core::agents::find;
+use trunkr_core::agents::{find, of_line};
 use trunkr_core::layout::PaneId;
-use trunkr_core::shell::PaneLaunch;
+use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_pulse::accounts::account_key;
 use trunkr_ui::{MenuItem, confirm};
 
@@ -48,12 +48,22 @@ impl Workspace {
         p.launch.account.as_deref().filter(|id| self.launcher.account_agent(id) == Some(agent))
     }
 
+    /// How many open panes are in a conversation of `agent`'s that account `id` keeps.
+    pub(super) fn conversations_on(&self, agent: &str, id: &str) -> usize {
+        let on = |p: &&super::Pane| {
+            p.account_error.is_none()
+                && self.running_account(p, agent) == Some(id)
+                && p.agent.remembered.as_ref().is_some_and(|thread| thread.agent.name() == agent)
+        };
+        self.panes.values().filter(on).count()
+    }
+
     /// The agent whose accounts pane `pane` picks from: the one in it, else its account's, else
-    /// Claude Code. `None` on an SSH pane, which runs no account, for an agent that has none, and
-    /// while the pane is on its way to another one.
-    fn accounts_agent(&self, pane: PaneId, cx: &App) -> Option<&'static str> {
+    /// Claude Code. `None` on an SSH pane or one in WSL, which run no account, for an agent that
+    /// has none, and while the pane is on its way to another one.
+    pub(super) fn accounts_agent(&self, pane: PaneId, cx: &App) -> Option<&'static str> {
         let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
-        if self.moving(pane) {
+        if self.moving(pane) || self.in_wsl(pane, cx) {
             return None;
         }
         if let Some(def) = self.agent_of(pane, cx) {
@@ -61,6 +71,20 @@ impl Workspace {
         }
         let own = p.launch.account.as_deref().and_then(|id| self.launcher.account_agent(id));
         Some(own.and_then(find).map_or("claude", |def| def.id))
+    }
+
+    /// The account a pane that runs `command` starts on beside `pane`, whose agent asked for it: the
+    /// same agent goes on with that pane's own, System too, and another one has its default, as a
+    /// new terminal of it.
+    pub(super) fn account_beside(&self, pane: PaneId, command: &str, cx: &App) -> Option<String> {
+        let p = self.panes.get(&pane)?;
+        match of_line(command).filter(|def| def.home.is_some()) {
+            None => p.launch.account.clone(),
+            Some(def) if self.accounts_agent(pane, cx) == Some(def.id) => {
+                self.running_account(p, def.id).map(str::to_owned)
+            }
+            Some(def) => self.launcher.default_account(def.id),
+        }
     }
 
     /// The Account row's value: the pane's account by name, or System. `None` where there are no
@@ -73,16 +97,22 @@ impl Workspace {
         Some(self.account_label(self.running_account(self.panes.get(&pane)?, agent)))
     }
 
+    /// Whether `pane`'s shell is WSL's: what is set for an agent on this machine does not reach it.
+    pub(super) fn in_wsl(&self, pane: PaneId, cx: &App) -> bool {
+        let Some(p) = self.panes.get(&pane) else { return false };
+        self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx)) == ShellKind::Wsl
+    }
+
     /// What is wrong with pane `pane`'s account, if something is: it could not be applied, or the
     /// pane sits in the home folder, whose `~/.claude` settings Claude Code puts over the account's
     /// (#298).
-    pub(super) fn account_trouble(&self, pane: PaneId) -> Option<String> {
+    pub(super) fn account_trouble(&self, pane: PaneId, cx: &App) -> Option<String> {
         let p = self.panes.get(&pane)?;
         if let Some(e) = &p.account_error {
             return Some(format!("{e}. This terminal runs without its account"));
         }
         let folder = p.git.reported().unwrap_or(&p.cwd);
-        let id = self.running_account(p, "claude")?;
+        let id = self.running_account(p, "claude").filter(|_| !self.in_wsl(pane, cx))?;
         self.launcher.home_settings_win(id, folder).then(|| HOME_SETTINGS.to_owned())
     }
 

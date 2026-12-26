@@ -16,7 +16,7 @@ use async_channel::TryRecvError;
 use gpui::{App, Global};
 use trunkr_config::paths::{home_dir, home_env, trunkr_homes};
 use trunkr_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
-use trunkr_core::agents::{AgentDef, installed, usual_folders};
+use trunkr_core::agents::{AgentDef, Home, installed, usual_folders};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::names;
 use trunkr_core::shell::find_in_path;
@@ -40,6 +40,9 @@ pub struct Agents {
     pub found: Vec<(&'static AgentDef, &'static str)>,
     /// When that was ([`mono_ms`]); `None`: the first look still runs.
     pub looked_at: Option<u64>,
+    /// Claude Code is here, and no Node.js for its hook, which says what it does
+    /// (`trunkr_pulse::hooks`).
+    pub lacks_node: bool,
 }
 
 impl Global for Agents {}
@@ -52,10 +55,14 @@ pub fn found(cx: &App) -> &[(&'static AgentDef, &'static str)] {
 /// Looks for the agents again; what it finds takes the place of the last look's.
 pub fn look(cx: &mut App) {
     cx.default_global::<Agents>();
-    let found = cx.background_executor().spawn(async { look_here() });
+    let look = cx.background_executor().spawn(async {
+        let found = look_here();
+        let claude = found.iter().any(|(def, _)| def.home == Some(Home::Claude));
+        (found, claude && on_whole_path("node").is_none())
+    });
     cx.spawn(async move |cx| {
-        let found = found.await;
-        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(mono_ms()) }));
+        let (found, lacks_node) = look.await;
+        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(mono_ms()), lacks_node }));
     })
     .detach();
 }
@@ -92,6 +99,24 @@ pub fn system_homes() -> SystemHomes {
 fn pane_path() -> String {
     let own = home_env().into_iter().find(|(key, _)| key == "PATH").and_then(|(_, path)| path);
     own.or_else(trunkr_term::pane_path).unwrap_or_default()
+}
+
+/// [`pane_path`], with the folders that count for [`installed`]: an app started from the desktop has
+/// a shorter one.
+fn whole_path() -> String {
+    let mut path = pane_path();
+    if !cfg!(windows) {
+        let home = home_dir().unwrap_or_default();
+        for dir in usual_folders(&home.to_string_lossy()) {
+            path = format!("{path}:{}", dir.display());
+        }
+    }
+    path
+}
+
+fn on_whole_path(program: &str) -> Option<PathBuf> {
+    let exts = Some(".EXE;.CMD");
+    find_in_path(program, &whole_path(), exts, cfg!(windows), trunkr_term::is_program)
 }
 
 /// The agents on the `PATH` a pane's shell gets.
@@ -273,22 +298,13 @@ pub fn ask_codex(accounts: Vec<(String, PathBuf)>, cx: &mut App) {
 /// What the Codex installed here says that the account in `folder` has used. Blocks for up to
 /// [`CODEX_WAIT`]; what it started has ended by then.
 fn ask_codex_here(folder: &Path) -> Option<Used> {
-    let mut path = pane_path();
-    if !cfg!(windows) {
-        // As for [`installed`]: an app started from the desktop has a shorter one.
-        let home = home_dir().unwrap_or_default();
-        for dir in usual_folders(&home.to_string_lossy()) {
-            path = format!("{path}:{}", dir.display());
-        }
-    }
-    let exts = Some(".EXE;.CMD");
-    let program = find_in_path("codex", &path, exts, cfg!(windows), trunkr_term::is_program)?;
+    let program = on_whole_path("codex")?;
     let mut env = home_env();
     // Never the way into the Trunkr this app was started from.
     let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
     env.extend(ways_in.map(|key| (key.to_owned(), None)));
     // From npm it is a script that looks for `node` there.
-    env.push(("PATH".to_owned(), Some(path)));
+    env.push(("PATH".to_owned(), Some(whole_path())));
     env.push((codex::HOME_VAR.to_owned(), Some(folder.to_string_lossy().into_owned())));
     let launch = Launch { program, args: plan::ARGS.map(str::to_owned).to_vec() };
     let codex = match spawn(&launch, folder, &env) {
@@ -341,7 +357,7 @@ mod tests {
             let found = found.map(|def| (def, def.commands[0])).collect();
             cx.update(|cx| {
                 cx.set_global(crate::config::AppConfig(file));
-                cx.set_global(Agents { found, looked_at: Some(0) });
+                cx.set_global(Agents { found, looked_at: Some(0), ..Agents::default() });
                 default_agent(cx).map(|def| def.id)
             })
         };

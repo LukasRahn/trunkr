@@ -2217,7 +2217,7 @@ impl Workspace {
                 if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
                     return Err("Not started: its folder is gone".into());
                 }
-                let account = self.panes.get(&pane).and_then(|p| p.launch.account.clone());
+                let account = self.account_beside(pane, "claude", cx);
                 let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
                 let follow = trunkr_pulse::handoff::continue_line(path, apart);
                 // The click's answer: the message about the pane says why (#394).
@@ -4262,7 +4262,10 @@ impl Workspace {
                 cwd: trunkr_config::paths::home_dir(),
                 ..PaneLaunch::default()
             },
-            None => PaneLaunch { cwd: Some(cwd), ..source },
+            None => {
+                let account = self.account_beside(pane, &command, cx);
+                PaneLaunch { cwd: Some(cwd), account, ..source }
+            }
         };
         let start = PaneLaunch { start_command: Some(command), ..leaf.clone() };
         let id = self.tabs.next_pane_id();
@@ -4300,6 +4303,7 @@ impl Workspace {
         if !cwd.is_dir() {
             return Err("Not run: its folder is gone".into());
         }
+        let account = self.account_beside(pane, &command, cx);
         // As a switch of its target (`switch_target`): the old run goes with its subscription,
         // so its end shows nothing.
         let Some(old) = self.panes.remove(&target) else {
@@ -4308,6 +4312,7 @@ impl Workspace {
         let start = PaneLaunch {
             cwd: Some(cwd.clone()),
             start_command: Some(command.clone()),
+            account,
             ..old.launch.clone()
         };
         // Its keys go to the new terminal, as at any restart; another pane keeps its own.
@@ -4315,6 +4320,7 @@ impl Workspace {
         drop(old);
         self.launcher.ssh_ended(target);
         self.ssh_panes.remove(&target);
+        self.edit_leaf(target, |tabs| tabs.set_account(target, start.account.as_deref()));
         self.start_agreed(target, start, clicked, window, cx);
         if let Some(again) = self.panes.get_mut(&target) {
             again.launch.start_command = None;
