@@ -25,6 +25,7 @@ mod mac_menu;
 mod mcp_library;
 mod mcp_sign_in;
 mod pane;
+mod pane_start;
 mod paste_confirm;
 mod picker;
 mod port_forward;
@@ -91,6 +92,7 @@ use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
 use workspace::Workspace;
+use workspace::start::{Starting, first_sizes};
 
 /// Command-line options, for the measurements in `bench/`.
 #[derive(Default)]
@@ -342,34 +344,42 @@ fn key_action(
 }
 
 /// The chords as the user has them: `settings.keybindings` over the defaults for
-/// `settings.paneModifier`, plus Ctrl+PageDown/PageUp between tabs and the menu key, which no
-/// setting moves.
-/// `secondary` is Cmd on macOS and Ctrl elsewhere.
+/// `settings.paneModifier`, plus the ones no setting moves
+/// ([`trunkr_core::keybindings::fixed_chords`]; the way back is `workspace::apply`'s) and the menu
+/// key. `secondary` is Cmd on macOS and Ctrl elsewhere.
 fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     use pane::{Copy, Paste};
-    use trunkr_core::keybindings::Action as A;
+    use trunkr_core::keybindings::{Action as A, Fixed};
     use workspace::{NextTab, OpenPaneMenu, PrevTab};
     let ws = Some("Workspace");
     let term = Some("Terminal");
     let mac = cfg!(target_os = "macos");
     let bindings = resolved_bindings(config);
     let mut keys = vec![
-        KeyBinding::new("ctrl-pagedown", NextTab, ws),
-        KeyBinding::new("ctrl-pageup", PrevTab, ws),
         KeyBinding::new("menu", OpenPaneMenu, ws),
-        KeyBinding::new("shift-f10", OpenPaneMenu, ws),
         // Paste into Home's search: Ctrl+V, and the terminal's Ctrl+Shift+V.
         KeyBinding::new("secondary-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
         KeyBinding::new("ctrl-shift-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
     ];
+    for (chord, does) in trunkr_core::keybindings::fixed_chords(mac) {
+        let Some(k) = trunkr_core::keybindings::keystroke_of(chord, cfg!(windows)) else {
+            continue;
+        };
+        keys.extend(match does {
+            Fixed::PrevTab => Some(KeyBinding::new(&k, PrevTab, ws)),
+            Fixed::NextTab => Some(KeyBinding::new(&k, NextTab, ws)),
+            Fixed::PaneMenu => Some(KeyBinding::new(&k, OpenPaneMenu, ws)),
+            Fixed::Copy => Some(KeyBinding::new(&k, Copy, term)),
+            Fixed::WayBack => None,
+        });
+    }
     if mac {
         // The Edit menu's copy and paste on macOS, which no chord setting moves (#869).
         keys.push(KeyBinding::new("cmd-c", Copy, term));
         keys.push(KeyBinding::new("cmd-v", Paste, term));
     } else {
-        // Ctrl+Insert copies and Shift+Insert pastes, as in a text field; on Linux too, with the
+        // Shift+Insert pastes, as Ctrl+Insert copies and as in a text field; on Linux too, with the
         // clipboard (not the primary selection xterm's Shift+Insert pastes).
-        keys.push(KeyBinding::new("ctrl-insert", Copy, term));
         keys.push(KeyBinding::new("shift-insert", Paste, term));
         // Ctrl+V pastes too, as dictation apps send it (#1204), unless the user gave it an action:
         // gpui would prefer this deeper Terminal binding over a Workspace one.
@@ -707,15 +717,14 @@ fn main() {
         // The user's own window opens on Home where there is nothing to come back to; a run that
         // measures or tests has panes to look at.
         let fresh = if own_session { 0 } else { options.panes as PaneId };
-        let started = start_panes(saved, fresh, &own, start, palette);
-        (started, runs_on)
+        (start_panes(saved, fresh, &own, start, palette), runs_on)
     });
     let (start, runs_on) = start.unzip();
     if launcher.holders().is_none() {
         launcher.leave_running(runs_on.flatten().unwrap_or_default());
     }
     let paneless =
-        |(tabs, _): &(Tabs, _)| tabs.iter().all(|t| layout::panes(t).is_empty()) && !own_session;
+        |first: &FirstPanes| first.tabs.iter().all(|t| layout::panes(t).is_empty()) && !own_session;
     if start.as_ref().is_some_and(paneless) {
         // Such a run without a pane has nothing to look at.
         std::process::exit(1);
@@ -737,6 +746,13 @@ fn main() {
     }
     let app = gpui_platform::application();
     timing::mark("platform-ready");
+    let (w, h) = options.window_size.unwrap_or((1280.0, 800.0));
+    if let Some(first) = &start {
+        let line = themes.line(theme_file.as_deref());
+        let text = app.text_system();
+        trunkr_ui::init_fonts(&text);
+        first.sized(&first_sizes(&first.tabs, &config.config, (w, h), line, &text));
+    }
     // Whether the browser pane can show a page here (#487), refined by the window gpui opens.
     browser_pane::note_page_support(None);
     app.run(move |cx: &mut App| {
@@ -784,7 +800,6 @@ fn main() {
             }
         })
         .detach();
-        let (w, h) = options.window_size.unwrap_or((1280.0, 800.0));
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         // The main window has no frame: its title bar is ours (`workspace::titlebar`). The gallery
         // keeps the system's, having none of its own.
@@ -805,11 +820,19 @@ fn main() {
                 .expect("could not open a window")
                 .into()
         } else {
-            let (tabs, shells) = start.expect("not the gallery, so the panes were started");
+            let FirstPanes { tabs, shells, starts } =
+                start.expect("not the gallery, so the panes were started");
             let workspace = cx
                 .open_window(window, |window, cx| {
                     browser_pane::note_page_support(Some(window));
-                    cx.new(|cx| Workspace::new(tabs, shells, launcher, own_session, window, cx))
+                    cx.new(|cx| {
+                        let mut ws =
+                            Workspace::new(tabs, shells, launcher, own_session, window, cx);
+                        for (id, starting) in starts {
+                            ws.follow_start(id, starting, cx);
+                        }
+                        ws
+                    })
                 })
                 .expect("could not open a window");
             if trunkr_core::flags::Flags::this_build().port_forwards {
@@ -864,27 +887,39 @@ type Start<'a> = (
 );
 type RunsOn<'a> = dyn Fn(&str) -> bool + 'a;
 
+/// What the window opens with: its tabs, what each pane shows at first, and the starts of those
+/// whose program is not up yet.
+struct FirstPanes {
+    tabs: Tabs,
+    shells: Vec<(PaneId, PaneLaunch, pane::Shell)>,
+    starts: Vec<(PaneId, Starting)>,
+}
+
+impl FirstPanes {
+    /// Their programs start now, in the size their panes will have ([`first_sizes`]).
+    fn sized(&self, sizes: &HashMap<PaneId, trunkr_term::WindowSize>) {
+        for (id, starting) in &self.starts {
+            if let Some(size) = sizes.get(id) {
+                starting.sized(*size);
+            }
+        }
+    }
+}
+
 /// The tabs to open and a shell for each of their panes: the saved session, or else one tab of
-/// `count` panes with the picks `own`, none for 0. A pane whose shell does not start says why in
-/// its place.
+/// `count` panes with the picks `own`, none for 0.
 fn start_panes(
     saved: Option<session::Restored>,
     count: PaneId,
     own: &PaneLaunch,
     start: Start<'_>,
     theme: Palette,
-) -> (Tabs, Vec<(PaneId, PaneLaunch, pane::Shell)>) {
+) -> FirstPanes {
     if let Some(restored) = saved.and_then(|s| Tabs::from_session(s.tabs, s.active)) {
-        let started = start_shells(restored, start, theme);
-        // A pane left is a shell that started or a browser pane, which needs none.
-        if started.0.iter().any(|tab| !layout::panes(tab).is_empty()) {
-            return started;
-        }
-        // Not one pane of the session could even say why it did not start (no pty).
-        log::error!("no pane of the saved session could start");
+        return start_shells(restored, start, theme);
     }
     if count == 0 {
-        return (Tabs::empty(), Vec::new());
+        return FirstPanes { tabs: Tabs::empty(), shells: Vec::new(), starts: Vec::new() };
     }
     let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
     // Fresh panes resume nothing.
@@ -892,14 +927,14 @@ fn start_panes(
 }
 
 /// A shell for every pane of `tabs`, in its leaf's folder with its shell and command, else its
-/// project's (an SSH leaf's ssh); one that does not start says why in its place, and only a
-/// pane without even that (no pty) is left out (logged). A browser pane gets none. A pane whose
-/// terminal ran on shows that one, and where it cannot, it starts nothing beside it.
+/// project's (an SSH leaf's ssh), started on a thread of its own ([`Starting`]) until the window has
+/// a size for it. A browser pane gets none. A pane whose terminal ran on shows that one, and where
+/// it cannot, it starts nothing beside it.
 fn start_shells(
     mut tabs: Tabs,
     (launcher, profiles, resumes, config, runs): Start<'_>,
     theme: Palette,
-) -> (Tabs, Vec<(PaneId, PaneLaunch, pane::Shell)>) {
+) -> FirstPanes {
     let no_shell = |id: &PaneId| tabs.leaf(*id).is_some_and(needs_no_shell);
     let ids: Vec<PaneId> = tabs.iter().flat_map(layout::panes).filter(|id| !no_shell(id)).collect();
     let leaves: Vec<PaneLaunch> =
@@ -919,8 +954,7 @@ fn start_shells(
             })
         });
     let mut left = trunkr_pulse::agent_session::left_states(config.get("lastLayout"));
-    let mut ready = Vec::new();
-    let mut shells = Vec::new();
+    let (mut shells, mut starts) = (Vec::new(), Vec::new());
     for id in ids {
         let mut launch = tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
         if let Some(session) = launch::give_ssh_session(&mut launch) {
@@ -960,43 +994,12 @@ fn start_shells(
             _ => None,
         };
         let label = launcher.ssh_label(&launch, profiles);
-        ready.push((id, launch, launched, label, resumed));
+        let pending = pane::Shell::pending(&launched, label.clone(), theme);
+        shells.push((id, launch.clone(), pending.named(&launch).resumed(resumed)));
+        let start = pane::Shell::start_pane;
+        starts.push((id, Starting::begin(id, launched, label, theme, None, start)));
     }
-    // The spawns (a pty, a process and the pane's threads each) run side by side: a restored
-    // session of 16 panes would otherwise pay for each in turn before the window opens.
-    let started: Vec<_> = std::thread::scope(|scope| {
-        let spawning: Vec<_> = ready
-            .into_iter()
-            .map(|(id, launch, launched, label, resumed)| {
-                let spawn = scope.spawn(move || pane::Shell::start_pane(launched, label, theme));
-                (id, launch, resumed, spawn)
-            })
-            .collect();
-        spawning
-            .into_iter()
-            .map(|(id, launch, resumed, spawn)| {
-                let started = spawn.join().unwrap_or_else(|_| Err("its start panicked".into()));
-                (id, launch, resumed, started)
-            })
-            .collect()
-    });
-    for (id, launch, resumed, started) in started {
-        match started {
-            Ok(shell) => {
-                if let Some(pid) = shell.pid() {
-                    launcher.bind_pane(id, pid);
-                }
-                let shell = shell.named(&launch);
-                shells.push((id, launch, shell.resumed(resumed)));
-            }
-            Err(e) => {
-                log::error!("pane {id} did not start: {e}");
-                launcher.ssh_ended(id);
-                tabs.close_pane(id);
-            }
-        }
-    }
-    (tabs, shells)
+    FirstPanes { tabs, shells, starts }
 }
 
 /// `--actions`, then `--keys`, into `handle`'s window.
@@ -1074,6 +1077,7 @@ fn parse_action(entry: &str) -> serde_json::Result<(&str, Option<serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::{list, own_session, parse_action, parse_options};
+    use std::collections::HashMap;
     use std::path::PathBuf;
     use trunkr_core::names;
 
@@ -1190,7 +1194,7 @@ mod tests {
         shell: &str,
         confirmed: bool,
         launcher: impl FnOnce(&super::Config) -> super::launch::Launcher,
-    ) -> (super::Tabs, Vec<(super::PaneId, super::PaneLaunch, super::pane::Shell)>) {
+    ) -> (super::Tabs, HashMap<super::PaneId, super::pane::Shell>) {
         restore_where(shell, confirmed, launcher, &|_| false)
     }
 
@@ -1200,7 +1204,7 @@ mod tests {
         confirmed: bool,
         launcher: impl FnOnce(&super::Config) -> super::launch::Launcher,
         runs: &super::RunsOn,
-    ) -> (super::Tabs, Vec<(super::PaneId, super::PaneLaunch, super::pane::Shell)>) {
+    ) -> (super::Tabs, HashMap<super::PaneId, super::pane::Shell>) {
         use super::{PaneLaunch, Tabs};
         let mut config =
             trunkr_config::store::ConfigFile::detached(super::Platform::current()).config;
@@ -1215,7 +1219,10 @@ mod tests {
         tabs.open_tab(3, &PaneLaunch::default());
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
-        super::start_shells(tabs, (&launcher, &[], None, &config, runs), theme)
+        let first = super::start_shells(tabs, (&launcher, &[], None, &config, runs), theme);
+        assert_eq!(first.shells.len(), first.starts.len(), "each pane shows from the start");
+        let started = |(id, start): (_, super::Starting)| (id, start.wait().expect("no terminal"));
+        (first.tabs, first.starts.into_iter().map(started).collect())
     }
 
     /// #424: after a restart a workspace's panes start with its shell and run-on-open command,
@@ -1225,7 +1232,7 @@ mod tests {
         // One that is there wherever the tests run ($SHELL may be unset).
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let (_, shells) = restore(shell, true, |c| super::launch::Launcher::new(c, None, None));
-        let lines = |id| shells.iter().find(|(p, _, _)| *p == id).expect("started").2.lines();
+        let lines = |id| shells[&id].lines();
         assert_eq!(lines(1), ["echo ws"]);
         assert_eq!(lines(2), ["echo ws"]);
         assert!(lines(3).is_empty(), "a plain tab has no workspace");
@@ -1237,7 +1244,7 @@ mod tests {
     fn a_restored_pane_starts_without_a_command_never_confirmed_here() {
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let (_, shells) = restore(shell, false, |c| super::launch::Launcher::new(c, None, None));
-        let shell = |id| &shells.iter().find(|(p, _, _)| *p == id).expect("started").2;
+        let shell = |id| &shells[&id];
         assert!(shell(1).lines().is_empty());
         assert_eq!(shell(1).held.as_deref(), Some("echo ws"));
         assert_eq!(shell(3).held, None, "a plain tab has no command");
@@ -1251,7 +1258,7 @@ mod tests {
         let launcher = |c: &super::Config| super::launch::Launcher::new(c, None, None);
         let (tabs, shells) = restore_where(shell, true, launcher, &|leaf| leaf == "pane-1");
         assert_eq!(super::layout::panes(tabs.iter().next().unwrap()), [1, 2]);
-        let shell = |id| &shells.iter().find(|(p, _, _)| *p == id).expect("kept").2;
+        let shell = |id| &shells[&id];
         assert_eq!(shell(1).refusal.as_deref(), Some(super::holders::MAY_RUN));
         assert!(shell(1).lines().is_empty() && shell(1).pid().is_none());
         assert_eq!(shell(2).refusal, None);
@@ -1263,8 +1270,7 @@ mod tests {
     fn a_restored_pane_whose_shell_cannot_start_keeps_its_place() {
         let (tabs, shells) = restore("sh", true, super::launch::Launcher::without_shells);
         assert_eq!(super::layout::panes(tabs.iter().next().unwrap()), [1, 2]);
-        let refused =
-            |id| shells.iter().find(|(p, _, _)| *p == id).expect("kept").2.refusal.clone();
+        let refused = |id| shells[&id].refusal.clone();
         assert!(refused(1).is_some_and(|why| why.starts_with("Could not start the shell")));
         assert!(refused(2).is_some());
     }

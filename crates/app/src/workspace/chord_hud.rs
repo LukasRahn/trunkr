@@ -54,10 +54,7 @@ impl Workspace {
     /// interceptor ([`Workspace::hud_keystroke`]).
     pub(super) fn with_hud(&self, root: Div, cx: &mut Context<Self>) -> Div {
         root.on_modifiers_changed(cx.listener(Self::hud_modifiers))
-            .capture_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| {
-                this.key_held = false;
-                this.hud.hud.key_up();
-            }))
+            .capture_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.hud.hud.key_up()))
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.hud_reset(cx);
             }))
@@ -71,7 +68,6 @@ impl Workspace {
 
     /// The window lost the focus: nothing is held any more.
     pub(super) fn hud_reset(&mut self, cx: &mut Context<Self>) {
-        self.key_held = false;
         self.hud.mods = Modifiers::default();
         self.hud.hud.reset();
         self.hud_follow(cx);
@@ -83,8 +79,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // macOS tells of no key let go under Cmd, but of Cmd itself.
-        self.key_held = false;
         let before = std::mem::replace(&mut self.hud.mods, e.modifiers);
         let after = e.modifiers;
         let pairs = [

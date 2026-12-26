@@ -81,9 +81,11 @@ impl Workspace {
         let spot = self.card_spot(id, cx);
         let t = *chrome(cx);
         let look = self.card_look(id, &t, cx);
-        let ended = self
-            .ssh_ended_look(id)
-            .map(|ended| ssh_exit::render_ssh_ended(ended, id, cx.weak_entity(), &t, cx));
+        let ended = self.ssh_ended_look(id);
+        let (ws, keys) = (cx.weak_entity(), view.read(cx).focus_handle().clone());
+        let terminal = ssh_exit::with_ended_keys(div(), ended.as_ref(), id, ws);
+        let ended = ended
+            .map(|ended| ssh_exit::render_ssh_ended(ended, id, keys, cx.weak_entity(), &t, cx));
         let count = self
             .count_look(id)
             .map(|count| failover::render_count(count, id, cx.weak_entity(), &t, cx));
@@ -107,7 +109,7 @@ impl Workspace {
         Self::card_drops(card, id, &t, cx)
             .child(header)
             .child(
-                div()
+                terminal
                     .debug_selector(move || format!("pane-terminal-{id}"))
                     .flex_1()
                     .min_h(px(0.0))
@@ -630,8 +632,11 @@ impl Workspace {
         }
         let Some(spot) = self.drags.pane_bounds.get(&self.active) else { return };
         let (card, high) = (spot.bounds.get(), px(crate::theme::frame(cx).header_h));
-        let at = gpui::point(card.right() - high * 2.0, card.top() + high);
-        self.open_header_menu(self.active, at, window, cx);
+        let header = gpui::Bounds::new(card.origin, gpui::size(card.size.width, high));
+        let items = self.header_menu_items(self.active, header.bottom_right(), cx);
+        let under = (header, trunkr_ui::Align::Right);
+        trunkr_ui::open_dropdown_off(window, cx, MenuFamily::Floating, under, items);
+        self.note_header_menu(self.active, cx);
     }
 
     /// The pane's menu, under its More button or at a right-click on its header
@@ -645,7 +650,11 @@ impl Workspace {
     ) {
         let items = self.header_menu_items(pane, at, cx);
         open_dropdown(window, cx, MenuFamily::Floating, at, items);
-        // Its header in this window keeps its buttons while the menu is open.
+        self.note_header_menu(pane, cx);
+    }
+
+    /// `pane`'s header in this window keeps its buttons while its menu is open.
+    fn note_header_menu(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let open = self.overlay.read(cx).open_menu_id();
         let here = !self.detached.panes.contains_key(&pane);
         self.menu_of = open.filter(|_| here).map(|menu| (pane, menu));
@@ -742,6 +751,11 @@ impl Workspace {
             }
         };
         let mut items = Vec::new();
+        // What it waits for, while it has ended.
+        if let Some(label) = self.starts_again(pane) {
+            let again = on(|ws, pane, _, window, cx| ws.start_again(pane, window, cx));
+            items.extend([MenuItem::item(label, again), MenuItem::Separator]);
+        }
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
         // Its header there takes no name either, only its row here does.
         let detached = self.detached.panes.contains_key(&pane);

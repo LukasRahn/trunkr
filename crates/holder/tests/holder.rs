@@ -593,7 +593,9 @@ fn launch_and_kill(read: bool, settle: bool) {
         theme: "graphite".into(),
     };
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-holder"));
-    let started = launch::start(&binary, &spec).expect("it starts");
+    let unwanted = launch::start(&binary, || None).err().expect("not wanted");
+    assert_eq!(unwanted.kind(), std::io::ErrorKind::Interrupted);
+    let started = launch::start(&binary, || Some(spec.clone())).expect("it starts");
     let (holder, program) = (started.holder, started.program);
     let (alive, running) = (process(holder), process(program));
     let _reap = Reap(alive);
@@ -642,7 +644,7 @@ fn launch_and_kill(read: bool, settle: bool) {
 
     spec.token = "not a token".into();
     spec.address = launch::new_address(&[folder.path().join("holders")]).unwrap();
-    let refused = launch::start(&binary, &spec).err().expect("refused");
+    let refused = launch::start(&binary, || Some(spec)).err().expect("refused");
     assert!(refused.to_string().contains("token"), "{refused}");
 }
 

@@ -89,6 +89,21 @@ pub fn panel_beside(
     (room >= panel.min(PANEL_UNSET)).then(|| panel.min(room))
 }
 
+/// How wide the room of `across` panes side by side is in a row `row` wide: what a sidebar and a panel
+/// of these widths (`None`: not shown) leave of it, the panel only where it stands beside the panes.
+pub fn room_beside(
+    row: f32,
+    sidebar: Option<f32>,
+    panel: Option<f32>,
+    divider: f32,
+    across: usize,
+) -> f32 {
+    let panel = panel.and_then(|width| panel_beside(row, sidebar, width, divider, across));
+    let (left, right) = fit_side_columns(row, sidebar, panel, divider);
+    let beside = |column: Option<f32>, width: f32| column.map_or(0.0, |_| width + divider);
+    row - beside(sidebar, left) - beside(panel, right)
+}
+
 /// How wide a panel of width `panel` is while it lies over the panes, whose room is `middle`: as far as
 /// the next pane, where only a strip of one would show beside it. `starts`: where the panes begin in
 /// that room.

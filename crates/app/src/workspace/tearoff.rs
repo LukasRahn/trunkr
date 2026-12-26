@@ -16,12 +16,12 @@ use trunkr_core::tearoff::{
     DragEnd, Origin, PANE_WINDOW_MIN, origin, pane_window_bounds, should_tear_off, window_title,
 };
 use trunkr_core::tree::Node;
-use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
+use trunkr_ui::{OverlayHost, chrome, hsla, stepping_in, ui_font};
 
 use super::Workspace;
 use super::card::{cut_line, header_button, header_icon, header_name, header_named, name_and_hint};
 use super::failover::{CountLook, render_count, render_waits};
-use super::ssh_exit::{EndedLook, render_ssh_ended};
+use super::ssh_exit::{EndedLook, render_ssh_ended, with_ended_keys};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
 use crate::window_chrome;
@@ -185,7 +185,10 @@ impl Render for PaneWindow {
         let waits = shared.as_ref().and_then(|header| header.waits.clone());
         let waits = waits.map(|line| render_waits(line, pane, ws(), &t));
         let header = self.render_header(shared, &t, window, cx);
-        let ended = self.ended.clone().map(|look| render_ssh_ended(look, pane, ws(), &t, cx));
+        let screen = with_ended_keys(div(), self.ended.as_ref(), pane, ws());
+        let keys = self.terminal.read(cx).focus_handle().clone();
+        let ended = self.ended.clone();
+        let ended = ended.map(|look| render_ssh_ended(look, pane, keys, ws(), &t, cx));
         let count = self.count.clone().map(|look| render_count(look, pane, ws(), &t, cx));
         // Out here the window is the frame (`body.pane-window`): the pane fills it, with no card,
         // line or corner of its own.
@@ -198,7 +201,7 @@ impl Render for PaneWindow {
             .font_family(ui_font())
             .child(header)
             .child(
-                div()
+                screen
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
@@ -536,7 +539,8 @@ impl Workspace {
             },
         ));
         let line = div().text_color(hsla(t.text_dim)).child(said);
-        let el = div()
+        let el = stepping_in(div(), &self.empty_focus)
+            .track_focus(&self.empty_focus)
             .absolute()
             .inset_0()
             .flex()
@@ -604,14 +608,18 @@ impl Workspace {
         }
     }
 
-    /// `pane`, new in a tab, active. A menu in a torn-off window opened it: the main window comes
-    /// forward with it, or the keyboard would go to a pane that window does not hold.
+    /// `pane`, new in a tab, active, and its tab in front. A menu in a torn-off window opened it: the
+    /// main window comes forward with it, or the keyboard would go to a pane that window does not
+    /// hold.
     pub(super) fn activate_in_main(
         &mut self,
         pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(index) = self.tab_index_of_pane(pane) {
+            self.tabs.select(index);
+        }
         if window.window_handle() == self.main_window {
             return self.activate(pane, window, cx);
         }
@@ -1072,7 +1080,15 @@ pub(super) mod tests {
             // The shell runs in this checkout, and git may have told of it already.
             .filter(|(label, _)| label != "Git")
             .collect();
-        let want = ["Bring back to the tab", "Colour", "Copy path", "Connection", "Close pane"];
+        // It never started here, so what starts it comes first.
+        let want = [
+            "Try again",
+            "Bring back to the tab",
+            "Colour",
+            "Copy path",
+            "Connection",
+            "Close pane",
+        ];
         let want = want.map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }
@@ -1303,6 +1319,30 @@ pub(super) mod tests {
             assert_eq!(ws.active, 1, "not the active pane again");
         });
         assert!(cx.debug_bounds("all-out").is_none());
+    }
+
+    /// Its page works by key: Show has the keyboard, the arrows go on to Bring back, Enter presses.
+    #[gpui::test]
+    fn a_tab_with_its_panes_out_works_by_key(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let draw = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                crate::workspace::areas::tests::draw(cx);
+                cx.run_until_parked();
+            }
+        };
+        tear_off(&view, 2, cx);
+        tear_off(&view, 1, cx);
+        cx.update(|window, _| window.activate_window());
+        // Back at its tab, as after a click on it.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.keys_to_panes(window, cx)));
+        draw(cx);
+        cx.simulate_keystrokes("right enter");
+        draw(cx);
+        cx.update(|_, cx| {
+            let out = view.read(cx).detached.panes.len();
+            assert_eq!(out, 0, "Enter did not press Bring all back");
+        });
     }
 
     /// The last pane of the last tab, out in its own window, closed from the main window (Ctrl+K,

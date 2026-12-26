@@ -313,6 +313,7 @@ pub(super) mod tests {
             ssh_label: None,
             held: None,
             keep: None,
+            start: crate::pane_start::PaneStart::now(),
         };
         Shell::start(
             launch,

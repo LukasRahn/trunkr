@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Window, div,
-    prelude::*, px,
+    MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
@@ -813,7 +812,7 @@ impl GitPanel {
         &mut self,
         group: Group,
         entry: Entry,
-        at: Point<Pixels>,
+        at: impl Into<trunkr_ui::Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

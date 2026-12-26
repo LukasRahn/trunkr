@@ -44,7 +44,7 @@ use trunkr_ui::{
 
 use super::agent_place::Opened;
 use super::projects::shown_folder;
-use super::{Message, OpenFolder, Workspace};
+use super::{Message, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use trunkr_pulse::bell::{Kind, Target};
 
@@ -2255,9 +2255,13 @@ impl Workspace {
                 }
                 let before = self.tabs.count();
                 let path = path.to_string_lossy().into_owned();
-                self.open_folder(&OpenFolder { path }, window, cx);
+                let id = self.open_folder_behind(&path, window, cx);
                 if self.tabs.count() == before {
                     return Err("Not opened: the new tab did not start".into());
+                }
+                match self.tabs.tab_of(id).filter(|_| !clicked) {
+                    Some(index) => self.tell_opened(index, window, cx),
+                    None => self.activate_in_main(id, window, cx),
                 }
                 Ok("the folder is open in a new tab.".into())
             }
@@ -2319,11 +2323,14 @@ impl Workspace {
                 Ok("the page is open in a browser pane beside yours.".into())
             }
             // As a click on the path printed in the pane: the document comes up over the panes,
-            // with the keyboard, now that the user asked for it.
+            // with the keyboard, but only on the user's own click.
             Card::ShowFile { workspace, rel, line } => {
                 let root = crate::files_panel::effective_root(workspace, cx);
                 if !root.is_some_and(|root| root.join(rel).is_file()) {
                     return Err("Not shown: the file is gone".into());
+                }
+                if !clicked {
+                    return Ok(self.open_path_behind(pane, workspace, rel, *line, window, cx));
                 }
                 self.open_path(pane, workspace, rel.clone(), *line, None, window, cx);
                 Ok("the file is open in Trunkr's Files panel.".into())
@@ -2352,8 +2359,12 @@ impl Workspace {
                 }
                 // As they are now: a project can have come or gone on that folder since.
                 let (project, joins) = self.project_for(create, cx);
+                let tabs = self.tabs.count();
                 self.create_workspace(create, clicked, window, cx)
                     .map_err(|why| format!("Not created: {why}"))?;
+                if !clicked && self.tabs.count() > tabs {
+                    self.tell_opened(self.tabs.count() - 1, window, cx);
+                }
                 let name = &create.name;
                 Ok(if joins {
                     format!("saved tab {name} is added to project {project} and open.")
@@ -2373,9 +2384,15 @@ impl Workspace {
                     let why = concat!("Not opened: its folder is not on ", trunkr_core::here!());
                     return Err(why.into());
                 }
-                self.open_or_focus(id, window, cx);
-                if self.tabs.tab_of_workspace(id).is_none() {
+                match clicked {
+                    true => self.open_or_focus(id, window, cx),
+                    false => self.open_saved_behind(id, window, cx),
+                }
+                let Some(index) = self.tabs.tab_of_workspace(id) else {
                     return Err("Not opened: its panes did not start".into());
+                };
+                if !clicked {
+                    self.tell_opened(index, window, cx);
                 }
                 Ok(format!("{name} is open in a tab of its own."))
             }
@@ -2395,7 +2412,14 @@ impl Workspace {
                 };
                 let kept = self.panes_in_tab(index).iter().any(|&p| self.keeps_session(p, cx));
                 let kept = if kept { KEPT_ON_SERVER } else { "" };
+                let typing = self.keys_outside(index, window, cx).filter(|_| !clicked);
+                let doc = self.side.front();
                 self.close_tab_at(index, window, cx);
+                // Nobody clicked: whatever had the keyboard keeps it, and a document its place.
+                if let Some(typing) = typing {
+                    doc.into_iter().for_each(|doc| self.show_doc(doc, window, cx));
+                    window.focus(&typing, cx);
+                }
                 if !*workspace {
                     return Ok(format!("the tab is closed.{kept}"));
                 }
@@ -5127,6 +5151,7 @@ pub(super) mod tests {
                 ssh_label: Some("Box".into()),
                 held: None,
                 keep: None,
+                start: crate::pane_start::PaneStart::now(),
             };
             let shell =
                 Shell::start(launch, trunkr_core::theme_file::Palette::builtin(ThemeId::default()))
@@ -6516,6 +6541,8 @@ pub(super) mod tests {
     /// The user's Enter in pane 2, as the key goes in; by now long enough ago that no message
     /// waits for their typing.
     fn user_enters(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        // The test's panes have no shell; an Enter in one that ended would start it again.
+        change(view, cx, |ws, _, _| drop(ws.ssh_panes.remove(&2)));
         let helper = cx.update(|window, cx| {
             let helper = view.read(cx).panes[&2].view.clone();
             let focus = helper.read(cx).focus_handle().clone();
@@ -8898,6 +8925,123 @@ steps"
         assert_eq!(done(&view, forward, cx), Outcome::ok(CARD_UP), "a port forward still asks");
         click("No", cx);
         assert_eq!(cards(&view, cx), 0);
+    }
+
+    /// A setting's yes is no click: what the agent opens then stays behind what the user looks at,
+    /// and what they type goes on where they type it. Only their own click brings it to the front.
+    #[gpui::test]
+    fn only_a_click_brings_what_an_agent_opens_to_the_front(cx: &mut TestAppContext) {
+        use crate::workspace::GoToPanel;
+        use crate::workspace::projects::tests::{change, folders, tab, window};
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs, api] = &folders(&root, ["shop", "docs", "api"]);
+        std::fs::write(Path::new(shop).join("a.txt"), "one\n").unwrap();
+        let grid = serde_json::json!({"rows": 1, "cols": 1});
+        let entries = serde_json::json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": grid},
+            {"id": "docs", "name": "Docs", "rootCwd": docs, "grid": grid},
+        ]);
+        let tabs = vec![tab(1, "1", shop, None), tab(2, "2", shop, None)];
+        let (view, cx) = window(entries, tabs, cx);
+        let saved = |name: &str| Card::CreateWorkspace {
+            create: crate::wizard::Create {
+                name: name.into(),
+                folder: api.clone(),
+                grid: (1, 1),
+                start_command: None,
+                cells: vec![None],
+                picked: Vec::new(),
+            },
+            project: name.into(),
+            joins: false,
+            lines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let file = cx.update(|_, cx| view.read(cx).files_id(2)).unwrap();
+        let cards = |clicked: bool| {
+            let file =
+                || Card::ShowFile { workspace: file.clone(), rel: "a.txt".into(), line: None };
+            let entry = Card::OpenWorkspace {
+                id: "docs".into(),
+                name: "Docs".into(),
+                folder: docs.clone(),
+                runs: Vec::new(),
+                ssh: false,
+                logins: Vec::new(),
+            };
+            let folder = Card::OpenFolder(PathBuf::from(api));
+            let made = saved(if clicked { "Mine" } else { "Its" });
+            [
+                ("open_file", file()),
+                ("open_folder", folder),
+                ("open_workspace", entry),
+                ("create_workspace", made),
+            ]
+        };
+        for clicked in [false, true] {
+            for (name, card) in cards(clicked) {
+                change(&view, cx, |ws, window, cx| {
+                    ws.select_tab_of(1, window, cx);
+                    let before = ws.tabs.count();
+                    let said = ws.carry_out(2, &card, clicked, window, cx);
+                    assert!(said.is_ok(), "{name}: {said:?}");
+                    let opens = name != "open_file" && (name != "open_workspace" || !clicked);
+                    assert_eq!(ws.tabs.count(), before + usize::from(opens), "{name}");
+                });
+                cx.update(|window, cx| {
+                    let ws = view.read(cx);
+                    let stayed = ws.has_keys(1, window, cx)
+                        && ws.panes_in_front()
+                        && (ws.tabs.active_index(), ws.active) == (0, 1);
+                    assert_eq!(stayed, !clicked, "{name}, clicked: {clicked}");
+                    // The file is there all the same, behind the panes.
+                    let docs = ws.side.docs_in(ws.chosen_place().as_ref()).len();
+                    assert!(name != "open_file" || docs == 1, "nothing was opened");
+                });
+            }
+        }
+        // A tab closed behind the user's back leaves the keyboard where it was, in the panel say.
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(1, window, cx);
+            ws.go_to_panel(&GoToPanel, window, cx);
+            assert!(ws.side.has_keys(window, cx));
+            let key = ws.tabs.tab_key(1).unwrap();
+            let ends = Ends::default();
+            let card = Card::CloseTab { key, title: "2".into(), workspace: false, ends };
+            ws.carry_out(1, &card, false, window, cx).unwrap();
+            assert!(ws.side.has_keys(window, cx), "the pane in front took the keyboard");
+        });
+    }
+
+    /// An agent's file never goes over what the user has not saved: the agent hears so, and a
+    /// message is all that comes of it.
+    #[gpui::test]
+    fn an_agents_file_waits_for_what_is_not_saved(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::{change, folders, tab, window};
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(Path::new(shop).join(name), "one\n").unwrap();
+        }
+        let entries = serde_json::json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        let id = cx.update(|_, cx| view.read(cx).files_id(1)).unwrap();
+        change(&view, cx, |ws, window, cx| {
+            ws.open_path(1, &id, "a.txt".into(), None, None, window, cx);
+        });
+        let doc = cx.update(|_, cx| view.read(cx).files.clone().unwrap().read(cx).doc_for_test());
+        cx.update(|_, cx| doc.update(cx, |doc, cx| doc.type_text("x", cx)));
+        let said = change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(1, window, cx);
+            let card = Card::ShowFile { workspace: id.clone(), rel: "b.txt".into(), line: None };
+            ws.carry_out(1, &card, false, window, cx).unwrap()
+        });
+        assert!(said.contains("unsaved changes in a.txt"), "{said}");
+        cx.update(|_, cx| {
+            assert_eq!(doc.read(cx).path(), Some("a.txt"));
+            assert!(view.read(cx).overlay.read(cx).top_dialog_title(cx).is_none(), "it asked");
+        });
     }
 
     /// Allow all never creates a workspace without its card: a workspace syncs,

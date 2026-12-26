@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, Window};
+use gpui::{App, AppContext as _, Context, FocusHandle, Window};
 use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::path_problem;
 use trunkr_core::home::{inside, same_path};
@@ -23,6 +23,7 @@ use trunkr_pulse::{Key, PulseInfo, Status};
 
 use super::Workspace;
 use super::agent_asks::Line;
+use super::messages::Message;
 use super::projects::{is_linked, on_disk};
 use crate::config::AppConfig;
 
@@ -34,6 +35,8 @@ const WINDOWS: bool = cfg!(windows);
 const LISTED_IN: Duration = Duration::from_secs(10);
 /// How many folders a refusal lists.
 const FOLDERS: usize = 20;
+/// The line of a message about what an agent opened without a click of the user's.
+pub(super) const BY_AGENT: &str = "An agent opened this";
 
 /// Where a pane's agent works, as its status says it.
 #[derive(Default)]
@@ -203,15 +206,51 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.edit_leaf(id, |tabs| tabs.set_starter(id, Some(by)));
-        // The user looks at the empty view of that very checkout, which is empty no more. Not while
-        // they are in a page or type somewhere, a commit message perhaps.
+        self.fill_empty_view(id, window, cx);
+        self.save_session(|_, _| {}, cx);
+    }
+
+    /// The user looks at the empty view of the very checkout pane `id` opened in, which is empty no
+    /// more: it shows the pane. Not while they are in a page or type somewhere, a commit message
+    /// perhaps. Whether it did.
+    fn fill_empty_view(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let keys = self.focus.is_focused(window) || self.empty_focus.contains_focused(window, cx);
         let looks = self.page.is_none() && keys && self.on_empty_place();
         let index = self.tab_index_of_pane(id).filter(|_| looks);
-        if index.is_some_and(|index| self.spot_of_tab(index) == self.chosen_spot()) {
+        let fills = index.is_some_and(|index| self.spot_of_tab(index) == self.chosen_spot());
+        if fills {
             self.select_tab_of(id, window, cx);
         }
-        self.save_session(|_, _| {}, cx);
+        fills
+    }
+
+    /// An agent opened tab `index` for the user, and no click of theirs let it: they may be typing
+    /// elsewhere. So it is behind, and a message leads there.
+    pub(super) fn tell_opened(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&id) = self.panes_in_tab(index).first() else { return };
+        let in_front = index == self.tabs.active_index() && self.panes_in_front();
+        if in_front || self.fill_empty_view(id, window, cx) {
+            return;
+        }
+        let name = self.tab_label(index, cx).to_string();
+        self.say(Message::news(name, BY_AGENT).pane(id), cx);
+    }
+
+    /// What has the keyboard, unless that is nothing or a pane of tab `index`.
+    pub(super) fn keys_outside(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let had = window.focused(cx).filter(|had| *had != self.focus)?;
+        let within = self.panes_in_tab(index).iter().any(|&id| self.has_keys(id, window, cx));
+        (!within).then_some(had)
     }
 
     /// The panes the tools of pane `pane`'s agent reach: those of its tab first, then the ones it

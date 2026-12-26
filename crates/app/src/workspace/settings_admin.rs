@@ -332,14 +332,17 @@ fn step_row(
     button: Option<Button>,
     t: &ChromeTheme,
 ) -> AnyElement {
+    let tip = info_tip(info.0, info.1);
     let text = div()
         .flex()
         .items_center()
         .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text))
         .child(text)
-        .child(info_tip(info.0, info.1));
-    row_box().justify_between().child(text).children(button).into_any_element()
+        // Without a button in the row the keys reach it by itself.
+        .child(if button.is_some() { tip.of_row(info.0) } else { tip });
+    let row = trunkr_ui::explained_row(row_box(), info.0);
+    row.justify_between().child(text).children(button).into_any_element()
 }
 
 impl Render for AdminPage {

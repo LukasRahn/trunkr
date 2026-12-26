@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, FocusHandle,
-    Global, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString,
-    Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px,
+    Global, KeyContext, Keystroke, KeystrokeEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, SharedString, Subscription, WeakEntity, WeakFocusHandle, Window, WindowId,
+    canvas, deferred, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::held::HeldKeys;
 use trunkr_core::placement::Align;
 use trunkr_core::timers::HoldClock;
 
@@ -26,7 +28,7 @@ use crate::flash::Flash;
 use crate::menu::{self, MenuFamily, MenuItem, MenuKey, MenuState, OnSelect};
 use crate::motion::{self, Curve};
 use crate::popup::{Place, Popup};
-use crate::{chrome, hsla, shadow, ui_font};
+use crate::{chrome, hsla, shadow, text_input, ui_font};
 
 /// Drawing order of what floats; a higher one is drawn over a lower one. gpui puts the mouse
 /// targets of a popup nested in a dialog (a select's list) over everything of the dialog's round,
@@ -50,7 +52,10 @@ const POINTER: f32 = 16.0;
 /// Everything in the window inherits the chrome's font: gpui's own default is a family Linux
 /// does not have, which fails its lookup on every layout.
 pub fn window_root(content: impl IntoElement, overlay: &Entity<OverlayHost>) -> gpui::Div {
-    div().relative().size_full().font_family(ui_font()).child(content).child(overlay.clone())
+    let root = div().capture_key_up(|_, _, cx| {
+        cx.default_global::<Held>().keys.release(mono_ms());
+    });
+    root.relative().size_full().font_family(ui_font()).child(content).child(overlay.clone())
 }
 
 /// Milliseconds on one monotonic clock for the whole app, for the timers in
@@ -78,6 +83,8 @@ pub(crate) struct TipText {
     pub text: SharedString,
     pub width: f32,
     pub column: Option<Bounds<Pixels>>,
+    /// Over its element instead of below it.
+    pub above: bool,
 }
 
 /// A tooltip being shown: whose it is, what it says, where its element is.
@@ -109,6 +116,8 @@ pub struct OverlayHost {
     /// The top dialog's card, by the dialog's id, as last drawn.
     card: Option<(u64, Bounds<Pixels>)>,
     tip: Option<TipShown>,
+    /// Whose tooltip a key took away: it stays away until its element has none to show.
+    hushed: Option<ElementId>,
     menu: Option<MenuState>,
     menu_seq: usize,
     /// The menu button the window's last press landed on (`menu::menu_anchor`), the edge its
@@ -141,6 +150,50 @@ pub struct OverlayHost {
 struct LastTyped(Instant);
 
 impl Global for LastTyped {}
+
+/// The key context of a terminal of the app.
+pub const TERMINAL_CONTEXT: &str = "Terminal";
+
+/// The key pressed last in any window of the app: the one place that says whether it is held.
+#[derive(Default)]
+struct Held {
+    keys: HeldKeys,
+    now: bool,
+    /// What had the keyboard as it was pressed.
+    began: Option<WeakFocusHandle>,
+}
+
+impl Global for Held {}
+
+/// Whether the key being acted on is held down and only repeats itself.
+pub fn key_held(cx: &App) -> bool {
+    cx.try_global::<Held>().is_some_and(|held| held.now)
+}
+
+/// The keys go elsewhere, or came from there: the next one pressed is not held.
+pub fn forget_keys(cx: &mut App) {
+    cx.set_global(Held::default());
+}
+
+/// Notes the key pressed. Whether it goes on: an Enter or a Space held down does only in the text or
+/// the terminal it began in, and never in a `menu`.
+fn note_key(e: &KeystrokeEvent, menu: bool, window: &Window, cx: &mut App) -> bool {
+    // X11 alone does not say whether it is held.
+    let told = (e.is_held || cx.compositor_name() != "X11").then_some(e.is_held);
+    let focus = window.focused(cx).map(|focus| focus.downgrade());
+    let key = e.keystroke.key.as_str();
+    let held = cx.default_global::<Held>();
+    held.now = held.keys.press(key, told, mono_ms());
+    if !held.now {
+        held.began = focus;
+        return true;
+    }
+    let types = |context: &KeyContext| {
+        context.contains(text_input::CONTEXT) || context.contains(TERMINAL_CONTEXT)
+    };
+    let here = || held.began == focus && window.context_stack().last().is_some_and(types);
+    !matches!(key, "enter" | "space") || (!menu && here())
+}
 
 /// How long after a key a question that comes unbidden leaves the keyboard alone.
 pub const QUIET: Duration = Duration::from_secs(1);
@@ -201,6 +254,7 @@ impl OverlayHost {
                 cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                     if !window.is_window_active() {
                         this.close_menu(cx);
+                        forget_keys(cx);
                     }
                 }),
                 cx.observe_window_bounds(window, |this: &mut Self, _, cx| this.close_menu(cx)),
@@ -534,8 +588,10 @@ impl OverlayHost {
 
     /// Before any key binding or listener sees a key. An open menu has the keyboard (#1177): every
     /// key is its own, and what lies behind it, a terminal or a view with an Esc of its own, gets
-    /// none. It also notes that the window's last input is a key now, not a press: a bound key
-    /// reaches no key listener. A modifier let go comes here too and is none (Ctrl held for a click).
+    /// none. An Enter or a Space held down goes on only in the text or the terminal it began in: what
+    /// it opened, a menu, a file, a question, gets none of its repeats. It also notes that the
+    /// window's last input is a key now, not a press: a bound key reaches no key listener. A modifier
+    /// let go comes here too and is none (Ctrl held for a click).
     /// Once for the app: its keys are bound again with every changed shortcut, and a second one here
     /// would take each arrow for two.
     pub(crate) fn intercept_keys(cx: &mut App) {
@@ -549,10 +605,19 @@ impl OverlayHost {
                 return;
             }
             typed_now(cx);
-            let Some(host) = OverlayHost::for_window(window, cx) else { return };
+            let host = OverlayHost::for_window(window, cx);
+            let menu = host.as_ref().is_some_and(|host| host.read(cx).menu.is_some());
+            if !note_key(e, menu, window, cx) {
+                return cx.stop_propagation();
+            }
+            let Some(host) = host else { return };
             let chosen = host.update(cx, |h, cx| {
                 (h.last_press, h.key_press) = (None, None);
-                h.menu.is_some().then(|| h.menu_key(&e.keystroke, window, cx))
+                if let Some(tip) = h.tip.take() {
+                    h.hushed = Some(tip.owner);
+                    cx.notify();
+                }
+                menu.then(|| h.menu_key(&e.keystroke, window, cx))
             });
             if let Some(chosen) = chosen {
                 if let Some(run) = chosen {
@@ -654,6 +719,10 @@ impl OverlayHost {
         chrome: Option<ChromeTheme>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.hushed.as_ref() == Some(owner) {
+            self.hushed = self.hushed.take().filter(|_| says.is_some());
+            return false;
+        }
         let mine = self.tip.as_ref().is_some_and(|t| &t.owner == owner);
         // Of tips inside each other the innermost wins: it reports first in a frame (a name cut
         // with "…" inside a card with a tooltip of its own).
@@ -728,6 +797,9 @@ impl OverlayHost {
             Some(column) => {
                 let line = 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0;
                 Place::Column { of: tip.anchor, column, gap: GAP, line }
+            }
+            None if tip.says.above => {
+                Place::Above(tip.anchor.origin - gpui::point(px(0.0), px(GAP)))
             }
             None => Place::Beside(tip.anchor, GAP),
         };

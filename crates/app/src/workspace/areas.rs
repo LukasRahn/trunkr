@@ -41,7 +41,8 @@ impl Workspace {
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         let wide = Self::row_width(window);
         let across = self.panes_across();
-        self.side.lay_out(wide, sidebar, across);
+        let keys = self.side.has_keys(window, cx);
+        self.side.lay_out(wide, sidebar, across, keys);
         let panel = self.side.beside();
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
         let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };
@@ -288,6 +289,54 @@ pub(super) mod tests {
         draw(cx);
         let panel = at("area-right", cx);
         assert!(at("area-panes", cx).right() < panel.left(), "it lies over them: {panel:?}");
+    }
+
+    /// The keyboard in the panel holds it: where its room goes under what is typed there, an agent's
+    /// new pane say, it lies over the panes instead of handing the rest of the words to a terminal.
+    #[gpui::test]
+    fn a_panel_typed_into_stays_without_its_room(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.sidebar.dragged = Some(400.0);
+                ws.go_to_panel(&crate::workspace::GoToPanel, window, cx);
+            })
+        });
+        draw(cx);
+        let keys = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).side.has_keys(window, cx))
+        };
+        assert!(keys(cx));
+        cx.simulate_resize(size(px(900.0), px(900.0)));
+        draw(cx);
+        cx.run_until_parked();
+        at("area-right", cx);
+        assert!(keys(cx), "the keyboard left the panel");
+    }
+
+    /// A panel the user opened over the panes is there again after what had the row alone, a
+    /// document or a maximized pane, gave it back.
+    #[gpui::test]
+    fn a_panel_opened_over_the_panes_outlasts_a_document(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        cx.simulate_resize(size(px(1000.0), px(900.0)));
+        let lay_out = |across: usize, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, _| {
+                    ws.side.lay_out(1000.0, Some(260.0), across, false);
+                    (ws.side.visible_for_test(), ws.side.beside().is_some())
+                })
+            })
+        };
+        assert_eq!(lay_out(3, cx), (false, false));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
+        assert_eq!(lay_out(3, cx), (true, false), "over the panes");
+        assert_eq!(lay_out(1, cx), (true, true), "beside the document");
+        assert_eq!(lay_out(3, cx), (true, false), "gone with the document");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_over(window, cx)));
+        assert_eq!(lay_out(3, cx), (false, false));
+        lay_out(1, cx);
+        assert_eq!(lay_out(3, cx), (false, false), "closed by the user, it stays so");
     }
 
     /// A page stands beside the sidebar, over the strip, the panes and the panel; a click on a row

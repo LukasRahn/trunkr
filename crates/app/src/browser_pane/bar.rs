@@ -720,6 +720,10 @@ impl BrowserPane {
     ) {
         let Ok(key) = gpui::Keystroke::parse(stroke) else { return };
         let press = KeyDownEvent { keystroke: key, is_held: held, prefer_character_input: false };
+        // It was let go in the page, which nobody here heard of.
+        if !held {
+            trunkr_ui::forget_keys(cx);
+        }
         window.focus(&self.focus, cx);
         let this = cx.entity().downgrade();
         // Its action may be this pane's, which is in use until this event is done.

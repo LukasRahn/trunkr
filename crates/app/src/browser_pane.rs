@@ -1429,6 +1429,13 @@ impl BrowserPane {
         }
     }
 
+    /// Whether the keyboard is in it: in its page or in its bar.
+    pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.page_has_keys()
+            || self.focus.contains_focused(window, cx)
+            || self.field.focus_handle(cx).is_focused(window)
+    }
+
     /// Its tab is shown or not this frame; a hidden one's page goes, and with it its sound: a
     /// video plays on behind a tab you can't see (#310).
     pub fn set_hidden(&mut self, hidden: bool) {

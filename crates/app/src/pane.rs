@@ -53,6 +53,7 @@ use trunkr_ui::{
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::holders::{Kept, OnHolder};
 use crate::launch::Launch;
+use crate::pane_start::GUESS;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
 use crate::timing;
 
@@ -109,8 +110,7 @@ const NO_WINDOW_RETRY: Duration = Duration::from_millis(50);
 /// How soon after it attached a pane attaches to its holder again at the earliest (#765).
 const REATTACH_GAP: Duration = Duration::from_secs(1);
 
-/// A shell started before its pane exists. The first panes' shells start before gpui sets up
-/// DirectX (~250 ms), so PowerShell's own startup runs alongside it instead of after it.
+/// What a pane shows and what its program is.
 pub struct Shell {
     terminal: Terminal,
     /// The binary its pty runs; `None` when it runs nothing.
@@ -164,8 +164,7 @@ impl Shell {
     /// in it from the first byte.
     pub fn start(launch: Launch, palette: Palette) -> anyhow::Result<Shell> {
         let (wake, woken) = async_channel::bounded(1);
-        // A guess until a window can measure the font: the pane's first frame resizes it.
-        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let start = &launch.start;
         let started = epoch_now_ms();
         // #765: in a holder of its own where it can; where none starts, here as before. On the
         // caller's thread, never the UI's (#862): a holder's start may wait 10 s.
@@ -174,9 +173,14 @@ impl Shell {
         let hold = launch.keep.as_ref().and_then(|keep| {
             let without = launch.account_error.as_deref().map(Err);
             let account = without.or_else(|| keep.account.as_deref().map(Ok));
+            let size = || start.size();
             let held = keep.holders.spawn(&keep.leaf, account, &launch.spec, size, palette.base);
-            held.inspect_err(|e| log::error!("{}: no holder, it runs in the app: {e}", keep.leaf))
-                .ok()
+            held.inspect_err(|e| {
+                if !start.is_unwanted() {
+                    log::error!("{}: no holder, it runs in the app: {e}", keep.leaf);
+                }
+            })
+            .ok()
         });
         let (terminal, on_holder) = match hold {
             Some(hold) => {
@@ -184,6 +188,7 @@ impl Shell {
                 (terminal, Some(on_holder))
             }
             None => {
+                let size = start.size().ok_or_else(|| anyhow::anyhow!("not wanted any more"))?;
                 (Terminal::spawn(size, &launch.spec, palette.terminal, wake, launch.guards)?, None)
             }
         };
@@ -252,9 +257,8 @@ impl Shell {
             Err(reason) => reason,
         };
         let (wake, woken) = async_channel::bounded(1);
-        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
         let terminal =
-            Terminal::not_started(size, palette.terminal, wake).map_err(|e| format!("{e:#}"))?;
+            Terminal::not_started(GUESS, palette.terminal, wake).map_err(|e| format!("{e:#}"))?;
         Ok(Shell {
             terminal,
             program: None,
@@ -274,9 +278,10 @@ impl Shell {
     }
 
     /// The shell of a pane whose `launch` starts on another thread (#862): a terminal that runs
-    /// nothing yet ([`Terminal::pending`]) and what the pane shows from the start, why it cannot
-    /// start too where the launch says so (#726: it is no running session); the one
-    /// [`Shell::start_pane`] makes takes its place ([`TerminalView::started`]).
+    /// nothing yet ([`Terminal::pending`]) and tells that start the pane's size, and what the pane
+    /// shows from the start, why it cannot start too where the launch says so (#726: it is no
+    /// running session); the one [`Shell::start_pane`] makes takes its place
+    /// ([`TerminalView::started`]).
     // shortcut: a shell this machine lacks is known only once its spawn fails, on the start's
     // thread: until then its pane counts as running (#726). Look for it here if that is felt.
     pub fn pending(
@@ -284,11 +289,11 @@ impl Shell {
         ssh_label: Option<String>,
         palette: Palette,
     ) -> Shell {
-        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
         let refusal = launch.as_ref().err().cloned();
         let launch = launch.as_ref().ok();
+        let start = launch.map(|l| l.start.clone()).unwrap_or_default();
         Shell {
-            terminal: Terminal::pending(size, palette.terminal),
+            terminal: Terminal::pending(GUESS, palette.terminal, move |size| start.sized(size)),
             program: None,
             woken: None,
             lines: Vec::new(),
@@ -358,9 +363,8 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn idle() -> Shell {
         let (wake, woken) = async_channel::bounded(1);
-        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
         let colours = *trunkr_core::palette::ThemeId::default().terminal();
-        let terminal = Terminal::not_started(size, colours, wake).unwrap();
+        let terminal = Terminal::not_started(GUESS, colours, wake).unwrap();
         Shell {
             terminal,
             program: None,
@@ -825,7 +829,7 @@ impl TerminalView {
             },
             regular,
         };
-        let cell = cell_size(&fonts.regular, font_size, window);
+        let cell = cell_size(font_size, window.text_system());
 
         let Shell { terminal, program, woken, lines, started, on_holder, attached, .. } = shell;
         let on_a_holder = on_holder.is_some();
@@ -1013,6 +1017,17 @@ impl TerminalView {
             let _ = view.update(cx, |_, cx| cx.emit(PaneEvent::Exited));
         })
         .detach();
+    }
+
+    /// The columns and rows it is drawn with, for the tests.
+    #[cfg(test)]
+    pub fn drawn_size(&self) -> (u16, u16) {
+        self.placement.get().grid
+    }
+
+    /// One cell of its font.
+    pub fn cell(&self) -> Size<Pixels> {
+        self.cell
     }
 
     /// Its terminal on its holder again (#765), from that holder's paint: sized at the next frame.
@@ -1696,7 +1711,7 @@ impl TerminalView {
             return;
         }
         self.font_size = size;
-        self.cell = cell_size(&self.fonts.regular, size, window);
+        self.cell = cell_size(size, window.text_system());
         cx.notify();
     }
 
@@ -1711,7 +1726,8 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         // A key held down since before the pane had the keyboard types nothing here: the Enter that
         // went to the pane in Ctrl+K would answer what its agent asks.
-        if !event.is_held {
+        let held = event.is_held || trunkr_ui::key_held(cx);
+        if !held {
             self.pressed = Some(keystroke.key.clone());
         } else if self.pressed.as_ref() != Some(&keystroke.key) {
             return cx.stop_propagation();
@@ -1755,7 +1771,7 @@ impl TerminalView {
         // What the layout simply types comes as text instead (`replace_text_in_range`): the
         // system composes dead keys and runs the IME on that path. A held key repeats here, as
         // typed: macOS would turn holding it into its accent picker.
-        if !event.is_held && input::types_text(&key, self.terminal.app_cursor()) {
+        if !held && input::types_text(&key, self.terminal.app_cursor()) {
             return;
         }
         if let Some(bytes) = input::encode(&key, self.terminal.app_cursor()) {
@@ -2493,7 +2509,7 @@ impl Render for TerminalView {
             .aria_label("Terminal")
             .aria_value("")
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(trunkr_ui::TERMINAL_CONTEXT)
             // xterm's cursors: a hand on a link, the arrow while a program has the mouse, else
             // the text cursor.
             .map(|d| match (self.link.is_some(), program_has_mouse) {
@@ -2856,10 +2872,9 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
-/// One cell of `font` at `font_size` points: the font's advance by its height at the line height.
-fn cell_size(font: &Font, font_size: f32, window: &Window) -> Size<Pixels> {
-    let text = window.text_system();
-    let font_id = text.resolve_font(font);
+/// One cell of a pane's font at `font_size` points: its advance by its height at the line height.
+pub fn cell_size(font_size: f32, text: &gpui::TextSystem) -> Size<Pixels> {
+    let font_id = text.resolve_font(&font(trunkr_ui::term_font()));
     let size_px = px(font_size);
     let width = text.em_advance(font_id, size_px).unwrap_or(px(font_size * 0.6));
     let height =
@@ -3037,7 +3052,7 @@ fn hsla(c: Rgb) -> Hsla {
     rgb(c.to_hex()).into()
 }
 
-fn window_size(grid: (u16, u16), cell: Size<Pixels>) -> WindowSize {
+pub fn window_size(grid: (u16, u16), cell: Size<Pixels>) -> WindowSize {
     WindowSize {
         num_cols: grid.0,
         num_lines: grid.1,
@@ -3091,6 +3106,7 @@ mod tests {
             ssh_label: None,
             held: None,
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
+            start: crate::pane_start::PaneStart::now(),
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
@@ -3189,6 +3205,7 @@ mod tests {
             ssh_label: None,
             held: None,
             keep: None,
+            start: crate::pane_start::PaneStart::now(),
         };
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

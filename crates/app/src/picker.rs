@@ -43,7 +43,8 @@ use crate::workspace::{
     AddProject, AddServer, CloneRepository, ConnectServer, FindInPane, GitFetch, GitHistory,
     GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh,
     OpenWorkspace, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab, ShowPane,
-    ShowSetting, ShowSideTab, SplitBrowser, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
+    ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit,
+    row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -564,6 +565,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "hide-project" => Box::new(HideProject),
         "rename-project" => Box::new(RenameProject),
         "remove-worktree" => Box::new(RemoveWorktree),
+        "restart" | "reconnect" => Box::new(StartAgain),
         "rename-tab" => Box::new(RenameTab),
         "rename-pane" => Box::new(RenamePane),
         // Its shortcut is the terminal's alone.
@@ -700,6 +702,8 @@ mod tests {
             has_project: true,
             has_repo: true,
             has_worktree: true,
+            restarts: true,
+            reconnects: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

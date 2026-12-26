@@ -795,9 +795,12 @@ impl Render for ProfileForm {
             .line_height(relative(1.5))
             .text_color(hsla(t.text_faint))
             .child("Private key, not the .pub file")
-            .child(info_tip("ssh-prof-key-info", "Leave empty for your default key or ssh-agent."));
+            .child(
+                info_tip("ssh-prof-key-info", "Leave empty for your default key or ssh-agent.")
+                    .of_row("ssh-prof-key"),
+            );
         let key_name = key.as_deref().map(|k| k.rsplit(['\\', '/']).next().unwrap_or(k).to_owned());
-        let key_row = div()
+        let key_row = trunkr_ui::explained_row(div(), "ssh-prof-key")
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -843,12 +846,15 @@ impl Render for ProfileForm {
             .items_center()
             .gap(px(4.0))
             .child(labelled("SSH options", true, div(), &t).mb(px(0.0)))
-            .child(info_tip(
-                "ssh-prof-options-info",
-                "One per line: -o Key=Value or -J jump-host, e.g. -o KexAlgorithms=+diffie-hellman-group14-sha1. \
-                 Yours win over Trunkr's defaults. Options that run a command (ProxyCommand, LocalCommand, \u{2026}) \
-                 are refused: servers sync to your other devices.",
-            ));
+            .child(
+                info_tip(
+                    "ssh-prof-options-info",
+                    "One per line: -o Key=Value or -J jump-host, e.g. -o KexAlgorithms=+diffie-hellman-group14-sha1. \
+                     Yours win over Trunkr's defaults. Options that run a command (ProxyCommand, LocalCommand, \u{2026}) \
+                     are refused: servers sync to your other devices.",
+                )
+                .of_row("ssh-prof-options"),
+            );
         let more = div()
             .flex()
             .flex_col()
@@ -860,7 +866,7 @@ impl Render for ProfileForm {
             ))
             .child(labelled("Run after connecting", true, self.init_command.clone(), &t))
             .child(
-                div()
+                trunkr_ui::explained_row(div(), "ssh-prof-options")
                     .mb(px(12.0))
                     // The mark is higher than a label's line: the field stays as near as the others'.
                     .child(div().mt(px(-4.0)).mb(px(4.0)).child(options_label))

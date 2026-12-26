@@ -126,12 +126,12 @@ fn pick(stack: &'static [&'static str], installed: &[String]) -> &'static str {
     stack.iter().copied().find(|f| installed.iter().any(|i| i == f)).unwrap_or(stack[0])
 }
 
-/// Looks the fonts up, once (`trunkr_ui::init`, or a theme's font before it, #997).
-pub fn init_fonts(cx: &App) {
+/// Looks the fonts up, once (before the first window, `trunkr_ui::init` at the latest).
+pub fn init_fonts(text: &gpui::TextSystem) {
     if INSTALLED.get().is_some() {
         return;
     }
-    let installed = cx.text_system().all_font_names();
+    let installed = text.all_font_names();
     UI.get_or_init(|| pick(UI_STACK, &installed));
     MONO.get_or_init(|| pick(MONO_STACK, &installed));
     TERM.get_or_init(|| pick(TERM_STACK, &installed));

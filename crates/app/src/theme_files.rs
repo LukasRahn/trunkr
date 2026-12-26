@@ -65,6 +65,12 @@ pub struct ThemeFiles {
 impl Global for ThemeFiles {}
 
 impl ThemeFiles {
+    /// How wide the main lines are in the theme file `id` (`style.borderWidth`, else 1).
+    pub fn line(&self, id: Option<&str>) -> f32 {
+        let file = id.and_then(|id| self.look.good.get(id));
+        file.and_then(|file| file.style.border_width).unwrap_or(1.0)
+    }
+
     /// What to start in: the theme file `in_use` when it is good, else the built-in `builtin`.
     pub fn startup_palette(
         &self,
@@ -814,7 +820,7 @@ pub(crate) mod tests {
             "forest.json: style.font: \"No Such Family 997\" is not installed: the default shows";
         cx.update(|cx| {
             cx.set_global(files);
-            trunkr_ui::init_fonts(cx);
+            trunkr_ui::init_fonts(cx.text_system());
             check_fonts(cx);
             check_fonts(cx);
         });

@@ -616,6 +616,39 @@ fn agent_tools_say_what_ask_and_allow_do_not_guard(cx: &mut gpui::TestAppContext
     assert!(says(&body), "the Allow's confirm: {body:?}");
 }
 
+/// Tab goes from setting to setting: a row's ⓘ is no stop of its own, and what it says shows while
+/// the keys are in the row, until one is pressed there.
+#[gpui::test]
+fn a_rows_info_shows_while_the_keys_are_in_the_row(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    tools_page(&view, cx);
+    cx.update(|window, _| window.activate_window());
+    let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
+    let press = |keys: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let row = |context: &gpui::KeyContext| context.contains("set-agent-tools");
+        let here = cx.update(|window, _| window.context_stack().iter().any(row));
+        let tip = cx.update(|_, cx| overlay.read(cx).tip_text().cloned());
+        (here, tip.is_some_and(|tip| tip.ends_with(agent_tools::STORED_NOTE)))
+    };
+    let mut at = (false, false);
+    for _ in 0..30 {
+        at = press("tab", cx);
+        if at.0 {
+            break;
+        }
+    }
+    assert_eq!(at, (true, true), "the setting has the keys and says nothing");
+    assert_eq!(press("left", cx), (true, false), "it lies over what the key does");
+    assert_eq!(press("tab", cx), (false, false), "the \u{24d8} is a stop of its own");
+    assert_eq!(press("shift-tab", cx), (true, true), "not once the keys are back");
+}
+
 /// #641: Allow on a tool only its own Allow lets through asks first; Cancel leaves it on Ask,
 /// the confirm's Allow switches it, sealed with the device's key. Ask needs no confirm, nor
 /// does an Allow it has already; one an agent wrote into the config does.

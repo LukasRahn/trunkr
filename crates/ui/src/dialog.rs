@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, ScrollHandle, SharedString, Subscription, Task, WeakEntity, WeakFocusHandle,
-    Window, actions, canvas, div, prelude::*, px, relative,
+    MouseButton, ScrollHandle, SharedString, Task, WeakEntity, WeakFocusHandle, Window, actions,
+    canvas, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
 
 use crate::motion::{self, Curve, Side};
-use crate::overlay::{OverlayHost, types_for};
+use crate::overlay::{OverlayHost, key_held, types_for};
 use crate::{
     Button, ButtonVariant, ForcedState, IconButton, IconKind, Problem, RowKey, ScrollArea, Size,
     TextField, TextFieldOptions, chrome, hsla, read_on, shadow, ui_font,
@@ -180,9 +180,6 @@ pub struct DialogView {
     guard: Option<Instant>,
     /// It came up while the user typed, and they did not pause since.
     typing: bool,
-    /// The key pressed last is held down: one that opened the dialog answers nothing in it.
-    key_held: bool,
-    _keys: Option<Subscription>,
 }
 
 impl DialogView {
@@ -215,7 +212,8 @@ impl DialogView {
         if !dismissing && self.choices.is_empty() {
             return;
         }
-        let repeats = self.key_held && window.last_input_was_keyboard();
+        // One that opened the dialog answers nothing in it.
+        let repeats = key_held(cx) && window.last_input_was_keyboard();
         if !dismissing && (repeats || self.held(window)) {
             return;
         }
@@ -620,8 +618,6 @@ fn open<T: Clone + 'static>(
         restore,
         guard: guarded.then(Instant::now),
         typing: false,
-        key_held: false,
-        _keys: Some(watch_held(cx)),
     });
     let typing = guarded && types_for(cx).is_some();
     if typing {
@@ -644,14 +640,6 @@ fn open<T: Clone + 'static>(
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));
     window.focus(&keys, cx);
     Some(handle)
-}
-
-/// Tells a dialog, before a key acts, whether it is held down.
-fn watch_held(cx: &mut Context<DialogView>) -> Subscription {
-    let dialog = cx.weak_entity();
-    cx.intercept_keystrokes(move |e, _, cx| {
-        let _ = dialog.update(cx, |d, _| d.key_held = e.is_held);
-    })
 }
 
 /// What had the keys can go with the press on it ("Change…" makes room for what it changes): they
@@ -811,8 +799,6 @@ pub fn open_card(
         restore,
         guard: None,
         typing: false,
-        key_held: false,
-        _keys: None,
     });
     keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());

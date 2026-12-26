@@ -25,6 +25,7 @@ use gpui::{
 use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
+use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::projects::Trouble;
@@ -33,8 +34,8 @@ use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
     Align, Button, ButtonVariant, HoverLook, MenuFamily, MenuItem, Pressed, ScrollArea,
-    TextFieldEvent, TextInput, Tip, chrome, cut_text, focus_visible, hovering, hsla, menu_anchor,
-    open_dropdown, open_menu, pressable, row_ring, tabbing_in, ui_font,
+    TextFieldEvent, TextInput, Tip, chrome, cut_text, focus_visible, go_into, hovering, hsla,
+    menu_anchor, open_dropdown, open_menu, pressable, row_ring, tabbing_in, ui_font, walk,
 };
 
 use super::sidebar::{BUTTON, ROW, row_button, swap};
@@ -129,8 +130,9 @@ struct Lists {
 pub(super) struct Home {
     focus: FocusHandle,
     search: Entity<TextInput>,
-    /// The first step's button, and the two lists.
+    /// The first step's button, the column of what can be started, and the two lists.
     first: FocusHandle,
+    actions: FocusHandle,
     list: FocusHandle,
     workspace: WeakEntity<Workspace>,
     sel: Option<Selection>,
@@ -194,6 +196,7 @@ impl Home {
             focus,
             search,
             first: cx.focus_handle().tab_stop(true),
+            actions: cx.focus_handle(),
             list,
             workspace,
             sel: None,
@@ -363,6 +366,28 @@ impl Home {
         cx.notify();
     }
 
+    /// An arrow outside the search. The keyboard goes with the one mark there is: up and down stay in
+    /// the column it is in, → leads from what can be started into the lists, ← out of them again.
+    fn arrow(&mut self, key: NavKey, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.sel.is_none_or(|sel| sel.column == Column::Projects);
+        let empty = self.project_keys.is_empty() && self.folder_keys.is_empty();
+        match key {
+            NavKey::Up | NavKey::Down if self.actions.contains_focused(window, cx) => {
+                walk(&self.actions, key == NavKey::Up, window, cx)
+            }
+            NavKey::Right if self.actions.contains_focused(window, cx) => {
+                if !empty {
+                    window.focus(&self.list, cx);
+                }
+            }
+            NavKey::Left if first => go_into(&self.actions, window, cx),
+            _ => {
+                window.focus(&self.list, cx);
+                self.nav(key, cx);
+            }
+        }
+    }
+
     /// An arrow in the search: ↑↓ always move the selection, ←→ only once the user has moved it
     /// since they typed; otherwise the field moves its caret.
     fn search_arrow(&mut self, key: NavKey, cx: &mut Context<Self>) {
@@ -430,14 +455,6 @@ impl Home {
         if in_search {
             return;
         }
-        // The one step there is, and nothing to search.
-        if self.starting(cx) {
-            if plain && k.key == "enter" {
-                cx.stop_propagation();
-                window.dispatch_action(Box::new(AddProject), cx);
-            }
-            return;
-        }
         let nav = match k.key.as_str() {
             "up" => Some(NavKey::Up),
             "down" => Some(NavKey::Down),
@@ -445,9 +462,21 @@ impl Home {
             "right" => Some(NavKey::Right),
             _ => None,
         };
-        if let Some(nav) = nav.filter(|_| plain) {
+        let nav = nav.filter(|_| plain);
+        // The one step there is, a few smaller ones under it, and nothing to search.
+        if self.starting(cx) {
+            if let Some(nav) = nav {
+                cx.stop_propagation();
+                walk(&self.focus, matches!(nav, NavKey::Up | NavKey::Left), window, cx);
+            } else if plain && k.key == "enter" {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(AddProject), cx);
+            }
+            return;
+        }
+        if let Some(nav) = nav {
             cx.stop_propagation();
-            self.nav(nav, cx);
+            self.arrow(nav, window, cx);
         } else if plain && k.key == "enter" {
             if self.open_selected(window, cx) {
                 cx.stop_propagation();
@@ -646,14 +675,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let link = fav_link_key(&action.path);
+        let id = self.open_folder_behind(&action.path, window, cx);
+        self.activate_in_main(id, window, cx);
+    }
+
+    /// [`Self::open_folder`], behind what the user looks at.
+    pub(super) fn open_folder_behind(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let target = match config_of(cx) {
-            Some(c) => effective_path(c, &action.path, &link).to_owned(),
-            None => action.path.clone(),
+            Some(c) => effective_path(c, path, &fav_link_key(path)).to_owned(),
+            None => path.to_owned(),
         };
         let launch = PaneLaunch { cwd: Some(PathBuf::from(&target)), ..self.launcher.fresh() };
-        self.open_tab_at(launch, None, window, cx);
+        let id = self.open_tab_behind(launch, None, window, cx);
         config::update(cx, |c| lists::add_recent(c, &target, RECENTS));
+        id
     }
 }
 
@@ -844,6 +884,7 @@ impl Home {
             .pl(px(if narrow { tokens::SPACE_XS } else { tokens::SPACE_LG }))
             .pr(px(if narrow { 0.0 } else { tokens::SPACE_MD }));
         div()
+            .track_focus(&self.actions)
             .tab_group()
             .tab_index(1)
             .flex_none()
@@ -909,8 +950,10 @@ impl Home {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
-        // The keys are in the lists, not in the search over them.
+        // The keys are in the lists, not in the search over them. The row Enter opens is lit, none
+        // while the ring is in the other column.
         let keys = focus_visible(&self.list, window);
+        let lit = self.sel.filter(|_| !self.actions.contains_focused(window, cx));
         // Nothing to list there takes no room from the projects.
         let beside = !shown.folders.is_empty() || shown.searching || shown.picked;
         let stacked = width <= STACKED_COLUMNS_WIDTH;
@@ -919,7 +962,8 @@ impl Home {
         let mut projects = Vec::new();
         for (ix, r) in shown.projects.iter().enumerate() {
             let age = lists::age(r.opened, now).filter(|_| column_width >= AGE_MIN_WIDTH);
-            projects.push(self.project_row(ix, r, age, keys, t, cx));
+            let selected = lit == Some(Selection { column: Column::Projects, index: ix });
+            projects.push(self.project_row(ix, r, age, (selected, keys), t, cx));
         }
         if projects.is_empty() {
             let note = if shown.picked {
@@ -931,7 +975,8 @@ impl Home {
         }
         let mut folders = Vec::new();
         for (ix, f) in shown.folders.iter().enumerate() {
-            folders.push(self.folder_row(ix, f, keys, t));
+            let selected = lit == Some(Selection { column: Column::Folders, index: ix });
+            folders.push(self.folder_row(ix, f, (selected, keys), t));
         }
         if folders.is_empty() {
             let note =
@@ -992,11 +1037,10 @@ impl Home {
         ix: usize,
         r: &ProjectRow,
         age: Option<String>,
-        keys: bool,
+        (selected, keys): (bool, bool),
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.sel == Some(Selection { column: Column::Projects, index: ix });
         let (id, menu_id, more_id) = (r.id.clone(), r.id.clone(), r.id.clone());
         let more = row_button(("home-project-more", ix), icons::MORE, t)
             .debug_selector(move || format!("home-project-more-{ix}"))
@@ -1047,8 +1091,13 @@ impl Home {
         Tip::new(("home-project-tip", ix), tip, row).into_any_element()
     }
 
-    fn folder_row(&self, ix: usize, f: &FolderRow, keys: bool, t: &ChromeTheme) -> AnyElement {
-        let selected = self.sel == Some(Selection { column: Column::Folders, index: ix });
+    fn folder_row(
+        &self,
+        ix: usize,
+        f: &FolderRow,
+        (selected, keys): (bool, bool),
+        t: &ChromeTheme,
+    ) -> AnyElement {
         let first = line(("home-folder-name", ix), f.label.clone(), tokens::UI_FONT_MD, t.text);
         let first = div().flex().items_center().h(px(BUTTON)).child(first);
         let row = item(("home-folder", ix), selected, keys, f.missing, t)
@@ -1470,6 +1519,41 @@ mod tests {
             assert!(ws.page.is_none() && ws.on_empty_place());
             assert_eq!(ws.chosen_place().unwrap().folder, *docs);
             assert_eq!(ws.tabs.count(), 1, "the click started something");
+        });
+    }
+
+    /// One mark at a time: up and down stay in the column the keyboard is in, and Enter presses what
+    /// is ringed there.
+    #[gpui::test]
+    fn the_arrows_move_the_one_mark_there_is(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs] = &folders(&root, ["shop", "docs"]);
+        let entries = json!([entry("shop", shop, 2), entry("docs", docs, 1)]);
+        let tabs = vec![tab(1, "1", shop, None)];
+        let (view, home, cx) = home_of(entries, tabs, (1400.0, 900.0), cx);
+        cx.update(|window, _| window.activate_window());
+        let at = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let home = home.read(cx);
+                (home.actions.contains_focused(window, cx), home.list.is_focused(window), home.sel)
+            })
+        };
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+        };
+        let row = |index| Some(Selection { column: Column::Projects, index });
+        press("tab down", cx);
+        assert_eq!(at(cx), (true, false, None), "the arrow left the column with the ring");
+        press("right", cx);
+        assert_eq!(at(cx), (false, true, row(0)), "the ring did not go along into the list");
+        press("down", cx);
+        assert_eq!(at(cx), (false, true, row(1)));
+        press("left", cx);
+        assert_eq!(at(cx), (true, false, row(1)), "no way back to what can be started");
+        press("right enter", cx);
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).chosen_place().unwrap().folder, *docs, "not the ringed row")
         });
     }
 

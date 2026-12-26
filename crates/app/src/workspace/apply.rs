@@ -296,7 +296,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A row of the Keys page that records takes the chord, and refuses it (`Refusal::WayBack`).
+        // A row of the Keys page that records takes the chord, and refuses it (`Refusal::Fixed`).
         let recording = self.open.settings.as_ref().is_some_and(|(p, _)| p.read(cx).is_recording());
         if is_way_back(e) && !recording {
             self.way_back(cx);

@@ -614,8 +614,8 @@ impl Workspace {
         self.activate_in_main(id, window, cx);
     }
 
-    /// [`Self::open_tab_at`], with the keyboard left where it is. The tab is the active one.
-    fn open_tab_behind(
+    /// [`Self::open_tab_at`], behind the tab in front, or behind the page where there was no tab.
+    pub(super) fn open_tab_behind(
         &mut self,
         launch: PaneLaunch,
         place: Option<Place>,
@@ -623,10 +623,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> PaneId {
         let id = self.tabs.next_pane_id();
-        self.tabs.open_tab(id, &launch);
-        self.tabs.set_place(self.tabs.active_index(), place);
+        let index = self.tabs.add_tab(id, &launch);
+        self.tabs.set_place(index, place);
         self.refresh_projects(cx);
         self.start_pane(id, launch, window, cx);
+        self.mend_active();
         id
     }
 }

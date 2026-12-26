@@ -56,9 +56,10 @@ pub enum Align {
 /// The gap between a button and the menu that hangs off it.
 pub const DROPDOWN_GAP: f32 = 4.0;
 
-/// A menu opened by a click on its button (`anchor`, #674): below the button if it fits there,
-/// else above (as `below_or_above`), its left edge on the button's, or its right edge on the
-/// button's right one; then clamped into the window like a menu.
+/// A menu opened by a click on its button (`anchor`, #674) or by a key in its row: below it if it
+/// fits there, else above, its left edge on the anchor's, or its right edge on the anchor's right
+/// one. With room for it on neither side it stands beside the anchor, level with it, so what it is
+/// about stays in view. Then clamped into the window like a menu.
 pub fn dropdown(
     anchor: Rect,
     align: Align,
@@ -72,7 +73,13 @@ pub fn dropdown(
         Align::Left => anchor.x,
         Align::Right => anchor.x + anchor.w - w,
     };
-    below_or_above(Rect { x, ..anchor }, w, h, vw, vh, DROPDOWN_GAP, edge)
+    let (right, foot) = (anchor.x + anchor.w + DROPDOWN_GAP, anchor.y + anchor.h + DROPDOWN_GAP);
+    let fits = foot + h <= vh - edge || anchor.y - DROPDOWN_GAP - h >= edge;
+    let mut beside = [right, anchor.x - DROPDOWN_GAP - w].into_iter();
+    match beside.find(|&x| !fits && x >= edge && x + w <= vw - edge) {
+        Some(x) => clamp_into_viewport(x, anchor.y, w, h, vw, vh, edge),
+        None => below_or_above(Rect { x, ..anchor }, w, h, vw, vh, DROPDOWN_GAP, edge),
+    }
 }
 
 /// A menu whose BOTTOM edge is wanted at (`x`, `y`), clamped like any menu: the one opened off a
@@ -167,6 +174,19 @@ mod tests {
         // A menu wider than the room left of the button stays inside the window.
         let left = Rect { x: 20.0, ..more };
         assert_eq!(dropdown(left, Align::Right, 150.0, 100.0, 800.0, 600.0, 8.0), (8.0, 126.0));
+    }
+
+    /// A tall menu of a row in the middle of a low window covers none of the row.
+    #[test]
+    fn a_dropdown_with_no_room_below_or_above_stands_beside() {
+        // A row of a sidebar 240 wide, a 180 x 360 menu, a 900 x 640 window.
+        let row = Rect { x: 8.0, y: 340.0, w: 224.0, h: 32.0 };
+        let at = |row, w| dropdown(row, Align::Left, w, 360.0, 900.0, 640.0, 8.0);
+        assert_eq!(at(row, 180.0), (236.0, 272.0));
+        // At the right edge of the window: left of the row.
+        assert_eq!(at(Rect { x: 660.0, ..row }, 180.0), (476.0, 272.0));
+        // As wide as the window it has no side: over the row, but whole.
+        assert_eq!(at(Rect { w: 880.0, ..row }, 180.0), (8.0, 8.0));
     }
 
     /// An 80 px menu in 700 x 500.

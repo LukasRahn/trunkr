@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, StyleRefinement, Task, WeakEntity, Window, div,
-    prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, StyleRefinement,
+    Task, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -22,7 +22,7 @@ use trunkr_core::ssh_reconnect::{
     is_before_login, why_not,
 };
 use trunkr_pulse::{PulseInfo, Status};
-use trunkr_ui::{Button, ButtonVariant, Tip, hsla};
+use trunkr_ui::{Button, ButtonVariant, ForcedState, Tip, focus_visible, hsla};
 
 use super::pulse::PanePulse;
 use super::{Message, Workspace};
@@ -39,16 +39,33 @@ const EDIT_SERVER: &str = "Edit server\u{2026}";
 /// How often a new connection is looked at for its first lines, and how long at most.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const LOOKS: usize = 240;
+/// How long after the end an Enter is still one meant for the program that ran there.
+const LATE_KEYS: Duration = Duration::from_millis(500);
 
 /// What an ended pane shows over its screen.
 pub(super) struct Ended {
-    /// The reason ssh left on the screen, for the message's tooltip.
+    /// The reason ssh left on the screen, or a shell's code, for the message's tooltip.
     detail: Option<String>,
     /// No login succeeded in the pane so far: nothing was lost.
     never: bool,
     /// It never connected to a saved server, whose entry may be wrong.
     edit: bool,
     state: EndedState,
+    since: Instant,
+    /// Which of the buttons Enter presses.
+    at: usize,
+}
+
+impl Ended {
+    fn new(detail: Option<String>, state: EndedState) -> Ended {
+        Ended { detail, never: false, edit: false, state, since: Instant::now(), at: 0 }
+    }
+
+    /// The user ended it, or what it ran in.
+    fn by_user() -> Ended {
+        let state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
+        Ended::new(None, state)
+    }
 }
 
 enum EndedState {
@@ -56,9 +73,8 @@ enum EndedState {
     Waiting { at: Instant, _timer: Task<()> },
     /// `retry`: it never connected.
     Stopped { message: String, retry: bool },
-    /// A local shell that exited with `code` (`Restart`); `None`: it ended without one, as one
-    /// whose holder ended does (End all, #805).
-    Exited { code: Option<u32> },
+    /// A local shell that exited (`Restart`).
+    Exited,
 }
 
 /// A pane's end, and an SSH pane's reconnect ladder. Kept by pane id across restarts, since a
@@ -87,17 +103,14 @@ impl Workspace {
         // screen's watchdog.
         self.end_boot(cx);
         let Some(pane) = self.panes.get(&id) else { return };
-        // One that never started has no code to show.
-        let (state, label) = match pane.refusal.clone() {
-            Some(message) => (EndedState::Stopped { message, retry: true }, "Exited".to_owned()),
-            None => {
-                let code = pane.view.read(cx).exit_code();
-                (EndedState::Exited { code }, exited_label(code))
+        let (ended, label) = match pane.refusal.clone() {
+            Some(message) => {
+                (Ended::new(None, EndedState::Stopped { message, retry: true }), "Not started")
             }
+            None => (exited(pane.view.read(cx).exit_code()), "Ended"),
         };
-        let ended = Some(Ended { state, ..Ended::by_user() });
-        self.ssh_panes.entry(id).or_default().ended = ended;
-        self.mark_ended(id, &label, cx);
+        self.ssh_panes.entry(id).or_default().ended = Some(ended);
+        self.mark_ended(id, label, cx);
         cx.notify();
     }
 
@@ -155,7 +168,7 @@ impl Workspace {
                 false => (true, NEVER_CONNECTED),
             };
             let state = EndedState::Stopped { message, retry: true };
-            entry.ended = Some(Ended { detail: None, never, edit, state });
+            entry.ended = Some(Ended { never, edit, ..Ended::new(None, state) });
             self.mark_ended(id, label, cx);
             cx.notify();
             return;
@@ -196,7 +209,7 @@ impl Workspace {
         };
         // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
-        entry.ended = Some(Ended { detail: reason, never, edit: edit && never, state });
+        entry.ended = Some(Ended { never, edit: edit && never, ..Ended::new(reason, state) });
         // One that connects again by itself is no news, nor is the end the user typed. A pane on
         // screen says it itself.
         let seen = self.in_sight(id) || self.looked_at(id, cx);
@@ -400,7 +413,9 @@ impl Workspace {
                 true => (NEVER_CONNECTED, NEVER_CONNECTED),
                 false => (DISCONNECTED, "Connection ended"),
             };
-            ended.state = EndedState::Stopped { message: message.into(), retry: ended.never };
+            let state = EndedState::Stopped { message: message.into(), retry: ended.never };
+            let detail = ended.detail.take();
+            *ended = Ended { never: ended.never, edit: ended.edit, ..Ended::new(detail, state) };
             self.mark_ended(id, label, cx);
         }
         // `window` is the pane's own where it has one.
@@ -430,6 +445,64 @@ impl Workspace {
             }
         };
         Some(EndedLook { before, ..look })
+    }
+
+    /// What starts pane `id` again while it has ended, as its overlay's first button says it.
+    pub(super) fn starts_again(&self, id: PaneId) -> Option<&'static str> {
+        Some(self.ssh_ended_look(id)?.buttons.first()?.1)
+    }
+
+    /// As a press on that button.
+    pub(super) fn start_again(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let press = self.ssh_ended_look(id).and_then(|look| Some(look.buttons.first()?.0));
+        if let Some(press) = press {
+            self.press_ended(id, press, window, cx);
+        }
+    }
+
+    /// A key in pane `id`, whose overlay has buttons: Enter presses the ringed one, Tab and the
+    /// arrows go on to the next. The terminal keeps the keyboard, and gets every other key.
+    fn ended_key(
+        &mut self,
+        id: PaneId,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.panes.get(&id).map(|pane| pane.view.read(cx).focus_handle());
+        if !view.is_some_and(|focus| focus.is_focused(window)) {
+            return;
+        }
+        let Some(ended) = self.ssh_panes.get_mut(&id).and_then(|s| s.ended.as_mut()) else {
+            return;
+        };
+        let buttons = look_of(ended).buttons;
+        let (count, k) = (buttons.len(), &e.keystroke);
+        let press = match k.key.as_str() {
+            "tab" if k.modifiers == gpui::Modifiers::shift() => {
+                ended.at = (ended.at + count - 1) % count;
+                None
+            }
+            _ if k.modifiers.modified() => return,
+            "tab" | "right" | "down" => {
+                ended.at = (ended.at + 1) % count;
+                None
+            }
+            "left" | "up" => {
+                ended.at = (ended.at + count - 1) % count;
+                None
+            }
+            "enter" => {
+                let late = trunkr_ui::key_held(cx) || ended.since.elapsed() < LATE_KEYS;
+                buttons.get(ended.at).filter(|_| !late).map(|(press, _)| *press)
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        cx.notify();
+        if let Some(press) = press {
+            self.press_ended(id, press, window, cx);
+        }
     }
 
     /// A button of pane `id`'s overlay, pressed in whichever window shows the pane.
@@ -474,22 +547,16 @@ impl Workspace {
     }
 }
 
-impl Ended {
-    /// The user ended it, or what it ran in.
-    fn by_user() -> Ended {
-        let state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
-        Ended { detail: None, never: false, edit: false, state }
-    }
-}
-
 /// Whether a pane's output is that of a connection: ssh saying why there is none is not.
 fn connected(tail: &str) -> bool {
     last_visible_line(tail).is_some_and(|line| exit_reason_from_log(&line).is_none())
 }
 
-/// The status of a pane whose shell exited with `code`: "Ended" without one, which is no crash.
-fn exited_label(code: Option<u32>) -> String {
-    code.map_or_else(|| "Ended".into(), |code| format!("Exited ({code})"))
+/// A local shell's end. Its code is for the tooltip, and only one that says something went wrong:
+/// one whose holder ended has none (End all, #805).
+fn exited(code: Option<u32>) -> Ended {
+    let code = code.filter(|code| *code != 0);
+    Ended::new(code.map(|code| format!("Ended with code {code}")), EndedState::Exited)
 }
 
 /// What the overlay over a pane that `ended` says and offers.
@@ -508,12 +575,9 @@ fn look_of(ended: &Ended) -> EndedLook {
             let edit = ended.edit.then_some((Press::Edit, EDIT_SERVER));
             (message.clone(), std::iter::once((Press::Again, label)).chain(edit).collect())
         }
-        EndedState::Exited { code: Some(code) } => {
-            (format!("Exited (code {code})"), vec![(Press::Again, "Restart")])
-        }
-        EndedState::Exited { code: None } => ("Ended".into(), vec![(Press::Again, "Restart")]),
+        EndedState::Exited => ("Ended".into(), vec![(Press::Again, "Restart")]),
     };
-    EndedLook { message, detail: ended.detail.clone(), buttons, before: None }
+    EndedLook { message, detail: ended.detail.clone(), buttons, at: ended.at, before: None }
 }
 
 /// What the overlay over an ended pane says and offers. A value, so the pane's own window
@@ -523,6 +587,8 @@ pub(super) struct EndedLook {
     message: String,
     detail: Option<String>,
     buttons: Vec<(Press, &'static str)>,
+    /// Which of them Enter presses.
+    at: usize,
     /// The screen it lies over instead of the pane's own, which is new and still empty.
     before: Option<Entity<TerminalView>>,
 }
@@ -538,38 +604,75 @@ enum Press {
     Edit,
 }
 
+/// The buttons of the overlay over pane `id`. The terminal under them has the keyboard, so that the
+/// chords of a pane go on: while it has, the button Enter presses is ringed as one with the focus.
+#[derive(IntoElement)]
+struct EndedButtons {
+    id: PaneId,
+    buttons: Vec<(Press, &'static str)>,
+    at: usize,
+    terminal: FocusHandle,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl RenderOnce for EndedButtons {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let (id, ringed) = (self.id, focus_visible(&self.terminal, window));
+        let buttons = self.buttons.into_iter().enumerate().map(|(i, (press, label))| {
+            let key = match press {
+                Press::Now => "ssh-now",
+                Press::Stop => "ssh-stop",
+                Press::Again => "ssh-again",
+                Press::Edit => "ssh-edit",
+            };
+            let workspace = self.workspace.clone();
+            // The quiet one of the two.
+            let quiet = matches!(press, Press::Stop | Press::Edit);
+            let ringed = ringed && i == self.at;
+            Button::new((key, id), label)
+                .variant(if quiet { ButtonVariant::Ghost } else { ButtonVariant::Standard })
+                .force(if ringed { ForcedState::Focus } else { ForcedState::None })
+                .on_press(move |_, window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.press_ended(id, press, window, cx));
+                })
+        });
+        div().flex().flex_wrap().justify_center().gap(px(tokens::SPACE_SM)).children(buttons)
+    }
+}
+
+/// `el`, which holds pane `id`'s terminal, with the keys of its overlay, where that has buttons.
+pub(super) fn with_ended_keys(
+    el: Div,
+    look: Option<&EndedLook>,
+    id: PaneId,
+    workspace: WeakEntity<Workspace>,
+) -> Div {
+    if look.is_none_or(|look| look.buttons.is_empty()) {
+        return el;
+    }
+    el.capture_key_down(move |e, window, cx| {
+        let _ = workspace.update(cx, |ws, cx| ws.ended_key(id, e, window, cx));
+    })
+}
+
 /// The overlay over an ended pane's screen; its buttons act on `workspace`. It fades in once when
 /// it comes; a countdown that changes its text does not fade it again.
 pub(super) fn render_ssh_ended(
     look: EndedLook,
     id: PaneId,
+    terminal: FocusHandle,
     workspace: WeakEntity<Workspace>,
     t: &ChromeTheme,
     cx: &App,
 ) -> AnyElement {
     let any = !look.buttons.is_empty();
     let screen = any || look.before.is_some();
-    let buttons = look.buttons.into_iter().map(|(press, label)| {
-        let key = match press {
-            Press::Now => "ssh-now",
-            Press::Stop => "ssh-stop",
-            Press::Again => "ssh-again",
-            Press::Edit => "ssh-edit",
-        };
-        let workspace = workspace.clone();
-        // The quiet one of the two.
-        let quiet = matches!(press, Press::Stop | Press::Edit);
-        Button::new((key, id), label)
-            .variant(if quiet { ButtonVariant::Ghost } else { ButtonVariant::Standard })
-            .on_press(move |_, window, cx| {
-                let _ = workspace.update(cx, |ws, cx| ws.press_ended(id, press, window, cx));
-            })
-            .into_any_element()
-    });
+    let (buttons, at) = (look.buttons, look.at);
+    let buttons = any.then(|| EndedButtons { id, buttons, at, terminal, workspace });
     let message =
         div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(t.text)).child(look.message);
     let said = div().max_w(px(480.0)).text_center().child(match look.detail {
-        Some(detail) => Tip::new(("ssh-why", id), detail, message).into_any_element(),
+        Some(detail) => Tip::new(("ssh-why", id), detail, message).above().into_any_element(),
         None => message.into_any_element(),
     });
     let overlay = div()
@@ -594,16 +697,7 @@ pub(super) fn render_ssh_ended(
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                 .bg(hsla(t.bg))
                 .child(said)
-                .when(any, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap(px(tokens::SPACE_SM))
-                            .children(buttons),
-                    )
-                }),
+                .children(buttons),
         );
     let overlay = trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx);
     let Some(before) = look.before else { return overlay.into_any_element() };
@@ -648,26 +742,62 @@ mod tests {
     use super::{PaneLaunch, keeps_alive};
     use serde_json::json;
 
+    /// #805: a shell that ended says so, with Restart. Its code is in the tooltip, and only one that
+    /// says something went wrong: not "code -1" of one whose holder ended.
     #[test]
-    fn a_local_shell_that_exited_says_its_code_and_offers_restart() {
-        let mut ws_state = super::SshPaneState::default();
-        let state = super::EndedState::Exited { code: Some(130) };
-        ws_state.ended = Some(super::Ended { state, ..super::Ended::by_user() });
-        let look = super::look_of(ws_state.ended.as_ref().unwrap());
-        assert_eq!(look.message, "Exited (code 130)");
-        assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
-        assert_eq!(super::exited_label(Some(3)), "Exited (3)");
+    fn a_local_shell_that_ended_says_so_and_offers_restart() {
+        for (code, detail) in [(None, None), (Some(0), None), (Some(130), Some("code 130"))] {
+            let look = super::look_of(&super::exited(code));
+            assert_eq!(look.message, "Ended");
+            assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
+            let said = look.detail.as_deref();
+            assert_eq!(said.is_some(), detail.is_some(), "{code:?}: {said:?}");
+            assert!(detail.is_none_or(|detail| said.unwrap().ends_with(detail)), "{said:?}");
+        }
     }
 
-    /// #805: a shell that ended without a code (End all ended its holder) says it ended, with
-    /// Restart, and no code: not "code -1", which read as a crash.
-    #[test]
-    fn a_shell_that_ended_without_a_code_says_session_ended() {
-        let state = super::EndedState::Exited { code: None };
-        let look = super::look_of(&super::Ended { state, ..super::Ended::by_user() });
-        assert_eq!(look.message, "Ended");
-        assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Restart"]);
-        assert_eq!(super::exited_label(None), "Ended");
+    /// The overlay's buttons work with the keyboard the terminal has: Tab goes on to the next one,
+    /// Enter presses it. Not the Enter that was still meant for the program.
+    #[gpui::test]
+    fn an_ended_pane_starts_again_by_key(cx: &mut gpui::TestAppContext) {
+        use super::{Ended, EndedState, LATE_KEYS, SshPaneState, Workspace};
+        use std::time::Instant;
+        let (view, cx) = setup(cx);
+        let ends = |state: EndedState, long_ago: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws: &mut Workspace, cx| {
+                    let since =
+                        Instant::now() - if long_ago { LATE_KEYS } else { Default::default() };
+                    let ended = Some(Ended { since, ..Ended::new(None, state) });
+                    ws.ssh_panes.insert(1, SshPaneState { ended, ..SshPaneState::default() });
+                    ws.panes.get_mut(&1).unwrap().launch.shell = Some(TEST_SHELL.into());
+                    ws.activate(1, window, cx);
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+        };
+        let message = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).ssh_ended_look(1).map(|look| look.message))
+        };
+        ends(EndedState::Exited, false, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(message(cx).as_deref(), Some("Ended"), "a late Enter started it again");
+        let waiting = || {
+            let at = Instant::now() + std::time::Duration::from_secs(9);
+            EndedState::Waiting { at, _timer: gpui::Task::ready(()) }
+        };
+        ends(waiting(), true, cx);
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(message(cx).as_deref(), Some("Connection ended"), "Tab did not reach Stop");
+        ends(waiting(), true, cx);
+        cx.simulate_keystrokes("tab shift-tab right left enter");
+        assert_eq!(message(cx), None, "Reconnect now was not pressed");
+        ends(EndedState::Exited, true, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(message(cx), None, "Enter did not start it again");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
+        cx.run_until_parked();
     }
 
     /// #805: an SSH pane whose program ended without a code (End all ended its holder) says the
@@ -1005,7 +1135,7 @@ mod tests {
             let ws = view.read(cx);
             let info = ws.pulse_of(1, cx).unwrap();
             assert_eq!(info.status, Status::Exited);
-            assert!(info.label.starts_with("Exited") && !info.needs_approval, "{info:?}");
+            assert!(info.label == "Not started" && !info.needs_approval, "{info:?}");
             assert!(ws.blink_color_of(1, cx).is_none(), "a dead pane does not blink");
             assert!(ws.send_route(1, cx).is_none(), "nobody reads a reply");
         });
@@ -1022,7 +1152,7 @@ mod tests {
                 let at = std::time::Instant::now();
                 let _timer = gpui::Task::ready(());
                 let state = EndedState::Waiting { at, _timer };
-                let ended = Some(Ended { state, ..Ended::by_user() });
+                let ended = Some(Ended::new(None, state));
                 ws.ssh_panes.insert(1, SshPaneState { ended, ..SshPaneState::default() });
                 ws.press_ended(1, Press::Stop, window, cx);
                 assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));

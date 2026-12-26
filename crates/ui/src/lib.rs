@@ -64,7 +64,8 @@ pub use menu::{
     open_dropdown_off, open_menu,
 };
 pub use overlay::{
-    OVER_DIALOGS, OverlayHost, QUIET, mono_ms, pointer_rests, rest_pointer, typed_now, window_root,
+    OVER_DIALOGS, OverlayHost, QUIET, TERMINAL_CONTEXT, forget_keys, key_held, mono_ms,
+    pointer_rests, rest_pointer, typed_now, window_root,
 };
 pub use popup::{Place, Popup};
 pub use problem::Problem;
@@ -98,7 +99,9 @@ pub use theme::{
     Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font, link,
     mono_font, set_chrome, shadow, term_font, ui_font,
 };
-pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text, overflows};
+pub use tooltip::{
+    InfoTip, LinkText, Tip, cut_text, explained_row, info_tip, link_text, overflows,
+};
 
 /// The two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px, the
 /// settings).
@@ -123,7 +126,7 @@ pub fn init(cx: &mut App) {
     if cx.try_global::<Chrome>().is_none() {
         cx.set_global(Chrome(ChromeTheme::GRAPHITE));
     }
-    theme::init_fonts(cx);
+    theme::init_fonts(cx.text_system());
     cx.bind_keys(button::bindings());
     cx.bind_keys(text_input::bindings());
     cx.bind_keys(select::bindings());

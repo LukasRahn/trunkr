@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, Bounds, Div, FocusHandle, Pixels, Point, Window, point, prelude::*, px};
+use gpui::{App, Bounds, Div, FocusHandle, Pixels, Window, point, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::{focus_visible, list_ring};
 
@@ -57,10 +57,11 @@ impl<K> ListKeys<K> {
         ring.child(probe(&self.at))
     }
 
-    /// Where that row's menu opens: under it.
-    pub(crate) fn menu_at(&self) -> Point<Pixels> {
+    /// What that row's menu hangs off: the row, from where its text begins.
+    pub(crate) fn menu_at(&self) -> Bounds<Pixels> {
         let row = self.at.get();
-        point(row.left() + px(tokens::SPACE_MD), row.bottom())
+        let from = point(row.left() + px(tokens::SPACE_MD), row.top());
+        Bounds::from_corners(from, row.bottom_right())
     }
 }
 

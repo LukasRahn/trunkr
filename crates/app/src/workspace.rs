@@ -52,7 +52,7 @@ pub(crate) mod side_panel;
 mod sidebar;
 mod ssh_exit;
 mod ssh_menu;
-mod start;
+pub(crate) mod start;
 mod tab_strip;
 mod tearoff;
 mod titlebar;
@@ -185,7 +185,8 @@ actions!(
         RenameProject,
         RemoveWorktree,
         RenameTab,
-        RenamePane
+        RenamePane,
+        StartAgain
     ]
 );
 
@@ -417,6 +418,8 @@ pub struct Workspace {
     strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// How wide the body has the tab strip.
     strip_width: f32,
+    /// The window's size as it was drawn last.
+    window_size: (f32, f32),
     /// The panes this window draws, as of its last frame.
     on_screen: Vec<PaneId>,
     /// What the window's own title says now.
@@ -449,9 +452,6 @@ pub struct Workspace {
     hud: chord_hud::HudState,
     /// What else comes back with a closed tab or pane, by the pane it was in.
     closed_kept: HashMap<TabKey, HashMap<PaneId, Kept>>,
-    /// The key that was pressed last is held down, and what comes of it now is only its repeat: a
-    /// chord that closes or starts something acts once a press ([`Self::guard_docs`]).
-    key_held: bool,
     boot: Boot,
     /// Home's page, built once and shown again: what it holds lives across shows.
     home: Entity<home::Home>,
@@ -864,6 +864,7 @@ impl Workspace {
             strip_free: Rc::default(),
             strip_at: Rc::default(),
             strip_width: 0.0,
+            window_size: (0.0, 0.0),
             on_screen: Vec::new(),
             window_title: String::new(),
             prompt_column: prompts::PromptColumn::default(),
@@ -886,7 +887,6 @@ impl Workspace {
             applied: apply::Applied::of(cx),
             hud: Default::default(),
             closed_kept: HashMap::new(),
-            key_held: false,
             boot: Boot::Showing,
             home: {
                 let workspace = cx.weak_entity();
@@ -1106,7 +1106,6 @@ impl Workspace {
         cx.intercept_keystrokes(move |e, window, cx| {
             if window.window_handle() == main {
                 let _ = weak.update(cx, |this, cx| {
-                    this.key_held = e.is_held;
                     this.cat_key(cx);
                     this.hud_keystroke(&e.keystroke, window, cx)
                 });
@@ -1150,7 +1149,7 @@ impl Workspace {
             });
         })
         .detach();
-        // The empty view hands it to its first button.
+        // What stands where the panes do hands it to its first button.
         cx.on_focus(&self.empty_focus, window, |_, window, cx| {
             cx.defer_in(window, |this, window, cx| {
                 let empty = this.empty_focus.clone();
@@ -1803,8 +1802,10 @@ impl Workspace {
         if self.tabs.count() == 0 {
             return;
         }
-        if let Some(id) = self.last_active(self.tabs.active()) {
-            self.activate(id, window, cx);
+        match self.last_active(self.tabs.active()) {
+            Some(id) => self.activate(id, window, cx),
+            // Its panes are all in windows of their own: the page that says so has the keyboard.
+            None => window.focus(&self.empty_focus, cx),
         }
     }
 
@@ -2715,6 +2716,9 @@ impl Workspace {
         let leaf = layout::leaf_id(self.active);
         let project = self.chosen_project();
         let shown = |id: &String| self.project_of_entry(id).is_some_and(|p| !p.hidden);
+        // Whether the pane in front, which ended, is one on a server.
+        let ended = self.starts_again(self.active).filter(|_| has_tab);
+        let ended = ended.and(self.panes.get(&self.active)).map(|pane| pane.launch.ssh.is_some());
         let state = ActionState {
             flags: picker_flags(),
             has_tab,
@@ -2724,6 +2728,8 @@ impl Workspace {
             has_project: self.page.is_none() && project.as_ref().is_some_and(shown),
             has_repo: project.as_ref().is_some_and(|id| self.trusted_root(id).is_some()),
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
+            restarts: ended == Some(false),
+            reconnects: ended == Some(true),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -2878,6 +2884,16 @@ impl Workspace {
                 pill.left(px(14.0)).right(px(14.0)).top(relative(0.5)).mt(px(-2.0)).h(px(4.0))
             }
         }
+    }
+
+    /// The panes this window shows: the front tab's, but under a page, an empty place or a
+    /// maximized one of them.
+    fn panes_in_view(&self) -> Vec<PaneId> {
+        if self.page.is_some() || self.on_empty_place() {
+            return Vec::new();
+        }
+        let all = || layout::panes(self.tabs.active());
+        self.maximized_in_tab().map_or_else(all, |id| vec![id])
     }
 
     /// This frame draws the panes `drawn`. The output of any other one, unless it is out in a
@@ -3227,6 +3243,9 @@ impl Workspace {
             .on_action(cx.listener(Self::remove_chosen_worktree))
             .on_action(cx.listener(Self::rename_active_tab))
             .on_action(cx.listener(Self::rename_active_pane))
+            .on_action(
+                cx.listener(|ws, _: &StartAgain, window, cx| ws.start_again(ws.active, window, cx)),
+            )
             .on_action(cx.listener(Self::go_to_projects))
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))
@@ -3317,6 +3336,8 @@ impl Render for Workspace {
             self.parts.frames += 1;
         }
         self.refresh_detached_origins(cx);
+        let at = window.viewport_size();
+        self.window_size = (at.width.into(), at.height.into());
         // The one the user was in went elsewhere, by a sync say, and nothing else is open.
         if self.page.is_none() && self.tabs.count() == 0 && !self.on_empty_place() {
             let this = cx.entity();
@@ -3324,7 +3345,7 @@ impl Render for Workspace {
                 this.update(cx, |ws, cx| ws.show_home(window, cx));
             });
         }
-        let width = f32::from(window.viewport_size().width);
+        let width = self.window_size.0;
         self.sidebar.fit_window(width);
         self.side.fit_window(width);
         self.make_block_views(window, cx);
@@ -3354,7 +3375,7 @@ impl Render for Workspace {
         };
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
-        let drawn = if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
+        let drawn = self.panes_in_view();
         self.put_on_screen(&drawn, window, cx);
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);

@@ -274,7 +274,7 @@ impl MemoryPanel {
         }
         let slug = self.open.as_ref().map(|o| o.slug.clone()).unwrap_or_default();
         let this = cx.weak_entity();
-        ask_save(&self.title_of(&slug), window, cx, move |choice, window, cx| {
+        ask_save(&self.title_of(&slug), true, window, cx, move |choice, window, cx| {
             let _ = this
                 .update(cx, |p, cx| p.switch_answered(generation, choice, next, cwd, window, cx));
         });
@@ -797,7 +797,7 @@ impl MemoryPanel {
         }
         let name = self.open.as_ref().map(|o| self.title_of(&o.slug)).unwrap_or_default();
         let this = cx.weak_entity();
-        ask_save(&name, window, cx, move |choice, window, cx| {
+        ask_save(&name, false, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |p, cx| {
                 let goes = match choice {
                     Leave::Save => p.save(None, window, cx),
@@ -1107,7 +1107,7 @@ impl MemoryPanel {
         &self,
         slug: String,
         from: BucketRef,
-        at: gpui::Point<gpui::Pixels>,
+        at: impl Into<trunkr_ui::Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2249,8 +2249,12 @@ Body
         });
     }
 
-    /// A click on the open dialog's button number `choice`.
+    /// A click on the open dialog's button number `choice`, once it takes one: the question comes by
+    /// itself.
     fn choose(choice: usize, cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(550));
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);

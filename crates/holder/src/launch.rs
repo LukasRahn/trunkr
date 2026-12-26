@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Spec;
 
@@ -59,13 +59,21 @@ struct Report {
     error: Option<String>,
 }
 
-/// Starts `binary` (a `trunkr-holder`) on `spec`: once it listens and its program runs, or an
-/// error (it ended, said why, or did not answer in time and was ended).
-pub fn start(binary: &Path, spec: &Spec) -> io::Result<Started> {
-    let text = Zeroizing::new(serde_json::to_vec(spec).map_err(io::Error::other)?);
+/// Starts `binary` (a `trunkr-holder`), then waits for `spec` while it comes up (`None`: it is not
+/// wanted any more). Returns once it listens and its program runs, or an error (it ended, said
+/// why, or did not answer in time and was ended).
+pub fn start(binary: &Path, spec: impl FnOnce() -> Option<Spec>) -> io::Result<Started> {
     let mut child = spawn(binary)?;
     let holder = child.id();
-    let line = match answer(&mut child, text, START_WAIT) {
+    let text = match spec() {
+        Some(mut spec) => {
+            let text = serde_json::to_vec(&spec).map(Zeroizing::new).map_err(io::Error::other);
+            spec.token.zeroize();
+            text
+        }
+        None => Err(io::Error::new(io::ErrorKind::Interrupted, "not wanted any more")),
+    };
+    let line = match text.and_then(|text| answer(&mut child, text, START_WAIT)) {
         Ok(line) => line,
         Err(e) => {
             end(child);
