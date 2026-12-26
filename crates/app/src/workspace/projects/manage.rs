@@ -18,7 +18,7 @@ use trunkr_git::service::{Git, PaneRoot, Trust};
 use trunkr_ui::{CheckText, PromptOptions, agree, confirm, flash, flash_refused, prompt};
 
 use super::watch::is_whole;
-use super::{WINDOWS, change_server, on_disk};
+use super::{WINDOWS, change_server, on_disk, shown_folder};
 use crate::config::{self, AppConfig};
 use crate::workspace::git::ask_trust;
 use crate::workspace::{Message, Workspace};
@@ -65,7 +65,7 @@ impl Workspace {
         // A sync can bring one, or point its server at another machine.
         let (_, path) = on_disk(&folder);
         let there = self.projects.there(project);
-        let which = there.map_or_else(|| visible_name(&path), |there| there.folder(&path));
+        let which = there.map_or_else(|| shown_folder(&path), |there| there.folder(&path));
         let this = cx.weak_entity();
         ask_trust(which, follows, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));

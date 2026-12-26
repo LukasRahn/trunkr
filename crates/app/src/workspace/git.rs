@@ -29,7 +29,7 @@ use trunkr_git::trust::TrustStore;
 use trunkr_ui::{CheckText, MenuItem, agree, agree_later, flash_refused};
 
 use super::Workspace;
-use super::projects::from_disk;
+use super::projects::{from_disk, shown_folder};
 use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::files_panel::OUTSIDE;
 use crate::git_panel::Wanted;
@@ -410,7 +410,7 @@ impl Workspace {
         let row = MenuItem::item("Git", open);
         match git.status.as_ref()? {
             GitStatus::Untrusted { root } => {
-                Some(row.tip(format!("Git is off here until you trust {}", visible_name(root))))
+                Some(row.tip(format!("Git is off here until you trust {}", shown_folder(root))))
             }
             GitStatus::Repo(s) => {
                 git.root()?;
@@ -671,7 +671,7 @@ impl Workspace {
         let pane = self.panes.get(&self.context_pane());
         let reported = reported && pane.is_none_or(|p| p.git.only_reported(&root));
         let from = if reported { "The program in this pane reported " } else { "" };
-        let which = format!("{from}{}", visible_name(&root));
+        let which = format!("{from}{}", shown_folder(&root));
         let this = cx.entity().downgrade();
         ask_trust(which, false, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(Disk::Here, root, reported, window, cx));

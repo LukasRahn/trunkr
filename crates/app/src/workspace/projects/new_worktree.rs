@@ -34,7 +34,7 @@ use super::clone::{LABEL, Stand, WIDTH, field_row};
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
 use super::there::NOT_CONNECTED;
-use super::{WINDOWS, agents_there, from_disk, on_disk, shown_path, with_ui};
+use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder, with_ui};
 use crate::config::{self, AppConfig};
 use crate::servers::{self, Link, Servers};
 use crate::workspace::git::service_on;
@@ -505,7 +505,7 @@ impl NewDialog {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
             None => String::new(),
             _ if self.has_no_commit() => NO_COMMIT.into(),
-            Some(Named::New) => format!("Folder {}", shown_path(&self.folder)),
+            Some(Named::New) => return self.folder_line(t),
             Some(Named::Local(_)) => "Opens the branch you have".into(),
             Some(Named::Remote(there)) => format!("Opens {}", branch_label(there)),
             Some(Named::Open(_)) => "Open in another worktree already".into(),
@@ -513,6 +513,14 @@ impl NewDialog {
         };
         let line = Problem::default().line(t).text_color(hsla(t.text_faint));
         line.child(cut_text("worktree-line", says)).into_any_element()
+    }
+
+    /// Where the new worktree goes. A long path loses its start: the end is what is new.
+    fn folder_line(&self, t: &ChromeTheme) -> AnyElement {
+        let folder = from_disk(&self.disk, &self.folder).unwrap_or_else(|| self.folder.clone());
+        let folder = cut_text("worktree-line", shown_folder(&folder)).text_ellipsis_start();
+        let line = Problem::default().line(t).text_color(hsla(t.text_faint));
+        line.flex().gap(px(tokens::SPACE_XS)).child("Folder").child(folder).into_any_element()
     }
 }
 
@@ -869,6 +877,11 @@ mod tests {
         shown(cx).iter().any(|line| line.contains(text))
     }
 
+    /// The end of the path of the shop's worktree `name`.
+    fn in_worktrees(name: &str) -> String {
+        format!("shop.worktrees{}{name}", std::path::MAIN_SEPARATOR)
+    }
+
     /// The dialog closes at once, a row under the project says what git does, and then the user is in
     /// a terminal there, with the project's shell and without its start command. The next time the
     /// branch leads to that worktree.
@@ -879,8 +892,7 @@ mod tests {
         real_repository(shop, true, cx);
         let (view, cx) = on(shop, TERMINAL, cx);
         ask(&view, "fix/login", cx);
-        let folder = beside(&Disk::Here, shop, "fix/login");
-        assert!(has(&format!("Folder {}", shown_path(&folder)), cx), "{:?}", shown(cx));
+        assert!(has(&in_worktrees("fix-login"), cx), "{:?}", shown(cx));
         assert!(!has("Message", cx), "a terminal is told nothing");
         enter(cx);
         assert_eq!(title(&view, cx), None, "the dialog stays while git works");
@@ -978,7 +990,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
         let (view, cx) = on(shop, "claude", cx);
         ask(&view, "", cx);
-        assert!(has(BY_AGENT, cx) && has("Folder shop.worktrees/work-1", cx), "{:?}", shown(cx));
+        assert!(has(BY_AGENT, cx) && has(&in_worktrees("work-1"), cx), "{:?}", shown(cx));
         enter(cx);
         assert!(has(NEW_WORK, cx) && !has("work-1", cx), "{:?}", shown(cx));
         until(&view, cx, all_made);
@@ -1024,7 +1036,7 @@ mod tests {
 
         // The folder is still called work-1. Nothing starts without a name but an agent.
         ask(&view, "", cx);
-        assert!(has("Folder shop.worktrees/work-2", cx), "{:?}", shown(cx));
+        assert!(has(&in_worktrees("work-2"), cx), "{:?}", shown(cx));
         cx.simulate_keystrokes("escape");
         cx.update(|_, cx| config::update(cx, |c| with_ui(c, LAST, NOTHING)));
         ask(&view, "", cx);
