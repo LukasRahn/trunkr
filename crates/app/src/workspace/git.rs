@@ -1903,12 +1903,18 @@ mod tests {
         };
         pull(cx);
         assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));
+        let came = std::time::Instant::now();
         crate::workspace::pulse::tests::activate_window(cx);
         // Cancel, Rebase, Merge: too soon at first, as it came by itself.
         cx.simulate_keystrokes("tab tab enter");
-        assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));
-        std::thread::sleep(trunkr_ui::GUARD);
-        cx.simulate_keystrokes("enter");
+        // On a busy computer the keys themselves may take as long as it waits.
+        let slow = came.elapsed() >= trunkr_ui::GUARD;
+        let asks = question(cx).is_some();
+        assert!(asks || slow, "it took an Enter that was not meant for it");
+        if asks {
+            std::thread::sleep(trunkr_ui::GUARD);
+            cx.simulate_keystrokes("enter");
+        }
         assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
         pull(cx);
         assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Finish the merge first");
