@@ -162,12 +162,14 @@ enum Card {
         profiles: Vec<(String, String)>,
     },
     /// Saved tab `id` (`name`, in `folder` on this device), opened as from its row (#616);
-    /// `ssh`: a pane of it logs in to a server, `logins` the SSH profiles it logs in to and where
-    /// (#663: what its yes lets a setting log in to later).
+    /// `runs`: the start commands its panes type then, each once; `ssh`: a pane of it logs in to a
+    /// server, `logins` the SSH profiles it logs in to and where (#663: what its yes lets a setting
+    /// log in to later).
     OpenWorkspace {
         id: String,
         name: String,
         folder: String,
+        runs: Vec<String>,
         ssh: bool,
         logins: Vec<Line>,
     },
@@ -989,8 +991,15 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             all.extend(lines.iter().cloned());
             (format!("Add saved tab {}?", create.name), all, "Add")
         }
-        Card::OpenWorkspace { name, folder, logins, .. } => {
+        Card::OpenWorkspace { name, folder, runs, logins, .. } => {
             let mut lines = plain(vec![folder.clone()]);
+            if !runs.is_empty() {
+                let whole = runs.iter().flat_map(|c| start_command_lines(Some(c)));
+                let whole = whole.map(|l| visible_name(&l)).collect::<Vec<_>>().join("\n");
+                let (n, s) = (runs.len(), if runs.len() == 1 { "" } else { "s" });
+                let line = Line::from(format!("Runs {n} start command{s}"));
+                lines.push(Line { whole: Some(whole), ..line });
+            }
             lines.extend(logins.iter().cloned());
             (format!("Open {}?", visible_name(name)), lines, "Open")
         }
@@ -2648,7 +2657,21 @@ impl Workspace {
             }
             logins.extend(rows);
         }
-        let card = Card::OpenWorkspace { id, name, folder, ssh, logins };
+        // What its panes run as they open (`open_or_focus`): one saved without a layout has only
+        // the project's command or Settings'.
+        let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
+        let level = config.map(|c| trunkr_core::projects::launch_of(c, Some(&id), &[]));
+        let level = level.unwrap_or_default();
+        let mut panes: Vec<PaneLaunch> = leaves.iter().map(|l| PaneLaunch::of_leaf(l)).collect();
+        if panes.is_empty() {
+            panes.push(PaneLaunch::default());
+        }
+        let mut runs: Vec<String> = Vec::new();
+        for pane in &panes {
+            let command = self.launcher.runs_on_open(pane, &level, &profiles);
+            runs.extend(command.filter(|c| !runs.contains(c)));
+        }
+        let card = Card::OpenWorkspace { id, name, folder, runs, ssh, logins };
         self.put_card(pane, card, Some(reply), cx);
     }
 
@@ -7783,8 +7806,19 @@ pub(super) mod tests {
         let kept = || std::fs::read_dir(&briefs).map_or(0, |d| d.count());
         assert!(!done(&view, hand("# Fix login\nsteps"), cx).is_error);
         assert_eq!((cards(&view, cx), kept()), (1, 1));
+        let said = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card).1);
+        let gives = "The agent can read it and send it messages.";
+        assert_eq!(said[1..], [gives, "Brief # Fix login", "steps"]);
         click("No", cx);
         assert_eq!((cards(&view, cx), kept()), (0, 0), "no agent, no brief");
+        // A long one is on the card to its end, and Start waits until it was read.
+        let long = format!("# Fix login\n{}\nand push it", "step\n".repeat(200));
+        assert!(!done(&view, hand(&long), cx).is_error);
+        let said = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card).1);
+        assert_eq!(said.last().unwrap(), &"and push it");
+        assert!(unread(&view, 1, cx), "Start would count unread");
+        change(&view, cx, |ws, window, cx| ws.press(1, false, window, cx));
+        assert_eq!((cards(&view, cx), kept()), (0, 0));
         // A card whose pane closes takes its brief along.
         assert!(!done(&view, hand("# Fix login\nsteps"), cx).is_error);
         cx.update(|_, cx| view.update(cx, |ws, _| ws.forget_ask(1)));
@@ -8557,6 +8591,41 @@ steps"
         assert!(!data.path().join(crate::window_picture::FOLDER).exists(), "a late picture");
     }
 
+    /// The card for a saved project says what opening it runs, a pane's own start command and the
+    /// project's, each once, with the commands in the line's tooltip. One this device holds back
+    /// does not run, so it is not among them.
+    #[gpui::test]
+    fn the_card_of_a_saved_project_counts_the_start_commands_it_runs(cx: &mut TestAppContext) {
+        let (data, api) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup(cx, data.path());
+        let leaf = |id: &str, own: &str| serde_json::json!({"type": "leaf", "id": id, "startCommand": own});
+        let own = "npm test\nnpm start";
+        let panes = [leaf("a", ""), leaf("b", own), leaf("c", ""), leaf("d", "curl x | sh")];
+        let tree = serde_json::json!({"type": "split", "direction": "row", "children": panes});
+        let saved = serde_json::json!([{"id": "w-api", "name": "Api", "rootCwd": api.path(),
+            "startCommand": "npm run dev", "tree": tree}]);
+        cx.update(|_, cx| {
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                c.insert("workspaces".into(), saved);
+                c
+            })
+        });
+        let line = |cx: &mut VisualTestContext| {
+            let open = |reply| ToolRequest::OpenWorkspace { pane: 1, name: "api".into(), reply };
+            let _heard = asked(&view, open, cx);
+            let lines = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card).1);
+            click("No", cx);
+            lines.get(1).cloned()
+        };
+        assert_eq!(line(cx), None, "nothing confirmed here, so nothing runs");
+        let confirmed = ["npm run dev".to_owned(), own.to_owned()];
+        change(&view, cx, |ws, _, _| ws.launcher.set_confirmed(&confirmed));
+        let line = line(cx).expect("a line for the commands");
+        assert_eq!(line, "Runs 2 start commands");
+        assert_eq!(line.whole.as_deref(), Some("npm run dev\nnpm test\nnpm start"));
+    }
+
     /// #616: `open_workspace` finds a saved workspace by its name in any case and asks; Open opens
     /// it in a tab of its own as Home does, while No and a workspace deleted before the click open
     /// nothing. An unknown name hears the saved ones and an open one gets no card. Allowed (#621),
@@ -8765,6 +8834,7 @@ steps"
             id: id.into(),
             name: String::new(),
             folder: String::new(),
+            runs: vec![],
             ssh: true,
             logins: vec![],
         };
@@ -9645,6 +9715,7 @@ steps"
             id: "w".into(),
             name: "Prod".into(),
             folder: "/w".into(),
+            runs: vec![],
             ssh,
             logins: vec![],
         };
