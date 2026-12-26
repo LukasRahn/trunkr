@@ -68,7 +68,7 @@ pub(super) struct PanePulse {
     pub(super) asking: bool,
     /// The status it took last: the same again changes only its own card, if that (#863). Without
     /// one the pane has no state ([`Workspace::drop_states`]).
-    last: Option<PulseInfo>,
+    pub(super) last: Option<PulseInfo>,
 }
 
 impl PanePulse {
