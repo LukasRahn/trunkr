@@ -924,9 +924,8 @@ impl History {
             let t = *chrome(cx);
             let width = f32::from(this.body_at.get().size.width);
             let look = Look::new(&crate::theme::palette(cx), &t, read.lanes.widest, width);
-            let names = (width >= NAMES_FROM).then(|| (width - look.width()) * NAMES_SHARE);
             let look = Rc::new(look);
-            let line = |row| this.render_line(read, read.line(row), &look, names, &t, window, cx);
+            let line = |row| this.render_line(read, read.line(row), &look, &t, window, cx);
             let made = range.map(line).collect();
             if wanted {
                 this.more(cx);
@@ -956,7 +955,6 @@ impl History {
         read: &Read,
         line: Line,
         look: &Rc<Look>,
-        names: Option<f32>,
         t: &ChromeTheme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -967,7 +965,7 @@ impl History {
             row.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
         };
         match line {
-            Line::Commit(at) => self.render_commit_row(read, at, look, names, t, window, cx),
+            Line::Commit(at) => self.render_commit_row(read, at, look, t, window, cx),
             Line::Changes => self.render_changes_row(read, look, t, cx),
             Line::End if read.at_end() => {
                 let most = format!("The list ends at {}", grouped(MOST));
@@ -1007,14 +1005,11 @@ impl History {
         )
     }
 
-    /// `names`: the room for the names at the commit, where there is any.
-    #[allow(clippy::too_many_arguments)]
     fn render_commit_row(
         &self,
         read: &Read,
         at: usize,
         look: &Rc<Look>,
-        names: Option<f32>,
         t: &ChromeTheme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1027,6 +1022,8 @@ impl History {
         // The names stand out from the subject beside them, which is dim for a merge.
         let plain = hsla(if row.merge { t.text } else { t.text_dim });
         let colour = if row.colour == 0 { plain } else { look.colour(row.colour) };
+        let width = f32::from(self.body_at.get().size.width);
+        let names = (width >= NAMES_FROM).then(|| (width - look.width()) * NAMES_SHARE);
         let labels = names.and_then(|room| Some((read.labels.get(&id)?, room)));
         let labels =
             labels.map(|(labels, room)| render_labels(labels, room, colour, plain, t, window));
