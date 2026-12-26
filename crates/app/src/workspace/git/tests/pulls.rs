@@ -129,8 +129,12 @@ fn log(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<Strin
     cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).1)
 }
 
-fn flash(cx: &mut VisualTestContext) -> String {
-    overlay(|host, _| host.last_flash(), cx).unwrap().to_string()
+/// What the tab says was done, where the button for it stood.
+fn said(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    draw(cx);
+    let said = cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).said());
+    assert_eq!(said.is_some(), cx.debug_bounds("git-said").is_some(), "said and not shown");
+    said
 }
 
 /// From a branch nobody has to one that is taken in: published, proposed with what its commit says,
@@ -158,7 +162,7 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     click("button:pull-create", cx);
     assert_eq!(git(far, &["rev-parse", "login"]), head(shop), "what is new goes first");
     assert_eq!(asked(&hub)[..2], ["pr create", "pr view"]);
-    assert_eq!(flash(cx), "Created #7");
+    assert_eq!(said(&view, cx).as_deref(), Some("Created #7"));
     // The commit GitHub shows is not the one that is here: it was not told of a check run yet.
     hub.lock().unwrap().pull = Some(pull(7, "login", &head(shop)));
     click("git-fetch", cx);
@@ -187,7 +191,11 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     let calls = std::mem::take(&mut hub.lock().unwrap().calls);
     let merge = format!("pr merge 7 --merge --match-head-commit={tip} --repo=github.com/jane/app");
     assert_eq!(calls[0], merge, "the commit that was on screen");
-    assert_eq!((seen(&view, cx)[0].clone(), flash(cx)), ("#7 Merged".into(), "Merged #7".into()));
+    assert_eq!(seen(&view, cx)[0], "#7 Merged");
+    assert_eq!(said(&view, cx).as_deref(), Some("Merged #7 into main"));
+    // It goes by itself.
+    cx.executor().advance_clock(std::time::Duration::from_secs(6));
+    assert_eq!(said(&view, cx), None);
     assert!(cx.debug_bounds("button:pull-merge").is_none());
 }
 
