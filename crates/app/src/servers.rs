@@ -1,5 +1,5 @@
 //! The one lasting connection to each server ([`trunkr_remote`]), app-wide, and the git and the gh
-//! that go over it.
+//! that go over it. Beside it one for the server's files, once something needs them ([`files`]).
 //!
 //! Only a click connects, and only then ssh's questions come up, as dialogs of the main window. One
 //! that dropped is tried again by itself, while something of that server is in view and ssh has
@@ -12,18 +12,22 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Global, WindowHandle};
+use async_channel::{Receiver, Sender};
+use gpui::{App, AppContext as _, Global, Task, WindowHandle};
 use serde_json::Value;
 use trunkr_askpass::{Prompter, tether};
 use trunkr_config::paths::SERVER_TRUST_FILE;
+use trunkr_core::agents::AGENTS;
 use trunkr_core::sftp::visible_name;
-use trunkr_core::ssh::{connection_of, hidden_command, profile_destination};
+use trunkr_core::ssh::{SshRef, connection_of, hidden_command, profile_destination};
 use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, exit_reason_from_log};
+use trunkr_core::ssh_tmux::kept_names;
 use trunkr_git::github::Gh;
 use trunkr_git::run::{Call, Failed, GH_ENV, Output, Run, UNTRUSTED_REPO_ARGS, Watch};
 use trunkr_git::service::Git;
 use trunkr_git::trust::ServerTrust;
-use trunkr_remote::{Ended, Program, Request, Runner, StartError, loop_command};
+use trunkr_remote::{Ended, Program, Request, Runner, StartError, found_agents, loop_command};
+use trunkr_sftp::fs::RemoteFs;
 
 use crate::config;
 use crate::ssh_ask::{self, Questions};
@@ -35,7 +39,15 @@ const TICK: Duration = Duration::from_millis(250);
 /// How long one is kept that nothing open needs any more.
 const IDLE: Duration = Duration::from_secs(60);
 
+/// How long the server's login shell may take to say which agents it finds, and how long after the
+/// login it is asked: git, which the user waits for, goes first.
+const FIND_FOR: Duration = Duration::from_secs(10);
+const FIND_AFTER: Duration = Duration::from_millis(500);
+/// How long ending a terminal there may take.
+const END_FOR: Duration = Duration::from_secs(10);
+
 const LOGIN_NEEDED: &str = "Login needed";
+const NOT_CONNECTED: &str = "Not connected";
 
 /// Where the connection to a server is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +113,40 @@ struct Server {
     attempt: Option<Arc<Attempt>>,
     /// Since when nothing open needs it.
     idle: Option<Instant>,
+    /// The commands of agents that a login shell finds there. `None`: it did not say.
+    agents: Option<Vec<String>>,
+    /// Whether it has the tmux its terminals run on in. `None`: it did not say.
+    tmux: Option<bool>,
+    files: Files,
+}
+
+/// The way to a server's files: an SFTP connection of its own.
+#[derive(Default)]
+struct Files {
+    open: Option<Arc<RemoteFs>>,
+    /// Raised to end the ssh that is on its way up.
+    opening: Option<Arc<AtomicBool>>,
+    /// Who waits for it.
+    waits: Vec<Sender<Result<Arc<RemoteFs>, String>>>,
+}
+
+impl Files {
+    /// The connection, while it stands.
+    fn standing(&self) -> Option<Arc<RemoteFs>> {
+        self.open.clone().filter(|fs| fs.session().closed().is_none())
+    }
+
+    fn end(&mut self) {
+        if let Some(stop) = self.opening.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(fs) = self.open.take() {
+            fs.session().disconnect();
+        }
+        for waits in self.waits.drain(..) {
+            let _ = waits.try_send(Err(NOT_CONNECTED.into()));
+        }
+    }
 }
 
 impl Server {
@@ -119,6 +165,9 @@ impl Server {
             ladder: Reconnect::default(),
             attempt: None,
             idle: None,
+            agents: None,
+            tmux: None,
+            files: Files::default(),
         }
     }
 
@@ -130,6 +179,7 @@ impl Server {
         if let Some(runner) = lock(&self.line).take() {
             runner.close();
         }
+        self.files.end();
         self.link = link;
     }
 
@@ -280,6 +330,197 @@ pub fn gh(id: &str, cx: &mut App) -> Arc<Gh> {
     on(id, cx, |server| server.gh.clone())
 }
 
+/// The commands of agents a login shell on server `id` finds. `None`: it is not known.
+pub fn agents(id: &str, cx: &App) -> Option<Vec<String>> {
+    cx.try_global::<Servers>()?.by_profile.get(id)?.agents.clone()
+}
+
+/// Whether server `id` is known to have no tmux, so that a terminal there ends with its connection.
+pub fn has_no_tmux(id: &str, cx: &App) -> bool {
+    let server = cx.try_global::<Servers>().and_then(|servers| servers.by_profile.get(id));
+    server.is_some_and(|server| server.tmux == Some(false))
+}
+
+/// The files of server `id`, over a connection that stays open beside the lasting one, and ends with
+/// it. By the user's click only: ssh may ask its questions. An error is one line for them.
+pub fn files(id: &str, cx: &mut App) -> Receiver<Result<Arc<RemoteFs>, String>> {
+    let (tell, told) = async_channel::bounded(1);
+    let standing = on(id, cx, |server| server.files.standing());
+    if let Some(fs) = standing {
+        let _ = tell.try_send(Ok(fs));
+        return told;
+    }
+    let runs = on(id, cx, |server| {
+        server.files.waits.push(tell);
+        server.files.opening.is_some()
+    });
+    if !runs {
+        let id = id.to_owned();
+        // The click may be in the main window's own update, and its launcher is asked.
+        cx.defer(move |cx| open_files(&id, cx));
+    }
+    told
+}
+
+fn open_files(id: &str, cx: &mut App) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = files_start(id, &stop, cx);
+    let mut start = match start {
+        Ok(start) => start,
+        Err(why) => return files_opened(id, None, Err(why), cx),
+    };
+    on(id, cx, |server| server.files.opening = Some(stop.clone()));
+    let ends = stop.clone();
+    let opened = cx.background_spawn(async move {
+        let lease = start.lease();
+        let bind = |pid| {
+            if let Some(lease) = &lease {
+                lease.bind(pid);
+            }
+        };
+        let (program, args, env) = (&start.program, &start.args, &start.env);
+        let session = trunkr_sftp::connect::start_until(program, args, env, Some(ends), bind)?;
+        let home = session.realpath(".").unwrap_or_else(|_| "/".into());
+        Ok::<_, trunkr_sftp::Error>(Arc::new(RemoteFs::with_home(session, &home)))
+    });
+    let id = id.to_owned();
+    cx.spawn(async move |cx| {
+        let opened = opened.await.map_err(|e| e.message);
+        cx.update(|cx| files_opened(&id, Some(&stop), opened, cx));
+    })
+    .detach();
+}
+
+/// The ssh for the files of server `id`. A question without an answer ends it, as ssh would ask it
+/// again.
+fn files_start(
+    id: &str,
+    stop: &Arc<AtomicBool>,
+    cx: &mut App,
+) -> Result<crate::launch::SftpStart, String> {
+    let name = name(id, cx).ok_or("Server not on this device")?;
+    let ask = ssh_ask::main_prompter(name, cx).ok_or(NOT_CONNECTED)?;
+    let stop = stop.clone();
+    let prompter: Prompter = Arc::new(move |prompt: &str, hint: &str| {
+        let answer = ask(prompt, hint);
+        if answer.is_none() && hint != "none" {
+            stop.store(true, Ordering::SeqCst);
+        }
+        answer
+    });
+    let main = cx.try_global::<Servers>().ok_or(NOT_CONNECTED)?.main;
+    let (reference, profiles) = (SshRef::Profile { id: id.into() }, config::ssh_profiles(cx));
+    let made = main.update(cx, |ws, _, _| ws.sftp_start(&reference, &profiles, prompter));
+    made.unwrap_or_else(|_| Err("The main window is closed".into()))
+}
+
+/// The attempt that `stop` ends came to its end.
+fn files_opened(
+    id: &str,
+    stop: Option<&Arc<AtomicBool>>,
+    opened: Result<Arc<RemoteFs>, String>,
+    cx: &mut App,
+) {
+    on(id, cx, |server| {
+        let files = &mut server.files;
+        // Given up meanwhile, and maybe begun anew: what came up goes again.
+        let ours = stop
+            .is_none_or(|stop| files.opening.as_ref().is_some_and(|now| Arc::ptr_eq(now, stop)));
+        if !ours {
+            if let Ok(fs) = opened {
+                fs.session().disconnect();
+            }
+            return;
+        }
+        files.opening = None;
+        let cancelled = stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
+        let opened = opened.map_err(|why| if cancelled { NOT_CONNECTED.into() } else { why });
+        files.open = opened.as_ref().ok().cloned();
+        for waits in files.waits.drain(..) {
+            let _ = waits.try_send(opened.clone());
+        }
+    });
+}
+
+/// Ends the terminal that a pane with the id `session` kept running on server `id`. `false`: nobody
+/// knows whether it did.
+pub fn end_terminal(id: &str, session: &str, cx: &mut App) -> Task<bool> {
+    let runner = on(id, cx, |server| lock(&server.line).clone());
+    let names = kept_names(session);
+    let Some(runner) = runner else { return Task::ready(names.is_empty()) };
+    cx.background_spawn(async move {
+        // tmux takes a name for the start of one, unless a `=` says otherwise.
+        let mut ends = names.iter().map(|name| {
+            let target = format!("={name}");
+            let args = ["kill-session", "-t", target.as_str()];
+            match run_there(&runner, Program::Tmux, &args, END_FOR) {
+                // One it does not have is over, and without tmux it ended with the connection.
+                Ok(_) | Err(trunkr_remote::Failed::NoProgram) => true,
+                Err(_) => false,
+            }
+        });
+        ends.all(|ended| ended)
+    })
+}
+
+fn run_there(
+    runner: &Runner,
+    program: Program,
+    args: &[&str],
+    limit: Duration,
+) -> Result<trunkr_remote::Output, trunkr_remote::Failed> {
+    runner.run(&Request {
+        program,
+        args,
+        folder: "/",
+        env: &[],
+        stdin: None,
+        limit,
+        max_out: 64 * 1024,
+        tail: false,
+        cancelled: &|| false,
+    })
+}
+
+/// Asks server `id`, which just connected, for its tmux, and its login shell which agents it finds.
+fn find_agents(id: &str, cx: &mut App) {
+    let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else { return };
+    let id = id.to_owned();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(FIND_AFTER).await;
+        let asked = runner.clone();
+        let found = cx.background_spawn(async move {
+            let tmux = match run_there(&asked, Program::Tmux, &["-V"], END_FOR) {
+                Ok(_) => Some(true),
+                Err(trunkr_remote::Failed::NoProgram) => Some(false),
+                Err(_) => None,
+            };
+            let commands = AGENTS.iter().flat_map(|def| def.commands.iter().chain(&def.needs));
+            let commands: Vec<&str> = commands.copied().collect();
+            let out = run_there(&asked, Program::FindAgents, &commands, FIND_FOR).ok();
+            let said = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+            let found = said.as_deref().and_then(|said| found_agents(said, &commands));
+            let found = found.map(|all| all.into_iter().map(str::to_owned).collect::<Vec<_>>());
+            (tmux, found)
+        });
+        let (tmux, found) = found.await;
+        cx.update(|cx| {
+            let ours = on(&id, cx, |server| {
+                let line = lock(&server.line).clone();
+                let ours = line.is_some_and(|now| Arc::ptr_eq(&now, &runner));
+                if ours {
+                    (server.tmux, server.agents) = (tmux, found);
+                }
+                ours
+            });
+            if ours {
+                changed(cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// `of` the server `id`; of one never connected where this device does not know it.
 fn on<T>(id: &str, cx: &mut App, of: impl FnOnce(&mut Server) -> T) -> T {
     match profile(id, cx).filter(|_| cx.has_global::<Servers>()) {
@@ -412,6 +653,7 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
             });
             if ours {
                 changed(cx);
+                find_agents(&id, cx);
             }
         });
     })
@@ -469,6 +711,13 @@ impl Servers {
                 server.git = Arc::new(git);
             }
         });
+        changed(cx);
+    }
+
+    /// A login shell on server `id` finds the agents `commands`.
+    pub(crate) fn fake_agents(id: &str, commands: &[&str], cx: &mut App) {
+        let found = commands.iter().map(|command| (*command).to_owned()).collect();
+        on(id, cx, |server| server.agents = Some(found));
         changed(cx);
     }
 }

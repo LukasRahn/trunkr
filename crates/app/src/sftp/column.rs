@@ -135,6 +135,8 @@ pub struct Column {
     stop: Option<Arc<AtomicBool>>,
     /// What this side is connected to, for Reconnect once the connection is gone.
     connected: Option<SshRef>,
+    /// The folder to show once it is connected; `None`: the home folder there.
+    first: Option<String>,
     /// The hosts of `~/.ssh/config`, read when the host list shows.
     config_hosts: Vec<String>,
     /// Stops the deletes started at this side's place, all of them; `None` while none runs, and
@@ -240,6 +242,7 @@ impl Column {
             _connect: None,
             stop: None,
             connected: None,
+            first: None,
             config_hosts: read_config_hosts(),
             deleting: None,
             unlisted: Problem::default(),
@@ -318,8 +321,15 @@ impl Column {
         self.deleting = None;
     }
 
+    /// Opens `host` here, in the folder it names.
+    pub(crate) fn connect_to(&mut self, host: super::Host, cx: &mut Context<Self>) {
+        self.connect(host.to, host.label, cx);
+        self.first = host.folder;
+    }
+
     /// Opens `reference` here: ssh asks its questions through the window's dialogs.
     pub fn connect(&mut self, reference: SshRef, label: String, cx: &mut Context<Self>) {
+        self.first = None;
         self.drop_connection();
         self.place = None;
         let Some(workspace) = self.workspace.upgrade() else { return };
@@ -395,7 +405,8 @@ impl Column {
                         });
                         this.view = View::List;
                         this.back.clear();
-                        this.navigate(home, false, cx);
+                        let first = this.first.take().unwrap_or(home);
+                        this.navigate(first, false, cx);
                     }
                     Err(e) => {
                         this.view =

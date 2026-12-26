@@ -112,6 +112,9 @@ impl Workspace {
         if p.launch.ssh.is_some() {
             facts.connection = Some(p.ssh_label.clone().unwrap_or_else(|| "ssh".into()));
             facts.folder = p.launch.ssh_folder.as_deref().map(visible_name);
+            let there = p.launch.server_place();
+            facts.ends_with_it =
+                there.is_some_and(|at| crate::servers::has_no_tmux(&at.profile, cx));
         } else {
             // The program in the pane says it, so it may hold what would draw lines of its own.
             let folder = p.git.works_in(&p.cwd).to_string_lossy();
