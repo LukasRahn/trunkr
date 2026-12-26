@@ -10,12 +10,14 @@ use trunkr_core::keybindings::{
     record_verdict, reset_binding, set_binding,
 };
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, agree, hsla, info_tip};
+use trunkr_ui::{
+    Button, ButtonVariant, IconButton, IconKind, Size, Tip, agree, flash_result, hsla, info_tip,
+};
 
 use super::rows::{card, heading, icheck, irow, note_row, seg, spot};
 use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
 use crate::icons;
-use crate::workspace::chord_hud;
+use crate::workspace::{Message, Workspace, chord_hud, say};
 
 /// A shortcut's row.
 const KEY_ROW_H: f32 = 40.0;
@@ -71,15 +73,14 @@ impl SettingsPanel {
             }
             page = page.child(heading(title, false, t)).child(card(rows, t));
         }
+        if !has_own_chords(cx) {
+            return page;
+        }
         let reset = row_of("set-keys-reset");
         let reset_all = Button::new("set-keys-reset", reset.label)
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
-            .on_press(|_, _, cx| {
-                edit_settings(cx, |s| {
-                    s.shift_remove("keybindings");
-                })
-            });
+            .on_press(|_, window, cx| reset_chords(window, cx));
         let foot = div()
             .flex()
             .items_center()
@@ -313,6 +314,31 @@ fn warning_text(warning: Warning, chord: &str) -> String {
     }
 }
 
+/// Whether any shortcut is not the default.
+pub(super) fn has_own_chords(cx: &App) -> bool {
+    let own = setting_value(cx, "keybindings").and_then(Value::as_object);
+    own.is_some_and(|own| !own.is_empty())
+}
+
+/// Every shortcut the default again. Those recorded by hand come back by Undo, unless one was
+/// recorded since.
+fn reset_chords(window: &Window, cx: &mut App) {
+    let mut own = None;
+    edit_settings(cx, |s| own = s.shift_remove("keybindings"));
+    let Some(own) = own else { return };
+    let undo = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        let free = !has_own_chords(cx);
+        if free {
+            edit_settings(cx, |s| {
+                s.insert("keybindings".into(), own.clone());
+            });
+        }
+        let said = if free { Ok("Undone") } else { Err("Not undone: one was set since") };
+        flash_result(window, cx, said);
+    };
+    say(window, cx, Message::news("Keyboard", "Shortcuts reset").action("Undo", undo));
+}
+
 /// A change to `settings`, saved at once.
 fn edit_settings(cx: &mut App, edit: impl FnOnce(&mut Map<String, Value>)) {
     crate::config::update(cx, |c| {
@@ -364,6 +390,41 @@ mod key_tests {
             record_verdict(ctrl_q, KeyAction::NewTab, &bindings, false),
             Verdict::Warn(Warning::ControlCode)
         );
+    }
+
+    /// WHEN all shortcuts are reset THEN Undo brings back the user's own, but not over one recorded
+    /// since.
+    #[gpui::test]
+    fn the_shortcuts_come_back_by_undo(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let own = json!({"new-tab": "Alt+N", "close-tab": null});
+        let undo = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let card = &ws.messages.stack.visible()[0];
+                    let (label, run) = card.action.clone().expect("no Undo");
+                    assert_eq!((label.as_str(), card.line.as_str()), ("Undo", "Shortcuts reset"));
+                    run(ws, window, cx);
+                })
+            });
+        };
+        let now = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| setting_value(cx, "keybindings").cloned())
+        };
+        cx.update(|window, cx| {
+            set_setting(cx, "keybindings", own.clone());
+            reset_chords(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(now(cx), None);
+        undo(cx);
+        assert_eq!(now(cx), Some(own));
+        cx.update(|window, cx| reset_chords(window, cx));
+        cx.run_until_parked();
+        let newer = json!({"new-tab": "Alt+M"});
+        cx.update(|_, cx| set_setting(cx, "keybindings", newer.clone()));
+        undo(cx);
+        assert_eq!(now(cx), Some(newer), "Undo took a newer one");
     }
 
     #[test]
