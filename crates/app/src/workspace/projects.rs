@@ -26,6 +26,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::tree::{all_leaves, normalize_tree};
 use trunkr_core::workspaces;
+use trunkr_git::service::Disk;
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
@@ -122,14 +123,19 @@ pub(super) struct Level {
     pub ids: Vec<String>,
 }
 
-fn home() -> String {
+pub(super) fn home() -> String {
     trunkr_config::paths::home_dir().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// `folder` as the window says it, one spelling everywhere: the home folder as `~`, and nothing in
-/// it that would draw lines of its own.
+/// it that would draw lines of its own. A server's folder as the path it has there.
 pub(crate) fn shown_folder(folder: &str) -> String {
     visible_name(&short_path(folder, &home(), cfg!(windows)))
+}
+
+/// [`shown_folder`] of `folder` as git on `disk` names it.
+pub(crate) fn shown_folder_on(disk: &Disk, folder: &str) -> String {
+    from_disk(disk, folder).map_or_else(|| visible_name(folder), |folder| shown_folder(&folder))
 }
 
 fn facts<'a>(tab: &'a Tab, folder: Option<&'a str>) -> TabFacts<'a> {
@@ -1010,6 +1016,61 @@ pub(super) mod tests {
         cx.run_until_parked();
         assert_eq!(hidden(cx), [false]);
         assert_eq!(places(&view, cx), [None]);
+    }
+
+    /// A project the user is in without a tab leaves them in the one beside it, the last one on the
+    /// start page. Undo brings it back as it was, and them to it.
+    #[gpui::test]
+    fn a_removed_project_can_come_back(cx: &mut TestAppContext) {
+        let tabs = vec![tab(1, "API", "/shop", Some("api")), tab(2, "2", "/elsewhere", None)];
+        let (view, cx) = setup(cx, tabs);
+        let list = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let project = |p: &Project| (p.name.clone(), p.entries.clone());
+                let place = ws.chosen_place().map(|place| place.folder);
+                (ws.projects.built.iter().map(project).collect::<Vec<_>>(), place)
+            })
+        };
+        let go = |folder: &'static str, cx: &mut VisualTestContext| {
+            let place = Place::here(folder, folder);
+            change(&view, cx, |ws, window, cx| ws.go_to_place(place, window, cx));
+        };
+        let remove = |entries: &[&str], cx: &mut VisualTestContext| {
+            let entries: Vec<String> = entries.iter().map(|id| id.to_string()).collect();
+            change(&view, cx, |ws, window, cx| ws.remove_project(&entries, window, cx));
+        };
+        let undo = |cx: &mut VisualTestContext| {
+            let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no word of it");
+            clone::tests::click(&format!("button:message-action-{id}"), cx);
+        };
+        change(&view, cx, |ws, window, cx| ws.rename_project("shop", "Store", window, cx));
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        go("/docs", cx);
+        let was = list(cx);
+        assert_eq!(was.1.as_deref(), Some("/docs"));
+
+        remove(&["docs"], cx);
+        let (built, place) = list(cx);
+        assert_eq!((built.len(), place.as_deref()), (1, Some("/shop")), "the one beside it");
+        undo(cx);
+        assert_eq!(list(cx), was);
+
+        // Its open saved tab runs on, and is its again.
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        let api = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).tabs.tab(0).unwrap().workspace_id.clone())
+        };
+        remove(&["shop", "api"], cx);
+        assert_eq!((api(cx), places(&view, cx)[0].clone()), (None, None));
+        assert_eq!(cx.update(|_, cx| view.read(cx).active), 2, "it took the user away");
+        undo(cx);
+        assert_eq!((api(cx).as_deref(), list(cx).0), (Some("api"), was.0));
+
+        remove(&["shop", "api"], cx);
+        go("/docs", cx);
+        remove(&["docs"], cx);
+        assert!(cx.update(|_, cx| view.read(cx).page.is_some()), "no start page");
     }
 
     /// The projects lead a moved repository's tabs along, and find their folder for every entry.

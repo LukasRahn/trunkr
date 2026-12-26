@@ -20,7 +20,7 @@ use trunkr_core::agents::TitleRule;
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
-    model_switch_input, model_switch_sequence,
+    has_unsent, model_switch_input, model_switch_sequence,
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::command_name;
@@ -1261,6 +1261,11 @@ impl TerminalView {
     /// words may wait in the program's prompt (#761).
     pub fn has_draft(&self) -> bool {
         self.draft.get()
+    }
+
+    /// Whether such words still stand in Claude's prompt: they end with the pane.
+    pub fn has_unsent(&self) -> bool {
+        self.has_draft() && has_unsent(&self.terminal.screen_rows())
     }
 
     #[cfg(test)]

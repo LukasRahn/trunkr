@@ -412,7 +412,7 @@ impl Workspace {
             items.push(MenuItem::Separator);
         }
         items.extend([
-            item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
+            item("Rename\u{2026}", on(Workspace::ask_rename_project), cx),
             item(
                 hide,
                 Box::new(move |ws, window, cx| ws.hide_project(&hide_id, !hidden, window, cx)),
@@ -521,7 +521,7 @@ impl Workspace {
         vec![
             item("Open", on(Workspace::open_or_focus), cx),
             MenuItem::Separator,
-            item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
+            item("Rename\u{2026}", on(Workspace::ask_rename_saved), cx),
             item(
                 "Edit commands\u{2026}",
                 Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),

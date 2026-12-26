@@ -196,7 +196,7 @@ mod tests {
         for (command, bare) in [(None, true), (Some("claude"), false)] {
             let mut leaf = leaf.clone();
             leaf["startCommand"] = command.into();
-            let config = workspaces::sync_layout(&saved, "a", &leaf, "Api");
+            let config = workspaces::sync_layout(&saved, "a", &leaf);
             let project = built(&config, &HashMap::new()).remove(0);
             assert_eq!(project.checkouts[0].saved[0].bare, bare, "{command:?}");
         }

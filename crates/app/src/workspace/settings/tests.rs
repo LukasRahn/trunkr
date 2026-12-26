@@ -1290,6 +1290,9 @@ fn ctrl_k_finds_the_pages_by_the_word_settings(cx: &mut gpui::TestAppContext) {
             (String::new(), "Appearance \u{b7} Theme".into())
         );
         assert_eq!(found("settings theme"), found("theme"));
+        // A shortcut is an action there, and does it.
+        assert!(hits("next worktree", cx).iter().any(|hit| hit.row == Some("next-worktree")));
+        assert!(!found("next worktree").contains(&"Next worktree".to_owned()));
         assert!(found("  ").is_empty());
     });
 }

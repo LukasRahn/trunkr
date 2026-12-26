@@ -35,7 +35,7 @@ use super::clone::{LABEL, Stand, WIDTH, field_row};
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
 use super::there::NOT_CONNECTED;
-use super::{WINDOWS, agents_there, from_disk, on_disk, with_ui};
+use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder_on, with_ui};
 use crate::agents;
 use crate::config::{self, AppConfig};
 use crate::servers::{self, Link, Servers};
@@ -146,13 +146,6 @@ fn branch_label(branch: &Branch) -> String {
 /// Why there can be no branch beside `there`, whose name is a part of it or the other way round.
 fn barred_by(there: &Branch) -> String {
     format!("Not possible: \u{201c}{}\u{201d} is a branch", branch_label(there))
-}
-
-/// A worktree's folder as a dialog says it: `shop.worktrees/fix`.
-pub(super) fn short(folder: &str) -> String {
-    let (_, folder) = on_disk(folder);
-    let parts: Vec<&str> = folder.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
-    visible_name(&parts[parts.len().saturating_sub(2)..].join("/"))
 }
 
 /// The folder of the worktree for `branch` beside the repository `main` on `disk`.
@@ -533,7 +526,7 @@ impl NewDialog {
         let shown =
             self.workspace.update(cx, |ws, cx| ws.choose_checkout(&disk, &folder, window, cx));
         if !shown.unwrap_or(false) {
-            let folder = visible_name(&folder);
+            let folder = shown_folder_on(&disk, &folder);
             flash_refused(window, cx, format!("It is checked out in {folder}"));
         }
     }
@@ -559,7 +552,7 @@ impl NewDialog {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
             None => String::new(),
             _ if self.has_no_commit() => NO_COMMIT.into(),
-            Some(Named::New) => format!("Folder {}", short(&self.folder)),
+            Some(Named::New) => return self.folder_line(t),
             Some(Named::Local(_)) => "Opens the branch you have".into(),
             Some(Named::Remote(there)) => format!("Opens {}", branch_label(there)),
             Some(Named::Open(_)) => "Open in another worktree already".into(),
@@ -567,6 +560,14 @@ impl NewDialog {
         };
         let line = Problem::default().line(t).text_color(hsla(t.text_faint));
         line.child(cut_text("worktree-line", says)).into_any_element()
+    }
+
+    /// Where the new worktree goes. A long path loses its start: the end is what is new.
+    fn folder_line(&self, t: &ChromeTheme) -> AnyElement {
+        let folder = shown_folder_on(&self.disk, &self.folder);
+        let folder = cut_text("worktree-line", folder).text_ellipsis_start();
+        let line = Problem::default().line(t).text_color(hsla(t.text_faint));
+        line.flex().gap(px(tokens::SPACE_XS)).child("Folder").child(folder).into_any_element()
     }
 }
 
@@ -957,6 +958,11 @@ mod tests {
         shown(cx).iter().any(|line| line.contains(text))
     }
 
+    /// The end of the path of the shop's worktree `name`.
+    fn in_worktrees(name: &str) -> String {
+        format!("shop.worktrees{}{name}", std::path::MAIN_SEPARATOR)
+    }
+
     /// The dialog closes at once, a row under the project says what git does, and then the user is in
     /// a terminal there, with the project's shell and without its start command. The next time the
     /// branch leads to that worktree.
@@ -967,7 +973,7 @@ mod tests {
         real_repository(shop, true, cx);
         let (view, cx) = on(shop, TERMINAL, cx);
         ask(&view, "fix/login", cx);
-        assert!(has("Folder shop.worktrees/fix-login", cx), "{:?}", shown(cx));
+        assert!(has(&in_worktrees("fix-login"), cx), "{:?}", shown(cx));
         assert!(!has("Message", cx), "a terminal is told nothing");
         enter(cx);
         assert_eq!(title(&view, cx), None, "the dialog stays while git works");
@@ -977,7 +983,7 @@ mod tests {
 
         until(&view, cx, all_made);
         let [project, folder] = chosen(&view, cx).unwrap();
-        assert_eq!((&project, short(&folder)), (shop, "shop.worktrees/fix-login".into()));
+        assert_eq!((&project, &folder), (shop, &beside(&Disk::Here, shop, "fix/login")));
         assert_eq!(plain(&folder, &["branch", "--show-current"]), "fix/login");
         change(&view, cx, |ws, _, cx| {
             assert_eq!(ws.messages(), []);
@@ -1103,7 +1109,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
         let (view, cx) = on(shop, "claude", cx);
         ask(&view, "", cx);
-        assert!(has(BY_AGENT, cx) && has("Folder shop.worktrees/work-1", cx), "{:?}", shown(cx));
+        assert!(has(BY_AGENT, cx) && has(&in_worktrees("work-1"), cx), "{:?}", shown(cx));
         enter(cx);
         assert!(has(NEW_WORK, cx) && !has("work-1", cx), "{:?}", shown(cx));
         until(&view, cx, all_made);
@@ -1118,7 +1124,7 @@ mod tests {
         let (name, branch) = ("Shop \u{b7} Fix the login".to_owned(), "fix-the-login".to_owned());
         assert_eq!(called(&view, cx), (name.clone(), branch.clone()));
         let [_, folder] = chosen(&view, cx).unwrap();
-        assert_eq!(short(&folder), "shop.worktrees/work-1", "programs run in it");
+        assert_eq!(folder, beside(&Disk::Here, shop, "work-1"), "programs run in it");
 
         // Neither a later title nor another agent changes it; its own word does.
         change(&view, cx, |ws, _, cx| ws.converse(agent, "a", Some("Write the tests"), cx));
@@ -1149,7 +1155,7 @@ mod tests {
 
         // The folder is still called work-1. Nothing starts without a name but an agent.
         ask(&view, "", cx);
-        assert!(has("Folder shop.worktrees/work-2", cx), "{:?}", shown(cx));
+        assert!(has(&in_worktrees("work-2"), cx), "{:?}", shown(cx));
         cx.simulate_keystrokes("escape");
         cx.update(|_, cx| config::update(cx, |c| with_ui(c, LAST, NOTHING)));
         ask(&view, "", cx);
@@ -1238,7 +1244,7 @@ mod tests {
         enter(cx);
         assert_eq!(says(&view, cx), ["Creating\u{2026}"], "the old row stayed, or none is there");
         until(&view, cx, all_made);
-        assert_eq!(short(&chosen(&view, cx).unwrap()[1]), "shop.worktrees/login");
+        assert_eq!(chosen(&view, cx).unwrap()[1], beside(&Disk::Here, shop, "login"));
     }
 
     /// git lists the new worktree while it still fills it: it has the row that says so, and no other.
