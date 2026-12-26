@@ -47,7 +47,7 @@ use crate::icons::{self, icon};
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
 use crate::workspace::side_panel::DocEvent;
-use crate::workspace::{BUTTON, ROW, git_on, nav_button, row_button, swap};
+use crate::workspace::{BUTTON, Message, ROW, git_on, nav_button, row_button, say, swap};
 
 mod draw;
 pub(super) mod log;
@@ -170,7 +170,6 @@ pub(super) enum PullOut {
     Worked {
         what: &'static str,
         said: String,
-        began: u64,
         here: bool,
     },
     Failed {
@@ -662,7 +661,7 @@ impl PullRequests {
         let (Some(blank), Some(form)) = (kept.blank().cloned(), kept.form.clone()) else { return };
         let New { title, text, base, draft } = form.new;
         let new = New { title: title.trim().to_owned(), text, base, draft };
-        let (rules, began) = (blank.rules.clone(), mono_ms());
+        let rules = blank.rules.clone();
         let work = move |gh: &Gh| gh.create(&blank, &new, &Watch::default());
         self.start(
             target,
@@ -675,7 +674,7 @@ impl PullRequests {
                 if let Some(kept) = this.kept.get_mut(key) {
                     kept.take(Ok(Found::Pull(Box::new(Shown { pull, rules }))));
                 }
-                cx.emit(PullOut::Worked { what: "Pull request", said, began, here });
+                cx.emit(PullOut::Worked { what: "Pull request", said, here });
             },
         );
     }
@@ -723,15 +722,20 @@ impl PullRequests {
         if self.kept.get(&target.0).is_none_or(|kept| kept.does.is_some()) {
             return;
         }
-        let (number, began) = (pull.number, mono_ms());
+        let (number, base) = (pull.number, visible_name(&pull.base));
         let work = move |gh: &Gh| gh.merge(&pull, way);
-        self.start(target, Does::Merge, "Merge", cx, work, move |_, _, taken, here, cx| {
+        self.start(target, Does::Merge, "Merge", cx, work, move |this, key, taken, here, cx| {
+            // Until GitHub is asked again: no "Open" beside the word that it is merged.
+            let kept = this.kept.get_mut(key).and_then(|kept| kept.found.as_mut());
+            if let (Taken::Merged, Some(Found::Pull(shown))) = (&taken, kept) {
+                shown.pull.stage = Stage::Merged;
+            }
             let said = match taken {
-                Taken::Merged => format!("Merged #{number}"),
+                Taken::Merged => format!("Merged #{number} into {base}"),
                 Taken::Queued => format!("Sent #{number} to the merge queue"),
                 Taken::Sent => format!("Sent #{number} to GitHub"),
             };
-            cx.emit(PullOut::Worked { what: "Pull request", said, began, here })
+            cx.emit(PullOut::Worked { what: "Pull request", said, here })
         });
     }
 
@@ -739,22 +743,22 @@ impl PullRequests {
     fn finish(&mut self, cx: &mut Context<Self>) {
         let (Some(target), None) = (self.target(), self.does()) else { return };
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
-        let (pull, began) = (shown.pull.clone(), mono_ms());
+        let pull = shown.pull.clone();
         let work = move |gh: &Gh| gh.finish_draft(&pull);
         self.start(target, Does::Finish, "Pull request", cx, work, move |_, _, (), here, cx| {
             let said = "Ready for review".to_owned();
-            cx.emit(PullOut::Worked { what: "Pull request", said, began, here })
+            cx.emit(PullOut::Worked { what: "Pull request", said, here })
         });
     }
 
     /// Runs again what failed in the run of `job`.
     pub(super) fn again(&mut self, pull: &PullRequest, job: Job, cx: &mut Context<Self>) {
         let (Some(target), None) = (self.target(), self.does()) else { return };
-        let (repository, began) = (pull.repository.clone(), mono_ms());
+        let repository = pull.repository.clone();
         let work = move |gh: &Gh| gh.run_again(&repository, job);
         self.start(target, Does::Again(job.run), "Checks", cx, work, move |_, _, (), here, cx| {
             let said = "Runs again".to_owned();
-            cx.emit(PullOut::Worked { what: "Checks", said, began, here })
+            cx.emit(PullOut::Worked { what: "Checks", said, here })
         });
     }
 
@@ -888,8 +892,12 @@ impl GitPanel {
                 self.problem.clear();
                 cx.notify();
             }
-            PullOut::Worked { what, said, began, here } => {
-                self.worked(what, said, *began, *here, window, cx)
+            PullOut::Worked { what, said, here } => {
+                if *here && self.in_panel {
+                    self.say_in_place(said.clone(), cx);
+                } else {
+                    say(window, cx, Message::news(*what, said.clone()));
+                }
             }
             PullOut::Failed { what, why, here } => {
                 self.failed(what, why.clone(), *here, window, cx);

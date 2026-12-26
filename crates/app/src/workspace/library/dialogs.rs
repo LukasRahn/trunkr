@@ -622,13 +622,15 @@ impl Render for CustomForm {
     }
 }
 
+/// The dialog for a server that is in no list; `added` runs once it is installed.
 pub(super) fn ask_custom(
     scope: Scope,
     places: Vec<Place>,
+    added: impl FnOnce(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<CustomForm> {
-    custom_dialog(None, scope, places, window, cx)
+    custom_dialog(None, scope, places, added, window, cx)
 }
 
 /// The custom dialog, or with `editing` the same dialog as an installed server's edit.
@@ -636,16 +638,17 @@ pub(super) fn custom_dialog(
     editing: Option<Server>,
     scope: Scope,
     places: Vec<Place>,
+    done: impl FnOnce(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<CustomForm> {
-    let (title, done) = match &editing {
+    let (title, yes) = match &editing {
         Some(server) => (format!("Edit {}", server.name), "Save"),
         None => ("Add a custom MCP server".to_owned(), "Add MCP server"),
     };
     let form = cx.new(|cx| CustomForm::new(editing, scope, places, cx));
     let check = form.clone();
-    let mut add = Choice::new(done, ChoiceKind::Primary, true);
+    let mut add = Choice::new(yes, ChoiceKind::Primary, true);
     add.validate = Some(Rc::new(move |window: &mut Window, cx: &mut App| {
         check.update(cx, |form, cx| form.add(window, cx))
     }));
@@ -656,7 +659,11 @@ pub(super) fn custom_dialog(
     opts.focus = 1;
     opts.focus_view = Some(form.read(cx).name.focus_handle(cx));
     opts.width = 480.0;
-    open_dialog(window, cx, opts, |_, _, _| {});
+    open_dialog(window, cx, opts, |yes, _, cx| {
+        if yes {
+            done(cx);
+        }
+    });
     form
 }
 
@@ -671,7 +678,7 @@ pub(super) fn ask_edit(server: Server, window: &mut Window, cx: &mut App) {
             install_dialog(entry, Job::Edit(server), Scope::default(), Vec::new(), window, cx);
         }
         None => {
-            custom_dialog(Some(server), Scope::default(), Vec::new(), window, cx);
+            custom_dialog(Some(server), Scope::default(), Vec::new(), |_| {}, window, cx);
         }
     }
 }
@@ -684,13 +691,20 @@ pub(super) struct ImportForm {
     pub(super) ticked: Vec<Vec<bool>>,
     /// The ones an import cannot take, each with its app and why.
     pub(super) left_out: Vec<String>,
+    /// Who gets them, as in the install dialog; `None`: there is nothing to import.
+    scope: Option<Entity<ScopePick>>,
     pub(super) error: Option<SharedString>,
 }
 
 impl ImportForm {
     /// Everything is ticked but a server that is switched off where it is from, or installed here,
     /// by its name or by what it runs.
-    fn new(apps: Vec<(OtherApp, Import)>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        apps: Vec<(OtherApp, Import)>,
+        scope: Scope,
+        places: Vec<Place>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let installed = app::servers(cx);
         let new = |found: &Found| {
             let here = |s: &Server| s.id == library::slug(&found.name) || found.is(s);
@@ -702,10 +716,13 @@ impl ImportForm {
             let line = |left: &LeftOut| format!("{} ({}) {}", left.name, app.name(), left.why);
             import.left_out.iter().map(line)
         });
-        ImportForm { left_out: left_out.collect(), groups, ticked, error: None }
+        let left_out = left_out.collect();
+        let scope = (!groups.is_empty()).then(|| ScopePick::new(scope, None, places, cx));
+        ImportForm { left_out, groups, ticked, scope, error: None }
     }
 
-    /// Installs what is ticked; the reason when nothing is, or when one cannot be stored.
+    /// Installs what is ticked; the reason when nothing is, or when one cannot be stored. Empty: the
+    /// choice of who gets them says it itself.
     fn import(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let chosen = self.groups.iter().zip(&self.ticked).map(|(group, ticked)| {
             let found = group.found.iter().zip(ticked).filter(|(_, ticked)| **ticked);
@@ -716,7 +733,9 @@ impl ImportForm {
         if chosen.is_empty() {
             return Err("Tick at least one MCP server.".into());
         }
-        app::import(cx, &chosen).map(|_| ())
+        let scope = chosen_scope(self.scope.as_ref(), cx).map_err(|refused| refused.why)?;
+        app::import(cx, &chosen, &scope)?;
+        Ok(())
     }
 
     /// The servers of group `at`, each a checkbox with its name and what it runs.
@@ -791,29 +810,40 @@ impl Render for ImportForm {
             .children(groups)
             .children(nothing.then(|| dim(about, &t).debug_selector(|| "mcp-import-none".into())))
             .children(left_out)
+            .children(self.scope.clone())
             .children((!nothing).then(|| small(about.into())))
             .children(error_line(self.error.clone(), &t))
     }
 }
 
-/// "Import MCP servers\u{2026}": what the other apps on this computer have.
-pub(super) fn ask_import(window: &mut Window, cx: &mut App) {
-    ask_import_of(app::found_elsewhere(), window, cx);
+/// "Import MCP servers\u{2026}": what the other apps on this computer have, for whom `scope` says
+/// until the user changes it; `added` runs once they are installed.
+pub(super) fn ask_import(
+    scope: Scope,
+    places: Vec<Place>,
+    added: impl FnOnce(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ImportForm> {
+    ask_import_of(app::found_elsewhere(), scope, places, added, window, cx)
 }
 
 /// The import dialog for what `apps` have; with nothing to take over it says so.
 pub(super) fn ask_import_of(
     apps: Vec<(OtherApp, Import)>,
+    scope: Scope,
+    places: Vec<Place>,
+    added: impl FnOnce(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ImportForm> {
-    let form = cx.new(|cx| ImportForm::new(apps, cx));
+    let form = cx.new(|cx| ImportForm::new(apps, scope, places, cx));
     let check = form.clone();
     let mut import = Choice::new("Import", ChoiceKind::Primary, true);
     import.validate = Some(Rc::new(move |_: &mut Window, cx: &mut App| {
         let Err(why) = check.update(cx, |form, cx| form.import(cx)) else { return true };
         check.update(cx, |form, cx| {
-            form.error = Some(why.into());
+            form.error = Some(why.into()).filter(|why: &SharedString| !why.is_empty());
             cx.notify();
         });
         false
@@ -828,6 +858,10 @@ pub(super) fn ask_import_of(
     opts.close_button = true;
     opts.focus = focus;
     opts.width = 500.0;
-    open_dialog(window, cx, opts, |_, _, _| {});
+    open_dialog(window, cx, opts, |yes, _, cx| {
+        if yes {
+            added(cx);
+        }
+    });
     form
 }

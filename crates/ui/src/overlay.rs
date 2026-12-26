@@ -6,6 +6,7 @@
 //! it: a dialog's keys then never reach the window's bindings (Ctrl+W behind a dialog), see
 //! [`window_root`].
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -13,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, FocusHandle,
-    Global, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription,
-    WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px,
+    Global, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString,
+    Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::placement::Align;
@@ -36,6 +37,8 @@ use crate::{chrome, hsla, shadow, ui_font};
 const DIALOGS: usize = 10;
 /// Menus, a select's open list and (one higher) flashes and tooltips: over every dialog.
 pub(crate) const ABOVE_DIALOGS: usize = usize::MAX / 2;
+/// The `deferred` layer over every dialog and its dim, under the menus.
+pub const OVER_DIALOGS: usize = ABOVE_DIALOGS - 1;
 
 /// What the pointer covers under the point it presses: a flash hangs under that.
 const POINTER: f32 = 16.0;
@@ -125,6 +128,10 @@ pub struct OverlayHost {
     dialog_seq: u64,
     /// Where the focus goes when a dialog closes and its opener is gone.
     root_focus: Option<FocusHandle>,
+    /// The text that was drawn last with the keys, and the row its caret stands in.
+    caret: RefCell<Option<(FocusHandle, Bounds<Pixels>)>>,
+    /// Where the pointer rested as something under it went ([`rest_pointer`]).
+    rests: Option<Point<Pixels>>,
     /// Counts the frames this layer was drawn in.
     frame: u64,
     _subscriptions: Vec<Subscription>,
@@ -150,7 +157,41 @@ pub(crate) fn types_for(cx: &App) -> Option<Duration> {
     QUIET.checked_sub(since).filter(|left| !left.is_zero())
 }
 
+/// What was under the pointer is gone (a pane or a message closed by its ×), and what moved there
+/// is not what the user pointed at: until the pointer moves no tooltip shows, and a × asks
+/// [`pointer_rests`] before it closes anything.
+pub fn rest_pointer(window: &Window, cx: &mut App) {
+    if let Some(host) = OverlayHost::for_window(window, cx) {
+        host.update(cx, |h, cx| {
+            h.rests = Some(window.mouse_position());
+            h.tip = None;
+            cx.notify();
+        });
+    }
+}
+
+/// Whether the pointer has not moved since [`rest_pointer`].
+pub fn pointer_rests(window: &Window, cx: &App) -> bool {
+    let host = OverlayHost::for_window(window, cx);
+    host.is_some_and(|h| h.read(cx).rests.is_some_and(|at| !moved(at, window.mouse_position())))
+}
+
+/// Whether the pointer went from `a` to `b`, by more than a hand's tremble.
+fn moved(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+    (a - b).magnitude() > 3.0
+}
+
 impl OverlayHost {
+    /// The row somebody types in, while a text field or an open text has the keys.
+    pub fn caret_row(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let caret = self.caret.borrow();
+        caret.as_ref().filter(|(focus, _)| focus.is_focused(window)).map(|(_, row)| *row)
+    }
+
+    pub(crate) fn caret_drawn(&self, focus: &FocusHandle, row: Bounds<Pixels>) {
+        self.caret.replace(Some((focus.clone(), row)));
+    }
+
     /// Creates the window's layer. Call once from the root view's constructor and render the
     /// returned entity as the root's last child.
     pub fn install(window: &mut Window, cx: &mut App) -> Entity<OverlayHost> {
@@ -733,6 +774,15 @@ impl Render for OverlayHost {
                         && let Some(host) = OverlayHost::for_window(window, cx)
                     {
                         host.update(cx, |h, _| h.pressed(e));
+                    }
+                });
+                window.on_mouse_event(|e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && let Some(host) = OverlayHost::for_window(window, cx)
+                        && host.read(cx).rests.is_some_and(|at| moved(at, e.position))
+                    {
+                        host.update(cx, |h, _| h.rests = None);
+                        window.refresh();
                     }
                 });
             },

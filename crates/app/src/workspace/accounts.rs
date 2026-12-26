@@ -25,7 +25,7 @@ const HOME_SETTINGS: &str = concat!(
 );
 
 /// What a list of accounts says beside `agent`'s account `id` of its plan ([`crate::agents::room`]):
-/// "until 21:10", "full" or "40 % left".
+/// "full until 21:10", "full" or "40 % left".
 pub(super) fn room_label(
     agent: &str,
     id: Option<&str>,

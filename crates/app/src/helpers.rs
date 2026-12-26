@@ -11,8 +11,9 @@ use trunkr_pulse::bell::Target;
 use crate::holders;
 use crate::workspace::Message;
 
-/// What may have happened, on hover: nothing else takes a program out of its folder.
-pub const WHY: &str = "Maybe your antivirus removed it";
+/// What to do about it: nothing but an antivirus takes a program out of its folder.
+pub const FIX: &str =
+    "Your antivirus may have removed it. Restore it there, or install Trunkr again.";
 
 /// The programs, by what needs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,9 +54,9 @@ impl Program {
         }
     }
 
-    /// The line of a place that needs it, while it is gone.
+    /// The line of a place that needs it, while it is gone, and what to do about it under that.
     pub fn not_working(self, cx: &App) -> Option<SharedString> {
-        self.is_gone(cx).then(|| format!("Not working: {}", missing(self.file())).into())
+        self.is_gone(cx).then(|| format!("Not working: {}\n{FIX}", missing(self.file())).into())
     }
 }
 
@@ -77,7 +78,7 @@ pub fn tell(cx: &mut App) {
         return;
     }
     let gone = [Program::Tools, Program::Terminals].map(|program| program.is_gone(cx));
-    let (title, line, page) = match gone {
+    let (title, why, page) = match gone {
         [false, false] => return,
         [true, false] => ("Agent tools do not work", missing(service::HELPER), "Agent tools"),
         [false, true] => ("Terminals are not kept", missing(holders::BINARY), "Terminal"),
@@ -87,6 +88,6 @@ pub fn tell(cx: &mut App) {
         }
     };
     cx.global_mut::<Told>().0 = true;
-    let message = Message::failed(title, line).why(WHY).at(Target::Page(page));
+    let message = Message::failed(title, FIX).why(why).at(Target::Page(page));
     let _ = crate::workspace::say_in_main(cx, message);
 }

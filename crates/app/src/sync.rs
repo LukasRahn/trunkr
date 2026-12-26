@@ -52,6 +52,9 @@ const SYNCED: [&str; 7] = [
     trunkr_core::workspace_about::KEY,
 ];
 
+/// The list of the saved entries, as [`Origins`] marks it.
+const SAVED: &str = "workspaces";
+
 /// Where Claude Code keeps a login account's claude.ai session.
 const CREDENTIALS: &str = ".credentials.json";
 
@@ -521,6 +524,42 @@ pub fn held_back(cx: &App, list: &str, key: &str) -> bool {
     let account = crate::account::state(cx);
     let email = account.email.as_deref().filter(|_| !round);
     email.is_some_and(|email| sync.origins.brought_by_other(list, key, email))
+}
+
+/// Whose sync brought in the saved entries a Remove takes away, for its Undo.
+#[derive(Default)]
+pub struct Whose {
+    marks: Config,
+    held: Vec<String>,
+}
+
+impl Whose {
+    /// Whose the saved entries `ids` are.
+    pub fn of(cx: &App, ids: &[String]) -> Self {
+        let Some(sync) = cx.try_global::<SettingsSync>() else { return Self::default() };
+        let held = ids.iter().filter(|id| held_back(cx, SAVED, id));
+        Whose { marks: sync.origins.marks(SAVED, ids), held: held.cloned().collect() }
+    }
+
+    /// They come back into the config: nobody kept them, so what was held back is so at once.
+    pub fn put_back(&self, cx: &mut App) {
+        if self.marks.is_empty() || !cx.has_global::<SettingsSync>() {
+            return;
+        }
+        let me = crate::account::state(cx).email;
+        cx.update_global::<SettingsSync, _>(|sync, _| {
+            sync.origins.mark_again(SAVED, &self.marks);
+            let anothers = |id: &str| {
+                me.as_ref().is_some_and(|me| sync.origins.brought_by_other(SAVED, id, me))
+            };
+            for id in self.held.iter().filter(|id| anothers(id)) {
+                let entry = (SAVED, id.clone());
+                if !sync.state.foreign.contains(&entry) {
+                    sync.state.foreign.push(entry);
+                }
+            }
+        });
+    }
 }
 
 /// The sync state, off when there is no sync.

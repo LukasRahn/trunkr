@@ -217,6 +217,14 @@ pub struct PulseInfo {
     pub provider: Option<String>,
 }
 
+impl PulseInfo {
+    /// `agent` got its turn done, where nothing but its rest says so.
+    pub fn done(agent: Agent) -> PulseInfo {
+        let (status, key) = (Status::Done, Some(Key::Done));
+        PulseInfo { agent, status, key, label: "Done".into(), ..PulseInfo::default() }
+    }
+}
+
 // The caps sit above anything the hook emits, so no real line is ever cut: `detail` is a
 // 160-char command, an 80-char query, a file name (255) or a host (253); labels and modes come
 // from its fixed tables.

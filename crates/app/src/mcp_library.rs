@@ -672,11 +672,12 @@ pub fn found_elsewhere() -> Vec<(OtherApp, Import)> {
     OtherApp::ALL.into_iter().filter_map(read).filter(listed).collect()
 }
 
-/// Installs what `groups` have as custom servers, each variable sealed and each off for the agents
-/// it came from, which have it already; how many, or why the first that could not be was not. All
+/// Installs what `groups` have as custom servers for whom `scope` says, each variable sealed and
+/// each off for the agents it came from, which have it already; how many, or why the first that
+/// could not be was not. All
 /// are sealed before any is added: one that cannot be leaves none in, so the next Import adds none
 /// twice (#908).
-pub fn import(cx: &mut App, groups: &[Group]) -> Result<usize, String> {
+pub fn import(cx: &mut App, groups: &[Group], scope: &Scope) -> Result<usize, String> {
     let mut list = servers(cx);
     let had = list.len();
     for group in groups {
@@ -685,6 +686,7 @@ pub fn import(cx: &mut App, groups: &[Group]) -> Result<usize, String> {
             let planned = one.planned.clone();
             let mut server = planned.server(id, one.name.clone(), None, |key| seal(cx, key))?;
             server.at = Some(epoch_now_ms());
+            server.scope = scope.clone();
             for agent in group.agents() {
                 server.scope.set_agent(agent, false);
             }
@@ -765,9 +767,10 @@ mod tests {
                 OtherApp::GeminiCli,
                 r#"{"mcpServers": {"Keyed": {"command": "npx", "env": {"API_KEY": "k"}}}}"#,
             );
-            assert!(import(cx, &[address.clone(), keyed]).is_err());
+            let everybody = Scope::default();
+            assert!(import(cx, &[address.clone(), keyed], &everybody).is_err());
             assert!(servers(cx).is_empty(), "the server before the failed one was installed");
-            assert_eq!(import(cx, &[address]), Ok(1));
+            assert_eq!(import(cx, &[address], &everybody), Ok(1));
             let docs = servers(cx).remove(0);
             assert_eq!(docs.id, "docs");
             let off: Vec<&str> = docs.scope.agents_off.iter().map(String::as_str).collect();

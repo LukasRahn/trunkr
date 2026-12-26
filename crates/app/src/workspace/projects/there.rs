@@ -704,12 +704,14 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        let says = |line: &str, cx: &mut VisualTestContext| {
-            let info = trunkr_pulse::parse_pulse_osc(&format!("trunkr;{line}")).unwrap();
+        let is = |info: trunkr_pulse::PulseInfo, cx: &mut VisualTestContext| {
             change(&view, cx, |ws, _, cx| {
                 ws.panes[&pane].view.update(cx, |view, cx| view.set_status(info, cx))
             });
             cx.run_until_parked();
+        };
+        let says = |line: &str, cx: &mut VisualTestContext| {
+            is(trunkr_pulse::parse_pulse_osc(&format!("trunkr;{line}")).unwrap(), cx);
         };
         let (ready, works) =
             (r#"{"k":"ready","label":"Ready"}"#, r#"{"k":"thinking","label":"Working"}"#);
@@ -735,6 +737,19 @@ mod tests {
         let named = |ws: &Workspace| ws.projects.kept.topics[0].1.branch.is_none();
         crate::workspace::projects::clone::tests::until(&view, cx, named);
         assert_eq!(branch(cx), "fix-the-login");
+
+        // An Esc ends the turn, or denies what it asks for, and the conversation goes on.
+        for turn in [works, r#"{"k":"input","label":"Needs input"}"#] {
+            says(turn, cx);
+            let after = cx.update(|_, cx| {
+                let pulse = view.read(cx).panes[&pane].view.read(cx).pulse();
+                trunkr_pulse::status_after_key(b"\x1b", pulse)
+            });
+            is(after.expect("an Esc ends it"), cx);
+            assert_eq!(name(cx), "Fix the login", "{turn}");
+        }
+        says(works, cx);
+        assert_eq!(name(cx), "Fix the login");
 
         // Another conversation: the title still says the one before, until it has its own.
         says(r#"{"k":"idle","label":"Idle"}"#, cx);

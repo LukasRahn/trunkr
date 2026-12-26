@@ -103,6 +103,8 @@ fn reporter(
                 }
                 s.clock.visible(mono_ms())
             });
+            // Nobody pointed at what came under a pointer that rests.
+            let visible = visible && (keyboard_focus || !crate::pointer_rests(window, cx));
             let (text, width) = match &said {
                 Said::Text(text) => (text.clone(), TIP_WIDTH),
                 Said::Made(make) if visible => (make(bounds, window, cx), FACTS_WIDTH),

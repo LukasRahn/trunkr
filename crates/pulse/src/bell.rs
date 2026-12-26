@@ -1,13 +1,12 @@
-//! What the app tells the user, UI-free: the messages at the top right ([`Stack`]) and the bell's
+//! What the app tells the user, UI-free: the messages ([`Stack`]) and the bell's
 //! news ([`Bell`]), what somebody missed while they looked elsewhere. In memory only: never saved,
-//! never synced, no log. Who needs the user right now is no news but the panes' own state, which the
-//! app reads when the bell opens ([`tip`], [`crate::state`]).
+//! never synced, no log. Who needs the user right now is no news but the panes' own state, which
+//! the app reads when the bell opens ([`tip`], [`crate::state`]).
 //!
 //! Times are milliseconds on the caller's clock (`trunkr_ui::mono_ms`).
 
 use trunkr_core::timers::HoldClock;
 
-use crate::wait::waited_label;
 use crate::{clamp_str, strippable};
 
 /// What an entry or a message is about: its mark, its colour and how long it shows.
@@ -30,6 +29,8 @@ pub enum Target {
     Page(&'static str),
     /// The About of a project or a saved tab, by its entry's id.
     About(String),
+    /// The card of the update that is ready.
+    Update,
 }
 
 /// The longest title and line shown, in UTF-16 units; the views cut to what fits.
@@ -162,16 +163,13 @@ fn replaces(new: Said, old: Said) -> bool {
     }
 }
 
-/// The bell's tooltip: who needs the user, for how long the one that has waited longest has, and how
-/// much news (`new`) they have not seen, which the bell itself shows as a dot only.
-pub fn tip(needs_you: usize, longest_wait_ms: Option<u64>, new: usize) -> String {
-    let needs = match (needs_you, longest_wait_ms) {
-        (0, _) => String::new(),
-        (1, _) => "1 agent needs you".into(),
-        (n, Some(ms)) if ms >= 60_000 => {
-            format!("{n} agents need you, longest {}", waited_label(ms as i64))
-        }
-        (n, _) => format!("{n} agents need you"),
+/// The bell's tooltip: how many agents need the user, and how much news (`new`) they have not
+/// seen, which the bell itself shows as a dot only.
+pub fn tip(needs_you: usize, new: usize) -> String {
+    let needs = match needs_you {
+        0 => String::new(),
+        1 => "1 needs you".into(),
+        n => format!("{n} need you"),
     };
     match (needs.is_empty(), new) {
         (true, 0) => "Messages".into(),
@@ -193,7 +191,9 @@ pub struct Card<A> {
     pub by_pane: bool,
     pub line: String,
     /// What more there is to say, on hover.
-    pub why: Option<&'static str>,
+    pub why: Option<String>,
+    /// It happened by itself and needs nothing: a look is enough.
+    pub brief: bool,
     pub action: Option<(String, A)>,
     /// A second, quieter button beside it.
     pub or: Option<(String, A)>,
@@ -211,21 +211,39 @@ impl<A> Card<A> {
         let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
         let clock = HoldClock::default();
         let (why, action, or, key, entry) = (None, None, None, None, None);
-        let (id, at, by_pane) = (0, 0, false);
-        Card { id, kind, target, title, by_pane, line, why, action, or, key, entry, at, clock }
+        let (by_pane, brief) = (false, false);
+        Card {
+            id: 0,
+            kind,
+            target,
+            title,
+            by_pane,
+            line,
+            why,
+            brief,
+            action,
+            or,
+            key,
+            entry,
+            at: 0,
+            clock,
+        }
     }
 
     fn said(&self) -> Said<'_> {
         (self.kind, &self.target, &self.title, &self.line)
     }
 
-    /// How long it shows; `None`: until it is over, seen or closed, as what failed is.
+    /// How long it shows; `None`: until it is over, seen or closed.
     fn stay_ms(&self) -> Option<u64> {
         match self.kind {
             _ if self.stays() => None,
             _ if self.action.is_some() => Some(12_000),
+            _ if self.brief => Some(3_000),
             Kind::NeedsYou | Kind::Done => Some(6_000),
-            _ => {
+            // The bell keeps it marked from there on.
+            Kind::Failed => Some(10_000),
+            Kind::News => {
                 let words = format!("{} {}", self.title, self.line);
                 Some(HoldClock::reading_ms(&words).max(6_000))
             }
@@ -234,7 +252,13 @@ impl<A> Card<A> {
 
     /// It does not go by itself.
     pub fn stays(&self) -> bool {
-        self.key.is_some() || self.kind == Kind::Failed
+        self.key.is_some()
+    }
+
+    /// Another one in its place takes nothing away: the bell has it. Not so with a button, or with
+    /// what still holds.
+    fn gives_way(&self) -> bool {
+        self.weight() < 2
     }
 
     /// What is lost when another one takes its place: nothing for news the bell keeps, the button
@@ -256,18 +280,33 @@ impl<A> Card<A> {
     }
 }
 
-/// The messages on screen, oldest first: a new one comes in at the end and moves no other. Never
-/// more than there is room for ([`Stack::ROOM`]); what has none is in the bell alone.
+/// Where messages can stand now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// In their column, so many at most.
+    Column(usize),
+    /// As the one line in the title bar: the newest.
+    Line,
+    /// Nowhere: the bell alone has them.
+    None,
+}
+
+/// The messages, oldest first: a new one comes in at the end and moves no other. On screen are
+/// never more than there is room for ([`Room`]); of the others only what the bell does not have
+/// waits here for its turn, its time standing.
 pub struct Stack<A> {
     cards: Vec<Card<A>>,
+    /// Those on screen.
+    shown: Vec<u64>,
     held: bool,
     next: u64,
-    room: usize,
+    room: Room,
 }
 
 impl<A> Default for Stack<A> {
     fn default() -> Self {
-        Stack { cards: Vec::new(), held: false, next: 0, room: Self::ROOM }
+        let room = Room::Column(Self::ROOM);
+        Stack { cards: Vec::new(), shown: Vec::new(), held: false, next: 0, room }
     }
 }
 
@@ -313,8 +352,8 @@ impl<A> Stack<A> {
         id
     }
 
-    /// There is room for `room` messages at most.
-    pub fn set_room(&mut self, room: usize, now: u64) {
+    /// Where they can stand from now on.
+    pub fn set_room(&mut self, room: Room, now: u64) {
         self.room = room;
         self.settle(now);
     }
@@ -331,6 +370,15 @@ impl<A> Stack<A> {
     pub fn drop_key(&mut self, key: &str, now: u64) -> Option<Card<A>> {
         let id = self.cards.iter().find(|c| c.key.as_deref() == Some(key))?.id;
         self.take(id, now)
+    }
+
+    /// What the keys that `stay` does not name said is over: those cards go.
+    pub fn keep_keys(&mut self, stay: impl Fn(&str) -> bool, now: u64) {
+        let before = self.cards.len();
+        self.cards.retain(|c| c.key.as_deref().is_none_or(&stay));
+        if self.cards.len() != before {
+            self.settle(now);
+        }
     }
 
     /// The pane is gone, or runs anew: so is what was said about it. Whether a card went.
@@ -352,11 +400,11 @@ impl<A> Stack<A> {
         self.cards.len() != before
     }
 
-    /// The bell's list is open and says the same: what it lists goes, and what only a card has (a
-    /// button, a state that holds) stays. Whether a card went.
+    /// The bell's list opened: what it shows (a row of its own, who needs the user) was seen there
+    /// and does not come back. What only a card has (Undo) stays. Whether a card went.
     pub fn listed(&mut self, now: u64) -> bool {
         let before = self.cards.len();
-        self.cards.retain(|c| c.key.is_some() || c.action.is_some());
+        self.cards.retain(|c| c.entry.is_none() && !c.gives_way());
         self.settle(now);
         self.cards.len() != before
     }
@@ -382,8 +430,13 @@ impl<A> Stack<A> {
     }
 
     /// The cards on screen, the newest last.
-    pub fn visible(&self) -> &[Card<A>] {
-        &self.cards
+    pub fn visible(&self) -> Vec<&Card<A>> {
+        self.cards.iter().filter(|c| self.shown.contains(&c.id)).collect()
+    }
+
+    /// The card kept as `key`, on screen or waiting for its turn.
+    pub fn kept(&self, key: &str) -> Option<&Card<A>> {
+        self.cards.iter().find(|c| c.key.as_deref() == Some(key))
     }
 
     /// When the next card goes; `None` while no time runs.
@@ -391,18 +444,29 @@ impl<A> Stack<A> {
         self.cards.iter().filter_map(|c| c.clock.deadline()).min()
     }
 
-    /// As many as there is room for: the least one goes first ([`Card::weight`]), the oldest of
-    /// those, so among three that failed plain news does not come up at all.
+    /// Picks who is on screen: in the column the least one gives way first ([`Card::weight`]), the
+    /// oldest of those, so among three that failed plain news does not come up at all; as the one
+    /// line the newest. One under the pointer is the last to go. The others go, or wait.
     fn settle(&mut self, now: u64) {
-        while self.cards.len() > self.room {
-            let least = self.cards.iter().enumerate().min_by_key(|(i, c)| {
-                // One under the pointer is the last to go.
-                (c.clock.hovered(), c.weight(), *i)
-            });
-            let Some((least, _)) = least else { break };
-            self.cards.remove(least);
+        let (most, line) = match self.room {
+            Room::Column(most) => (most, false),
+            Room::Line => (1, true),
+            Room::None => (0, false),
+        };
+        let mut by_rank: Vec<_> = self.cards.iter().enumerate().collect();
+        by_rank.sort_by_key(|&(i, c)| {
+            let weight = if line { 0 } else { c.weight() };
+            std::cmp::Reverse((c.clock.hovered(), weight, i))
+        });
+        self.shown = by_rank.into_iter().take(most).map(|(_, c)| c.id).collect();
+        self.cards.retain(|c| self.shown.contains(&c.id) || !c.gives_way());
+        for card in &mut self.cards {
+            let waits = !self.shown.contains(&card.id);
+            if waits {
+                card.clock.hover(false, now);
+            }
+            card.clock.hold(self.held || waits, now);
         }
-        self.cards.iter_mut().for_each(|c| c.clock.hold(self.held, now));
     }
 }
 
@@ -585,15 +649,9 @@ mod tests {
 
     #[test]
     fn the_tooltip_says_who_needs_the_user() {
-        let min = 60_000;
-        assert_eq!(tip(0, None, 0), "Messages");
-        assert_eq!(
-            (tip(0, None, 1), tip(0, None, 4)),
-            ("1 new message".into(), "4 new messages".into())
-        );
-        assert_eq!(tip(1, Some(12 * min), 0), "1 agent needs you");
-        assert_eq!(tip(3, Some(12 * min), 0), "3 agents need you, longest 12 min");
-        assert_eq!(tip(3, Some(5), 2), "3 agents need you, 2 new");
+        assert_eq!(tip(0, 0), "Messages");
+        assert_eq!((tip(0, 1), tip(0, 4)), ("1 new message".into(), "4 new messages".into()));
+        assert_eq!((tip(1, 0), tip(4, 1)), ("1 needs you".into(), "4 need you, 1 new".into()));
     }
 
     fn card(kind: Kind, leaf: &str) -> Card<()> {
@@ -667,15 +725,43 @@ mod tests {
         stack.show(card(Kind::Failed, "i"), 14);
         assert_eq!(shown(&stack), ["f", "g", "i"], "the oldest that failed");
         // Questions stand in the same column: less room.
-        stack.set_room(1, 15);
+        stack.set_room(Room::Column(1), 15);
         assert_eq!(shown(&stack), ["g"]);
+    }
+
+    /// The one line in the title bar: the newest shows, what the bell has gives way for good, and
+    /// what only the message has comes back after it, with all of its time.
+    #[test]
+    fn as_a_line_only_the_newest_shows_and_an_undo_waits_for_its_turn() {
+        let undo = || Card { action: Some(("Undo".into(), ())), ..card(Kind::News, "undo") };
+        let mut stack = Stack::default();
+        stack.show(card(Kind::Failed, "a"), 0);
+        stack.show(undo(), 0);
+        stack.show(card(Kind::Done, "b"), 1);
+        stack.set_room(Room::Line, 2);
+        assert_eq!(shown(&stack), ["b"]);
+        assert_eq!(expired(&mut stack, 50_000), ["b"]);
+        assert_eq!(shown(&stack), ["undo"], "a is in the bell alone");
+        assert_eq!(stack.next_deadline(), Some(62_000));
+        // The pointer on the line keeps it there.
+        let id = stack.visible()[0].id;
+        stack.hover(id, true, 51_000);
+        stack.show(card(Kind::Done, "c"), 52_000);
+        assert_eq!(shown(&stack), ["undo"]);
+        // No room at all: nothing shows, nothing is lost.
+        stack.set_room(Room::None, 53_000);
+        stack.show(card(Kind::Done, "d"), 54_000);
+        assert!(shown(&stack).is_empty() && expired(&mut stack, 900_000).is_empty());
+        stack.set_room(Room::Column(3), 900_000);
+        assert_eq!((shown(&stack), stack.next_deadline()), (vec!["undo"], Some(912_000)));
     }
 
     #[test]
     fn how_long_each_kind_shows() {
         let news = |line: &str| Card::<()>::new(Kind::News, Target::None, "t", line).stay_ms();
         assert_eq!(card(Kind::NeedsYou, "a").stay_ms(), Some(6_000));
-        assert_eq!(card(Kind::Failed, "a").stay_ms(), None, "until it is seen or closed");
+        assert_eq!(card(Kind::Failed, "a").stay_ms(), Some(10_000), "the bell keeps it marked");
+        assert_eq!(Card { brief: true, ..card(Kind::News, "a") }.stay_ms(), Some(3_000));
         assert_eq!((news("short"), news(&"x".repeat(150))), (Some(6_000), Some(8_000)));
         let undo = Card { action: Some(("Undo".into(), ())), ..card(Kind::News, "a") };
         assert_eq!(undo.stay_ms(), Some(12_000));
@@ -758,12 +844,12 @@ mod tests {
         let mut undo = Card::new(Kind::News, Target::None, "login", "Tab closed");
         undo.action = Some(("Undo".into(), ()));
         stack.show(undo, 0);
+        // It still holds, and has a row in the list.
         let mut holds = Card::new(Kind::Failed, Target::None, "Settings", "Not saved");
-        holds.key = Some("save".into());
+        (holds.key, holds.entry) = (Some("save".into()), Some(3));
         stack.show(holds, 0);
         assert!(stack.listed(10));
-        let left: Vec<&str> = stack.visible().iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(left, ["login", "Settings"]);
+        assert_eq!(shown(&stack), ["login"]);
         assert!(!stack.listed(20));
     }
 }

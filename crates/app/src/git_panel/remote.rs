@@ -6,7 +6,7 @@
 //! off half way. Where both sides have commits it does nothing but ask.
 
 use gpui::{Context, Div, Render, Window, div, point, prelude::*, px};
-use trunkr_core::chrome::tokens;
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::BRANCH_MOVED;
@@ -143,10 +143,18 @@ impl GitPanel {
         Some(both.child(button).children(cancel))
     }
 
-    /// The same where there is nothing to commit, under what waits for it.
-    pub(super) fn render_next_alone(&self, open: &Open, cx: &mut Context<Self>) -> Option<Div> {
-        let next = self.render_next(open, true, cx)?;
-        let t = chrome(cx);
+    /// The same where there is nothing to commit, under what waits for it, and beside it what the
+    /// commit just made says.
+    pub(super) fn render_next_alone(
+        &self,
+        open: &Open,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (next, said) = (self.render_next(open, true, cx), self.render_said(t));
+        if next.is_none() && said.is_none() {
+            return None;
+        }
         let waits = open.standing.next_step().and_then(|step| waiting(step, &open.standing));
         let waits = waits.map(|line| {
             let line = cut_text("git-waits", line).max_w_full();
@@ -154,7 +162,8 @@ impl GitPanel {
         });
         let all = super::keeps_keys(div()).flex().flex_col().flex_none().items_start();
         let all = all.gap(px(tokens::SPACE_SM)).px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_SM));
-        Some(all.children(waits).child(next))
+        let row = div().flex().max_w_full().items_center().gap(px(tokens::SPACE_SM));
+        Some(all.children(waits).child(row.children(next).children(said)))
     }
 
     fn do_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -27,7 +27,6 @@ use super::{
 };
 use crate::agent_files::{self, Holds, Seen};
 use crate::config::setting;
-use crate::helpers;
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
@@ -527,14 +526,18 @@ impl LibraryPage {
     fn tools_row(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let on = setting(cx, "agentTools", true);
         let lost = self.lost.clone().filter(|_| on);
-        let what = |text: SharedString, color| {
-            div().truncate().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(color)).child(text)
-        };
         let what = match lost.clone() {
-            Some(lost) => {
-                let line = what(lost, t.warning).debug_selector(|| "lib-tools-lost".into());
-                Tip::new("lib-tools-line", helpers::WHY, line).into_any_element()
-            }
+            // What is gone, and what to do about it.
+            Some(lost) => div()
+                .debug_selector(|| "lib-tools-lost".into())
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.warning))
+                .children(
+                    lost.lines()
+                        .enumerate()
+                        .map(|(i, line)| cut_text(("lib-tools-line", i), line.to_owned())),
+                )
+                .into_any_element(),
             None => {
                 let line = "Trunkr's own: they name panes, open files and run commands you allow";
                 cut_text("lib-tools-line", line)
@@ -665,9 +668,7 @@ impl LibraryPage {
             let import = Button::new("lib-import-found", label);
             tagged(
                 "lib-import-found",
-                import.on_press(|_, window, cx| {
-                    dialogs::ask_import(window, cx);
-                }),
+                import.on_press(cx.listener(|page, _, window, cx| page.ask_import(window, cx))),
             )
         });
         let buttons = div()

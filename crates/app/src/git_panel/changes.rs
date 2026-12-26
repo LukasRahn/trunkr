@@ -392,7 +392,7 @@ impl GitPanel {
                 this.committed = true;
                 this.show_draft(cx);
                 let said = if how == How::Amend { "Amended" } else { "Committed" };
-                flash_by(window, cx, this.commit_at.get(), Ok::<_, &str>(said));
+                this.say_in_place(said, cx);
             }
             if let Some(why) = say_left(&left) {
                 this.failed("Commit", why, here, window, cx);
@@ -551,6 +551,7 @@ impl GitPanel {
                     .children(cancel)
                     // What comes after the commit, and first once there is none to make.
                     .children(self.render_next(open, !ready && open.is_clean(), cx))
+                    .children(self.render_said(t).map(|said| said.pl(px(tokens::SPACE_XS))))
                     .relative()
                     .child(probe(&self.commit_at)),
             )

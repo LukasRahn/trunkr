@@ -5,6 +5,7 @@
 
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use serde_json::json;
+use trunkr_core::dialog::Running;
 use trunkr_core::keep_terminals::{self, KeepTerminals, keep_question};
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
@@ -43,12 +44,12 @@ impl Render for Remember {
 }
 
 impl Workspace {
-    /// Asks whether the `kept` terminals run on after the quit; `others` (panes outside a
-    /// holder) and `unsaved` go anyway, as "Quit Trunkr?" says. Cancel (Esc, the backdrop)
-    /// keeps the window; Enter keeps the terminals.
+    /// Asks whether the `kept` agents and terminals run on after the quit; `others` (panes outside
+    /// a holder) and `unsaved` go anyway, as "Quit Trunkr?" says. Cancel (Esc, the backdrop) keeps
+    /// the window; Enter keeps the terminals.
     pub(super) fn ask_keep(
         &mut self,
-        kept: usize,
+        kept: Running,
         others: usize,
         unsaved: &[String],
         window: &mut Window,
@@ -211,6 +212,8 @@ fn terminals_back(n: usize) -> Message {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::time::{Duration, Instant};
+
     use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
     use serde_json::json;
     use trunkr_core::keep_terminals;
@@ -260,6 +263,17 @@ pub(super) mod tests {
                 }
             });
         });
+        // A shell starts its program a moment after itself, and until then it runs nothing to ask
+        // about.
+        let until = Instant::now() + Duration::from_secs(60);
+        let runs = |cx: &mut VisualTestContext| {
+            let since = Instant::now();
+            cx.update(|_, cx| (1..=2).all(|id| view.read(cx).runs_something(id, since, cx)))
+        };
+        while !runs(cx) {
+            assert!(Instant::now() < until, "a shell never started its program");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         (view, cx)
     }
 
@@ -411,16 +425,17 @@ pub(super) mod tests {
                 }
             })
         });
-        assert_eq!(cx.update(|_, cx| view.read(cx).quit_counts(&[], cx)), (1, 1));
+        let counted = cx.update(|_, cx| view.read(cx).quit_counts(&[], cx));
+        assert_eq!((counted.0.count(), counted.1.count()), (1, 1));
         assert!(!quit(&view, cx), "\"1 terminal will end.\" first");
         cx.update(|_, cx| {
             assert!(view.read(cx).quit.asking && !view.read(cx).quit.keep_asked);
             // Its Quit.
             view.update(cx, |ws, cx| ws.quit_now(true, cx));
         });
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while lost.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let until = Instant::now() + Duration::from_secs(30);
+        while lost.try_wait().unwrap().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
         }
         let ended = lost.try_wait().unwrap().is_some();
         let _ = lost.kill();
@@ -473,7 +488,23 @@ pub(super) mod tests {
 
     /// What a quit counts of panes 1 and 2: the kept terminals and all that runs.
     fn counts(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, usize) {
-        cx.update(|_, cx| view.read(cx).quit_counts(&[1, 2], cx))
+        let (kept, all) = cx.update(|_, cx| view.read(cx).quit_counts(&[1, 2], cx));
+        (kept.count(), all.count())
+    }
+
+    /// X1: the question names agents and terminals apart, as the start's line does.
+    #[gpui::test]
+    fn the_quit_names_an_agent_as_one(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, Some("ask"), &[1, 2]);
+        let info = trunkr_pulse::PulseInfo::done(trunkr_pulse::Agent::Codex);
+        cx.update(|_, cx| {
+            let pane = view.read(cx).panes[&1].view.clone();
+            pane.update(cx, |pane, cx| pane.set_status(info, cx));
+        });
+        cx.run_until_parked();
+        assert!(!quit(&view, cx));
+        let says = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_body(cx));
+        assert_eq!(says.as_deref(), Some("1 agent and 1 terminal are running."));
     }
 
     /// #837: a terminal no tab shows counts among the kept ones and all that runs, as the quit's
@@ -646,7 +677,7 @@ pub(super) mod tests {
         // It asks about the taken name, and nobody answers.
         let ask = std::sync::Arc::new(|q: Question| {
             while !q.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10));
             }
             (ConflictAction::Cancel, false)
         });

@@ -222,9 +222,13 @@ impl AddDialog {
             (subfolders(&dir, &prefix), there)
         });
         cx.spawn(async move |this, cx| {
-            let (found, there) = look.await;
+            let (mut found, there) = look.await;
             let _ = this.update(cx, |this, cx| {
                 if this.seq == seq {
+                    if let Some(ws) = this.workspace.upgrade() {
+                        let ws = ws.read(cx);
+                        found.iter_mut().for_each(|f| f.added = ws.has_checkout(&f.folder));
+                    }
                     this.there = Some(there);
                     // Behind a separator the folder typed is the one that is meant, else the one
                     // the name begins or is.
@@ -747,6 +751,12 @@ impl Workspace {
         Some(Place::here(&project.folder, deepest.map_or(&project.folder, |c| &c.folder)))
     }
 
+    /// Whether `folder` is a project's, or a worktree of one: adding it leads there.
+    fn has_checkout(&self, folder: &str) -> bool {
+        let mut checkouts = self.projects.built.iter().flat_map(|project| &project.checkouts);
+        checkouts.any(|checkout| same_path(&checkout.folder, folder, WINDOWS))
+    }
+
     fn ask_part(
         &mut self,
         folder: String,
@@ -992,6 +1002,17 @@ mod tests {
         cx.run_until_parked();
         let web = Path::new(docs).join("web").to_string_lossy().into_owned();
         assert_eq!(chosen(cx), Some(web));
+
+        // The path of one that is in the list says so, and leads to it.
+        open(cx);
+        cx.simulate_input(shop);
+        cx.run_until_parked();
+        let lines = crate::workspace::projects::tests::shown(cx);
+        assert!(lines.iter().any(|line| line == "Already added"), "{lines:?}");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!((listed(&view, cx).len(), chosen(cx)), (3, Some(shop.clone())));
+        assert_eq!(asked(&view, cx)[0], None);
     }
 
     /// An address in the field leads on to the other dialog.

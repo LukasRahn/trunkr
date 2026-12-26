@@ -109,7 +109,8 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     assert_eq!(leaf_account(&view, 1, cx), "w");
     assert_eq!((card(&view, 1, cx), announced(cx)), (None, 0));
 
-    // It is there, and that is not yet that it goes on.
+    // It is there, and that is not yet that it goes on. The user is in another pane by now.
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
     let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
     set_info(&view, 1, ready, cx);
     assert_eq!((lines(&view, cx), state(&view, cx)), (vec![], Some(AgentState::NeedsYou)));

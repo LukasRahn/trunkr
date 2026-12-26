@@ -111,14 +111,17 @@ impl Workspace {
 
     /// Pane `pane`, in a folder of a server, has the new status `info`. That does not say which
     /// conversation its Claude Code is in, so the tmux session it runs in stands for it: both go on
-    /// while the connection or this app is gone. A start in it is another conversation.
+    /// while the connection or this app is gone. A start in it is another conversation; the end of a
+    /// turn by an Esc, which reads the same (`status_after_key`), is not.
     pub(super) fn follow_there(&mut self, pane: PaneId, info: &PulseInfo, cx: &mut Context<Self>) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let there = p.launch.server_place().zip(p.launch.ssh_session.clone());
         // The connection ended, and nothing there.
         let Some((at, session)) = there.filter(|_| info.status != Status::Exited) else { return };
         let runs = info.agent == Agent::Claude && info.key != Some(Key::Idle);
-        let starts = runs && info.key == Some(Key::Ready);
+        let last = p.pulse.last.as_ref().map(|last| last.status);
+        let in_turn = matches!(last, Some(Status::Working | Status::Waiting));
+        let starts = runs && !in_turn && info.key == Some(Key::Ready);
         if !runs || starts {
             p.agent.there = None;
             p.agent.over = p.agent.title.take().or(p.agent.over.take());

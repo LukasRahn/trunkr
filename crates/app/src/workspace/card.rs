@@ -494,8 +494,10 @@ impl Workspace {
         let close = header_button(("close", id), icons::CLOSE, tip, frame, t)
             .debug_selector(move || format!("pane-close-{id}"))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                // The second click of a double-click falls on the pane that took the room.
-                if event.click_count() < 2 {
+                // Another pane may take the room, its × under the pointer: that takes no click
+                // until the pointer has moved.
+                if event.click_count() < 2 && !trunkr_ui::pointer_rests(window, cx) {
+                    trunkr_ui::rest_pointer(window, cx);
                     this.close_pane_of(id, window, cx);
                 }
             }));
@@ -1353,6 +1355,33 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(state(cx).0.len(), 2, "it did not come back");
+    }
+
+    /// WHEN a closed pane's × leaves another one's under the pointer THEN a hasty second click
+    /// closes nothing, until the pointer has moved.
+    #[gpui::test]
+    fn a_second_click_closes_no_other_pane(cx: &mut TestAppContext) {
+        let (view, cx) = crate::workspace::pulse::tests::setup(cx, 2);
+        draw(cx);
+        let name = bounds("pane-title", 2, cx).center();
+        cx.simulate_mouse_move(name, None, NONE);
+        draw(cx);
+        let close = button("close", 2, cx).expect("no close under the pointer").center();
+        let panes = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| view.read(cx).panes_in_tab(0))
+        };
+        cx.simulate_mouse_move(close, None, NONE);
+        cx.simulate_click(close, NONE);
+        assert_eq!(panes(cx), [1]);
+        let next = button("close", 1, cx).expect("pane 1 took its room");
+        assert!(next.contains(&close), "its × is elsewhere: {next:?} {close:?}");
+        cx.simulate_click(close, NONE);
+        assert_eq!(panes(cx), [1], "closed by a click meant for the one before");
+        let there = next.origin + gpui::point(px(2.0), px(2.0));
+        cx.simulate_mouse_move(there, None, NONE);
+        cx.simulate_click(there, NONE);
+        assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 0, "its × is dead");
     }
 
     /// WHEN a pane's name fills its header THEN what the pane has to say still shows whole, and the

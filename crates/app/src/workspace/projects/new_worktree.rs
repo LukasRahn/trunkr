@@ -170,6 +170,12 @@ fn is_named_later(form: &Form, project: &str) -> bool {
     form.branch.is_empty() && form.start.is_some_and(|start| start.tells_its_topic(&disk))
 }
 
+/// What is wrong with branch name `typed`, whatever is typed after it: "fix/" is none yet, a blank
+/// in it stays one.
+fn wrong_so_far(typed: &str) -> Option<&'static str> {
+    if typed.is_empty() { None } else { validate_branch_name(&format!("{typed}x")) }
+}
+
 /// The last part of path `folder`.
 fn last_part(folder: &str) -> String {
     folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or_default().to_owned()
@@ -319,17 +325,19 @@ impl NewDialog {
     fn list_accounts(&mut self, wanted: Option<&str>, cx: &mut Context<Self>) {
         let its = self.its_accounts(cx).map(|accounts| {
             let at = accounts.1.iter().position(|(id, _)| Some(id.as_str()) == wanted);
-            (account_labels(accounts, cx), at.unwrap_or(0))
+            let names = accounts.1.iter().map(|(_, name)| name.clone().into()).collect();
+            (names, at.unwrap_or(0), rooms(accounts, cx))
         });
-        self.account =
-            its.map(|(labels, at)| cx.new(|cx| Select::new(Size::Regular, labels, at, cx)));
+        self.account = its.map(|(names, at, rooms)| {
+            cx.new(|cx| Select::new(Size::Regular, names, at, cx).with_ends(rooms))
+        });
     }
 
     /// The plans of the accounts were read.
     fn plans_read(&self, cx: &mut Context<Self>) {
-        let labels = self.its_accounts(cx).map(|accounts| account_labels(accounts, cx));
-        if let Some((select, labels)) = self.account.as_ref().zip(labels) {
-            select.update(cx, |select, cx| select.relabel(labels, cx));
+        let rooms = self.its_accounts(cx).map(|accounts| rooms(accounts, cx));
+        if let Some((select, rooms)) = self.account.as_ref().zip(rooms) {
+            select.update(cx, |select, cx| select.set_ends(rooms, cx));
         }
     }
 
@@ -550,7 +558,7 @@ impl NewDialog {
     }
 
     /// The line under the name: what is wrong with it, else what will happen.
-    fn line(&self, leads: Option<Named>, t: &ChromeTheme) -> AnyElement {
+    fn line(&self, name: &str, leads: Option<Named>, t: &ChromeTheme) -> AnyElement {
         if let Some(why) = self.unanswered.clone().filter(|_| !self.problem.is_set()) {
             let mut problem = Problem::default();
             problem.set(why);
@@ -558,7 +566,14 @@ impl NewDialog {
         }
         let says = match leads {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
-            None => String::new(),
+            None => match wrong_so_far(name) {
+                Some(why) => {
+                    let mut problem = Problem::default();
+                    problem.set(why);
+                    return problem.line(t).into_any_element();
+                }
+                None => String::new(),
+            },
             _ if self.has_no_commit() => NO_COMMIT.into(),
             Some(Named::New) => return self.folder_line(t),
             Some(Named::Local(_)) => "Opens the branch you have".into(),
@@ -583,7 +598,7 @@ impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let leads = self.leads_to(cx);
-        let line = self.line(leads, &t);
+        let line = self.line(&self.name(cx), leads, &t);
         let empty = self.has_no_commit();
         let open = matches!(leads, Some(Named::Open(_)));
         let has_base = !empty && matches!(leads, None | Some(Named::New | Named::Barred(_)));
@@ -669,18 +684,13 @@ fn last_start(starts: &[Start], cx: &gpui::App) -> Option<Start> {
     last.or_else(|| agents::default_agent(cx).map(Start::Agent))
 }
 
-/// The names of `accounts`, each with what is left of its plan as far as that is known.
-fn account_labels((def, all): &Accounts, cx: &gpui::App) -> Vec<SharedString> {
-    let label = |(id, name): &(String, String)| {
-        let id = Some(id.as_str()).filter(|id| !id.is_empty());
-        match room_label(def.id, id, None, cx) {
-            // Alone in the closed field it would be the login that ends then.
-            Some(time) if time.starts_with("until") => format!("{name} \u{b7} full {time}").into(),
-            Some(left) => format!("{name} \u{b7} {left}").into(),
-            None => name.clone().into(),
-        }
+/// What is left of the plan of each of `accounts`, as far as that is known.
+fn rooms((def, all): &Accounts, cx: &gpui::App) -> Vec<Option<SharedString>> {
+    let room = |(id, _): &(String, String)| {
+        let own = Some(id.as_str()).filter(|id| !id.is_empty());
+        room_label(def.id, own, None, cx).map(Into::into)
     };
-    all.iter().map(label).collect()
+    all.iter().map(room).collect()
 }
 
 impl Workspace {
@@ -1301,6 +1311,29 @@ mod tests {
         enter(cx);
         assert!(has("Not possible: \u{201c}main\u{201d} is a branch", cx));
         assert!(title(&view, cx).is_some() && says(&view, cx).is_empty());
+    }
+
+    /// What can be no name is said as it is typed, but not of one that is only begun.
+    #[gpui::test]
+    fn a_wrong_name_is_said_at_once(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let (view, cx) = on(shop, NOTHING, cx);
+        ask(&view, "Cart", cx);
+        for (more, why) in
+            [(" ", None), ("totals", Some("A branch name has no spaces")), ("/", None)]
+        {
+            if more == "/" {
+                cx.simulate_keystrokes("ctrl-a");
+                cx.simulate_input("cart");
+            }
+            cx.simulate_input(more);
+            let said = shown(cx).into_iter().find(|line| line.contains("name"));
+            assert_eq!(said.as_deref(), why, "{more:?}");
+        }
+        enter(cx);
+        assert!(has(r#"Invalid "/" placement"#, cx), "{:?}", shown(cx));
     }
 
     /// There is nothing to start a branch from: the dialog says so, and makes none.

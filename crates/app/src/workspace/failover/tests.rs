@@ -173,7 +173,7 @@ fn dialogs(cx: &mut Cx) -> usize {
 pub(in crate::workspace) fn news(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
     cx.update(|_, cx| {
         let messages = &view.read(cx).messages;
-        let waits = messages.stack.visible().iter().filter(|c| c.kind == Kind::NeedsYou);
+        let waits = messages.stack.visible().into_iter().filter(|c| c.kind == Kind::NeedsYou);
         let waits = waits.map(|c| (c.title.clone(), c.line.clone()));
         let news = messages.bell.news().iter().map(|e| (e.title.clone(), e.line.clone()));
         waits.chain(news).collect()
