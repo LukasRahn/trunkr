@@ -26,10 +26,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("ci/installer/build/installer.nsh", &["\"~\""]),
     // That app's own signed feed, carried on as it is.
     ("ci/installer/older-app/latest-mac.yml", &["~-0.63.0-universal.dmg"]),
-    // Scripts that run in the agents, out of reach of a Rust constant, and answer for a pane from
-    // under the former name; a test holds them to `names.rs` (`trunkr_pulse`).
-    ("crates/pulse/hook.cjs", &["777;~;", "~-pulse", "~_", "called ~"]),
-    ("crates/pulse/hook.test.mjs", &["~-pulse", "~_", "|~)_", "'~'"]),
+    // A script that runs in the agent, out of reach of a Rust constant, and answers for a pane from
+    // under the former name; a test holds it to `names.rs` (`trunkr_pulse`).
     ("crates/pulse/opencode-plugin.js", &["777;~;", "~-pulse", "~_", "called ~"]),
     ("crates/pulse/opencode-plugin.test.mjs", &["777;~;", "~_"]),
     // Signed data: another word breaks the signature.

@@ -1,5 +1,3 @@
-# Shipped byte for byte (Electron installs its own at the same place): never convert line endings.
-crates/pulse/hook.cjs -text
 # Test fixtures are compared byte for byte (Electron's own files): never convert line endings.
 **/tests/fixtures/** -text
 # Binary, byte for byte: never a line-ending conversion.
