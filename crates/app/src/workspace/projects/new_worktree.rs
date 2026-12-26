@@ -162,6 +162,12 @@ fn is_named_later(form: &Form, project: &str) -> bool {
     form.branch.is_empty() && on_disk(project).0 == Disk::Here
 }
 
+/// What is wrong with branch name `typed`, whatever is typed after it: "fix/" is none yet, a blank
+/// in it stays one.
+fn wrong_so_far(typed: &str) -> Option<&'static str> {
+    if typed.is_empty() { None } else { validate_branch_name(&format!("{typed}x")) }
+}
+
 /// The last part of path `folder`.
 fn last_part(folder: &str) -> String {
     folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or_default().to_owned()
@@ -544,7 +550,7 @@ impl NewDialog {
     }
 
     /// The line under the name: what is wrong with it, else what will happen.
-    fn line(&self, leads: Option<Named>, t: &ChromeTheme) -> AnyElement {
+    fn line(&self, name: &str, leads: Option<Named>, t: &ChromeTheme) -> AnyElement {
         if let Some(why) = self.unanswered.clone().filter(|_| !self.problem.is_set()) {
             let mut problem = Problem::default();
             problem.set(why);
@@ -552,7 +558,14 @@ impl NewDialog {
         }
         let says = match leads {
             _ if self.problem.is_set() => return self.problem.line(t).into_any_element(),
-            None => String::new(),
+            None => match wrong_so_far(name) {
+                Some(why) => {
+                    let mut problem = Problem::default();
+                    problem.set(why);
+                    return problem.line(t).into_any_element();
+                }
+                None => String::new(),
+            },
             _ if self.has_no_commit() => NO_COMMIT.into(),
             Some(Named::New) => return self.folder_line(t),
             Some(Named::Local(_)) => "Opens the branch you have".into(),
@@ -577,7 +590,7 @@ impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let leads = self.leads_to(cx);
-        let line = self.line(leads, &t);
+        let line = self.line(&self.name(cx), leads, &t);
         let empty = self.has_no_commit();
         let open = matches!(leads, Some(Named::Open(_)));
         let has_base = !empty && matches!(leads, None | Some(Named::New | Named::Barred(_)));
@@ -1290,6 +1303,29 @@ mod tests {
         enter(cx);
         assert!(has("Not possible: \u{201c}main\u{201d} is a branch", cx));
         assert!(title(&view, cx).is_some() && says(&view, cx).is_empty());
+    }
+
+    /// What can be no name is said as it is typed, but not of one that is only begun.
+    #[gpui::test]
+    fn a_wrong_name_is_said_at_once(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let (view, cx) = on(shop, NOTHING, cx);
+        ask(&view, "Cart", cx);
+        for (more, why) in
+            [(" ", None), ("totals", Some("A branch name has no spaces")), ("/", None)]
+        {
+            if more == "/" {
+                cx.simulate_keystrokes("ctrl-a");
+                cx.simulate_input("cart");
+            }
+            cx.simulate_input(more);
+            let said = shown(cx).into_iter().find(|line| line.contains("name"));
+            assert_eq!(said.as_deref(), why, "{more:?}");
+        }
+        enter(cx);
+        assert!(has(r#"Invalid "/" placement"#, cx), "{:?}", shown(cx));
     }
 
     /// There is nothing to start a branch from: the dialog says so, and makes none.
