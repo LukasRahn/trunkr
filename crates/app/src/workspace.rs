@@ -2125,7 +2125,7 @@ impl Workspace {
         // The pane goes by its server, and the tab by its pane.
         self.tabs.untitle(self.tabs.active_index());
         self.tabs.set_place(self.tabs.active_index(), place);
-        self.start_tab(ids, HashMap::new(), None, before, true, window, cx);
+        self.start_tab(ids, HashMap::new(), None, before, window, cx);
     }
 
     /// The picker dispatches on the workspace, which the pane's Ctrl+F binding never reaches, so it
@@ -2184,7 +2184,7 @@ impl Workspace {
         }
         let kept = self.kept_for(closed, &ids);
         // The reopened tab came last, so tab `before` kept its index.
-        self.start_tab(ids, kept, None, before, true, window, cx);
+        self.start_tab(ids, kept, None, before, window, cx);
     }
 
     /// What was kept with a closed tab or pane, for the panes `now` open in the places of the ones it

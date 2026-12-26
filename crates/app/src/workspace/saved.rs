@@ -208,7 +208,11 @@ impl Workspace {
         // On a server every pane says itself where it runs.
         let here = there.is_none().then_some(root.as_str());
         let kept = closed.map(|closed| self.kept_for(closed, &opened)).unwrap_or_default();
-        if self.start_tab(opened, kept, here, before, front, window, cx).is_empty() {
+        let opened = match front {
+            true => self.start_tab(opened, kept, here, before, window, cx),
+            false => self.start_tab_behind(opened, kept, here, before, window, cx),
+        };
+        if opened.is_empty() {
             return;
         }
         if let Some(place) = there.and_then(|at| Place::on(&at.profile, &at.folder, &at.folder)) {
@@ -245,24 +249,19 @@ impl Workspace {
     }
 
     /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its
-    /// own folder or else `root`, and shows the first. Each starts on a thread of its own
-    /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
-    /// shown again, or Home when no tab is left. `kept`: what comes back with a pane closed before.
-    /// Not in `front`: the tab opens behind what the user looks at, who may be typing there. The
-    /// panes.
-    pub(super) fn start_tab(
+    /// own folder or else `root`. Each starts on a thread of its own ([`Workspace::start_pane`]):
+    /// the window goes on meanwhile. `kept`: what comes back with a pane closed before.
+    fn start_panes(
         &mut self,
-        ids: Vec<PaneId>,
+        ids: &[PaneId],
         mut kept: HashMap<PaneId, Kept>,
         root: Option<&str>,
-        before: usize,
-        front: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<PaneId> {
+    ) {
         // The shells take their picks from the tab's project.
         self.refresh_projects(cx);
-        for &id in &ids {
+        for &id in ids {
             let mut launch = self.tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
             if let Some(root) = root {
                 launch.cwd.get_or_insert_with(|| PathBuf::from(root));
@@ -274,11 +273,37 @@ impl Workspace {
                 self.refresh_queue(id, cx);
             }
         }
-        if !front {
-            self.tabs.select(before);
-            self.mend_active();
-            return ids;
-        }
+    }
+
+    /// The tab just opened starts ([`Self::start_panes`]) behind tab `before`, which the user looks at
+    /// and may be typing in. The panes.
+    fn start_tab_behind(
+        &mut self,
+        ids: Vec<PaneId>,
+        kept: HashMap<PaneId, Kept>,
+        root: Option<&str>,
+        before: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PaneId> {
+        self.start_panes(&ids, kept, root, window, cx);
+        self.tabs.select(before);
+        self.mend_active();
+        ids
+    }
+
+    /// The tab just opened starts ([`Self::start_panes`]) and shows its first pane. Without one, tab
+    /// `before` is shown again, or Home when no tab is left. The panes.
+    pub(super) fn start_tab(
+        &mut self,
+        ids: Vec<PaneId>,
+        kept: HashMap<PaneId, Kept>,
+        root: Option<&str>,
+        before: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PaneId> {
+        self.start_panes(&ids, kept, root, window, cx);
         if ids.is_empty() && self.tabs.count() == 0 {
             self.show_home(window, cx);
             return ids;
@@ -740,12 +765,12 @@ impl Workspace {
         let folder = c.folder.clone();
         let _ = add_saved(&w, &folder, cx);
         let here = there.is_none().then_some(folder.as_str());
-        let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.start_tab(opened, HashMap::new(), here, before, clicked, window, cx)
-        };
+        let kept = HashMap::new();
         let started = match clicked {
-            true => start(self, window, cx),
-            false => self.start_once(&commands, window, cx, start),
+            true => self.start_tab(opened, kept, here, before, window, cx),
+            false => self.start_once(&commands, window, cx, |ws, window, cx| {
+                ws.start_tab_behind(opened, kept, here, before, window, cx)
+            }),
         };
         if !started.is_empty() {
             self.remember_layout(&id);
@@ -824,7 +849,7 @@ impl Workspace {
         }
         self.tabs.select(index);
         let kept = HashMap::new();
-        if !self.start_tab(new, kept, Some(root.as_str()), before, true, window, cx).is_empty() {
+        if !self.start_tab(new, kept, Some(root.as_str()), before, window, cx).is_empty() {
             self.remember_layout(id);
         }
         cx.notify();
