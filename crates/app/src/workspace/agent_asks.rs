@@ -502,6 +502,9 @@ pub(super) struct AgentAsk {
     shown: Instant,
     /// When it came up (`mono_ms`), for how long its pane has waited.
     asked: u64,
+    /// The folder it names is in a project of the window, so its path is cut in the middle. Any
+    /// other stands there whole, as a yes counts only for what was on screen (#680).
+    known: bool,
     /// Where the last frame drew it (#557): inside its pane, or in the stack at the top right.
     /// None until its first frame.
     at_pane: Option<bool>,
@@ -869,7 +872,8 @@ enum Look {
     Text,
     /// What will run: in the terminal's font on a ground of its own, the first the eye finds.
     Command,
-    /// A folder's path: one line, cut in the middle.
+    /// A folder's path: one line cut in the middle in a project of the window, else all of it
+    /// ([`AgentAsk::known`]).
     Folder,
 }
 
@@ -1610,6 +1614,9 @@ impl Workspace {
             && servers.as_ref().is_some_and(|s| super::settings::servers_trusted(s, cx));
         let shown = Instant::now();
         let once = false;
+        let lines = card_text(&card).1;
+        let folder = lines.iter().find(|l| l.look == Look::Folder).and_then(|l| l.whole.as_ref());
+        let known = folder.is_some_and(|folder| self.in_a_project(folder));
         // A notice (#951): what a setting lets through goes at once, as before.
         let countdown = (!auto && counts_down(&card)).then(|| Rc::new(Cell::new(CLOSE_NOTICE)));
         if let Some(left) = countdown.clone() {
@@ -1627,6 +1634,7 @@ impl Workspace {
             once_focus,
             shown,
             asked: trunkr_ui::mono_ms(),
+            known,
             at_pane: None,
             away: false,
             hushed: false,
@@ -4204,7 +4212,11 @@ impl Workspace {
             let row = match line.parts() {
                 (_, folder) if line.look == Look::Folder => {
                     let path = line.whole.clone().unwrap_or_default();
-                    let row = row.whitespace_nowrap().overflow_hidden().text_ellipsis_middle();
+                    let row = row.debug_selector(move || format!("agent-ask-folder-{pane}"));
+                    let row = match ask.known {
+                        true => row.whitespace_nowrap().overflow_hidden().text_ellipsis_middle(),
+                        false => row,
+                    };
                     let id = ("agent-ask-folder", pane);
                     let tip = Tip::new(id, path, row.child(folder.to_owned())).chrome(base);
                     return tip.w_full().min_w(px(0.0)).into_any_element();
@@ -5315,6 +5327,30 @@ pub(super) mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
+    }
+
+    /// A folder of a project is one line on its card, cut in the middle. Any other stands there
+    /// whole, and the yes waits until all of it was on screen.
+    #[gpui::test]
+    fn a_folder_of_no_project_stands_whole_on_its_card(cx: &mut TestAppContext) {
+        let (data, shop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(shop.path()));
+        cx.simulate_resize(gpui::size(px(700.0), px(420.0)));
+        let deep = |root: &Path| root.join("a-folder-with-a-long-name").join("b".repeat(90));
+        let card = |cwd: PathBuf, cx: &mut VisualTestContext| {
+            let command = "npm run dev".to_owned();
+            send(&view, ToolRequest::RunInPane { pane: 1, command, cwd, reply: noreply() }, cx);
+            draw(cx);
+            draw(cx);
+            let folder = cx.debug_bounds("agent-ask-folder-1").expect("the card names no folder");
+            let unread = cx.update(|_, cx| view.read(cx).ask_unread(1));
+            click("No", cx);
+            (folder.size.height, unread)
+        };
+        let (line, unread) = card(deep(shop.path()), cx);
+        assert!(line < px(24.0) && !unread, "a project's folder is one line: {line:?}");
+        let (whole, _) = card(deep(data.path()), cx);
+        assert!(whole >= line * 3.0, "cut: {whole:?} against {line:?}");
     }
 
     /// Of a card longer than its room Tab reads on, and gets to the yes at its end only.
@@ -8474,7 +8510,7 @@ steps"
                 trunkr_core::projects::rename_project(cfg, saved_id(cfg), "web shop")
             })
         });
-        click("Add", cx);
+        click_there(&view, 1, "Add", cx);
         let said = heard.try_recv().unwrap();
         assert!(said.is_error && said.text.contains("Not created: "), "{said:?}");
         assert_eq!(tabs(&view, cx), before);
@@ -9201,7 +9237,7 @@ steps"
             let heard = asked(&view, open(name), cx);
             let (title, ..) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
             assert_eq!(title, "Open Docs?");
-            click("No", cx);
+            click_there(&view, 1, "No", cx);
             assert_eq!(heard.try_recv().unwrap(), Outcome::ok("The user declined."));
         }
         let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
