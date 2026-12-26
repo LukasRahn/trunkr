@@ -16,7 +16,7 @@ use trunkr_core::tearoff::{
     DragEnd, Origin, PANE_WINDOW_MIN, origin, pane_window_bounds, should_tear_off, window_title,
 };
 use trunkr_core::tree::Node;
-use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
+use trunkr_ui::{OverlayHost, chrome, hsla, stepping_in, ui_font};
 
 use super::Workspace;
 use super::card::{cut_line, header_button, header_icon, header_name, header_named, name_and_hint};
@@ -536,7 +536,8 @@ impl Workspace {
             },
         ));
         let line = div().text_color(hsla(t.text_dim)).child(said);
-        let el = div()
+        let el = stepping_in(div(), &self.empty_focus)
+            .track_focus(&self.empty_focus)
             .absolute()
             .inset_0()
             .flex()
@@ -1274,6 +1275,30 @@ pub(super) mod tests {
             assert_eq!(ws.active, 1, "not the active pane again");
         });
         assert!(cx.debug_bounds("all-out").is_none());
+    }
+
+    /// Its page works by key: Show has the keyboard, the arrows go on to Bring back, Enter presses.
+    #[gpui::test]
+    fn a_tab_with_its_panes_out_works_by_key(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let draw = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                crate::workspace::areas::tests::draw(cx);
+                cx.run_until_parked();
+            }
+        };
+        tear_off(&view, 2, cx);
+        tear_off(&view, 1, cx);
+        cx.update(|window, _| window.activate_window());
+        // Back at its tab, as after a click on it.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.keys_to_panes(window, cx)));
+        draw(cx);
+        cx.simulate_keystrokes("right enter");
+        draw(cx);
+        cx.update(|_, cx| {
+            let out = view.read(cx).detached.panes.len();
+            assert_eq!(out, 0, "Enter did not press Bring all back");
+        });
     }
 
     /// The last pane of the last tab, out in its own window, closed from the main window (Ctrl+K,

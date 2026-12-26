@@ -1123,7 +1123,7 @@ impl Workspace {
             });
         })
         .detach();
-        // The empty view hands it to its first button.
+        // What stands where the panes do hands it to its first button.
         cx.on_focus(&self.empty_focus, window, |_, window, cx| {
             cx.defer_in(window, |this, window, cx| {
                 let empty = this.empty_focus.clone();
@@ -1761,8 +1761,10 @@ impl Workspace {
         if self.tabs.count() == 0 {
             return;
         }
-        if let Some(id) = self.last_active(self.tabs.active()) {
-            self.activate(id, window, cx);
+        match self.last_active(self.tabs.active()) {
+            Some(id) => self.activate(id, window, cx),
+            // Its panes are all in windows of their own: the page that says so has the keyboard.
+            None => window.focus(&self.empty_focus, cx),
         }
     }
 
