@@ -1336,8 +1336,9 @@ impl Element for TextElement {
                     return whole;
                 }
                 let mut cutter = text.line_wrapper(font.clone(), font_size);
-                let end = TruncateFrom::End;
-                let (cut, runs) = cutter.truncate_line(line, view.width, "\u{2026}", &runs, end);
+                // It lets a line pass that is less than a pixel too wide.
+                let (room, end) = (view.width - px(1.0), TruncateFrom::End);
+                let (cut, runs) = cutter.truncate_line(line, room, "\u{2026}", &runs, end);
                 text.shape_line(cut, font_size, &runs, None)
             });
             (0, placeholder.collect())
