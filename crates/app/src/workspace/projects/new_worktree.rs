@@ -19,6 +19,7 @@ use trunkr_core::projects::{
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::{Branch, Branches};
+use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
 use trunkr_pulse::send::agent_line;
@@ -117,8 +118,9 @@ struct Repo {
 }
 
 fn look(git: &Git, root: &str) -> Result<Repo, String> {
-    let branches = git.branches(root)?;
+    // First: it clears away the branch of one that a lost connection left half made.
     let entries = git.list_worktrees(root, &[])?.into_iter().map(|row| row.entry).collect();
+    let branches = git.branches(root)?;
     Ok(Repo { branches, entries })
 }
 
@@ -177,8 +179,8 @@ struct NewDialog {
     message: Entity<TextArea>,
     /// Where the new folder goes.
     folder: String,
-    /// Counts the looks at the disk: the answer of an older one is dropped.
-    seq: u64,
+    /// The look at the disk for the name as it is typed now.
+    looks: Watch,
     problem: Problem,
     /// Enter came before git's answer.
     early: bool,
@@ -253,7 +255,7 @@ impl NewDialog {
             start,
             message,
             folder: String::new(),
-            seq: 0,
+            looks: Watch::default(),
             problem,
             early: false,
             again,
@@ -350,7 +352,8 @@ impl NewDialog {
     /// Where the worktree for the typed name goes: the name's own folder at once, with a number once
     /// the disk said that there is something.
     fn look_for_folder(&mut self, cx: &mut Context<Self>) {
-        self.seq += 1;
+        // One for each key, and a server answers them one by one.
+        std::mem::take(&mut self.looks).cancel();
         let name = self.name(cx);
         let entries = self.repo.as_ref().map(|repo| repo.entries.clone()).unwrap_or_default();
         let main = entries.first().map_or(self.root.as_str(), |main| &main.path);
@@ -358,14 +361,17 @@ impl NewDialog {
         if self.repo.is_none() || validate_branch_name(&name).is_some() {
             return;
         }
-        let (seq, root, git) = (self.seq, self.root.clone(), service_on(&self.disk, cx));
+        let (watch, root, git) =
+            (self.looks.clone(), self.root.clone(), service_on(&self.disk, cx));
+        let asked = watch.clone();
         let look = cx
             .background_executor()
-            .spawn(async move { git.free_worktree_dir(&root, &name, &entries) });
+            .spawn(async move { git.free_worktree_dir(&root, &name, &entries, &asked) });
         cx.spawn(async move |this, cx| {
-            let folder = look.await;
+            // A server that does not say: the plain name stays.
+            let Ok(folder) = look.await else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.seq == seq && this.folder != folder {
+                if !watch.cancelled() && this.folder != folder {
                     this.folder = folder;
                     cx.notify();
                 }

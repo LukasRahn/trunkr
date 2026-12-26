@@ -24,6 +24,7 @@
 //! The service works per repository, not per pane: which pane is in which repository, the poll and
 //! the last status are the app's. After an action, its caller refreshes the status.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::ffi::OsStr;
@@ -92,6 +93,8 @@ const LOCKED: &str = "Another git command is running here. Try again";
 const LEFT_OVER: &str = "trunkr: ";
 const NOT_ADDED: &str = "git worktree add failed";
 const IN_USE: &str = "A program still uses the folder";
+/// Why git keeps a worktree locked while it makes it.
+const IN_THE_MAKING: &str = "initializing";
 
 /// What an action answers that works on this disk alone.
 pub const NOT_ON_A_SERVER: &str = "Does not work on a server yet";
@@ -277,6 +280,18 @@ pub struct Git {
     said: Mutex<HashMap<String, Said>>,
     /// The checkouts whose new folders are listed as one row each ([`crate::changes`]).
     pub(crate) whole_folders: Mutex<HashSet<String>>,
+    /// What a lost connection kept from being taken back on the server.
+    unfinished: Mutex<Vec<Unfinished>>,
+}
+
+/// What [`Git::add_worktree`] leaves when it does not finish.
+struct Unfinished {
+    root: String,
+    path: String,
+    /// The branch it is on.
+    name: String,
+    /// git's arguments that delete the branch. Empty for one that was there before.
+    undo: Vec<String>,
 }
 
 /// A status, when it ran, and what the files it depends on looked like before; `None`: nobody knew
@@ -333,8 +348,15 @@ impl Git {
     }
 
     fn make(run: Run, disk: Disk, trust: Arc<Mutex<TrustStore>>) -> Git {
-        let (linked, said) = (Mutex::default(), Mutex::default());
-        Git { run, disk, trust, linked, said, whole_folders: Mutex::default() }
+        Git {
+            run,
+            disk,
+            trust,
+            linked: Mutex::default(),
+            said: Mutex::default(),
+            whole_folders: Mutex::default(),
+            unfinished: Mutex::default(),
+        }
     }
 
     /// Whether the folders it works in are on this disk.
@@ -342,13 +364,17 @@ impl Git {
         self.disk == Disk::Here
     }
 
-    /// Whether something is at `path`, and on a server a folder: git is started there. What cannot be
-    /// looked at is there.
-    pub(crate) fn is_there(&self, path: &str) -> bool {
+    /// Whether something is at `path`, and on a server a folder: git is started there. `Err`: the
+    /// server did not say.
+    pub(crate) fn is_there(&self, path: &str, watch: Option<&Watch>) -> Result<bool, Failed> {
         if self.is_here() {
-            return !is_missing(path);
+            return Ok(!is_missing(path));
         }
-        self.run(&Call::new(&["--version"], path, &LOCAL)) != Err(Failed::NoFolder)
+        match self.run(&Call { watch, ..Call::new(&["--version"], path, &LOCAL) }) {
+            Ok(_) => Ok(true),
+            Err(Failed::NoFolder) => Ok(false),
+            Err(failed) => Err(failed),
+        }
     }
 
     /// The ONLY way to git: every call gets the guard in front.
@@ -683,6 +709,7 @@ impl Git {
         if let Some(invalid) = validate_branch_name(name) {
             return Err(invalid.into());
         }
+        self.clear_unfinished(root);
         let branches = self.branches(root)?.all;
         let there = |full: &str| branches.iter().find(|b| b.full == full);
         let start = match new {
@@ -709,7 +736,7 @@ impl Git {
         let id = start.map(|start| self.commit_of(root, &start.full)).transpose()?;
 
         let entries = self.worktree_entries(root)?;
-        let path = self.free_worktree_dir(root, name, &entries);
+        let path = self.free_worktree_dir(root, name, &entries, watch)?;
         let args = match (new, start, &id) {
             (NewBranch::From { .. }, _, Some(id)) => {
                 vec!["worktree", "add", "-b", name, "--", &path, id]
@@ -733,7 +760,21 @@ impl Git {
         if let Some((why, last)) = failed {
             // git makes the worktree first, then runs a hook, and fails as that one does.
             let (Some(last), true) = (last, self.is_made(root, &path)) else {
-                self.take_back(root, &path, new, name, id.as_deref());
+                let full = format!("refs/heads/{name}");
+                let undo = match (new, id.as_deref()) {
+                    (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
+                    (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
+                    _ => Vec::new(),
+                };
+                let left = Unfinished {
+                    root: root.to_owned(),
+                    path: path.clone(),
+                    name: name.to_owned(),
+                    undo: undo.into_iter().map(str::to_owned).collect(),
+                };
+                if !self.take_back(&left, false) {
+                    lock(&self.unfinished).push(left);
+                }
                 return Err(why);
             };
             note = Some(format!("A hook of the repository failed: {last}"));
@@ -778,35 +819,60 @@ impl Git {
         entries.iter().any(|e| same_path(&e.path, path) && e.locked.is_none())
     }
 
-    /// Removes what [`Self::add_worktree`] left when it did not finish: the folder `path`, which was
-    /// not there before, and the new branch where it still stands at `id`. Not `branch -d` for one that
-    /// follows nothing: git goes by the branch checked out here then, which may be behind.
-    fn take_back(&self, root: &str, path: &str, new: &NewBranch, name: &str, id: Option<&str>) {
-        let entries = self.worktree_entries(root).unwrap_or_default();
-        if entries.iter().any(|e| same_path(&e.path, path)) {
-            // Twice: a git that was ended leaves the lock it works under.
-            let args = ["worktree", "remove", "--force", "--force", "--", path];
-            let _ = self.run(&Call::new(&args, root, &WRITE));
-            if self.is_here() {
-                remove_made(Path::new(path));
-            }
-        } else if self.is_here() {
-            // Only an empty one goes.
-            let _ = fs::remove_dir(path);
-        }
-        let full = format!("refs/heads/{name}");
-        let args = match (new, id) {
-            (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
-            (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
-            _ => return,
+    /// Removes what [`Self::add_worktree`] left when it did not finish: the folder, which was not
+    /// there before, and the new branch where it still stands at the commit it began with. Not
+    /// `branch -d` for one that follows nothing: git goes by the branch checked out here then, which
+    /// may be behind. `late`: only a worktree that git was still making, as one that was finished may
+    /// be in use by now. False when the server could not be asked.
+    fn take_back(&self, left: &Unfinished, late: bool) -> bool {
+        let Unfinished { root, path, name, undo } = left;
+        let entries = match self.worktree_entries(root) {
+            Ok(entries) => entries,
+            Err(_) if !self.is_here() => return false,
+            Err(_) => Vec::new(),
         };
-        let _ = self.run(&Call::new(&args, root, &WRITE));
+        match entries.iter().find(|e| same_path(&e.path, path)) {
+            Some(entry) if late && entry.locked.as_deref() != Some(IN_THE_MAKING) => return true,
+            Some(_) => {
+                // Twice: a git that was ended leaves the lock it works under.
+                let args = ["worktree", "remove", "--force", "--force", "--", path];
+                if self.run(&Call::new(&args, root, &WRITE)) == Err(Failed::Lost) {
+                    return false;
+                }
+                if self.is_here() {
+                    remove_made(Path::new(path));
+                }
+            }
+            None if self.is_here() => {
+                // Only an empty one goes.
+                let _ = fs::remove_dir(path);
+            }
+            None => {}
+        }
+        let elsewhere = |e: &Entry| !same_path(&e.path, path) && e.branch.as_ref() == Some(name);
+        if undo.is_empty() || entries.iter().any(elsewhere) {
+            return true;
+        }
+        let args: Vec<&str> = undo.iter().map(String::as_str).collect();
+        self.run(&Call::new(&args, root, &WRITE)) != Err(Failed::Lost)
+    }
+
+    /// Takes back what a lost connection kept in `root`'s repository, now that there may be one again.
+    fn clear_unfinished(&self, root: &str) {
+        let mut all = lock(&self.unfinished);
+        let (mut left, others): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut *all).into_iter().partition(|left| left.root == root);
+        *all = others;
+        drop(all);
+        left.retain(|left| !self.take_back(left, true));
+        lock(&self.unfinished).extend(left);
     }
 
     /// Every worktree of the repository. `panes` is (pane id, folder) for every pane in a repository,
     /// to tell which rows are in use ([`build_rows`]).
     pub fn list_worktrees(&self, root: &str, panes: &[(&str, &str)]) -> Result<Vec<Row>, String> {
         self.gate(root)?;
+        self.clear_unfinished(root);
         self.worktree_rows(root, panes).map(|(rows, _)| rows)
     }
 
@@ -926,7 +992,7 @@ impl Git {
             if here {
                 remove_made(Path::new(&plan.path));
             }
-            left = self.is_there(&plan.path);
+            left = self.is_there(&plan.path, None).unwrap_or(true);
         }
         if here {
             clear_folder_of(Path::new(&main), Path::new(&plan.path));
@@ -1079,8 +1145,14 @@ fn last_line(stderr: &str) -> Option<String> {
 impl Git {
     /// Where [`Self::add_worktree`] puts the worktree for `branch`, as the string git is handed: beside
     /// the main checkout, also when `root` is a worktree itself, and with a number where there is
-    /// something.
-    pub fn free_worktree_dir(&self, root: &str, branch: &str, entries: &[Entry]) -> String {
+    /// something. `Err`: the server did not say what is there.
+    pub fn free_worktree_dir(
+        &self,
+        root: &str,
+        branch: &str,
+        entries: &[Entry],
+        watch: &Watch,
+    ) -> Result<String, String> {
         let linked = entries.iter().skip(1).any(|e| same_path(&e.path, root));
         let main = if linked { entries[0].path.as_str() } else { root };
         let first = if self.is_here() {
@@ -1091,17 +1163,23 @@ impl Git {
         let is_separator = |c: char| c == '/' || (self.is_here() && std::path::is_separator(c));
         let (folder, name) = first.split_at(first.rfind(is_separator).map_or(0, |at| at + 1));
         let at = |name: &str| format!("{folder}{name}");
+        let failed = Cell::new(None);
         // One whose folder is gone is still git's.
         let taken = |name: &str| {
             let path = at(name);
             let there = if self.is_here() {
                 !is_network_path(&path) && fs::symlink_metadata(&path).is_ok()
             } else {
-                self.is_there(&path)
+                // No answer ends the search: with "taken" it would go on for ever.
+                self.is_there(&path, Some(watch)).unwrap_or_else(|why| {
+                    failed.set(Some(why));
+                    false
+                })
             };
-            there || entries.iter().any(|e| same_path(&e.path, &path))
+            there || failed.get().is_none() && entries.iter().any(|e| same_path(&e.path, &path))
         };
-        at(&free_folder(name, taken))
+        let free = at(&free_folder(name, taken));
+        failed.get().map_or(Ok(free), |why| Err(not_run(why)))
     }
 }
 
@@ -1126,7 +1204,7 @@ mod tests {
     use crate::changes::{self, BRANCH_MOVED, Changes};
     use crate::graph::Oid;
     use crate::history::{NoPage, Part};
-    use crate::operation::{Choice, Go, Kind, Operation};
+    use crate::operation::{Choice, Go, Kind, Operation, UNCHECKED};
     use crate::remote::{Apart, Overwrites, Pulled, Pushed, There};
     use crate::stash::Stash;
     use crate::status::RepoStatus;
@@ -1554,19 +1632,117 @@ mod tests {
     fn a_worktree_goes_beside_the_main_checkout_under_a_name_that_is_free() {
         let list = parse_list(WT_LIST);
         let (git, _) = make(&[], repo);
-        assert_eq!(git.free_worktree_dir("/repo", "feat", &list), beside("feat"));
+        let free = |root: &str, name: &str, list: &[Entry]| {
+            git.free_worktree_dir(root, name, list, &Watch::default()).unwrap()
+        };
+        assert_eq!(free("/repo", "feat", &list), beside("feat"));
         // From a worktree too, and never where git lists one, there or not.
-        assert_eq!(git.free_worktree_dir("/repo.worktrees/open", "feat", &list), beside("feat"));
-        assert_eq!(git.free_worktree_dir("/repo", "open", &list), beside("open-2"));
+        assert_eq!(free("/repo.worktrees/open", "feat", &list), beside("feat"));
+        assert_eq!(free("/repo", "open", &list), beside("open-2"));
         // A root git does not list as such (a submodule's) is its own main checkout.
         let other = worktree_path(Path::new("/app/lib"), "feat");
-        assert_eq!(Path::new(&git.free_worktree_dir("/app/lib", "feat", &list)), other);
+        assert_eq!(Path::new(&free("/app/lib", "feat", &list)), other);
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("app");
         fs::create_dir_all(tmp.path().join("app.worktrees/feat")).unwrap();
         fs::create_dir_all(tmp.path().join("app.worktrees/feat-2")).unwrap();
-        let path = git.free_worktree_dir(root.to_str().unwrap(), "feat", &[]);
+        let path = free(root.to_str().unwrap(), "feat", &[]);
         assert_eq!(Path::new(&path), tmp.path().join("app.worktrees").join("feat-3"));
+    }
+
+    /// [`make`] for a server's git, which trusts `/repo`.
+    fn make_far(
+        answer: impl Fn(&[&str], &str) -> Result<Output, Failed> + Send + Sync + 'static,
+    ) -> (Git, Calls) {
+        let (Git { run, .. }, calls) = make(&[], answer);
+        let git = Git::on_server(run, ServerTrust::open(None).on("me@box"), "p1");
+        assert!(git.trust_root("/repo"));
+        (git, calls)
+    }
+
+    /// Every folder counted as taken while nobody answered, so the search for a free one never ended.
+    #[test]
+    fn a_lost_connection_ends_the_search_for_a_free_folder() {
+        for failed in [Failed::Lost, Failed::TimedOut, Failed::Cancelled, Failed::Spawn] {
+            let (git, calls) = make_far(move |args, cwd| match args {
+                ["--version"] => Err(failed),
+                _ => worktrees(args, cwd),
+            });
+            let list = parse_list(WT_LIST);
+            let free = git.free_worktree_dir("/repo", "feat", &list, &Watch::default());
+            assert_eq!(free, Err(not_run(failed)));
+            assert_eq!(add_to(&git, "feat"), Err(not_run(failed)));
+            assert_eq!(only(&calls, "--version").len(), 2, "asked once each");
+            assert!(only(&calls, "worktree add").is_empty());
+        }
+    }
+
+    /// What a drop leaves on the server goes once it answers again, and nothing that is in use by then.
+    #[test]
+    fn a_worktree_that_lost_its_connection_is_taken_back_later() {
+        let path = "/repo.worktrees/feat";
+        let remove = format!("worktree remove --force --force -- {path}");
+        let back = format!("update-ref -d refs/heads/feat {ID}");
+        let half = format!("\nworktree {path}\nHEAD {ID}\nbranch refs/heads/feat\n");
+        let elsewhere = format!("\nworktree /else\nHEAD {ID}\nbranch refs/heads/feat\n");
+        let gone = [remove.as_str(), back.as_str()];
+        for (left, takes) in [
+            (format!("{half}locked initializing\n"), &gone[..]),
+            // The drop came before git had made it.
+            (String::new(), &gone[1..]),
+            // git went on there and finished, or somebody works with the branch.
+            (half.clone(), &[]),
+            (format!("{half}locked mine\n"), &[]),
+            (elsewhere, &[]),
+        ] {
+            let list = format!("{WT_LIST}{left}");
+            let down = Arc::new(Mutex::new(false));
+            let (line, added) = (down.clone(), Mutex::new(false));
+            let (git, calls) = make_far(move |args, cwd| match args {
+                ["worktree", "add", ..] => {
+                    *added.lock().unwrap() = true;
+                    *line.lock().unwrap() = true;
+                    Err(Failed::Lost)
+                }
+                _ if *line.lock().unwrap() => Err(Failed::Lost),
+                ["--version"] => Err(Failed::NoFolder),
+                ["worktree", "list", ..] if *added.lock().unwrap() => ok(&list),
+                _ => worktrees(args, cwd),
+            });
+            assert_eq!(add_to(&git, "feat"), Err("Connection lost".into()));
+            assert!(git.list_worktrees("/repo", &[]).is_err(), "still down");
+            *down.lock().unwrap() = false;
+            for _ in 0..2 {
+                git.list_worktrees("/repo", &[]).unwrap();
+            }
+            let took = [only(&calls, "worktree remove"), only(&calls, "update-ref")].concat();
+            assert_eq!(took, takes, "{left}");
+        }
+    }
+
+    /// A step whose end nobody saw is not over, and an operation nobody could ask about may be open.
+    #[test]
+    fn an_operation_a_server_does_not_tell_of_is_not_none() {
+        let rebasing = "interactive rebase in progress; onto 1234567\n\
+            Last command done (1 command done):\n";
+        let at = RepoAt { disk: Disk::Server("p1".into()), ..at_repo() };
+        let stepped = Arc::new(Mutex::new(false));
+        let done = stepped.clone();
+        let (git, calls) = make_far(move |args, cwd| match args {
+            ["rebase", ..] => {
+                *done.lock().unwrap() = true;
+                ok("")
+            }
+            [_, "status", "--long", ..] if *done.lock().unwrap() => Err(Failed::Lost),
+            [_, "status", "--long", ..] => ok(rebasing),
+            _ => worktrees(args, cwd),
+        });
+        let open = git.operation(&at).unwrap().unwrap();
+        assert_eq!(git.go(&at, &open, Go::On), Err(UNCHECKED.into()));
+        assert_eq!(only(&calls, "rebase").len(), 1);
+        let commit = git.commit(&at, "x", &Changes::default(), false, &Watch::default());
+        assert_eq!(commit, Err("Connection lost".into()));
+        assert_eq!(git.merge(&at, "main", FAR), Err("Connection lost".into()));
     }
 
     /// The guard and the gate hold on a server as they do here, and its paths have `/` on every system.
