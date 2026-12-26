@@ -741,7 +741,7 @@ impl BrowserPane {
             PageEvent::Ask(id, ..) if self.popup.is_some() => {
                 self.tell(vec![id], trunkr_core::page_asks::Answer::No);
             }
-            PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
+            PageEvent::Ask(id, ask, by_user) => self.on_ask(id, ask, by_user, window, cx),
             PageEvent::Found { at, of } => self.set_found(Some(Found { at, of }), cx),
             PageEvent::Finds => self.set_found(None, cx),
             PageEvent::Key(stroke) => self.key_from_page(&stroke, window, cx),
@@ -1533,8 +1533,11 @@ impl BrowserPane {
         let card = self.render_card(window, cx);
         // On top of the page: it gets none of the mouse meant for that.
         let under = self.covered || card.is_some() || self.rows.is_some();
-        // While a log-in is asked for, the engine has a blank page in the old one's place.
-        let login = matches!(self.asking.front(), Some(trunkr_core::page_asks::Ask::Login { .. }));
+        // While the page that loads asks for a log-in, the engine has a blank one in the old one's
+        // place.
+        let comes = self.popup.as_ref().map_or(&self.under_way, |popup| &popup.under_way);
+        let login = matches!(self.asking.front(), Some(trunkr_core::page_asks::Ask::Login { .. }))
+            && comes.is_some();
         let show = self.shows_page() && !login && (LIES_UNDER || !under);
         let device = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
@@ -2162,7 +2165,7 @@ mod tests {
         Ask::Permission { origin: page.clone(), page, kind: Permission::Camera }
     }
 
-    fn alert(text: &str) -> Ask {
+    pub(super) fn alert(text: &str) -> Ask {
         Ask::Dialog {
             origin: "http://localhost:5173".into(),
             kind: DialogKind::Alert,

@@ -1179,7 +1179,7 @@ fn asks_login(guard: &Rc<Guard>, request: &webkit2gtk::AuthenticationRequest) {
     });
     let Some(ask) = ask else { return request.cancel() };
     let request = request.clone();
-    guard.ask_user(ask, false, move |answer| {
+    guard.ask_user(ask, guard.is_coming(), move |answer| {
         let Answer::Login { user, password } = answer else { return request.cancel() };
         let given = Credential::new(&user, &password, CredentialPersistence::ForSession);
         let raw: *const webkit::WebKitCredential = given.to_glib_none().0;

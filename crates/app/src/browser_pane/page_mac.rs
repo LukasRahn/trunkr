@@ -1262,7 +1262,7 @@ define_class!(
                 return answer.call((Goes::CancelAuthenticationChallenge, null_mut()));
             };
             let answer = answer.copy();
-            ivars.guard.ask_user(ask, false, move |given| {
+            ivars.guard.ask_user(ask, ivars.guard.is_coming(), move |given| {
                 let Answer::Login { user, password } = given else {
                     return answer.call((Goes::CancelAuthenticationChallenge, null_mut()));
                 };

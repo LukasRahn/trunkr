@@ -47,8 +47,9 @@ pub enum PageEvent {
     WasFile,
     /// A move of the top frame to this host was refused; whether the user had clicked.
     Blocked(String, bool),
-    /// It asks the user something, and waits for [`Guard::answer`]. An [`Ask::Inward`] says
-    /// besides whether the user had clicked: one that did not is not asked twice.
+    /// It asks the user something, and waits for [`Guard::answer`]. Besides, whether that is on
+    /// the user's way: an [`Ask::Inward`] after a click, an [`Ask::Login`] for the page that
+    /// loads. One that is not is not asked twice.
     Ask(AskId, Ask, bool),
     /// The matches of [`super::page::Page::find`]: which one shows, from 1, of how many.
     Found { at: usize, of: usize },
@@ -301,6 +302,8 @@ pub struct Guard {
     blank: Cell<bool>,
     /// A page has shown.
     has_shown: Cell<bool>,
+    /// The page of the last load that began is not there yet.
+    coming: Cell<bool>,
     /// The page shown has started a file without a click ([`Guard::one_more_file`]).
     gave_file: Cell<bool>,
     /// It is closed, and there for its downloads alone ([`Loads::outlive`]).
@@ -324,6 +327,7 @@ impl Guard {
             by_user: Cell::new(false),
             blank: Cell::new(false),
             has_shown: Cell::new(false),
+            coming: Cell::new(false),
             gave_file: Cell::new(false),
             retired: Cell::new(false),
             popup: RefCell::default(),
@@ -349,6 +353,7 @@ impl Guard {
             by_user: Cell::new(false),
             blank: Cell::new(true),
             has_shown: Cell::new(false),
+            coming: Cell::new(false),
             gave_file: Cell::new(false),
             retired: Cell::new(false),
             popup: self.popup.clone(),
@@ -385,12 +390,12 @@ impl Guard {
     }
 
     /// Asks the user; `told` gets the answer, once: a no when nobody is there to ask.
-    pub fn ask_user(&self, ask: Ask, clicked: bool, told: impl FnOnce(Answer) + 'static) {
+    pub fn ask_user(&self, ask: Ask, by_user: bool, told: impl FnOnce(Answer) + 'static) {
         let id = AskId(self.asks.get());
         self.asks.set(id.0 + 1);
         self.waiting.borrow_mut().insert(id, Box::new(told));
         let heard = !self.retired.get();
-        if !heard || self.events.try_send(PageEvent::Ask(id, ask, clicked)).is_err() {
+        if !heard || self.events.try_send(PageEvent::Ask(id, ask, by_user)).is_err() {
             self.answer(id, Answer::No);
         }
     }
@@ -597,6 +602,7 @@ impl Guard {
     /// The load [`Guard::top`] let go on has begun, or goes on at another address.
     pub fn started(&self) {
         self.asked.set(false);
+        self.coming.set(true);
         self.send(PageEvent::Loading(self.under_way.borrow().clone()));
     }
 
@@ -605,10 +611,17 @@ impl Guard {
     pub fn committed(&self, shows: bool) {
         *self.page.borrow_mut() = self.under_way.borrow().clone();
         self.gave_file.set(false);
+        self.coming.set(false);
         if shows {
             self.has_shown.set(!self.blank.get());
             self.send(PageEvent::Commit);
         }
+    }
+
+    /// Whether a load has begun whose page is not there yet.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn is_coming(&self) -> bool {
+        self.coming.get()
     }
 
     /// The load under way.

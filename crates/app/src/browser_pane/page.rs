@@ -734,8 +734,8 @@ struct Load {
     certificate: Cell<Option<CertificateWhy>>,
     /// That certificate with its host, where the user may go past it.
     refused: RefCell<Option<trust::Shown>>,
-    /// The user is asked for a log-in. The runtime ends the load meanwhile and begins another with
-    /// the answer.
+    /// The user is asked for a log-in to its address. The runtime ends the load meanwhile and
+    /// begins another with the answer.
     asks_login: Cell<bool>,
     /// The origin the user has given a user and a password for, until a page comes: asked again,
     /// they were wrong.
@@ -751,6 +751,13 @@ impl Load {
         self.stopped.set(false);
         self.certificate.set(None);
         self.refused.take();
+    }
+
+    /// Whether `url` is asked for as its page, on its way to `goes_to`, and not by that page. No
+    /// request has the `#` of an address.
+    fn is_for(&self, url: &str, goes_to: &str) -> bool {
+        let bare = |url: &str| url.split('#').next().map(str::to_owned);
+        !self.shows.get() && bare(url) == bare(goes_to)
     }
 
     /// It is one of a file. Whether its end was told already, as something else: the runtime says
@@ -1101,6 +1108,18 @@ mod tests {
         forget_claude(folder.path()).join().expect("no panic");
         assert!(!old.exists() && kept.join("Network").join("Cookies").exists());
         forget_claude(folder.path()).join().expect("nothing to do");
+    }
+
+    /// Only the page that loads is asked for as one: what its script asks for later is not.
+    #[test]
+    fn a_request_is_the_loads_until_its_page_is_there() {
+        let load = Load::default();
+        load.begins(1);
+        let page = "https://shop.example/a?b=c#top";
+        assert!(load.is_for("https://shop.example/a?b=c", page) && load.is_for(page, page));
+        assert!(!load.is_for("https://shop.example/api", page));
+        load.shows.set(true);
+        assert!(!load.is_for("https://shop.example/a?b=c", page));
     }
 
     #[test]

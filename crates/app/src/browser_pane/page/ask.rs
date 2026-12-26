@@ -119,18 +119,25 @@ pub(super) fn logins(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>
     let handler = BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         unsafe {
-            let origin = origin_of(&text_of(|v| args.Uri(v))?);
-            if origin != origin_of(&judge.under_way()) {
+            let url = text_of(|v| args.Uri(v))?;
+            let (origin, goes_to) = (origin_of(&url), judge.under_way());
+            if origin != origin_of(&goes_to) {
                 return args.SetCancel(true);
             }
+            // Only then the load waits for the answer; a page's script can ask for one too.
+            let for_page = load.is_for(&url, &goes_to);
             let realm = realm_of(&text_of(|v| args.Challenge(v))?);
             let again = *load.signed_in.borrow() == origin;
             let ask = Ask::Login { origin: origin.clone(), realm, again };
             let deferral = args.GetDeferral()?;
             let load = load.clone();
-            load.asks_login.set(true);
-            judge.ask_user(ask, false, move |answer| {
-                load.asks_login.set(false);
+            if for_page {
+                load.asks_login.set(true);
+            }
+            judge.ask_user(ask, for_page, move |answer| {
+                if for_page {
+                    load.asks_login.set(false);
+                }
                 let given = match answer {
                     Answer::Login { user, password } => {
                         *load.signed_in.borrow_mut() = origin;

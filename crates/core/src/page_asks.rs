@@ -201,16 +201,25 @@ impl AskQueue {
     /// Those that waited too long, for a no.
     #[must_use]
     pub fn expired(&mut self, now: Instant) -> Vec<AskId> {
-        let late = |w: &Waiting| now.saturating_duration_since(w.since) >= ASK_FOR;
-        let (old, new) = self.waiting.drain(..).partition::<Vec<_>, _>(late);
-        self.waiting = new.into();
-        old.into_iter().flat_map(|w| w.ids).collect()
+        self.take(|w| now.saturating_duration_since(w.since) >= ASK_FOR)
+    }
+
+    /// Those of the `kind` the user has just said no to, for the same no.
+    #[must_use]
+    pub fn refused(&mut self, kind: impl Fn(&Ask) -> bool) -> Vec<AskId> {
+        self.take(|w| kind(&w.ask))
     }
 
     /// All of them, for a no: the page goes, or its pane.
     #[must_use]
     pub fn drain(&mut self) -> Vec<AskId> {
-        self.waiting.drain(..).flat_map(|w| w.ids).collect()
+        self.take(|_| true)
+    }
+
+    fn take(&mut self, goes: impl Fn(&Waiting) -> bool) -> Vec<AskId> {
+        let (gone, left) = self.waiting.drain(..).partition::<Vec<_>, _>(goes);
+        self.waiting = left.into();
+        gone.into_iter().flat_map(|w| w.ids).collect()
     }
 }
 
@@ -286,6 +295,20 @@ mod tests {
         assert!(queue.expired(now + Duration::from_secs(119)).is_empty());
         assert_eq!(queue.expired(now + ASK_FOR), [AskId(1)]);
         assert_eq!(queue.front(), Some(&camera("b.example")));
+    }
+
+    #[test]
+    fn one_no_is_for_all_of_its_kind() {
+        let (mut queue, now) = (AskQueue::default(), Instant::now());
+        let to = |n: u64| format!("http://localhost:3000/{n}");
+        for n in 1..4 {
+            let ask = Ask::Inward { from: "https://evil.example/".into(), to: to(n) };
+            assert_eq!(queue.push(AskId(n), ask, now), None);
+        }
+        assert_eq!(queue.push(AskId(4), camera("a.example"), now), None);
+        assert_eq!(queue.answered(), [AskId(1)]);
+        assert_eq!(queue.refused(|ask| matches!(ask, Ask::Inward { .. })), [2, 3].map(AskId));
+        assert_eq!(queue.front(), Some(&camera("a.example")));
     }
 
     #[test]
