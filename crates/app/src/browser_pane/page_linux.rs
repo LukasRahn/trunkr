@@ -50,6 +50,7 @@ use trunkr_core::browser_pane::{
     CertificateWhy, LoadError, NewWindow, Store, Zone, allowed_url, may_trust, new_window,
     request_allowed, webkit_rules,
 };
+use trunkr_core::held::HeldKeys;
 use trunkr_core::page_asks::{
     Answer, Ask, AskId, DialogKind, Permission, clean_line, clean_text, origin_of,
 };
@@ -536,23 +537,30 @@ impl Page {
                 false
             });
         }
-        let (tell, mark) = (guard.clone(), focused.clone());
+        let keys = Rc::new(RefCell::new(HeldKeys::default()));
+        let (tell, mark, down) = (guard.clone(), focused.clone(), keys.clone());
         window.connect_focus_out_event(move |_, _| {
+            down.borrow_mut().forget();
             if mark.replace(false) {
                 tell.send(PageEvent::Focus(false));
             }
             Propagation::Proceed
         });
         // The window hears of a key before the page in it.
-        let (tell, chords) = (guard.clone(), kit.chords.clone());
+        let (tell, chords, down) = (guard.clone(), kit.chords.clone(), keys.clone());
         window.connect_key_press_event(move |_, key| {
             let stroke = stroke_of(key);
+            // GTK does not say whether the key is held.
+            let held = down.borrow_mut().press(&stroke, None, trunkr_ui::mono_ms());
             if !chords.borrow().contains(&stroke) {
                 return Propagation::Proceed;
             }
-            // GTK does not say whether the key is held.
-            tell.send(PageEvent::Key(stroke, false));
+            tell.send(PageEvent::Key(stroke, held));
             Propagation::Stop
+        });
+        window.connect_key_release_event(move |_, _| {
+            keys.borrow_mut().release(trunkr_ui::mono_ms());
+            Propagation::Proceed
         });
         PAGES.with_borrow_mut(|pages| {
             pages.retain(|(view, ..)| view.upgrade().is_some());

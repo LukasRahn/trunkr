@@ -432,9 +432,6 @@ pub struct Workspace {
     hud: chord_hud::HudState,
     /// The conversations of the closed panes that can still come back.
     closed_talks: HashMap<PaneId, Thread>,
-    /// The key that was pressed last is held down, and what comes of it now is only its repeat: a
-    /// chord that closes or starts something acts once a press ([`Self::guard_docs`]).
-    key_held: bool,
     boot: Boot,
     /// Home's page, built once and shown again: what it holds lives across shows.
     home: Entity<home::Home>,
@@ -869,7 +866,6 @@ impl Workspace {
             applied: apply::Applied::of(cx),
             hud: Default::default(),
             closed_talks: HashMap::new(),
-            key_held: false,
             boot: Boot::Showing,
             home: {
                 let workspace = cx.weak_entity();
@@ -1084,7 +1080,6 @@ impl Workspace {
         cx.intercept_keystrokes(move |e, window, cx| {
             if window.window_handle() == main {
                 let _ = weak.update(cx, |this, cx| {
-                    this.key_held = e.is_held;
                     this.cat_key(cx);
                     this.hud_keystroke(&e.keystroke, window, cx)
                 });

@@ -727,8 +727,8 @@ impl Workspace {
             }))
         }
         fn once<A: Action>(d: Div, cx: &mut Context<Workspace>) -> Div {
-            d.capture_action(cx.listener(|this, _: &A, _, cx| {
-                if this.key_held {
+            d.capture_action(cx.listener(|_, _: &A, _, cx| {
+                if trunkr_ui::key_held(cx) {
                     cx.stop_propagation();
                 }
             }))

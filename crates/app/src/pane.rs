@@ -1674,7 +1674,8 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         // A key held down since before the pane had the keyboard types nothing here: the Enter that
         // went to the pane in Ctrl+K would answer what its agent asks.
-        if !event.is_held {
+        let held = event.is_held || trunkr_ui::key_held(cx);
+        if !held {
             self.pressed = Some(keystroke.key.clone());
         } else if self.pressed.as_ref() != Some(&keystroke.key) {
             return cx.stop_propagation();
@@ -1718,7 +1719,7 @@ impl TerminalView {
         // What the layout simply types comes as text instead (`replace_text_in_range`): the
         // system composes dead keys and runs the IME on that path. A held key repeats here, as
         // typed: macOS would turn holding it into its accent picker.
-        if !event.is_held && input::types_text(&key, self.terminal.app_cursor()) {
+        if !held && input::types_text(&key, self.terminal.app_cursor()) {
             return;
         }
         if let Some(bytes) = input::encode(&key, self.terminal.app_cursor()) {
@@ -2456,7 +2457,7 @@ impl Render for TerminalView {
             .aria_label("Terminal")
             .aria_value("")
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(trunkr_ui::TERMINAL_CONTEXT)
             // xterm's cursors: a hand on a link, the arrow while a program has the mouse, else
             // the text cursor.
             .map(|d| match (self.link.is_some(), program_has_mouse) {

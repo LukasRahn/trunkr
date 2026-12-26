@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Modifiers,
-    MouseButton, Pixels, Point, SharedString, TestAppContext, VisualTestContext, Window, actions,
-    div, point, prelude::*, px,
+    AnyView, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
+    Keystroke, Modifiers, MouseButton, Pixels, Point, SharedString, TestAppContext,
+    VisualTestContext, Window, actions, div, point, prelude::*, px,
 };
 use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Mode, Motion, Speed};
@@ -1172,6 +1172,57 @@ fn enter_in_a_text_area_leaves_a_composition_alone(cx: &mut TestAppContext) {
     fields[0].update_in(cx, |input, window, cx| input.unmark_text(window, cx));
     cx.simulate_keystrokes("enter");
     fields[0].read_with(cx, |input, _| assert_eq!(input.text().as_ref(), "\u{304b}\n"));
+}
+
+/// Enter pressed, or repeated while it is `held`.
+fn enter(held: bool, cx: &mut VisualTestContext) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+        is_held: held,
+        prefer_character_input: false,
+    });
+    frame(cx);
+}
+
+/// An Enter held down breaks lines in the text it was pressed in, and none in one it opened.
+#[gpui::test]
+fn a_held_enter_goes_on_only_in_the_text_it_began_in(cx: &mut TestAppContext) {
+    cx.update(trunkr_ui::init);
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        Fields((0..2).map(|_| cx.new(|cx| TextInput::new(true, "", cx))).collect())
+    });
+    let fields = root.read_with(cx, |root, _| root.0.clone());
+    let focus = |field: usize, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&fields[field].focus_handle(cx), cx));
+        frame(cx);
+    };
+    let lines = |field: usize, cx: &mut VisualTestContext| {
+        fields[field].read_with(cx, |input, _| input.text().matches('\n').count())
+    };
+    cx.update(|window, _| window.activate_window());
+    focus(0, cx);
+    [false, true, true].into_iter().for_each(|held| enter(held, cx));
+    assert_eq!(lines(0, cx), 3);
+    focus(1, cx);
+    enter(true, cx);
+    assert_eq!(lines(1, cx), 0, "a line break from a key pressed elsewhere");
+    enter(false, cx);
+    assert_eq!(lines(1, cx), 1);
+}
+
+/// Nor does it choose from a menu it opened.
+#[gpui::test]
+fn a_held_enter_chooses_nothing_in_the_menu_it_opened(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let chosen = Rc::new(Cell::new(0));
+    let count = chosen.clone();
+    enter(false, cx);
+    open_at(cx, UNDER, vec![MenuItem::item("First", move |_, _| count.set(count.get() + 1))]);
+    enter(true, cx);
+    assert_eq!(chosen.get(), 0);
+    assert!(cx.update(|_, cx| root.read(cx).overlay.read(cx).menu_open()), "it closed");
+    enter(false, cx);
+    assert_eq!(chosen.get(), 1);
 }
 
 /// Moving on from a field mid-composition leaves text there, not a mark that would hold its keys
