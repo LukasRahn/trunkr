@@ -115,8 +115,10 @@ impl Workspace {
     }
 
     /// Pane `id`'s status says its shell ended: what its agent said last no longer blinks, waits,
-    /// takes a reply or keeps its session. No agent's: the badge is the app's own.
-    fn mark_ended(&self, id: PaneId, label: &str, cx: &mut Context<Self>) {
+    /// takes a reply or keeps its session, and what it asked goes. No agent's: the badge is the
+    /// app's own.
+    fn mark_ended(&mut self, id: PaneId, label: &str, cx: &mut Context<Self>) {
+        self.asker_gone(id, cx);
         let Some(view) = self.panes.get(&id).map(|p| p.view.clone()) else { return };
         let info = PulseInfo { status: Status::Exited, label: label.into(), ..Default::default() };
         view.update(cx, |view, cx| view.set_status(info, cx));

@@ -319,6 +319,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.session_over(id, info, cx);
         self.limit_status(id, info, window, cx);
         self.agent_status(id, info, cx);
         self.follow_place(id, info, cx);
