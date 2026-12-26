@@ -324,11 +324,6 @@ impl Page {
         self.guard.frames_others()
     }
 
-    /// The address of the page shown, by what came: a script never changes its host.
-    pub fn committed(&self) -> String {
-        self.guard.page()
-    }
-
     /// The store it was made in: a page of another one needs another `Page`.
     pub fn store(&self) -> &Store {
         &self.store
@@ -482,6 +477,7 @@ impl Page {
             let _ = webview.CanGoForward(&mut forward);
             Some(PageState {
                 url: text(&|v| webview.Source(v)),
+                committed: self.guard.page(),
                 title: text(&|v| webview.DocumentTitle(v)),
                 can_back: back.as_bool(),
                 can_forward: forward.as_bool(),
