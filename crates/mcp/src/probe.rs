@@ -104,8 +104,9 @@ impl Asks<'_> {
         let keyed = !self.address.headers.is_empty();
         match fault {
             Fault::Unreached(_) => address_verdict(0),
-            Fault::Unauthorized { .. } | Fault::Refused { status: 403, .. } if keyed => {
-                Verdict::Refused
+            Fault::Unauthorized { .. } if keyed => Verdict::Refused(None),
+            Fault::Refused { status: 403, body } if keyed => {
+                Verdict::Refused(Some(forbidden(body)))
             }
             Fault::Unauthorized { .. } => Verdict::SignIn,
             Fault::Refused { status, .. } => address_verdict(*status),
@@ -113,6 +114,17 @@ impl Asks<'_> {
                 Verdict::Failed(one_line(&fault.line()))
             }
         }
+    }
+}
+
+/// Why a server that knows the key says no, for its row: its own words, where it has some.
+fn forbidden(body: &str) -> String {
+    let said = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let ways = ["/error/message", "/error_description", "/message", "/detail"];
+    let why = ways.iter().find_map(|way| said.pointer(way)?.as_str()).map(one_line);
+    match why.filter(|why| !why.is_empty()) {
+        Some(why) => format!("It refused: {why}"),
+        None => "Refused (HTTP 403)".into(),
     }
 }
 
@@ -177,6 +189,13 @@ mod tests {
         let said = |key, answer| tested(key, answer).0;
         assert_eq!(said(None, |_, reply| reply.status(401)), Verdict::SignIn);
         assert_eq!(said(Some("k"), |_, r| r.status(401)).line(), "Refuses the stored key");
+        let no = said(Some("k"), |_, r| r.status(403));
+        assert_eq!(no, Verdict::Refused(Some("Refused (HTTP 403)".into())));
+        assert_eq!(no.line(), "Refuses the stored key");
+        let why = said(Some("k"), |_, r| {
+            r.whole(403, "application/json", "", r#"{"message": "Not for\nthis app"}"#);
+        });
+        assert_eq!(why, Verdict::Refused(Some("It refused: Not for this app".into())));
         assert_eq!(said(None, |_, r| r.status(404)).line(), "Answers with an error (HTTP 404)");
         let page = said(None, |_, r| r.whole(200, "text/html", "", "<html>"));
         assert_eq!(page.line(), "Answers, but not as an MCP server");
