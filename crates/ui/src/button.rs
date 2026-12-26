@@ -249,7 +249,7 @@ pub fn pressable(
     radius: f32,
     on_press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
 ) -> Pressable {
-    Pressable { id: id.into(), el, radius, on_press: Rc::new(on_press) }
+    Pressable { id: id.into(), el, radius, focus: None, on_press: Rc::new(on_press) }
 }
 
 #[derive(IntoElement)]
@@ -257,25 +257,35 @@ pub struct Pressable {
     id: ElementId,
     el: Stateful<Div>,
     radius: f32,
+    focus: Option<FocusHandle>,
     on_press: Handler,
+}
+
+impl Pressable {
+    /// Its focus, for a view that gives it the keyboard; it must be a Tab stop. One of its own
+    /// otherwise.
+    pub fn focus_handle(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
 }
 
 impl RenderOnce for Pressable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        as_button(self.el, &self.id, self.radius, self.on_press, window, cx)
+        let focus = self.focus.unwrap_or_else(|| own_focus(&self.id, window, cx));
+        as_button(self.el, focus, self.radius, self.on_press, window, cx)
     }
 }
 
 /// See [`pressable`].
 pub(crate) fn as_button(
     el: Stateful<Div>,
-    id: &ElementId,
+    focus: FocusHandle,
     radius: f32,
     on_press: Handler,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let focus = own_focus(id, window, cx);
     let ringed = focus_visible(&focus, window);
     let (click, key) = (on_press.clone(), on_press);
     el.relative()

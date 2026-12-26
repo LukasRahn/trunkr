@@ -1444,6 +1444,51 @@ mod tests {
         assert_eq!(diff(&view, cx), Some(vec!["@Line 1".to_owned(), "+b".to_owned()]));
     }
 
+    /// Tab leads from the list to the message and on to the button under it: what one types after a
+    /// Tab is the message.
+    #[gpui::test]
+    fn a_commit_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        change(&view, cx, |ws, window, cx| {
+            let list = ws.git_panel.as_ref().unwrap().read(cx).focus();
+            window.focus(&list, cx);
+        });
+        draw(cx);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("Fix the cart");
+        draw(cx);
+        cx.simulate_keystrokes("tab enter");
+        draw(cx);
+        assert_eq!(git(shop, &["log", "-1", "--format=%s"]), "Fix the cart");
+    }
+
+    /// Tab in the branch list closes it and goes on from the branch's name: to the refresh, and then
+    /// to the menu beside it. Shift+Tab closes it too.
+    #[gpui::test]
+    fn tab_closes_the_branch_list_and_goes_on_from_its_name(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        let (_view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        for key in ["shift-tab", "tab"] {
+            click("git-branch", cx);
+            assert!(cx.debug_bounds("git-branches").is_some());
+            cx.simulate_keystrokes(key);
+            draw(cx);
+            assert!(cx.debug_bounds("git-branches").is_none(), "{key}");
+        }
+        assert!(cx.debug_bounds("menu-row-0").is_none());
+        cx.simulate_keystrokes("tab enter");
+        draw(cx);
+        assert!(cx.debug_bounds("menu-row-0").is_some(), "the menu beside the refresh");
+    }
+
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.
     #[gpui::test]
     fn a_branch_is_made_at_a_commit(cx: &mut TestAppContext) {
