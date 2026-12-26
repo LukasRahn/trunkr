@@ -11,9 +11,12 @@ pub const GAP: f32 = 2.0;
 pub const SEARCH_PILL: f32 = 210.0;
 pub const SEARCH_ICON: f32 = 28.0;
 
-/// A tab's chip: never narrower, so its name stays readable, and never wider.
+/// A tab's chip: never narrower, not even alone beside `+N` in the narrowest strip, and never wider.
 pub const CHIP_MIN: f32 = 72.0;
 pub const CHIP_MAX: f32 = 200.0;
+/// The room a chip needs for some letters of its name beside its icon and the ×: without it, chips
+/// fold.
+pub const CHIP_FIT: f32 = 96.0;
 /// The `+N` button.
 pub const MORE: f32 = 44.0;
 
@@ -27,10 +30,10 @@ pub fn search_pill(space: f32) -> bool {
     space + SEARCH_ICON >= SEARCH_PILL + SPACE_MIN
 }
 
-/// How many of `count` chips a strip `avail` wide shows: all of them while each keeps its least
-/// width, else as many as do beside the `+N` button.
+/// How many of `count` chips a strip `avail` wide shows: all of them while each has room for its
+/// name, else as many as do beside the `+N` button.
 pub fn chips(count: usize, avail: f32) -> usize {
-    let each = CHIP_MIN + GAP;
+    let each = CHIP_FIT + GAP;
     if count as f32 * each <= avail {
         return count;
     }
@@ -78,7 +81,7 @@ mod tests {
                 let more = if shown < count { MORE + GAP } else { 0.0 };
                 let used = shown as f32 * (CHIP_MIN + GAP) + more;
                 assert!(used <= avail, "{count} in {avail}: {used}");
-                let all = count as f32 * (CHIP_MIN + GAP) <= avail;
+                let all = count as f32 * (CHIP_FIT + GAP) <= avail;
                 assert_eq!(shown == count, all, "{count} in {avail}");
             }
         }

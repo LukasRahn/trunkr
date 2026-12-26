@@ -241,7 +241,7 @@ impl Home {
         }
         let title = title.child(div().flex_1()).child(right);
         // As wide as the grid, so the streak line ends where the weeks do.
-        let block = div().flex_none().w(px(weeks as f32 * (size + GAP) - GAP)).mb(px(22.0));
+        let block = div().flex_none().w(px(weeks as f32 * (size + GAP) - GAP)).mb(px(24.0));
         Some(block.child(title).child(months).child(grid))
     }
 
@@ -283,7 +283,7 @@ impl Home {
         let chip = div()
             .id("home-day-picked")
             .debug_selector(|| "home-day-picked".into())
-            .px(px(6.0))
+            .px(px(8.0))
             .rounded(trunkr_ui::rpx(4.0))
             .bg(hsla(t.button()))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))

@@ -15,13 +15,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Global, Task};
+use serde_json::Value;
+use trunkr_account::mcp_sign_in::store::SignIns;
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::agent_tools::{HELPER_VAR, Outcome, SOCK_VAR, TOKEN_VAR};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_import::{App as OtherApp, Group, Import};
 use trunkr_core::mcp_library::{
-    self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server, Spawn,
+    self as library, Access, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
+    Spawn,
 };
 use trunkr_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
 use trunkr_core::names;
@@ -31,6 +34,7 @@ use trunkr_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace
 use trunkr_update::updater::{Fetch, HttpFetch};
 
 use crate::agent_tools::ServerStart;
+use crate::mcp_sign_in;
 
 /// Where the list shown came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,9 +195,11 @@ pub fn ask_registry(url: String) -> async_channel::Receiver<Option<String>> {
     rx
 }
 
-/// The servers installed on this device.
+/// The servers installed on this device, each with whether it is signed in to here.
 pub fn servers(cx: &App) -> Vec<Server> {
-    library::servers(crate::config::settings(cx))
+    let mut servers = library::servers(crate::config::settings(cx));
+    mcp_sign_in::mark(mcp_sign_in::sign_ins(cx).as_deref(), &mut servers);
+    servers
 }
 
 /// `servers` in place of the installed ones, with who gets each, on the user's click: an agent
@@ -214,17 +220,23 @@ fn save(cx: &mut App, list: &[Server]) {
 /// `server` joins the installed ones; one of its id is replaced.
 pub fn add(cx: &mut App, mut server: Server) {
     server.at = Some(epoch_now_ms());
+    // One of its id from before is another server.
+    mcp_sign_in::forget(cx, &server.id);
     let mut list = servers(cx);
     list.retain(|s| s.id != server.id);
     list.push(server);
     save(cx, &list);
 }
 
-/// `server` in the place of the installed one of its id: an edit keeps its row where it was.
+/// `server` in the place of the installed one of its id: an edit keeps its row where it was. A
+/// sign-in stays only with the address it is for.
 pub fn replace(cx: &mut App, server: Server) {
     let mut list = servers(cx);
     if let Some(at) = list.iter().position(|s| s.id == server.id) {
         forget_test(cx, &server.id);
+        if list[at].line() != server.line() || !server.signs_in() {
+            mcp_sign_in::forget(cx, &server.id);
+        }
         list[at] = server;
         save(cx, &list);
     }
@@ -238,8 +250,9 @@ pub fn update(cx: &mut App, mut server: Server) {
     check(cx, &server);
 }
 
-/// Server `id` is gone, its stored keys with it.
+/// Server `id` is gone, its stored keys and its sign-in with it.
 pub fn remove(cx: &mut App, id: &str) {
+    mcp_sign_in::forget(cx, id);
     let mut list = servers(cx);
     list.retain(|s| s.id != id);
     forget_test(cx, id);
@@ -309,7 +322,7 @@ impl McpTests {
 }
 
 /// Hears for as long as the app lives how the servers start in the panes: one that did not says
-/// why on its row, until it starts again.
+/// why on its row, until it starts again; so does one that wants a sign-in.
 pub fn hear_starts(starts: async_channel::Receiver<ServerStart>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Ok((id, failed)) = starts.recv().await {
@@ -319,13 +332,13 @@ pub fn hear_starts(starts: async_channel::Receiver<ServerStart>, cx: &mut App) {
     .detach();
 }
 
-fn started(cx: &mut App, id: String, failed: Option<String>) {
+fn started(cx: &mut App, id: String, failed: Option<Verdict>) {
     // Most starts are good ones, and change nothing.
     let was = cx.try_global::<McpTests>().is_some_and(|tests| tests.failed.contains_key(&id));
     match failed {
         // It may have gone meanwhile.
         Some(why) if servers(cx).iter().any(|s| s.id == id) => {
-            cx.default_global::<McpTests>().failed.insert(id, Some(Verdict::Failed(why)));
+            cx.default_global::<McpTests>().failed.insert(id, Some(why));
         }
         None if was => drop(cx.global_mut::<McpTests>().failed.remove(&id)),
         _ => {}
@@ -348,15 +361,21 @@ pub fn locked(cx: &App) -> Task<HashSet<String>> {
     let open = opener(cx);
     cx.background_executor().spawn(async move {
         let keyed = servers.into_iter().filter(|s| !s.secrets().is_empty());
-        let shut = keyed.filter(|s| told(s, &open).is_error);
+        let without = |_: &Server, _: Option<&str>| Access::Without;
+        let shut = keyed.filter(|s| told(s, &library::spawn_args(&s.id), &open, without).is_error);
         shut.map(|s| s.id).collect()
     })
 }
 
-/// What a helper that asks for `server` is told, switched off or for some projects alone too.
-fn told(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Outcome {
+/// What a helper that asks `args` for `server` is told, switched off or for some projects alone too.
+fn told(
+    server: &Server,
+    args: &Value,
+    open: &dyn Fn(&str) -> Option<String>,
+    access: impl Fn(&Server, Option<&str>) -> Access,
+) -> Outcome {
     let live = Server { on: true, scope: Scope::default(), ..server.clone() };
-    library::spawn_reply(&[live], &[], &library::spawn_args(&server.id), open)
+    library::spawn_reply(&[live], &[], args, open, access)
 }
 
 /// The test after an install or an edit, so that its row says at once whether it works. A test's
@@ -382,19 +401,24 @@ pub fn ask_addresses(cx: &mut App) {
 }
 
 /// The user's Test on `server`: it is started, or spoken to at its address, as an agent's helper
-/// would do it, and asked for its tools, on a thread of its own, and the row says what came of it. One test of a server at
-/// a time.
+/// would do it, and asked for its tools, on a thread of its own, and the row says what came of it.
+/// One test of a server at a time.
 pub fn test(cx: &mut App, server: &Server) {
-    let open = opener(cx);
+    let (open, sign_ins) = (opener(cx), mcp_sign_in::sign_ins(cx));
     let server = server.clone();
     test_with(cx, &server.id.clone(), move || match &server.run {
-        Run::Url { url, .. } => test_address(url, &server, &open),
+        Run::Url { url, .. } => test_address(url, &server, &open, sign_ins.as_deref()),
         Run::Program { .. } => test_program(&server, &open),
     });
 }
 
+/// What server `id`'s row says from now on, without a test.
+pub fn found(cx: &mut App, id: &str, verdict: Verdict) {
+    cx.default_global::<McpTests>().results.insert(id.to_owned(), Some(verdict));
+}
+
 /// Server `id` is another one now, or gone: what its tests said, or are about to, is not of it.
-fn forget_test(cx: &mut App, id: &str) {
+pub fn forget_test(cx: &mut App, id: &str) {
     if cx.has_global::<McpTests>() {
         let tests = cx.global_mut::<McpTests>();
         tests.results.remove(id);
@@ -439,21 +463,54 @@ pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 
 const ADDRESS_WAIT: Duration = Duration::from_secs(10);
 const ADDRESSES_AT_ONCE: usize = 4;
 
-/// An address's test: asked for its tools with its opened keys, as the helper would send them.
-fn test_address(url: &str, server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
-    let told = told(server, open);
-    let address = match library::parse_spawn(&told.text).filter(|_| !told.is_error) {
-        Some(Spawn::Http { url, headers, until }) => Address { url, headers, until },
-        // An agent speaks to it itself.
-        Some(Spawn::Nothing) => Address { url: url.to_owned(), headers: Vec::new(), until: None },
-        Some(Spawn::SignIn(_)) => return Verdict::SignIn,
-        _ => return Verdict::Failed(probe::one_line(&told.text)),
+/// An address's test: asked for its tools with its opened keys and its sign-in's token, as the helper
+/// would send them. A token it refuses is renewed once, as the helper does it too; after that the
+/// user has to sign in.
+fn test_address(
+    url: &str,
+    server: &Server,
+    open: &dyn Fn(&str) -> Option<String>,
+    sign_ins: Option<&SignIns>,
+) -> Verdict {
+    let address = |args: &Value| {
+        let access =
+            |server: &Server, refused: Option<&str>| mcp_sign_in::access(sign_ins, server, refused);
+        let told = told(server, args, open, access);
+        match library::parse_spawn(&told.text).filter(|_| !told.is_error) {
+            Some(Spawn::Http { url, headers, until }) => Ok(Address { url, headers, until }),
+            // An agent speaks to it itself.
+            Some(Spawn::Nothing) => {
+                Ok(Address { url: url.to_owned(), headers: Vec::new(), until: None })
+            }
+            Some(Spawn::SignIn(_)) => Err(Verdict::SignIn),
+            _ => Err(Verdict::Failed(probe::one_line(&told.text))),
+        }
     };
+    let first = match address(&library::spawn_args(&server.id)) {
+        Ok(first) => first,
+        Err(verdict) => return verdict,
+    };
+    let verdict = test_at(&first);
+    let signed = server.signs_in() && sign_ins.is_some_and(|all| all.has(&server.id));
+    if !signed || verdict != Verdict::Refused {
+        return verdict;
+    }
+    match address(&library::spawn_args_refused(&server.id, &first.headers)) {
+        Ok(next) => match test_at(&next) {
+            Verdict::Refused => Verdict::SignIn,
+            verdict => verdict,
+        },
+        Err(verdict) => verdict,
+    }
+}
+
+/// Asks the server at `address`, [`ADDRESSES_AT_ONCE`] at a time.
+fn test_at(address: &Address) -> Verdict {
     type Slots = (async_channel::Sender<()>, async_channel::Receiver<()>);
     static SLOTS: LazyLock<Slots> = LazyLock::new(|| async_channel::bounded(ADDRESSES_AT_ONCE));
     let (taken, free) = &*SLOTS;
     let _ = taken.send_blocking(());
-    let verdict = trunkr_mcp::probe::test(&address, ADDRESS_WAIT);
+    let verdict = trunkr_mcp::probe::test(address, ADDRESS_WAIT);
     let _ = free.try_recv();
     verdict
 }
@@ -462,7 +519,8 @@ fn test_address(url: &str, server: &Server, open: &dyn Fn(&str) -> Option<String
 /// `tools/list` on its stdio, and ended with everything it started. Bounded by [`PROBE_SECS`].
 fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
     // Switched off or for some projects alone, it is tested all the same.
-    let told = told(server, open);
+    let without = |_: &Server, _: Option<&str>| Access::Without;
+    let told = told(server, &library::spawn_args(&server.id), open, without);
     let Some(Spawn::Program { command, args, env }) =
         library::parse_spawn(&told.text).filter(|_| !told.is_error)
     else {
@@ -647,6 +705,7 @@ mod tests {
             catalog: None,
             at: None,
             scope: Default::default(),
+            signed_in: false,
         }
     }
 

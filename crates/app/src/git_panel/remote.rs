@@ -9,6 +9,7 @@ use gpui::{Context, Div, Render, Window, div, point, prelude::*, px};
 use trunkr_core::chrome::tokens;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
+use trunkr_git::changes::BRANCH_MOVED;
 use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step, There};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
@@ -19,7 +20,7 @@ use trunkr_ui::{
 
 use super::changes::Later;
 use super::{GitPanel, Job, Open, Shows};
-use crate::workspace::{Message, git_on, say};
+use crate::workspace::{Message, say};
 
 /// A detached HEAD, or a branch nothing was committed on yet.
 const NO_BRANCH: &str = "No branch with commits here";
@@ -334,6 +335,9 @@ impl GitPanel {
             MenuItem::item(label, move |window, cx| {
                 let (branch, from) = (branch.clone(), from.clone());
                 let _ = this.update(cx, |this, cx| {
+                    if !this.still_at(&at, window, cx) {
+                        return;
+                    }
                     this.past_agent(&at, what, yes, window, cx, move |this, window, cx| {
                         this.join(how, branch, from, window, cx)
                     })
@@ -347,7 +351,11 @@ impl GitPanel {
         let rebase = if open.has_changes() { rebase.disabled().tip(NOT_CLEAN) } else { rebase };
         let this = cx.weak_entity();
         let force = MenuItem::item("Force push\u{2026}", move |window, cx| {
-            let _ = this.update(cx, |this, cx| this.ask_force(Shows::Next, window, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.still_at(&at, window, cx) {
+                    this.ask_force(Shows::Next, window, cx)
+                }
+            });
         });
         vec![merge, rebase, MenuItem::Separator, force]
     }
@@ -389,12 +397,25 @@ impl GitPanel {
         shows: Shows,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
-        let Some(branch) = &standing.branch else { return Vec::new() };
+        let (Some(at), Some(branch)) = (self.checkout(), &standing.branch) else {
+            return Vec::new();
+        };
         let item = |remote: &String| {
             let (this, to) = (cx.weak_entity(), There::new(remote, branch));
+            let (at, branch) = (at.clone(), branch.clone());
             MenuItem::item(visible_name(remote), move |window, cx| {
                 let to = to.clone();
-                let _ = this.update(cx, |this, cx| this.push_to(to, true, shows, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if !this.still_at(&at, window, cx) {
+                        return;
+                    }
+                    // Another one would go there under this one's name.
+                    let now = this.open().and_then(|open| open.standing.branch.as_ref());
+                    if now != Some(&branch) {
+                        return this.tell(Err(BRANCH_MOVED), window, cx);
+                    }
+                    this.push_to(to, true, shows, window, cx)
+                });
             })
         };
         standing.remotes.iter().map(item).collect()
@@ -449,43 +470,38 @@ impl GitPanel {
             return self.tell(Err(why), window, cx);
         }
         let (Some(branch), Some(to)) = (standing.branch, standing.target) else { return };
-        let (git, epoch) = (git_on(&at.disk, cx), self.epoch);
-        let lost = {
+        let (watch, epoch) = (Watch::default(), self.epoch);
+        // Over the network where nothing here says which branch is the remote's default.
+        let job = Job::watched(Shows::Late, "Looking\u{2026}", &watch);
+        let work = {
             let (branch, to) = (branch.clone(), to.clone());
-            cx.background_executor().spawn(async move { git.overwrites(&at, &branch, &to) })
+            move |git: &Git, at: &RepoAt| git.overwrites(at, &branch, &to, &watch)
         };
-        cx.spawn_in(window, async move |this, cx| {
-            let lost = lost.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.epoch != epoch {
-                    return;
-                }
-                let lost = match lost {
-                    Ok(lost) => lost,
-                    Err(why) => {
-                        this.failed("Force push", why, true, window, cx);
-                        return cx.notify();
+        self.run(at, job, window, cx, work, move |this, lost, _, window, cx| {
+            if this.epoch != epoch {
+                return;
+            }
+            let lost = match lost {
+                Ok(lost) => lost,
+                Err(why) => return this.failed("Force push", why, true, window, cx),
+            };
+            let choices = vec![
+                Choice::new("Cancel", ChoiceKind::Normal, false),
+                Choice::new("Overwrite", ChoiceKind::Danger, true),
+            ];
+            let title = format!("Overwrite {}?", visible_name(to.shown()));
+            let mut ask = DialogOptions::new(title, choices);
+            ask.body = Some(lost_line(lost.commits).into());
+            ask.content = Some(cx.new(|_| Lost(lost.clone())).into());
+            let (this, upstream) = (cx.weak_entity(), standing.set_upstream);
+            open_dialog(window, cx, ask, move |yes, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if yes && this.epoch == epoch {
+                        this.force_push(branch, to, upstream, lost, shows, window, cx);
                     }
-                };
-                let choices = vec![
-                    Choice::new("Cancel", ChoiceKind::Normal, false),
-                    Choice::new("Overwrite", ChoiceKind::Danger, true),
-                ];
-                let title = format!("Overwrite {}?", visible_name(to.shown()));
-                let mut ask = DialogOptions::new(title, choices);
-                ask.body = Some(lost_line(lost.commits).into());
-                ask.content = Some(cx.new(|_| Lost(lost.clone())).into());
-                let (this, upstream) = (cx.weak_entity(), standing.set_upstream);
-                open_dialog(window, cx, ask, move |yes, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        if yes && this.epoch == epoch {
-                            this.force_push(branch, to, upstream, lost, shows, window, cx);
-                        }
-                    });
                 });
             });
-        })
-        .detach();
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

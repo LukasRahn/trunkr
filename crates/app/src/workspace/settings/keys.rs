@@ -327,7 +327,7 @@ fn edit_settings(cx: &mut App, edit: impl FnOnce(&mut Map<String, Value>)) {
 /// A key of a shortcut; a rebound one has a brighter line.
 fn key_cap(token: &str, overridden: bool, t: &ChromeTheme) -> Div {
     div()
-        .px(px(6.0))
+        .px(px(8.0))
         .py(px(1.0))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
         .bg(hsla(t.bg_active))

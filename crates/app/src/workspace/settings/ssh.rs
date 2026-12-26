@@ -30,14 +30,15 @@ use trunkr_core::ssh_form::{
 use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
-    Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, MenuItem,
-    Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate, chrome, confirm, cut_text,
-    flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
+    Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
+    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate,
+    chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
 };
 
 use super::rows::{add_row, hash};
 use super::{SettingsPanel, card, heading, more, note_row, row_box};
 use crate::config::data_dir;
+use crate::icons::{self, icon};
 use crate::workspace::OpenSsh;
 use crate::workspace::Workspace;
 use crate::workspace::saved::new_id;
@@ -688,7 +689,7 @@ fn labelled(
         .mb(px(12.0))
         .child(
             div()
-                .mb(px(6.0))
+                .mb(px(8.0))
                 .flex()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
@@ -724,8 +725,8 @@ impl Render for ProfileForm {
             .id("ssh-prof-more")
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .mb(px(10.0))
+            .gap(px(8.0))
+            .mb(px(12.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .font_weight(FontWeight::SEMIBOLD)
@@ -734,7 +735,11 @@ impl Render for ProfileForm {
                 this.more = !this.more;
                 cx.notify();
             }))
-            .child(if self.more { "\u{25be}" } else { "\u{25b8}" })
+            .hover(|s| s.text_color(hsla(t.text)))
+            .child(
+                icon(if self.more { icons::CHEVRON } else { icons::RIGHT }, 14.0)
+                    .text_color(hsla(t.text_faint)),
+            )
             .child("More options")
             .when(count > 0, |d| d.child(format!("\u{b7} {count} set")));
         let key = self.identity_file.clone();
@@ -753,17 +758,13 @@ impl Render for ProfileForm {
                 })
             }))
             .when(key.is_some(), |d| {
-                d.child(
-                    div()
-                        .id("ssh-prof-key-clear")
-                        .cursor_pointer()
-                        .text_color(hsla(t.text_faint))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.identity_file = None;
-                            cx.notify();
-                        }))
-                        .child("\u{2715}"),
-                )
+                let clear = IconButton::close("ssh-prof-key-clear", IconKind::Nav).on_press(
+                    cx.listener(|this, _: &Pressed, _, cx| {
+                        this.identity_file = None;
+                        cx.notify();
+                    }),
+                );
+                d.child(Tip::new("ssh-prof-key-clear-tip", "Use no key file", clear))
             });
         let key_gone = (self.key_missing && key.is_some()).then(|| {
             Tip::new(
@@ -772,7 +773,7 @@ impl Render for ProfileForm {
                  key, ssh-agent or password). Choose a key to use one on this device only; the \
                  profile keeps the path for your other devices.",
                 div()
-                    .mt(px(6.0))
+                    .mt(px(8.0))
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.warning))
                     .child("Key not on this device"),
@@ -780,7 +781,7 @@ impl Render for ProfileForm {
         });
         let key_desc = div()
             .debug_selector(|| "ssh-prof-key-note".into())
-            .mt(px(6.0))
+            .mt(px(8.0))
             .flex()
             .items_center()
             .text_size(px(tokens::UI_FONT_XS))
@@ -812,7 +813,7 @@ impl Render for ProfileForm {
             .child(
                 div()
                     .mb(px(12.0))
-                    .child(div().mb(px(6.0)).child(options_label))
+                    .child(div().mb(px(8.0)).child(options_label))
                     .child(self.options.clone()),
             )
             .child(check(
@@ -858,7 +859,7 @@ impl Render for FormError {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let form = self.0.read(cx);
-        let line = div().min_h(px(18.0)).mt(px(4.0)).mb(px(10.0)).text_size(px(tokens::UI_FONT_SM));
+        let line = div().min_h(px(18.0)).mt(px(4.0)).mb(px(12.0)).text_size(px(tokens::UI_FONT_SM));
         // A refusal first; else what the last Test came to (#706), on one line.
         let test = form.test_line(cx).cloned();
         if form.error.is_some() || test.is_none() {
@@ -978,7 +979,7 @@ impl GroupForm {
 impl Render for GroupForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let mut chips = div().flex().flex_wrap().gap(px(6.0)).mb(px(8.0));
+        let mut chips = div().flex().flex_wrap().gap(px(8.0)).mb(px(8.0));
         if self.profiles.is_empty() {
             chips = chips.child(
                 div()
@@ -1000,9 +1001,9 @@ impl Render for GroupForm {
                 .id(("ssh-grp-pick", hash(&id)))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .max_w(px(200.0))
-                .px(px(10.0))
+                .px(px(12.0))
                 .h(px(28.0))
                 .rounded(trunkr_ui::rpx(14.0))
                 .border_1()
@@ -1046,7 +1047,7 @@ impl Render for GroupForm {
             .child(labelled("Name", false, self.name.clone(), &t))
             .child(
                 div()
-                    .mb(px(6.0))
+                    .mb(px(8.0))
                     .flex()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_dim))
@@ -1068,7 +1069,7 @@ impl Render for GroupForm {
             .child(
                 div()
                     .min_h(px(18.0))
-                    .mb(px(10.0))
+                    .mb(px(12.0))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.danger))
                     .when(!message.is_empty(), |d| d.child(message)),

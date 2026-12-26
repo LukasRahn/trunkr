@@ -16,7 +16,8 @@ use crate::service::THERE;
 
 /// The most notes that are kept, of all folders.
 pub const MAX_NOTES: usize = 500;
-/// The most characters a note has.
+/// The most characters of a note that is saved or sent. A longer one stays whole until it is
+/// shortened: nothing cuts what the user wrote.
 pub const MAX_TEXT: usize = 2_000;
 /// So long a sent note is kept, in milliseconds.
 const KEPT: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -30,6 +31,10 @@ const MAX_QUOTED: usize = 400;
 const FULL: &str = "500 notes at most. Clear some first";
 
 impl Note {
+    pub fn is_too_long(&self) -> bool {
+        self.text.chars().count() > MAX_TEXT
+    }
+
     /// Whether it is of the checkout `root`. A server tells upper and lower case apart, whatever this
     /// device does.
     fn is_of(&self, root: &str) -> bool {
@@ -327,7 +332,7 @@ fn parse_note(value: &Value) -> Option<Note> {
         path: text("path")?,
         commit: text("commit").map(|id| InCommit { id, parent: text("parent") }),
         lines,
-        text: text("text")?.chars().take(MAX_TEXT).collect(),
+        text: text("text")?,
         sent_at: value["sentAt"].as_u64(),
     })
 }
@@ -361,6 +366,17 @@ mod tests {
         assert_eq!(Lines::pick(&rows, 0, 3), None);
         assert_eq!(Lines::pick(&rows, 99, 3), None);
         assert_eq!(Lines::pick(&rows, 2, 2).unwrap().quote, ["let sent = post(body);"]);
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_is_kept_whole() {
+        let lines = Lines::pick(&diff_lines(DIFF), 3, 4).unwrap();
+        let text = "\u{e4}".repeat(MAX_TEXT + 40);
+        let mut notes = Notes::default();
+        let id = notes.add(note("a.rs", lines, &text), 1).unwrap();
+        let read = Notes::parse(&notes.to_json()).unwrap();
+        let note = read.get(id).unwrap();
+        assert_eq!((note.text == text, note.is_too_long()), (true, true));
     }
 
     #[test]

@@ -528,6 +528,20 @@ function takeQueuedPrompt() {
   return null
 }
 
+// ---- the pane's own session ---------------------------------------------------------------------
+// A `claude` that the agent starts (a tool's `claude -p`, a Stop hook, one in the background)
+// inherits this folder and runs this same hook. The app keeps the id of the session its pane is in
+// beside the queue (queue.rs), and only that one takes a prompt or says that the session began or
+// ended. No file: the app has not heard of a session yet, or is one that writes none.
+const SESSION_FILE = 'session-id'
+
+function isPanesSession(payload) {
+  if (!PANE.queue) return true
+  let id = ''
+  try { id = fs.readFileSync(path.join(PANE.queue, SESSION_FILE), 'utf8').trim() } catch { /* none */ }
+  return !id || id === payload.session_id
+}
+
 // ---- session start, on disk --------------------------------------------------------------------
 // Claude Code runs the SessionStart hooks BEFORE its screen is up, and then never writes this
 // hook's terminalSequence: measured on 2.1.294 (2026-10-08) in a pane-like terminal, the hook ran
@@ -728,12 +742,13 @@ function main() {
   attachMentions(event, payload, state)
   attachUsage(state)
   const out = { suppressOutput: true, terminalSequence: buildSequence(state) }
-  trackSession(event, state)
+  const own = isPanesSession(payload)
+  if (own) trackSession(event, state)
 
   // A queued follow-up turns this Stop into a continuation. Only on the FINAL stop (no subagent
   // still running): an intermediate Stop is a turn boundary inside ongoing work, and consuming a
   // prompt there would hand Claude the next task while it is still busy with this one.
-  if (event === 'stop' && liveSubs === 0 && !failed) {
+  if (event === 'stop' && liveSubs === 0 && !failed && own) {
     attachQueuedPrompt(out)
     // Claude goes on with the queued prompt: report it as its prompt would be, not Done.
     if (out.decision === 'block') {

@@ -22,7 +22,11 @@ ring = "0.17"
 serde_json = "1"
 # HTTPS with the system's certificate store and its proxy.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+# The addresses of an MCP server's sign-in.
+url = "2"
 
 [dev-dependencies]
 trunkr_secrets = { path = "../secrets", features = ["test-support"] }
 tempfile = "3"
+# A made-up server on this computer.
+trunkr_mcp = { path = "../mcp", features = ["test-support"] }

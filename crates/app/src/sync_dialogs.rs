@@ -301,7 +301,7 @@ impl Render for UnlockContent {
         div()
             .flex()
             .flex_col()
-            .child(div().flex().mb(px(10.0)).child(kinds))
+            .child(div().flex().mb(px(12.0)).child(kinds))
             .child(div().mb(px(8.0)).child(self.field().clone()))
     }
 }

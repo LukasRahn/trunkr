@@ -205,6 +205,23 @@ test('a Stop that hands Claude a queued prompt reports Thinking, and its own Sto
   assert.match(done.dur, /^\d+s$/, 'the queued prompt is timed as a turn of its own')
 })
 
+test('a claude the agent started takes no prompt of its pane, and says nothing of its session', (t) => {
+  const pane = hookPane(t)
+  const start = path.join(pane.queue, 'session-started.json')
+  // As queue.rs writes it, once the app heard of the session.
+  fs.writeFileSync(path.join(pane.queue, 'session-id'), 'sid-1')
+  fs.writeFileSync(path.join(pane.queue, '0000000001-aaa111.txt'), 'next')
+  pane.event('start')
+  assert.match(fs.readFileSync(start, 'utf8'), /"sid":"sid-1"/)
+  for (const name of ['start', 'stop', 'end']) {
+    assert.equal(pane.event(name, { session_id: 'nested' }).out.decision, undefined, name)
+  }
+  assert.match(fs.readFileSync(start, 'utf8'), /"sid":"sid-1"/, 'its start still stands')
+  assert.match(pane.event('stop').out.reason, /next$/, "the pane's own agent gets it")
+  pane.event('end')
+  assert.equal(fs.existsSync(start), false)
+})
+
 test('an exception on a later tick is swallowed, not printed', (t) => {
   const dir = tmp(t)
   // Thrown after main() returned and before stdout drained: no try/catch in the hook can see it.

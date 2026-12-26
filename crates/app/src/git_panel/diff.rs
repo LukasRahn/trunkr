@@ -8,7 +8,8 @@
 //! is moved sideways, the numbers stay.
 //!
 //! The gutter takes the notes ([`super::notes`]): a press on a line, or a drag over several, opens the
-//! card one is written in, and a noted line has a dot.
+//! card one is written in, and a noted line has a dot. A drag over the text marks it, to be copied
+//! ([`super::marked`]).
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -35,6 +36,7 @@ use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, chrome, cut_text, hsl
 
 use super::changes::{Group, why_not_open};
 use super::history::Picked;
+use super::marked::{Marked, with_mark};
 use super::notes::{self, Noted};
 use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
@@ -46,14 +48,15 @@ actions!(
     git_diff,
     [
         CloseDiff, PrevFile, NextFile, PrevHunk, NextHunk, LineUp, LineDown, PageUp, PageDown,
-        ToStart, ToEnd, MoveLeft, MoveRight,
+        ToStart, ToEnd, MoveLeft, MoveRight, CopyMarked, MarkAll,
     ]
 );
 
 const CONTEXT: &str = "GitDiff";
 
 /// Esc goes back to the panes, Alt+Left and Alt+Right to the file before and after, Shift+F7 and F7
-/// to the change before and after; the rest scrolls. Bound with the app's own keys (`bind_all_keys`).
+/// to the change before and after, Ctrl+C copies what is marked; the rest scrolls. Bound with the
+/// app's own keys (`bind_all_keys`).
 pub(super) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     vec![
@@ -70,6 +73,8 @@ pub(super) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", ToEnd, c),
         KeyBinding::new("left", MoveLeft, c),
         KeyBinding::new("right", MoveRight, c),
+        KeyBinding::new("secondary-c", CopyMarked, c),
+        KeyBinding::new("secondary-a", MarkAll, c),
     ]
 }
 
@@ -203,7 +208,7 @@ pub(super) enum DiffOut {
 pub(super) struct Sheet {
     pub(super) diff: FileDiff,
     /// As `diff.rows`.
-    lines: Vec<Line>,
+    pub(super) lines: Vec<Line>,
     /// The rows the changes begin at.
     hunks: Vec<usize>,
     added: usize,
@@ -214,8 +219,8 @@ pub(super) struct Sheet {
     digits: (usize, usize),
 }
 
-struct Line {
-    text: SharedString,
+pub(super) struct Line {
+    pub(super) text: SharedString,
     /// In bytes of `text`.
     tokens: Vec<Token>,
     /// It ends in a carriage return, and that is a part of the change.
@@ -382,6 +387,7 @@ pub(super) struct DiffDoc {
     place: Place,
     pub(super) sheet: Option<Arc<Sheet>>,
     pub(super) noted: Noted,
+    pub(super) marked: Option<Marked>,
     /// Why the last read failed. What was read before that stays on screen.
     failed: Option<String>,
     /// Counts the files shown: an answer about an earlier one is dropped.
@@ -397,7 +403,7 @@ pub(super) struct DiffDoc {
     /// The change stepped to last.
     cursor: Option<usize>,
     /// How far the text is moved to the left.
-    x: Pixels,
+    pub(super) x: Pixels,
     /// Where the head and the rows were painted last.
     head_at: Rc<Cell<Bounds<Pixels>>>,
     pub(super) rows_at: Rc<Cell<Bounds<Pixels>>>,
@@ -415,6 +421,7 @@ impl DiffDoc {
             place: Place::default(),
             sheet: None,
             noted: Noted::default(),
+            marked: None,
             failed: None,
             epoch: 0,
             watch: Watch::default(),
@@ -499,7 +506,7 @@ impl DiffDoc {
         self.epoch += 1;
         self.watch.cancel();
         (self.reading, self.again, self.slow) = (false, false, false);
-        (self.sheet, self.failed) = (None, None);
+        (self.sheet, self.failed, self.marked) = (None, None, None);
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -559,6 +566,7 @@ impl DiffDoc {
                 // The rows a drag went over are other ones now.
                 if !self.sheet.as_ref().is_some_and(|last| Arc::ptr_eq(last, &sheet)) {
                     self.noted.pick = None;
+                    self.marked = None;
                 }
                 self.sheet = Some(sheet);
                 self.failed = None;
@@ -600,7 +608,7 @@ impl DiffDoc {
     }
 
     /// Moves the text by `by` to the left, as far as the longest line goes.
-    fn move_text(&mut self, by: Pixels, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn move_text(&mut self, by: Pixels, window: &Window, cx: &mut Context<Self>) {
         let Some(sheet) = &self.sheet else { return };
         let most = self.columns(sheet, window).most;
         let x = (self.x + by).clamp(px(0.0), most);
@@ -610,7 +618,7 @@ impl DiffDoc {
         }
     }
 
-    fn columns(&self, sheet: &Sheet, window: &Window) -> Columns {
+    pub(super) fn columns(&self, sheet: &Sheet, window: &Window) -> Columns {
         let text = window.text_system();
         let size = px(tokens::UI_FONT_SM);
         let id = text.resolve_font(&font(trunkr_ui::term_font()));
@@ -752,6 +760,8 @@ impl DiffDoc {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis_start()
+            .text_size(px(tokens::UI_FONT_MD))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
             .child(path.clone());
         let path = match subject.from() {
@@ -767,8 +777,9 @@ impl DiffDoc {
             .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_SM))
-            .px(px(10.0))
-            .py(px(6.0))
+            .min_h(px(tokens::ROW_H_TWO))
+            .pl(px(crate::doc_head::EDGE))
+            .pr(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_XS))
             .child(probe(&self.head_at))
             .child(
@@ -839,7 +850,7 @@ impl DiffDoc {
         let stale = self.failed.as_ref().map(|why| {
             cut_text("diff-stale", format!("Not up to date: {why}"))
                 .flex_none()
-                .px(px(10.0))
+                .px(px(crate::doc_head::EDGE))
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.warning))
         });
@@ -891,11 +902,23 @@ impl DiffDoc {
                 let picks = |this: &WeakEntity<Self>, cx: &gpui::App| {
                     this.upgrade().is_some_and(|this| this.read(cx).noted.pick.is_some())
                 };
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture || !picks(&moved, cx) {
+                let marks = |this: &WeakEntity<Self>, cx: &gpui::App| {
+                    this.upgrade().is_some_and(|this| this.read(cx).marked.is_some_and(|m| m.held))
+                };
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
                     let held = e.pressed_button == Some(MouseButton::Left);
+                    if marks(&moved, cx) {
+                        let _ = moved.update(cx, |this, cx| match held {
+                            true => this.drag_text(e.position, window, cx),
+                            false => this.leave_text(cx),
+                        });
+                    }
+                    if !picks(&moved, cx) {
+                        return;
+                    }
                     let _ = moved.update(cx, |this, cx| match held {
                         true => this.drag_gutter(e.position.y, cx),
                         // It went up outside of the window.
@@ -904,6 +927,9 @@ impl DiffDoc {
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                     let up = phase == DispatchPhase::Capture && e.button == MouseButton::Left;
+                    if up && marks(&this, cx) {
+                        let _ = this.update(cx, |this, cx| this.leave_text(cx));
+                    }
                     if up && picks(&this, cx) {
                         let _ = this.update(cx, |this, cx| this.leave_gutter(cx));
                     }
@@ -945,6 +971,10 @@ impl DiffDoc {
             let style = token_style(&look.palette, token.kind);
             (token.range.clone(), style)
         });
+        let marked = self.marked.and_then(|marked| marked.part(at, line.text.len()));
+        let (part, over) = marked.map_or((None, false), |(part, over)| (Some(part), over));
+        let ground_of_mark = hsla(t.selection());
+        let styles = with_mark(styles.collect(), part, ground_of_mark);
         let text = StyledText::new(line.text.clone()).with_highlights(styles);
         let held = look.held.as_ref().is_some_and(|lines| lines.hold(row));
         let ground = held.then(|| div().absolute().inset_0().bg(hsla(t.text).opacity(HELD)));
@@ -985,19 +1015,45 @@ impl DiffDoc {
             .children(ground)
             .child(gutter)
             .child(
-                div().flex_1().min_w(px(0.0)).overflow_hidden().child(
-                    div()
-                        .flex()
-                        .ml(-self.x)
-                        .text_color(hsla(match row.kind {
-                            DiffKind::Meta => t.text_faint,
-                            _ => t.text,
-                        }))
-                        .child(div().flex_none().child(text))
-                        .children(line.ends_in_cr.then(|| {
-                            div().flex_none().text_color(hsla(t.text_faint)).child("\u{240d}")
-                        })),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .overflow_hidden()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            this.press_text(e, window, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            this.text_menu(e.position, window, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .ml(-self.x)
+                            .text_color(hsla(match row.kind {
+                                DiffKind::Meta => t.text_faint,
+                                _ => t.text,
+                            }))
+                            .child(div().flex_none().child(text))
+                            // The line break is marked too.
+                            .children(over.then(|| {
+                                div()
+                                    .flex_none()
+                                    .w(columns.sign / 2.0)
+                                    .h(px(LINE))
+                                    .bg(ground_of_mark)
+                            }))
+                            .children(line.ends_in_cr.then(|| {
+                                div().flex_none().text_color(hsla(t.text_faint)).child("\u{240d}")
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -1096,7 +1152,7 @@ impl DiffDoc {
             .pl(look.columns.gutter)
             .pr(px(tokens::SPACE_XS))
             .gap(px(tokens::SPACE_SM))
-            .bg(hsla(if here { t.bg_active } else { t.bg_elev }))
+            .bg(hsla(if here { t.bg_active } else { t.hover }))
             .text_color(hsla(if here { t.text } else { t.text_dim }))
             .child(cut_text(("diff-heading", number), sheet.lines[at].text.clone()).flex_1())
             .children(stage.map(|stage| {
@@ -1172,12 +1228,13 @@ impl Render for DiffDoc {
         let step = px(SIDESTEP * tokens::UI_FONT_SM * 0.6);
         let doc = hears::<MoveLeft>(doc, cx, move |this, w, cx| this.move_text(-step, w, cx));
         let doc = hears::<MoveRight>(doc, cx, move |this, w, cx| this.move_text(step, w, cx));
+        let doc = hears::<CopyMarked>(doc, cx, |this, _, cx| this.copy_marked(cx));
+        let doc = hears::<MarkAll>(doc, cx, |this, _, cx| this.mark_all(cx));
         let Some(subject) = self.subject.clone() else { return doc };
         let head = self.render_head(&subject, &t, cx);
-        let line = div().flex_none().h(trunkr_ui::line()).bg(hsla(t.border));
         let body = self.render_body(&t, window, cx);
         let notes = self.panel.update(cx, |panel, cx| panel.render_notes(cx)).ok().flatten();
-        doc.child(head).child(line).child(body).children(notes)
+        doc.child(head).child(body).children(notes)
     }
 }
 
