@@ -20,6 +20,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::markdown::{self, Block, Link, Rich};
+use trunkr_core::server_place::ServerPlace;
 use trunkr_pulse::memory::sync::signature;
 use trunkr_pulse::memory::{
     Bucket, BucketRef, Profile, create_memory_note, delete_memory_note, group_buckets,
@@ -103,6 +104,8 @@ pub struct MemoryPanel {
     /// bucket that has no notes yet.
     pane_bucket: Option<BucketRef>,
     pane_cwd: Option<String>,
+    /// The user is in a server's folder, whose notes are on that server.
+    there: bool,
     all: Option<AllView>,
     graph: Graph,
     search: Entity<TextInput>,
@@ -169,6 +172,7 @@ impl MemoryPanel {
             bucket: None,
             pane_bucket: None,
             pane_cwd: None,
+            there: false,
             all: None,
             graph: Graph::default(),
             search,
@@ -226,6 +230,7 @@ impl MemoryPanel {
         self.follow_gen += 1;
         let generation = self.follow_gen;
         self.profiles = profiles(cx);
+        self.there = context.files.as_deref().and_then(ServerPlace::of_text).is_some();
         let cwd = context.folder.as_ref().map(|p| p.to_string_lossy().into_owned());
         let project = cwd.as_deref().map(mangle_project_dir).filter(|p| !p.is_empty());
         let profile = context.account.clone().unwrap_or_else(|| "default".into());
@@ -1339,23 +1344,27 @@ impl MemoryPanel {
             )
     }
 
+    /// Said where no note is listed.
+    fn empty_line(&self) -> &'static str {
+        if self.bucket.is_none() && self.all.is_none() {
+            if self.there { "Memory on a server is not shown" } else { "No pane" }
+        } else if !self.query.is_empty() {
+            "No matches"
+        } else if self.buckets.is_empty() {
+            "No memory yet"
+        } else {
+            "No notes yet"
+        }
+    }
+
     fn render_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let notes = self.visible();
         if notes.is_empty() {
-            let text = if self.bucket.is_none() && self.all.is_none() {
-                "No pane"
-            } else if !self.query.is_empty() {
-                "No matches"
-            } else if self.buckets.is_empty() {
-                "No memory yet"
-            } else {
-                "No notes yet"
-            };
             let empty = div()
                 .p(px(tokens::SPACE_MD))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
-                .child(text);
+                .child(self.empty_line());
             return vec![empty.into_any_element()];
         }
         let mut links: HashMap<&str, usize> = HashMap::new();
@@ -1976,6 +1985,22 @@ mod tests {
             assert!(!line.contains("Body"));
             assert_eq!(panel.read(cx).line_for("gone", &at), None);
         });
+    }
+
+    /// The notes of a project on a server are on that server: said, not shown as a missing pane.
+    #[gpui::test]
+    fn a_servers_project_says_that_its_memory_is_not_here(cx: &mut TestAppContext) {
+        let (panel, cx, _, _root) = setup(cx, &[]);
+        let mut says = |files: Option<&str>| {
+            let files = files.map(str::to_owned);
+            let context = SideContext { shown: true, files, ..Default::default() };
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.follow(&context, window, cx));
+                panel.read(cx).empty_line()
+            })
+        };
+        assert_eq!(says(Some("ssh:p1:/srv/api")), "Memory on a server is not shown");
+        assert_eq!(says(None), "No pane");
     }
 
     #[gpui::test]
