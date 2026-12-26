@@ -1529,6 +1529,11 @@ pub enum Access {
     Over,
     /// The token has to be renewed, and the sign-in does not answer.
     Unreached,
+    /// It has to be renewed, and the sign-in says no with this HTTP status and not why: it may have
+    /// moved, or something on the way there refused.
+    Refused(u16),
+    /// There is one, but the keystore does not open now.
+    Locked,
 }
 
 /// The variable an account with an API key puts into its agent's pane. It is the agent's: a server
@@ -1602,6 +1607,15 @@ pub fn spawn_reply(
                 }
                 Access::Unreached => {
                     return Outcome::error(format!("{} can't be reached.", server.name));
+                }
+                Access::Refused(status) => {
+                    let name = &server.name;
+                    let line = format!("The sign-in of {name} refused (HTTP {status}).");
+                    return Outcome::error(line);
+                }
+                Access::Locked => {
+                    let line = "Trunkr could not open the keystore for the sign-in to";
+                    return Outcome::error(format!("{line} {}.", server.name));
                 }
             }
             Spawn::Http { url: url.clone(), headers: keys, until: lasts }
@@ -2438,6 +2452,14 @@ mod tests {
         assert_eq!(parse_spawn(&over.text), Some(again));
         let away = heard(Access::Unreached, &spawn_args("linear"));
         assert!(away.is_error && away.text == "linear can't be reached.", "{}", away.text);
+        // Neither leads to a new sign-in by itself, nor to a start without one.
+        for (access, line) in [
+            (Access::Refused(404), "The sign-in of linear refused (HTTP 404)."),
+            (Access::Locked, "Trunkr could not open the keystore for the sign-in to linear."),
+        ] {
+            let told = heard(access, &spawn_args("linear"));
+            assert_eq!((told.is_error, told.text.as_str()), (true, line));
+        }
         // Nor does a sign-in take the place of a key of the user's own.
         let mut own = at("linear", "https://mcp.linear.app/mcp");
         own.run = Run::Url {

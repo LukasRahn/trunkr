@@ -20,6 +20,7 @@ trunkr_secrets = { path = "../secrets" }
 # Ed25519 for the ticket. The same ring that ureq's TLS is built on, so no second crypto library.
 ring = "0.17"
 serde_json = "1"
+log = "0.4"
 # HTTPS with the system's certificate store and its proxy.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
 # The addresses of an MCP server's sign-in.
