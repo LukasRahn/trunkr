@@ -550,7 +550,8 @@ impl Page {
             if !chords.borrow().contains(&stroke) {
                 return Propagation::Proceed;
             }
-            tell.send(PageEvent::Key(stroke));
+            // GTK does not say whether the key is held.
+            tell.send(PageEvent::Key(stroke, false));
             Propagation::Stop
         });
         PAGES.with_borrow_mut(|pages| {

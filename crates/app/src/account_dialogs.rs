@@ -168,13 +168,18 @@ fn username_open(cx: &App) -> bool {
         .is_some_and(|f| f.read(cx).handle.as_ref().is_some_and(|h| h.is_open(cx)))
 }
 
-/// Asks for the leaderboard name. `cancelable`: Settings' Change… (Cancel, ✕, Esc); else the
-/// start prompt of an account without one, which only a save (or a sign-out) ends.
-pub fn username(cancelable: bool, initial: &str, window: &mut Window, cx: &mut App) {
+/// The start prompt was put off: it comes again with the next start or sign-in.
+struct UsernameLater;
+
+impl gpui::Global for UsernameLater {}
+
+/// Asks for the leaderboard name. `change`: Settings' Change…; else the start prompt of an account
+/// without one, which a sign-out takes away and Later puts off.
+pub fn username(change: bool, initial: &str, window: &mut Window, cx: &mut App) {
     if username_open(cx) {
         return;
     }
-    let form = cx.new(|cx| UsernameForm::new(cancelable, initial, window, cx));
+    let form = cx.new(|cx| UsernameForm::new(change, initial, window, cx));
     let focus = form.read(cx).field.focus_handle(cx);
     form.update(cx, |f, cx| f.field.update(cx, |field, cx| field.select_all(cx)));
     let idle = form.downgrade();
@@ -187,12 +192,15 @@ pub fn username(cancelable: bool, initial: &str, window: &mut Window, cx: &mut A
             content: form.clone().into(),
             focus,
             width: 440.0,
-            close_button: cancelable,
-            can_dismiss: Some(Rc::new(move |cx| {
-                cancelable && idle.upgrade().is_none_or(|f| !f.read(cx).busy)
-            })),
+            form: true,
+            close_button: true,
+            can_dismiss: Some(Rc::new(move |cx| idle.upgrade().is_none_or(|f| !f.read(cx).busy))),
         },
-        |_, _| {},
+        move |_, cx| {
+            if !change {
+                cx.set_global(UsernameLater);
+            }
+        },
     );
     form.update(cx, |f, _| f.handle = handle);
     cx.set_global(UsernameOpen(form.downgrade()));
@@ -202,13 +210,13 @@ pub struct UsernameForm {
     field: Entity<TextField>,
     problem: Problem,
     busy: bool,
-    cancelable: bool,
+    change: bool,
     handle: Option<CardHandle>,
     _subscription: Subscription,
 }
 
 impl UsernameForm {
-    fn new(cancelable: bool, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(change: bool, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             TextField::new(
                 TextFieldOptions {
@@ -228,7 +236,7 @@ impl UsernameForm {
             field,
             problem: Problem::default(),
             busy: false,
-            cancelable,
+            change,
             handle: None,
             _subscription: subscription,
         }
@@ -278,16 +286,17 @@ impl UsernameForm {
 impl Render for UsernameForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let cancel = self.cancelable.then(|| {
-            Button::new("username-cancel", "Cancel")
-                .size(Size::Regular)
-                .disabled(self.busy)
-                .on_press(cx.listener(|this, _, window, cx| {
-                    if !this.busy {
-                        this.close(window, cx);
+        let cancel = Button::new("username-cancel", if self.change { "Cancel" } else { "Later" })
+            .size(Size::Regular)
+            .disabled(self.busy)
+            .on_press(cx.listener(|this, _, window, cx| {
+                if !this.busy {
+                    if !this.change {
+                        cx.set_global(UsernameLater);
                     }
-                }))
-        });
+                    this.close(window, cx);
+                }
+            }));
         let save = Button::new("username-save", if self.busy { "Saving\u{2026}" } else { "Save" })
             .variant(ButtonVariant::Primary)
             .size(Size::Regular)
@@ -299,7 +308,7 @@ impl Render for UsernameForm {
             .child(body_text(username_body(), &t))
             .child(div().mb(px(8.0)).child(self.field.clone()))
             .child(self.problem.line(&t))
-            .child(div().flex().justify_end().gap(px(12.0)).children(cancel).child(save))
+            .child(div().flex().justify_end().gap(px(12.0)).child(cancel).child(save))
     }
 }
 
@@ -307,7 +316,8 @@ impl Render for UsernameForm {
 /// `None` (unknown: offline, an older server) never prompts.
 pub fn ensure_username(window: &mut Window, cx: &mut App) {
     let state = account::state(cx);
-    if state.status != AuthStatus::LoggedOut && state.username == Some(None) {
+    let due = state.status != AuthStatus::LoggedOut && state.username == Some(None);
+    if due && !cx.has_global::<UsernameLater>() {
         username(false, "", window, cx);
     }
 }
@@ -574,6 +584,7 @@ fn backup_codes(codes: &[String], window: &mut Window, cx: &mut App) {
             content: view.clone().into(),
             focus,
             width: 440.0,
+            form: false,
             close_button: false,
             can_dismiss: Some(Rc::new(|_| false)),
         },
@@ -796,8 +807,11 @@ pub fn premium_needed(window: &mut Window, cx: &mut App) {
 
 /// Takes the start prompt away: the account it asked for is gone (signed out).
 pub fn drop_username_prompt(window: &mut Window, cx: &mut App) {
+    if cx.has_global::<UsernameLater>() {
+        cx.remove_global::<UsernameLater>();
+    }
     let Some(form) = cx.try_global::<UsernameOpen>().and_then(|o| o.0.upgrade()) else { return };
-    if form.read(cx).cancelable {
+    if form.read(cx).change {
         return;
     }
     form.update(cx, |f, cx| f.close(window, cx));
@@ -1013,6 +1027,7 @@ fn browser_card(
             content: view.into(),
             focus,
             width: 440.0,
+            form: false,
             close_button: true,
             can_dismiss: None,
         },
@@ -1470,7 +1485,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_account_without_a_name_must_choose_one(cx: &mut TestAppContext) {
+    fn an_account_without_a_name_is_asked_for_one(cx: &mut TestAppContext) {
         let (fake, _dir, cx) = setup(cx, |path, body| match path {
             "/v1/login" => session_with(json!({ "username": null })),
             "/v1/profile" if body["username"] == "taken" => {
@@ -1482,8 +1497,7 @@ mod tests {
         sign_in(cx);
         cx.update(ensure_username);
         assert_eq!(dialogs(cx), 1);
-        // Neither Esc nor a second call gets rid of it, or stacks another.
-        cx.simulate_keystrokes("escape");
+        // A second call stacks no other.
         cx.update(ensure_username);
         assert_eq!(dialogs(cx), 1);
         type_name(cx, "x");
@@ -1499,6 +1513,32 @@ mod tests {
         // Named now: no prompt.
         cx.update(ensure_username);
         assert_eq!(dialogs(cx), 0);
+    }
+
+    /// With the server failing it can be put off, so that the window is not locked: it stays away
+    /// until the next start or sign-in.
+    #[gpui::test]
+    fn the_start_prompt_can_be_put_off(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = setup(cx, |path, _| match path {
+            "/v1/login" => session_with(json!({ "username": null })),
+            _ => resp(500, json!({})),
+        });
+        sign_in(cx);
+        for way in ["escape", "tab enter"] {
+            cx.update(ensure_username);
+            type_name(cx, "ann_1");
+            let f = form(cx);
+            assert!(cx.update(|_, cx| f.read(cx).problem.is_set()), "the server fails");
+            assert_eq!(dialogs(cx), 1);
+            cx.simulate_keystrokes(way);
+            assert_eq!(dialogs(cx), 0, "{way}: it stays over the window");
+            cx.update(ensure_username);
+            assert_eq!(dialogs(cx), 0, "{way}: it comes back at once");
+            // Signed out and in again.
+            cx.update(drop_username_prompt);
+        }
+        cx.update(ensure_username);
+        assert_eq!(dialogs(cx), 1);
     }
 
     #[gpui::test]

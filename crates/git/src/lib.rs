@@ -11,6 +11,7 @@ pub mod checks;
 pub mod clone;
 pub mod diff;
 pub mod discard;
+pub mod drafts;
 pub mod github;
 pub mod graph;
 pub mod history;

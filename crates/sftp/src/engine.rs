@@ -364,6 +364,19 @@ impl Engine {
         self.pump();
     }
 
+    /// Stops every transfer, as [`Engine::cancel`]: the last one first, so none that waits takes the
+    /// place of one just stopped.
+    pub fn cancel_all(&self) {
+        let jobs = lock(&self.shared.jobs).clone();
+        jobs.iter().rev().for_each(|job| self.cancel(job.id));
+    }
+
+    /// Whether a transfer's thread runs, one that was cancelled and still clears away its part files
+    /// too.
+    pub fn is_running(&self) -> bool {
+        lock(&self.shared.jobs).iter().any(|job| job.running.load(Ordering::Relaxed))
+    }
+
     /// Wakes every [`Engine::wait`]: under the list's lock, so none misses it.
     fn wake(&self) {
         let _jobs = lock(&self.shared.jobs);

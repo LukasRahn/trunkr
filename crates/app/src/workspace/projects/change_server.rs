@@ -57,6 +57,7 @@ pub(super) fn open(id: &str, at: &ServerPlace, window: &mut Window, cx: &mut Con
         content: view.clone().into(),
         focus,
         width: WIDTH,
+        form: true,
         can_dismiss: None,
         close_button: false,
     };

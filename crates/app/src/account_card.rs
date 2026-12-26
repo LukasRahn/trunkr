@@ -65,6 +65,7 @@ pub fn open(mode: Mode, window: &mut Window, cx: &mut App) {
             content: card.clone().into(),
             focus,
             width: WIDTH,
+            form: true,
             // A request in flight owns the card.
             close_button: true,
             can_dismiss: Some(Rc::new(move |cx| {

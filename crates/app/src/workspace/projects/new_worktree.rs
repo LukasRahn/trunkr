@@ -613,6 +613,7 @@ impl Workspace {
             content: dialog.clone().into(),
             focus,
             width: WIDTH,
+            form: true,
             can_dismiss: None,
             close_button: false,
         };
