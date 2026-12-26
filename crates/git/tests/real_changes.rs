@@ -69,13 +69,12 @@ fn stage_and_unstage_take_each_name_as_it_is_before_the_first_commit_too() {
     }
 }
 
-/// On a new PC git knows nobody: that is said before anything is staged for the commit, and once
-/// the user has said who they are it goes through.
+/// On a new PC git knows nobody: that is said before anything is staged for the commit, also where git
+/// would make a name and an address up, and once the user has said who they are it goes through.
 #[test]
 fn whoever_git_does_not_know_is_asked_before_anything_is_staged() {
     let tmp = tempfile::tempdir().unwrap();
     let theirs = tmp.path().join("gitconfig");
-    fs::write(&theirs, "[user]\n\tuseConfigOnly = true\n").unwrap();
     let open = Checkout::at(&repo(tmp.path(), "app"), with_global(&theirs));
     for key in ["user.name", "user.email"] {
         plain(&open.dir, &["config", "--unset", key]);

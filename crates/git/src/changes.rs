@@ -527,8 +527,10 @@ impl Git {
             return Err("Resolve the conflicts first".into());
         }
         same_head(&now, shown)?;
-        // Before anything is staged for it: git itself would say so only then.
-        let who = Call::new(&["var", "GIT_COMMITTER_IDENT"], &at.root, &LOCAL);
+        // Before anything is staged for it: git itself would say so only then. And it would not where
+        // the computer's name has a domain, but commit as somebody it made up: root@srv1.example.net.
+        let who = ["-c", "user.useConfigOnly=true", "var", "GIT_COMMITTER_IDENT"];
+        let who = Call::new(&who, &at.root, &LOCAL);
         if self.run(&who).is_ok_and(|out| is_nobody(&out)) {
             return Err(NO_IDENTITY.into());
         }

@@ -56,11 +56,13 @@ pub fn service(trusted: &[&Path]) -> Git {
     Git::new(Box::new(run_git), store)
 }
 
-/// git with `file` as the settings of its user, and none of this PC's.
+/// git with `file` as the settings of its user, and none of this PC's. It finds an address by itself,
+/// as on a computer whose name has a domain.
 pub fn with_global(file: &Path) -> Run {
     let file: &'static str = Box::leak(path(file).to_owned().into_boxed_str());
     Box::new(move |call| {
-        let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1")];
+        let found = ("EMAIL", "root@srv1.example.net");
+        let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1"), found];
         let env: Vec<_> = call.opts.env.iter().copied().chain(own).collect();
         let opts = Opts { env: Box::leak(env.into_boxed_slice()), ..*call.opts };
         run_git(&Call { opts: &opts, ..*call })
