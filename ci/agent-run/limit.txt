@@ -1,0 +1,18 @@
+# A pane whose account met its plan's limit goes on by itself under the other one (run.sh): the same
+# conversation, on the account "Work". Which account asked the model is in events.jsonl.
+wait "Other tabs" 30s
+pause 1s
+type "claude"
+keys enter
+wait "for shortcuts" 60s
+type "[[scenario:limit]] Go."
+keys enter
+wait "limit: the first turn" 30s
+pause 1s
+type "Now the rest."
+keys enter
+wait "Switching to Work" 30s
+picture card
+wait "Limit reached. Now on Work" 60s
+wait "limit: went on" 30s
+picture went-on

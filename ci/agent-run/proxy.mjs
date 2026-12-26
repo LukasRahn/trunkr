@@ -1,7 +1,7 @@
 // The only way out for ci/agent-run/run.sh (#1003): HTTP(S)_PROXY of the app and its panes names
 // this, so a request to any host but 127.0.0.1 lands here, is refused, and goes into
 // <out>/proxy.jsonl (or the file named), which check.mjs wants empty (Codex's pane has one of its
-// own, proxy-codex.jsonl, for its tip of the day).
+// own, proxy-codex.jsonl, for its tip of the day, and so has the switch at a limit, proxy-limit.jsonl).
 //
 //   node ci/agent-run/proxy.mjs <port> <out> [file]
 import fs from 'node:fs'

@@ -26,6 +26,15 @@ check(!events.some((e) => e.missing), "every tool a scenario calls was offered t
 const context = result('get_context')
 check(context && !context.error && /"kind"/.test(context.result), "get_context answers with the agent's tab", context)
 check(result('name_pane') && !result('name_pane').error, 'name_pane names its own pane without a card', result('name_pane'))
+const parsed = (e) => {
+  try {
+    return JSON.parse(e.result)
+  } catch {
+    return {}
+  }
+}
+const named = parsed(result('get_context', 1))
+check(named.pane?.name === 'Lead' && named.tab === 'Lead', 'the pane and its tab have the name the agent gave', { pane: named.pane, tab: named.tab })
 check(result('hand_off') && !result('hand_off').error, 'hand_off starts a helper', result('hand_off'))
 const started = result('get_context', 1)
 check(started && /"started_panes":\[\{"name"/.test(started.result), "get_context lists the helper among the panes the agent started", started)
@@ -36,6 +45,10 @@ check(result('send_to_pane') && !result('send_to_pane').error, 'send_to_pane giv
 const sent = of('helper').find((e) => e.step === 1 && e.prompt !== undefined)
 check(sent && sent.prompt.includes('Now remove the scratch folder'), "the helper's claude got the sent line", sent)
 check(result('wait_for_pane', 1) && /needs the user|needs you|waits for the user/i.test(result('wait_for_pane', 1).result), 'wait_for_pane hears the helper needing the user (its permission prompt)', result('wait_for_pane', 1))
+
+// All of these statuses came through the hook, in a pane without Node.js.
+const node = fs.readFileSync(path.join(out, 'node.txt'), 'utf8').trim()
+check(node === 'none', "the agents' panes had no Node.js on their PATH", node)
 
 // OpenCode and Codex in panes the lead started with run_in_pane.
 for (const [n, agent] of [[0, 'OpenCode'], [1, 'Codex']]) {
@@ -53,6 +66,8 @@ check(of('codex').filter((e) => e.say === 'codex: done').length === 1, 'Codex in
 // Logged when the model answers, before a byte streams: the panes must show the answers too.
 const shown = result('read_output')
 check(shown && /opencode: done/.test(shown.result) && /codex: done/.test(shown.result), "OpenCode's and Codex's panes show the streamed answers (read_output)", shown)
+const codexWait = result('wait_for_pane', 3)
+check(codexWait && !codexWait.error, "wait_for_pane finds Codex's pane by its handle, though another program runs there by now", codexWait)
 // Codex at rest reads as Ready, which a wait does not count as done: kept for the record.
 console.log(`info what wait_for_pane hears of Codex after its turn: ${JSON.stringify(result('wait_for_pane', 3)?.result)}`)
 check(of('lead').some((e) => e.say === 'lead: done'), 'the lead ran its scenario to the end')
@@ -70,6 +85,9 @@ check(outside.length === 0, 'nothing asked a host but 127.0.0.1 (the fake proxy 
 // all it may ask for (and is refused too).
 const codexOut = lines('proxy-codex.jsonl').filter((e) => !(e.method === 'CONNECT' && e.url === 'raw.githubusercontent.com:443'))
 check(codexOut.length === 0, 'Codex asked no host but for its tip of the day (refused)', codexOut.slice(0, 5))
+// Claude Code with a login (made up here) asks Anthropic's server for more than its model.
+const limitOut = lines('proxy-limit.jsonl').filter((e) => !(e.method === 'CONNECT' && e.url === 'api.anthropic.com:443'))
+check(limitOut.length === 0, "the made-up logins' Claude Code asked no host but Anthropic's (refused)", limitOut.slice(0, 5))
 
 // Discord (#1008): what the app told the fake Discord.
 const discord = lines('discord.jsonl')
@@ -78,6 +96,15 @@ check(discord.some((e) => e.handshake), 'the app said hello to the fake Discord'
 // Counts go out at most every 15 s (the app's discord THROTTLE): a short phase may never show.
 check(/^1 Tab · 1 Pane\b/.test(activities[0] ?? ''), "Discord's first presence counts the lead's one pane", activities)
 check(/^1 Tab · 4 Panes\b/.test(activities.at(-1) ?? ''), "Discord's last presence counts the helper's, OpenCode's and Codex's panes too", activities)
+
+check(activities.some((a) => /working$/.test(a ?? '')), 'the lead counts as working while its turn runs', activities)
+
+// The switch at a limit: the second start's scenario passed, and both accounts asked the model for
+// the same conversation, which began under the first.
+const script = fs.existsSync(path.join(out, 'limit/script.txt')) ? fs.readFileSync(path.join(out, 'limit/script.txt'), 'utf8').trim().split('\n') : []
+check(/^ok +all /.test(script.at(-1) ?? ''), 'a pane at its limit says so and goes on under the other account (limit/script.txt)', script.at(-1))
+const asked = of('limit').filter((e) => e.account).map((e) => `${e.account} ${e.full ? 'full' : e.say}`)
+check(asked[0] === '1 limit: the first turn' && asked.includes('1 full') && asked.at(-1) === '2 limit: went on', 'the conversation of the full account went on under the second', asked)
 
 // The sounds (#1008): what the fake paplay was given, by when.
 const playedDir = path.join(out, 'played')

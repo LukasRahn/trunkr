@@ -14,7 +14,9 @@
 // What each of the agent's tool calls came back with is written to <out>/events.jsonl, one line
 // each; run.sh checks those lines.
 //
-// Requests without tools (titles, summaries) get a short text and are not part of a scenario.
+// Requests without tools (titles, summaries) get a short text and are not part of a scenario. The
+// account of a request is the number of its made-up token (logins.mjs): a step may answer that its
+// plan is used up.
 // Nothing leaves 127.0.0.1: no real model, account or key.
 import fs from 'node:fs'
 import http from 'node:http'
@@ -29,12 +31,13 @@ const text = (content) =>
   typeof content === 'string' ? content : (content ?? []).map((b) => (b.type === 'text' ? b.text : b.type === 'tool_result' ? text(b.content) : '')).join('\n')
 
 // The steps of each scenario. A step is a function of what came back before (`seen`: the results
-// so far, oldest first) and gives `{ say }` or `{ tool, input }`.
-// The helper's pane name, from the get_context after the hand_off (its `started_panes`).
+// so far, oldest first) and of the account that asks, and gives `{ say }`, `{ tool, input }` or
+// `{ full: true }`.
+// The handle of the helper's pane, from the get_context after the hand_off (its `started_panes`).
 const helper = (seen) => {
   const context = seen.filter((r) => r.of === 'get_context').at(-1)
   try {
-    return JSON.parse(context.text).started_panes[0].name
+    return JSON.parse(context.text).started_panes[0].handle
   } catch {
     return 'Helper'
   }
@@ -44,7 +47,7 @@ const helper = (seen) => {
 const started = (seen, script) => {
   const context = seen.filter((r) => r.of === 'get_context').at(-1)
   try {
-    return JSON.parse(context.text).started_panes.find((p) => p.command?.includes(script)).name
+    return JSON.parse(context.text).started_panes.find((p) => p.command?.includes(script)).handle
   } catch {
     return script
   }
@@ -89,6 +92,11 @@ const scenarios = {
   opencode: [() => ({ tool: 'get_context', input: {} }), () => ({ say: 'opencode: done' })],
   // Codex's TUI in a pane: one turn of text, its title's spinner while it runs.
   codex: [() => ({ say: 'codex: done' })],
+  // The switch at a limit: the first account's plan ends after its first turn.
+  limit: [
+    () => ({ say: 'limit: the first turn' }),
+    (_, account) => (account === '1' ? { full: true } : { say: 'limit: went on' }),
+  ],
 }
 
 // A conversation's scenario: the marker in its first prompt, or in the brief file a hand_off's
@@ -160,7 +168,7 @@ function fromResponses(j) {
   return { messages, tools: (j.tools ?? []).filter((t) => t.type === 'function').map((t) => ({ name: t.name })) }
 }
 
-function answer(j) {
+function answer(j, account) {
   const messages = j.messages ?? []
   const name = scenarioOf(messages)
   const steps = scenarios[name]
@@ -187,7 +195,9 @@ function answer(j) {
     }
   }
   const last = messages[messages.length - 1]
-  const results = Array.isArray(last?.content) ? last.content.filter((b) => b.type === 'tool_result') : []
+  // A result may have a message of Claude Code's own behind it.
+  const since = messages.slice(messages.findLastIndex((m) => m.role === 'assistant') + 1)
+  const results = since.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b) => b.type === 'tool_result')
   for (const r of results) {
     const of = calls.get(r.tool_use_id)
     if (of !== 'ToolSearch') log({ scenario: name, of, result: text(r.content), error: Boolean(r.is_error) })
@@ -198,9 +208,13 @@ function answer(j) {
   else if (!results.length && last?.role === 'user') log({ scenario: name, step: turn, prompt: text(last.content) })
   const step = steps[turn]
   if (!step) return { say: `${name}: no more steps` }
-  const next = step(seen)
+  const next = step(seen, account)
+  if (next.full) {
+    log({ scenario: name, step: turn, account, full: true })
+    return next
+  }
   if (!next.tool) {
-    log({ scenario: name, step: turn, say: next.say })
+    log({ scenario: name, step: turn, account, say: next.say })
     return next
   }
   // The tool as this agent names it: Trunkr's carry the plugin's prefix in Claude Code and the
@@ -259,6 +273,17 @@ function responsesReply(res, reply) {
   res.end()
 }
 
+// What Anthropic's API answers an account whose five hours are used up, for two more hours.
+function full(res) {
+  const heads = {
+    status: 'rejected', 'representative-claim': 'five_hour', reset: String(Math.floor(Date.now() / 1000) + 2 * 3600),
+    'overage-status': 'rejected', 'overage-disabled-reason': 'org_level_disabled',
+  }
+  for (const [name, value] of Object.entries(heads)) res.setHeader(`anthropic-ratelimit-unified-${name}`, value)
+  res.writeHead(429, { 'content-type': 'application/json', 'x-should-retry': 'false' })
+  res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: "This request would exceed your account's rate limit." } }))
+}
+
 http
   .createServer((req, res) => {
     let body = ''
@@ -272,11 +297,13 @@ http
       let reply
       try {
         const j = JSON.parse(body)
-        reply = answer(form === 'chat' ? fromChat(j) : form === 'responses' ? fromResponses(j) : j)
+        const account = /not-a-token-(\d)/.exec(req.headers.authorization)?.[1]
+        reply = answer(form === 'chat' ? fromChat(j) : form === 'responses' ? fromResponses(j) : j, account)
       } catch (e) {
         log({ crash: String(e?.stack ?? e) })
         reply = { say: 'fake model error' }
       }
+      if (reply.full) return full(res)
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       if (form === 'chat') return chatReply(res, reply)
       if (form === 'responses') return responsesReply(res, reply)
