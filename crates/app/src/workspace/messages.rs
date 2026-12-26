@@ -708,14 +708,18 @@ impl Workspace {
         let join = |parts: [&str; 2], by: &str| {
             parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(by)
         };
-        // "Shop, Cart: Waits for your answer", but what happened comes before where.
+        // "Shop, Cart: Waits for your answer". A title that says what happened is followed by why,
+        // not by where: a click leads there.
         let asks = card.key.as_deref().and_then(|key| self.question_line(key, cx));
         let (place, line) = asks.unwrap_or_else(|| {
             let (title, home, line) = self.words_of(card, cx);
             let home = home.unwrap_or_default();
             match card.by_pane {
                 true => (join([&home, &title], ", "), line),
-                false => (String::new(), join([&title, &join([&home, &line], " \u{b7} ")], ": ")),
+                false => (
+                    String::new(),
+                    join([&title, if line.is_empty() { &home } else { &line }], ": "),
+                ),
             }
         });
         let said = join([&place, &line], ": ");
