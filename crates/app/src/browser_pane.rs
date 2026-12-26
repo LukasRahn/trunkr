@@ -2490,7 +2490,7 @@ mod tests {
             assert_eq!(p.title().as_deref(), Some("Port forwards"));
             assert!(!offers(p, cx), "a file is nothing the system browser is given");
             p.files = None;
-            p.asked = None;
+            (p.asked, p.shown.error) = (None, None);
             p.shown.url = "http://localhost:5173/".into();
             assert!(offers(p, cx));
         });
