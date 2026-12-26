@@ -1050,13 +1050,18 @@ impl GitPanel {
         true
     }
 
-    /// Whether a row of a menu still counts: it is about the checkout that was on screen when it
-    /// opened, and the tab goes along with an agent that moves to another one.
+    /// Whether a row of a menu or the yes to a question still counts: it is about the checkout that
+    /// was on screen when that came up, and the tab goes along with an agent that moves to another
+    /// one.
     fn still_at(&self, at: &RepoAt, window: &Window, cx: &mut App) -> bool {
         if !self.is_at(at) {
-            self.tell(Err("Another folder shows by now"), window, cx);
+            self.tell_moved(window, cx);
         }
         self.is_at(at)
+    }
+
+    fn tell_moved(&self, window: &Window, cx: &mut App) {
+        self.tell(Err("Another folder shows by now"), window, cx);
     }
 
     /// Runs `go` in the checkout `at`, after a question while an agent works in it. `what`: what it
@@ -1078,7 +1083,7 @@ impl GitPanel {
         confirm(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
-                    if this.is_at(&at) {
+                    if this.still_at(&at, window, cx) {
                         go(this, window, cx);
                     }
                 });
