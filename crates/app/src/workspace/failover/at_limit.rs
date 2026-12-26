@@ -1,18 +1,20 @@
 //! A pane's agent met its plan's limit ([`super::super::limits`]): it goes on by itself under the
-//! next account that has room (`trunkr_pulse::failover::next`). A card at the pane's bottom edge
+//! next account that has room (`trunkr_pulse::failover::next`). A line under the pane's terminal
 //! counts down to that. Cancel, or a key typed into the pane, takes it away for good, and so does
 //! the agent when it works again. Where no account can take over, a message says when the limit
 //! resets, and the agent is left as it is: some go on by themselves then.
 //!
-//! The card counts whether or not anyone sees it: the switch is one the user agreed to in Settings,
+//! The line counts whether or not anyone sees it: the switch is one the user agreed to in Settings,
 //! and it is there for the time nobody is at the screen. As it ends, the accounts are looked at once
 //! more. That the agent went on is said once it was seen to: it may stop at a question of its own.
 //!
-//! A switch that is announced outlives the app: at the next start its card counts again, in full.
+//! A switch that is announced outlives the app: at the next start its line counts again, in full.
 
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{AnyElement, AnyWindowHandle, App, Context, WeakEntity, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, AnyWindowHandle, App, Context, Div, WeakEntity, Window, div, prelude::*, px,
+};
 use trunkr_core::agents::find;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -25,8 +27,7 @@ use trunkr_pulse::failover::{Candidate, Next, Pending, all_full_line, next, rese
 use trunkr_pulse::limits::Hit;
 use trunkr_pulse::{Agent, PulseInfo, Status};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, Size, Tip, cut_text, hsla, menu_anchor,
-    open_dropdown, shadow,
+    Align, Button, ButtonVariant, MenuFamily, Size, Tip, cut_text, hsla, menu_anchor, open_dropdown,
 };
 
 use super::super::conversation::in_codex;
@@ -36,14 +37,15 @@ use super::Phase;
 use crate::agents;
 use crate::config::{AppConfig, setting};
 
-/// How long the card counts.
+/// How long the line counts.
 const COUNT: Duration = Duration::from_secs(10);
 /// How often it looks at the clock.
 const TICK: Duration = Duration::from_millis(250);
 /// How often it is looked whether Codex has answered. It takes 8 s at most.
 const ANSWER: Duration = Duration::from_millis(100);
 const ANSWERS: usize = 90;
-/// The height of the card's one line.
+/// The height of the line under a terminal, and of the words in it.
+const BAR: f32 = 40.0;
 const LINE: f32 = 20.0;
 /// How long the agent may take under the new account until it works.
 const WORD: Duration = Duration::from_secs(30);
@@ -65,14 +67,14 @@ impl Stop {
     }
 }
 
-/// The card's countdown.
+/// The countdown.
 pub(in crate::workspace) struct Count {
     pub(super) stop: Stop,
     /// The account it goes to; `None`: System.
     to: Option<String>,
     name: String,
     due: Instant,
-    /// The seconds the card shows.
+    /// The seconds it shows.
     left: u64,
 }
 
@@ -193,7 +195,7 @@ impl Workspace {
         keys
     }
 
-    /// What there is to know of the accounts, `all`, is there: the card of pane `pane` comes, or
+    /// What there is to know of the accounts, `all`, is there: pane `pane`'s countdown begins, or
     /// what it announced happens, or a message says that there is nowhere to go.
     fn room_found(
         &mut self,
@@ -252,7 +254,7 @@ impl Workspace {
         self.tell_limit(pane, Message::waits(pane, title, line), window, cx);
     }
 
-    /// The card over pane `pane` announces the switch to `to` and counts from the start.
+    /// The line under pane `pane` announces the switch to `to` and counts from the start.
     fn count_down(&mut self, pane: PaneId, stop: Stop, to: Option<String>, cx: &mut Context<Self>) {
         let Some(thread) = stop.thread() else { return };
         let Stop { hit, from } = &stop;
@@ -274,7 +276,7 @@ impl Workspace {
         .detach();
     }
 
-    /// The clock of pane `pane`'s card that is over at `due`: whether it goes on.
+    /// The clock of pane `pane`'s countdown that is over at `due`: whether it goes on.
     fn tick_count(&mut self, pane: PaneId, due: Instant, cx: &mut Context<Self>) -> bool {
         let left = due.saturating_duration_since(cx.background_executor().now());
         let left = left.as_millis().div_ceil(1000) as u64;
@@ -293,7 +295,7 @@ impl Workspace {
         left > 0
     }
 
-    /// The card's Cancel.
+    /// The countdown's Cancel.
     fn cancel_switch(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_switch(pane, cx);
         // The button had the keys, and is gone.
@@ -303,7 +305,7 @@ impl Workspace {
     }
 
     /// The user typed into pane `pane`, or picked another model there: it is theirs. Before the
-    /// card came nothing was said of the limit yet.
+    /// countdown nothing was said of the limit yet.
     pub(in crate::workspace) fn typed_at_limit(
         &mut self,
         pane: PaneId,
@@ -505,8 +507,24 @@ impl Workspace {
         }
     }
 
-    /// What stands under pane `pane`'s terminal while its agent waits for its plan: until when, and
-    /// whether another account has room.
+    /// The line under pane `pane`'s terminal, in its card and in a window of its own: the countdown
+    /// to the switch, or what its agent waits for. Not over it, so what the agent shows there stays
+    /// in sight; and the one takes the place of the other.
+    pub(in crate::workspace) fn limit_bar(
+        &self,
+        pane: PaneId,
+        t: &ChromeTheme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let workspace = cx.weak_entity();
+        if let Some(Phase::Counting(count)) = self.failover.get(&pane) {
+            return Some(render_count(count, pane, workspace, t, cx));
+        }
+        Some(render_waits(self.waits_line(pane, cx)?, pane, workspace, t))
+    }
+
+    /// What that line says while the agent waits for its plan: until when, and whether another
+    /// account has room.
     pub(in crate::workspace) fn waits_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         let (p, now) = (self.panes.get(&pane)?, epoch_now_ms());
         let until = p.limit.met().filter(|_| !self.failover.contains_key(&pane))?;
@@ -520,12 +538,6 @@ impl Workspace {
             Some((agent, first)) => all_full_line(agent, first, now),
             None => format!("Limit reached. {}", reset_line(until, now)),
         })
-    }
-
-    /// The card over pane `pane`, while it counts.
-    pub(in crate::workspace) fn count_look(&self, pane: PaneId) -> Option<CountLook> {
-        let Phase::Counting(count) = self.failover.get(&pane)? else { return None };
-        Some(CountLook { to: count.name.clone(), left: count.left })
     }
 }
 
@@ -542,25 +554,33 @@ fn agent_name(agent: Agent) -> String {
     find(agent.name()).map_or(agent.label(), |def| def.name).to_owned()
 }
 
-/// What the card says. A value, so the pane's own window (`tearoff`) can keep it: that one cannot
-/// read the workspace while it draws.
-#[derive(Clone, PartialEq)]
-pub(in crate::workspace) struct CountLook {
-    to: String,
-    left: u64,
+/// The line under a terminal, without what it says.
+fn bar(t: &ChromeTheme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(BAR))
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .border_t_1()
+        .border_color(hsla(t.border))
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text_dim))
 }
 
-/// The card at the bottom edge of pane `id`; its button acts on `workspace`. It fades in once when
-/// it comes, not with each second.
-pub(in crate::workspace) fn render_count(
-    look: CountLook,
+/// The countdown under pane `id`; its button acts on `workspace`. It fades in once when it comes,
+/// not with each second.
+fn render_count(
+    count: &Count,
     id: PaneId,
     workspace: WeakEntity<Workspace>,
     t: &ChromeTheme,
     cx: &App,
 ) -> AnyElement {
-    let CountLook { to, left } = look;
-    // A name that is cut on the card is whole here.
+    let Count { name: to, left, .. } = count;
+    // A name that is cut on the line is whole here.
     let tip =
         format!("The same conversation goes on under {to}. Commands running in this pane end.");
     // Two parts in a row one line high: in a pane with no room for both, the second goes onto a
@@ -573,6 +593,7 @@ pub(in crate::workspace) fn render_count(
         .content_end()
         .overflow_hidden()
         .whitespace_nowrap()
+        .text_color(hsla(t.text))
         .child(div().flex_none().pr(px(4.0)).child("Limit reached."))
         .child(
             div()
@@ -587,39 +608,18 @@ pub(in crate::workspace) fn render_count(
             let _ = workspace.update(cx, |ws, cx| ws.cancel_switch(id, window, cx));
         },
     );
-    let card = div()
-        .id(("switch-card", id))
-        .debug_selector(move || format!("switch-card-{id}"))
-        .absolute()
-        .left(px(8.0))
-        .right(px(8.0))
-        .bottom(px(8.0))
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .py(px(8.0))
-        .pl(px(12.0))
-        .pr(px(8.0))
-        .bg(hsla(t.bg_elev))
-        .border_1()
-        .border_color(hsla(t.border_active))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-        .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
-        .text_size(px(tokens::UI_FONT_MD))
-        .text_color(hsla(t.text))
-        // The screen under it takes no clicks.
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    let bar = bar(t)
+        .debug_selector(move || format!("switch-{id}"))
         .child(Tip::new(("switch-tip", id), tip, line).flex_1().min_w(px(0.0)))
-        .child(div().flex_none().text_color(hsla(t.text_dim)).child(format!("{left} s")))
+        .child(div().flex_none().child(format!("{left} s")))
         .child(
             div().flex_none().debug_selector(move || format!("switch-cancel-{id}")).child(cancel),
         );
-    trunkr_ui::motion::fade_in(card, ("switch-card-in", id as usize), cx).into_any_element()
+    trunkr_ui::motion::fade_in(bar, ("switch-in", id as usize), cx).into_any_element()
 }
 
-/// A line under pane `id`'s terminal, not over it: it stays as long as the limit does, and what the
-/// agent shows there stays in sight.
-pub(in crate::workspace) fn render_waits(
+/// `line` under pane `id`, for as long as the limit lasts.
+fn render_waits(
     line: String,
     id: PaneId,
     workspace: WeakEntity<Workspace>,
@@ -646,19 +646,8 @@ pub(in crate::workspace) fn render_waits(
         .debug_selector(move || format!("waits-accounts-{id}"))
         .child(accounts)
         .child(menu_anchor(Align::Right));
-    div()
+    bar(t)
         .debug_selector(move || format!("waits-{id}"))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(8.0))
-        .h(px(36.0))
-        .pl(px(12.0))
-        .pr(px(6.0))
-        .border_t_1()
-        .border_color(hsla(t.border))
-        .text_size(px(tokens::UI_FONT_MD))
-        .text_color(hsla(t.text_dim))
         .child(cut_text(("waits-line", id), line).flex_1())
         .child(accounts)
         .into_any_element()

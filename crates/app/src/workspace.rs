@@ -1625,7 +1625,7 @@ impl Workspace {
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
             PaneEvent::FirstOutput => this.end_boot(cx),
             PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),
-            PaneEvent::Topic => this.title_there(id, cx),
+            PaneEvent::Topic => this.topic_said(id, cx),
             PaneEvent::Command => cx.notify(),
             PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
             PaneEvent::OpenPath { workspace, rel, line, col } => {

@@ -22,7 +22,7 @@ use super::hints::HintKind;
 use super::pulse::mark_room;
 use super::{
     CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, RenameAt, Renamed, SplitBrowser,
-    Workspace, failover, ssh_exit,
+    Workspace, ssh_exit,
 };
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
@@ -86,12 +86,7 @@ impl Workspace {
         let terminal = ssh_exit::with_ended_keys(div(), ended.as_ref(), id, ws);
         let ended = ended
             .map(|ended| ssh_exit::render_ssh_ended(ended, id, keys, cx.weak_entity(), &t, cx));
-        let count = self
-            .count_look(id)
-            .map(|count| failover::render_count(count, id, cx.weak_entity(), &t, cx));
-        let waits = self
-            .waits_line(id, cx)
-            .map(|line| failover::render_waits(line, id, cx.weak_entity(), &t));
+        let limit = self.limit_bar(id, &t, cx);
         let kind = self.pane_mark(id, cx);
         let header = self.render_header(id, look, kind, self.pane_label(id, cx), &t, cx);
         let card = div()
@@ -115,10 +110,9 @@ impl Workspace {
                     .min_h(px(0.0))
                     .relative()
                     .child(view.cached(StyleRefinement::default().size_full()))
-                    .children(ended)
-                    .children(count),
+                    .children(ended),
             )
-            .children(waits)
+            .children(limit)
             .map(|d| self.card_lines(d, look, &t))
             // A question keeps the default font, whatever the theme sets (#997).
             .children(

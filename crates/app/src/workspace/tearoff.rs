@@ -20,7 +20,6 @@ use trunkr_ui::{OverlayHost, chrome, hsla, stepping_in, ui_font};
 
 use super::Workspace;
 use super::card::{cut_line, header_button, header_icon, header_name, header_named, name_and_hint};
-use super::failover::{CountLook, render_count, render_waits};
 use super::ssh_exit::{EndedLook, render_ssh_ended, with_ended_keys};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
@@ -63,8 +62,6 @@ pub(super) struct PaneWindow {
     terminal: Entity<crate::pane::TerminalView>,
     /// What the overlay says while its ssh has ended.
     ended: Option<EndedLook>,
-    /// The card at its limit.
-    count: Option<CountLook>,
     /// The pane's name, as the title bar last showed it.
     name: SharedString,
     /// Where the pane came from, for the window's title.
@@ -85,14 +82,13 @@ pub(super) struct DetachedHeader {
     notes: Option<gpui::Div>,
     /// The state's mark, which never goes.
     mark: Option<AnyElement>,
-    /// What its agent's limit says under the terminal.
-    waits: Option<String>,
+    /// The line under the terminal of an agent at its limit.
+    limit: Option<AnyElement>,
 }
 
 struct PaneWindowInit {
     terminal: Entity<crate::pane::TerminalView>,
     ended: Option<EndedLook>,
-    count: Option<CountLook>,
     name: SharedString,
     origin: Origin,
     root_focus: FocusHandle,
@@ -129,7 +125,6 @@ impl PaneWindow {
             pane,
             terminal: init.terminal,
             ended: init.ended,
-            count: init.count,
             name: init.name,
             origin: init.origin,
             overlay,
@@ -149,13 +144,13 @@ impl PaneWindow {
         let pane = self.pane;
         let ws = workspace.read(cx);
         let Some(view) = ws.panes.get(&pane).map(|p| p.view.clone()) else { return };
-        let (ended, count) = (ws.ssh_ended_look(pane), ws.count_look(pane));
+        let ended = ws.ssh_ended_look(pane);
         // The title bar shows the pane's name, hint and state, which change with the workspace.
-        if view == self.terminal && ended == self.ended && count == self.count {
+        if view == self.terminal && ended == self.ended {
             cx.notify();
             return;
         }
-        (self.ended, self.count) = (ended, count);
+        self.ended = ended;
         if view != self.terminal {
             let focus = view.read(cx).focus_handle().clone();
             self.overlay.update(cx, |host, _| host.set_root_focus(focus.clone()));
@@ -171,7 +166,7 @@ impl Render for PaneWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let pane = self.pane;
-        let shared = self
+        let mut shared = self
             .workspace
             .upgrade()
             .filter(|_| self.ready)
@@ -182,14 +177,12 @@ impl Render for PaneWindow {
         // The taskbar and Alt+Tab show it too.
         window.set_window_title(&window_title(&self.name, Some(&self.origin)));
         let ws = || self.workspace.clone();
-        let waits = shared.as_ref().and_then(|header| header.waits.clone());
-        let waits = waits.map(|line| render_waits(line, pane, ws(), &t));
+        let limit = shared.as_mut().and_then(|header| header.limit.take());
         let header = self.render_header(shared, &t, window, cx);
         let screen = with_ended_keys(div(), self.ended.as_ref(), pane, ws());
         let keys = self.terminal.read(cx).focus_handle().clone();
         let ended = self.ended.clone();
         let ended = ended.map(|look| render_ssh_ended(look, pane, keys, ws(), &t, cx));
-        let count = self.count.clone().map(|look| render_count(look, pane, ws(), &t, cx));
         // Out here the window is the frame (`body.pane-window`): the pane fills it, with no card,
         // line or corner of its own.
         let content = div()
@@ -208,10 +201,9 @@ impl Render for PaneWindow {
                     .overflow_hidden()
                     .bg(hsla(t.bg))
                     .child(self.terminal.clone().cached(StyleRefinement::default().size_full()))
-                    .children(ended)
-                    .children(count),
+                    .children(ended),
             )
-            .children(waits);
+            .children(limit);
         let close = self.workspace.clone();
         trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
@@ -291,7 +283,7 @@ impl Workspace {
             name: self.pane_label(pane, cx),
             notes: self.header_notes(pane, t, cx),
             mark: self.render_mark(pane, &frame, t, cx),
-            waits: self.waits_line(pane, cx),
+            limit: self.limit_bar(pane, t, cx),
         })
     }
 
@@ -428,13 +420,13 @@ impl Workspace {
         };
         let root_focus = terminal.read(cx).focus_handle().clone();
         let had_keys = root_focus.is_focused(window);
-        let (ended, count) = (self.ssh_ended_look(pane), self.count_look(pane));
+        let ended = self.ssh_ended_look(pane);
         let opened = cx.open_window(options, {
             let workspace = workspace.clone();
             let origin = origin.clone();
             move |window, cx| {
                 cx.new(|cx| {
-                    let init = PaneWindowInit { terminal, ended, count, name, origin, root_focus };
+                    let init = PaneWindowInit { terminal, ended, name, origin, root_focus };
                     PaneWindow::new(workspace, pane, init, window, cx)
                 })
             }
