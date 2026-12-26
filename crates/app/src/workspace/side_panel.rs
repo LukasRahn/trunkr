@@ -949,7 +949,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(hsla(t.bg))
+            .bg(hsla(crate::theme::paper(cx).chrome.bg))
             .border_1()
             .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(CARD_RADIUS))

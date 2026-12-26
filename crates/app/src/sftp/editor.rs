@@ -14,9 +14,7 @@ use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::workspace_files::BOM;
 use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
-use trunkr_ui::{
-    IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, chrome, hsla,
-};
+use trunkr_ui::{IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, hsla};
 
 use super::Place;
 use crate::doc_head::{DocHead, EDGE, save_button};
@@ -307,7 +305,7 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let save = save_button("sftp-save", self.dirty).on_press(cx.listener(
             |e, _: &Pressed, window, cx| {
                 // The keyboard stays with the text.

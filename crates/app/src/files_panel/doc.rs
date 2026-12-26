@@ -24,7 +24,7 @@ use trunkr_core::workspace_files::{BOM, FileError, FileText};
 use trunkr_sftp::Files;
 use trunkr_ui::{
     Align, FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField,
-    TextFieldEvent, TextFieldOptions, TextInput, Tip, chrome, hsla, menu_anchor,
+    TextFieldEvent, TextFieldOptions, TextInput, Tip, hsla, menu_anchor,
 };
 
 use crate::doc_head::{DocHead, EDGE, save_button};
@@ -674,8 +674,8 @@ pub(crate) fn highlights(text: &str, lang: Lang, cx: &App) -> Vec<(Range<usize>,
     if text.len() > HIGHLIGHT_MAX {
         return Vec::new();
     }
-    let palette = crate::theme::palette(cx);
-    highlight(text, lang).into_iter().map(|t| (t.range, token_style(&palette, t.kind))).collect()
+    let paper = crate::theme::paper(cx);
+    highlight(text, lang).into_iter().map(|t| (t.range, token_style(&paper, t.kind))).collect()
 }
 
 /// How a piece of code of this kind is drawn.
@@ -702,7 +702,7 @@ pub(crate) fn mixed_eol_line(eol: Eol, t: &ChromeTheme) -> Div {
 
 impl Render for FileDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let path = visible_name(self.path().unwrap_or_default());
         let (folder, name) = match path.rsplit_once('/') {
             Some((folder, name)) => (Some(folder.to_owned().into()), name.to_owned()),
@@ -725,6 +725,7 @@ impl Render for FileDoc {
             cx.listener(|_, e: &MouseDownEvent, _, cx| cx.emit(DocOut::Menu(e.position))),
         );
         let close = IconButton::close("file-close", IconKind::Header)
+            .chrome(t)
             .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(DocOut::Close)));
         let save = save_button("file-save", self.dirty).on_press(cx.listener(
             |this, _: &Pressed, window, cx| {
@@ -750,7 +751,6 @@ impl Render for FileDoc {
             .relative()
             .flex_1()
             .min_h(px(0.0))
-            .bg(hsla(t.bg))
             .child(
                 div()
                     .size_full()

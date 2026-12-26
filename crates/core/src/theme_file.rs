@@ -139,6 +139,30 @@ impl Palette {
     pub fn syntax_colour(&self, kind: Kind) -> Rgba {
         self.syntax[kind as usize]
     }
+
+    /// These colours for what is read and written in the middle of the window (a file, a diff, a
+    /// note): it stands on the terminals' ground, as the panes it lies over do, unless a theme file
+    /// pairs a window with terminals its words cannot be read on. Words and code move only as far
+    /// as they need to be read there.
+    pub fn paper(&self) -> Palette {
+        let (c, terminals) = (self.chrome, Rgba::hex(self.terminal.background.to_hex()));
+        let bg = if c.text.readable_on(terminals) == c.text { terminals } else { c.bg };
+        let text = c.text.readable_on(bg);
+        let chrome = ChromeTheme {
+            bg,
+            // Of a card or a line of code in it: a light window's own is as white as the ground.
+            bg_elev: text.with_alpha(0.06).over(bg),
+            hover: c.hover_step(),
+            text,
+            text_dim: c.text_dim.readable_on(bg),
+            text_faint: c.text_faint.readable_on(bg),
+            danger: c.danger.readable_on(bg),
+            warning: c.warning.readable_on(bg),
+            added: c.added.readable_on(bg),
+            ..c
+        };
+        Palette { chrome, syntax: self.syntax.map(|code| code.readable_on(bg)), ..*self }
+    }
 }
 
 /// A theme file read good.
@@ -634,6 +658,35 @@ mod tests {
             let palette = parsed.theme.expect("a base reads").palette;
             assert_eq!(&Value::Object(colours(&palette)), colours_of, "{}", base.id());
         }
+    }
+
+    /// What is read and written over the panes stands on the terminals' ground in every theme: words
+    /// and code must read there, and on a diff's green and red.
+    #[test]
+    fn a_document_reads_on_the_terminals_ground_in_every_theme() {
+        let ratio = |a: Rgba, b: Rgba| {
+            let light = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
+            contrast_ratio(light(a), light(b))
+        };
+        for id in ThemeId::ALL {
+            let (name, theme) = (id.id(), Palette::builtin(id));
+            let paper = theme.paper();
+            let t = paper.chrome;
+            assert_eq!(t.bg, Rgba::hex(theme.terminal.background.to_hex()), "{name}");
+            let words = [t.text, t.text_dim, t.text_faint, t.danger, t.warning, t.added];
+            for (n, colour) in words.into_iter().chain(paper.syntax).enumerate() {
+                let plain = ratio(colour, t.bg);
+                assert!(plain >= 4.5, "{name}: colour {n} at {plain:.2}");
+                for tint in [t.added, t.danger] {
+                    let on = ratio(colour, tint.with_alpha(0.12).over(t.bg));
+                    assert!(on >= 3.5, "{name}: colour {n} on a changed line at {on:.2}");
+                }
+            }
+        }
+        // A light window over dark terminals: its dark words stay on its own ground.
+        let mut mixed = Palette::builtin(ThemeId::Light);
+        mixed.terminal = Palette::builtin(ThemeId::default()).terminal;
+        assert_eq!(mixed.paper().chrome.bg, mixed.chrome.bg);
     }
 
     /// #757: the soft theme reads good, with no warning, over Graphite.

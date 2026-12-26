@@ -1693,7 +1693,7 @@ impl Render for NoteDoc {
             None => (None, HashSet::new()),
         };
         let blocks = raw.map(|raw| self.blocks(&raw));
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let root = div()
             .track_focus(&self.focus)
             .key_context("NoteDoc")
@@ -1727,10 +1727,12 @@ impl Render for NoteDoc {
             buttons.push(Tip::new("note-save-tip", "Save (Ctrl+S)", save).into_any_element());
         } else if found {
             let edit = IconButton::svg("note-edit", IconKind::Header, icons::PENCIL)
+                .chrome(t)
                 .on_press(self.act(|p, window, cx| p.edit(window, cx)));
             buttons.push(Tip::new("note-edit-tip", "Edit", edit).into_any_element());
         }
         let close = IconButton::close("note-close", IconKind::Header)
+            .chrome(t)
             .on_press(self.act(|p, window, cx| p.close(window, cx)));
         buttons.push(Tip::new("note-close-tip", "Close (Esc)", close).into_any_element());
         let head = DocHead {
