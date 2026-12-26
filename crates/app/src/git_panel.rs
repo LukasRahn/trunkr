@@ -367,7 +367,7 @@ impl GitPanel {
     ) -> Self {
         let message = cx.new(|cx| {
             let mut area = TextArea::new(2, "", cx).look(AreaLook::Panel).wraps(cx).grows(8);
-            area.set_placeholder("Message".into(), cx);
+            area.set_placeholder("What did you change?".into(), cx);
             area
         });
         let typed = cx.subscribe(&message, |this, _, event: &TextFieldEvent, cx| {
@@ -700,7 +700,7 @@ impl GitPanel {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        let (path, whole, disk) = match &self.at {
+        let (path, whole, disk) = match self.at.clone() {
             GitWhere::Local { path, project, .. } => {
                 let path = path.to_string_lossy().into_owned();
                 // A worktree is a checkout of its own; a project may stand on a folder in a repository.
@@ -715,7 +715,8 @@ impl GitPanel {
                     self.refresher.done(0, None, mono_ms());
                     return self.take_off(off, cx);
                 }
-                (place.folder.clone(), false, Disk::Server(place.profile.as_str().into()))
+                self.back_on_line(cx);
+                (place.folder, false, Disk::Server(place.profile.as_str().into()))
             }
             GitWhere::None | GitWhere::Elsewhere => return,
         };
@@ -1191,6 +1192,17 @@ impl GitPanel {
         middle().child(line).children(button.map(|button| button.size(Size::Compact)))
     }
 
+    /// The server is connected: that it was not is no longer why nothing shows.
+    fn back_on_line(&mut self, cx: &mut Context<Self>) {
+        let State::Off(Off::Offline(_) | Off::Connecting(_) | Off::NoConnection(_)) = self.state
+        else {
+            return;
+        };
+        self.state = State::Reading;
+        self.slow = true;
+        cx.notify();
+    }
+
     fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Off(Off::Untrusted { root }) = &self.state else { return };
         let (root, at) = (root.clone(), self.at.clone());
@@ -1327,7 +1339,7 @@ impl Render for GitPanel {
             State::Reading if self.slow => {
                 return body.child(middle().child(running(
                     "git-reading",
-                    "Reading\u{2026}",
+                    "Reading changes\u{2026}",
                     &t,
                     cx,
                 )));

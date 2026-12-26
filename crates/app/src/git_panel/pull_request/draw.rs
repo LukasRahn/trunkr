@@ -118,19 +118,6 @@ impl PullRequests {
         Some(div().flex().text_size(px(tokens::UI_FONT_XS)).child(line))
     }
 
-    /// ⟳, or that it asks.
-    fn render_refresh(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        if self.by_hand {
-            let ring = motion::spinner("pull-asks", 14.0, hsla(t.text_dim), cx);
-            let room = div().flex().flex_none().items_center().justify_center();
-            return room.size(px(BUTTON)).child(ring).into_any_element();
-        }
-        let button = nav_button("pull-refresh", icons::RELOAD, t)
-            .debug_selector(|| "pull-refresh".into())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
-        Tip::new("pull-refresh-tip", "Refresh", button).flex_none().into_any_element()
-    }
-
     fn render_form(
         &self,
         here: &Here,
@@ -188,15 +175,20 @@ impl PullRequests {
             let line = format!("{base} has all of its commits");
             cut_text("pull-nothing", line).max_w_full().text_color(hsla(t.text_faint))
         });
+        let field = |label: &'static str, field: AnyElement| {
+            let label = div().text_size(px(tokens::UI_FONT_XS)).child(label);
+            let label = label.text_color(hsla(t.text_dim));
+            div().flex().flex_col().gap(px(tokens::SPACE_XS)).child(label).child(field)
+        };
+        let title = div().debug_selector(|| "pull-title".into()).child(self.title.clone());
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(tokens::SPACE_SM))
                 .px(px(tokens::SPACE_MD))
-                .pt(px(tokens::SPACE_XS))
-                .child(div().debug_selector(|| "pull-title".into()).child(self.title.clone()))
-                .child(self.text.clone())
+                .child(field("Title", title.into_any_element()))
+                .child(field("Description", self.text.clone().into_any_element()))
                 .child(
                     div()
                         .flex()
@@ -309,50 +301,26 @@ impl PullRequests {
         let now = pull.checks.iter().enumerate().filter(|(_, check)| !over(check));
         let mut rows: Vec<AnyElement> =
             now.map(|(at, check)| self.render_check(at, check, kept, t, cx)).collect();
-        let fold = (tally.passed + tally.skipped > 0).then(|| self.render_fold(&tally, t, cx));
-        // With nothing else to list, the row that stands for them says all there is.
-        let (head, fold) = match fold {
-            Some(fold) if rows.is_empty() => {
-                (fold.flex_1().min_w(px(0.0)).into_any_element(), None)
-            }
-            fold => {
-                let line = cut_text("pull-tally", tally.line()).flex_1().pl(px(tokens::SPACE_MD));
-                let line = line.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(colour));
-                (line.into_any_element(), fold.map(IntoElement::into_any_element))
-            }
-        };
-        rows.extend(fold);
         if self.all {
             let rest = pull.checks.iter().enumerate().filter(|(_, check)| over(check));
             rows.extend(rest.map(|(at, check)| self.render_check(at, check, kept, t, cx)));
         }
-        let head = div()
-            .flex()
-            .items_center()
-            .h(px(tokens::ROW_H))
-            .pr(px(tokens::SPACE_XS))
-            .child(head)
-            .child(self.render_refresh(t, cx));
-        div().flex().flex_col().child(head).children(rows)
-    }
-
-    /// The row that stands for what needs nobody.
-    fn render_fold(
-        &self,
-        tally: &Tally,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let rest = Tally { passed: tally.passed, skipped: tally.skipped, ..Tally::default() };
-        let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
-        row("pull-passed".into(), t)
-            .text_color(hsla(t.text_dim))
-            .child(icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint)))
-            .child(cut_text("pull-passed-name", rest.line()))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let line = cut_text("pull-tally", tally.line());
+        let head = div().text_color(hsla(colour));
+        // Those that need nobody are listed on a press.
+        let head = if tally.passed + tally.skipped > 0 {
+            let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
+            let press = cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.all = !this.all;
                 cx.notify();
-            }))
+            });
+            let row = row("pull-passed".into(), t).on_click(press);
+            let glyph = icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint));
+            head.child(row.child(glyph).child(line))
+        } else {
+            head.flex().items_center().h(px(tokens::ROW_H)).px(px(tokens::SPACE_MD)).child(line)
+        };
+        div().flex().flex_col().child(head).children(rows)
     }
 
     fn render_check(

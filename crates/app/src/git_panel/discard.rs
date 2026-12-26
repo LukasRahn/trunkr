@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use gpui::{Context, Render, UniformListScrollHandle, Window, div, prelude::*, px};
+use gpui::{Context, Render, SharedString, UniformListScrollHandle, Window, div, prelude::*, px};
 use trunkr_core::chrome::tokens;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::home::age;
@@ -300,13 +300,14 @@ impl Render for Goes {
             let row = |at: usize| {
                 let entry = &this.rows[at];
                 let path = cut_text(("discard-file", at), visible_name(&entry.path));
+                let mark = SharedString::from(format!("discard-letter-{at}"));
                 div()
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
                     .h(px(ROW))
                     .w_full()
-                    .child(letter_mark(entry, Group::Changes, &t))
+                    .child(letter_mark(mark, entry, Group::Changes, &t))
                     .child(path.flex_1().text_ellipsis_start())
                     .into_any_element()
             };

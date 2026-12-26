@@ -111,6 +111,8 @@ pub struct Standing {
     pub removed: bool,
     /// Not published, and without a commit another branch does not have: just made.
     pub fresh: bool,
+    /// How many of its commits no remote has, while it is not published.
+    pub unpublished: u32,
 }
 
 /// What is next once everything is committed.
@@ -324,11 +326,28 @@ impl Git {
             // Without any this is the clone of an empty repository.
             removed = !self.ask(at, &args)?.trim().is_empty();
         }
-        let fresh = target.as_ref().is_none_or(|to| to.apart.is_none())
-            && self.holds_nothing_new(at, branch, target.as_ref());
+        let missing = target.as_ref().is_none_or(|to| to.apart.is_none());
+        let fresh = missing && self.holds_nothing_new(at, branch, target.as_ref());
+        let unpublished = if missing && !fresh { self.unpublished(at, &full) } else { 0 };
         let branch = Some(branch.to_owned());
         let upstream = own.upstream;
-        Ok(Standing { remotes, branch, upstream, target, set_upstream, removed, fresh })
+        Ok(Standing {
+            remotes,
+            branch,
+            upstream,
+            target,
+            set_upstream,
+            removed,
+            fresh,
+            unpublished,
+        })
+    }
+
+    /// How many commits of the branch `full` no remote has. 0 where git does not say.
+    fn unpublished(&self, at: &RepoAt, full: &str) -> u32 {
+        let args = ["rev-list", "--count", full, "--not", "--remotes", "--"];
+        let out = self.run(&Call::new(&args, &at.root, &SCAN)).ok();
+        out.and_then(|out| out.stdout.trim().parse().ok()).unwrap_or_default()
     }
 
     /// Whether every commit of `branch` is on another branch, here or at a remote. Never of the one
