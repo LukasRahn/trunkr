@@ -1028,6 +1028,19 @@ impl Tabs {
         Some(id)
     }
 
+    /// The one pane of tab `index`, which went by the tab's title, keeps that as its own name: the
+    /// user's word for what is in it, before another pane comes beside it.
+    fn keep_title(&mut self, index: usize) {
+        let key = self.keys[index];
+        let [pane] = panes(&self.tabs[index].tree)[..] else { return };
+        if self.torn_off.iter().any(|&(tab, ..)| tab == key) {
+            return;
+        }
+        if let Some(title) = self.given_title(index).map(str::to_owned) {
+            self.rename_by(pane, &title, "user", None);
+        }
+    }
+
     /// Splits `target` in the active tab along `dir`, `new_pane` with these picks right after it (a
     /// flat sibling inside a split that runs that way, the row evening out). False (nothing
     /// changed) when the active tab has no `target`.
@@ -1050,6 +1063,10 @@ impl Tabs {
         if tree::leaf_share(&next, &new_leaf, dir).is_none_or(|share| share < MIN_SPLIT_SHARE) {
             return false;
         }
+        self.keep_title(self.active);
+        // Again, over the name it may have got.
+        let next =
+            tree::split_leaf(self.active(), &target, dir, &split_id, &new_leaf, cwd.as_deref());
         *self.active_tree_mut() = tree::set_leaf_meta(&next, &new_leaf, &launch.leaf_meta());
         self.number_new();
         true
@@ -1305,6 +1322,7 @@ impl Tabs {
         if self.take_out(from, pane) && from < to {
             to -= 1;
         }
+        self.keep_title(to);
         let cwd = leaf.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty());
         let split_id = self.ids.next("split");
         let tree = &self.tabs[to].tree;
@@ -1847,6 +1865,29 @@ mod tests {
         assert_eq!(panes(tabs.active()), [2]);
         assert!(!tabs.split_beside(9, Dir::Row, 4, &none()), "no tab holds it");
         assert_eq!(tabs.active_index(), 1);
+    }
+
+    /// What the user called the tab stays on the pane it named, once another one comes beside it.
+    #[test]
+    fn the_pane_a_title_named_keeps_it_when_another_comes_beside_it() {
+        let titled = || {
+            let mut tabs = Tabs::new(&plain(&[1]));
+            tabs.open_tab(2, &none());
+            tabs.rename_tab(0, "Backend");
+            tabs
+        };
+        let mut tabs = titled();
+        assert!(tabs.split_beside(1, Dir::Row, 3, &none()));
+        assert_eq!([1, 3].map(|pane| tabs.name_of(pane)), [Some("Backend"), None]);
+        assert!(tabs.user_named(1));
+        // With two of them there it is the tab's alone.
+        tabs.unname(1);
+        assert!(tabs.split_beside(1, Dir::Row, 4, &none()));
+        assert_eq!(tabs.name_of(1), None);
+
+        let mut tabs = titled();
+        assert!(tabs.move_pane(2, 0, 1));
+        assert_eq!([1, 2].map(|pane| tabs.name_of(pane)), [Some("Backend"), None]);
     }
 
     #[test]

@@ -50,8 +50,8 @@ fn block_of(leaf: Option<&Node>) -> Option<Option<Block>> {
 }
 
 /// Which of the panes that read the same in one checkout is which: "PowerShell", "PowerShell (2)".
-/// One keeps its number while it lives, so no name changes because another pane opens or closes, and
-/// a shell has its own again once its command is over.
+/// One keeps its number while another has one too, so no name changes because a pane opens, and a
+/// shell has its own again once its command is over. The last one of a name is the first again.
 #[derive(Default)]
 pub(super) struct Numbers(HashMap<PaneId, Held>);
 
@@ -73,6 +73,12 @@ struct Beside {
     at_rest: Option<SharedString>,
 }
 
+impl Beside {
+    fn reads(&self, name: &str) -> bool {
+        same(&self.name, name)
+    }
+}
+
 impl Numbers {
     fn of(&self, pane: PaneId, place: &str, name: &str) -> Option<u32> {
         let held = self.0.get(&pane).filter(|held| held.place == place)?;
@@ -91,10 +97,18 @@ impl Numbers {
             held.names.retain(|(name, _)| !p.given && same(name, &p.name) || at_rest(name));
         }
         for p in panes.iter().filter(|p| !p.given) {
+            let another = |q: &Beside| {
+                q.pane != p.pane && (q.reads(&p.name) || self.of(q.pane, place, &p.name).is_some())
+            };
+            if !panes.iter().any(another)
+                && let Some(held) = self.0.get_mut(&p.pane)
+            {
+                held.names.retain(|(name, _)| !same(name, &p.name));
+            }
             if self.of(p.pane, place, &p.name).is_some() {
                 continue;
             }
-            let given = panes.iter().any(|other| other.given && same(&other.name, &p.name));
+            let given = panes.iter().any(|other| other.given && other.reads(&p.name));
             let taken = |n| {
                 n == 1 && given || panes.iter().any(|q| self.of(q.pane, place, &p.name) == Some(n))
             };
@@ -173,25 +187,9 @@ impl Workspace {
         (self.leaves_in_tab(index).count() == 1).then_some(index)
     }
 
-    /// Whether pane `pane` has the name of its worktree, and not from its user: its row stands below
-    /// that name and says who works on it.
-    fn says_its_worktree(&self, pane: PaneId) -> bool {
-        let named = || {
-            if self.titled_alone(pane).is_some() {
-                return None;
-            }
-            let given = given_name(self.leaf(pane).filter(|leaf| !layout::user_named(leaf))?)?;
-            let spot = self.spot_of_tab(self.tab_index_of_pane(pane)?).filter(|spot| spot.1 > 0)?;
-            let name = self.projects.built.get(spot.0)?.checkouts[spot.1].name.as_deref()?;
-            same(name, given).then_some(())
-        };
-        named().is_some()
-    }
-
-    /// What pane `pane` is, with its number where another one of its checkout is the same.
+    /// What pane `pane` is, with its number while another one of its checkout reads the same.
     ///
-    /// Every row, tab and header asks in every frame: what was counted holds until the pane reads
-    /// otherwise.
+    /// Every row, tab and header asks in every frame: the first one of a name is known at once.
     fn numbered(&self, pane: PaneId, cx: &App) -> SharedString {
         let label = self.by_itself(pane, self.leaf(pane), cx);
         let block = self.shows_block(pane).is_some();
@@ -199,23 +197,23 @@ impl Workspace {
         let spot = self.spot_of_tab(index);
         let checkout = spot.and_then(|(p, c)| self.projects.built.get(p)?.checkouts.get(c));
         let place = checkout.map_or("", |checkout| checkout.folder.as_str());
-        let known = self.numbers.borrow().of(pane, place, &label);
-        let number = known.or_else(|| {
-            let tabs = (0..self.tabs.count()).filter(|&tab| self.spot_of_tab(tab) == spot);
-            let panes = tabs.flat_map(|tab| self.leaves_in_tab(tab));
-            let beside: Vec<Beside> = panes.map(|(id, leaf)| self.beside(id, leaf, cx)).collect();
-            let mut numbers = self.numbers.borrow_mut();
-            numbers.count(place, &beside);
-            numbers.of(pane, place, &label)
-        });
-        match number {
+        if self.numbers.borrow().of(pane, place, &label) == Some(1) {
+            return label;
+        }
+        let tabs = (0..self.tabs.count()).filter(|&tab| self.spot_of_tab(tab) == spot);
+        let panes = tabs.flat_map(|tab| self.leaves_in_tab(tab));
+        let beside: Vec<Beside> = panes.map(|(id, leaf)| self.beside(id, leaf, cx)).collect();
+        let mut numbers = self.numbers.borrow_mut();
+        numbers.count(place, &beside);
+        let another = beside.iter().any(|other| other.pane != pane && other.reads(&label));
+        match numbers.of(pane, place, &label).filter(|_| another) {
             None | Some(1) => label,
             Some(n) => format!("{label} ({n})").into(),
         }
     }
 
     fn beside(&self, pane: PaneId, leaf: &Node, cx: &App) -> Beside {
-        let given = self.somebodys_name(pane).filter(|_| !self.says_its_worktree(pane));
+        let given = self.somebodys_name(pane);
         Beside {
             pane,
             given: given.is_some() || block_of(Some(leaf)).is_some(),
@@ -231,16 +229,6 @@ impl Workspace {
     pub(super) fn pane_label(&self, pane: PaneId, cx: &App) -> SharedString {
         let given = self.somebodys_name(pane).map(|name| name.to_owned().into());
         given.unwrap_or_else(|| self.numbered(pane, cx))
-    }
-
-    /// What pane `pane`'s row in the sidebar says, and all of it where that is less. The rows of a
-    /// worktree stand below what is worked on there: a pane of that name says who works on it.
-    pub(super) fn row_label(&self, pane: PaneId, cx: &App) -> (SharedString, Option<SharedString>) {
-        let label = self.pane_label(pane, cx);
-        match self.says_its_worktree(pane) {
-            true => (self.numbered(pane, cx), Some(label)),
-            false => (label, None),
-        }
     }
 
     /// What tab `index` is called: as somebody titled it, else as its only pane, or its first one.
@@ -560,8 +548,8 @@ mod tests {
     }
 
     /// Nobody named it: a shell goes by what it runs, else by itself, an agent by its product, and
-    /// those that would read the same are counted from the second on. A name once shown stays, and
-    /// the handle agents call it by says none of that.
+    /// those that read the same are counted from the second on. The handle agents call it by says
+    /// none of that.
     #[gpui::test]
     fn a_pane_is_called_by_what_it_is(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -574,7 +562,7 @@ mod tests {
 
         runs(&view, 1, Some("npm run dev"), cx);
         runs(&view, 2, Some("codex"), cx);
-        assert_eq!(labels(&view, cx), ["npm run dev".into(), "Codex".into(), numbered(3)]);
+        assert_eq!(labels(&view, cx), ["npm run dev", "Codex", SHELL.1], "the only one");
         assert_eq!(handles(&view, cx), plain, "a command changed what agents call it");
         assert_eq!(tab(cx), "npm run dev");
         runs(&view, 1, None, cx);
@@ -601,7 +589,7 @@ mod tests {
     }
 
     /// Two tabs of one checkout stand under each other in the sidebar and beside each other in the
-    /// strip: what reads the same there has its number too, and keeps it when the others go.
+    /// strip: what reads the same there has its number too.
     #[gpui::test]
     fn two_tabs_of_one_checkout_never_read_the_same(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -617,7 +605,7 @@ mod tests {
         for pane in 1..=3 {
             runs(&view, pane, Some("npm run dev"), cx);
         }
-        assert_eq!(tab(1, cx), fourth);
+        assert_eq!(tab(1, cx), SHELL.1, "no other reads so");
         runs(&view, 4, Some("npm run dev"), cx);
         assert_eq!(tab(1, cx), "npm run dev (4)");
         // A new one takes the first number nobody has.
@@ -628,26 +616,37 @@ mod tests {
             start(ws, 5, None, window, cx);
         });
         assert_eq!((tab(1, cx), tab(2, cx)), (fourth, format!("{} (2)", SHELL.1)));
+        // The last one has no number, and stays the first when another comes.
+        change(&view, cx, |ws, window, cx| {
+            [1, 3, 5].into_iter().for_each(|pane| ws.close_pane(pane, window, cx));
+        });
+        assert_eq!(tab(0, cx), SHELL.1);
+        change(&view, cx, |ws, window, cx| {
+            ws.tabs.open_tab(6, &PaneLaunch::default());
+            start(ws, 6, None, window, cx);
+        });
+        assert_eq!((tab(0, cx), tab(1, cx)), (SHELL.1.into(), format!("{} (2)", SHELL.1)));
     }
 
     /// A pane alone in a tab with a title has that one name everywhere, whichever of the two the user
-    /// renames; once it is not alone, each has its own again.
+    /// renames, and keeps it once another one stands beside it.
     #[gpui::test]
     fn a_pane_alone_in_a_named_tab_has_its_name(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         change(&view, cx, |ws, window, cx| {
             ws.tabs.open_tab(4, &PaneLaunch::default());
             start(ws, 4, None, window, cx);
-            let names = |ws: &Workspace, cx: &App| {
-                [ws.pane_label(4, cx), ws.row_label(4, cx).0, ws.tab_label(1, cx)]
-            };
+            let names = |ws: &Workspace, cx: &App| [ws.pane_label(4, cx), ws.tab_label(1, cx)];
             ws.rename_workspace_tab(4, "Logs", cx);
-            assert_eq!(names(ws, cx), ["Logs"; 3]);
+            assert_eq!(names(ws, cx), ["Logs"; 2]);
             ws.rename_pane(4, "Tests", cx);
-            assert_eq!(names(ws, cx), ["Tests"; 3]);
+            assert_eq!(names(ws, cx), ["Tests"; 2]);
+            // As a saved tab opens: with a title its pane has not heard of.
+            ws.unname_pane(4);
+            assert_eq!(names(ws, cx), ["Tests"; 2]);
             ws.tabs.split(4, Dir::Row, 5, &PaneLaunch::default());
             start(ws, 5, None, window, cx);
-            assert_eq!(names(ws, cx), ["Tests"; 3], "a pane beside it");
+            assert_eq!(names(ws, cx), ["Tests"; 2], "a pane beside it");
             assert_ne!(ws.pane_label(5, cx), "Tests");
             ws.close_pane(5, window, cx);
             ws.rename_pane(4, "", cx);

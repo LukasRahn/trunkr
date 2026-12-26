@@ -2983,15 +2983,15 @@ impl Workspace {
     /// drops the edit.
     fn begin_rename(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.pane_label(pane, cx).to_string();
-        self.begin_inline_edit(Renamed::Pane(pane), &value, Some(value.clone()), window, cx);
+        let edit = (Renamed::Pane(pane), RenameAt::Header);
+        self.begin_inline_edit(edit, &value, Some(value.clone()), window, cx);
     }
 
     /// [`Self::begin_rename`], in the pane's row of the sidebar: what the user is in stays in front.
     fn rename_in_row(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.is_none() {
-            self.begin_rename(pane, window, cx);
-            self.renaming.iter_mut().for_each(|rename| rename.at = RenameAt::Row);
-        }
+        let value = self.pane_label(pane, cx).to_string();
+        let edit = (Renamed::Pane(pane), RenameAt::Row);
+        self.begin_inline_edit(edit, &value, Some(value.clone()), window, cx);
     }
 
     /// The inline field over the title of the tab holding `pane` in its sidebar row (a double click
@@ -3002,22 +3002,35 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.rename_tab_at(pane, RenameAt::Row, window, cx);
+    }
+
+    /// [`Self::begin_rename_tab`], in the tab's row or in its chip.
+    fn rename_tab_at(
+        &mut self,
+        pane: PaneId,
+        at: RenameAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         // As its row shows it (#976).
         let value = self.tab_label(index, cx).to_string();
         let borrowed = self.tabs.given_title(index).is_none().then(|| value.clone());
-        self.begin_inline_edit(Renamed::Tab(pane), &value, borrowed, window, cx);
+        self.begin_inline_edit((Renamed::Tab(pane), at), &value, borrowed, window, cx);
     }
 
     fn begin_inline_edit(
         &mut self,
-        what: Renamed,
+        (what, at): (Renamed, RenameAt),
         value: &str,
         borrowed: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let present = match what {
+            // One out in a window of its own has a row here, and no header.
+            Renamed::Pane(pane) if at == RenameAt::Row => self.leaf(pane).is_some(),
             Renamed::Pane(pane) => self.tabs.leaf(pane).is_some(),
             Renamed::Tab(pane) => self.tab_index_of_pane(pane).is_some(),
         };
@@ -3073,10 +3086,6 @@ impl Workspace {
             }
             cx.notify();
         });
-        let at = match what {
-            Renamed::Pane(_) => RenameAt::Header,
-            Renamed::Tab(_) => RenameAt::Row,
-        };
         self.renaming = Some(Rename { what, field, borrowed, at, _done: done });
         cx.notify();
     }
