@@ -1,9 +1,14 @@
-//! What the window tells the user: the messages at the top right, in one column under the tab strip
-//! on every page and over Settings ([`Workspace::column_top`]), and the bell that keeps them
+//! What the window tells the user: the messages, and the bell that keeps them
 //! ([`trunkr_pulse::bell`]). [`Workspace::say`] is the one way in, [`say`] the same from any other
 //! view. A message is for what comes without a click right before it, or long after
 //! one; what answers a click is a flash. It never asks for a yes, its texts are cleaned and cut,
 //! and a click only goes where the app itself pointed it ([`Target`]).
+//!
+//! A message never covers what the user works with. Over the panes they stand in one column at the
+//! top right under the tab strip ([`Workspace::column_top`]). On a page, over Settings or a dialog,
+//! and where the column would lie on the row somebody types in ([`Workspace::typing_rows`]), there
+//! is one line in the title bar, left of the bell ([`Workspace::message_line`]); without the room
+//! for that the bell alone lights up.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -19,7 +24,7 @@ use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::Channel;
-use trunkr_pulse::bell::{self, Bell, Card, Column, Kind, Stack, Target};
+use trunkr_pulse::bell::{self, Bell, Card, Column, Kind, Room, Stack, Target};
 use trunkr_pulse::display::{Notice, age};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
@@ -31,6 +36,7 @@ use trunkr_ui::{
 
 use super::{ReopenTab, Workspace};
 use crate::config::AppConfig;
+use crate::icons::PaneMark;
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 use crate::{find_bar, icons};
 
@@ -48,14 +54,27 @@ const DOC_HEAD: f32 = 40.0;
 pub(super) const MESSAGE_IN_MS: u64 = 180;
 /// The bell's swing when an agent comes to need the user (#687).
 const BELL_MS: u64 = 900;
-/// A line this long may not fit its two rows: it shows whole on hover.
+/// A line this long may not fit its two rows, one with a button beside it: it shows whole on hover.
 const LINE_FITS: usize = 70;
+const LINE_FITS_BESIDE: usize = 48;
+/// A message's line in the title bar: the least it takes and the most, its gap from the bell, and
+/// what stays free left of it to move the window by.
+const BAR_LEAST: f32 = 200.0;
+const BAR_MOST: f32 = 480.0;
+/// The characters of a place's name that stand before what is said in the bell's list.
+const HOME_FITS: usize = 20;
+/// As little of the names before it as a line keeps.
+const PLACE_LEAST: f32 = 56.0;
+const BAR_GAP: f32 = 6.0;
 
 /// The pane a message is about.
 fn pane_of(target: &Target) -> Option<PaneId> {
     let Target::Pane(leaf) = target else { return None };
     layout::pane_of(leaf)
 }
+
+/// What a row of the bell says: its title, its line, and where the pane is.
+type Said = (String, String, String);
 
 /// What a message's button runs.
 pub(super) type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -67,7 +86,9 @@ pub struct Message {
     title: String,
     line: String,
     /// What more there is to say, on hover.
-    why: Option<&'static str>,
+    why: Option<String>,
+    /// It happened by itself and needs nothing.
+    brief: bool,
     target: Target,
     action: Option<(&'static str, Run)>,
     key: Option<&'static str>,
@@ -77,7 +98,7 @@ impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
         let (why, target, action, key) = (None, Target::None, None, None);
-        Message { kind, title, line, why, target, action, key }
+        Message { kind, title, line, why, brief: false, target, action, key }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -99,8 +120,13 @@ impl Message {
     }
 
     /// `why` when the pointer is on its line.
-    pub fn why(self, why: &'static str) -> Self {
-        Message { why: Some(why), ..self }
+    pub fn why(self, why: impl Into<String>) -> Self {
+        Message { why: Some(why.into()), ..self }
+    }
+
+    /// It happened by itself and needs nothing: it goes after a look.
+    pub fn brief(self) -> Self {
+        Message { brief: true, ..self }
     }
 
     /// Where a click on it goes.
@@ -170,6 +196,19 @@ pub(super) struct Messages {
     timer: Option<(u64, Task<()>)>,
     /// The message that offers the tab closed last again.
     undo: Option<u64>,
+    /// The message in the title bar and when it came up: it stays there for as long as it shows.
+    lined: Cell<Option<(u64, u64)>>,
+    /// Where that line was drawn last: the cat keeps clear of it.
+    line_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The bell's list while it is open ([`trunkr_ui::OverlayHost::open_menu_id`]).
+    list: Option<usize>,
+}
+
+impl Messages {
+    /// Where the message in the title bar begins, while one is there.
+    pub(super) fn line_at(&self) -> &Rc<Cell<Bounds<Pixels>>> {
+        &self.line_at
+    }
 }
 
 /// The mark of `kind`: a state's own, a square for a failure, a grey dot for other news.
@@ -186,6 +225,13 @@ fn mark_of(kind: Kind, t: &ChromeTheme) -> (MarkShape, Rgba) {
 /// rest where it began.
 fn swing(d: f32) -> f32 {
     16f32.to_radians() * (1.0 - d) * (d * 3.0 * std::f32::consts::TAU).sin()
+}
+
+/// The title bar's colours under the dim of Settings or a dialog, for what is drawn over that.
+fn dimmed(t: &ChromeTheme) -> ChromeTheme {
+    let [ground, hover] = [t.ground, t.hover].map(|colour| BACKDROP.over(colour));
+    let text = t.text.readable_on(ground);
+    ChromeTheme { ground, hover, text, text_dim: text, text_faint: text, ..*t }
 }
 
 /// Whether `high` px from `top` on keep clear of `taken` (tops and bottoms).
@@ -207,7 +253,7 @@ fn free_top(from: f32, high: f32, floor: f32, taken: &[(f32, f32)]) -> Option<f3
 }
 
 impl Workspace {
-    /// Tells the user `m`: a message at the top right, and news in the bell.
+    /// Tells the user `m`: a message, and news in the bell.
     pub fn say(&mut self, m: Message, cx: &mut Context<Self>) {
         self.put(m, cx);
     }
@@ -229,7 +275,7 @@ impl Workspace {
         entry.filter(|_| by_pane).into_iter().for_each(|entry| bell.goes_by_pane(entry));
         let mut card = Card::new(m.kind, m.target, &m.title, &m.line);
         card.by_pane = by_pane;
-        card.why = m.why;
+        (card.why, card.brief) = (m.why, m.brief);
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.key = m.key.map(str::to_owned);
         card.entry = entry;
@@ -295,8 +341,8 @@ impl Workspace {
     pub(super) fn notify_system(&self, id: PaneId, title: String, line: String, cx: &mut App) {
         cx.show_system_notification(SystemNotification {
             tag: layout::leaf_id(id).into(),
-            title: match self.project_of_pane(id) {
-                Some(project) => format!("{title} \u{b7} {project}").into(),
+            title: match self.home_of_pane(id, cx) {
+                Some(home) => format!("{title} \u{b7} {home}").into(),
                 None => title.into(),
             },
             body: line.into(),
@@ -353,13 +399,18 @@ impl Workspace {
         }
     }
 
-    /// No message's time passes unseen: it stands while the window is behind another or something
-    /// lies over them (a dialog, the boot screen).
-    fn hold_messages(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let held = !window.is_window_active()
-            || self.overlay.read(cx).dialog_count() > 0
-            || self.boot == super::Boot::Showing;
-        self.messages.stack.hold(held, mono_ms());
+    /// Whether no message shows for now: the start's screen lies over the window, or the bell's
+    /// list is open, which says the same.
+    fn messages_wait(&mut self, cx: &App) -> bool {
+        let open = self.overlay.read(cx).open_menu_id();
+        self.messages.list = self.messages.list.filter(|list| open == Some(*list));
+        self.boot == super::Boot::Showing || self.messages.list.is_some()
+    }
+
+    /// No message's time passes unseen: it stands while the window is behind another, or while none
+    /// shows (`waits`).
+    fn hold_messages(&mut self, waits: bool, window: &Window, cx: &mut Context<Self>) {
+        self.messages.stack.hold(waits || !window.is_window_active(), mono_ms());
         let next = self.messages.stack.next_deadline();
         if next == self.messages.timer.as_ref().map(|(at, _)| *at) {
             return;
@@ -425,7 +476,8 @@ impl Workspace {
     /// more. The agents' questions it lay over wait again ([`Self::ask_uncovered`]).
     fn message_gone(&mut self) {
         let visible = self.messages.stack.visible();
-        self.messages.hover.take_if(|id| !visible.iter().any(|c| c.id == *id));
+        let gone = self.messages.hover.is_some_and(|id| !visible.iter().any(|c| c.id == id));
+        self.messages.hover.take_if(|_| gone);
         self.ask_uncovered(self.messages.at.get());
     }
 
@@ -434,24 +486,72 @@ impl Workspace {
     pub(super) fn pointed_pane(&self) -> Option<PaneId> {
         self.asked_pane().or_else(|| {
             let id = self.messages.hover?;
-            let card = self.messages.stack.visible().iter().find(|c| c.id == id)?;
+            let card = self.messages.stack.visible().into_iter().find(|c| c.id == id)?;
             let Target::Pane(leaf) = &card.target else { return None };
             self.open_pane_of(leaf)
         })
     }
 
-    /// The messages, the newest last, as many as there is room for beside the questions that stand
-    /// in the same column. A click goes where the message points and takes it away; its × only
-    /// takes it away.
+    /// The messages: in their column, or the newest as a line in the title bar. A click goes where
+    /// the message points and takes it away; its × only takes it away.
     pub(super) fn render_messages(
         &mut self,
         t: &ChromeTheme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        self.hold_messages(window, cx);
+    ) -> Option<AnyElement> {
+        let waits = self.messages_wait(cx);
+        self.messages.line_at.set(Default::default());
+        let shown = if waits {
+            None
+        } else if self.messages_beside_panes(cx) {
+            self.messages_in_column(t, window, cx).map(IntoElement::into_any_element)
+        } else {
+            self.message_in_line(t, window, cx)
+        };
+        if shown.is_none() {
+            self.messages.at.set(Default::default());
+            self.messages.top.set(None);
+        }
+        self.hold_messages(waits, window, cx);
+        shown
+    }
+
+    /// Whether the messages may stand over the panes: nothing else is in front, and the newest did
+    /// not come up in the title bar.
+    fn messages_beside_panes(&self, cx: &App) -> bool {
+        let front = self.page.is_some()
+            || self.open.settings.is_some()
+            || self.open.picker.is_some()
+            || self.open.prompts.is_some()
+            || self.overlay.read(cx).dialog_count() > 0;
+        let lined = self.messages.lined.get();
+        let stays = |c: &&Card<Run>| lined == Some((c.id, c.at));
+        !front && !self.messages.stack.visible().last().is_some_and(stays)
+    }
+
+    /// The rows somebody types in: the active pane's cursor's, and that of the text with the keys.
+    /// No message lies on them.
+    fn typing_rows(&self, window: &Window, cx: &App) -> Vec<Bounds<Pixels>> {
+        let under = self.doc_over();
+        let pane = self.active_docked().filter(|_| !self.on_empty_place());
+        let pane = pane.and_then(|id| self.panes.get(&id));
+        let pane = pane.and_then(|pane| pane.view.read(cx).cursor_row());
+        let pane = pane.filter(|row| !under.is_some_and(|doc| doc.intersects(row)));
+        pane.into_iter().chain(self.overlay.read(cx).caret_row(window)).collect()
+    }
+
+    /// The messages in their column, the newest last, as many as there is room for beside the
+    /// questions that stand there too. Where they would lie on a row somebody types in the newest
+    /// is a line in the title bar.
+    fn messages_in_column(
+        &mut self,
+        t: &ChromeTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let room = Stack::<Run>::ROOM.saturating_sub(self.asks_stacked()).max(1);
-        self.messages.stack.set_room(room, mono_ms());
+        self.messages.stack.set_room(Room::Column(room), mono_ms());
         let (left, wide) = self.messages_column(window);
         // From where the column begins: a question answered over them leaves them where they are.
         let begins = px(self.column_top(left, left + wide, window, cx));
@@ -460,15 +560,19 @@ impl Workspace {
         };
         let at = self.messages.at.get();
         let pointed = !at.is_empty() && column(at).contains(&window.mouse_position());
-        let visible = self.messages.stack.visible();
-        let ids: Vec<u64> = visible.iter().map(|card| card.id).collect();
+        let ids: Vec<u64> = self.messages.stack.visible().iter().map(|card| card.id).collect();
         self.messages.column.borrow_mut().settle(&ids, pointed);
-        if visible.is_empty() {
-            self.messages.at.set(Default::default());
-            self.messages.top.set(None);
+        if ids.is_empty() {
             return None;
         }
-        let mut shown = visible.iter().enumerate().peekable();
+        let (top, waits) = self.messages_top(left, wide, pointed, window, cx);
+        let high = self.messages.column.borrow().high();
+        let lies = Bounds::new(gpui::point(px(left), px(top)), gpui::size(px(wide), px(high)));
+        let covers = |rows: &[Bounds<Pixels>]| rows.iter().any(|row| row.intersects(&lies));
+        if !pointed && covers(&self.typing_rows(window, cx)) {
+            return self.message_in_line(t, window, cx);
+        }
+        let mut shown = self.messages.stack.visible().into_iter().enumerate().peekable();
         let mut cards: Vec<AnyElement> = Vec::new();
         for spot in self.messages.column.borrow().spots() {
             cards.push(match shown.next_if(|_| !spot.gone) {
@@ -476,16 +580,21 @@ impl Workspace {
                 None => div().h(px(spot.high)).into_any_element(),
             });
         }
-        let (top, waits) = self.messages_top(left, wide, pointed, window, cx);
         let (at, beside) = (self.messages.at.clone(), self.panes_area());
         let panes = self.panes_area_cell();
         // Where they lie, for the agents' questions under them (`message_gone`), the browser pages
         // they cover (`cards_over`), and whether the pointer is over them: they close up once it
-        // left them.
+        // left them. A cursor that came to lie under them asks for the next frame, which moves
+        // them.
+        let ws = cx.weak_entity();
         let probe = gpui::canvas(
             move |area, _, _| area,
-            move |_, area, window, _| {
-                if at.replace(area) != area || panes.get() != beside {
+            move |_, area, window, cx| {
+                let typed = ws.upgrade().is_some_and(|ws| {
+                    let rows = ws.read(cx).typing_rows(window, cx);
+                    !pointed && rows.iter().any(|row| row.intersects(&area))
+                });
+                if at.replace(area) != area || panes.get() != beside || typed {
                     window.on_next_frame(|window, _| window.refresh());
                 }
                 if waits {
@@ -512,17 +621,230 @@ impl Workspace {
                 .line_height(relative(tokens::LINE_HEIGHT))
                 .text_size(px(tokens::UI_FONT_SM))
                 .child(probe.absolute().top_0().left_0().size_full())
-                .children(cards),
+                .children(cards)
+                .into_any_element(),
         )
     }
 
-    /// A message's second line: what is about an agent begins with its project.
-    fn line_of(&self, card: &Card<Run>, title: &str) -> SharedString {
-        let project = pane_of(&card.target).and_then(|id| self.project_of_pane(id));
-        match project.filter(|project| project != title) {
-            Some(project) => format!("{project} \u{b7} {}", card.line).into(),
-            None => card.line.clone().into(),
+    /// The title bar's room for a message: its free stretch left of the bell, but for what the
+    /// window is moved by; `None` when that is too little to read.
+    fn line_room(&self) -> Option<Bounds<Pixels>> {
+        let (free, bell) = (self.cat_room().get(), self.messages.bell_at.get());
+        let right = bell.left() - px(BAR_GAP);
+        let wide = right - free.left() - px(trunkr_core::header_fit::SPACE_MIN);
+        let wide = wide.min(px(BAR_MOST));
+        (!free.is_empty() && wide >= px(BAR_LEAST)).then(|| {
+            let at = gpui::point(right - wide, bell.top());
+            Bounds::new(at, gpui::size(wide, bell.size.height))
+        })
+    }
+
+    /// The newest message as one line in the title bar, over the dim of Settings and of a dialog:
+    /// it hides nothing and is never hidden. The others are in the bell.
+    fn message_in_line(
+        &mut self,
+        t: &ChromeTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // The bar's first frame is not drawn yet: nothing is lost for that.
+        if self.messages.bell_at.get().is_empty() {
+            window.on_next_frame(|window, _| window.refresh());
+            return None;
         }
+        let room = self.line_room();
+        let place = if room.is_some() { Room::Line } else { Room::None };
+        self.messages.stack.set_room(place, mono_ms());
+        let (room, card) = room.zip(self.messages.stack.visible().into_iter().next())?;
+        self.messages.lined.set(Some((card.id, card.at)));
+        let line = self.message_line(card, t, cx);
+        let (at, line_at) = (self.messages.at.clone(), self.messages.line_at.clone());
+        let probe =
+            gpui::canvas(move |area, _, _| (at.set(area), line_at.set(area)), |_, _, _, _| {});
+        let line = div()
+            .absolute()
+            .left(room.left())
+            .top(room.top())
+            .w(room.size.width)
+            .h(room.size.height)
+            .flex()
+            .justify_end()
+            .font_family(ui_font())
+            .line_height(relative(tokens::LINE_HEIGHT))
+            .text_size(px(tokens::UI_FONT_SM))
+            .child(line.relative().child(probe.absolute().top_0().left_0().size_full()));
+        Some(gpui::deferred(line).with_priority(trunkr_ui::OVER_DIALOGS).into_any_element())
+    }
+
+    /// Message `card` in one line, in the bell's own voice.
+    fn message_line(
+        &self,
+        card: &Card<Run>,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let t = &crate::theme::over_fill(t, crate::theme::style(cx).title_bar.is_some());
+        let t = &if self.open.settings.is_some() || self.overlay.read(cx).dialog_count() > 0 {
+            dimmed(t)
+        } else {
+            *t
+        };
+        let id = card.id;
+        let (shape, colour) = mark_of(card.kind, t);
+        let mark = trunkr_ui::mark(shape, colour.visible_on(t.ground), t.ground, 9.0);
+        let join = |parts: [&str; 2], by: &str| {
+            parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(by)
+        };
+        // "Shop, Cart: Waits for your answer", but what happened comes before where.
+        let asks = card.key.as_deref().and_then(|key| self.question_line(key, cx));
+        let (place, line) = asks.unwrap_or_else(|| {
+            let (title, home, line) = self.words_of(card, cx);
+            let home = home.unwrap_or_default();
+            match card.by_pane {
+                true => (join([&home, &title], ", "), line),
+                false => (String::new(), join([&title, &join([&home, &line], " \u{b7} ")], ": ")),
+            }
+        });
+        let said = join([&place, &line], ": ");
+        // Too long for the bar, the names are cut before what the message says.
+        let cut = || div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis();
+        let line = cut().child(join([if place.is_empty() { "" } else { ":" }, &line], " "));
+        let place = (!place.is_empty()).then(|| {
+            // What its box has left over beside "…" is before it, not before the colon.
+            let mut place = cut().min_w(px(PLACE_LEAST)).text_right().child(place);
+            place.style().flex_shrink = Some(1000.0);
+            place
+        });
+        let words = div().flex().min_w(px(0.0)).overflow_hidden().children(place).child(line);
+        let words = match &card.why {
+            Some(why) => Tip::new("message-line-tip", format!("{said}\n{why}"), words),
+            None => Tip::new("message-line-tip", said.clone(), words).when_cut(),
+        };
+        let words = self.read_whole(card, &said, 1.0, words.min_w(px(0.0)));
+        let goes = card.target != Target::None;
+        let line = div()
+            .id(("message", id))
+            .debug_selector(|| "message-line".into())
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h_full()
+            .min_w(px(0.0))
+            .pl(px(10.0))
+            .pr(px(5.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .text_color(hsla(t.text))
+            .when(goes, |d| d.cursor_pointer().hover(|s| s.bg(hsla(t.hover))))
+            // A press never moves the keyboard here: its button goes with the message.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_hover(cx.listener(move |ws, on: &bool, _, cx| ws.hover_message(id, *on, cx)))
+            .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                ws.click_message(id, window, cx);
+            }))
+            .child(div().flex_none().child(mark))
+            .child(words)
+            .children(self.message_button(card, cx))
+            .child(self.message_close(card, 0, t, cx));
+        line
+    }
+
+    /// The button of message `card`.
+    fn message_button(&self, card: &Card<Run>, cx: &mut Context<Self>) -> Option<Button> {
+        let id = card.id;
+        let (label, run) = card.action.as_ref()?;
+        let run = run.clone();
+        let press = cx.listener(move |ws, _: &Pressed, window, cx| {
+            // Not a click on the message too.
+            cx.stop_propagation();
+            if ws.take_message(id, cx).is_some() {
+                run(ws, window, cx);
+            }
+        });
+        let button = Button::new(("message-action", id), label.clone());
+        Some(button.size(Size::Compact).on_press(press))
+    }
+
+    /// The × of message `card`.
+    fn message_close(
+        &self,
+        card: &Card<Run>,
+        index: usize,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let id = card.id;
+        div()
+            .id(("message-close", id))
+            .debug_selector(move || format!("message-close-{index}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(18.0))
+            .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
+            .cursor_pointer()
+            .text_color(hsla(t.text_faint))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
+            .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                ws.close_message(id, window, cx);
+            }))
+            .child("\u{d7}")
+    }
+
+    /// Message `id` was clicked: it goes, and the user to where it points.
+    fn click_message(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.take_message(id, cx) {
+            self.go_to(&card.target, window, cx);
+        }
+    }
+
+    /// Message `id` was closed. The next one may stand where it was, its × under the pointer: a
+    /// second click does not close that too.
+    fn close_message(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if trunkr_ui::pointer_rests(window, cx) {
+            return;
+        }
+        trunkr_ui::rest_pointer(window, cx);
+        if let Some(key) = self.take_message(id, cx).and_then(|card| card.key) {
+            self.hush_question(&key);
+        }
+    }
+
+    /// What message `card` says: its title, where the pane it is about is, and its line. A
+    /// question's is all in its line, as it stands now, and has no title.
+    fn words_of(&self, card: &Card<Run>, cx: &App) -> (SharedString, Option<String>, String) {
+        if let Some((place, asks)) = card.key.as_deref().and_then(|key| self.question_line(key, cx))
+        {
+            return (SharedString::default(), None, format!("{place}: {asks}"));
+        }
+        let title = self.title_now(&card.target, card.by_pane, &card.title, cx);
+        let home = pane_of(&card.target).and_then(|id| self.home_of_pane(id, cx));
+        let home = home.filter(|home| !title.is_empty() && *home != *title);
+        (title, home, card.line.clone())
+    }
+
+    /// `words`, which show `said` in `rows` rows at most. A notice's time runs while all of them
+    /// can be read ([`Self::question_read`]).
+    fn read_whole(&self, card: &Card<Run>, said: &str, rows: f32, words: impl IntoElement) -> Div {
+        let read = card.key.as_deref().and_then(|key| self.question_read(key));
+        let said = said.to_owned();
+        let probe = read.map(|read| {
+            let probe = gpui::canvas(
+                move |area, window, _| {
+                    // Rows break at a word: the last part of one is no room.
+                    let room = area.size.width * if rows > 1.0 { rows * 0.85 } else { 1.0 };
+                    let room = Bounds::new(area.origin, gpui::size(room, area.size.height));
+                    if !trunkr_ui::overflows(&said, room, window) {
+                        read.set(true);
+                    }
+                },
+                |_, _, _, _| {},
+            );
+            probe.absolute().top_0().left_0().size_full()
+        });
+        div().relative().min_w(px(0.0)).child(words).children(probe)
     }
 
     fn message_card(
@@ -538,53 +860,34 @@ impl Workspace {
         let pointed = hsla(t.active_frame());
         let (shape, colour) = mark_of(card.kind, t);
         let mark = trunkr_ui::mark(shape, colour, t.bg_elev, 9.0);
-        let title = self.title_now(&card.target, card.by_pane, &card.title, cx);
-        let said = self.line_of(card, &title);
+        let (title, home, line) = self.words_of(card, cx);
+        let untitled = title.is_empty();
+        // What is about a pane begins with where that is.
+        let said = [home.unwrap_or_default(), line].into_iter().filter(|part| !part.is_empty());
+        let said = said.collect::<Vec<_>>().join(" \u{b7} ");
         let title = cut_text(("message-title", id), title)
             .flex_1()
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text));
-        let close = div()
-            .id(("message-close", id))
-            .debug_selector(move || format!("message-close-{index}"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(18.0))
-            .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
-            .cursor_pointer()
-            .text_color(hsla(t.text_faint))
+        let close = self
+            .message_close(card, index, t, cx)
             // One that does not go by itself says how it goes.
-            .when(!card.stays(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
-            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
-            .on_click(cx.listener(move |ws, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                ws.take_message(id, cx);
-            }))
-            .child("\u{d7}");
+            .when(!card.stays(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()));
         let line = div().line_clamp(2).text_ellipsis().child(said.clone());
-        let long = said.chars().count() > LINE_FITS;
-        let more: Vec<&str> = long.then_some(&*said).into_iter().chain(card.why).collect();
+        let line = self.read_whole(card, &said, 2.0, line);
+        let fits = if card.action.is_some() { LINE_FITS_BESIDE } else { LINE_FITS };
+        let long = said.chars().count() > fits;
+        let more: Vec<&str> =
+            long.then_some(&*said).into_iter().chain(card.why.as_deref()).collect();
         let line = if !more.is_empty() {
             let tip = Tip::new(("message-line", id), more.join("\n"), line);
             tip.flex_1().min_w(px(0.0)).into_any_element()
         } else {
             line.flex_1().min_w(px(0.0)).into_any_element()
         };
-        let action = card.action.as_ref().map(|(label, run)| {
-            let run = run.clone();
-            let press = cx.listener(move |ws, _: &Pressed, window, cx| {
-                // Not a click on the message too.
-                cx.stop_propagation();
-                if ws.take_message(id, cx).is_some() {
-                    run(ws, window, cx);
-                }
-            });
-            Button::new(("message-action", id), label.clone()).size(Size::Compact).on_press(press)
-        });
-        let empty = card.line.is_empty() && action.is_none();
+        let action = self.message_button(card, cx);
+        let empty = said.is_empty() && action.is_none();
         let row = || div().flex().items_center().gap(px(8.0));
         let column = self.messages.column.clone();
         let high = gpui::canvas(
@@ -613,25 +916,21 @@ impl Workspace {
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_hover(cx.listener(move |ws, on: &bool, _, cx| ws.hover_message(id, *on, cx)))
             .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
-                if let Some(card) = ws.take_message(id, cx) {
-                    ws.go_to(&card.target, window, cx);
-                }
+                ws.click_message(id, window, cx);
             }))
             // Its border is outside of what a child fills.
             .child(high.absolute().top(px(-1.0)).bottom(px(-1.0)).left_0().w(px(1.0)))
             // The mark in the middle of the title's line.
             .child(div().flex().flex_none().items_center().w(px(9.0)).h(px(20.0)).child(mark))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(row().h(px(20.0)).child(title).child(close))
-                    .when(!empty, |d| {
-                        d.child(row().text_color(hsla(t.text_dim)).child(line).children(action))
-                    }),
-            );
+            .child(div().flex().flex_col().flex_1().min_w(px(0.0)).map(|d| {
+                if untitled {
+                    let row = row().min_h(px(20.0)).text_color(hsla(t.text));
+                    return d.child(row.child(line).children(action).child(close));
+                }
+                d.child(row().h(px(20.0)).child(title).child(close)).when(!empty, |d| {
+                    d.child(row().text_color(hsla(t.text_dim)).child(line).children(action))
+                })
+            }));
         // Each message comes in once; a new one about the same pane comes in anew.
         let entrance = SharedString::from(format!("message-in-{id}-{}", card.at));
         motion::card_in(el, entrance, MESSAGE_IN_MS, Side::Above, Curve::EASE, cx)
@@ -667,9 +966,8 @@ impl Workspace {
 
     /// Where the column at the top right begins that holds the agents' questions and the messages,
     /// between `left` and `right`: under the tab strip and a pane's header, at the same height on
-    /// every page and over Settings, so none of their buttons is under it. Lower only where the
-    /// head of what is there ends lower: a web page's address, a find bar, a document over the
-    /// panes.
+    /// every tab, so none of their buttons is under it. Lower only where the head of what is there
+    /// ends lower: a web page's address, a find bar, a document over the panes.
     pub(super) fn column_top(&self, left: f32, right: f32, window: &Window, cx: &App) -> f32 {
         let header = crate::theme::frame(cx).header_h;
         let card = TITLE_BAR_HEIGHT + super::tab_strip::HEIGHT + f32::from(trunkr_ui::line());
@@ -768,7 +1066,6 @@ impl Workspace {
         let id = "tool-bell";
         let now = mono_ms();
         let needing = self.needing(now, cx);
-        let longest = needing.first().and_then(|&pane| self.held_ms(pane, now));
         let state = (!needing.is_empty()).then(|| t.state(AgentState::NeedsYou.color()));
         // The state's colour as the bar can show it: a light theme darkens it.
         let readable = state.map(|c| c.readable_on(t.ground));
@@ -818,11 +1115,12 @@ impl Workspace {
             .on_click(cx.listener(move |ws, event: &ClickEvent, window, cx| {
                 let items = ws.bell_items(cx);
                 open_dropdown(window, cx, MenuFamily::List, event.position(), items);
+                ws.messages.list = ws.overlay.read(cx).open_menu_id();
             }))
             .child(glyph)
             .children(badge);
         let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        let mut tip = bell::tip(needing.len(), longest, new);
+        let mut tip = bell::tip(needing.len(), new);
         // Settings take the keys: the shortcut does nothing there.
         if self.open.settings.is_none() {
             let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
@@ -841,6 +1139,7 @@ impl Workspace {
         let bell = (self.messages.bell_at.get(), trunkr_ui::Align::Right);
         let items = self.bell_items(cx);
         trunkr_ui::open_dropdown_off(window, cx, MenuFamily::List, bell, items);
+        self.messages.list = self.overlay.read(cx).open_menu_id();
     }
 
     /// The bell once more over Settings, whose dim lies on the title bar: its list is in reach from
@@ -853,10 +1152,8 @@ impl Workspace {
         self.open.settings.as_ref()?;
         let at = self.messages.bell_at.get();
         // It covers the bell under the dim, and reads on that as the window's buttons do.
-        let [ground, hover] = [t.ground, t.hover].map(|colour| BACKDROP.over(colour));
-        let dimmed = ChromeTheme { ground, hover, text_dim: t.text, ..*t };
         let over = div().absolute().left(at.left()).top(at.top());
-        (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed, cx)))
+        (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed(t), cx)))
     }
 
     /// The bell's list: who needs the user now, longest wait first, then the news, which are read
@@ -865,25 +1162,35 @@ impl Workspace {
     fn bell_items(&mut self, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let (now, t) = (mono_ms(), *trunkr_ui::chrome(cx));
         let this = cx.entity().downgrade();
-        let row =
-            |kind, target: Target, (title, line, place): (String, String, String), ms, read| {
-                let (shape, colour) = mark_of(kind, &t);
-                let mut tip = format!("{title}: {line}");
-                if !place.is_empty() {
-                    tip.push_str(&format!("\n{place}"));
-                }
-                let inert = target == Target::None;
-                let this = this.clone();
-                let item = MenuItem::item(title, move |window, cx| {
-                    let _ = this.update(cx, |ws, cx| ws.go_to(&target, window, cx));
-                });
-                let item = item
-                    .mark(shape, if read { t.text_faint } else { colour })
-                    .about(line)
-                    .right(age(ms))
-                    .tip(tip);
-                if inert { item.inert() } else { item }
-            };
+        // Two lines, as Ctrl+K has them: what it is about, and under it where and what.
+        let row = |kind, target: Target, icon, (title, line, place): Said, ms, read| {
+            let (shape, colour) = mark_of(kind, &t);
+            let (title, line) = if title.is_empty() { (line, title) } else { (title, line) };
+            // A long name leaves room for what is said: the tooltip has it whole.
+            let home = place.split(" \u{b7} ").next().filter(|home| *home != line);
+            let home = home.map(|home| match home.char_indices().nth(HOME_FITS) {
+                Some((at, _)) if !line.is_empty() => format!("{}\u{2026}", home[..at].trim_end()),
+                _ => home.to_owned(),
+            });
+            let home = home.unwrap_or_default();
+            let under = [&*home, &*line].into_iter().filter(|part| !part.is_empty());
+            let under = under.filter(|part| *part != title).collect::<Vec<_>>().join(" \u{b7} ");
+            let tip = [&*title, &*line, &*place].into_iter().filter(|part| !part.is_empty());
+            let tip = tip.collect::<Vec<_>>().join("\n");
+            let inert = target == Target::None;
+            let this = this.clone();
+            let item = MenuItem::item(title, move |window, cx| {
+                let _ = this.update(cx, |ws, cx| ws.go_to(&target, window, cx));
+            });
+            let icon: PaneMark = icon;
+            let item = item
+                .lead(move || icon.draw(14.0, t.text_faint))
+                .mark(shape, if read { t.text_faint } else { colour })
+                .right(age(ms))
+                .tip(tip);
+            let item = if under.is_empty() { item } else { item.under(under) };
+            if inert { item.inert() } else { item }
+        };
         let mut items = Vec::new();
         let needing = self.needing(now, cx);
         if !needing.is_empty() {
@@ -900,7 +1207,7 @@ impl Workspace {
             let said = (self.pane_label(id, cx).to_string(), line, self.place_label(id, cx));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);
-            items.push(row(Kind::NeedsYou, target, said, held, false));
+            items.push(row(Kind::NeedsYou, target, self.pane_mark(id, cx), said, held, false));
         }
         if !news.is_empty() {
             items.push(MenuItem::Caption("Earlier".into()));
@@ -909,7 +1216,9 @@ impl Workspace {
                 let pane = pane_of(&e.target).filter(|&id| self.leaf(id).is_some());
                 let place = pane.map_or_else(|| e.place.clone(), |id| self.place_label(id, cx));
                 let said = (title, e.line.clone(), place);
-                row(e.kind, e.target.clone(), said, now.saturating_sub(e.at), e.read)
+                // What is about no pane that is still there has the app's own bell.
+                let icon = pane.map_or(PaneMark::Icon(icons::BELL), |id| self.pane_mark(id, cx));
+                row(e.kind, e.target.clone(), icon, said, now.saturating_sub(e.at), e.read)
             }));
             items.push(MenuItem::Separator);
             let this = this.clone();
@@ -924,7 +1233,7 @@ impl Workspace {
             items.push(MenuItem::Note("Nothing new".into()));
         }
         self.messages.bell.read_all();
-        // The list says what the messages said, right over them.
+        // The list says what the messages said: that does not come back after it.
         if self.messages.stack.listed(now) {
             self.message_gone();
         }
@@ -935,7 +1244,7 @@ impl Workspace {
     /// The titles and lines on screen, the newest last.
     #[cfg(test)]
     pub(crate) fn messages(&self) -> Vec<(String, String)> {
-        let shown = self.messages.stack.visible().iter();
+        let shown = self.messages.stack.visible().into_iter();
         shown.map(|c| (c.title.clone(), c.line.clone())).collect()
     }
 }
@@ -1120,6 +1429,26 @@ mod tests {
         assert_eq!(unread(&view, cx), 0);
     }
 
+    /// A pane whose session ended says so itself once it is on screen, beside the one the user is
+    /// in too: the message about it goes.
+    #[gpui::test]
+    fn what_an_ended_pane_on_screen_says_is_no_message_too(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 2);
+        behind(&view, 3, cx);
+        for id in [2, 3] {
+            let title = format!("Server {id} disconnected");
+            tell(&view, Message::failed(title, "").pane(id), cx);
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.show_home(window, cx);
+                ws.activate(1, window, cx);
+            })
+        });
+        assert_eq!(lines(&view, cx).len(), 1, "of the one in another tab");
+        assert_eq!(unread(&view, cx), 1);
+    }
+
     /// A pane another agent started tells the user what it needs from them; what it finished is
     /// that agent's to know, until the user takes the pane over or that agent is gone.
     #[gpui::test]
@@ -1240,7 +1569,8 @@ mod tests {
         assert_eq!(titles, ["Hand off", "Fix login"]);
     }
 
-    /// The open list says what the messages said, so none lies half under it.
+    /// WHEN the bell's list is open THEN no message lies half under it, and what the list said does
+    /// not come back after it: only what stands nowhere else does.
     #[gpui::test]
     fn the_open_bell_takes_the_messages_it_lists(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
@@ -1249,7 +1579,11 @@ mod tests {
         assert_eq!(lines(&view, cx), ["Switched to work", "Closed"]);
         click_on("tool-bell", cx);
         assert!(menu_open(&view, cx), "no list");
-        assert_eq!(lines(&view, cx), ["Closed"], "its Undo is nowhere else");
+        tell(&view, Message::news("Account", "Switched to home"), cx);
+        assert!(at("message-0", cx).is_none(), "one lies at the list");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(lines(&view, cx), ["Closed", "Switched to home"], "its Undo is nowhere else");
+        assert!(at("message-1", cx).is_some());
     }
 
     #[gpui::test]
@@ -1290,13 +1624,26 @@ mod tests {
         assert_eq!(free_top(40.0, 150.0, 400.0, &taken), None);
     }
 
-    /// WHEN a message comes THEN it stands at the top right under the header of the pane there, at
-    /// the same height wherever the user types, on a page and over Settings.
+    /// The message in the title bar, if one is there: it ends left of the bell and in its bar.
+    fn in_bar(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        draw(cx);
+        let line = at("message-line", cx)?;
+        let (bell, search) = (at("tool-bell", cx).unwrap(), at("search-pill", cx).unwrap());
+        assert!(line.right() <= bell.left() && line.left() > search.right(), "{line:?} {bell:?}");
+        assert!(line.top() >= bell.top() && line.bottom() <= bell.bottom(), "{line:?} {bell:?}");
+        assert!(at("message-0", cx).is_none(), "it is there twice");
+        Some(line)
+    }
+
+    /// WHEN a message comes while the user is at the panes THEN it stands at their top right under
+    /// the header of the pane there, wherever they type. WHEN something else is in front (Home,
+    /// Settings, a dialog) THEN it is one line in the title bar and covers nothing.
     #[gpui::test]
-    fn messages_have_one_place_on_every_page(cx: &mut TestAppContext) {
+    fn a_message_covers_nothing_but_panes(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 2);
         cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
-        tell(&view, Message::failed("Files", "Something happened"), cx);
+        let failed = |n: usize| Message::failed("Files", format!("Something happened {n}"));
+        tell(&view, failed(0), cx);
         let place = |cx: &mut VisualTestContext| {
             draw(cx);
             draw(cx);
@@ -1312,17 +1659,77 @@ mod tests {
             activate(&view, id, cx);
             assert_eq!(place(cx), panes, "it moved with the keyboard in pane {id}");
         }
+        assert_eq!(in_bar(cx), None);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
         });
-        assert_eq!(place(cx).1, panes.1, "another height over Settings");
+        assert!(in_bar(cx).is_some(), "not in the bar over Settings");
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 ws.leave_settings(cx);
                 ws.show_home(window, cx);
             })
         });
-        assert_eq!(place(cx).1, panes.1, "another height on Home");
+        // The newest alone: the bell has the others.
+        tell(&view, failed(1), cx);
+        assert!(in_bar(cx).is_some(), "not in the bar on Home");
+        assert_eq!(lines(&view, cx), ["Something happened 1"]);
+        // It stays where it was read, and the next one is at the panes again.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.page = None;
+                ws.active = 1;
+                window.refresh();
+                cx.notify();
+            })
+        });
+        assert!(in_bar(cx).is_some(), "it jumped");
+        tell(&view, failed(2), cx);
+        assert_eq!(place(cx).1, panes.1);
+        assert_eq!(in_bar(cx), None);
+        cx.update(|window, cx| {
+            trunkr_ui::agree(window, cx, "Merge?", "Goes into main.", "Merge", "No", |_, _, _| {})
+        });
+        assert!(in_bar(cx).is_some(), "not in the bar over a dialog");
+        // Too narrow for words in the bar: the bell alone says there is something.
+        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
+        assert_eq!(in_bar(cx), None);
+        assert!(at("tool-bell-new", cx).is_some());
+    }
+
+    /// WHEN the user types where the messages stand THEN none covers that row: the newest is in the
+    /// title bar.
+    #[gpui::test]
+    fn no_message_lies_on_the_row_somebody_types_in(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        let (shell, _runs) = crate::pane::Shell::silent("");
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.tabs.open_tab(2, &PaneLaunch::default());
+                ws.new_pane(2, shell, PaneLaunch::default(), window, cx);
+                ws.activate(2, window, cx);
+            })
+        });
+        draw(cx);
+        let row = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).cursor_row())
+        };
+        assert!(row(cx).is_some(), "the terminal has no cursor");
+        tell(&view, Message::failed("Files", "Something happened"), cx);
+        assert!(in_bar(cx).is_some(), "over the first row, where the user types");
+        // The prompt further down leaves the place free, for the next one.
+        let down = "\r\n".repeat(20);
+        cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).feed_output(down.as_bytes()));
+        row(cx);
+        tell(&view, Message::failed("Files", "Something else"), cx);
+        let card = at("message-0", cx).expect("the message is drawn");
+        assert!(!row(cx).unwrap().intersects(&card), "{card:?}");
+        // The cursor comes to it: it gives way.
+        cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).feed_output(b"\x1b[H"));
+        draw(cx);
+        assert!(in_bar(cx).is_some(), "it stayed on the row");
     }
 
     /// WHEN Settings is open THEN a message over it can be read and a click on it goes where it
@@ -1345,8 +1752,7 @@ mod tests {
         ask_approval(&view, 2, cx);
         draw(cx);
         // Its × is a button too, and not a press beside Settings.
-        let card = at("message-0", cx).expect("no message over Settings");
-        cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
+        assert!(in_bar(cx).is_some(), "no message over Settings");
         click_on("message-close-0", cx);
         settings(true, cx);
         click_on("tool-bell", cx);
@@ -1362,7 +1768,7 @@ mod tests {
         });
         set_status(&view, 2, Status::Done, cx);
         cx.update(|_, cx| assert_eq!(view.read(cx).messages().len(), 1, "nothing was said"));
-        click_on("message-0", cx);
+        click_on("message-line", cx);
         settings(false, cx);
         cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "it leads elsewhere"));
     }

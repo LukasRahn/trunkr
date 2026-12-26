@@ -17,7 +17,7 @@ use trunkr_core::text_edit::{EditBuffer, row_of, utf16_to_byte};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::scroll::{GUTTER, offset_for_thumb, page, thumb_metrics};
-use crate::{chrome, hsla};
+use crate::{OverlayHost, chrome, hsla};
 
 actions!(
     text_input,
@@ -1399,6 +1399,13 @@ impl Element for TextElement {
         }
         let caret_row =
             Bounds::new(point(origin.x + caret_x, origin.y + caret_y), size(px(1.0), line_height));
+        if !input.read_only && input.focus.is_focused(window) {
+            let row = point(bounds.left(), caret_row.top());
+            let row = Bounds::new(row, size(bounds.size.width, line_height));
+            if let Some(host) = OverlayHost::for_window(window, cx) {
+                host.read(cx).caret_drawn(&input.focus, row);
+            }
+        }
         let caret = (sel.is_empty() && input.caret_on && !input.read_only)
             .then(|| fill(caret_row, hsla(t.text)));
         let thumb = bar.then(|| {

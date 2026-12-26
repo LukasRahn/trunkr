@@ -32,6 +32,8 @@ use crate::pulse::PulseSettings;
 
 /// How often the waits are checked for the ten-minute reminder.
 const SWEEP: Duration = Duration::from_secs(30);
+/// How long the terminals that ran on while the app was closed get to say what their agents do.
+const BACK_IN: Duration = Duration::from_secs(3);
 /// One swell of a blinking frame, at the set speed.
 const SWELL_MS: u64 = 1400;
 /// How many steps the swell moves in. The blink looks at every display frame, but draws the
@@ -321,10 +323,9 @@ impl Workspace {
         self.agent_status(id, info, cx);
         self.follow_place(id, info, cx);
         self.follow_agent(id, info, window, cx);
-        if info.agent == trunkr_pulse::Agent::Codex {
-            self.offer_codex_tools(id, cx);
-        }
         self.watch_end(id, false, cx);
+        let codex =
+            info.agent == trunkr_pulse::Agent::Codex && info.status != trunkr_pulse::Status::Exited;
         let info = Some(info);
         let looked_at = self.looked_at(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
@@ -368,6 +369,10 @@ impl Workspace {
         let news = !again || before != drawn(&pane.pulse) || notice.is_some();
         if rested {
             self.agent_rested(id, cx);
+            // Never while it works: the offer is Trunkr's, no word on the agent.
+            if codex {
+                self.offer_codex_tools(id, cx);
+            }
         }
         if let Some(notice) = notice {
             let kind = notice.kind;
@@ -395,16 +400,45 @@ impl Workspace {
         }
     }
 
-    /// The app was closed while agents worked, and they went on: one quiet line says so.
-    pub(super) fn tell_kept_running(&mut self, cx: &mut Context<Self>) {
-        let ran =
-            |p: &&super::Pane| p.pulse.left.is_some_and(|left| left.state == AgentState::Working);
-        let line = match self.panes.values().filter(ran).count() {
+    /// The app was closed while agents worked. Once their terminals had [`BACK_IN`] to say what
+    /// they do now, one quiet line says how many went on.
+    pub(super) fn tell_kept_running(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let worked =
+            |p: &super::Pane| p.pulse.left.is_some_and(|left| left.state == AgentState::Working);
+        let worked: Vec<PaneId> =
+            self.panes.iter().filter(|(_, p)| worked(p)).map(|(id, _)| *id).collect();
+        if worked.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(BACK_IN).await;
+            let _ = this.update(cx, |ws, cx| ws.say_kept_running(&worked, cx));
+        })
+        .detach();
+    }
+
+    /// Of the agents that `worked` when the app was closed, one that said nothing since is at rest:
+    /// it got done meanwhile, and has its mark for that once. The others went on.
+    fn say_kept_running(&mut self, worked: &[PaneId], cx: &mut Context<Self>) {
+        for id in worked {
+            let Some(pane) = self.panes.get(id).filter(|p| p.pulse.left.is_some()) else {
+                continue;
+            };
+            let agent = pane.agent.remembered.as_ref().map_or(Agent::Program, |talk| talk.agent);
+            pane.view.update(cx, |view, cx| view.set_status(PulseInfo::done(agent), cx));
+        }
+        let works = |id: &&PaneId| {
+            self.panes
+                .get(id)
+                .and_then(|p| p.pulse.since)
+                .is_some_and(|(s, _)| s == AgentState::Working)
+        };
+        let line = match worked.iter().filter(works).count() {
             0 => return,
             1 => "1 agent kept running".to_owned(),
             n => format!("{n} agents kept running"),
         };
-        self.say(Message::news(line, ""), cx);
+        self.say(Message::news(line, "").brief(), cx);
     }
 
     /// Tells the user `notice` about pane `id`, where they will see it, with its sound.
@@ -565,6 +599,10 @@ impl Workspace {
         };
         self.jumped = Some(next);
         if cards.contains(&next) {
+            // Its card is at its pane: that comes on screen first.
+            if self.question_away(next) {
+                self.show_pane_of(&layout::leaf_id(next), window, cx);
+            }
             return self.go_to_card(next, window, cx);
         }
         self.show_pane_of(&layout::leaf_id(next), window, cx);
@@ -1242,27 +1280,43 @@ pub(super) mod tests {
         });
     }
 
-    /// What ran on while the app was closed is one line, however many they were.
+    /// WHEN the app starts again and its terminals are back THEN one line counts the agents that
+    /// work then; one that worked at the quit and says nothing now got done, and is told of as
+    /// that.
     #[gpui::test]
     fn agents_that_ran_on_are_one_line(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 3);
-        let said = |ran: &[PaneId], cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
+        // The titles of the messages, where `worked` did at the quit and `works` do now.
+        let said = |worked: &[PaneId], works: &[PaneId], cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
                 view.update(cx, |ws, cx| {
                     let since = epoch_now_ms();
                     let left = LeftState { state: AgentState::Working, since, seen: false };
                     for (id, pane) in &mut ws.panes {
-                        pane.pulse.left = ran.contains(id).then_some(left);
+                        pane.pulse.left = worked.contains(id).then_some(left);
                     }
                     ws.messages = Default::default();
-                    ws.tell_kept_running(cx);
-                    ws.messages().into_iter().map(|(title, _)| title).collect::<Vec<_>>()
+                    ws.tell_kept_running(window, cx);
+                    assert_eq!(ws.messages(), [], "before the terminals are back");
                 })
+            });
+            works.iter().for_each(|&id| set_status(&view, id, Status::Working, cx));
+            cx.executor().advance_clock(BACK_IN);
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let titles = view.read(cx).messages().into_iter().map(|(title, _)| title);
+                titles.filter(|title| title.ends_with("kept running")).collect::<Vec<_>>()
             })
         };
-        assert_eq!(said(&[], cx), Vec::<String>::new());
-        assert_eq!(said(&[2], cx), ["1 agent kept running"]);
-        assert_eq!(said(&[1, 2, 3], cx), ["3 agents kept running"]);
+        assert_eq!(said(&[], &[], cx), Vec::<String>::new());
+        assert_eq!(said(&[1, 2], &[1], cx), ["1 agent kept running"]);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.pane_state(1, cx), Some(AgentState::Working));
+            assert_eq!(ws.pane_state(2, cx), Some(AgentState::Done), "it works no more");
+            assert_eq!(ws.panes[&2].pulse.left, None, "the next start would tell it again");
+        });
+        assert_eq!(said(&[1, 2, 3], &[1, 2, 3], cx), ["3 agents kept running"]);
     }
 
     /// #753: the jump key gives the keys to the agent that has waited longest, then to the next

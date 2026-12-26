@@ -180,20 +180,28 @@ impl Workspace {
         // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
         entry.ended = Some(Ended { detail: reason, state });
-        // One that connects again by itself is no news, nor is the end the user typed.
-        if !waiting && code != 0 && !self.looked_at(id, cx) {
+        // One that connects again by itself is no news, nor is the end the user typed. A pane on
+        // screen says it itself.
+        let seen = self.in_sight(id) || self.looked_at(id, cx);
+        if !waiting && code != 0 && !seen {
             self.say_disconnected(id, cx);
         }
         self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
         cx.notify();
     }
 
-    /// Names the server and where its pane is: the user may never have seen that one.
+    /// The panes on screen whose session ended say so themselves: what was said of it goes.
+    pub(super) fn ended_seen(&mut self, cx: &mut Context<Self>) {
+        let ended = self.ssh_panes.iter().filter(|(_, state)| state.ended.is_some());
+        let seen: Vec<PaneId> = ended.map(|(&id, _)| id).filter(|&id| self.in_sight(id)).collect();
+        seen.into_iter().for_each(|id| self.messages_over(id, cx));
+    }
+
+    /// Names the server and its pane: the user may never have seen that one.
     fn say_disconnected(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let server = self.panes.get(&id).and_then(|p| p.ssh_label.clone()).unwrap_or_default();
         let title = format!("Server {} disconnected", visible_name(&server));
-        let (name, place) = (self.pane_label(id, cx).to_string(), self.place_label(id, cx));
-        let line = if name == place { name } else { format!("{name} in {place}") };
+        let line = self.pane_label(id, cx).to_string();
         // The pane's own button: Git and Files come back with it.
         let again = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             ws.press_ended(id, Press::Again, window, cx)
@@ -577,13 +585,12 @@ mod tests {
             })
         };
         let none: Vec<String> = Vec::new();
+        assert_eq!(ends(false, 255, cx), none, "the pane is on screen and says it");
+        // Home lies over it.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
         assert_eq!(ends(true, 255, cx), none, "it reconnects");
         assert_eq!(ends(false, 0, cx), none, "the user logged out");
         assert_eq!(ends(false, 255, cx), ["Server build disconnected"], "which one is not said");
-        // In front of the user, whose pane says it.
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        assert_eq!(ends(false, 255, cx), none, "the pane looked at");
     }
 
     #[test]

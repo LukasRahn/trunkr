@@ -970,7 +970,7 @@ impl Workspace {
                 this.say(Message::failed("Settings", warning), cx);
             }
             this.look_at_claudes_rules(cx);
-            this.tell_kept_running(cx);
+            this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
         }
@@ -1746,6 +1746,7 @@ impl Workspace {
         // The active pane of a window the user is in: looked at.
         if window.is_window_active() {
             self.pane_seen(id, previous != id || away, cx);
+            self.ended_seen(cx);
         }
         self.activated.touch(id);
         let handle = match &view {

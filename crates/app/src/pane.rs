@@ -1196,6 +1196,15 @@ impl TerminalView {
         self.terminal.output_tail()
     }
 
+    /// The row the cursor stands in, over the terminal's whole width, as drawn last; none once the
+    /// program has ended.
+    pub fn cursor_row(&self) -> Option<Bounds<Pixels>> {
+        let cell = self.caret.get().filter(|_| self.terminal.exit_code().is_none())?;
+        let grid = self.placement.get();
+        let at = point(grid.origin.x, cell.top());
+        Some(Bounds::new(at, size(grid.width, cell.size.height)))
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }

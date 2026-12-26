@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, FontWeight, Pixels, Stateful, Window, div, prelude::*,
-    px, relative,
+    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Pixels, Stateful, Window, div,
+    prelude::*, px, relative,
 };
 use trunkr_core::agent_tools::{
     ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
@@ -45,7 +45,7 @@ use trunkr_ui::{
 use super::agent_place::Opened;
 use super::{Message, OpenFolder, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
-use trunkr_pulse::bell::Target;
+use trunkr_pulse::bell::{Kind, Target};
 
 mod keys;
 
@@ -60,28 +60,33 @@ const CODEX_OFFERED: &str = "codexToolsOffered";
 /// former name.
 const RULES_LOOKED_AT: &str = "claudeToolRulesLookedAt";
 
+/// The message that offers Codex the tools.
+const CODEX_OFFER: &str = "Let Codex name panes, open files and start agents here?";
+
 /// What the user hears once where such a rule was found.
 const CLAUDE_ASKS_AGAIN: &str = "Claude will ask again for Trunkr's tools";
 
-/// The device's note `key` (`ui`, never synced) is set.
-fn note_on_device(key: &str, cx: &mut App) {
+/// Sets the device's note `key` (`ui`, never synced).
+pub(super) fn note_on_device(key: &str, note: impl Into<serde_json::Value>, cx: &mut App) {
+    let note = note.into();
     crate::config::update(cx, |config| {
         let mut next = config.clone();
         let ui = next.entry("ui").or_insert_with(|| serde_json::json!({}));
         if let Some(ui) = ui.as_object_mut() {
-            ui.insert(key.into(), true.into());
+            ui.insert(key.into(), note.clone());
         }
         next
     });
 }
 
-fn noted_on_device(key: &str, cx: &App) -> bool {
+/// Whether the device's note `key` says `note`.
+pub(super) fn noted_on_device(key: &str, note: impl Into<serde_json::Value>, cx: &App) -> bool {
     let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
-    config.and_then(|c| c.get("ui")?.get(key)?.as_bool()) == Some(true)
+    config.and_then(|c| c.get("ui")?.get(key)) == Some(&note.into())
 }
 
-/// Codex gets Trunkr's tools (#445): the card's Add and Settings' button. Whether that changed its
-/// config, and the file. The Library's servers go there from the Library's own page.
+/// Codex gets Trunkr's tools (#445): the message's Add and Settings' button. Whether that changed
+/// its config, and the file. The Library's servers go there from the Library's own page.
 pub(super) fn add_to_codex() -> Result<(bool, String), String> {
     let written = crate::agent_tools::add_tools_to_codex()?;
     Ok((written.changed, written.file.display().to_string()))
@@ -147,8 +152,6 @@ enum Card {
         login: Vec<Line>,
         fingerprint: serde_json::Value,
     },
-    /// Trunkr's own offer, when a pane runs Codex (#445): its tools in Codex's config.
-    CodexTools,
     /// `rel` of workspace `workspace` in the Files panel, at `line` (#441).
     ShowFile {
         workspace: String,
@@ -479,7 +482,7 @@ pub(super) struct Started {
 pub(super) struct AgentAsk {
     pub(super) pane: PaneId,
     card: Card,
-    /// The call that waits for the answer (#471); none for Trunkr's own offer.
+    /// The call that waits for the answer (#471); none where no agent asked (a held command).
     reply: Option<Reply>,
     /// The buttons' focus, no Tab stops: no key meant for something else reaches them. The ⓘ's
     /// too.
@@ -500,6 +503,11 @@ pub(super) struct AgentAsk {
     /// Where the last frame drew it (#557): inside its pane, or in the stack at the top right.
     /// None until its first frame.
     at_pane: Option<bool>,
+    /// Its pane is not on screen: it is a line among the messages, with no yes, and a click on that
+    /// goes to the pane ([`Workspace::question_line`]).
+    away: bool,
+    /// The user closed that line: it does not come up again.
+    hushed: bool,
     /// How far under its pane's top it stands there: below the header, or the open find bar.
     top: f32,
     /// Measures its text at its pane: what a pane too short for it cut off.
@@ -589,7 +597,6 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::ClosePane { command: None, .. }
         | Card::StopForward { mine: false, .. }
         | Card::OpenUrl(_)
-        | Card::CodexTools
         | Card::AddForward { .. }
         | Card::SshRun(_)
         | Card::AddSsh(_)
@@ -698,7 +705,6 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::ReplacePane { .. }
         | Card::OpenUrl(_)
         | Card::ShowPage(_)
-        | Card::CodexTools
         | Card::ShowFile { .. }
         | Card::ClosePane { .. }
         | Card::CloseTab { .. }
@@ -736,7 +742,6 @@ fn session_bound(card: &Card) -> bool {
         Card::OpenFolder(_)
         | Card::SwitchFolder { .. }
         | Card::OpenUrl(_)
-        | Card::CodexTools
         | Card::ShowFile { .. }
         | Card::ClosePane { .. }
         | Card::CloseTab { .. }
@@ -852,11 +857,33 @@ pub(super) struct Line {
     label: usize,
     /// What it stands for, in its tooltip.
     whole: Option<String>,
+    look: Look,
+}
+
+/// How a card draws one of its lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Look {
+    #[default]
+    Text,
+    /// What will run: in the terminal's font on a ground of its own, the first the eye finds.
+    Command,
+    /// A folder's path: one line, cut in the middle.
+    Folder,
 }
 
 impl Line {
     fn row(label: &'static str, value: &str) -> Line {
-        Line { text: format!("{label} {value}"), label: label.len(), whole: None }
+        Line { label: label.len(), ..Line::from(format!("{label} {value}")) }
+    }
+
+    /// A line of what will run.
+    fn command(text: impl Into<String>) -> Line {
+        Line { look: Look::Command, ..Line::from(text.into()) }
+    }
+
+    /// The folder it is about, whole on hover.
+    fn folder(path: String) -> Line {
+        Line { look: Look::Folder, whole: Some(path.clone()), ..Line::from(format!("In {path}")) }
     }
 
     /// Where a pane is or starts, in the words of [`Workspace::spot_words`], and the folder `whole`.
@@ -875,7 +902,7 @@ impl Line {
 
 impl From<String> for Line {
     fn from(text: String) -> Line {
-        Line { text, label: 0, whole: None }
+        Line { text, label: 0, whole: None, look: Look::Text }
     }
 }
 
@@ -962,20 +989,22 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             (format!("Switch {} to {to}?", visible_name(name)), plain(lines), "Switch")
         }
         Card::RunInPane { command, cwd } => {
-            let read = "The agent can read its output.".to_owned();
-            let lines = vec![command.clone(), cwd.display().to_string(), read];
-            ("Run in a new pane?".to_owned(), plain(lines), "Run")
+            let read = "The agent can read its output.".into();
+            let folder = Line::folder(cwd.display().to_string());
+            let lines = vec![Line::command(command), folder, read];
+            ("Run in a new pane?".to_owned(), lines, "Run")
         }
         Card::ReplacePane { name, command, cwd, .. } => {
-            let ends = "What runs there now ends.".to_owned();
-            let lines = vec![command.clone(), cwd.display().to_string(), ends];
-            (format!("Restart pane {}?", visible_name(name)), plain(lines), "Run")
+            let ends = "What runs there now ends.".into();
+            let folder = Line::folder(cwd.display().to_string());
+            let lines = vec![Line::command(command), folder, ends];
+            (format!("Restart pane {}?", visible_name(name)), lines, "Run")
         }
         // Where it logs in first, its rows as ssh reads them (#740), then what runs there.
         Card::RunOnServer { command, name, login, .. } => {
-            let read = "The agent can read its output.".to_owned();
+            let read = "The agent can read its output.".into();
             let mut lines = login.clone();
-            lines.extend(plain(vec![command.clone(), read]));
+            lines.extend([Line::command(command), read]);
             (format!("Run on {} in a new pane?", visible_name(name)), lines, "Run")
         }
         // An HTML file (#691): its name, and the folder its page may read.
@@ -989,13 +1018,6 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
                 lines.push("The agent can see this page, too.".to_owned());
             }
             ("Open in a browser pane?".to_owned(), plain(lines), "Open")
-        }
-        Card::CodexTools => {
-            let lines = vec![
-                "Codex can ask Trunkr for things, as Claude Code does.".to_owned(),
-                "Adds one entry to Codex's config.toml.".to_owned(),
-            ];
-            ("Add Trunkr's tools to Codex?".to_owned(), plain(lines), "Add")
         }
         Card::CreateWorkspace { create, project: None, lines, .. } => {
             (format!("Create project {}?", create.name), lines.clone(), "Create")
@@ -1019,7 +1041,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         // What the agent started there says which pane it is; a tab, how much ends with it.
         Card::ClosePane { name, command, place, .. } => {
-            let mut lines = plain(command.iter().cloned().collect());
+            let mut lines: Vec<Line> = command.iter().map(Line::command).collect();
             lines.extend(place.clone());
             (format!("Close pane {}?", visible_name(name)), lines, "Close")
         }
@@ -1035,7 +1057,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let folder = cwd.as_ref().map(|d| d.display().to_string());
             let at = match (place, folder) {
                 (Some(place), whole) => Line::at(place, whole),
-                (None, folder) => folder.unwrap_or("In this pane's folder".into()).into(),
+                (None, folder) => folder.map_or("In this pane's folder".into(), Line::folder),
             };
             let gives = "The agent can read it and send it messages.";
             let which = if place.is_some() { "another agent" } else { "an agent beside it" };
@@ -1114,7 +1136,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             };
             let allow = "Allow: every command, until this pane closes".to_owned();
             let mut lines = run.login.clone();
-            lines.extend(plain(vec![shown, allow]));
+            lines.extend([Line::command(shown), allow.into()]);
             let name = visible_name(&run.name);
             (format!("Let the agent run commands on {name}?"), lines, "Allow")
         }
@@ -1132,8 +1154,8 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         // makes `echo "<RLO>"; curl x|sh` read as something harmless.
         Card::Held(command) => {
             let lines = start_command_lines(Some(command.as_str()));
-            let shown = lines.iter().map(|l| visible_name(l)).collect();
-            ("Run this command?".to_owned(), plain(shown), "Run it")
+            let shown = lines.iter().map(|l| Line::command(visible_name(l))).collect();
+            ("Run this command?".to_owned(), shown, "Run it")
         }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
         Card::SendToPane { name, line, place, .. } => {
@@ -1155,6 +1177,32 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             ("Show the agent this window?".to_owned(), plain(vec![shows]), "Show")
         }
     }
+}
+
+/// What `card` asks in one short line, where the card itself is not: "Run npm run dev?".
+fn asks_in_short(card: &Card) -> String {
+    let first = |command: &str| {
+        let lines = start_command_lines(Some(command));
+        let more = if lines.len() > 1 { "\u{2026}" } else { "" };
+        format!("{}{more}", lines.first().map(|line| visible_name(line)).unwrap_or_default())
+    };
+    match card {
+        Card::Held(command)
+        | Card::RunInPane { command, .. }
+        | Card::ReplacePane { command, .. } => format!("Run {}?", first(command)),
+        Card::RunOnServer { command, name, .. } => {
+            format!("Run {} on {}?", first(command), visible_name(name))
+        }
+        Card::SshRun(run) if !run.test => {
+            format!("Run {} on {}?", first(&run.command), visible_name(&run.name))
+        }
+        _ => card_text(card).0,
+    }
+}
+
+/// The message that stands for pane `pane`'s question while that is not on screen.
+fn question_key(pane: PaneId) -> String {
+    format!("question-{pane}")
 }
 
 /// A hand-off's brief whose agent never started: nobody reads it.
@@ -1392,8 +1440,9 @@ impl Workspace {
         self.put_card(pane, card, Some(reply), cx);
     }
 
-    /// Pane `id` runs Codex (its Pulse says so): the first time, and only when Codex's config does
-    /// not name Trunkr's server yet and the device was never asked, a card offers to add it.
+    /// Codex in pane `id` finished its first turn: a message offers it Trunkr's tools, once on this
+    /// device and only while Codex's config does not name Trunkr's server yet. No question of the
+    /// agent: nothing about the pane changes. Settings has the button for later.
     pub(super) fn offer_codex_tools(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.codex_offered || !self.launcher.agent_tools().is_some_and(|t| t.is_on()) {
             return;
@@ -1409,10 +1458,30 @@ impl Workspace {
             return;
         }
         self.codex_offered = true;
-        if noted_on_device(CODEX_OFFERED, cx) || crate::agent_tools::codex_has_tools() {
+        if !crate::agent_tools::codex_has_tools() {
+            self.say_codex_offer(cx);
+        }
+    }
+
+    fn say_codex_offer(&mut self, cx: &mut Context<Self>) {
+        if noted_on_device(CODEX_OFFERED, true, cx) {
             return;
         }
-        self.put_card(id, Card::CodexTools, None, cx);
+        note_on_device(CODEX_OFFERED, true, cx);
+        let file = crate::agent_tools::codex_config_path().map(|file| file.display().to_string());
+        let offer = Message::news("", CODEX_OFFER)
+            .why(format!("Adds one entry to {}", file.unwrap_or("Codex's config.toml".into())))
+            .action("Add", |ws, _, cx| {
+                let said = match add_to_codex() {
+                    Ok((changed, file)) => {
+                        let now = if changed { "from its next start on" } else { "already" };
+                        Message::news("Codex", format!("Can do that {now}")).why(file)
+                    }
+                    Err(why) => Message::failed("Codex", why),
+                };
+                ws.say(said.at(Target::Page("Agent tools")), cx);
+            });
+        self.say(offer, cx);
     }
 
     /// Claude Code's rules name a tool with its plugin, so one that allowed Trunkr's by the former
@@ -1421,7 +1490,7 @@ impl Workspace {
     /// "Don't ask again" is kept in the project's folder, so those are looked at too.
     pub(super) fn look_at_claudes_rules(&mut self, cx: &mut Context<Self>) {
         let on = self.launcher.agent_tools().is_some_and(|t| t.is_on());
-        if !on || noted_on_device(RULES_LOOKED_AT, cx) {
+        if !on || noted_on_device(RULES_LOOKED_AT, true, cx) {
             return;
         }
         let Some(config) = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config) else {
@@ -1442,7 +1511,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let found = look.await;
             let _ = this.update(cx, |ws, cx| {
-                note_on_device(RULES_LOOKED_AT, cx);
+                note_on_device(RULES_LOOKED_AT, true, cx);
                 if found {
                     ws.say(Message::news("Agent tools", CLAUDE_ASKS_AGAIN), cx);
                 }
@@ -1518,7 +1587,7 @@ impl Workspace {
         let tip = cx.focus_handle().tab_stop(false);
         let once_focus = cx.focus_handle().tab_stop(false);
         // A tool the user allows (#483, each on its own #621): its card is answered yes as a click
-        // would, once this update is done. Trunkr's own offer (no call waits) still asks. What
+        // would, once this update is done. A held command (no call waits) still asks. What
         // only its own Allow lets through needs the one Settings sealed (#641, #663), and what
         // logs in over SSH servers the user agreed to (#663).
         let settings = crate::config::settings(cx);
@@ -1550,6 +1619,8 @@ impl Workspace {
             shown,
             asked: trunkr_ui::mono_ms(),
             at_pane: None,
+            away: false,
+            hushed: false,
             top: 0.0,
             scroll: gpui::ScrollHandle::new(),
             stacked: gpui::ScrollHandle::new(),
@@ -1644,12 +1715,17 @@ impl Workspace {
         }
         // The next frame tells again, and shows its seconds.
         cx.notify();
-        if !seen || self.ask_settling(pane) || self.ask_unread(pane) {
+        // As a line of the messages it is all there is to read of it.
+        let away = self.asks[at].away;
+        if !seen || self.ask_settling(pane) || (!away && self.ask_unread(pane)) {
             return true;
         }
         left.set(left.get().saturating_sub(NOTICE_TICK));
         if left.get().is_zero() {
-            self.press(pane, true, window, cx);
+            match away {
+                true => self.answer(pane, true, window, cx),
+                false => self.press(pane, true, window, cx),
+            }
             return self.asks.iter().any(this);
         }
         true
@@ -1683,7 +1759,80 @@ impl Workspace {
     pub(super) fn question_of(&self, id: PaneId) -> Option<(String, u64)> {
         let ask = self.asks.iter().find(|a| a.pane == id)?;
         let asks = !ask.auto && ask.countdown.is_none();
-        asks.then(|| (card_text(&ask.card).0, ask.asked))
+        asks.then(|| (asks_in_short(&ask.card), ask.asked))
+    }
+
+    /// What the message `key` says of a pane that is not on screen: where it is and what it asks,
+    /// "Shop, Cart: run npm run dev?", or how long its notice has left. `None` for any other
+    /// message.
+    pub(super) fn question_line(&self, key: &str, cx: &App) -> Option<(String, String)> {
+        let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
+        let asks = match &ask.countdown {
+            // All of its card: its time runs only while that can be read.
+            Some(left) => {
+                let lines = card_text(&ask.card).1.into_iter().map(|line| line.text);
+                let title = notice_title(&ask.card, left.get());
+                std::iter::once(title).chain(lines).collect::<Vec<_>>().join(" \u{b7} ")
+            }
+            None => asks_in_short(&ask.card),
+        };
+        // As any other message about a pane names it.
+        let pane = self.pane_label(ask.pane, cx).to_string();
+        let place: Vec<String> =
+            self.home_of_pane(ask.pane, cx).into_iter().chain([pane]).collect();
+        let mut words = asks.chars();
+        let small = words.next().map(|first| first.to_lowercase().to_string());
+        let asks = small.unwrap_or_default() + words.as_str();
+        Some((place.join(", "), asks))
+    }
+
+    /// The line `key` was on screen with all of its words: a notice's time runs then.
+    pub(super) fn question_read(&self, key: &str) -> Option<Rc<Cell<bool>>> {
+        let ask = self.asks.iter().find(|a| question_key(a.pane) == key)?;
+        ask.countdown.as_ref().map(|_| ask.on_screen.clone())
+    }
+
+    /// Whether pane `id` has a question and is not on screen.
+    pub(super) fn question_away(&self, id: PaneId) -> bool {
+        self.asks.iter().any(|a| a.pane == id && a.away)
+    }
+
+    /// The user closed the message `key`: a question it stood for does not come up again there. The
+    /// bell and the pane still have it.
+    pub(super) fn hush_question(&mut self, key: &str) {
+        if let Some(ask) = self.asks.iter_mut().find(|a| question_key(a.pane) == key) {
+            ask.hushed = true;
+        }
+    }
+
+    /// Each question whose pane is not on screen stands among the messages, until it is answered or
+    /// the pane is there. A notice has its Cancel there.
+    fn tell_questions(&mut self, cx: &mut Context<Self>) {
+        let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto;
+        let keys: HashSet<String> =
+            self.asks.iter().filter(told).map(|a| question_key(a.pane)).collect();
+        let now = trunkr_ui::mono_ms();
+        self.messages
+            .stack
+            .keep_keys(|key| !key.starts_with("question-") || keys.contains(key), now);
+        for ask in self.asks.iter().filter(told) {
+            let (pane, key) = (ask.pane, question_key(ask.pane));
+            if self.messages.stack.kept(&key).is_some() {
+                continue;
+            }
+            let target = Target::Pane(layout::leaf_id(pane));
+            let kind = if ask.countdown.is_some() { Kind::News } else { Kind::NeedsYou };
+            let mut card = trunkr_pulse::bell::Card::new(kind, target, "", "");
+            card.key = Some(key);
+            if ask.countdown.is_some() {
+                let cancel = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    ws.press(pane, false, window, cx)
+                };
+                card.action = Some(("Cancel".to_owned(), Rc::new(cancel) as super::messages::Run));
+            }
+            self.messages.stack.show(card, now);
+            cx.notify();
+        }
     }
 
     /// Whether a card asks to show an agent the page of browser pane `id`.
@@ -1708,25 +1857,31 @@ impl Workspace {
         })
     }
 
-    /// Whether pane `id` can show its card itself (#557): it is what the user looks at (the tab on
-    /// screen, which a pane in a window of its own is on none of; no page, document or Settings
-    /// over the panes, which all lie under the stack; not behind a maximized pane) and was drawn
-    /// with room for a card, as high as this one `needs` where a frame found that out.
-    fn ask_fits(&self, id: PaneId, needs: Option<f32>) -> bool {
-        let on_screen = self.panes_in_front()
+    /// Whether pane `id` is what the user looks at: in the tab on screen, no page, document or
+    /// Settings over the panes, not behind a maximized pane. One in a window of its own is in no
+    /// tab.
+    pub(super) fn in_sight(&self, id: PaneId) -> bool {
+        self.panes_in_front()
             && self.open.settings.is_none()
             && self.tabs.tab_of(id) == Some(self.tabs.active_index())
-            && self.maximized_in_tab().is_none_or(|max| max == id);
+            && self.maximized_in_tab().is_none_or(|max| max == id)
+    }
+
+    /// Whether pane `id` can show its card itself (#557): it is on screen and was drawn with room
+    /// for a card, as high as this one `needs` where a frame found that out.
+    fn ask_fits(&self, id: PaneId, needs: Option<f32>) -> bool {
+        let on_screen = self.in_sight(id);
         let size = self.drags.pane_bounds.get(&id).map(|s| s.bounds.get().size).unwrap_or_default();
         let (width, height) = (f32::from(size.width), f32::from(size.height));
         on_screen && width >= AT_PANE_MIN.0 && height >= needs.unwrap_or(0.0).max(AT_PANE_MIN.1)
     }
 
     /// Where each card is drawn this frame (#557): inside its pane, or in the stack at the top
-    /// right. One that changes place waits again ([`ASK_GUARD`]), and so do the others, which move
-    /// in the stack; its hover stays behind with the place it left. The next frame draws every
-    /// pane's card again, whatever asked for this one: one left as it was would show a card
-    /// twice, or nowhere.
+    /// right while the pane is on screen without the room, or in a window of its own. A yes stands
+    /// nowhere else: a pane that is not on screen has a line among the messages instead. One that
+    /// changes place waits again ([`ASK_GUARD`]), and so do the others, which move in the stack;
+    /// its hover stays behind with the place it left. The next frame draws every pane's card again,
+    /// whatever asked for this one: one left as it was would show a card twice, or nowhere.
     pub(super) fn place_asks(&mut self, window: &Window, cx: &mut Context<Self>) {
         // A card whose text the last frame cut at its pane goes into the stack, whole, until the
         // pane has the height it lacked.
@@ -1737,13 +1892,20 @@ impl Workspace {
                 ask.needs = Some(height + cut);
             }
         }
+        let away =
+            |ask: &AgentAsk| self.tabs.tab_of(ask.pane).is_some() && !self.in_sight(ask.pane);
+        let away: Vec<bool> = self.asks.iter().map(away).collect();
+        for (ask, away) in self.asks.iter_mut().zip(away) {
+            ask.away = away;
+        }
+        self.tell_questions(cx);
         let mut at_pane: Vec<bool> =
             self.asks.iter().map(|a| self.ask_fits(a.pane, a.needs)).collect();
         // The stack lies over the panes at the window's right edge: while it holds a card,
         // theirs go into it as well, or it would cover them.
         // shortcut: by column alone, so a pane low enough to be clear of a short stack joins it
         // too; compare with the stack's drawn height if that is missed.
-        if at_pane.contains(&false) {
+        if self.asks.iter().zip(&at_pane).any(|(ask, at)| !at && !ask.away) {
             let column = f32::from(window.viewport_size().width) - STACK_WIDTH;
             for (ask, at) in self.asks.iter().zip(&mut at_pane) {
                 let spot = self.drags.pane_bounds.get(&ask.pane);
@@ -1806,23 +1968,9 @@ impl Workspace {
         self.asks.iter().any(|a| a.pane == pane && !a.seen.borrow().whole())
     }
 
-    /// Who a card in the stack is from: its pane ("From …"), and while another tab, a page or
-    /// Settings is on screen the project and the tab it is in ("in Shop \u{b7} Cart", #557).
-    fn ask_from(&self, ask: &AgentAsk, cx: &App) -> (String, Option<String>) {
-        let covered = self.page.is_some() || self.open.settings.is_some();
-        let here = |&tab: &usize| tab == self.tabs.active_index() && !covered;
-        let tab = self.tabs.tab_of(ask.pane).filter(|tab| !here(tab));
-        // As the sidebar names it (#976).
-        let tab = tab.map(|tab| visible_name(&self.tab_label(tab, cx)));
-        // A pane's name can be an agent's: shown as it is.
-        let from = visible_name(&self.pane_label(ask.pane, cx));
-        let project = tab.as_ref().and_then(|_| self.project_of_pane(ask.pane));
-        let tab = tab.filter(|tab| !tab.is_empty() && *tab != from);
-        let place: Vec<String> = project.into_iter().chain(tab).collect();
-        (
-            format!("From {from}"),
-            (!place.is_empty()).then(|| format!("in {}", place.join(" \u{b7} "))),
-        )
+    /// Who a card in the stack is from. A pane's name can be an agent's: shown as it is.
+    fn ask_from(&self, ask: &AgentAsk, cx: &App) -> String {
+        format!("From {}", visible_name(&self.pane_label(ask.pane, cx)))
     }
 
     /// The pointer went over pane `pane`'s card, or left it.
@@ -1923,10 +2071,6 @@ impl Workspace {
         self.asks_moved();
         self.launcher.tool_answered(pane);
         cx.notify();
-        if matches!(ask.card, Card::CodexTools) {
-            // Asked once, whatever the answer: Settings has the button for later.
-            note_on_device(CODEX_OFFERED, cx);
-        }
         if let Card::Held(command) = &ask.card {
             // One answer for every pane that holds the same command now, its card up or not.
             let print = fingerprint(command);
@@ -2156,19 +2300,6 @@ impl Workspace {
             Card::OpenUrl(url) => {
                 self.browser_beside(pane, url.clone(), clicked, cx)?;
                 Ok("the page is open in a browser pane beside yours.".into())
-            }
-            Card::CodexTools => {
-                let said = match add_to_codex() {
-                    Ok((true, file)) => {
-                        Message::news("Codex", format!("Has the tools from its next start: {file}"))
-                    }
-                    Ok((false, file)) => {
-                        Message::news("Codex", format!("Has Trunkr's tools already: {file}"))
-                    }
-                    Err(why) => Message::failed("Codex", why),
-                };
-                self.say(said.at(Target::Page("Agent tools")), cx);
-                Ok(String::new())
             }
             // As a click on the path printed in the pane: the document comes up over the panes,
             // with the keyboard, now that the user asked for it.
@@ -3970,7 +4101,7 @@ impl Workspace {
     fn ask_card(
         &self,
         ask: &AgentAsk,
-        from: Option<((String, Option<String>), Pixels)>,
+        from: Option<(String, Pixels)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let pane = ask.pane;
@@ -4042,12 +4173,19 @@ impl Workspace {
             .when_some(tip, |row, tip| row.flex().items_center().child(tip));
         // A row's label in a column of its own and another weight (#740): a value's wrap stays
         // under the value, and never reads as a row of its own.
-        let lines = lines.into_iter().map(|line| {
+        let line = |line: &Line| {
             let row = div()
                 .text_size(px(tokens::UI_FONT_SM))
                 .line_height(relative(1.45))
                 .text_color(hsla(t.text_dim));
             let row = match line.parts() {
+                (_, folder) if line.look == Look::Folder => {
+                    let path = line.whole.clone().unwrap_or_default();
+                    let row = row.whitespace_nowrap().overflow_hidden().text_ellipsis_middle();
+                    let id = ("agent-ask-folder", pane);
+                    let tip = Tip::new(id, path, row.child(folder.to_owned())).chrome(base);
+                    return tip.w_full().min_w(px(0.0)).into_any_element();
+                }
                 (Some(label), value) => row
                     .flex()
                     .gap(px(6.0))
@@ -4068,7 +4206,29 @@ impl Workspace {
                 }
                 None => row.into_any_element(),
             }
-        });
+        };
+        // What will run stands together on a ground of its own.
+        let lines: Vec<AnyElement> = lines
+            .chunk_by(|a, b| a.look == Look::Command && b.look == Look::Command)
+            .map(|part| match part[0].look {
+                Look::Command => div()
+                    .debug_selector(move || format!("agent-ask-command-{pane}"))
+                    .mb(px(6.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .bg(hsla(t.bg))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                    .font_family(trunkr_ui::term_font())
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .line_height(relative(1.45))
+                    .text_color(hsla(t.text))
+                    .children(part.iter().map(|line| div().child(line.text.clone())))
+                    .into_any_element(),
+                _ => line(&part[0]),
+            })
+            .collect();
         // A new port forward's card shows the way it takes (#690).
         let picture = matches!(ask.card, Card::AddForward { .. })
             .then(|| crate::port_forward::picture::mini(t, cx));
@@ -4098,22 +4258,25 @@ impl Workspace {
             .children(picture)
             .children(lines)
             .child(probe);
+        // What the buttons leave of their row: words that do not fit wrap under it and are not
+        // seen.
         let chord = self.chord_to_card(pane, cx).map(|chord| {
+            let high = px(18.0);
             let chord = div()
                 .debug_selector(|| "agent-ask-chord".into())
+                .flex_none()
+                .whitespace_nowrap()
                 .text_size(px(tokens::UI_FONT_XS))
+                .line_height(high)
                 .text_color(hsla(t.text_faint))
-                .child(chord);
-            let id = ("agent-ask-chord", pane as usize);
-            let chord = Tip::new(id, "Answer with the keyboard", chord).chrome(base);
-            // It takes what the buttons leave; beside three of them it has a line of its own.
-            div().flex().flex_grow_1().child(chord)
+                .child(format!("{chord} to answer"));
+            let row = div().flex().flex_wrap().flex_1().min_w(px(0.0)).h(high).overflow_hidden();
+            row.child(div().w(px(1.0)).h(high)).child(chord)
         });
         let buttons = div()
             .mt(px(14.0))
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
             .justify_end()
             .gap(px(8.0))
@@ -4163,7 +4326,7 @@ impl Workspace {
             card.child(whole.absolute().top_0().left_0().size_full())
         });
         match from {
-            Some(((who, tab), room)) => card
+            Some((who, room)) => card
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -4177,20 +4340,14 @@ impl Workspace {
                     ),
                 })
                 .child(
-                    // One line, however long the names: a tab coming on screen changes it, and
-                    // must not move the buttons under the pointer. The pane's name gives way
-                    // first, so the tab's is still read.
+                    // One line, however long the name.
                     div()
                         .mt(px(8.0))
-                        .flex()
                         .flex_none()
-                        .gap(px(4.0))
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_dim))
-                        .child(div().min_w(px(0.0)).truncate().child(who))
-                        .children(tab.map(|tab| {
-                            div().flex_none().max_w(relative(0.6)).truncate().child(tab)
-                        })),
+                        .truncate()
+                        .child(who),
                 )
                 .child(buttons),
             // No taller than its pane: the text gives way, and the scroll measures by how much.
@@ -4253,21 +4410,26 @@ impl Workspace {
     /// go under it (#688); `None` while every question is at its pane. Its bounds hold the room its
     /// cards' shadows have, which is free.
     pub(super) fn asks_stack_at(&self) -> Option<Bounds<Pixels>> {
-        let stacked = self.asks.iter().any(|a| a.at_pane != Some(true));
+        let stacked = self.asks_stacked() > 0;
         let at = Some(self.asks_at.get()).filter(|at| stacked && !at.is_empty())?;
         let low = gpui::point(at.right(), at.bottom() - px(SHADOW_ROOM));
         Some(Bounds::from_corners(gpui::point(at.left() + px(SHADOW_ROOM), at.top()), low))
     }
 
-    /// How many questions are not at their pane.
-    pub(super) fn asks_stacked(&self) -> usize {
-        self.asks.iter().filter(|a| a.at_pane != Some(true)).count()
+    /// The questions with a card that is not at its pane (#557): that is too small, or in a window
+    /// of its own.
+    fn stacked(&self) -> impl Iterator<Item = &AgentAsk> {
+        self.asks.iter().filter(|a| a.at_pane != Some(true) && !a.away)
     }
 
-    /// The open questions that are not at their pane (#557: it is on another tab, hidden or too
-    /// small), one card each, first in the messages' column ([`Self::column_top`]). No card is taller than the window
-    /// ([`Self::ask_card`]); taller together (a 16-pane workspace, several agents), the stack
-    /// scrolls, so every button stays in reach.
+    pub(super) fn asks_stacked(&self) -> usize {
+        self.stacked().count()
+    }
+
+    /// The questions of [`Self::stacked`], one card each, first in the messages' column
+    /// ([`Self::column_top`]). No card is taller than the window ([`Self::ask_card`]); taller
+    /// together (a 16-pane workspace, several agents), the stack scrolls, so every button stays in
+    /// reach.
     pub(super) fn render_agent_asks(
         &self,
         // The cards draw in the base theme's colours (`asking_chrome`), not the window's.
@@ -4275,8 +4437,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let stacked: Vec<&AgentAsk> =
-            self.asks.iter().filter(|a| a.at_pane != Some(true)).collect();
+        let stacked: Vec<&AgentAsk> = self.stacked().collect();
         if stacked.is_empty() {
             return None;
         }
@@ -4608,6 +4769,27 @@ pub(super) mod tests {
         send(view, ToolRequest::OpenFolder { pane, path, reply: noreply() }, cx);
     }
 
+    /// A question no setting answers.
+    fn question() -> Card {
+        Card::OpenUrl("https://example.org/".into())
+    }
+
+    /// The line among the messages that stands for pane `pane`'s question while that is not on
+    /// screen. Its card, and with it every way to say yes, is drawn nowhere then.
+    fn told(view: &Entity<Workspace>, pane: u64, cx: &mut VisualTestContext) -> Option<String> {
+        draw(cx);
+        draw(cx);
+        let line = cx.update(|_, cx| {
+            let (ws, key) = (view.read(cx), question_key(pane));
+            let shown = ws.messages.stack.visible();
+            shown.iter().find(|m| m.key.as_deref() == Some(&*key))?;
+            ws.question_line(&key, cx).map(|(place, asks)| format!("{place}: {asks}"))
+        });
+        let card: &'static str = format!("agent-ask-text-probe-{pane}").leak();
+        assert!(line.is_none() || cx.debug_bounds(card).is_none(), "its card is drawn too");
+        line
+    }
+
     fn send(view: &Entity<Workspace>, request: ToolRequest, cx: &mut VisualTestContext) {
         let pane = request.pane();
         cx.update(|window, cx| {
@@ -4643,6 +4825,12 @@ pub(super) mod tests {
         draw(cx);
         std::thread::sleep(ASK_GUARD);
         press_of(pane, label, cx);
+    }
+
+    /// [`click_of`] by a user who goes to the pane first: its card is there alone.
+    fn click_there(view: &Entity<Workspace>, pane: u64, label: &str, cx: &mut VisualTestContext) {
+        change(view, cx, |ws, window, cx| ws.select_tab_of(pane, window, cx));
+        click_of(pane, label, cx);
     }
 
     /// A press on that button right away, as a click meant for what was there before.
@@ -5523,10 +5711,10 @@ pub(super) mod tests {
         inside
     }
 
-    /// #976: a card names its pane's tab as the sidebar does: a tab of one named pane by that
-    /// name, so a card from it on another tab says no "in Tab 1".
+    /// #976: the line of a question from another tab names that as the sidebar does: a tab of one
+    /// named pane by that name, so it says no "Tab 1".
     #[gpui::test]
-    fn a_card_names_the_tab_as_the_sidebar_does(cx: &mut TestAppContext) {
+    fn a_question_names_the_tab_as_the_sidebar_does(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 1, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5536,73 +5724,52 @@ pub(super) mod tests {
         });
         ask(&view, 1, here.path().to_path_buf(), cx);
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
-        let from = cx.update(|_, cx| {
-            let ws = view.read(cx);
-            (ws.tab_label(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
-        });
-        assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
-        // A title the user typed is the name of a pane alone in there; beside another one the card
-        // says both.
+        assert_eq!(cx.update(|_, cx| view.read(cx).tab_label(0, cx).to_string()), "Fix login");
+        let line = |cx: &mut VisualTestContext| told(&view, 1, cx).expect("nothing says it asks");
+        assert!(line(cx).starts_with("Fix login: open "), "{}", line(cx));
+        // A title the user typed comes first.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx))
-        };
-        assert_eq!(from(cx), ("From Backend".into(), None));
-        change(&view, cx, |ws, _, _| {
-            let beside = trunkr_core::layout::Dir::Row;
-            assert!(ws.tabs.split_beside(1, beside, 9, &PaneLaunch::default()))
-        });
-        assert_eq!(from(cx), ("From Fix login".into(), Some("in Backend".into())));
+        assert!(line(cx).starts_with("Backend: open "), "{}", line(cx));
     }
 
-    /// #557: a card sits inside its pane while that is on screen with room for it. Behind a
-    /// maximized pane, under a page, on another tab or too small, its card is at the window's top
-    /// right, and names the tab of a pane on another one. A pane on no tab (as one in a window of
-    /// its own) has its card there too, and then so has a pane the stack would cover.
+    /// #557: a card sits inside its pane while that is on screen with room for it, else at the
+    /// window's top right. Of a pane that is not on screen (behind a maximized pane, under a page
+    /// or Settings, on another tab) no card shows at all: a line among the messages says what it
+    /// asks. A pane on no tab (as one in a window of its own) has its card at the top right, and
+    /// then so has a pane the stack would cover.
     #[gpui::test]
     fn a_card_sits_at_its_pane_while_that_has_room_on_screen(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         ask(&view, 1, here.path().to_path_buf(), cx);
-        let from = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let ws = view.read(cx);
-                ws.ask_from(&ws.asks[0], cx)
-            })
-        };
-        let name = cx.update(|_, cx| view.read(cx).pane_label(1, cx));
         assert!(at_pane(&view, cx), "on screen, with room");
+        assert_eq!(told(&view, 1, cx), None);
         change(&view, cx, |ws, _, _| {
             ws.maximized.insert(2);
         });
-        assert!(!at_pane(&view, cx), "behind a maximized pane");
-        assert_eq!(from(cx), (format!("From {name}"), None), "its own tab is on screen");
+        assert!(told(&view, 1, cx).is_some(), "behind a maximized pane");
         change(&view, cx, |ws, _, _| ws.maximized.clear());
         assert!(at_pane(&view, cx), "on screen again");
         change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
-        assert!(!at_pane(&view, cx), "under a page");
+        assert!(told(&view, 1, cx).is_some(), "under a page");
         change(&view, cx, |ws, _, _| ws.page = None);
         assert!(at_pane(&view, cx));
-        // Settings lies over the panes and under the stack.
         change(&view, cx, |ws, window, cx| {
-            ws.tabs.rename_tab(0, "Backend");
             ws.open_settings(&super::super::settings::OpenSettings, window, cx)
         });
-        assert!(!at_pane(&view, cx), "under Settings");
-        assert_eq!(from(cx).1.as_deref(), Some("in Backend"), "its tab is not on screen");
+        assert!(told(&view, 1, cx).is_some(), "under Settings");
         change(&view, cx, |ws, _, _| ws.open.settings = None);
         assert!(at_pane(&view, cx));
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
-        assert!(!at_pane(&view, cx), "on another tab");
-        assert_eq!(from(cx), (format!("From {name}"), Some("in Backend".to_owned())));
+        assert!(told(&view, 1, cx).is_some(), "on another tab");
         change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
         assert!(at_pane(&view, cx), "its tab is back");
-        assert_eq!(from(cx), (format!("From {name}"), None));
+        assert_eq!(told(&view, 1, cx), None, "said twice");
         // Pane 2 reaches the window's right edge, where the stack is once it holds a card.
         ask(&view, 2, here.path().to_path_buf(), cx);
         assert_eq!(placed(&view, 2, cx), Some(true));
-        change(&view, cx, |ws, _, cx| ws.put_card(9, Card::CodexTools, None, cx));
+        change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
         assert_eq!(placed(&view, 9, cx), Some(false), "a pane on no tab");
         assert_eq!(placed(&view, 2, cx), Some(false), "the stack would cover it");
         assert!(at_pane(&view, cx), "pane 1 is clear of the stack");
@@ -5622,7 +5789,7 @@ pub(super) mod tests {
         let (view, cx) = setup_with(cx, here.path(), 1, None);
         // Narrow enough that the stack's column reaches over Settings' right end.
         cx.simulate_resize(gpui::size(px(1100.0), px(800.0)));
-        change(&view, cx, |ws, _, cx| ws.put_card(9, Card::CodexTools, None, cx));
+        change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
         change(&view, cx, |ws, window, cx| {
             ws.open_settings(&super::super::settings::OpenSettings, window, cx)
         });
@@ -5638,8 +5805,8 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "the click went to the card");
     }
 
-    /// #557: a card at its pane moves with it, and one that changes place between its pane and
-    /// the top right moved too: a press in its first moment there answers nothing.
+    /// #557: a card at its pane moves with it, and one whose pane was away comes up anew: a press
+    /// in its first moment there answers nothing.
     #[gpui::test]
     fn a_card_that_moved_with_its_pane_waits_again(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -5671,8 +5838,10 @@ pub(super) mod tests {
         change(&view, cx, |ws, _, _| {
             ws.maximized.insert(2);
         });
+        assert!(told(&view, 1, cx).is_some());
+        change(&view, cx, |ws, _, _| ws.maximized.clear());
         press_of(1, "No", cx);
-        assert_eq!(cards(&view, cx), 1, "from its pane to the top right: not for it");
+        assert_eq!(cards(&view, cx), 1, "back on screen just now: not for it");
         click_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 0);
     }
@@ -5716,22 +5885,20 @@ pub(super) mod tests {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
-        // Pane 1 behind a maximized pane 2: its question is in the stack at the top right.
-        change(&view, cx, |ws, _, _| {
-            ws.maximized.insert(2);
-        });
-        ask(&view, 1, here.path().to_path_buf(), cx);
-        assert_eq!(placed(&view, 1, cx), Some(false), "not in the stack");
+        // A pane on no tab, as one in a window of its own: its question is in the stack at the top
+        // right.
+        change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
+        assert_eq!(placed(&view, 9, cx), Some(false), "not in the stack");
         change(&view, cx, |ws, _, cx| {
             ws.say(Message::news("Two", "Something happened").pane(2), cx);
         });
         // The stack's place is the last frame's: the messages take it in the next.
         draw(cx);
         draw(cx);
-        let no = cx.debug_bounds("agent-ask-1-No").expect("the question is drawn");
+        let no = cx.debug_bounds("agent-ask-9-No").expect("the question is drawn");
         let card = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(card.top() > no.bottom(), "over the question: {card:?} {no:?}");
-        click_of(1, "No", cx);
+        click_of(9, "No", cx);
         draw(cx);
         let still = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(still.top() >= card.top(), "it moved under the click: {still:?}");
@@ -5935,7 +6102,7 @@ pub(super) mod tests {
     fn a_card_shown_whole_takes_its_yes_at_once(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, Card::CodexTools, None, cx)));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, question(), None, cx)));
         draw(cx);
         assert!(!unread(&view, 1, cx), "all of it is on screen");
         click("No", cx);
@@ -6743,7 +6910,7 @@ pub(super) mod tests {
         send(&view, to(root.path())(noreply()), cx);
         assert!(!asking(&view, 1, cx));
         // Dropped while the pane shows another card: that folder was never asked about.
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, Card::CodexTools, None, cx)));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, question(), None, cx)));
         assert_eq!(done(&view, to(other.path()), cx), Outcome::error(STILL_ASKING));
         cx.update(|_, cx| view.update(cx, |ws, _| ws.asks.clear()));
         cx.update(|_, cx| assert!(view.read(cx).panes[&1].pulse.asked_folders.is_empty()));
@@ -8249,7 +8416,7 @@ steps"
         fill(max - 1, cx);
         assert!(!done(&view, full, cx).is_error, "room for one");
         fill(max, cx);
-        click("Create", cx);
+        click_there(&view, 1, "Create", cx);
         cx.update(|_, cx| {
             let saved = crate::config::list(cx, "workspaces");
             assert_eq!(saved.len(), max, "nothing created");
@@ -8555,7 +8722,7 @@ steps"
         assert!(heard.try_recv().is_ok_and(|o| !o.is_error));
         let close = |reply| ToolRequest::CloseTab { pane: 1, name: None, reply };
         assert_eq!(done(&view, close, cx), Outcome::ok(CARD_UP));
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         assert_eq!(tools(cx), listed, "a call changed what get_context lists");
     }
 
@@ -8592,7 +8759,7 @@ steps"
         };
         let heard = asked(&view, run, cx);
         assert_eq!(cards(&view, cx), 1, "ssh_run still asks");
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         assert_eq!(heard.try_recv(), Ok(Outcome::ok("The user declined.")));
         cx.update(|_, cx| assert!(view.read(cx).ssh_allowed.is_empty(), "no leave for Box"));
         // A host ssh's own rules refuse (a leading `-`): nothing would log in even if it ran.
@@ -8606,9 +8773,6 @@ steps"
         assert_eq!(done(&view, forward, cx), Outcome::ok(CARD_UP), "a port forward still asks");
         click("No", cx);
         assert_eq!(cards(&view, cx), 0);
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, Card::CodexTools, None, cx)));
-        cx.run_until_parked();
-        assert_eq!(cards(&view, cx), 1, "Trunkr's own offer still asks");
     }
 
     /// Allow all never creates a workspace without its card: a workspace syncs,
@@ -8910,7 +9074,7 @@ steps"
         let folder = api.path().to_string_lossy().into_owned();
         assert_eq!((title.as_str(), lines, yes), ("Open Api?", vec![Line::from(folder)], "Open"));
         assert_eq!(tabs(&view, cx), 1);
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         assert_eq!(declined.try_recv().unwrap(), Outcome::ok("The user declined."));
         assert_eq!(tabs(&view, cx), 1, "nothing opened");
         // Deleted before the click: nothing is left to open.
@@ -8922,13 +9086,13 @@ steps"
                 c
             })
         });
-        click("Open", cx);
+        click_there(&view, 1, "Open", cx);
         let said = stale.try_recv().unwrap();
         assert!(said.is_error && said.text.ends_with("it is gone"), "{said:?}");
         assert_eq!(tabs(&view, cx), 1);
         save(cx);
         let heard = asked(&view, open("api"), cx);
-        click("Open", cx);
+        click_there(&view, 1, "Open", cx);
         let opened = "The user agreed: Api is open in a tab of its own.";
         assert_eq!(heard.try_recv().unwrap(), Outcome::ok(opened));
         cx.update(|_, cx| {
@@ -8972,13 +9136,13 @@ steps"
         assert_eq!(done(&view, open("prod"), cx), Outcome::ok(CARD_UP));
         assert_eq!(cards(&view, cx), 1, "the card waits for a click");
         assert_eq!(tabs(&view, cx), 3);
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
         let plain = serde_json::json!({OPEN_WORKSPACE: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, plain));
         assert_eq!(done(&view, open("prod"), cx), Outcome::ok(CARD_UP), "a plain Allow");
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         let sealed = cx.update(|_, cx| super::super::settings::seal_allow(OPEN_WORKSPACE, cx));
         let own = serde_json::json!({OPEN_WORKSPACE: sealed.expect("the test's key seals")});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, own));
@@ -8994,13 +9158,13 @@ steps"
                 c
             })
         });
-        click("Open", cx);
+        click_there(&view, 1, "Open", cx);
         let said = moved.try_recv().unwrap();
         assert!(said.is_error && said.text.ends_with("its SSH profiles changed since"), "{said:?}");
         assert_eq!(tabs(&view, cx), 3, "opened on a profile pointed elsewhere");
         // Open keeps it for the setting.
         assert_eq!(done(&view, open("prod"), cx), Outcome::ok(CARD_UP), "kept what changed");
-        click("Open", cx);
+        click_there(&view, 1, "Open", cx);
         assert_eq!(tabs(&view, cx), 4);
         let prod = "Allowed by the user's setting: Prod 2 is open in a tab of its own.";
         assert_eq!(done(&view, open("prod 2"), cx), Outcome::ok(prod));
@@ -9019,12 +9183,12 @@ steps"
         let plain = serde_json::json!({OPEN_WORKSPACE: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, plain));
         assert_eq!(done(&view, open("prod 3"), cx), Outcome::ok(CARD_UP), "on a plain Allow");
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         // A local namesake that shares an SSH workspace's id would open that one: asked as it.
         assert_eq!(done(&view, open("notes"), cx), Outcome::ok(CARD_UP), "the twin's id");
         let (title, ..) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
         assert_eq!(title, "Open Twin?");
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         assert_eq!(tabs(&view, cx), 5);
     }
 
@@ -9314,7 +9478,7 @@ steps"
         draw(cx);
         draw(cx);
         assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx));
-        assert_eq!(card_up(&view, cx).1, [Line::from("echo hi")], "what runs there");
+        assert_eq!(card_up(&view, cx).1, [Line::command("echo hi")], "what runs there");
         assert!(cx.debug_bounds("agent-ask-1-Cancel").is_some(), "its Cancel");
         let yes = ["agent-ask-1-Close", "agent-ask-1-No"];
         assert!(yes.iter().all(|b| cx.debug_bounds(b).is_none()), "no other button");
@@ -9413,9 +9577,7 @@ steps"
         // At the end of a stack taller than the window: not on screen until scrolled there.
         cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
         cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                (6..=9).for_each(|p| ws.put_card(p, Card::CodexTools, None, cx))
-            })
+            view.update(cx, |ws, cx| (6..=9).for_each(|p| ws.put_card(p, question(), None, cx)))
         });
         let started = Started { by: 10, command: "echo hi".into(), ..Default::default() };
         change(&view, cx, |ws, _, _| _ = ws.started.insert(2, started));
@@ -9518,9 +9680,7 @@ steps"
         };
         let title = |left: u64, cx: &mut VisualTestContext| closes_in(&view, 2, left, cx);
         // The last of a stack taller than the window.
-        change(&view, cx, |ws, _, cx| {
-            (6..=9).for_each(|p| ws.put_card(p, Card::CodexTools, None, cx))
-        });
+        change(&view, cx, |ws, _, cx| (6..=9).for_each(|p| ws.put_card(p, question(), None, cx)));
         let heard = notice(10, 2, "echo hi".into(), cx);
         draw(cx);
         let first = cx.debug_bounds("agent-ask-6-No").expect("the first card is drawn");
@@ -9591,8 +9751,8 @@ steps"
         let old = terminal(id, cx);
         let shown = label(&view, id, cx);
         let heard = asked(&view, replace(&name, "echo two"), cx);
-        let ends = "What runs there now ends.".to_owned();
-        let lines = plain(vec!["echo two".to_owned(), folder.display().to_string(), ends]);
+        let at = Line::folder(folder.display().to_string());
+        let lines = vec![Line::command("echo two"), at, "What runs there now ends.".into()];
         assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Run"));
         click("Run", cx);
         let again = "that pane started again and runs it; read_output shows the new run.";
@@ -9714,19 +9874,19 @@ steps"
         // never started a shell: no session, whether its end is in yet or not (#717, #726).
         let declined = asked(&view, close(1, Some("w1")), cx);
         assert_eq!(card_up(&view, cx), ("Close saved tab W1?".to_owned(), vec![], "Close"));
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         assert_eq!(declined.try_recv().unwrap(), Outcome::ok("The user declined."));
         assert_eq!(tabs(&view, cx), 2, "nothing closed");
         // The sessions that end are the named tab's, not the asking pane's tab's: two there.
         let (command, cwd) = ("echo hi".to_owned(), root.path().to_path_buf());
         send(&view, ToolRequest::RunInPane { pane: beside, command, cwd, reply: noreply() }, cx);
-        click_of(beside, "Run", cx);
+        click_there(&view, beside, "Run", cx);
         let stale = asked(&view, close(1, Some("tab 2")), cx);
         let asks = format!("Close tab {}?", shown(cx));
         assert_eq!(card_up(&view, cx).0, asks);
         // Gone before the click: nothing else closes.
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(1, window, cx)));
-        click("Close", cx);
+        click_there(&view, 1, "Close", cx);
         let said = stale.try_recv().unwrap();
         assert!(said.is_error && said.text.ends_with("the tab is gone"), "{said:?}");
         assert_eq!(titles(cx), ["W1"]);
@@ -9734,13 +9894,13 @@ steps"
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
         assert_eq!(done(&view, close(1, None), cx), Outcome::ok(CARD_UP));
         assert_eq!(card_up(&view, cx).0, "Close saved tab W1?");
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         assert_eq!(titles(cx), ["W1"]);
         // A plain tab, by its own title.
         new_tab(cx);
         let heard = asked(&view, close(1, Some("Tab 2")), cx);
         assert_eq!(card_up(&view, cx).0, format!("Close tab {}?", shown(cx)));
-        click("Close", cx);
+        click_there(&view, 1, "Close", cx);
         assert_eq!(heard.try_recv().unwrap(), Outcome::ok("The user agreed: the tab is closed."));
         assert_eq!(titles(cx), ["W1"]);
         // The workspace's tab, asked from another tab: closed with its pane, and still saved. Its
@@ -9996,7 +10156,7 @@ steps"
         assert_eq!(done(&view, folder(here.path()), cx), opened);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
         assert_eq!(done(&view, url, cx), Outcome::ok(CARD_UP), "open_url still asks");
-        click("No", cx);
+        click_there(&view, 1, "No", cx);
         set(true, serde_json::json!({OPEN_URL: false}), cx);
         assert_eq!(done(&view, url, cx), Outcome::ok(CARD_UP), "open_url asks on its own");
         click("No", cx);
@@ -10021,15 +10181,15 @@ steps"
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
-                ws.put_card(1, Card::CodexTools, None, cx);
-                ws.put_card(2, Card::CodexTools, None, cx);
+                ws.put_card(8, question(), None, cx);
+                ws.put_card(9, question(), None, cx);
             })
         });
         let before = cx.update(|_, cx| view.read(cx).asks[1].shown);
-        click_of(1, "No", cx);
+        click_of(8, "No", cx);
         let after = cx.update(|_, cx| view.read(cx).asks[0].shown);
         assert!(after > before, "it moved under the pointer: it waits again");
-        click_of(2, "No", cx);
+        click_of(9, "No", cx);
         assert_eq!(cards(&view, cx), 0);
     }
 
@@ -10042,9 +10202,7 @@ steps"
         cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
         // Panes on no tab: their cards are in the stack, whatever room pane 1 has (#557).
         cx.update(|window, cx| {
-            view.update(cx, |ws, cx| {
-                (2..=5).for_each(|p| ws.put_card(p, Card::CodexTools, None, cx))
-            });
+            view.update(cx, |ws, cx| (2..=5).for_each(|p| ws.put_card(p, question(), None, cx)));
             window.refresh();
             window.draw(cx).clear(cx);
         });
@@ -10083,25 +10241,30 @@ steps"
         assert_eq!(pulse_folder(None), None);
     }
 
-    /// #445: the offer to add Trunkr's tools to Codex is asked once on this device, whatever the
-    /// answer, and not again in this run. (Add writes Codex's real config: never in a test.)
+    /// WHEN Codex can have Trunkr's tools THEN a message offers them, once on this device. It is no
+    /// question of the agent: no card, no state, nothing in the bell. (Add writes Codex's real
+    /// config: never in a test.)
     #[gpui::test]
-    fn codex_is_offered_the_tools_once(cx: &mut TestAppContext) {
+    fn codex_is_offered_the_tools_once_and_no_agent_asks(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        let offered =
-            |cx: &mut VisualTestContext| cx.update(|_, cx| noted_on_device(CODEX_OFFERED, cx));
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, Card::CodexTools, None, cx)));
-        assert_eq!(cards(&view, cx), 1);
-        // An agent's ask while that card is up hears that the pane has a question open.
-        let folder = here.path().to_path_buf();
-        let heard =
-            asked(&view, |reply| ToolRequest::OpenFolder { pane: 1, path: folder, reply }, cx);
-        assert_eq!(heard.try_recv(), Ok(Outcome::error(STILL_ASKING)));
-        click("No", cx);
-        assert!(offered(cx), "Not now is remembered");
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.offer_codex_tools(1, cx)));
-        assert_eq!(cards(&view, cx), 0, "asked on this device already");
+        let offers = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.say_codex_offer(cx);
+                    ws.messages().iter().filter(|(_, line)| line == CODEX_OFFER).count()
+                })
+            })
+        };
+        assert_eq!(offers(cx), 1);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!((ws.asks.len(), ws.messages.bell.unread()), (0, 0));
+            assert_eq!((ws.pane_state(1, cx), ws.needing(0, cx)), (None, Vec::new()));
+        });
+        assert_eq!(offers(cx), 1, "offered again");
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.messages = Default::default()));
+        assert_eq!(offers(cx), 0, "asked on this device already");
     }
 
     /// A project's rule for the tools' former name is told of once on this device; without one
@@ -10122,7 +10285,7 @@ steps"
                 cx.update(|_, cx| view.update(cx, |ws, cx| ws.look_at_claudes_rules(cx)));
                 cx.run_until_parked();
                 cx.update(|_, cx| {
-                    assert!(noted_on_device(RULES_LOOKED_AT, cx));
+                    assert!(noted_on_device(RULES_LOOKED_AT, true, cx));
                     let shown = view.read(cx).messages();
                     shown.iter().filter(|(_, line)| line == CLAUDE_ASKS_AGAIN).count()
                 })
@@ -10208,7 +10371,7 @@ steps"
             (ws.asks[0].pane, panes, views)
         });
         assert_eq!(panes.len(), 2);
-        click_of(card, "Run it", cx);
+        click_there(&view, card, "Run it", cx);
         assert_eq!(cards(&view, cx), 0);
         cx.update(|_, cx| {
             let here = crate::config::confirmed_here(cx).to_vec();

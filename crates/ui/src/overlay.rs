@@ -6,6 +6,7 @@
 //! it: a dialog's keys then never reach the window's bindings (Ctrl+W behind a dialog), see
 //! [`window_root`].
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -36,6 +37,8 @@ use crate::{chrome, hsla, shadow, ui_font};
 const DIALOGS: usize = 10;
 /// Menus, a select's open list and (one higher) flashes and tooltips: over every dialog.
 pub(crate) const ABOVE_DIALOGS: usize = usize::MAX / 2;
+/// The `deferred` layer over every dialog and its dim, under the menus.
+pub const OVER_DIALOGS: usize = ABOVE_DIALOGS - 1;
 
 /// What the pointer covers under the point it presses: a flash hangs under that.
 const POINTER: f32 = 16.0;
@@ -125,6 +128,8 @@ pub struct OverlayHost {
     dialog_seq: u64,
     /// Where the focus goes when a dialog closes and its opener is gone.
     root_focus: Option<FocusHandle>,
+    /// The text that was drawn last with the keys, and the row its caret stands in.
+    caret: RefCell<Option<(FocusHandle, Bounds<Pixels>)>>,
     /// Where the pointer rested as something under it went ([`rest_pointer`]).
     rests: Option<Point<Pixels>>,
     /// Counts the frames this layer was drawn in.
@@ -177,6 +182,16 @@ fn moved(a: Point<Pixels>, b: Point<Pixels>) -> bool {
 }
 
 impl OverlayHost {
+    /// The row somebody types in, while a text field or an open text has the keys.
+    pub fn caret_row(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let caret = self.caret.borrow();
+        caret.as_ref().filter(|(focus, _)| focus.is_focused(window)).map(|(_, row)| *row)
+    }
+
+    pub(crate) fn caret_drawn(&self, focus: &FocusHandle, row: Bounds<Pixels>) {
+        self.caret.replace(Some((focus.clone(), row)));
+    }
+
     /// Creates the window's layer. Call once from the root view's constructor and render the
     /// returned entity as the root's last child.
     pub fn install(window: &mut Window, cx: &mut App) -> Entity<OverlayHost> {

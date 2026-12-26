@@ -542,10 +542,16 @@ impl Workspace {
         }
     }
 
-    /// The name of the project pane `pane`'s tab belongs to; `None`: a loose tab.
-    pub(super) fn project_of_pane(&self, pane: PaneId) -> Option<String> {
-        let (project, _) = self.spot_of_tab(self.tab_index_of_pane(pane)?)?;
-        Some(visible_name(&self.projects.built.get(project)?.name))
+    /// Where a message about pane `pane` says it is: the project of its tab, a loose tab's own
+    /// name.
+    /// `None` where that is what the pane itself is called.
+    pub(super) fn home_of_pane(&self, pane: PaneId, cx: &App) -> Option<String> {
+        let index = self.tab_index_of_pane(pane)?;
+        let home = match self.spot_of_tab(index) {
+            Some((project, _)) => visible_name(&self.projects.built.get(project)?.name),
+            None => visible_name(&self.tab_label(index, cx)),
+        };
+        Some(home).filter(|home| !home.is_empty() && **home != *self.pane_label(pane, cx))
     }
 
     /// [`shown_folder`] for a row: without asking the system for the home folder each time.
