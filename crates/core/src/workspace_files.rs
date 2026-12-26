@@ -48,8 +48,10 @@ pub struct FileList {
 }
 
 impl FileList {
-    /// `entries` in the tree's order: folders first, then by name without case or accents.
+    /// `entries` in the tree's order: folders first, then by name without case or accents. Without
+    /// `.git`: nobody works in there, and a change made there breaks the repository.
     pub fn new(mut entries: Vec<FileEntry>, truncated: bool) -> FileList {
+        entries.retain(|e| e.name != ".git");
         entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| collate(&a.name, &b.name, false)));
         FileList { entries, truncated }
     }
@@ -738,6 +740,8 @@ mod tests {
         put(d, "A.txt", "");
         fs::create_dir(d.join("zsub")).unwrap();
         fs::create_dir(d.join("Asub")).unwrap();
+        // Git's own folder is not one of them.
+        fs::create_dir(d.join(".git")).unwrap();
         let list = list_dir(d, "").unwrap();
         assert!(!list.truncated);
         assert_eq!(names(&list), ["Asub", "zsub", "A.txt", "b.txt"]);

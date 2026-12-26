@@ -3,6 +3,7 @@
 // with, always a text:
 //   "pick"  the picked element as JSON; "null" for none; "false" where the page takes the layer away
 //   "box"   where the element picked last lies now, "null" without one
+//   "mark"  keeps a frame round the element picked last, until the next pick or "end"
 //   "end"   ends a pick under way
 // `secret` names what an attribute's value is not read of (`trunkr_core::browser_pane::secret_name`).
 (function (act, secret) {
@@ -33,8 +34,66 @@
     return [x, y, box.width, box.height].map((n) => Math.round(n * 100) / 100);
   };
 
+  const style = (el, styles, weight = "") => {
+    for (const [name, value] of Object.entries(styles)) el.style.setProperty(name, value, weight);
+  };
+  const WHOLE = { position: "fixed", top: "0", left: "0", width: "100vw", height: "100vh" };
+  // What the script draws in is the page's to see and to style, so nothing of the page's counts
+  // there.
+  const HOST = {
+    all: "initial", display: "block", margin: "0", padding: "0", border: "0",
+    "max-width": "none", "max-height": "none", overflow: "hidden", background: "none",
+    "z-index": "2147483647", ...WHOLE,
+  };
+  const FRAME = {
+    position: "fixed", display: "none", "box-sizing": "border-box", "pointer-events": "none",
+    border: `2px solid ${MARK}`, background: "rgba(76, 141, 255, 0.14)", "border-radius": "2px",
+    // Seen on any ground, one as blue as the mark too.
+    "box-shadow": "0 0 0 2px #ffffff, 0 0 0 3px rgba(0, 0, 0, 0.35)",
+  };
+  const frameAt = (frame, [x, y, w, h]) =>
+    style(frame, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  // Behind a dialog that keeps the rest of the page from being clicked, the layer would be too.
+  // An older WebKit knows neither, and has the layer over all but such a dialog.
+  const put = (host) => {
+    const dialogs = host.showPopover ? document.querySelectorAll("dialog:modal") : [];
+    (dialogs[dialogs.length - 1] ?? document.documentElement).append(host);
+    host.showPopover?.();
+  };
+
   if (act === "box") {
     return JSON.stringify(kept.el?.isConnected ? boxOf(kept.el) : null);
+  }
+  kept.unmark?.();
+  if (act === "mark") {
+    const el = kept.el;
+    if (!el?.isConnected) return "null";
+    const host = document.createElement("div");
+    const frame = document.createElement("div");
+    // Every press goes through it to the page.
+    style(host, { ...HOST, "pointer-events": "none" }, "important");
+    style(frame, { ...FRAME, display: "block" });
+    host.popover = "manual";
+    host.attachShadow({ mode: "closed" }).append(frame);
+    const show = () => {
+      if (!el.isConnected || !host.isConnected) return kept.unmark?.();
+      frameAt(frame, boxOf(el));
+    };
+    const steady = setInterval(show, 250);
+    for (const kind of ["scroll", "resize"]) addEventListener(kind, show, true);
+    kept.unmark = () => {
+      kept.unmark = null;
+      clearInterval(steady);
+      for (const kind of ["scroll", "resize"]) removeEventListener(kind, show, true);
+      host.remove();
+    };
+    try {
+      put(host);
+      show();
+    } catch {
+      kept.unmark?.();
+    }
+    return "null";
   }
   kept.end?.();
   kept.el = null;
@@ -214,22 +273,9 @@
     const layer = document.createElement("div");
     const frame = document.createElement("div");
     const label = document.createElement("div");
-    const style = (el, styles, weight = "") => {
-      for (const [name, value] of Object.entries(styles)) el.style.setProperty(name, value, weight);
-    };
-    const whole = { position: "fixed", top: "0", left: "0", width: "100vw", height: "100vh" };
-    // The host is the page's to see and to style, so nothing of the page's counts there.
-    const bare = {
-      all: "initial", display: "block", margin: "0", padding: "0", border: "0",
-      "max-width": "none", "max-height": "none", overflow: "hidden", background: "none",
-      "z-index": "2147483647",
-    };
-    style(host, { ...bare, ...whole }, "important");
-    style(layer, { ...whole, cursor: "crosshair" });
-    style(frame, {
-      position: "fixed", display: "none", "box-sizing": "border-box", "pointer-events": "none",
-      border: `2px solid ${MARK}`, background: "rgba(76, 141, 255, 0.14)", "border-radius": "2px",
-    });
+    style(host, HOST, "important");
+    style(layer, { ...WHOLE, cursor: "crosshair" });
+    style(frame, FRAME);
     style(label, {
       position: "fixed", display: "none", "box-sizing": "border-box", "pointer-events": "none",
       "max-width": "min(420px, 100vw)", overflow: "hidden", "white-space": "nowrap",
@@ -246,19 +292,12 @@
     let lost = 0;
     let over = false;
 
-    // Behind a dialog that keeps the rest of the page from being clicked, the layer would be too.
-    // An older WebKit knows neither, and has the layer over all but such a dialog.
-    const put = () => {
-      const dialogs = host.showPopover ? document.querySelectorAll("dialog:modal") : [];
-      (dialogs[dialogs.length - 1] ?? document.documentElement).append(host);
-      host.showPopover?.();
-    };
     const gone = () => {
       if (over) return;
       lost += 1;
       if (lost > 3) return finish("false");
       try {
-        put();
+        put(host);
       } catch {
         finish("false");
       }
@@ -293,7 +332,7 @@
       for (const el of [frame, label]) el.style.display = at ? "block" : "none";
       if (!at) return;
       const [x, y, w, h] = boxOf(at);
-      style(frame, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+      frameAt(frame, [x, y, w, h]);
       const name = nameOf(at).slice(0, 60);
       const word = roleOf(at) || at.localName;
       const own = idOf(at) ? `#${idOf(at)}` : classesOf(at)[0] ? `.${classesOf(at)[0]}` : "";
@@ -408,7 +447,7 @@
     for (const key of KEYS) addEventListener(key, onKey, true);
     host.addEventListener("toggle", (e) => e.newState === "closed" && host.isConnected && gone());
     try {
-      put();
+      put(host);
       watch.observe(document, { childList: true, subtree: true });
     } catch {
       return finish("false");

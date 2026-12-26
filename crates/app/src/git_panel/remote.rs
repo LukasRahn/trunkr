@@ -79,6 +79,18 @@ fn next_label(step: Step, standing: &Standing) -> (String, String) {
     }
 }
 
+/// What waits for the button, over it where it stands alone.
+fn waiting(step: Step, standing: &Standing) -> Option<String> {
+    match step {
+        Step::Publish if standing.unpublished > 0 => {
+            Some(format!("{} not published yet", commits(standing.unpublished)))
+        }
+        Step::Publish => Some("This branch is not published yet".into()),
+        Step::Push(n) => Some(format!("{} not pushed yet", commits(n))),
+        Step::Pull(_) | Step::Sync(_) => None,
+    }
+}
+
 /// "2 here, 3 on origin/main".
 fn both_sides(apart: Apart, there: &str) -> String {
     format!("{} here, {} on {there}", apart.ahead, apart.behind)
@@ -131,11 +143,18 @@ impl GitPanel {
         Some(both.child(button).children(cancel))
     }
 
-    /// The same where there is nothing to commit.
+    /// The same where there is nothing to commit, under what waits for it.
     pub(super) fn render_next_alone(&self, open: &Open, cx: &mut Context<Self>) -> Option<Div> {
         let next = self.render_next(open, true, cx)?;
-        let line = super::keeps_keys(div()).flex().flex_none();
-        Some(line.px(px(tokens::SPACE_SM)).pb(px(tokens::SPACE_SM)).child(next))
+        let t = chrome(cx);
+        let waits = open.standing.next_step().and_then(|step| waiting(step, &open.standing));
+        let waits = waits.map(|line| {
+            let line = cut_text("git-waits", line).max_w_full();
+            line.text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim))
+        });
+        let all = super::keeps_keys(div()).flex().flex_col().flex_none().items_start();
+        let all = all.gap(px(tokens::SPACE_SM)).px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_SM));
+        Some(all.children(waits).child(next))
     }
 
     fn do_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,15 +182,13 @@ impl GitPanel {
         }
         let from = open.standing.fetch_from().map(str::to_owned);
         let (watch, began) = (Watch::default(), mono_ms());
+        // What is new there may be a check or a review alone.
+        self.pulls.update(cx, |pulls, cx| pulls.refresh(cx));
         let job = Job::watched(Shows::Line, "Fetching\u{2026}", &watch);
         let work = move |git: &Git, at: &RepoAt| git.fetch(at, from.as_deref(), &watch);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            // What is new there may be a check or a review alone.
-            this.pulls.update(cx, |pulls, cx| pulls.hint(cx));
-            match done {
-                Ok(()) => this.worked("Fetch", "Fetched", began, here, window, cx),
-                Err(why) => this.failed("Fetch", why, here, window, cx),
-            }
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
+            Ok(()) => this.worked("Fetch", "Fetched", began, here, window, cx),
+            Err(why) => this.failed("Fetch", why, here, window, cx),
         });
     }
 

@@ -1003,11 +1003,15 @@ fn raw_destination(v: &Value) -> String {
 /// The question before a pane switches target (`sshSwitchConfirm`): title, body and the
 /// confirming button. `target`: the new target's name, `None` back to local; `own_command`: the
 /// pane's own run-on-open lines, which an SSH pane types on the host.
-pub fn switch_confirm(target: Option<&str>, own_command: Option<&str>) -> (String, String, String) {
+pub fn switch_confirm(
+    target: Option<&str>,
+    own_command: Option<&str>,
+    ends: &str,
+) -> (String, String, String) {
     let Some(target) = target else {
         return (
             "Back to local terminal".into(),
-            "This pane restarts as a local terminal. Running processes in it will end.".into(),
+            format!("This restarts the terminal on {}. {ends}", crate::here!()),
             "Restart terminal".into(),
         );
     };
@@ -1018,9 +1022,7 @@ pub fn switch_confirm(target: Option<&str>, own_command: Option<&str>) -> (Strin
     };
     (
         "Connect via SSH".into(),
-        format!(
-            "This pane restarts as a login to \u{201c}{target}\u{201d}. Running processes in it will end.{typed}"
-        ),
+        format!("This restarts the terminal on \u{201c}{target}\u{201d}. {ends}{typed}"),
         "Connect".into(),
     )
 }
@@ -2302,15 +2304,13 @@ mod ref_tests {
     #[test]
     fn switching_says_what_restarts_and_what_is_typed() {
         use super::switch_confirm;
-        assert_eq!(switch_confirm(None, Some("ls")).0, "Back to local terminal");
-        let (title, body, ok) = switch_confirm(Some("web"), None);
+        let ends = "npm run dev stops.";
+        assert_eq!(switch_confirm(None, Some("ls"), ends).0, "Back to local terminal");
+        let (title, body, ok) = switch_confirm(Some("web"), None, ends);
         assert_eq!((title.as_str(), ok.as_str()), ("Connect via SSH", "Connect"));
-        assert!(body.contains("\u{201c}web\u{201d}") && !body.contains("typed"));
-        assert!(
-            switch_confirm(Some("web"), Some("htop"))
-                .1
-                .ends_with("typed on the server after login.")
-        );
-        assert!(!switch_confirm(Some("web"), Some("  ")).1.contains("typed"));
+        assert_eq!(body, "This restarts the terminal on \u{201c}web\u{201d}. npm run dev stops.");
+        let typed = switch_confirm(Some("web"), Some("htop"), ends).1;
+        assert!(typed.ends_with("typed on the server after login."), "{typed}");
+        assert!(!switch_confirm(Some("web"), Some("  "), ends).1.contains("typed"));
     }
 }

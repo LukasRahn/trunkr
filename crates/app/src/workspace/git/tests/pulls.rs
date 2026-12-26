@@ -161,7 +161,7 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     assert_eq!(flash(cx), "Created #7");
     // The commit GitHub shows is not the one that is here: it was not told of a check run yet.
     hub.lock().unwrap().pull = Some(pull(7, "login", &head(shop)));
-    click("pull-refresh", cx);
+    click("git-fetch", cx);
     assert_eq!(seen(&view, cx), ["#7 Open", "No checks", "Now"]);
 
     // What is not pushed would be left out of the merge.
@@ -252,7 +252,7 @@ fn what_is_written_for_a_pull_request_stays(cx: &mut TestAppContext) {
 
     git(shop, &["checkout", "-q", "main"]);
     look_again(&view, cx);
-    assert_eq!(seen(&view, cx), ["On the default branch"]);
+    assert_eq!(seen(&view, cx), ["Pull requests start on another branch"]);
     git(shop, &["checkout", "-q", "login"]);
     look_again(&view, cx);
     assert_eq!(seen(&view, cx), own);
@@ -394,11 +394,11 @@ fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
     click("git-part-pull", cx);
     asked(&hub);
     hub.lock().unwrap().down = Some("error connecting to api.github.com");
-    click("pull-refresh", cx);
+    click("git-fetch", cx);
     let old = ["#3 Open", "No checks", "Now", "GitHub not reached"];
     assert_eq!(seen(&view, cx), old);
     hub.lock().unwrap().down = Some("To get started with GitHub CLI, please run:  gh auth login");
-    click("pull-refresh", cx);
+    click("git-fetch", cx);
     assert_eq!(seen(&view, cx), ["Not signed in to GitHub", "Copy command"]);
     click("button:pull-help", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());

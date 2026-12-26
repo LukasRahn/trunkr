@@ -43,19 +43,7 @@ pub(super) use menus::item;
 
 /// Below this window width the sidebar and the right panel step aside on their own: the sidebar
 /// left two panes side by side too little room for their names (#532).
-const NARROW_WINDOW: f32 = 800.0;
-
-/// The sidebar or the right panel shown or not (`visible`) in a window `width` wide: on the way
-/// under [`NARROW_WINDOW`] it goes and its setting waits in `kept`; on the way back the setting
-/// returns, whatever the toggle did meanwhile.
-pub(super) fn step_aside(visible: &mut bool, kept: &mut Option<bool>, width: f32) {
-    let narrow = width < NARROW_WINDOW;
-    if narrow && kept.is_none() {
-        *kept = Some(std::mem::replace(visible, false));
-    } else if !narrow && let Some(setting) = kept.take() {
-        *visible = setting;
-    }
-}
+pub(super) const NARROW_WINDOW: f32 = 800.0;
 
 /// The sidebar: shown or not, how wide, where its list is, and what is folded in it.
 pub(super) struct SidebarState {
@@ -141,7 +129,12 @@ impl SidebarState {
     /// meanwhile.
     pub(super) fn fit_window(&mut self, width: f32) {
         self.own_width = sidebar_width_in(width);
-        step_aside(&mut self.visible, &mut self.wide, width);
+        let narrow = width < NARROW_WINDOW;
+        if narrow && self.wide.is_none() {
+            self.wide = Some(std::mem::replace(&mut self.visible, false));
+        } else if !narrow && let Some(setting) = self.wide.take() {
+            self.visible = setting;
+        }
     }
 
     /// Shown or not as the config keeps it (`ui.sidebarVisible`), which a narrow window leaves be.
@@ -347,7 +340,7 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    let (row, panel) = (Self::row_width(window), this.side.shown_width());
+                    let (row, panel) = (Self::row_width(window), this.side.beside());
                     let x = event.position.x.into();
                     let drag = SidebarDrag::begin(x, row, this.sidebar.width(), panel, GUTTER);
                     this.drags.divider = Some(Drag::Sidebar(drag));

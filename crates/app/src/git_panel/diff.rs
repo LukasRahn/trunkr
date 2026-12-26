@@ -34,7 +34,7 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, chrome, cut_text, hsla, rpx};
 
-use super::changes::{Group, why_not_open};
+use super::changes::{Group, split, why_not_open};
 use super::history::Picked;
 use super::marked::{Marked, with_mark};
 use super::notes::{self, Noted};
@@ -84,9 +84,35 @@ pub(super) const LINE: f32 = 20.0;
 const SIDESTEP: f32 = 8.0;
 /// Longer lines end in "…": what comes after so many characters is data, not text to read.
 const MAX_LINE: usize = 1000;
-/// Below these widths the head leaves out the lines' count, then what "Open file" does too.
-const ROOM_FOR_COUNTS: f32 = 620.0;
-const ROOM_FOR_OPEN: f32 = 440.0;
+/// What the head has at every width beside the file's name: the steps to the next file, "Stage", ×
+/// and the room between.
+const HEAD_LEAST: f32 = 204.0;
+/// What the name gets before anything else is added: half of the head, or as much as most names take.
+const NAME_ROOM: f32 = 260.0;
+
+/// What the head says besides, in the order it comes with the room, and what each takes: which file
+/// of how many it is, the steps to the next change, how many lines, "Open file", the word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Beside {
+    place: bool,
+    hunks: bool,
+    counts: bool,
+    open: bool,
+    word: bool,
+}
+
+impl Beside {
+    /// In a head `width` wide. It goes by the width alone: from file to file nothing moves away
+    /// under the pointer.
+    fn new(width: f32) -> Beside {
+        let mut left = width - HEAD_LEAST - NAME_ROOM.min(width / 2.0);
+        let [place, hunks, counts, open, word] = [50.0, 64.0, 78.0, 84.0, 68.0].map(|takes| {
+            left -= takes;
+            left >= 0.0
+        });
+        Beside { place, hunks, counts, open, word }
+    }
+}
 
 /// The file a diff is of: a row of the panel's list, or of a commit's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -658,9 +684,9 @@ impl DiffDoc {
     }
 
     fn render_head(&self, subject: &Subject, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let width = f32::from(self.head_at.get().size.width);
         // Nothing was painted yet: as if there were room.
-        let fits = |room: f32| width == 0.0 || width >= room;
+        let width = Some(f32::from(self.head_at.get().size.width)).filter(|width| *width > 0.0);
+        let beside = Beside::new(width.unwrap_or(f32::MAX));
         let quiet = |text: String| {
             div().flex_none().text_color(hsla(t.text_dim)).whitespace_nowrap().child(text)
         };
@@ -701,7 +727,7 @@ impl DiffDoc {
                         t,
                         cx,
                     ))
-                    .child(quiet(said))
+                    .children(beside.place.then(|| quiet(said)))
                     .child(self.step_button(
                         "diff-next-file",
                         icons::RIGHT,
@@ -732,7 +758,7 @@ impl DiffDoc {
             t,
             cx,
         );
-        let hunks = div().flex().flex_none().child(up).child(down);
+        let hunks = beside.hunks.then(|| div().flex().flex_none().child(up).child(down));
         let press = |id: &'static str, label: &'static str, on: bool, out: fn() -> DiffOut| {
             Button::new(id, label)
                 .size(Size::Compact)
@@ -740,8 +766,8 @@ impl DiffDoc {
                 .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
         };
         let there = place.listed && why_not_open(&subject.entry, subject.group).is_none();
-        let open = fits(ROOM_FOR_OPEN)
-            .then(|| press("diff-open-file", "Open file", there, || DiffOut::OpenFile));
+        let open = press("diff-open-file", "Open file", there, || DiffOut::OpenFile);
+        let open = beside.open.then_some(open);
         let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };
         let stage = subject.commit.is_none();
         let stage = stage.then(|| press("diff-stage", label, place.listed, || DiffOut::StageFile));
@@ -754,22 +780,28 @@ impl DiffDoc {
             t,
             cx,
         );
+        // As the head of an open file: the name, and faint after it the folder, which gives way first.
         let path = visible_name(&subject.entry.path);
-        let shown = div()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis_start()
+        let (name, folder) = split(&subject.entry.path);
+        let part = || div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap();
+        let name = part()
+            // The start and the end tell files with long names apart.
+            .text_ellipsis_middle()
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
-            .child(path.clone());
-        let path = match subject.from() {
-            Some(from) => {
-                Tip::new("diff-path", format!("{path}\nwas {}", visible_name(from)), shown)
-            }
-            None => Tip::new("diff-path", path, shown).when_cut(),
-        }
-        .min_w(px(0.0));
+            .child(visible_name(name));
+        let folder = part()
+            .text_ellipsis_start()
+            .flex_shrink(10_000.0)
+            .text_color(hsla(t.text_faint))
+            .child(visible_name(folder));
+        let shown = div().flex().items_center().gap(px(tokens::SPACE_SM)).child(name).child(folder);
+        let tip = match subject.from() {
+            Some(from) => format!("{path}\nwas {}", visible_name(from)),
+            None => path,
+        };
+        let path = Tip::new("diff-path", tip, shown).min_w(px(0.0)).overflow_hidden();
         div()
             .relative()
             .flex()
@@ -789,11 +821,11 @@ impl DiffDoc {
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
                     .child(path)
-                    .children(fits(ROOM_FOR_OPEN).then(|| quiet(subject.word())))
-                    .children(counts.filter(|_| fits(ROOM_FOR_COUNTS))),
+                    .children(beside.word.then(|| quiet(subject.word())))
+                    .children(counts.filter(|_| beside.counts)),
             )
             .children(files)
-            .child(hunks)
+            .children(hunks)
             .children(open)
             .children(stage)
             .child(close)
@@ -1297,6 +1329,17 @@ mod tests {
         assert_eq!((sheet.added, sheet.removed), (4, 1));
         assert_eq!(sheet.hunks, [0, 8]);
         assert_eq!(sheet.widest, MAX_LINE + 2, "the sign at the end counts for two");
+    }
+
+    /// The name keeps half of the head, or the room most names take; the rest comes after that.
+    #[test]
+    fn the_head_adds_only_what_leaves_the_name_its_room() {
+        let all = Beside { place: true, hunks: true, counts: true, open: true, word: true };
+        assert_eq!(Beside::new(f32::MAX), all);
+        assert_eq!(Beside::new(760.0), Beside { word: false, ..all });
+        let some = Beside { place: true, hunks: true, ..Beside::default() };
+        assert_eq!(Beside::new(620.0), some);
+        assert_eq!(Beside::new(380.0), Beside::default());
     }
 
     /// Each side is read as the code it is: a comment that one side opens colours no line of the

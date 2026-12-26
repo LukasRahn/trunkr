@@ -3,16 +3,19 @@
 //! (`SidebarState`, `SidePanel`), and leave out what a pane shows meanwhile (#940). A page (Home, a
 //! wizard) stands beside the sidebar, where the other two are otherwise.
 
-use gpui::{AnyElement, Context, Div, Entity, StyleRefinement, Window, div, prelude::*, px};
-use trunkr_core::chrome::ChromeTheme;
-use trunkr_core::sidebar::fit_side_columns;
+use gpui::{
+    AnyElement, Context, Div, Entity, MouseDownEvent, StyleRefinement, Window, div, prelude::*, px,
+};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::{self, Rect};
+use trunkr_core::sidebar::{fit_side_columns, panel_over};
 use trunkr_core::window_layout::Block;
-use trunkr_ui::chrome;
+use trunkr_ui::{chrome, hsla};
 
 use super::parts::Part;
 use super::side_panel::SideTab;
 use super::tab_strip;
-use super::{GUTTER, Workspace};
+use super::{CARD_RADIUS, GUTTER, Workspace};
 
 impl Workspace {
     /// `tab` shown in the panel, in a narrow window too. Nothing while a pane shows it (#940).
@@ -36,8 +39,10 @@ impl Workspace {
     ) -> AnyElement {
         let t = *chrome(cx);
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
-        let panel = self.side.shown_width();
         let wide = Self::row_width(window);
+        let across = self.panes_across();
+        self.side.lay_out(wide, sidebar, across);
+        let panel = self.side.beside();
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
         let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };
         let middle = wide - beside(sidebar.is_some(), left) - beside(panel.is_some(), right);
@@ -48,15 +53,41 @@ impl Workspace {
         let panes = panes.debug_selector(|| "area-panes".into());
         let column = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col();
         let column = column.child(strip).child(panes.flex_1().min_w(px(0.0)).min_h(px(0.0)));
-        let mut row = self.body_row(left, &t, cx).child(column);
+        let row = self.body_row(left, &t, cx);
+        let Some(width) = self.side.shown_width() else {
+            return row.child(column).into_any_element();
+        };
+        // Now, not as it draws: the tabs are told of this frame before that.
+        let (_, shown) = self.side_tabs();
+        self.side.drawn.insert(shown);
         if panel.is_some() {
-            // Now, not as it draws: the tabs are told of this frame before that.
-            let (_, shown) = self.side_tabs();
-            self.side.drawn.insert(shown);
             let area = self.cached_part(Part::SidePanel, own.w(px(right)), cx);
-            row = row.child(self.render_side_divider(&t, cx)).child(area);
+            let row = row.child(column).child(self.render_side_divider(&t, cx)).child(area);
+            return row.into_any_element();
         }
-        row.into_any_element()
+        // Over the panes, under their tabs. A press beside it takes it away and does what it would.
+        let column = column.capture_any_mouse_down(
+            cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_over(window, cx)),
+        );
+        let room = Rect { x: 0.0, y: 0.0, w: middle, h: 1.0 };
+        let panes = layout::rects(self.tabs.active(), room).into_iter();
+        let starts = panes.map(|(_, at)| at.x).filter(|_| across > 1);
+        let width = panel_over(middle, width, starts);
+        let area = self.cached_part(Part::SidePanel, own.w_full().h_full(), cx);
+        let over = div()
+            .absolute()
+            .top(px(tab_strip::HEIGHT))
+            .right(px(GUTTER))
+            .bottom(px(GUTTER))
+            .w(px(width))
+            .occlude()
+            .rounded(trunkr_ui::rpx(CARD_RADIUS))
+            .border(trunkr_ui::line())
+            .border_color(hsla(t.border))
+            .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
+            .child(area)
+            .child(self.track_over(cx));
+        row.relative().child(column).child(over).into_any_element()
     }
 
     /// The body while `page` shows: beside the sidebar, over the strip, the panes and the panel.
@@ -67,6 +98,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
+        self.side.under_page();
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         let wide = Self::row_width(window);
         let (left, _) = fit_side_columns(wide, sidebar, None, GUTTER);
@@ -172,8 +204,8 @@ pub(super) mod tests {
         cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn"))
     }
 
-    /// The body is the sidebar at its own width, the panes, the panel at its 300, left to right, and
-    /// the strip over the panes alone.
+    /// The body is the sidebar and the panel at their own widths with the panes between them, and the
+    /// strip over the panes alone.
     #[gpui::test]
     fn the_body_is_sidebar_panes_and_panel(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -189,24 +221,73 @@ pub(super) mod tests {
         let right = at("area-right", cx);
         assert_eq!(f32::from(left.origin.x), GUTTER);
         assert_eq!(f32::from(left.size.width), 288.0);
-        assert_eq!(f32::from(right.size.width), 300.0);
+        assert_eq!(f32::from(right.size.width), 340.0);
         assert!(left.right() < panes.left() && panes.right() < right.left());
         assert_eq!(f32::from(right.right()), 1400.0 - GUTTER);
         let strip = at("area-strip", cx);
         assert_eq!((strip.left(), strip.right()), (panes.left(), panes.right()));
         assert_eq!((strip.top(), strip.bottom()), (left.top(), panes.top()));
-        // Narrower than the columns want: they give way as `fit_side_columns` has them, which the
-        // dividers' drags use too.
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(400.0)));
+        // Narrower than the columns want: the panel gives way, and the pane keeps its 280.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.sidebar.dragged = Some(400.0);
+                ws.side.set_width_for_test(500.0);
+            })
+        });
+        cx.simulate_resize(size(px(1100.0), px(900.0)));
+        draw(cx);
+        let (left, panes) = (at("area-left", cx), at("area-panes", cx));
+        assert_eq!((f32::from(left.size.width), f32::from(panes.size.width)), (400.0, 280.0));
+        assert_eq!(f32::from(at("area-right", cx).size.width), 1100.0 - 4.0 * GUTTER - 680.0);
+    }
+
+    /// Where a pane would get under 280 the panel steps aside; one the user opens there lies over
+    /// the panes, which keep all their room, and goes with Esc or a press beside it, not with one
+    /// on it.
+    #[gpui::test]
+    fn a_panel_without_room_lies_over_the_panes(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.sidebar.dragged = Some(400.0);
+                ws.side.show(SideTab::Files);
+            })
+        });
+        draw(cx);
+        at("area-right", cx);
         cx.simulate_resize(size(px(900.0), px(900.0)));
         draw(cx);
-        let row = 900.0 - 2.0 * GUTTER;
-        let (sidebar, panel) =
-            trunkr_core::sidebar::fit_side_columns(row, Some(400.0), Some(300.0), GUTTER);
-        assert!(panel < 300.0, "nothing gave way at 900");
-        let (left, right) = (at("area-left", cx), at("area-right", cx));
-        assert!((f32::from(left.size.width) - sidebar).abs() < 0.5, "{left:?} vs {sidebar}");
-        assert!((f32::from(right.size.width) - panel).abs() < 0.5, "{right:?} vs {panel}");
+        assert!(cx.debug_bounds("area-right").is_none(), "it covers the panes by itself");
+        let alone = at("area-panes", cx);
+        let show = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
+            draw(cx);
+            let panel = at("area-right", cx);
+            assert_eq!(at("area-panes", cx), alone, "the panes gave way");
+            assert!(panel.left() > alone.left() && panel.right() <= alone.right(), "{panel:?}");
+            assert!(panel.top() >= at("area-strip", cx).bottom(), "it covers the tabs");
+            panel
+        };
+        let panel = show(cx);
+        cx.simulate_click(
+            panel.bottom_right() - gpui::point(px(30.0), px(30.0)),
+            Default::default(),
+        );
+        draw(cx);
+        at("area-right", cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("area-right").is_none(), "Esc left it there");
+        show(cx);
+        let beside = gpui::point(alone.left() + px(10.0), alone.center().y);
+        cx.simulate_click(beside, Default::default());
+        draw(cx);
+        assert!(cx.debug_bounds("area-right").is_none(), "a press beside it left it there");
+        // It comes back with its room.
+        cx.simulate_resize(size(px(1400.0), px(900.0)));
+        draw(cx);
+        let panel = at("area-right", cx);
+        assert!(at("area-panes", cx).right() < panel.left(), "it lies over them: {panel:?}");
     }
 
     /// A page stands beside the sidebar, over the strip, the panes and the panel; a click on a row
@@ -241,6 +322,8 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_panel_leaves_out_what_panes_show(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
+        // Room for the panel beside three panes.
+        cx.simulate_resize(size(px(1600.0), px(900.0)));
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
         let open = |block: Block, cx: &mut VisualTestContext| {
             cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
