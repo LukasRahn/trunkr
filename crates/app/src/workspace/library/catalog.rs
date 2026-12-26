@@ -18,8 +18,8 @@ use trunkr_ui::{
 
 use super::marked::{card_tag, drawn, look};
 use super::{
-    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, lacking, lacks_line, page_link,
-    quiet_icon, server_of, shown_page, tagged, tile,
+    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, installed_of, lacking, lacks_line,
+    page_link, quiet_icon, server_of, shown_page, tagged, tile,
 };
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
@@ -428,13 +428,23 @@ impl LibraryPage {
         div().grid().grid_cols(columns).gap(px(GAP)).children(cards)
     }
 
-    /// What an installed server's card says of how it does, in the words of its row under
-    /// Installed, and whether that is bad: once it was tested in this run, or where it does not work.
-    pub(super) fn tested(&self, mine: Option<&Mine>, cx: &App) -> Option<(String, bool)> {
-        let Mine::Server(id) = mine? else { return None };
-        let tested = cx.try_global::<McpTests>().is_some_and(|tests| tests.of(id).is_some());
-        let state = self.state_of(&server_of(id, cx)?, cx);
-        (tested || state.bad).then_some((state.line, state.bad))
+    /// What the card of an installed one says of how it does, in the words of its row under
+    /// Installed, and whether that is bad: where it does not work, and of a server that was tested
+    /// in this run.
+    pub(super) fn how_it_does(&self, mine: Option<&Mine>, cx: &App) -> Option<(String, bool)> {
+        let (says, state) = match mine? {
+            Mine::Server(id) => {
+                let state = self.state_of(&server_of(id, cx)?, cx);
+                let tests = cx.try_global::<McpTests>();
+                (state.bad || tests.is_some_and(|tests| tests.of(id).is_some()), state)
+            }
+            // Not a failed update: what it had still works.
+            Mine::Item(kind, id) => (
+                self.health.gone.contains(&(*kind, id.clone())),
+                self.state_of_item(&installed_of(*kind, id, cx)?, cx),
+            ),
+        };
+        says.then_some((state.line, state.bad))
     }
 
     /// An entry's card: its name and whom it is from, Install or how that goes, and what it does
@@ -455,8 +465,8 @@ impl LibraryPage {
                 .try_global::<Lists>()
                 .and_then(|lists| lists.install_of(item.kind, &item.id).cloned()),
         };
-        let tested = self.tested(mine.as_ref(), cx);
-        let broken = tested.as_ref().is_some_and(|(_, bad)| *bad);
+        let does = self.how_it_does(mine.as_ref(), cx);
+        let broken = does.as_ref().is_some_and(|(_, bad)| *bad);
         let action = match &install {
             Some(None) => Button::new(SharedString::from(format!("lib-busy-{key}")), "Installing")
                 .size(Size::Compact)
@@ -529,7 +539,7 @@ impl LibraryPage {
         let lacks = lacks.filter(|_| !installed).map(lacks_line);
         let warning = install.flatten().or(lacks).map(|why| (why, true));
         let needs = offer.needs().filter(|_| !unreviewed).map(|needs| (needs, false));
-        let note = tested.or(warning).or(needs);
+        let note = does.or(warning).or(needs);
         let note = note.map(|(text, bad)| {
             cut_text(SharedString::from(format!("lib-note-{key}")), text)
                 .text_size(px(tokens::UI_FONT_XS))

@@ -1393,7 +1393,7 @@ fn a_servers_card_says_whether_it_works(cx: &mut gpui::TestAppContext) {
     install("time", cx);
     let said = |cx: Cx| {
         let mine = Mine::Server("time".into());
-        cx.update(|_, cx| page.read(cx).tested(Some(&mine), cx))
+        cx.update(|_, cx| page.read(cx).how_it_does(Some(&mine), cx))
     };
     let tested = |cx: &App| matches!(cx.global::<McpTests>().of("time"), Some(Some(_)));
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -1679,6 +1679,9 @@ fn an_items_update_shows_both_commits_and_what_changes(cx: &mut gpui::TestAppCon
     let gone = [(Kind::Plugin, hooked.id.clone())].into();
     cx.update(|_, cx| page.update(cx, |page, _| page.health.gone = gone));
     assert_eq!(state(cx), Some(Wants::Install), "what is worse asks first");
+    let mine = Mine::Item(Kind::Plugin, hooked.id.clone());
+    let says = cx.update(|_, cx| page.read(cx).how_it_does(Some(&mine), cx));
+    assert_eq!(says, Some(("Files are missing".into(), true)));
     cx.update(|_, cx| page.update(cx, |page, _| page.health = Health::default()));
     assert_eq!(state(cx), Some(Wants::Update));
     click(cx, &format!("lib-update-plugin-{}", hooked.id));
