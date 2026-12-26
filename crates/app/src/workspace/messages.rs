@@ -1743,7 +1743,7 @@ mod tests {
             })
         });
         // The newest alone: the bell has the others.
-        tell(&view, failed(1), cx);
+        tell(&view, failed(1).action("Try again", |_, _, _| {}), cx);
         assert!(in_bar(cx).is_some(), "not in the bar on Home");
         assert_eq!(lines(&view, cx), ["Something happened 1"]);
         // It stays where it was read, and the next one is at the panes again.
