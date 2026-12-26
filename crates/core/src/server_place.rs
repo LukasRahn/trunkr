@@ -3,8 +3,13 @@
 
 use serde_json::{Map, Value};
 
+use crate::git_names::worktrees_folder_there;
+
 /// The longest path a server's folder may have, in bytes.
 const MAX_FOLDER: usize = 4096;
+
+/// What [`ServerPlace::text`] starts with.
+const THERE: &str = "ssh:";
 
 /// A folder on a server, as a project's entry names it: `profile` is an SSH profile's id. It may
 /// have arrived by a sync, so it is only ever made by a check of the folder ([`folder_ok`]).
@@ -17,8 +22,22 @@ pub struct ServerPlace {
 impl ServerPlace {
     /// `folder` on the server of `profile`. `None`: no profile, or a folder that cannot be one.
     pub fn new(profile: &str, folder: &str) -> Option<ServerPlace> {
-        (!profile.is_empty() && folder_ok(folder))
+        // Of a `:/` in it nobody could tell where the folder begins ([`ServerPlace::text`]).
+        (!profile.is_empty() && !profile.contains(":/") && folder_ok(folder))
             .then(|| ServerPlace { profile: profile.into(), folder: folder.into() })
+    }
+
+    /// The place as one text, which stands wherever a project's or a checkout's folder does. It is no
+    /// path of this device, so whatever takes it for one finds nothing here, never the wrong folder.
+    pub fn text(&self) -> String {
+        format!("{THERE}{}:{}", self.profile, self.folder)
+    }
+
+    /// The place [`ServerPlace::text`] wrote; `None`: a folder of this device.
+    pub fn of_text(text: &str) -> Option<ServerPlace> {
+        let rest = text.strip_prefix(THERE)?;
+        let at = rest.find(":/")?;
+        ServerPlace::new(&rest[..at], &rest[at + 1..])
     }
 
     /// The `server` of a project's entry.
@@ -39,6 +58,25 @@ impl ServerPlace {
     pub fn at(&self, folder: &str) -> Option<ServerPlace> {
         ServerPlace::new(&self.profile, folder)
     }
+
+    /// This place once the project that was in `from` is in `to`: what is in its folder goes along,
+    /// and what is among the worktrees beside it. Anything else keeps its path, on the new server.
+    pub fn moved(&self, from: &ServerPlace, to: &ServerPlace) -> Option<ServerPlace> {
+        let below = |old: &str, new: &str| {
+            let rest = self.folder.strip_prefix(old.trim_end_matches('/'))?;
+            let inside = rest.is_empty() || rest.starts_with('/');
+            inside.then(|| format!("{}{rest}", new.trim_end_matches('/')))
+        };
+        let (old, new) = (worktrees_folder_there(&from.folder), worktrees_folder_there(&to.folder));
+        let folder = below(&from.folder, &to.folder).or_else(|| below(&old, &new));
+        let folder = folder.unwrap_or_else(|| self.folder.clone());
+        to.at(if folder.is_empty() { "/" } else { &folder })
+    }
+}
+
+/// Whether `folder` is a [`ServerPlace::text`], for those who compare folders.
+pub(crate) fn is_there(folder: &str) -> bool {
+    folder.starts_with(THERE)
 }
 
 /// Whether `folder` can be a folder of a server: an absolute path of at most 4096 bytes with no
@@ -99,6 +137,40 @@ mod tests {
         let tree = place.at("/srv/api.worktrees/x").unwrap();
         assert_eq!((tree.profile.as_str(), tree.folder.as_str()), ("p1", "/srv/api.worktrees/x"));
         assert_eq!(place.at("../x"), None);
+    }
+
+    /// The text stands where a folder does, and folders are compared by it.
+    #[test]
+    fn a_place_goes_through_its_text_and_is_compared_exactly() {
+        use crate::home::{inside, same_path, short_path};
+        for folder in ["/", "/srv/api", "/home/me/a:/b", "/home/Me/a\\b"] {
+            let place = ServerPlace::new("p1", folder).unwrap();
+            assert_eq!(ServerPlace::of_text(&place.text()), Some(place), "{folder}");
+        }
+        for here in [
+            "",
+            "/srv/api",
+            "C:\\srv\\api",
+            "\\\\box\\srv",
+            "ssh:p1",
+            "ssh::/srv",
+            "ssh:p1:/a/../b",
+        ] {
+            assert_eq!(ServerPlace::of_text(here), None, "{here}");
+        }
+        assert_eq!(ServerPlace::new("a:/b", "/srv"), None);
+        for windows in [true, false] {
+            assert!(same_path("ssh:p1:/srv/api/", "ssh:p1:/srv/api", windows));
+            assert!(!same_path("ssh:p1:/srv/API", "ssh:p1:/srv/api", windows));
+            assert!(!same_path("ssh:P1:/srv/api", "ssh:p1:/srv/api", windows));
+            assert!(!same_path("/srv/api", "ssh:p1:/srv/api", windows));
+            assert!(inside("ssh:p1:/srv/api/x", "ssh:p1:/srv/api", windows));
+            assert!(inside("ssh:p1:/srv/api", "ssh:p1:/", windows));
+            assert!(!inside("ssh:p1:/srv/api.worktrees/x", "ssh:p1:/srv/api", windows));
+            assert!(!inside("ssh:p2:/srv/api/x", "ssh:p1:/srv/api", windows));
+            assert!(!inside("/srv/api/x", "ssh:p1:/srv/api", windows));
+            assert_eq!(short_path("ssh:p1:/home/me/api", "/home/me", windows), "/home/me/api");
+        }
     }
 
     /// The text ssh gets holds only what every login shell reads the same way, and nothing of the

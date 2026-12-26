@@ -126,6 +126,13 @@ fn session_name(id: &str, former: bool) -> String {
     format!("{}{id}", if former { OLD_TMUX_PREFIX } else { TMUX_PREFIX })
 }
 
+/// What the session of a pane with the id `id` can be called on its server: today's name, then the
+/// former one. Empty for an id Trunkr never made.
+pub fn kept_names(id: &str) -> Vec<String> {
+    let names = [false, true].map(|former| session_name(id, former));
+    names.into_iter().filter(|_| is_valid_session_id(id)).collect()
+}
+
 /// The list command's output: whether the host has no tmux, and our sessions on it (none: tmux
 /// is there and runs no server). The host's output is untrusted: a line that is not exactly
 /// `<prefix><id> <created> <attached>` (another program's session, an escape sequence in front,

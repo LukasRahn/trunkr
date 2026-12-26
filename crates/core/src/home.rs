@@ -2,6 +2,7 @@
 //! folders; a selection is a column and an index into what that column shows right now.
 
 use crate::projects::Project;
+use crate::server_place::{ServerPlace, is_there};
 use crate::workspaces;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -59,8 +60,12 @@ pub fn projects_empty_note(searching: bool, total: usize) -> &'static str {
     }
 }
 
-/// `path` as a row shows it: the home folder it is in as `~`, and what follows with `/`.
+/// `path` as a row shows it: the home folder it is in as `~`, and what follows with `/`. A server's
+/// folder as the path it has there.
 pub fn short_path(path: &str, home: &str, windows: bool) -> String {
+    if let Some(there) = ServerPlace::of_text(path) {
+        return there.folder;
+    }
     let home = home.trim_end_matches(['/', '\\']);
     let rest = path.get(home.len()..).filter(|_| inside(path, home, windows));
     match rest {
@@ -80,13 +85,16 @@ pub fn project_line(checkouts: usize, folder: &str) -> String {
 }
 
 /// Two folder paths as the filesystem compares them: no trailing separator, and on Windows `\` and
-/// `/` alike and case ignored.
+/// `/` alike and case ignored. A server's ([`ServerPlace::text`]) exactly.
 pub fn same_path(a: &str, b: &str, windows: bool) -> bool {
     path_key(a, windows) == path_key(b, windows)
 }
 
 /// One text for every spelling of a folder ([`same_path`]): a map's key, never shown or opened.
 pub fn path_key(p: &str, windows: bool) -> String {
+    if is_there(p) {
+        return p.trim_end_matches('/').to_owned();
+    }
     let trimmed = p.trim_end_matches(['/', '\\']);
     if windows { trimmed.replace('/', "\\").to_lowercase() } else { trimmed.to_string() }
 }
@@ -95,7 +103,7 @@ pub fn path_key(p: &str, windows: bool) -> String {
 /// holds nothing.
 pub fn inside(path: &str, root: &str, windows: bool) -> bool {
     let (path, root) = (path_key(path, windows), path_key(root, windows));
-    let sep = if windows { '\\' } else { '/' };
+    let sep = if windows && !is_there(&root) { '\\' } else { '/' };
     !root.is_empty()
         && (path == root || path.strip_prefix(&root).is_some_and(|rest| rest.starts_with(sep)))
 }
