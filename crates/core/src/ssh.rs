@@ -1768,7 +1768,7 @@ mod profile_tests {
         );
         let host = SshRef::ConfigHost { host: "box".into() };
         assert_eq!(look(&host, Some("abc12345"), &place), None);
-        assert!(folder_refusal(&host, "/srv").is_some_and(|why| why.starts_with("Only a saved")));
+        assert!(folder_refusal(&host, "/srv").is_some_and(|why| why.starts_with("Only a server saved")));
         assert!(folder_refusal(&profile("p1"), "x").is_some());
         assert_eq!(folder_refusal(&profile("p1"), "/srv"), None);
     }

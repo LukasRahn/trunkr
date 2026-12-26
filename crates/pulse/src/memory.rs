@@ -553,7 +553,7 @@ mod tests {
     fn system_comes_first_then_every_account_under_its_name() {
         let (sys, home) = (Path::new("sys"), Path::new("h"));
         let only = memory_profiles(&[], sys, home);
-        let system = Profile { id: "default".into(), label: "System".into(), root: sys.into() };
+        let system = Profile { id: "default".into(), label: crate::own_login::OWN_LOGIN.into(), root: sys.into() };
         assert_eq!(only, [system]);
         let accounts = [
             json!({"id": "acc-2", "name": "Work", "kind": "login"}),

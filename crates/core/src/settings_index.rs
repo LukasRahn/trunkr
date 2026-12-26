@@ -613,6 +613,8 @@ pub fn search(query: &str) -> Vec<&'static Row> {
             words.peek().is_some() && words.all(|word| matches(word, &all))
         };
         Some(match () {
+            // What a device syncs is named like the thing itself, which has a place of its own.
+            () if r.section == SYNC_AREAS_IN && words() => 4,
             () if matches(query, &[r.label]) => 0,
             () if matches(query, &[desc]) => 1,
             () if matches(query, &[words_of(r)]) || r.id == "set-theme" && themes() => 2,
