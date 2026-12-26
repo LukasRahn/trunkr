@@ -2197,9 +2197,11 @@ impl Workspace {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         let panes = self.panes_in_tab(index);
         let live = self.running_in_tab(index);
+        let agent = |&&pane: &&PaneId| self.is_live(pane) && self.agent_of(pane, cx).is_some();
+        let agents = panes.iter().filter(agent).count();
         // As the sidebar names it.
         let shown = self.tab_label(index, cx);
-        let Some(body) = close_tab_question(&shown, live) else {
+        let Some(body) = close_tab_question(&shown, agents, live - agents) else {
             self.close_tab_at(index, window, cx);
             return;
         };

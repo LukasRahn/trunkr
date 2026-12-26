@@ -1211,6 +1211,9 @@ fn ctrl_k_finds_the_pages_by_the_word_settings(cx: &mut gpui::TestAppContext) {
         assert_eq!(found("Settings"), pages);
         assert_eq!(found("sett"), pages);
         assert_eq!(found("theme")[0], "Theme");
+        // The heading over them says that they are Settings.
+        let below = |query: &str| found_settings(query, cx).swap_remove(0).detail;
+        assert_eq!((below("settings"), below("theme")), (String::new(), "Appearance".into()));
         assert_eq!(found("settings theme"), found("theme"));
         assert!(found("  ").is_empty());
     });

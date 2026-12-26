@@ -148,16 +148,10 @@ pub(crate) fn found_settings(query: &str, cx: &App) -> Vec<Entry> {
     let found = hits.into_iter().filter_map(|hit| {
         let page = hit.cat?.label();
         let key = format!("setting:{page}/{}", hit.row.unwrap_or_default());
-        let detail = match hit.row {
-            None => "Settings".to_owned(),
-            Some(_) => format!("Settings \u{b7} {}", hit.place),
-        };
-        Some(Entry {
-            key,
-            label: hit.label.into(),
-            detail,
-            target: Target::Setting { page, row: hit.row },
-        })
+        // They stand under the heading "Settings": a page has no more to say.
+        let detail = hit.row.map(|_| hit.place).unwrap_or_default();
+        let target = Target::Setting { page, row: hit.row };
+        Some(Entry { key, label: hit.label.into(), detail, target })
     });
     let (named, said): (Vec<_>, Vec<_>) =
         found.partition(|entry| rest.is_empty() || index::matches(query, &[&entry.label]));
