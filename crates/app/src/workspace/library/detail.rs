@@ -3,7 +3,8 @@
 //! changed here, at once.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, FontFeatures, FontWeight, SharedString, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Installed, Kind, github_page};
@@ -390,6 +391,7 @@ impl LibraryPage {
             .debug_selector(|| "lib-detail-runs".into())
             .min_w(px(0.0))
             .font_family(mono_font())
+            .font_features(FontFeatures::disable_ligatures())
             .text_size(px(tokens::UI_FONT_XS))
             .child(server.line());
         let runs =
