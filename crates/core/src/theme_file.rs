@@ -19,9 +19,8 @@ pub const MAX_BYTES: u64 = 262_144;
 /// `PROBLEMS.txt` lists them (#907).
 pub const MAX_WARNINGS: usize = 20;
 
-/// The least contrast a theme file's words keep to what they are drawn on (#907): no built-in
-/// theme goes below 2.1:1 (Nord's `danger` on `bgActive`), and text at 2:1 is still plainly
-/// there.
+/// The least contrast a theme file's words keep to what they are drawn on (#907): far under what the
+/// built-in themes have, and text at 2:1 is still plainly there.
 pub const MIN_CONTRAST: f64 = 2.0;
 
 /// The agents' state colours of every built-in theme, in [`STATE_KEYS`]' order, which a theme file

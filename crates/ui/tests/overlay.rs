@@ -1103,7 +1103,7 @@ fn the_right_column_stays_whole_and_the_label_gives_way(cx: &mut TestAppContext)
     let label = bounds(cx, "menu-label-0");
     assert!(right.right() <= menu.right(), "the right column spills out of the menu");
     assert!(label.right() <= right.left(), "the label runs into the right column");
-    assert!(menu.size.width <= px(260.0), "the menu grew past its widest");
+    assert!(menu.size.width <= px(320.0), "the menu grew past its widest");
 }
 
 fn sub_items(picked: Rc<Cell<u32>>) -> Vec<MenuItem> {

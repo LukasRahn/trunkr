@@ -3,7 +3,8 @@
 //!
 //! `text_faint` stands as far from `text_dim` as 4.5:1 on `bg` and `bg_elev` allows (#529). Where
 //! that left no visible step below dim text (Nord, Gruvbox) or dim text itself was under 4.5:1
-//! (Solarized Light), `text_dim` is nearer to `text` too.
+//! (Solarized Light), `text_dim` is nearer to `text` too. `danger` and `warning` are words as well as
+//! fills: they keep 4.5:1 wherever a menu, a dialog or a panel writes them, under the pointer too.
 
 use crate::contrast::{ensure_contrast_ratio, relative_luminance};
 use crate::palette::{Rgb, ThemeId};
@@ -136,7 +137,7 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0x4d4d4d),
         accent: Rgba::hex(0xff5a36),
         accent_contrast: Rgba::hex(0x1c1210),
-        danger: Rgba::hex(0xe0607a),
+        danger: Rgba::hex(0xe96882),
         warning: Rgba::hex(0xd9b06c),
         added: ADDED,
         states: STATES,
@@ -159,7 +160,7 @@ impl ChromeTheme {
         accent: Rgba::hex(0xd92a12),
         accent_contrast: Rgba::hex(0xfff6f1),
         danger: Rgba::hex(0xa8324f),
-        warning: Rgba::hex(0x8a6410),
+        warning: Rgba::hex(0x7e5900),
         added: ADDED,
         states: STATES,
     };
@@ -180,7 +181,7 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0x43526a),
         accent: Rgba::hex(0x5aa0d8),
         accent_contrast: Rgba::hex(0x0d1420),
-        danger: Rgba::hex(0xc96e6e),
+        danger: Rgba::hex(0xd57979),
         warning: Rgba::hex(0xd9a55f),
         added: ADDED,
         states: STATES,
@@ -202,7 +203,7 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0x524940),
         accent: Rgba::hex(0xd9a05f),
         accent_contrast: Rgba::hex(0x201409),
-        danger: Rgba::hex(0xc96e6e),
+        danger: Rgba::hex(0xd77a7a),
         warning: Rgba::hex(0xd9b06c),
         added: ADDED,
         states: STATES,
@@ -224,7 +225,7 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0x4c566a),
         accent: Rgba::hex(0x88c0d0),
         accent_contrast: Rgba::hex(0x0e161c),
-        danger: Rgba::hex(0xbf616a),
+        danger: Rgba::hex(0xfc989f),
         warning: Rgba::hex(0xebcb8b),
         added: ADDED,
         states: STATES,
@@ -246,7 +247,7 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0x565b74),
         accent: Rgba::hex(0xbd93f9),
         accent_contrast: Rgba::hex(0x1a1425),
-        danger: Rgba::hex(0xff5555),
+        danger: Rgba::hex(0xff8a84),
         warning: Rgba::hex(0xf1fa8c),
         added: ADDED,
         states: STATES,
@@ -268,7 +269,7 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0x504945),
         accent: Rgba::hex(0xd79921),
         accent_contrast: Rgba::hex(0x1d2021),
-        danger: Rgba::hex(0xfb4934),
+        danger: Rgba::hex(0xff7d69),
         warning: Rgba::hex(0xfabd2f),
         added: ADDED,
         states: STATES,
@@ -335,8 +336,8 @@ impl ChromeTheme {
         scroll_hover: Rgba::hex(0xc0b8a0),
         accent: Rgba::hex(0x1d7a73),
         accent_contrast: Rgba::hex(0xf4fbfa),
-        danger: Rgba::hex(0xdc322f),
-        warning: Rgba::hex(0x8a6708),
+        danger: Rgba::hex(0xc30c17),
+        warning: Rgba::hex(0x7c5c01),
         added: ADDED,
         states: STATES,
     };
@@ -412,6 +413,19 @@ impl ChromeTheme {
         self.text.mix(Rgba::hexa(0, 0.0), 0.22)
     }
 
+    /// The ground and the letter of an entry's tile: one of a few quiet colours, always the same for the
+    /// same name, so a list of them is told apart at a glance.
+    pub fn tile(&self, name: &str) -> (Rgba, Rgba) {
+        const HUES: [u32; 8] =
+            [0x5b8def, 0x3fa7a0, 0x6aa84f, 0xb58b2e, 0xd0743c, 0xc8607e, 0x9a6fd0, 0x5f87a8];
+        let sum = name
+            .bytes()
+            .fold(0x811c_9dc5_u32, |sum, byte| (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+        let hue = Rgba::hex(HUES[(sum >> 16) as usize % HUES.len()]);
+        let ground = hue.mix(self.bg_elev, 0.2);
+        (ground, hue.readable_on(ground))
+    }
+
     /// A text link: its words in the text's colour, and the line under them at 40 %, which is
     /// whole under the pointer.
     pub fn link(&self) -> (Rgba, Rgba) {
@@ -455,12 +469,21 @@ impl ChromeTheme {
         if on { (self.text, self.bg) } else { (self.text_faint, self.bg_elev) }
     }
 
+    pub fn is_light(&self) -> bool {
+        relative_luminance(Rgb { r: self.bg.r, g: self.bg.g, b: self.bg.b }) > 0.2
+    }
+
+    /// How much of a shadow's strength (`tokens::Shadow`) this theme takes. On a light ground the
+    /// one a dark ground needs is a dark cloud round every menu.
+    pub fn shade(&self) -> f32 {
+        if self.is_light() { 0.4 } else { 1.0 }
+    }
+
     /// The Premium ring's gold (#695), its light end and its deep end. Gold is no theme colour:
     /// one pair for the dark themes and a deeper one for the light ones, so both ends read on
     /// `bg`, `bg_elev` and `ground`.
     pub fn premium_gold(&self) -> (Rgba, Rgba) {
-        let bg = Rgb { r: self.bg.r, g: self.bg.g, b: self.bg.b };
-        if relative_luminance(bg) > 0.2 {
+        if self.is_light() {
             (Rgba::hex(0xa56c00), Rgba::hex(0x7a4f00))
         } else {
             (Rgba::hex(0xf4cf6b), Rgba::hex(0xc98a1b))
@@ -533,12 +556,14 @@ pub mod tokens {
     pub const CTL_RADIUS_SM: f32 = 6.0;
     pub const CTL_FONT_SM: f32 = 13.0;
     pub const MENU_PAD: f32 = 4.0;
+    /// A menu's row of one line.
+    pub const MENU_ROW_H: f32 = 30.0;
     pub const MENU_ITEM_PAD_Y: f32 = 6.0;
-    pub const MENU_ITEM_PAD_X: f32 = 10.0;
+    pub const MENU_ITEM_PAD_X: f32 = 12.0;
     pub const MENU_ITEM_RADIUS: f32 = 4.0;
     pub const MENU_EDGE: f32 = 8.0;
     /// The ✓ column before a menu row's label, when any row of the menu can carry one.
-    pub const MENU_GUTTER: f32 = 18.0;
+    pub const MENU_GUTTER: f32 = 20.0;
     /// Space between a menu row's label and its right column (shortcut, value, state).
     pub const MENU_RIGHT_GAP: f32 = 16.0;
     pub const RING_WIDTH: f32 = 2.0;
@@ -573,7 +598,7 @@ mod tests {
     fn derived_colours_are_mixed_as_named() {
         assert_eq!(G.button().over(G.bg_elev), Rgba::hex(0x33363b));
         assert_eq!(G.primary_hover(), Rgba::hex(0xfd6848));
-        assert_eq!(G.danger_hover(), Rgba::hex(0xe16d85));
+        assert_eq!(G.danger_hover(), G.danger.mix(G.text, 0.9));
         assert_eq!(G.ring(), Rgba::hexa(0xe6e6e6, 0.57));
         assert_eq!(G.selection(), Rgba::hexa(0xe6e6e6, 0.22));
         assert_eq!(G.link(), (G.text, Rgba::hexa(0xe6e6e6, 0.4)));
@@ -625,6 +650,41 @@ mod tests {
         }
     }
 
+    /// What says that something is gone for good, or went wrong, reads wherever it is written: in a
+    /// menu, a dialog and a panel, the row under the pointer included.
+    #[test]
+    fn delete_and_warning_words_read_in_every_theme() {
+        for id in crate::palette::ThemeId::ALL {
+            let (t, name) = (id.chrome(), id.id());
+            for on in [t.bg, t.ground, t.bg_elev, t.hover, t.hover_on(t.bg_elev)] {
+                for (what, colour) in [("danger", t.danger), ("warning", t.warning)] {
+                    let read = ratio(colour, on);
+                    assert!(read >= 4.5, "{name}: {what} on {on:?} at {read:.2}");
+                }
+            }
+            for fill in [t.danger, t.danger_hover()] {
+                let label = ratio(t.accent_contrast, fill);
+                assert!(label >= 4.5, "{name}: a delete button's text at {label:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_has_its_names_colour_and_reads_in_every_theme() {
+        let names = ["GitHub", "Playwright", "Postgres", "Sentry", "Linear", "Notion", "Figma"];
+        for id in crate::palette::ThemeId::ALL {
+            let t = id.chrome();
+            for name in names {
+                let (ground, letter) = t.tile(name);
+                let read = ratio(letter, ground);
+                assert!(read >= 4.5, "{}: {name} at {read:.2}", id.id());
+            }
+        }
+        assert_eq!(G.tile("GitHub"), G.tile("GitHub"));
+        let colours = names.map(|name| G.tile(name).0);
+        assert!(colours.iter().any(|c| *c != colours[0]), "all of one colour");
+    }
+
     /// A row under the pointer is seen, on every ground it can lie on, and stays short of a chosen
     /// one; its words read as before.
     #[test]
@@ -668,6 +728,17 @@ mod tests {
                     assert!(ratio(track, bg) >= 3.0, "{} track, on {on}", id.id());
                 }
             }
+        }
+    }
+
+    /// A light theme's shadows are softer, and no theme is without them.
+    #[test]
+    fn a_light_theme_has_softer_shadows() {
+        for id in crate::palette::ThemeId::ALL {
+            let t = id.chrome();
+            assert_eq!(t.is_light(), id.is_light(), "{}", id.id());
+            assert_eq!(t.shade() < 1.0, t.is_light(), "{}", id.id());
+            assert!(t.shade() > 0.0);
         }
     }
 

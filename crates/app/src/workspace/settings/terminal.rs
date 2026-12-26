@@ -13,7 +13,7 @@ use trunkr_ui::{Button, ButtonVariant, Size, TextArea, Tip, hsla};
 
 use super::rows::{card, heading, icheck, irow, label_block, seg, spot};
 use super::{SettingsPanel, set_setting, setting, setting_value};
-use crate::icons;
+use crate::icons::{self, icon};
 use crate::workspace::Workspace;
 
 /// The scrollback choices.
@@ -276,7 +276,7 @@ fn clipboard_rows(cx: &App) -> Vec<AnyElement> {
 
 /// The font size's − value +.
 fn stepper(size: f64, t: &ChromeTheme) -> Div {
-    let button = |id: &'static str, glyph: &'static str, delta: f64| {
+    let button = |id: &'static str, sign: &'static [u8], delta: f64| {
         div()
             .id(id)
             .w(px(28.0))
@@ -285,14 +285,12 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_size(px(15.0))
-            .text_color(hsla(t.text_dim))
-            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
+            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
             .on_click(move |_, _, cx| {
                 let next = clamp_font_size(size, delta);
                 set_setting(cx, "fontSize", json!(next));
             })
-            .child(glyph)
+            .child(icon(sign, 14.0).text_color(hsla(t.text_dim)))
     };
     div()
         .flex()
@@ -305,7 +303,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
                 .bg(hsla(t.button()))
                 .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
                 .overflow_hidden()
-                .child(button("set-fontsize-dec", "\u{2212}", -1.0))
+                .child(button("set-fontsize-dec", icons::MINUS, -1.0))
                 .child(
                     div()
                         .w(px(44.0))
@@ -316,7 +314,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
                         .text_size(px(tokens::CTL_FONT_SM))
                         .child(format!("{size}")),
                 )
-                .child(button("set-fontsize-inc", "+", 1.0)),
+                .child(button("set-fontsize-inc", icons::PLUS, 1.0)),
         )
         .child(div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child("px"))
 }
