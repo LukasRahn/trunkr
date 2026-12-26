@@ -1,5 +1,6 @@
 //! The one lasting connection to each server ([`trunkr_remote`]), app-wide, and the git and the gh
-//! that go over it. Beside it one for the server's files, once something needs them ([`files`]).
+//! that go over it. Beside it one for the server's files, once something needs them ([`files`]), and
+//! one for the steps that may take minutes ([`Second`]).
 //!
 //! Only a click connects, and only then ssh's questions come up, as dialogs of the main window. One
 //! that dropped is tried again by itself, while something of that server is in view and ssh has
@@ -45,6 +46,11 @@ const FIND_FOR: Duration = Duration::from_secs(10);
 const FIND_AFTER: Duration = Duration::from_millis(500);
 /// How long ending a terminal there may take.
 const END_FOR: Duration = Duration::from_secs(10);
+
+/// A step that may take longer than this goes over the server's second connection.
+const LONG: Duration = Duration::from_secs(60);
+/// How long the first such step waits for that one to come up.
+const SECOND_FOR: Duration = Duration::from_secs(10);
 
 const LOGIN_NEEDED: &str = "Login needed";
 const NOT_CONNECTED: &str = "Not connected";
@@ -98,6 +104,38 @@ impl Attempt {
             }
             answer
         })
+    }
+}
+
+/// Another connection beside the lasting one, which runs one program at a time: for what may take
+/// minutes, a push or a commit with hooks, so that nothing else on the server waits for it.
+#[derive(Default)]
+enum Second {
+    /// Nothing needed it yet, or it dropped.
+    #[default]
+    Off,
+    /// A step waits for it.
+    Wanted,
+    Opening(Arc<Attempt>),
+    On(Arc<Runner>),
+    /// It does not come up without a question, so the first one does it all.
+    Never,
+}
+
+impl Second {
+    fn end(&mut self) {
+        match std::mem::take(self) {
+            Second::Opening(attempt) => attempt.stop.store(true, Ordering::SeqCst),
+            Second::On(runner) => runner.close(),
+            Second::Off | Second::Wanted | Second::Never => {}
+        }
+    }
+
+    /// What became of `attempt`. One given up meanwhile goes again.
+    fn answered(&mut self, attempt: &Arc<Attempt>, made: Result<Runner, StartError>) {
+        if matches!(self, Second::Opening(now) if Arc::ptr_eq(now, attempt)) {
+            *self = made.map_or(Second::Never, |runner| Second::On(Arc::new(runner)));
+        }
     }
 }
 
@@ -167,6 +205,7 @@ struct Server {
     /// How it is connected ([`connection_of`]).
     connection: Value,
     line: Line,
+    second: Arc<Mutex<Second>>,
     git: Arc<Git>,
     gh: Arc<Gh>,
     ladder: Reconnect,
@@ -182,17 +221,18 @@ struct Server {
 
 impl Server {
     fn new(profile: &Value, trust: &ServerTrust) -> Server {
-        let line = Line::default();
+        let (line, second) = (Line::default(), Arc::default());
         let id = id_of(profile).unwrap_or_default();
         let trust = trust.on(&profile_destination(profile));
-        let git = Git::on_server(run_over(&line, Program::Git), trust, id);
+        let git = Git::on_server(run_over(&line, &second, Program::Git), trust, id);
         Server {
             link: Link::Off,
             connection: connection_of(profile),
             git: Arc::new(git),
             // gh is told of the repository by name and runs in none.
-            gh: Arc::new(Gh::new(run_over(&line, Program::Gh), "/")),
+            gh: Arc::new(Gh::new(run_over(&line, &second, Program::Gh), "/")),
             line,
+            second,
             ladder: Reconnect::default(),
             attempt: None,
             idle: None,
@@ -210,6 +250,7 @@ impl Server {
         if let Some(runner) = lock(&self.line).take() {
             runner.close();
         }
+        lock(&self.second).end();
         self.files.end();
         self.link = link;
     }
@@ -246,6 +287,11 @@ impl Server {
         };
     }
 
+    /// Whether a step waits for the second connection.
+    fn wants_second(&self) -> bool {
+        self.link == Link::On && matches!(*lock(&self.second), Second::Wanted)
+    }
+
     /// Whether it dropped, and the wait for the next try is over.
     fn is_due(&self, now: Instant) -> bool {
         matches!(self.link, Link::Retry { at } if now >= at)
@@ -277,11 +323,35 @@ impl Drop for Server {
     }
 }
 
-/// git or gh on the server `line` leads to.
-fn run_over(line: &Line, program: Program) -> Run {
-    let line = line.clone();
+/// The second connection of the server `line` leads to, which is opened for the first step that needs
+/// it. `None`: there is none.
+fn beside(
+    line: &Line,
+    second: &Mutex<Second>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Arc<Runner>> {
+    let until = Instant::now() + SECOND_FOR;
+    while lock(line).is_some() && !cancelled() && Instant::now() < until {
+        match &mut *lock(second) {
+            Second::Never => return None,
+            Second::On(runner) if runner.ended().is_none() => return Some(runner.clone()),
+            // The next tick opens it.
+            off @ (Second::Off | Second::On(_)) => *off = Second::Wanted,
+            Second::Wanted | Second::Opening(_) => {}
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+/// git or gh on the server `line` leads to. What may take minutes goes over `second`.
+fn run_over(line: &Line, second: &Arc<Mutex<Second>>, program: Program) -> Run {
+    let (line, second) = (line.clone(), second.clone());
     Box::new(move |call: &Call| {
-        let runner = lock(&line).clone().ok_or(Failed::Lost)?;
+        let cancelled = || call.watch.is_some_and(Watch::cancelled);
+        let long = call.opts.timeout > LONG;
+        let runner = long.then(|| beside(&line, &second, &cancelled)).flatten();
+        let runner = runner.or_else(|| lock(&line).clone()).ok_or(Failed::Lost)?;
         // The guard once more, as for the git of this device.
         let (guard, own): (&[&str], &[(&str, &str)]) = match program {
             Program::Git => (&UNTRUSTED_REPO_ARGS, &[]),
@@ -298,7 +368,12 @@ fn run_over(line: &Line, program: Program) -> Run {
             limit: call.opts.timeout,
             max_out: call.opts.max_out,
             tail: call.tail,
-            cancelled: &|| call.watch.is_some_and(Watch::cancelled),
+            cancelled: &cancelled,
+            begins: &|| {
+                if let Some(watch) = call.watch {
+                    watch.begins();
+                }
+            },
         });
         let out = out.map_err(|failed| match failed {
             trunkr_remote::Failed::NoProgram | trunkr_remote::Failed::NoTemp => Failed::Spawn,
@@ -498,6 +573,7 @@ fn run_there(
         max_out: 64 * 1024,
         tail: false,
         cancelled: &|| false,
+        begins: &|| {},
     })
 }
 
@@ -629,38 +705,11 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
         made.map_err(|why| server.end(Link::Failed(why))).ok()
     });
     changed(cx);
-    let Some(mut ssh) = ssh else { return };
-    // The lease may wait for the `ssh -V` verdict, and on Linux ssh ends with the thread that
-    // started it: this one stays.
-    let spawned = cx.background_executor().spawn(async move {
-        let lease = lease_or_no_questions(&mut ssh);
-        let mut command = hidden_command(&ssh.program, &ssh.args, &ssh.env);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = tether::spawn(&mut command)?;
-        if let Some(lease) = &lease {
-            lease.bind(child.id());
-        }
-        Ok::<_, std::io::Error>((lease, child))
-    });
+    let Some(ssh) = ssh else { return };
+    let made = come_up(ssh, &attempt, cx);
     let id = id.to_owned();
     cx.spawn(async move |cx| {
-        let made = match spawned.await {
-            Ok((lease, child)) => {
-                let (say, said) = async_channel::bounded(1);
-                let waits = attempt.clone();
-                // Somebody may think about a password for long.
-                thread::spawn(move || {
-                    let made = Runner::start(child, &waits.stop);
-                    drop(lease);
-                    let _ = say.send_blocking(made);
-                });
-                said.recv().await.unwrap_or(Err(StartError::Stopped))
-            }
-            Err(e) => {
-                let stderr = format!("Could not start ssh: {e}");
-                Err(StartError::Ended(Ended { code: -1, stderr, ran_ms: 0 }))
-            }
-        };
+        let made = made.await;
         cx.update(|cx| {
             let name = name(&id, cx).unwrap_or_default();
             let ours = on(&id, cx, |server| {
@@ -678,6 +727,63 @@ fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Starts the second ssh of server `id`, which is connected. Nobody clicked, so it may ask nothing.
+fn start_second(id: &str, cx: &mut App) {
+    let Some(p) = profile(id, cx) else { return };
+    let attempt = Arc::new(Attempt { automatic: true, ..Attempt::default() });
+    let (main, prompter) = (cx.global::<Servers>().main, attempt.prompter(None));
+    let made = main.update(cx, |ws, _, _| ws.server_start(&p, &loop_command(), prompter));
+    let ssh = made.ok().and_then(Result::ok);
+    let next = ssh.as_ref().map_or(Second::Never, |_| Second::Opening(attempt.clone()));
+    on(id, cx, |server| *lock(&server.second) = next);
+    let Some(ssh) = ssh else { return };
+    let (made, id) = (come_up(ssh, &attempt, cx), id.to_owned());
+    cx.spawn(async move |cx| {
+        let made = made.await;
+        cx.update(|cx| on(&id, cx, |server| lock(&server.second).answered(&attempt, made)));
+    })
+    .detach();
+}
+
+/// Starts `ssh`, and waits until the loop behind it speaks or it failed.
+fn come_up(
+    mut ssh: crate::launch::SftpStart,
+    attempt: &Arc<Attempt>,
+    cx: &App,
+) -> Task<Result<Runner, StartError>> {
+    // The lease may wait for the `ssh -V` verdict, and on Linux ssh ends with the thread that
+    // started it: this one stays.
+    let spawned = cx.background_executor().spawn(async move {
+        let lease = lease_or_no_questions(&mut ssh);
+        let mut command = hidden_command(&ssh.program, &ssh.args, &ssh.env);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = tether::spawn(&mut command)?;
+        if let Some(lease) = &lease {
+            lease.bind(child.id());
+        }
+        Ok::<_, std::io::Error>((lease, child))
+    });
+    let waits = attempt.clone();
+    cx.background_spawn(async move {
+        match spawned.await {
+            Ok((lease, child)) => {
+                let (say, said) = async_channel::bounded(1);
+                // Somebody may think about a password for long.
+                thread::spawn(move || {
+                    let made = Runner::start(child, &waits.stop);
+                    drop(lease);
+                    let _ = say.send_blocking(made);
+                });
+                said.recv().await.unwrap_or(Err(StartError::Stopped))
+            }
+            Err(e) => {
+                let stderr = format!("Could not start ssh: {e}");
+                Err(StartError::Ended(Ended { code: -1, stderr, ran_ms: 0 }))
+            }
+        }
+    })
 }
 
 /// The window shows what became of a connection.
@@ -706,11 +812,14 @@ fn tick(cx: &mut App) {
         p.is_some_and(|p| connection_of(p) == server.connection)
     });
     let mut news = by_profile.len() != before;
-    let mut due = None;
+    let (mut due, mut wanted) = (None, Vec::new());
     for (id, server) in by_profile {
         news |= server.look(open.contains(id), now);
         if in_view.as_ref() == Some(id) && server.is_due(now) {
             due = Some(id.clone());
+        }
+        if server.wants_second() {
+            wanted.push(id.clone());
         }
     }
     if news {
@@ -718,6 +827,9 @@ fn tick(cx: &mut App) {
     }
     if let Some(id) = due {
         start(&id, None, cx);
+    }
+    for id in wanted {
+        start_second(&id, cx);
     }
 }
 
@@ -876,6 +988,67 @@ mod tests {
         // A line that says why there is none stays.
         server.link = Link::Failed("No".into());
         assert!(!server.look(false, at(9_000)));
+    }
+
+    /// A real `sh` with the loop in it, where there is one: what ssh would lead to.
+    fn runner(tmp: &std::path::Path) -> Option<Runner> {
+        let bin = if cfg!(windows) {
+            let out = std::process::Command::new("git").arg("--exec-path").output().ok()?;
+            let core = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            core.ancestors().nth(3)?.join("usr").join("bin")
+        } else {
+            "/bin".into()
+        };
+        let sh = bin.join(if cfg!(windows) { "sh.exe" } else { "sh" });
+        if !sh.is_file() {
+            return None;
+        }
+        let mut path = vec![bin];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        let env = vec![
+            ("PATH".to_owned(), std::env::join_paths(path).unwrap().into_string().unwrap()),
+            ("TMPDIR".to_owned(), tmp.to_str().unwrap().to_owned()),
+        ];
+        let mut command = std::process::Command::new(sh);
+        command.args(["-c", &loop_command()]).envs(env);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        Some(Runner::start(command.spawn().unwrap(), &AtomicBool::new(false)).unwrap())
+    }
+
+    /// A push in one project took the one line of the server for minutes, and every read of another
+    /// project waited behind it.
+    #[test]
+    fn a_long_step_leaves_the_line_free_for_the_others() {
+        use trunkr_git::run::{HOOKS, LOCAL};
+        let tmp = tempfile::tempdir().unwrap();
+        let (Some(first), Some(second)) = (runner(tmp.path()), runner(tmp.path())) else { return };
+        let server = server();
+        *lock(&server.line) = Some(Arc::new(first));
+        let run = Arc::new(run_over(&server.line, &server.second, Program::Git));
+        let watch = Watch::default();
+        let push = thread::spawn({
+            let (run, watch) = (run.clone(), watch.clone());
+            move || {
+                let args = ["-c", "alias.w=!exec sleep 60", "w"];
+                run(&Call { watch: Some(&watch), ..Call::new(&args, "/", &HOOKS) })
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(*lock(&server.second), Second::Wanted) {
+            assert!(Instant::now() < until, "nothing asks for a second connection");
+            thread::sleep(Duration::from_millis(10));
+        }
+        *lock(&server.second) = Second::On(Arc::new(second));
+        thread::sleep(Duration::from_millis(300));
+        let began = Instant::now();
+        let version = run(&Call::new(&["--version"], "/", &LOCAL)).unwrap();
+        assert!(version.stdout.starts_with("git version"));
+        assert!(began.elapsed() < Duration::from_secs(20) && !push.is_finished());
+        watch.cancel();
+        assert_eq!(push.join().unwrap(), Err(Failed::Cancelled));
+        // Without one that comes up by itself, the first line takes it.
+        *lock(&server.second) = Second::Never;
+        assert!(run(&Call::new(&["--version"], "/", &HOOKS)).is_ok());
     }
 
     #[test]

@@ -286,7 +286,9 @@ impl Git {
         let started = Instant::now();
         let read = self.read_changes(at, whole, watch);
         let cut = read.as_ref().is_ok_and(|changes| changes.cut);
-        let slow = started.elapsed() > SLOW && read != Err(Failure::Run(Failed::Cancelled));
+        // One that failed says nothing of the list, and a wait for a server's line is not git's.
+        let ran = watch.began().unwrap_or(started).elapsed();
+        let slow = ran > SLOW && read.is_ok();
         if whole || !(cut || slow) {
             return read.map_err(Failure::text);
         }

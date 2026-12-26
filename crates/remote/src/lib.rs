@@ -65,6 +65,8 @@ pub struct Request<'a> {
     pub tail: bool,
     /// Asked while it waits and while it runs: true ends it.
     pub cancelled: &'a dyn Fn() -> bool,
+    /// Told when its turn has come.
+    pub begins: &'a dyn Fn(),
 }
 
 /// What a program printed.

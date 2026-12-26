@@ -60,6 +60,7 @@ fn ask<'a>(args: &'a [&'a str], folder: &'a str) -> Request<'a> {
         max_out: 1 << 20,
         tail: false,
         cancelled: &|| false,
+        begins: &|| {},
     }
 }
 
@@ -153,7 +154,7 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     let tmp = tempfile::tempdir().unwrap();
     let run = Arc::new(start(&tools, tmp.path()));
     let long = ["-c", "alias.w=!exec sleep 60", "w"];
-    let began = Instant::now();
+    let start = Instant::now();
     let late = Request { limit: Duration::from_millis(400), ..ask(&long, "/") };
     assert_eq!(run.run(&late), Err(Failed::TimedOut));
     assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
@@ -173,8 +174,11 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     // It gives up before its turn comes.
     let quick = Instant::now();
     let given_up = move || quick.elapsed() > Duration::from_millis(200);
-    let queued = Request { cancelled: &given_up, ..ask(&["--version"], "/") };
+    let began = AtomicBool::new(false);
+    let begins = || began.store(true, Ordering::SeqCst);
+    let queued = Request { cancelled: &given_up, begins: &begins, ..ask(&["--version"], "/") };
     assert_eq!(run.run(&queued), Err(Failed::Cancelled));
+    assert!(!began.load(Ordering::SeqCst), "its turn did not come");
     let next = thread::spawn({
         let run = run.clone();
         move || run.run(&ask(&["--version"], "/"))
@@ -182,7 +186,7 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     stop.store(true, Ordering::SeqCst);
     assert_eq!(first.join().unwrap(), Err(Failed::Cancelled));
     assert!(said(next.join().unwrap()).starts_with("git version"));
-    assert!(began.elapsed() < Duration::from_secs(40), "none ran its minute");
+    assert!(start.elapsed() < Duration::from_secs(40), "none ran its minute");
 }
 
 #[test]
