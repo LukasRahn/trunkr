@@ -648,11 +648,29 @@ impl SettingsPanel {
     fn nav_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let cats = Self::cats(cx);
         let at = cats.iter().position(|cat| *cat == self.cat);
-        let to = RowKey::of(&e.keystroke).and_then(|key| key.to(at, cats.len(), cats.len()));
+        let key = RowKey::of(&e.keystroke);
+        let key = key.filter(|key| !matches!(key, RowKey::PageUp | RowKey::PageDown));
+        let to = key.and_then(|key| key.to(at, cats.len(), cats.len()));
         if let Some(to) = to {
             cx.stop_propagation();
             self.show_cat(cats[to], cx);
         }
+    }
+
+    /// Page Up and Page Down read on, wherever the keyboard is: a page can end in lines Tab does not
+    /// go to.
+    fn page_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let down = match RowKey::of(&e.keystroke) {
+            Some(RowKey::PageDown) => true,
+            Some(RowKey::PageUp) => false,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let (offset, view) = (self.scroll.offset(), self.scroll.bounds().size.height);
+        let content = view + self.scroll.max_offset().y;
+        let to = trunkr_ui::page(-f32::from(offset.y), view.into(), content.into(), down);
+        self.scroll.set_offset(Point::new(offset.x, px(-to)));
+        cx.notify();
     }
 
     /// What went wrong on the page is over: the next try begins.
@@ -774,6 +792,7 @@ impl SettingsPanel {
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 this.end_recording(window, cx);
             }))
+            .on_key_down(cx.listener(Self::page_key))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &AddSshProfile, window, cx| {
                 this.show_cat(Cat::Servers, cx);

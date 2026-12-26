@@ -418,6 +418,34 @@ fn settings_works_by_key(cx: &mut gpui::TestAppContext) {
     assert!(!recording(cx), "Esc did not give the recording up");
     cx.simulate_keystrokes("enter");
     assert!(recording(cx), "the keyboard did not stay at the shortcut");
+    cx.simulate_keystrokes("escape");
+
+    // The page ends in shortcuts that cannot be changed: Page Down reads on to them, also from the
+    // list of pages, where it turns no page.
+    let read = |cx: &mut gpui::VisualTestContext| {
+        draw_now(cx);
+        cx.update(|_, cx| {
+            let p = panel.read(cx);
+            (p.cat, -p.scroll.offset().y, p.scroll.max_offset().y)
+        })
+    };
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.scroll.set_offset(gpui::Point::default());
+            p.nav.focus(window, cx);
+        })
+    });
+    for _ in 0..20 {
+        cx.simulate_keystrokes("pagedown");
+        draw_now(cx);
+    }
+    let (cat, at, end) = read(cx);
+    assert!(cat == Cat::Keys && end > px(0.) && at == end, "{cat:?} at {at:?} of {end:?}");
+    for _ in 0..20 {
+        cx.simulate_keystrokes("pageup");
+        draw_now(cx);
+    }
+    assert_eq!(read(cx).1, px(0.));
 }
 
 /// What fails on a page is said beside its title until the next press on it; with the page out of
