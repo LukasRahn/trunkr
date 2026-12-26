@@ -208,7 +208,10 @@ impl FileDoc {
     pub fn go_over(&mut self, files: Files, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
             open.files = files;
-            self.problem.clear();
+            match open.cut_off {
+                Some(_) => self.problem.set("Your last save was cut off. Save again"),
+                None => self.problem.clear(),
+            }
             cx.notify();
         }
     }
@@ -938,8 +941,10 @@ mod doc_tests {
         let there = Files::There { fs: std::sync::Arc::new(trunkr_sftp::LocalFs::default()), root };
         cx.update(|_, cx| {
             doc.update(cx, |d, cx| {
-                d.go_over(there, cx);
                 d.open.as_mut().unwrap().cut_off = Some("long one\n".into());
+                d.go_over(there, cx);
+                let says = Some("Your last save was cut off. Save again");
+                assert_eq!(d.problem.text(), says);
                 // Back at the text as it was read: the stump is still there.
                 d.type_text("x", cx);
                 d.input.update(cx, |input, cx| input.set_text("one\n", cx));
