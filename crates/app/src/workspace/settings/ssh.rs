@@ -31,8 +31,8 @@ use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
-    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate,
-    chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
+    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate, agree,
+    chrome, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
 };
 
 use super::rows::{add_row, hash};
@@ -135,7 +135,7 @@ impl SettingsPanel {
                 let on_it = projects_on(&crate::config::list(cx, "workspaces"), &of);
                 let (title, body) = remove_profile_text(&name, in_groups, &on_it);
                 let of = of.clone();
-                confirm(window, cx, title, body, "Remove profile", "Cancel", move |ok, _, cx| {
+                agree(window, cx, title, body, "Remove profile", "Cancel", move |ok, _, cx| {
                     if ok {
                         crate::config::update(cx, |c| remove_profile(c, &of));
                     }
@@ -171,7 +171,7 @@ impl SettingsPanel {
                 let title = format!("Remove SSH group \u{201c}{name}\u{201d}?");
                 let body = "The profiles in it are kept. Only the grouping goes away.";
                 let of = of.clone();
-                confirm(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
+                agree(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
                     if ok {
                         let groups = list(cx, "sshGroups");
                         let kept = groups.into_iter().filter(|g| text(g, "id") != of).collect();

@@ -10,7 +10,7 @@ use trunkr_core::shell::{PaneLaunch, shell_choices, shell_switch_confirm};
 use trunkr_core::ssh::{
     MenuChoice, THIS_PC, is_own_target, menu_choices, menu_targets, switch_confirm, target_list,
 };
-use trunkr_ui::{MenuItem, confirm, flash_refused};
+use trunkr_ui::{MenuItem, flash_refused};
 
 use super::{OpenOnServer, SwitchPaneSsh, Workspace};
 use crate::launch::{config_hosts, give_ssh_session};
@@ -143,12 +143,9 @@ impl Workspace {
         if self.panes.get(&pane).is_none_or(|p| p.launch.shell == kind) {
             return;
         }
-        let (title, body, ok) = shell_switch_confirm(kind.as_deref(), cfg!(windows));
-        let this = cx.entity().downgrade();
-        confirm(window, cx, title, body, ok, "Cancel", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| ws.switch_shell(pane, kind, window, cx));
-            }
+        let asked = shell_switch_confirm(kind.as_deref(), cfg!(windows));
+        self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
+            ws.switch_shell(pane, kind, window, cx)
         });
     }
 
@@ -207,13 +204,9 @@ impl Workspace {
     ) {
         let Some(p) = self.panes.get(&pane) else { return };
         let own = p.launch.start_command.clone();
-        let (title, body, ok) =
-            switch_confirm(target.as_ref().map(|_| name.as_str()), own.as_deref());
-        let this = cx.entity().downgrade();
-        confirm(window, cx, title, body, ok, "Cancel", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| ws.switch_target(pane, target, window, cx));
-            }
+        let asked = switch_confirm(target.as_ref().map(|_| name.as_str()), own.as_deref());
+        self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
+            ws.switch_target(pane, target, window, cx)
         });
     }
 

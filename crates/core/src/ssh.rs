@@ -996,7 +996,7 @@ pub fn switch_confirm(target: Option<&str>, own_command: Option<&str>) -> (Strin
     let Some(target) = target else {
         return (
             "Back to local terminal".into(),
-            "This pane restarts as a local terminal. Running processes in it will end.".into(),
+            "This pane restarts as a local terminal.".into(),
             "Restart terminal".into(),
         );
     };
@@ -1007,9 +1007,7 @@ pub fn switch_confirm(target: Option<&str>, own_command: Option<&str>) -> (Strin
     };
     (
         "Connect via SSH".into(),
-        format!(
-            "This pane restarts as a login to \u{201c}{target}\u{201d}. Running processes in it will end.{typed}"
-        ),
+        format!("This pane restarts as a login to \u{201c}{target}\u{201d}.{typed}"),
         "Connect".into(),
     )
 }
