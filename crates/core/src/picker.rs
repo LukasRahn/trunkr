@@ -852,8 +852,8 @@ const fn act(
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
 pub static ACTIONS: [ActionDef; 64] = [
-    act("restart", "Restart", "start again retry terminal", Needs::Ended, None),
-    act("reconnect", "Reconnect", "retry server ssh", Needs::Lost, None),
+    act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
+    act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -1694,7 +1694,9 @@ mod tests {
         let beside = "Tab".into();
         let target = Target::Pane { id: 1, needs_you: false, agent: String::new(), beside };
         let horst = entry("pane:1".into(), "Horst".into(), "shop".into(), target);
+        let again = [action("restart"), action("reconnect")];
         let entries = [action("split-col"), action("git-pull"), action("git"), horst];
+        let entries = [&entries[..], &again].concat();
         let found = |query: &str| -> Vec<String> {
             entries_of(&rows(&entries, query, &[])).iter().map(|e| e.label.clone()).collect()
         };
@@ -1704,6 +1706,7 @@ mod tests {
         assert_eq!(found("pull git"), ["Pull"]);
         assert_eq!(found("spdo"), ["Split down"], "the beginnings of its words");
         assert_eq!(found("splt"), ["Split down"], "a letter left out");
+        assert_eq!(found("try again"), ["Reconnect", "Restart"], "as the button in the pane");
     }
 
     /// #161: a real match on a long key can score below zero and is still a match.
