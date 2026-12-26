@@ -1198,6 +1198,7 @@ impl BrowserPane {
         self.with_page(|p| p.forward());
     }
 
+    #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_under_error() {
             self.shown.error = None;
@@ -1348,6 +1349,7 @@ impl BrowserPane {
             }
             _ => None,
         };
+        #[cfg_attr(not(page), allow(clippy::single_match))]
         match again.filter(|(url, _)| !url.is_empty()) {
             Some((url, typed)) => self.ask(url, typed, false, window, cx),
             None => {

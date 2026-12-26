@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Pixels,
-    Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+    Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, point, prelude::*, px, size,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_core::layout::{self, PaneId, TabKey, Tabs};

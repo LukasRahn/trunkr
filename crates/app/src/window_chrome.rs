@@ -7,7 +7,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, App, CursorStyle, Decorations, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ResizeEdge, SharedString, Tiling, TitlebarOptions, Window, WindowControlArea, div, point, prelude::*, px,
+    ResizeEdge, SharedString, Tiling, TitlebarOptions, Window, WindowControlArea, div, point,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_ui::hsla;
@@ -71,9 +72,9 @@ pub fn moves_window<E: InteractiveElement>(element: E) -> E {
             HELD.set(event.click_count == 1);
             if event.click_count == 2 {
                 window.zoom_window();
+                // One such element may lie in another.
+                cx.stop_propagation();
             }
-            // One such element may lie in another.
-            cx.stop_propagation();
         })
         .on_mouse_move(|event: &MouseMoveEvent, window, _| {
             if HELD.take() && event.dragging() {
@@ -156,7 +157,7 @@ fn resize_edges(tiling: Tiling, t: &ChromeTheme) -> Div {
 fn window_buttons(
     window: &Window,
     t: &ChromeTheme,
-    close: Rc<dyn Fn(&mut Window, &mut App) -> bool>,
+    close: Rc<impl Fn(&mut Window, &mut App) -> bool + 'static>,
 ) -> Div {
     let symbol = t.text_dim;
     let button = |id: &'static str, area, glyph: &'static [u8], hover: Rgba, glyph_hover: Rgba| {

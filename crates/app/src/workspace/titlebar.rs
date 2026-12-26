@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, PathBuilder, Pixels,
-    SharedString, StyleRefinement, Window, actions, canvas, div, point,
-    prelude::*, px, relative,
+    SharedString, StyleRefinement, Window, actions, canvas, div, point, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::dialog::{quit_question, unsaved_line};
