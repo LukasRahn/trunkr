@@ -491,6 +491,10 @@ pub struct Workspace {
     asks_scroll: gpui::ScrollHandle,
     /// Where their stack at the top right was drawn last: the messages go under it (#688).
     asks_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Where that stack began in the last frame, while it held a card.
+    asks_began: Option<(f32, f32)>,
+    /// Whether something of the app lay over the questions in the last frame.
+    asks_under: bool,
     /// The card under the update pill (#685).
     update_notice: titlebar::UpdateNotice,
     /// Whether this run looked once at offering Codex Trunkr's tools (#445).
@@ -909,6 +913,8 @@ impl Workspace {
             ask_hover: None,
             asks_scroll: gpui::ScrollHandle::new(),
             asks_at: Rc::default(),
+            asks_began: None,
+            asks_under: false,
             update_notice: titlebar::UpdateNotice::default(),
             codex_offered: false,
             started: HashMap::new(),

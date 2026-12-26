@@ -1919,7 +1919,8 @@ impl Workspace {
     /// nowhere else: a pane that is not on screen has a line among the messages instead. One that
     /// changes place waits again ([`ASK_GUARD`]), and so do the others, which move in the stack;
     /// its hover stays behind with the place it left. The next frame draws every pane's card again,
-    /// whatever asked for this one: one left as it was would show a card twice, or nowhere.
+    /// whatever asked for this one: one left as it was would show a card twice, or nowhere. So does
+    /// each when the stack begins elsewhere, and when what lay over it is gone.
     pub(super) fn place_asks(&mut self, window: &Window, cx: &mut Context<Self>) {
         // A card whose text the last frame cut at its pane goes into the stack, whole, until the
         // pane has the height it lacked.
@@ -1978,7 +1979,19 @@ impl Workspace {
                 }
             }
         }
+        // Beside the side panel, or under a find bar that opened.
+        let begins = (self.asks_stacked() > 0).then(|| self.asks_begin(window, cx));
+        let began = std::mem::replace(&mut self.asks_began, begins);
+        moved |= began.is_some() && begins.is_some() && began != begins;
         self.tell_questions(cx);
+        // The search, a menu or a dialog closed: a press meant for that may come once more, and hits
+        // what it covered. One beside it closes it too, and is for the card the pointer is on.
+        let covered = self.asks_covered(cx);
+        if std::mem::replace(&mut self.asks_under, covered) && !covered {
+            let (now, on) = (Instant::now(), self.asked_pane());
+            let under = |a: &&mut AgentAsk| !a.away && Some(a.pane) != on;
+            self.asks.iter_mut().filter(under).for_each(|a| a.shown = now);
+        }
         if moved {
             self.asks_moved();
             // A notify while drawing reaches no view of this frame: asked for the next one.
@@ -4511,6 +4524,13 @@ impl Workspace {
         self.stacked().count()
     }
 
+    /// Where the stack begins: its right edge and its top.
+    fn asks_begin(&self, window: &Window, cx: &App) -> (f32, f32) {
+        let end = f32::from(window.viewport_size().width) - self.asks_right(window);
+        let top = self.column_top(end - super::messages::WIDTH - 12.0, end, window, cx);
+        (end, top - super::messages::GAP)
+    }
+
     /// The questions of [`Self::stacked`], one card each, first in the messages' column
     /// ([`Self::column_top`]). No card is taller than the window ([`Self::ask_card`]); taller
     /// together (a 16-pane workspace, several agents), the stack scrolls, so every button stays in
@@ -4527,10 +4547,8 @@ impl Workspace {
             return None;
         }
         // The first in the column at the top right, over the messages.
-        let right = self.asks_right(window);
-        let end = f32::from(window.viewport_size().width) - right;
-        let top = self.column_top(end - super::messages::WIDTH - 12.0, end, window, cx)
-            - super::messages::GAP;
+        let (end, top) = self.asks_begin(window, cx);
+        let right = f32::from(window.viewport_size().width) - end;
         let height = window.viewport_size().height - px(top);
         // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
         // no click (the panes under it keep theirs), and the cards where they always were.
@@ -6023,6 +6041,82 @@ pub(super) mod tests {
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (2, 2), "read before, and up just now");
         click_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 1, "its moment is over");
+    }
+
+    /// WHEN a question comes up under the search and a click there closes that THEN a hasty second
+    /// click where its yes is answers nothing, and one a moment later does. A click on the No of a
+    /// card beside the open search closes that and answers.
+    #[gpui::test]
+    fn a_card_the_search_covered_waits_once_that_is_gone(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        let second = label(&view, 2, cx);
+        let search = |query: &str, cx: &mut VisualTestContext| {
+            let query = super::super::OpenPicker { query: query.to_owned() };
+            change(&view, cx, |ws, window, cx| ws.open_picker(&query, window, cx));
+        };
+        let searching =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).open.picker.is_some());
+        search(&second, cx);
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        assert!(at_pane(&view, cx));
+        std::thread::sleep(ASK_GUARD);
+        // The other pane of this tab: no pane moves. The heading is the first row.
+        super::super::pulse::tests::click_on("picker-row-1", cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "not the row meant"));
+        assert!(!searching(cx) && at_pane(&view, cx));
+        press_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "agreed to unseen");
+        click_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2), "its moment is over");
+
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        search("", cx);
+        ask(&view, 2, here.path().to_path_buf(), cx);
+        assert_eq!(placed(&view, 2, cx), Some(true));
+        std::thread::sleep(ASK_GUARD);
+        let no = cx.debug_bounds("agent-ask-2-No").expect("the card is drawn").center();
+        cx.simulate_mouse_move(no, None, gpui::Modifiers::none());
+        draw(cx);
+        assert!(searching(cx), "nothing lies beside it");
+        cx.simulate_mouse_down(no, gpui::MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+        assert!(!searching(cx), "the press closes it");
+        cx.simulate_mouse_up(no, gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(cards(&view, cx), 0, "the click was lost");
+    }
+
+    /// WHEN the stack of questions moves beside the side panel, as the user leaves Home, THEN no
+    /// press in that moment answers one of them.
+    #[gpui::test]
+    fn the_stack_waits_again_where_it_begins_elsewhere(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        super::super::ssh_exit::wait_until_ended(&view, cx);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        change(&view, cx, |ws, window, cx| {
+            ws.side.show(super::super::side_panel::SideTab::Git);
+            ws.show_home(window, cx);
+            // No pane of a tab, so its card is in the stack whatever is on screen.
+            ws.put_card(9, question(), None, cx);
+        });
+        let no = |cx: &mut VisualTestContext| {
+            assert_eq!(placed(&view, 9, cx), Some(false));
+            let left = cx.debug_bounds("agent-ask-9-No").expect("the card is drawn").left();
+            (left, cx.update(|_, cx| view.read(cx).ask_settling(9)))
+        };
+        no(cx);
+        std::thread::sleep(ASK_GUARD);
+        let (before, settling) = no(cx);
+        assert!(!settling, "up long enough, and nothing moves");
+        change(&view, cx, |ws, _, _| (ws.page, ws.active) = (None, 1));
+        let (after, settling) = no(cx);
+        assert!(after < before - px(100.0), "no side panel: {after:?} {before:?}");
+        assert!(settling, "it moved under the pointer");
+        std::thread::sleep(ASK_GUARD);
+        assert!(!no(cx).1);
     }
 
     /// #557: a message that lies where a card is (it may have come before the card) and goes (a
