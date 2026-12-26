@@ -741,7 +741,7 @@ impl Workspace {
         };
         let mut items = Vec::new();
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
-        // Nor has it the header field a rename types into.
+        // Its header there takes no name either, only its row here does.
         let detached = self.detached.panes.contains_key(&pane);
         if detached {
             items.push(MenuItem::item(
@@ -752,7 +752,7 @@ impl Workspace {
         // A browser pane's title is the page's, and only a terminal tears off into a window of its
         // own.
         let terminal = self.panes.contains_key(&pane);
-        if terminal && !detached {
+        if terminal && (in_row || !detached) {
             let this = this.clone();
             let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));

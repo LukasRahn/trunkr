@@ -670,7 +670,7 @@ mod tests {
         cx.run_until_parked();
         change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
         let lines = shown(cx);
-        assert!(has(&lines, "Folder api.worktrees/work-1"), "{lines:?}");
+        assert!(has(&lines, "/home/me/work/api.worktrees/work-1"), "{lines:?}");
         let field =
             ["Named by its agent", "Branch name"].into_iter().find(|says| has(&lines, says));
         cx.simulate_keystrokes("enter");

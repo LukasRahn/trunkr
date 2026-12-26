@@ -24,7 +24,7 @@ use trunkr_ui::{
 };
 
 use super::manage::REMOVED;
-use super::new_worktree::{NO_GIT, short};
+use super::new_worktree::NO_GIT;
 use super::there::NOT_CONNECTED;
 use super::{WINDOWS, on_disk, shown_folder};
 use crate::servers;
@@ -275,7 +275,7 @@ impl Workspace {
         if !self.is_reachable(&project.folder) {
             return flash_refused(window, cx, NOT_CONNECTED);
         }
-        let name = checkout_name(checkout, false).unwrap_or_else(|| short(folder));
+        let name = checkout_name(checkout, false).unwrap_or_else(|| shown_folder(folder));
         let target = Target {
             root,
             place: Place::here(&project.folder, &checkout.folder),
@@ -385,7 +385,7 @@ impl Workspace {
         let runs = shown.panes.iter().filter(|&&pane| self.is_live(pane) && !self.no_shell(pane));
         let terminals = runs.count().saturating_sub(agents);
         let saved = &self.projects.built[project].checkouts[checkout].saved;
-        let folder = format!("\u{2026}/{}", short(&target.place.folder));
+        let folder = shown_folder(&target.place.folder);
         let lines = says(&folder, &shown.check, (agents, terminals), saved.len());
         let lost = all_lost(&shown.check, shown.unsaved.as_deref());
         let (what, yes, kind) = match (shown.check.gone, lost.is_empty()) {
@@ -544,6 +544,7 @@ impl Workspace {
         if self.tabs.forget_closed(there) {
             self.drop_undo();
         }
+        self.closed_kept.retain(|&key, _| self.tabs.is_closed(key));
         if was_there && !page {
             self.go_to_place(Place::here(&place.project, &place.project), window, cx);
         }

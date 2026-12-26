@@ -144,8 +144,8 @@ impl Ends {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
     Gone,
-    /// It runs as it was left.
-    AsLeft,
+    /// It runs, and nobody came back to it.
+    Untouched,
     /// Somebody came back to it since: another device has it too, and its pane there was opened
     /// later.
     Used,
@@ -162,7 +162,7 @@ pub fn left(list: &str, session: &str, closed: i64, ahead: i64) -> Left {
     let until = closed.saturating_add(ahead).saturating_add(SLACK);
     match ours.next() {
         None => Left::Gone,
-        Some(attached) if attached <= until => Left::AsLeft,
+        Some(attached) if attached <= until => Left::Untouched,
         Some(_) => Left::Used,
     }
 }
@@ -208,10 +208,10 @@ mod tests {
         let names = kept_names("abcd1234");
         let list = |name: &str, at: &str| format!("other 5\n{name} {at}\n");
         let of = |name: &str, at: &str| left(&list(name, at), "abcd1234", 1000, 0);
-        assert_eq!(of(&names[0], "1000"), Left::AsLeft);
-        assert_eq!(of(&names[1], "99"), Left::AsLeft);
+        assert_eq!(of(&names[0], "1000"), Left::Untouched);
+        assert_eq!(of(&names[1], "99"), Left::Untouched);
         assert_eq!(of(&names[0], "1060"), Left::Used, "opened elsewhere since");
-        assert_eq!(of(&names[0], ""), Left::AsLeft, "an old tmux does not say when");
+        assert_eq!(of(&names[0], ""), Left::Untouched, "an old tmux does not say when");
         assert_eq!(left("other 5\n", "abcd1234", 1000, 0), Left::Gone);
         assert_eq!(left("", "abcd1234", 1000, 0), Left::Gone);
         assert_eq!(left(&list("x; ls", "1"), "x; ls", 1000, 0), Left::Gone, "no name of ours");
@@ -224,7 +224,7 @@ mod tests {
         let name = &kept_names("abcd1234")[0];
         for ahead in [600, -600] {
             let of = |at: i64| left(&format!("{name} {}\n", at + ahead), "abcd1234", 1000, ahead);
-            assert_eq!(of(990), Left::AsLeft, "{ahead}");
+            assert_eq!(of(990), Left::Untouched, "{ahead}");
             assert_eq!(of(1060), Left::Used, "{ahead}");
         }
     }

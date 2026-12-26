@@ -666,7 +666,7 @@ async fn end_left(id: &str, runner: &Arc<Runner>, cx: &mut AsyncApp) {
     cx.update(|cx| {
         for ToEnd { session, title, closed } in left {
             let became = ends::left(&list, &session, closed, ahead);
-            if became == Left::AsLeft {
+            if became == Left::Untouched {
                 end_terminal(id, &session, &title, cx).detach();
                 continue;
             }

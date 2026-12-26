@@ -957,6 +957,12 @@ impl Workspace {
         let shown = self.messages.stack.visible().iter();
         shown.map(|c| (c.title.clone(), c.line.clone())).collect()
     }
+
+    /// The key of the newest message on screen.
+    #[cfg(test)]
+    pub(super) fn last_message(&self) -> Option<u64> {
+        self.messages.stack.visible().last().map(|card| card.id)
+    }
 }
 
 #[cfg(test)]
