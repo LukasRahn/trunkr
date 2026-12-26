@@ -388,8 +388,27 @@ impl Workspace {
         }
     }
 
-    /// A pane that closes for good never reaches another Stop: what it had queued goes with it.
-    /// Not on a restart (an account or target switch), which keeps the pane and its follow-ups.
+    /// The prompts of the user's that wait in `pane`'s queue now, oldest first.
+    pub(super) fn queued_texts(&self, pane: PaneId) -> Vec<String> {
+        let Some(root) = self.launcher.queue_root() else { return Vec::new() };
+        let mut queued = queue::list(&root, &layout::leaf_id(pane));
+        queued.retain(|entry| !self.is_request(pane, &entry.name));
+        queued.into_iter().map(|entry| entry.text).collect()
+    }
+
+    /// Queues `texts` for `pane`, which comes back with them.
+    pub(super) fn queue_again(&self, pane: PaneId, texts: &[String]) {
+        let Some(root) = self.launcher.queue_root() else { return };
+        for text in texts {
+            if let Err(e) = queue::enqueue(&root, &layout::leaf_id(pane), text) {
+                log::warn!("queue: pane {pane}: {e}");
+            }
+        }
+    }
+
+    /// A pane that closes never reaches another Stop: what it had queued goes with it, but for the
+    /// texts a pane the user closed comes back with ([`super::Kept`]). Not on a restart (an account
+    /// or target switch), which keeps the pane and its follow-ups.
     pub(super) fn drop_queue(&self, pane: PaneId) {
         if let Some(root) = self.launcher.queue_root() {
             queue::forget(&root, &layout::leaf_id(pane));

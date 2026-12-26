@@ -217,13 +217,11 @@ fn cwd_of(launch: &PaneLaunch) -> Option<String> {
 /// One open tab: its title, its tree, and the workspace it shows, as the session records it.
 pub use crate::session::Tab;
 
-/// The fields a leaf takes along when it moves to another tab or window: [`tree::LEAF_META_FIELDS`]
-/// without `browser` (a browser pane is not moved this way). `skip_null` leaves out a field that
-/// is present but null.
+/// The fields a leaf takes along when it moves to another tab or window ([`tree::LEAF_META_FIELDS`]).
+/// `skip_null` leaves out a field that is present but null.
 fn carried_meta(leaf: &Node, skip_null: bool) -> Map<String, Value> {
     tree::LEAF_META_FIELDS
         .iter()
-        .filter(|key| **key != "browser")
         .filter_map(|key| {
             let value = leaf.get(*key).filter(|v| !(skip_null && v.is_null()))?;
             Some(((*key).to_owned(), value.clone()))
@@ -300,7 +298,7 @@ pub const MAX_CLOSED_TABS: usize = 10;
 
 /// One open tab's identity for state that lives outside its layout tree (for example a pane in
 /// its own window). Unlike an index it survives tab reordering. It is process-local and never
-/// enters the session format.
+/// enters the session format. What the user closed has one too, while Alt+T can bring it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabKey(u64);
 
@@ -314,10 +312,17 @@ impl TabKey {
 /// What the user closed, as Alt+T brings it back.
 #[derive(Clone)]
 struct Closed {
+    key: TabKey,
     /// The tab as it was; of a pane that closed out of one, that pane alone in it.
     tab: Tab,
     /// Such a pane's tab, and that one's tree with the pane and right after it went.
     out_of: Option<(TabKey, Node, Node)>,
+}
+
+impl Closed {
+    fn had(&self) -> (TabKey, Vec<PaneId>) {
+        (self.key, panes(&self.tab.tree))
+    }
 }
 
 fn find_leaf_of(tree: &Node, leaf: &Node) -> bool {
@@ -1089,8 +1094,7 @@ impl Tabs {
         let Some(tab) = self.tabs.get(index) else { return Vec::new() };
         let panes = panes(&tab.tree);
         if !panes.is_empty() {
-            let tab = tab.clone();
-            self.remember(Closed { tab, out_of: None });
+            self.remember(tab.clone(), None);
         }
         self.remove_tab(index);
         panes
@@ -1116,11 +1120,12 @@ impl Tabs {
             },
             None => Tab { tree: leaf.clone(), ..tab.clone() },
         };
-        self.remember(Closed { tab, out_of });
+        self.remember(tab, out_of);
     }
 
-    fn remember(&mut self, closed: Closed) {
-        self.closed.push(closed);
+    fn remember(&mut self, tab: Tab, out_of: Option<(TabKey, Node, Node)>) {
+        let key = self.new_key();
+        self.closed.push(Closed { key, tab, out_of });
         if self.closed.len() > MAX_CLOSED_TABS {
             self.closed.remove(0);
         }
@@ -1136,9 +1141,20 @@ impl Tabs {
         Some(self.closed.last()?.out_of.is_some())
     }
 
-    /// The panes Alt+T can still bring back.
-    pub fn closed_panes(&self) -> Vec<PaneId> {
-        self.closed.iter().flat_map(|closed| panes(&closed.tab.tree)).collect()
+    /// What Alt+T brings back next, and the panes it had: [`Tabs::reopen`] opens them in this order.
+    pub fn last_closed(&self) -> Option<(TabKey, Vec<PaneId>)> {
+        self.closed.last().map(Closed::had)
+    }
+
+    /// [`Tabs::last_closed`] of the tabs that showed workspace `id`.
+    pub fn closed_workspace(&self, id: &str) -> Option<(TabKey, Vec<PaneId>)> {
+        let of_it = |closed: &&Closed| closed.tab.workspace_id.as_deref() == Some(id);
+        self.closed.iter().rev().find(of_it).map(Closed::had)
+    }
+
+    /// Whether Alt+T can still bring back what was closed as `key`.
+    pub fn is_closed(&self, key: TabKey) -> bool {
+        self.closed.iter().any(|closed| closed.key == key)
     }
 
     /// Alt+T brings back nothing of the closed tabs `gone` takes: the folder they were in is no
@@ -1156,7 +1172,7 @@ impl Tabs {
     /// back into its tab, in its old place while the others are as it left them; with that tab gone
     /// it gets one of its own.
     pub fn reopen(&mut self) -> Option<Vec<PaneId>> {
-        let Closed { tab, out_of } = self.closed.pop()?;
+        let Closed { tab, out_of, .. } = self.closed.pop()?;
         let home = out_of.and_then(|(key, was, rest)| Some((self.index_of_key(key)?, was, rest)));
         if let Some((index, was, rest)) = home {
             return self.put_back(index, &tab.tree, &was, &rest).map(|pane| vec![pane]);
@@ -2007,7 +2023,7 @@ mod tests {
         let tree = json!({"type": "split", "id": "split-40", "direction": "row", "sizes": [0.5, 0.5],
             "children": [{"type": "leaf", "id": "placeholder", "name": "Anna"},
                          {"type": "leaf", "id": "pane-30"}]});
-        tabs.closed.push(Closed { tab: plain_tab("T".into(), tree), out_of: None });
+        tabs.remember(plain_tab("T".into(), tree), None);
         assert_eq!(tabs.reopen(), Some(vec![41, 30]));
         assert_eq!(tree::find_leaf(tabs.active(), "pane-41").unwrap()["name"], "Anna");
         assert_eq!(tabs.next_pane_id(), 42);
@@ -2031,7 +2047,7 @@ mod tests {
         };
         let sizes = |tabs: &Tabs| tree::sizes(tabs.active());
         close(&mut tabs, 2);
-        assert_eq!((panes(tabs.active()), tabs.closed_panes()), (vec![1, 3], vec![2]));
+        assert_eq!(panes(tabs.active()), [1, 3]);
         tabs.set_folder(3, "/elsewhere");
         assert_eq!(tabs.reopen(), Some(vec![2]));
         assert_eq!((panes(tabs.active()), sizes(&tabs)), (vec![1, 2, 3], vec![0.2, 0.5, 0.3]));
@@ -2045,10 +2061,7 @@ mod tests {
         close(&mut tabs, 2);
         tabs.close_tab(0);
         assert_eq!(tabs.reopen().map(|panes| panes.len()), Some(2));
-        tabs.closed.push(Closed {
-            tab: plain_tab("Tab 1".into(), of(9)),
-            out_of: Some((TabKey(99), split, Value::Null)),
-        });
+        tabs.remember(plain_tab("Tab 1".into(), of(9)), Some((TabKey(99), split, Value::Null)));
         assert_eq!(tabs.reopen(), Some(vec![9]));
         assert_eq!((tabs.count(), panes(tabs.active())), (2, vec![9]));
         // The last pane of a tab takes the tab along, title and all.
@@ -2057,6 +2070,23 @@ mod tests {
         assert_eq!(tabs.count(), 1);
         tabs.reopen();
         assert_eq!((tabs.count(), tabs.tabs[1].title.as_str()), (2, "Mine"));
+    }
+
+    /// A web page closed beside terminals comes back as that page, also where the others were moved
+    /// meanwhile.
+    #[test]
+    fn a_closed_page_comes_back_as_one() {
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
+        let page = tabs.next_pane_id();
+        tabs.split(2, Dir::Row, page, &none());
+        tabs.set_browser(page, json!({"url": "http://localhost:5173/"}));
+        let leaf = tabs.leaf(page).unwrap().clone();
+        tabs.remember_pane(tabs.tab_key(0).unwrap(), &leaf);
+        tabs.close_pane(page);
+        let split = tree::id_of(tabs.active()).to_owned();
+        tabs.set_sizes(&split, 0, 0.3, 0.7);
+        assert_eq!(tabs.reopen(), Some(vec![page]));
+        assert_eq!(tabs.leaf(page).unwrap()["browser"]["url"], "http://localhost:5173/");
     }
 
     #[test]

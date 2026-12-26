@@ -30,7 +30,8 @@ use trunkr_core::wizard::{saved_panes, ssh_ref_json};
 use trunkr_core::workspaces::{self, MAX_PANES};
 use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt};
 
-use super::{EditWorkspace, Message, NewWorkspacePane, OpenWorkspace, Workspace};
+use super::projects::home;
+use super::{EditWorkspace, Kept, Message, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
 use crate::launch::Launcher;
 use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
@@ -168,6 +169,8 @@ impl Workspace {
             Some(t) if leaves > max => first_leaves(&t, max),
             t => t,
         };
+        // Closed since the start: its agents go on with what they talked about.
+        let closed = self.tabs.closed_workspace(id);
         let opened = match tree {
             Some(tree) => {
                 self.tabs.open_saved(Tab { tree: remap_tree_cwds(&tree, canonical, &root), ..tab })
@@ -191,7 +194,8 @@ impl Workspace {
             .collect();
         // On a server every pane says itself where it runs.
         let here = there.is_none().then_some(root.as_str());
-        if self.start_tab(opened, here, before, window, cx).is_empty() {
+        let kept = closed.map(|closed| self.kept_for(closed, &opened)).unwrap_or_default();
+        if self.start_tab(opened, kept, here, before, window, cx).is_empty() {
             return;
         }
         if let Some(place) = there.and_then(|at| Place::on(&at.profile, &at.folder, &at.folder)) {
@@ -230,10 +234,12 @@ impl Workspace {
     /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its
     /// own folder or else `root`, and shows the first. Each starts on a thread of its own
     /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
-    /// shown again, or Home when no tab is left. The panes.
+    /// shown again, or Home when no tab is left. `kept`: what comes back with a pane closed before.
+    /// The panes.
     pub(super) fn start_tab(
         &mut self,
         ids: Vec<PaneId>,
+        mut kept: HashMap<PaneId, Kept>,
         root: Option<&str>,
         before: usize,
         window: &mut Window,
@@ -246,7 +252,12 @@ impl Workspace {
             if let Some(root) = root {
                 launch.cwd.get_or_insert_with(|| PathBuf::from(root));
             }
-            self.start_pane(id, launch, window, cx);
+            let Kept { talk, queued } = kept.remove(&id).unwrap_or_default();
+            self.queue_again(id, &queued);
+            self.start_pane_on(id, launch, None, talk, window, cx);
+            if !queued.is_empty() {
+                self.refresh_queue(id, cx);
+            }
         }
         if ids.is_empty() && self.tabs.count() == 0 {
             self.show_home(window, cx);
@@ -695,7 +706,7 @@ impl Workspace {
         let _ = add_saved(&w, &folder, cx);
         let here = there.is_none().then_some(folder.as_str());
         let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.start_tab(opened, here, before, window, cx)
+            this.start_tab(opened, HashMap::new(), here, before, window, cx)
         };
         let started = match clicked {
             true => start(self, window, cx),
@@ -777,7 +788,8 @@ impl Workspace {
             self.forget_pane(pane, cx);
         }
         self.tabs.select(index);
-        if !self.start_tab(new, Some(root.as_str()), before, window, cx).is_empty() {
+        let kept = HashMap::new();
+        if !self.start_tab(new, kept, Some(root.as_str()), before, window, cx).is_empty() {
             self.remember_layout(id);
         }
         cx.notify();

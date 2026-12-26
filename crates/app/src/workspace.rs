@@ -296,6 +296,15 @@ const BOOT_WATCHDOG: Duration = Duration::from_secs(15);
 /// The boot screen's fade, in ms at normal speed (`trunkr_ui::motion`).
 const BOOT_FADE_MS: u64 = 250;
 
+/// What comes back with a pane the user closed, beside its leaf.
+#[derive(Default)]
+struct Kept {
+    /// The conversation its agent was in, or that waited there.
+    talk: Option<Thread>,
+    /// The prompts that waited in its queue.
+    queued: Vec<String>,
+}
+
 struct Pane {
     view: Entity<TerminalView>,
     /// Its own picks, which a split passes on.
@@ -430,8 +439,8 @@ pub struct Workspace {
     applied: apply::Applied,
     /// The chord HUD.
     hud: chord_hud::HudState,
-    /// The conversations of the closed panes that can still come back.
-    closed_talks: HashMap<PaneId, Thread>,
+    /// What else comes back with a closed tab or pane, by the pane it was in.
+    closed_kept: HashMap<TabKey, HashMap<PaneId, Kept>>,
     /// The key that was pressed last is held down, and what comes of it now is only its repeat: a
     /// chord that closes or starts something acts once a press ([`Self::guard_docs`]).
     key_held: bool,
@@ -868,7 +877,7 @@ impl Workspace {
             font_save: None,
             applied: apply::Applied::of(cx),
             hud: Default::default(),
-            closed_talks: HashMap::new(),
+            closed_kept: HashMap::new(),
             key_held: false,
             boot: Boot::Showing,
             home: {
@@ -1885,13 +1894,14 @@ impl Workspace {
         let name = self.pane_label(id, cx);
         let close = move |ws: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| {
             let Some(index) = ws.tab_index_of_pane(id) else { return };
-            let (name, talks) = (ws.pane_label(id, cx), ws.talks_of(&[id]));
+            let (name, kept) = (ws.pane_label(id, cx), ws.kept_of(&[id]));
             let leaf = ws.detached_leaf(id).or_else(|| ws.tabs.leaf(id)).cloned();
             if let Some((key, leaf)) = ws.tabs.tab_key(index).zip(leaf) {
                 ws.tabs.remember_pane(key, &leaf);
+                ws.keep_closed(kept);
             }
             ws.close_pane(id, window, cx);
-            ws.closed_by_user(name, talks, asked, cx);
+            ws.closed_by_user(name, asked, cx);
         };
         self.ask_to_close(("pane", &name), &[id], close, window, cx);
     }
@@ -1918,18 +1928,9 @@ impl Workspace {
         trunkr_ui::confirm(window, cx, title, body, "Close", "Cancel", answer);
     }
 
-    /// What the user closed is gone; Undo and Alt+T bring it back, its agents with what they talked
-    /// about (`talks`). Nothing is said to one who was just `asked`.
-    fn closed_by_user(
-        &mut self,
-        name: SharedString,
-        talks: Vec<(PaneId, Thread)>,
-        asked: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.closed_talks.extend(talks);
-        let kept = self.tabs.closed_panes();
-        self.closed_talks.retain(|id, _| kept.contains(id));
+    /// What the user closed is gone; Undo and Alt+T bring it back. Nothing is said to one who was
+    /// just `asked`.
+    fn closed_by_user(&mut self, name: SharedString, asked: bool, cx: &mut Context<Self>) {
         if asked {
             self.drop_undo();
         } else {
@@ -1937,13 +1938,22 @@ impl Workspace {
         }
     }
 
-    /// The conversations the agents of `panes` are in, or that wait there.
-    fn talks_of(&self, panes: &[PaneId]) -> Vec<(PaneId, Thread)> {
-        let talk = |&id: &PaneId| {
+    /// What comes back with each of `panes` once it closed.
+    fn kept_of(&self, panes: &[PaneId]) -> HashMap<PaneId, Kept> {
+        let kept = |&id: &PaneId| {
             let agent = &self.panes.get(&id)?.agent;
-            Some((id, agent.remembered.clone().or_else(|| agent.waits.clone())?))
+            let talk = agent.remembered.clone().or_else(|| agent.waits.clone());
+            Some((id, Kept { talk, queued: self.queued_texts(id) }))
         };
-        panes.iter().filter_map(talk).collect()
+        panes.iter().filter_map(kept).collect()
+    }
+
+    /// `kept` stays with what was closed last, as long as that can come back.
+    fn keep_closed(&mut self, kept: HashMap<PaneId, Kept>) {
+        if let Some((key, _)) = self.tabs.last_closed() {
+            self.closed_kept.insert(key, kept);
+        }
+        self.closed_kept.retain(|&key, _| self.tabs.is_closed(key));
     }
 
     /// What closing `panes` ends that Undo does not bring back. A shell at its prompt comes back as
@@ -2034,7 +2044,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let waits = self.panes.get(&id).and_then(|pane| pane.agent.waits.clone());
-        let waits = waits.or_else(|| self.closed_talks.remove(&id));
         self.start_pane_on(id, launch, None, waits, window, cx);
     }
 
@@ -2116,7 +2125,7 @@ impl Workspace {
         // The pane goes by its server, and the tab by its pane.
         self.tabs.untitle(self.tabs.active_index());
         self.tabs.set_place(self.tabs.active_index(), place);
-        self.start_tab(ids, None, before, window, cx);
+        self.start_tab(ids, HashMap::new(), None, before, window, cx);
     }
 
     /// The picker dispatches on the workspace, which the pane's Ctrl+F binding never reaches, so it
@@ -2157,9 +2166,11 @@ impl Workspace {
     }
 
     /// Alt+T, a closed message's Undo: the tab or pane closed last comes back where it was, with its
-    /// layout, names and folders, each pane with a fresh shell, an agent with its conversation.
+    /// layout, names and folders, each pane with a fresh shell, an agent with its conversation and
+    /// the prompts queued for it.
     fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.tabs.active_index();
+        let Some(closed) = self.tabs.last_closed() else { return };
         let Some(ids) = self.tabs.reopen() else { return };
         self.drop_undo();
         self.leave_settings(cx);
@@ -2171,8 +2182,23 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let kept = self.kept_for(closed, &ids);
         // The reopened tab came last, so tab `before` kept its index.
-        self.start_tab(ids, None, before, window, cx);
+        self.start_tab(ids, kept, None, before, window, cx);
+    }
+
+    /// What was kept with a closed tab or pane, for the panes `now` open in the places of the ones it
+    /// `had`: they can have got other ids. Nothing for a layout that is another one by now.
+    fn kept_for(
+        &mut self,
+        (key, had): (TabKey, Vec<PaneId>),
+        now: &[PaneId],
+    ) -> HashMap<PaneId, Kept> {
+        if had.len() != now.len() {
+            return HashMap::new();
+        }
+        let mut kept = self.closed_kept.remove(&key).unwrap_or_default();
+        had.iter().zip(now).filter_map(|(had, &now)| Some((now, kept.remove(had)?))).collect()
     }
 
     /// Ctrl+W, the picker's "Close tab". Not under Home or the wizard (#859): the tab would close
@@ -2241,16 +2267,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (title, talks) = (self.tab_label(index, cx), self.talks_of(&self.panes_in_tab(index)));
+        let (title, kept) = (self.tab_label(index, cx), self.kept_of(&self.panes_in_tab(index)));
         // The torn-off ones too, while they are still there.
         self.end_there(&self.panes_in_tab(index), cx);
         self.take_back_detached(index, cx);
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
+        // A tab of no pane does not come back.
+        if !closed.is_empty() {
+            self.keep_closed(kept);
+        }
         for &id in &closed {
             self.forget_pane(id, cx);
         }
-        self.closed_by_user(title, talks, asked, cx);
+        self.closed_by_user(title, asked, cx);
         let Some(was) = was else { return };
         let behind = !was.front;
         self.after_close(was, window, cx);

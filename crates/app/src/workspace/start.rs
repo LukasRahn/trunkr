@@ -189,7 +189,7 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px};
+    use gpui::{Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window, px};
     use serde_json::{Value, json};
     use trunkr_core::layout::{self, PaneId};
     use trunkr_core::palette::ThemeId;
@@ -428,6 +428,61 @@ mod tests {
             assert_eq!(ws.panes[&pane].agent.remembered, None, "it is in none now");
             assert!(ws.session_state().0.to_string().contains(id), "forgotten");
         });
+    }
+
+    /// WHEN a tab was closed THEN the conversation of an agent in it and the prompts queued there come
+    /// back with that tab alone, by Undo as from the sidebar: never in another one whose saved pane
+    /// has the same id.
+    #[gpui::test]
+    fn a_closed_tab_keeps_what_its_agents_had(cx: &mut TestAppContext) {
+        let (view, cx, dir, _held) = setup(cx, Some(2));
+        let pane = open(&view, cx)[1];
+        let id = "019b5a00-0002-7222-8333-444455556666";
+        let thread = trunkr_pulse::agent_session::Thread::new(trunkr_pulse::Agent::Codex, id);
+        // Nothing starts without its folder, so what comes back stays to be seen.
+        std::fs::remove_dir(dir.path().join("2")).unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.launcher.set_queues(dir.path().into(), "key");
+                ws.panes.get_mut(&pane).unwrap().agent.waits = thread.clone();
+                ws.queue_again(pane, &["first".into(), "second".into()]);
+            });
+            // Another saved tab, of a run in which that id was its pane's.
+            let alpha = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][0];
+            alpha["rootCwd"] = json!(dir.path());
+            alpha["tree"] = json!({"type": "leaf", "id": layout::leaf_id(pane),
+                "cwd": dir.path().join("2")});
+        });
+        let had = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (ws.panes[&pane].agent.waits.clone(), ws.queued_texts(pane))
+            })
+        };
+        let all = (thread, vec!["first".to_owned(), "second".to_owned()]);
+        let close = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let index = ws.tabs.tab_of_workspace("b").unwrap();
+                    ws.close_tab_at(index, window, cx);
+                })
+            });
+        };
+        close(cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("a", window, cx)));
+        cx.run_until_parked();
+        assert_eq!(had(pane, cx), (None, vec![]), "another tab goes on with it");
+        let reopen = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            ws.reopen_tab(&crate::workspace::ReopenTab, window, cx)
+        };
+        cx.update(|window, cx| view.update(cx, |ws, cx| reopen(ws, window, cx)));
+        cx.run_until_parked();
+        let back = open(&view, cx)[1];
+        assert_ne!(back, pane, "its id is in use by now");
+        assert_eq!(had(back, cx), all, "Undo lost it");
+        close(cx);
+        let back = open(&view, cx)[1];
+        assert_eq!(had(back, cx), all, "opened from the sidebar it is lost");
     }
 
     /// WHEN a saved tab whose folder is not on this device is opened THEN its place says so, and

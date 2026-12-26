@@ -542,6 +542,7 @@ impl Workspace {
         if self.tabs.forget_closed(there) {
             self.drop_undo();
         }
+        self.closed_kept.retain(|&key, _| self.tabs.is_closed(key));
         if was_there && !page {
             self.go_to_place(Place::here(&place.project, &place.project), window, cx);
         }
