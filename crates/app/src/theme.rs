@@ -49,7 +49,7 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
         .and_then(|id| cx.try_global::<crate::theme_files::ThemeFiles>()?.look.good.get(id))
         .map(|good| good.style.clone())
         .unwrap_or_default();
-    trunkr_ui::init_fonts(cx);
+    trunkr_ui::init_fonts(cx.text_system());
     trunkr_ui::set_style(&style, shown_font(&style, trunkr_ui::installed_font));
     let image = style.background.as_ref().and_then(image_of);
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());

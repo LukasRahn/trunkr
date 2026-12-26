@@ -60,6 +60,7 @@ use zeroize::Zeroizing;
 
 use crate::agent_tools::{AgentTools, ServerStart, ToolRequest};
 use crate::holders::{Holders, KeptTools, MAY_RUN, RunsOn};
+use crate::pane_start::PaneStart;
 
 /// A shell ready to start, and the lines to type into it once it runs.
 pub struct Launch {
@@ -82,6 +83,8 @@ pub struct Launch {
     /// Where its program runs apart from the app (#765, flag `KEEP_TERMINALS`): a holder of its
     /// own for this leaf. `None`: in the app's pty, as before.
     pub keep: Option<Keep>,
+    /// The size it starts in, once its pane has one.
+    pub start: PaneStart,
 }
 
 /// What an account needs on the disk, and the environment of a pane that goes without it.
@@ -640,6 +643,7 @@ impl Launcher {
             ssh_label: None,
             held,
             keep: self.keep(id, account_id),
+            start: PaneStart::default(),
         }
     }
 
@@ -849,6 +853,7 @@ impl Launcher {
             ssh_label: self.ssh_label(pane, profiles),
             held,
             keep: self.keep(id, None),
+            start: PaneStart::default(),
         })
     }
 

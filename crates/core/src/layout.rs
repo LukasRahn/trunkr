@@ -89,6 +89,22 @@ pub fn rects(tree: &Node, area: Rect) -> Vec<(PaneId, Rect)> {
     leaves.filter_map(|(leaf, rect)| Some((pane_of(tree::id_of(leaf))?, rect))).collect()
 }
 
+/// The room (width, height) that `pane` of `tree` gets of `room`, `gap` lying between the children
+/// of a split.
+pub fn room_of(tree: &Node, pane: PaneId, room: (f32, f32), gap: f32) -> Option<(f32, f32)> {
+    if tree::is_leaf(tree) {
+        return (pane_of(tree::id_of(tree)) == Some(pane)).then_some(room);
+    }
+    let children = tree::children(tree);
+    let gaps = gap * children.len().saturating_sub(1) as f32;
+    let row = axis(tree) == Dir::Row;
+    children.iter().zip(shares(tree)).find_map(|(child, share)| {
+        let part = |whole: f32| (whole - gaps) * share as f32;
+        let room = if row { (part(room.0), room.1) } else { (room.0, part(room.1)) };
+        room_of(child, pane, room, gap)
+    })
+}
+
 /// How many panes of `tree` stand side by side where they are the most.
 pub fn across(tree: &Node) -> usize {
     let children = tree::children(tree).iter().map(across);
@@ -1354,6 +1370,21 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    /// The gaps come off before the rest is shared out, at every level.
+    #[test]
+    fn a_pane_gets_its_share_of_what_the_gaps_leave() {
+        let leaf = |id: &str| json!({"type": "leaf", "id": id});
+        let column = json!({"type": "split", "id": "s2", "direction": "column",
+            "sizes": [0.25, 0.75], "children": [leaf("pane-2"), leaf("pane-3")]});
+        let tree = json!({"type": "split", "id": "s1", "direction": "row",
+            "sizes": [0.5, 0.5], "children": [leaf("pane-1"), column]});
+        let room = |pane| room_of(&tree, pane, (108.0, 48.0), 8.0);
+        assert_eq!(room(1), Some((50.0, 48.0)));
+        assert_eq!(room(2), Some((50.0, 10.0)));
+        assert_eq!(room(3), Some((50.0, 30.0)));
+        assert_eq!(room(4), None);
     }
 
     /// #976: a plain tab has a title only once the user gave it one or it shows a saved workspace;

@@ -588,8 +588,12 @@ impl Terminal {
 
     /// A terminal for a pane whose program is still starting elsewhere (#862): no pty, no
     /// thread, it never ends and shows nothing. What the user types waits for the program
-    /// ([`Terminal::take_typed`]).
-    pub fn pending(size: WindowSize, theme: Theme) -> Self {
+    /// ([`Terminal::take_typed`]), which hears the pane's size through `sized`.
+    pub fn pending(
+        size: WindowSize,
+        theme: Theme,
+        sized: impl Fn(WindowSize) + Send + 'static,
+    ) -> Self {
         let (writer, typed) = mpsc::channel();
         // Nothing runs to ask, so nothing is answered.
         let (replier, _) = mpsc::sync_channel(0);
@@ -598,7 +602,7 @@ impl Terminal {
         Self {
             term: Arc::new(FairMutex::new(term)),
             shared,
-            sizer: Box::new(|_| {}),
+            sizer: Box::new(sized),
             keeper: Box::new(|_| {}),
             killer: Box::new(NeverRan),
             pid: None,
@@ -995,8 +999,13 @@ impl Terminal {
         *self.shared.size.lock().unwrap()
     }
 
+    /// The pane is `size` now. The size its program started in is no news to it, and a
+    /// pseudoconsole told of it draws its screen again.
     pub fn resize(&self, size: WindowSize) {
-        *self.shared.size.lock().unwrap() = size;
+        let before = std::mem::replace(&mut *self.shared.size.lock().unwrap(), size);
+        if self.typed.is_none() && pty_size(before) == pty_size(size) {
+            return;
+        }
         (self.sizer)(size);
         resize_term(&mut self.term.lock(), size);
         self.shared.changed();
@@ -1559,14 +1568,20 @@ mod tests {
     #[test]
     fn a_pending_terminal_keeps_what_is_typed_for_its_program() {
         let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
-        let pending = Terminal::pending(size, *ThemeId::Graphite.terminal());
+        let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = sizes.clone();
+        let sized = move |size: WindowSize| told.lock().unwrap().push(size.num_cols);
+        let pending = Terminal::pending(size, *ThemeId::Graphite.terminal(), sized);
         assert_eq!((pending.pid(), pending.exit_code()), (None, None));
         pending.input(b"ls");
         pending.input(b" -l\r");
         assert_eq!(pending.take_typed(), b"ls -l\r");
         assert!(pending.take_typed().is_empty(), "taken once");
-        pending.resize(WindowSize { num_cols: 100, ..size });
+        for num_cols in [size.num_cols, 100] {
+            pending.resize(WindowSize { num_cols, ..size });
+        }
         assert_eq!(pending.size().num_cols, 100);
+        assert_eq!(*sizes.lock().unwrap(), [size.num_cols, 100], "its program hears each");
         assert_eq!(pending.exit_code(), None, "it never ends");
         let (wake, _woken) = async_channel::bounded(1);
         let other = Terminal::not_started(size, *ThemeId::Graphite.terminal(), wake).unwrap();

@@ -755,7 +755,9 @@ impl OverlayHost {
                 let line = 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0;
                 Place::Column { of: tip.anchor, column, gap: GAP, line }
             }
-            None if tip.says.above => Place::Above(tip.anchor.origin - gpui::point(px(0.0), px(GAP))),
+            None if tip.says.above => {
+                Place::Above(tip.anchor.origin - gpui::point(px(0.0), px(GAP)))
+            }
             None => Place::Beside(tip.anchor, GAP),
         };
         // Beside a column it breaks its lines rather than cover the column for want of room.

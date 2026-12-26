@@ -29,7 +29,9 @@ use trunkr_core::ssh_guard::SshGuards;
 use trunkr_holder::{Spec, client, launch, token_ok};
 use trunkr_secrets::SafeStorage;
 use trunkr_term::{Before, Remote, SpawnSpec, Terminal, WindowSize};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
+
+use crate::pane_start::GUESS;
 
 /// The registry, in the data folder.
 const REGISTRY: &str = "holders.json";
@@ -38,9 +40,7 @@ const REGISTRY: &str = "holders.json";
 const FOLDER: &str = "holders";
 /// The holder's file name, beside the app and in its copies.
 pub const BINARY: &str = if cfg!(windows) { "trunkr-holder.exe" } else { "trunkr-holder" };
-/// What a pane's size is until its first frame measures the font, as `pane::Shell` guesses it.
-const GUESS: WindowSize =
-    WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+
 /// What a sealed token starts with (#510): no other sealed value (an SSH password an agent copies
 /// into the registry) opens as one and is sent to whatever the entry names.
 const SEAL_TAG: &str = names::SEAL_HOLDER_TOKEN;
@@ -498,13 +498,14 @@ impl Holders {
 
     /// Starts `spec`, which runs on `account` (`Err`: why it runs without it), in a new holder for
     /// leaf `leaf` (`layout::leaf_id`) and attaches to it. One that cannot be attached to or named
-    /// in the registry is ended again.
+    /// in the registry is ended again. The holder comes up while `size` waits for the pane's, which
+    /// is `None` once the start is not wanted any more.
     pub fn spawn(
         self: &Arc<Self>,
         leaf: &str,
         account: Option<Result<&str, &str>>,
         spec: &SpawnSpec,
-        size: WindowSize,
+        size: impl FnOnce() -> Option<WindowSize>,
         theme: ThemeId,
     ) -> io::Result<Hold> {
         let binary = self.binary().ok_or_else(|| io::Error::other("no holder to start"))?;
@@ -512,27 +513,28 @@ impl Holders {
         self.read()?;
         let token = Zeroizing::new(launch::new_token()?);
         let address = launch::new_address(&socket_folders(&self.dir, self.short.as_deref()))?;
-        let mut held = Spec {
-            address: address.clone(),
-            token: String::clone(&token),
-            program: spec.program.clone(),
-            args: spec.args.clone(),
-            cwd: spec.cwd.clone(),
-            env: spec.env.clone(),
-            cols: size.num_cols,
-            rows: size.num_lines,
-            cell_width: size.cell_width,
-            cell_height: size.cell_height,
-            theme: theme.id().into(),
-        };
-        let started = launch::start(&binary, &held);
-        held.token.zeroize();
-        let started = started?;
+        let mut its_size = GUESS;
+        let started = launch::start(&binary, || {
+            its_size = size()?;
+            Some(Spec {
+                address: address.clone(),
+                token: String::clone(&token),
+                program: spec.program.clone(),
+                args: spec.args.clone(),
+                cwd: spec.cwd.clone(),
+                env: spec.env.clone(),
+                cols: its_size.num_cols,
+                rows: its_size.num_lines,
+                cell_width: its_size.cell_width,
+                cell_height: its_size.cell_height,
+                theme: theme.id().into(),
+            })
+        })?;
         let processes = (started.holder, started.program);
         match self.register(leaf, account, spec, &token, &address, processes) {
             Ok(hold) => {
                 started.keep();
-                Ok(hold)
+                Ok(Hold { size: its_size, ..hold })
             }
             Err(e) => {
                 started.end();
@@ -1384,7 +1386,8 @@ pub(crate) mod tests {
         holders.end_with_panes();
         let spec =
             SpawnSpec { program: shell(), args: Vec::new(), cwd: dir.into(), env: Vec::new() };
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, ThemeId::default()).unwrap();
+        let hold =
+            holders.spawn("pane-1", None, &spec, || Some(GUESS), ThemeId::default()).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         (holders, hold, Reap(entry))
     }
@@ -1585,7 +1588,7 @@ pub(crate) mod tests {
         let cwd = root.path().into();
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd, env: Vec::new() };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, || Some(GUESS), theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         assert_eq!(entry.bin, holders.binary().as_deref().and_then(bin_name), "its folder named");
@@ -1820,7 +1823,8 @@ pub(crate) mod tests {
             cwd: root.path().into(),
             env: vec![],
         };
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, ThemeId::default()).unwrap();
+        let hold =
+            holders.spawn("pane-1", None, &spec, || Some(GUESS), ThemeId::default()).unwrap();
         let reap = Reap(holders.read().unwrap().remove("pane-1").expect("in the registry"));
         let watched = |pid: u32| {
             let start = trunkr_askpass::peer::root(pid).unwrap().1;
@@ -2134,7 +2138,7 @@ pub(crate) mod tests {
         ];
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd: dir.path().into(), env };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, || Some(GUESS), theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         assert!(entry.runs());
@@ -2220,7 +2224,7 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, || Some(GUESS), theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         let (wake, woken) = async_channel::bounded(1);
@@ -2293,7 +2297,7 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, || Some(GUESS), theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         let (wake, _woken) = async_channel::bounded(1);
@@ -2329,8 +2333,8 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let first = holders.spawn("pane-1", None, &spec(1), GUESS, theme).unwrap();
-        let second = holders.spawn("pane-2", None, &spec(2), GUESS, theme).unwrap();
+        let first = holders.spawn("pane-1", None, &spec(1), || Some(GUESS), theme).unwrap();
+        let second = holders.spawn("pane-2", None, &spec(2), || Some(GUESS), theme).unwrap();
         let all = holders.read().unwrap();
         let mut entries: Vec<Entry> = all.values().cloned().collect();
         // Their programs, watched as a holder is: the pid with its start.
@@ -2370,9 +2374,9 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let theme = ThemeId::default();
-        let _one = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
-        let _nine = holders.spawn("pane-9", None, &spec, GUESS, theme).unwrap();
-        let _ten = holders.spawn("pane-10", None, &spec, GUESS, theme).unwrap();
+        let _one = holders.spawn("pane-1", None, &spec, || Some(GUESS), theme).unwrap();
+        let _nine = holders.spawn("pane-9", None, &spec, || Some(GUESS), theme).unwrap();
+        let _ten = holders.spawn("pane-10", None, &spec, || Some(GUESS), theme).unwrap();
         let entries: Vec<Entry> = holders.read().unwrap().values().cloned().collect();
         let _reap: Vec<Reap> = entries.iter().cloned().map(Reap).collect();
         // Lost ones get names no pane has: a new tab's pane-9 or pane-10 takes no entry over.
@@ -2448,7 +2452,7 @@ pub(crate) mod tests {
         let cwd = root.path().into();
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd, env: Vec::new() };
         let theme = ThemeId::default();
-        let hold = holders.spawn("pane-1", None, &spec, GUESS, theme).unwrap();
+        let hold = holders.spawn("pane-1", None, &spec, || Some(GUESS), theme).unwrap();
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
         let _reap = Reap(entry.clone());
         let own = socket_folders(&dir, Some(short.as_path())).remove(1);
@@ -2491,7 +2495,8 @@ pub(crate) mod tests {
         std::fs::create_dir(&dir).unwrap();
         let holders = fake(&dir);
         let spec = SpawnSpec { program: shell(), args: Vec::new(), cwd: dir.clone(), env: vec![] };
-        let Err(why) = holders.spawn("pane-1", None, &spec, GUESS, ThemeId::default()) else {
+        let Err(why) = holders.spawn("pane-1", None, &spec, || Some(GUESS), ThemeId::default())
+        else {
             panic!("a holder without a socket");
         };
         let why = why.to_string();

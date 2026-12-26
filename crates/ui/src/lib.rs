@@ -125,7 +125,7 @@ pub fn init(cx: &mut App) {
     if cx.try_global::<Chrome>().is_none() {
         cx.set_global(Chrome(ChromeTheme::GRAPHITE));
     }
-    theme::init_fonts(cx);
+    theme::init_fonts(cx.text_system());
     cx.bind_keys(button::bindings());
     cx.bind_keys(text_input::bindings());
     cx.bind_keys(select::bindings());

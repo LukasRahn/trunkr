@@ -52,7 +52,7 @@ pub(crate) mod side_panel;
 mod sidebar;
 mod ssh_exit;
 mod ssh_menu;
-mod start;
+pub(crate) mod start;
 mod tab_strip;
 mod tearoff;
 mod titlebar;
@@ -401,6 +401,8 @@ pub struct Workspace {
     strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// How wide the body has the tab strip.
     strip_width: f32,
+    /// The window's size as it was drawn last.
+    window_size: (f32, f32),
     /// The panes this window draws, as of its last frame.
     on_screen: Vec<PaneId>,
     /// What the window's own title says now.
@@ -845,6 +847,7 @@ impl Workspace {
             strip_free: Rc::default(),
             strip_at: Rc::default(),
             strip_width: 0.0,
+            window_size: (0.0, 0.0),
             on_screen: Vec::new(),
             window_title: String::new(),
             prompt_column: prompts::PromptColumn::default(),
@@ -2808,6 +2811,16 @@ impl Workspace {
         }
     }
 
+    /// The panes this window shows: the front tab's, but under a page, an empty place or a
+    /// maximized one of them.
+    fn panes_in_view(&self) -> Vec<PaneId> {
+        if self.page.is_some() || self.on_empty_place() {
+            return Vec::new();
+        }
+        let all = || layout::panes(self.tabs.active());
+        self.maximized_in_tab().map_or_else(all, |id| vec![id])
+    }
+
     /// This frame draws the panes `drawn`. The output of any other one, unless it is out in a
     /// window of its own, draws nothing until it is shown again.
     fn put_on_screen(&mut self, drawn: &[PaneId], window: &mut Window, cx: &mut Context<Self>) {
@@ -3240,7 +3253,9 @@ impl Render for Workspace {
             self.parts.frames += 1;
         }
         self.refresh_detached_origins(cx);
-        let width = f32::from(window.viewport_size().width);
+        let at = window.viewport_size();
+        self.window_size = (at.width.into(), at.height.into());
+        let width = self.window_size.0;
         self.sidebar.fit_window(width);
         self.side.fit_window(width);
         self.make_block_views(window, cx);
@@ -3270,7 +3285,7 @@ impl Render for Workspace {
         };
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
-        let drawn = if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
+        let drawn = self.panes_in_view();
         self.put_on_screen(&drawn, window, cx);
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);

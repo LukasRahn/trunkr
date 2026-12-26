@@ -289,6 +289,12 @@ impl SidePanel {
         self.beside
     }
 
+    /// How wide it is to be beside a tab that leaves it room; `None`: it does not show.
+    pub(super) fn wanted_width(&self) -> Option<f32> {
+        let shown = self.wide.unwrap_or(self.visible) && !self.narrow;
+        shown.then(|| self.dragged.unwrap_or(self.own_width))
+    }
+
     /// Where it lies over the panes, while it does.
     pub(super) fn over_at(&self) -> Option<Bounds<Pixels>> {
         self.over.then(|| self.over_at.get()).filter(|at| !at.is_empty())

@@ -3,27 +3,151 @@
 //! costs a pty and a process; with kept terminals also a holder's start (which may wait its full
 //! 10 s), two seals and a registry write. So the pane is in its place at once, on a terminal that
 //! runs nothing yet ([`Shell::pending`]), and its program takes that place when its start comes
-//! back. Meanwhile the pane may close, start again or move, or the app quit: a start that comes
-//! back to a pane that no longer shows the view it was made for ends with its program.
+//! back. That start waits for the pane's size ([`PaneStart`]): the first frame that draws it
+//! measures it, and one behind another tab gets the size it will have, as the app's first panes do
+//! before there is a window ([`first_sizes`]). Meanwhile the pane may close, start again or move, or
+//! the app quit: a start that comes back to a pane that no longer shows the view it was made for ends
+//! with its program.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use gpui::{Context, EntityId, Window};
-use trunkr_core::layout::PaneId;
+use gpui::{App, Context, EntityId, Pixels, Size, TextSystem, Window};
+use serde_json::Value;
+use trunkr_config::repair::Config;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::layout::{self, PaneId, Tabs};
+use trunkr_core::sidebar::{
+    chosen_panel_width, chosen_sidebar_width, panel_width_in, room_beside, sidebar_width_in,
+};
 use trunkr_core::theme_file::Palette;
+use trunkr_core::tree::{self, Node};
+use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
+use trunkr_term::WindowSize;
 
-use super::Workspace;
+use super::sidebar::NARROW_WINDOW;
+use super::{GUTTER, Workspace, tab_strip};
 use crate::launch::Launch;
-use crate::pane::Shell;
+use crate::pane::{Shell, cell_size, window_size};
+use crate::pane_start::{DRAWN_WITHIN, GUESS, PaneStart};
+use crate::window_chrome::TITLE_BAR_HEIGHT;
 
-/// A start under way: its thread, whether the pane started again meanwhile, and what it brings.
-struct Starting {
-    replaced: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
+/// What the panes' sizes come from, but for the tab they are in.
+struct Room {
+    window: (f32, f32),
+    /// The columns beside the panes, as wide as they are to be; `None`: not shown.
+    sidebar: Option<f32>,
+    panel: Option<f32>,
+    /// The width of a card's line.
+    line: f32,
+    frame: FrameMetrics,
+}
+
+impl Room {
+    /// The size the program of pane `id` has in the tab `tree`, `cell` being one cell of its font.
+    fn size(&self, tree: &Node, id: PaneId, cell: Size<Pixels>) -> Option<WindowSize> {
+        let row = self.window.0 - 2.0 * GUTTER;
+        let wide = room_beside(row, self.sidebar, self.panel, GUTTER, layout::across(tree));
+        let high = self.window.1 - TITLE_BAR_HEIGHT - tab_strip::HEIGHT - GUTTER;
+        let (width, height) = layout::room_of(tree, id, (wide, high), GUTTER)?;
+        let edge = 2.0 * (self.line + self.frame.pad);
+        let (width, height) = (width - edge, height - edge - self.frame.header_h);
+        let (cell_w, cell_h) = (f32::from(cell.width), f32::from(cell.height));
+        Some(window_size(trunkr_core::grid_size(width, height, cell_w, cell_h), cell))
+    }
+}
+
+/// The size of each pane of `tabs` in the first window, `window` in size, by what `config` keeps of
+/// its columns, worked out before there is one: setting that up is most of the start, and a shell that
+/// waited for it would show its prompt well after it.
+pub(crate) fn first_sizes(
+    tabs: &Tabs,
+    config: &Config,
+    window: (f32, f32),
+    line: f32,
+    text: &TextSystem,
+) -> HashMap<PaneId, WindowSize> {
+    let get = |area: &str, key: &str| config.get(area).and_then(|area| area.get(key));
+    let shown = |key: &str| get("ui", key).and_then(Value::as_bool);
+    let number = |area: &str, key: &str| get(area, key).and_then(Value::as_f64);
+    let wide = window.0 >= NARROW_WINDOW;
+    let sidebar = chosen_sidebar_width(number("ui", "sidebarWidth"));
+    let panel = chosen_panel_width(number("ui", "knowledgePanelWidth"));
+    let room = Room {
+        window,
+        sidebar: (wide && shown("sidebarVisible").unwrap_or(true))
+            .then(|| sidebar.unwrap_or(sidebar_width_in(window.0))),
+        panel: (wide && shown("knowledgePanelVisible").unwrap_or(false))
+            .then(|| panel.unwrap_or(panel_width_in(window.0))),
+        line,
+        frame: crate::theme::frame_from_config(config).metrics(),
+    };
+    let font_size = number("settings", "fontSize").map_or(DEFAULT_FONT_SIZE, clamp_to_range);
+    let of_tab = |tab| {
+        let room = &room;
+        layout::panes(tab).into_iter().filter_map(move |id| {
+            let own = tabs.leaf(id).and_then(|leaf| leaf.get("fontSize")?.as_f64());
+            let cell = cell_size(own.map_or(font_size, clamp_to_range) as f32, text);
+            Some((id, room.size(tab, id, cell)?))
+        })
+    };
+    tabs.iter().flat_map(of_tab).collect()
+}
+
+/// A start under way: its thread, what that waits for, and what it brings.
+pub(crate) struct Starting {
+    start: PaneStart,
+    thread: Option<JoinHandle<()>>,
     result: async_channel::Receiver<Result<Shell, String>>,
+}
+
+impl Starting {
+    /// Its pane has `size`, or will have.
+    pub(crate) fn sized(&self, size: WindowSize) {
+        self.start.sized(size);
+    }
+
+    /// Starts what `launched` says as `run` does ([`Shell::start_pane`]), on a thread of its own,
+    /// once the pane's start before it ended. The app's first panes start so before there is a
+    /// window: all but the program itself comes up meanwhile.
+    pub(crate) fn begin(
+        id: PaneId,
+        launched: Result<Launch, String>,
+        label: Option<String>,
+        palette: Palette,
+        before: Option<JoinHandle<()>>,
+        run: impl FnOnce(Result<Launch, String>, Option<String>, Palette) -> Result<Shell, String>
+        + Send
+        + 'static,
+    ) -> Starting {
+        let start = launched.as_ref().map(|l| l.start.clone()).unwrap_or_default();
+        let own = start.clone();
+        let (send, result) = async_channel::bounded(1);
+        let thread = std::thread::Builder::new().name("pane-start".into()).spawn(move || {
+            if let Some(before) = before {
+                let _ = before.join();
+            }
+            // Started again (or the app ended) while it waited: it starts nothing.
+            if own.is_unwanted() {
+                return;
+            }
+            let started = run(launched, label, palette);
+            // Started again meanwhile: dropped here, its holder ended before the next start.
+            if !own.is_unwanted() {
+                let _ = send.try_send(started);
+            }
+        });
+        let thread =
+            thread.inspect_err(|e| log::error!("pane {id}: no thread to start it on: {e}"));
+        Starting { start, thread: thread.ok(), result }
+    }
+
+    /// What it brought, in the size a pane is taken to have, for the tests.
+    #[cfg(test)]
+    pub(crate) fn wait(self) -> Result<Shell, String> {
+        self.start.sized(GUESS);
+        self.result.recv_blocking().expect("its start ended without a word")
+    }
 }
 
 /// The starts under way, by pane.
@@ -39,7 +163,7 @@ pub(super) struct Starts {
 }
 
 #[cfg(test)]
-pub(super) type StartFn = Arc<
+pub(super) type StartFn = std::sync::Arc<
     dyn Fn(Result<Launch, String>, Option<String>, Palette) -> Result<Shell, String> + Send + Sync,
 >;
 
@@ -60,56 +184,80 @@ impl Workspace {
         if self.starts.finished {
             return;
         }
-        let Some(view) = self.panes.get(&id).map(|pane| pane.view.entity_id()) else { return };
         #[cfg(test)]
         let start = match self.starts.on_thread.clone() {
             Some(start) => start,
             None => {
+                let Some(view) = self.panes.get(&id).map(|pane| pane.view.entity_id()) else {
+                    return;
+                };
+                if let Ok(launch) = &launched {
+                    launch.start.sized(GUESS);
+                }
                 let started = Shell::start_pane(launched, label, palette);
                 return self.shell_started(id, view, None, Some(started), window, cx);
             }
         };
+        #[cfg(test)]
+        let start = move |launched, label, palette| start(launched, label, palette);
         #[cfg(not(test))]
         let start = Shell::start_pane;
-        let before = self.starts.under_way.remove(&id).map(|before| {
-            before.replaced.store(true, Ordering::SeqCst);
+        let before = self.starts.under_way.remove(&id).and_then(|before| {
+            before.start.unwanted();
             before.thread
         });
-        let replaced = Arc::new(AtomicBool::new(false));
-        let unused = replaced.clone();
-        let (send, result) = async_channel::bounded(1);
-        let thread = std::thread::Builder::new().name("pane-start".into()).spawn(move || {
-            if let Some(before) = before {
-                let _ = before.join();
-            }
-            // Started again (or the app ended) while it waited: it starts nothing.
-            if unused.load(Ordering::SeqCst) {
-                return;
-            }
-            let started = start(launched, label, palette);
-            // Started again meanwhile: dropped here, its holder ended before the next start.
-            if !unused.load(Ordering::SeqCst) {
-                let _ = send.try_send(started);
-            }
-        });
-        match thread {
-            Ok(thread) => {
-                let starting =
-                    Starting { replaced: replaced.clone(), thread, result: result.clone() };
-                self.starts.under_way.insert(id, starting);
-            }
-            Err(e) => log::error!("pane {id}: no thread to start it on: {e}"),
+        let starting = Starting::begin(id, launched, label, palette, before, start);
+        self.follow_start(id, starting, cx);
+    }
+
+    /// Pane `id`, on its pending shell, gets the shell `starting` brings, and that the pane's size
+    /// where no frame that draws the pane tells it.
+    pub(crate) fn follow_start(&mut self, id: PaneId, starting: Starting, cx: &mut Context<Self>) {
+        let (start, result) = (starting.start.clone(), starting.result.clone());
+        let Some(view) = self.panes.get(&id).map(|pane| pane.view.entity_id()) else {
+            return start.unwanted();
+        };
+        self.starts.under_way.insert(id, starting);
+        if !self.panes_in_view().contains(&id)
+            && let Some(size) = self.size_behind(id, cx)
+        {
+            start.sized(size);
         }
+        let late = start.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAWN_WITHIN).await;
+            let _ = this.update(cx, |ws, cx| late.sized(ws.size_behind(id, cx).unwrap_or(GUESS)));
+        })
+        .detach();
         let main = self.main_window;
         cx.spawn(async move |this, cx| {
             let started = result.recv().await.ok();
             let _ = main.update(cx, |_, window, cx| {
                 this.update(cx, |ws, cx| {
-                    ws.shell_started(id, view, Some(&replaced), started, window, cx)
+                    ws.shell_started(id, view, Some(&start), started, window, cx)
                 })
             });
         })
         .detach();
+    }
+
+    /// The size pane `id` will have once its tab shows; `None`: it is in no tab, or the window has
+    /// not been drawn yet.
+    fn size_behind(&self, id: PaneId, cx: &App) -> Option<WindowSize> {
+        if self.window_size == (0.0, 0.0) {
+            return None;
+        }
+        let room = Room {
+            window: self.window_size,
+            sidebar: self.sidebar.visible.then(|| self.sidebar.width()),
+            panel: self.side.wanted_width(),
+            line: trunkr_ui::line().into(),
+            frame: crate::theme::frame(cx),
+        };
+        let tab = &self.tabs.tab(self.tabs.tab_of(id)?)?.tree;
+        let alone = tree::create_leaf(&layout::leaf_id(id), None);
+        let tree = if self.maximized.contains(&id) { &alone } else { tab };
+        room.size(tree, id, self.panes.get(&id)?.view.read(cx).cell())
     }
 
     /// The start of pane `id` came back (`None`: its thread ended without a word, a panic): its
@@ -120,7 +268,7 @@ impl Workspace {
         &mut self,
         id: PaneId,
         view: EntityId,
-        replaced: Option<&Arc<AtomicBool>>,
+        start: Option<&PaneStart>,
         started: Option<Result<Shell, String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -128,7 +276,7 @@ impl Workspace {
         if self.starts.finished {
             return;
         }
-        let own = |s: &Starting| replaced.is_some_and(|r| Arc::ptr_eq(&s.replaced, r));
+        let own = |s: &Starting| start.is_some_and(|start| s.start.is(start));
         if self.starts.under_way.get(&id).is_some_and(own) {
             self.starts.under_way.remove(&id);
         }
@@ -174,8 +322,8 @@ impl Workspace {
     pub(super) fn finish_starts(&mut self) {
         self.starts.finished = true;
         for (_, starting) in self.starts.under_way.drain() {
-            starting.replaced.store(true, Ordering::SeqCst);
-            let _ = starting.thread.join();
+            starting.start.unwanted();
+            let _ = starting.thread.map(JoinHandle::join);
             // Back already, but not in its pane yet: it ends here too.
             let _ = starting.result.try_recv();
         }
@@ -402,6 +550,98 @@ mod tests {
             panes.iter().all(|&p| screen(&view, p, cx).contains("runs in"))
         });
         assert_eq!(sent(&view, second, cx), "ls\r", "what was typed meanwhile reaches its program");
+    }
+
+    /// WHEN a pane starts THEN its program starts in the columns and rows the pane is drawn with,
+    /// so its prompt is not drawn for another width: beside another pane, and behind another tab,
+    /// where it has the size it shows with later.
+    #[gpui::test]
+    fn a_program_starts_in_the_size_of_its_pane(cx: &mut TestAppContext) {
+        let (view, cx, dir, held) = setup(cx, Some(2));
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let starter = {
+            let (sizes, start) = (sizes.clone(), held.starter());
+            move |launched: Result<Launch, String>, label: Option<String>, palette: Palette| {
+                let size = launched.as_ref().unwrap().start.size().unwrap();
+                sizes.lock().unwrap().push((size.num_cols, size.num_lines));
+                start(launched, label, palette)
+            }
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.starts.on_thread = Some(Arc::new(starter)));
+        });
+        let drawn = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).panes[&pane].view.read(cx).drawn_size())
+        };
+        let started = |cx: &mut VisualTestContext| {
+            until(cx, "it starts", |_| !sizes.lock().unwrap().is_empty());
+            let size = sizes.lock().unwrap().remove(0);
+            until(cx, "it runs", |cx| cx.update(|_, cx| view.read(cx).starts.under_way.is_empty()));
+            size
+        };
+        // One of two panes on top of each other, in the tab that is behind soon.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                assert!(ws.tabs.split(1, layout::Dir::Column, 9, &PaneLaunch::default()));
+            })
+        });
+        let panes = open(&view, cx);
+        let mut side_by_side = [started(cx), sizes.lock().unwrap().remove(0)];
+        side_by_side.sort();
+        let mut both = [drawn(panes[0], cx), drawn(panes[1], cx)];
+        both.sort();
+        assert_eq!(side_by_side, both);
+        restart(&view, 9, dir.path(), 1, cx);
+        let size = started(cx);
+
+        assert_eq!(drawn(9, cx), (0, 0), "it never showed");
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.select_tab_of(9, window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(size, drawn(9, cx));
+        assert!(size.1 > 0 && size.1 < drawn(panes[0], cx).1);
+    }
+
+    /// What the app's start works out from the config before there is a window is the size each pane
+    /// is drawn with: beside the sidebar and the right panel, and where they lose their room.
+    #[gpui::test]
+    fn the_first_sizes_are_those_the_window_draws(cx: &mut TestAppContext) {
+        let (view, cx, _dir, _held) = setup(cx, Some(2));
+        let mut panes = open(&view, cx);
+        panes.sort();
+        for (width, height, panel) in [
+            (1280.0, 800.0, false),
+            (1280.0, 800.0, true),
+            (1700.0, 900.0, true),
+            (1000.0, 700.0, true),
+            (760.0, 600.0, true),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.update(|_, cx| {
+                cx.global_mut::<AppConfig>().0.config["ui"] =
+                    json!({ "knowledgePanelVisible": panel });
+                view.update(cx, |ws, cx| {
+                    ws.side = crate::workspace::side_panel::SidePanel::load(cx);
+                    cx.notify();
+                });
+            });
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+            cx.update(|_, cx| {
+                let (ws, config) = (view.read(cx), &cx.global::<AppConfig>().0.config);
+                let sizes =
+                    super::first_sizes(&ws.tabs, config, (width, height), 1.0, cx.text_system());
+                for pane in &panes {
+                    let first = (sizes[pane].num_cols, sizes[pane].num_lines);
+                    let drawn = ws.panes[pane].view.read(cx).drawn_size();
+                    assert_eq!(first, drawn, "{pane} of {width}x{height}, panel {panel}");
+                }
+            });
+        }
     }
 
     /// WHEN the folder of a pane is gone as it starts THEN the pane says so and names that folder,

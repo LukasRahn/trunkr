@@ -211,6 +211,7 @@ mod tests {
             ssh_label: None,
             held: None,
             keep: None,
+            start: Default::default(),
         }
     }
 
@@ -298,7 +299,8 @@ mod tests {
         use crate::source_text::{code, find, has};
         let main = code(include_str!("main.rs"));
         assert!(has(&main, "(Ok(started), Some(resumes)) => resumes.apply(id, &launch, started),"));
-        assert!(has(&main, "shells.push((id, launch, shell.resumed(resumed)))"));
+        assert!(has(&main, "pending.named(&launch).resumed(resumed)"));
+        assert!(has(&main, "Starting::begin(id, launched, label, theme, None, start)"));
         let quit = code(include_str!("workspace/quit.rs"));
         let decided = find(&quit, "self.quit.under_way = true;").unwrap();
         assert!(decided < find(&quit, "self.flush(cx);").unwrap());

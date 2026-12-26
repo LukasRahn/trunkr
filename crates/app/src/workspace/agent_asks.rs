@@ -4928,6 +4928,7 @@ pub(super) mod tests {
                 ssh_label: Some("Box".into()),
                 held: None,
                 keep: None,
+                start: crate::pane_start::PaneStart::now(),
             };
             let shell =
                 Shell::start(launch, trunkr_core::theme_file::Palette::builtin(ThemeId::default()))
