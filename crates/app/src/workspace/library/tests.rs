@@ -118,7 +118,12 @@ fn install(id: &str, cx: Cx) {
     let entry = entry(cx, id);
     cx.update(|window, cx| dialogs::ask_install(entry, Vec::new(), window, cx));
     draw(cx);
-    press(cx, "enter");
+    agree(cx);
+}
+
+/// The yes of the dialog that is up.
+fn agree(cx: Cx) {
+    click(cx, "button:dialog-choice-1");
 }
 
 /// A server of the user's own through its dialog: why it was refused, if it was.
@@ -206,7 +211,7 @@ fn esc_goes_back_a_level_at_a_time(cx: &mut gpui::TestAppContext) {
 }
 
 /// The search finds in all parts at once, an entry whose name begins with it first, and says when
-/// nothing matches; on Installed it offers what is not installed. Enter takes the first.
+/// nothing matches; on Installed it offers what is not installed.
 #[gpui::test]
 fn the_search_finds_in_every_part(cx: &mut gpui::TestAppContext) {
     let (view, page, cx) = library(cx);
@@ -227,13 +232,71 @@ fn the_search_finds_in_every_part(cx: &mut gpui::TestAppContext) {
     go(&page, Part::Installed, cx);
     assert!(drawn(cx, "library-found") && drawn(cx, "lib-card-skill-anthropics-pdf"));
     assert_eq!(first(cx).as_deref(), Some("skill-anthropics-pdf"));
-    cx.update(|window, cx| page.update(cx, |page, cx| page.take_first(window, cx)));
-    cx.run_until_parked();
+    press(cx, "enter");
     assert_eq!(dialogs(&view, cx), 1, "Enter does not take the first");
     assert!(drawn(cx, "lib-source"));
-    press(cx, "escape");
+    press(cx, "enter");
+    assert_eq!(dialogs(&view, cx), 0, "a second Enter does not close it");
+    assert!(cx.update(|_, cx| lib::installed(cx, Kind::Skill)).is_empty(), "and installs it");
     search(&page, "no such thing anywhere", cx);
     assert!(drawn(cx, "library-none"));
+}
+
+/// What Enter opens is marked while something is searched, and the arrows move the mark: down and up
+/// by what stands under each other, left and right once one of those did, else they are the
+/// field's. It stays in sight. Without a search nothing is marked, and Tab leaves the field.
+#[gpui::test]
+fn the_arrows_move_the_mark_that_enter_opens(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
+    go(&page, Part::Skills, cx);
+    let mark = |cx: Cx| cx.update(|_, cx| page.read(cx).mark(cx));
+    assert_eq!(mark(cx), None);
+    press(cx, "enter");
+    assert_eq!(dialogs(&view, cx), 0);
+    search(&page, "anthropics", cx);
+    let tags: Vec<String> = cx.update(|_, cx| {
+        let found = page.read(cx).offers(SHOWN, cx);
+        found.iter().map(|offer| format!("lib-card-{}", offer.key())).collect()
+    });
+    let side = cx.update(|_, cx| usize::from(catalog::columns(page.read(cx).inner())));
+    assert!(side > 1 && tags.len() > 4 * side, "{side} beside each other, {} in all", tags.len());
+    let at = |cx: Cx| tags.iter().position(|tag| Some(tag) == mark(cx).as_ref());
+    assert_eq!(at(cx), Some(0));
+    let walk = |keys: &str, cx: Cx| {
+        press(cx, keys);
+        at(cx)
+    };
+    assert_eq!(walk("right", cx), Some(0), "the caret's, not the mark's");
+    assert_eq!(walk("down", cx), Some(side));
+    assert_eq!(walk("right", cx), Some(side + 1));
+    assert_eq!(walk("left left", cx), Some(side - 1));
+    assert_eq!(walk("up up", cx), Some(side - 1));
+    let low = walk("down down down down", cx).unwrap();
+    draw(cx);
+    let height = cx.update(|window, _| window.viewport_size().height);
+    let card = cx.debug_bounds(tags[low].clone().leak()).expect("the marked card");
+    assert!(card.bottom() <= height && card.top() >= px(0.0), "out of sight: {card:?}");
+    press(cx, "enter");
+    assert!(dialogs(&view, cx) == 1 && drawn(cx, "lib-source"));
+    press(cx, "escape");
+    search(&page, "pdf", cx);
+    assert!(mark(cx).is_some_and(|tag| tag.contains("pdf")), "typing starts over");
+    let in_search =
+        |cx: Cx| cx.update(|window, cx| page.read(cx).search.focus_handle(cx).is_focused(window));
+    assert!(in_search(cx));
+    press(cx, "tab");
+    assert!(!in_search(cx), "Tab stays in the field");
+}
+
+/// "Browse MCP servers" goes with the part it stands on: what is typed next is still the search's.
+#[gpui::test]
+fn a_click_on_a_part_leaves_the_keyboard_in_the_search(cx: &mut gpui::TestAppContext) {
+    let (_view, page, cx) = library(cx);
+    click(cx, "lib-browse-servers");
+    cx.simulate_input("time");
+    cx.run_until_parked();
+    let now = cx.update(|_, cx| (page.read(cx).part, page.read(cx).query(cx)));
+    assert_eq!(now, (Part::Servers, "time".to_owned()));
 }
 
 /// Each category stands in one piece with the rest last, and one alone can be picked; a long list
@@ -357,6 +420,9 @@ fn an_install_shows_its_command_and_lists_the_server(cx: &mut gpui::TestAppConte
     assert!(installed(cx).is_empty(), "Esc installed it");
     click(cx, "lib-card-server-time");
     press(cx, "enter");
+    assert!(dialogs(&view, cx) == 0 && installed(cx).is_empty(), "Enter is Cancel");
+    click(cx, "lib-card-server-time");
+    agree(cx);
     assert_eq!(dialogs(&view, cx), 0);
     let servers = installed(cx);
     assert_eq!(servers.len(), 1);
@@ -383,7 +449,7 @@ fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
     click(cx, "lib-scope-agent-codex");
     // Shop off: for all projects but that one.
     click(cx, "lib-scope-project-0");
-    press(cx, "enter");
+    agree(cx);
     assert_eq!(dialogs(&view, cx), 0);
     let scope = installed(cx).remove(0).scope;
     assert!(scope.for_agent("claude") && !scope.for_agent("codex"));
@@ -1124,6 +1190,8 @@ fn a_search_shows_the_registrys_servers_under_the_lists_own(cx: &mut gpui::TestA
     assert!(!drawn(cx, theirs), "shown before the answer");
     cx.executor().advance_clock(ASK_AFTER * 2);
     cx.run_until_parked();
+    assert!(!drawn(cx, theirs), "nobody has reviewed it, and it stands among the list's own");
+    click(cx, "library-registry-open");
     assert!(drawn(cx, theirs), "the registry's server does not show");
     assert!(!drawn(cx, "lib-card-server-io-github-acme-shell"), "a runner the rules refuse");
     assert!(!drawn(cx, "library-registry-asking"));
@@ -1134,12 +1202,136 @@ fn a_search_shows_the_registrys_servers_under_the_lists_own(cx: &mut gpui::TestA
     click(cx, "lib-install-server-io-github-acme-weather");
     assert_eq!(dialogs(&view, cx), 1);
     assert!(drawn(cx, "mcp-command") && drawn(cx, "mcp-unreviewed"));
-    press(cx, "enter");
+    agree(cx);
     let servers = installed(cx);
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].line(), "npx -y @acme/weather-mcp@2.1.0");
     search(&page, "", cx);
     assert!(!drawn(cx, "library-registry") && !drawn(cx, theirs), "something of it stays");
+}
+
+/// While a server is tried its card says so, and then what came of it: an install does not end with
+/// a tick.
+#[gpui::test]
+fn a_servers_card_says_whether_it_works(cx: &mut gpui::TestAppContext) {
+    let (_view, page, cx) = library(cx);
+    install("time", cx);
+    let said = |cx: Cx| {
+        let mine = Mine::Server("time".into());
+        cx.update(|_, cx| page.read(cx).tested(Some(&mine), cx))
+    };
+    let tested = |cx: &App| matches!(cx.global::<McpTests>().of("time"), Some(Some(_)));
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    cx.update(|_, cx| {
+        app::test_with(cx, "time", move || {
+            let _ = rx.recv_timeout(Duration::from_secs(20));
+            works(2)
+        })
+    });
+    assert_eq!(said(cx), Some(("Checking\u{2026}".into(), false)));
+    let _ = tx.send(());
+    wait_for(cx, "the test's end", tested);
+    assert_eq!(said(cx), Some(("Works \u{b7} 2 tools".into(), false)));
+    cx.update(|_, cx| app::test_with(cx, "time", || Verdict::Failed("Did not start".into())));
+    wait_for(cx, "the test's end", tested);
+    assert_eq!(said(cx), Some(("Did not start".into(), true)));
+    // Without Trunkr's helper it does not start, whatever the last test said.
+    cx.update(|_, cx| cx.set_global(crate::helpers::Gone(vec![Program::Tools])));
+    assert!(drawn(cx, "lib-tools-lost"));
+    let state = cx.update(|_, cx| page.read(cx).state_of(&server_of("time", cx).unwrap(), cx));
+    assert!(state.bad && state.line.starts_with("Not working: "), "{}", state.line);
+}
+
+/// An agent that reads its servers from a file of its own gets a new one with the install's yes: the
+/// dialog names the file, and only for an agent that is here and is to have the server.
+#[gpui::test]
+fn an_install_says_which_agents_file_it_writes(cx: &mut gpui::TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    cx.update(|cx| agent_files::use_places(cx, home.path()));
+    let (_view, page, cx) = library(cx);
+    cx.update(|_, cx| {
+        let found =
+            ["claude", "codex"].map(|id| (trunkr_core::agents::find(id).unwrap(), "x")).to_vec();
+        cx.set_global(crate::agents::Agents { found, looked_at: Some(0), lacks_node: false });
+    });
+    let codex = home.path().join(".codex").join("config.toml");
+    let may = |cx: Cx| cx.update(|_, cx| agent_files::allowed(cx, "codex"));
+    let ask = |cx: Cx| {
+        let time = entry(cx, "time");
+        cx.update(|window, cx| page.update(cx, |page, cx| page.ask_server(time, window, cx)));
+        draw(cx);
+    };
+    ask(cx);
+    assert!(drawn(cx, "mcp-file-codex") && !drawn(cx, "mcp-file-gemini"));
+    press(cx, "escape");
+    assert!(!may(cx) && !codex.exists());
+    ask(cx);
+    click(cx, "lib-scope-change");
+    click(cx, "lib-scope-agent-codex");
+    assert!(!drawn(cx, "mcp-file-codex"), "it does not get it");
+    agree(cx);
+    assert!(!may(cx) && !codex.exists());
+    cx.update(|_, cx| app::remove(cx, "time"));
+    ask(cx);
+    agree(cx);
+    assert!(may(cx));
+    let text = std::fs::read_to_string(&codex).unwrap();
+    assert!(text.contains("\"--mcp-run\", \"time\""), "{text}");
+    ask(cx);
+    assert!(!drawn(cx, "mcp-file-codex"), "asked once");
+}
+
+/// A project on a server gets nothing of the Library: it is named where one chooses, cannot be
+/// chosen, and is no project "Only some" may mean.
+#[gpui::test]
+fn a_project_on_a_server_is_named_and_not_chosen(cx: &mut gpui::TestAppContext) {
+    let entries = json!([
+        {"id": "docs", "name": "Docs", "rootCwd": "/docs"},
+        {"id": "api", "name": "API", "rootCwd": "", "server": {"profile": "p1", "folder": "/srv/api"}},
+    ]);
+    let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+    change(&view, cx, |ws, window, cx| ws.show_library(None, window, cx));
+    let page = cx.update(|_, cx| view.read(cx).library.clone().expect("the page"));
+    draw(cx);
+    let time = entry(cx, "time");
+    cx.update(|window, cx| page.update(cx, |page, cx| page.ask_server(time, window, cx)));
+    assert!(drawn(cx, "lib-scope-not-there"));
+    click(cx, "lib-scope-change");
+    assert!(drawn(cx, "lib-scope-server-0") && drawn(cx, "lib-scope-not-there"));
+    assert!(drawn(cx, "lib-scope-project-0") && !drawn(cx, "lib-scope-project-1"));
+    click(cx, "lib-scope-project-0");
+    click_second(cx, "lib-scope-projects");
+    agree(cx);
+    assert_eq!(dialogs(&view, cx), 1, "for the one on the server alone");
+    click(cx, "lib-scope-project-0");
+    agree(cx);
+    let scope = installed(cx).remove(0).scope;
+    assert!(scope.in_project(&["docs".to_owned()]) && !scope.in_project(&["api".to_owned()]));
+}
+
+/// An import that finds nothing says where it looked, in the dialog, whose one button closes it.
+#[gpui::test]
+fn an_import_of_nothing_says_so(cx: &mut gpui::TestAppContext) {
+    let (view, _page, cx) = library(cx);
+    cx.update(|window, cx| dialogs::ask_import_of(Vec::new(), window, cx));
+    assert!(drawn(cx, "mcp-import-none") && !drawn(cx, "button:dialog-choice-1"));
+    press(cx, "enter");
+    assert_eq!(dialogs(&view, cx), 0);
+}
+
+/// An address stands on one line with its host apart; a host with no room there is never cut.
+#[test]
+fn an_address_shows_where_it_leads() {
+    let parts = |line: &str| address_parts(line).map(|(_, host, path)| format!("{host} {path}"));
+    assert_eq!(parts("https://mcp.example.com/a/b?c").as_deref(), Some("mcp.example.com /a/b?c"));
+    assert_eq!(
+        parts("https://good.example@evil.example/x").as_deref(),
+        Some("good.example@evil.example /x")
+    );
+    assert_eq!(parts("https://a.example\\@b.example").as_deref(), Some("a.example \\@b.example"));
+    assert_eq!(parts(&format!("https://{}.example.com/", "long-".repeat(10))), None);
+    assert_eq!(parts("npx -y https://mcp.example.com"), None);
+    assert_eq!(parts("Authorization=\u{2022} https://mcp.example.com"), None);
 }
 
 /// #637: a registry that does not answer says so, and the list's own servers still show.
@@ -1261,6 +1453,11 @@ fn an_items_install_says_what_it_brings_and_that_it_runs_code(cx: &mut gpui::Tes
     for name in ["lib-source", "lib-files", "lib-brings", "lib-runs-code", "lib-scope-change"] {
         assert!(drawn(cx, name), "{name} is not in the dialog");
     }
+    // The commit and the exact list are a click away.
+    assert!(!drawn(cx, "lib-details"));
+    click(cx, "lib-details-open");
+    assert!(drawn(cx, "lib-details"));
+    click(cx, "lib-scope-change");
     press(cx, "escape");
     assert_eq!(dialogs(&view, cx), 0);
     let listed = cx.update(|_, cx| lib::installed(cx, Kind::Plugin));

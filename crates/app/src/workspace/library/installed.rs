@@ -11,14 +11,15 @@ use trunkr_account::mcp_sign_in::ITSELF;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Installed, Item, Kind};
 use trunkr_core::library_scope::Scope;
-use trunkr_core::mcp_library::{Entry, Server, update_of};
+use trunkr_core::mcp_library::{Entry, Run, Server, update_of};
 use trunkr_core::mcp_probe::Verdict;
 use trunkr_ui::{
-    Button, ButtonVariant, Checkbox, HoverLook, MenuFamily, MenuItem, Pressed, Size, Switch,
+    Button, ButtonVariant, Checkbox, HoverLook, MenuFamily, MenuItem, Pressed, Size, Switch, Tip,
     cut_text, hovering, hsla, info_tip, open_menu,
 };
 
 use super::catalog::Offer;
+use super::marked::{drawn, look, row_tag};
 use super::scope::{Place, here, narrower};
 use super::{
     LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, quiet_icon, server_of,
@@ -26,6 +27,7 @@ use super::{
 };
 use crate::agent_files::{self, Holds, Seen};
 use crate::config::setting;
+use crate::helpers;
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
@@ -37,7 +39,7 @@ use crate::workspace::sidebar::{ROW, swap};
 const ROW_HEIGHT: f32 = 52.0;
 const TILE: f32 = 32.0;
 /// What a search shows of the lists under what is installed.
-const FOUND: usize = 9;
+pub(super) const FOUND: usize = 9;
 /// What an empty Library offers to begin with: each works at once or after a sign-in, and
 /// together they show what a server, a skill and a plugin are.
 const FIRST_SERVERS: [&str; 3] = ["playwright", "context7", "github"];
@@ -164,6 +166,11 @@ impl Mine {
 
 impl LibraryPage {
     pub(super) fn state_of(&self, server: &Server, cx: &App) -> State {
+        // Without Trunkr's helper none of these starts, whatever an older test said.
+        let helped = matches!(server.run, Run::Program { .. }) || server.signed_in;
+        if let Some(lost) = self.lost.as_ref().filter(|_| server.on && helped) {
+            return State::bad(lost.to_string(), None);
+        }
         let test = cx.try_global::<McpTests>().and_then(|tests| tests.of(&server.id));
         let missing = cx.try_global::<McpCatalog>().map_or(&[][..], |state| &state.missing);
         let about = listed_server(server, cx).map(|entry| entry.description.as_str());
@@ -234,16 +241,23 @@ impl LibraryPage {
         let skills = self.item_rows(Kind::Skill, &query, cx);
         let plugins = self.item_rows(Kind::Plugin, &query, cx);
         let none = servers.is_empty() && skills.is_empty() && plugins.is_empty();
+        let has_servers = !servers.is_empty();
         let mut page = div();
         let mut first = true;
-        for (title, rows) in [("Servers", servers), ("Skills", skills), ("Plugins", plugins)] {
+        for (part, rows) in
+            [(Part::Servers, servers), (Part::Skills, skills), (Part::Plugins, plugins)]
+        {
             if rows.is_empty() {
                 continue;
             }
             let rows = rows.into_iter();
             let rows = rows.map(|row| self.row(row, &places, project.as_ref(), t, cx)).collect();
-            let title = heading(title, t).when(first, |d| d.pt(px(tokens::SPACE_XS)));
+            let title = heading(part.label(), t).when(first, |d| d.pt(px(tokens::SPACE_XS)));
             page = page.child(title).child(group(rows, t));
+            // What an agent lacks of the servers stands under them.
+            if part == Part::Servers && project.is_none() && query.is_empty() {
+                page = page.children(self.render_files(t, cx));
+            }
             first = false;
         }
         if let Some(project) = project.as_ref().filter(|_| query.is_empty()) {
@@ -252,10 +266,8 @@ impl LibraryPage {
             return page.child(text.debug_selector(|| "library-project-note".into()));
         }
         if query.is_empty() {
-            return page
-                .children(self.render_files(t, cx))
-                .child(heading("Built in", t))
-                .child(group(vec![self.tools_row(t, cx)], t));
+            let page = page.when(!has_servers, |page| page.children(self.render_files(t, cx)));
+            return page.child(heading("Built in", t)).child(group(vec![self.tools_row(t, cx)], t));
         }
         // What it does not have, it may want.
         let offers = self.offers(FOUND, cx);
@@ -281,7 +293,7 @@ impl LibraryPage {
     ) -> AnyElement {
         let Row { mine, name, state, scope, on } = row;
         let key = key_of(&mine);
-        let tag = format!("lib-mine-{key}");
+        let tag = row_tag(&mine);
         let button = |what: &str, label: &'static str| {
             Button::new(SharedString::from(format!("lib-{what}-{key}")), label)
         };
@@ -382,9 +394,10 @@ impl LibraryPage {
             .child(text)
             .child(swap(room, rest, acts))
             .children(wants)
-            .children(switch);
-        hovering(SharedString::from(tag), line, HoverLook::bg(t.bg_elev, over(t)))
-            .into_any_element()
+            .children(switch)
+            .children(self.into_view(&tag, cx));
+        let lit = self.is_lit(&tag);
+        hovering(SharedString::from(tag), drawn(line, lit, t), look(lit, t).2).into_any_element()
     }
 
     /// The button a row or an entry's details show for what is up with it.
@@ -478,6 +491,23 @@ impl LibraryPage {
     /// Trunkr's own tools: every agent has them, and Settings has their switch.
     fn tools_row(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let on = setting(cx, "agentTools", true);
+        let lost = self.lost.clone().filter(|_| on);
+        let what = |text: SharedString, color| {
+            div().truncate().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(color)).child(text)
+        };
+        let what = match lost.clone() {
+            Some(lost) => {
+                let line = what(lost, t.warning).debug_selector(|| "lib-tools-lost".into());
+                Tip::new("lib-tools-line", helpers::WHY, line).into_any_element()
+            }
+            None => {
+                let line = "Trunkr's own: they name panes, open files and run commands you allow";
+                cut_text("lib-tools-line", line)
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_dim))
+                    .into_any_element()
+            }
+        };
         let open = |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             window.dispatch_action(Box::new(OpenToolsSettings), cx);
         };
@@ -497,21 +527,19 @@ impl LibraryPage {
                 div()
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Trunkr's tools"),
+                    .child("Agent tools"),
             )
-            .child(
-                cut_text("lib-tools-line", "Names panes, opens files, runs commands you allow")
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim)),
-            );
-        let line = line("lib-mine-tools")
-            .on_click(open)
-            .child(tile_with(TILE, t).child(icons::mark(16.0)))
-            .child(text)
-            .child(dim(if on { "On" } else { "Off" }, t).text_size(px(tokens::UI_FONT_XS)))
-            .child(tagged("lib-tools-settings", settings));
-        let look = HoverLook::bg(t.bg_elev, over(t));
-        hovering("lib-mine-tools", line, look).into_any_element()
+            .child(what);
+        let line =
+            line("lib-mine-tools")
+                .on_click(open)
+                .child(tile_with(TILE, t).child(icons::mark(16.0)))
+                .child(text)
+                .children(lost.is_none().then(|| {
+                    dim(if on { "On" } else { "Off" }, t).text_size(px(tokens::UI_FONT_XS))
+                }))
+                .child(tagged("lib-tools-settings", settings));
+        hovering("lib-mine-tools", line, HoverLook::bg(t.bg_elev, over(t))).into_any_element()
     }
 
     /// The agents here that read their servers from a file of their own and lack some: one line for
@@ -524,7 +552,9 @@ impl LibraryPage {
             .into_iter()
             .map(|file| {
                 let says = match &file.holds {
-                    _ if !file.allowed => format!("{} does not have these servers yet", file.name),
+                    _ if !file.allowed => {
+                        format!("{} does not have these MCP servers yet", file.name)
+                    }
                     Holds::Unread(why) => why.clone(),
                     _ => format!("{} is not up to date", file.shown),
                 };
@@ -589,13 +619,13 @@ impl LibraryPage {
                     .child("Nothing installed yet"),
             )
             .child(dim("Pick one, click Install, and the next agent you start has it.", t));
-        let servers = Button::new("lib-browse-servers", "Browse servers")
+        let servers = Button::new("lib-browse-servers", "Browse MCP servers")
             .variant(ButtonVariant::Primary)
-            .on_press(cx.listener(|page, _, _, cx| page.go(Part::Servers, cx)));
+            .on_press(cx.listener(|page, _, window, cx| page.turn_to(Part::Servers, window, cx)));
         let import = (self.elsewhere > 0).then(|| {
             let label = match self.elsewhere {
-                1 => "Import 1 server\u{2026}".to_owned(),
-                n => format!("Import {n} servers\u{2026}"),
+                1 => "Import 1 MCP server\u{2026}".to_owned(),
+                n => format!("Import {n} MCP servers\u{2026}"),
             };
             let import = Button::new("lib-import-found", label);
             tagged(
@@ -622,25 +652,27 @@ impl LibraryPage {
         let kinds = [
             (
                 Part::Servers,
+                "servers",
                 icons::PLUG,
                 "Connect your agents to an app or to data: GitHub, a browser, a database.",
             ),
             (
                 Part::Skills,
+                "skills",
                 icons::NOTE,
                 "Teach Claude Code to do one kind of work well: a PDF, a web page, a review.",
             ),
             (
                 Part::Plugins,
+                "plugins",
                 icons::PIECE,
-                "Several things for Claude Code at once: commands, skills and servers.",
+                "Several things for Claude Code at once: commands, skills and MCP servers.",
             ),
         ];
         // Three side by side, the count alone where its words have no room, else one under the other.
         let (narrow, short) = (width < 560.0, width < 780.0);
-        let kinds = kinds.map(|(part, glyph, about)| {
-            let label = part.label();
-            let tag = format!("lib-kind-{}", label.to_lowercase());
+        let kinds = kinds.map(|(part, tag, glyph, about)| {
+            let (label, tag) = (part.label(), format!("lib-kind-{tag}"));
             let count = self.matching(part, cx).len();
             let count = match short && !narrow {
                 true => count.to_string(),
@@ -659,7 +691,9 @@ impl LibraryPage {
                 .p(px(tokens::SPACE_LG))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                 .cursor_pointer()
-                .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| page.go(part, cx)))
+                .on_click(cx.listener(move |page, _: &ClickEvent, window, cx| {
+                    page.turn_to(part, window, cx)
+                }))
                 .child(
                     div()
                         .flex()
@@ -703,7 +737,7 @@ pub(super) const FILE_TIP: &str = "It reads servers only from this file of its o
                                    ones that left. Your own entries stay as they are.";
 
 /// The entries an empty Library offers, where the lists have them.
-fn first_offers(cx: &App) -> Vec<Offer> {
+pub(super) fn first_offers(cx: &App) -> Vec<Offer> {
     let catalog = cx.try_global::<McpCatalog>();
     let entry = |id: &str| -> Option<Entry> {
         catalog?.catalog.entries.iter().find(|entry| entry.id == id).cloned()
