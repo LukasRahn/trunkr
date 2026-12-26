@@ -413,8 +413,8 @@ impl ChromeTheme {
         self.text.mix(Rgba::hexa(0, 0.0), 0.22)
     }
 
-    /// The ground and the letter of an entry's tile: one of a few quiet colours, always the same for the
-    /// same name, so a list of them is told apart at a glance.
+    /// The ground and the letter of an entry's tile: one of a few quiet colours, always the same
+    /// for the same name, so a list of them is told apart at a glance.
     pub fn tile(&self, name: &str) -> (Rgba, Rgba) {
         const HUES: [u32; 8] =
             [0x5b8def, 0x3fa7a0, 0x6aa84f, 0xb58b2e, 0xd0743c, 0xc8607e, 0x9a6fd0, 0x5f87a8];

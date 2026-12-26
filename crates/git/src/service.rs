@@ -174,8 +174,8 @@ pub struct RepoAt {
 pub(crate) const THERE: &str = "ssh:";
 
 impl RepoAt {
-    /// The file a git that writes the index makes first, for [`Call::lock`]. `None` on a server: its git
-    /// is asked to end, and takes it away itself.
+    /// The file a git that writes the index makes first, for [`Call::lock`]. `None` on a server:
+    /// its git is asked to end, and takes it away itself.
     pub(crate) fn index_lock(&self) -> Option<PathBuf> {
         (self.disk == Disk::Here).then(|| self.git_dir.join("index.lock"))
     }
@@ -325,8 +325,9 @@ impl Git {
         Git::make(run, Disk::Here, trust)
     }
 
-    /// The git of the server SSH profile `profile` names, over a [`Run`] that reaches it. `trust` is that
-    /// server's view of the list ([`crate::trust::ServerTrust::on`]). Nothing here looks at this disk.
+    /// The git of the server SSH profile `profile` names, over a [`Run`] that reaches it. `trust`
+    /// is that server's view of the list ([`crate::trust::ServerTrust::on`]). Nothing here looks at
+    /// this disk.
     pub fn on_server(run: Run, trust: TrustStore, profile: &str) -> Git {
         Git::make(run, Disk::Server(profile.into()), Arc::new(Mutex::new(trust)))
     }

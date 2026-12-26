@@ -476,8 +476,8 @@ impl Holders {
     }
 
     /// Starts `spec`, which runs on `account` (`Err`: why it runs without it), in a new holder for
-    /// leaf `leaf` (`layout::leaf_id`) and attaches to it. One that cannot be attached to or named in the
-    /// registry is ended again.
+    /// leaf `leaf` (`layout::leaf_id`) and attaches to it. One that cannot be attached to or named
+    /// in the registry is ended again.
     pub fn spawn(
         self: &Arc<Self>,
         leaf: &str,
@@ -925,9 +925,10 @@ fn tools_folder(sock_dir: &Path, dir: &Path, short: Option<&Path>, name: &str) -
 }
 
 /// "Delete my data" (#806) and every other uninstall (`--end-kept-terminals`), once the app was
-/// found not running: every holder data folder `dir`'s registry names ends, its program with it. Nothing of the data folder is deleted here: its own
-/// delete follows no link and tries again while the holders' copies are let go (`uninstall`).
-/// The sockets' folder outside it goes here (#1164), which that delete does not reach.
+/// found not running: every holder data folder `dir`'s registry names ends, its program with it.
+/// Nothing of the data folder is deleted here: its own delete follows no link and tries again while
+/// the holders' copies are let go (`uninstall`). The sockets' folder outside it goes here (#1164),
+/// which that delete does not reach.
 pub fn end_for_uninstall(dir: &Path) {
     end_and_sweep(dir, launch::short_root().as_deref());
 }

@@ -126,7 +126,8 @@ type RouteCheck = Box<dyn Fn(&Route, &Path, &[String])>;
 type HealAccounts = Box<dyn Fn(&Config)>;
 /// What the launcher takes from this machine (tests hand in their own).
 struct Machine {
-    /// The app's folder in the home folder and this app's instance key: where the panes' prompt queues are.
+    /// The app's folder in the home folder and this app's instance key: where the panes' prompt
+    /// queues are.
     queues: Option<(PathBuf, String)>,
     home: PathBuf,
     /// A run with a home of its own ([`home_env`]): its panes' programs find that one. Said here

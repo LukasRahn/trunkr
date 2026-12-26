@@ -281,8 +281,8 @@ fn read(id: &str, text: &str, warnings: &mut Vec<Problem>) -> Result<ThemeFile, 
 }
 
 /// Refuses a `style` fill (#997) the window's text could not be read on, as [`legible`] does
-/// for the colours: the title bar, the sidebar, the tabs, the pane headers and the ground, each colour of a
-/// gradient on its own, a see-through one over the colour it lies on.
+/// for the colours: the title bar, the sidebar, the tabs, the pane headers and the ground, each
+/// colour of a gradient on its own, a see-through one over the colour it lies on.
 fn legible_fills(c: &ChromeTheme, style: &crate::theme_style::Style) -> Result<(), Problem> {
     use crate::theme_style::Fill;
     let (tab, active_tab) = (style.tab.map(Fill::Colour), style.active_tab.map(Fill::Colour));

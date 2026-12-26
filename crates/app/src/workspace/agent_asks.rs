@@ -3489,9 +3489,10 @@ impl Workspace {
     /// The user sent pane `id` a prompt of their own (#778): if it is an agent's helper, that
     /// agent's next message to it asks on a card first, and what it still has in the helper's
     /// queue is taken back: the Stop hook would deliver it after theirs, with no card.
-    // shortcut: only an Enter in the pane marks it, not a prompt from the list or its queue; mark there too once the user gives helpers their tasks that way. A
-    // helper whose Claude was killed without its end hook stays one, so a `claude "task"` typed
-    // at the shell there is no prompt of their own.
+    // shortcut: only an Enter in the pane marks it, not a prompt from the list or its queue; mark
+    // there too once the user gives helpers their tasks that way. A helper whose Claude was killed
+    // without its end hook stays one, so a `claude "task"` typed at the shell there is no prompt of
+    // their own.
     pub(super) fn prompted_in_started(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(s) = self.started.get_mut(&id) else { return };
         s.asks_first = true;
@@ -4399,7 +4400,8 @@ pub(super) mod tests {
         setup_with(cx, data, 1, None)
     }
 
-    /// One tab: panes 1 to `count`, whose shells never started. With `root`, the tab is workspace `w1` on that folder.
+    /// One tab: panes 1 to `count`, whose shells never started. With `root`, the tab is workspace
+    /// `w1` on that folder.
     pub(in crate::workspace) fn setup_with<'a>(
         cx: &'a mut TestAppContext,
         data: &Path,

@@ -8,7 +8,8 @@ use trunkr_core::chrome::{
     tokens::{self, Shadow},
 };
 
-/// The active chrome theme. Set by `trunkr_ui::init`; the theme switch (#8) replaces it ([`set_chrome`]).
+/// The active chrome theme. Set by `trunkr_ui::init`; the theme switch (#8) replaces it
+/// ([`set_chrome`]).
 pub struct Chrome(pub ChromeTheme);
 
 impl Global for Chrome {}

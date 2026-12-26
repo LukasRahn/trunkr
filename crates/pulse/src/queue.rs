@@ -4,8 +4,8 @@
 //! One file per entry in a per-pane folder: this app appends and the hook (another process) pops,
 //! with no lock between them. Creating and deleting distinct files has no window in which an
 //! append is lost, as a read-modify-write of one list would have. The folder lives under the
-//! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo or Claude's
-//! config, so a queue survives an account switch.
+//! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo
+//! or Claude's config, so a queue survives an account switch.
 //!
 //! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
 //! `hook.test.mjs` runs it on files as this module writes them.

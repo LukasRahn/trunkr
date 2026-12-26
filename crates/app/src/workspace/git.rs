@@ -333,8 +333,8 @@ impl Workspace {
         self.refresh_panes(Some(pane), cx).detach();
     }
 
-    /// The shell of `pane` reported folder `dir`: git is asked there now. The pane's menu offers nothing
-    /// until git answered.
+    /// The shell of `pane` reported folder `dir`: git is asked there now. The pane's menu offers
+    /// nothing until git answered.
     pub(super) fn pane_reported_cwd(&mut self, pane: PaneId, dir: &Path, cx: &mut Context<Self>) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         // The report of an SSH pane's shell names no folder of this machine.

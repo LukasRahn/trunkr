@@ -178,8 +178,8 @@ fn read(git_dir: &Path) -> Option<Operation> {
 }
 
 /// [`read`] from git's own words, which are English on a server ([`SAID`]). The names of files stand
-/// behind a tab, and what else comes from the repository behind blanks, so no line of it reads as one of
-/// these.
+/// behind a tab, and what else comes from the repository behind blanks, so no line of it reads as
+/// one of these.
 fn said(status: &str) -> Option<Operation> {
     let line = |start: &str| status.lines().find_map(|line| line.strip_prefix(start));
     let found = |kind, id: &str, branch: Option<&str>, step| {
@@ -337,8 +337,8 @@ impl Git {
 }
 
 impl Git {
-    /// Whether the file `path` holds a conflict mark ([`first_mark`]). Yes too where a server's git took
-    /// too long to say.
+    /// Whether the file `path` holds a conflict mark ([`first_mark`]). Yes too where a server's git
+    /// took too long to say.
     fn has_marks(&self, at: &RepoAt, path: &str) -> Result<bool, String> {
         if at.disk == Disk::Here {
             return Ok(first_mark(&at.root, path).is_some());
