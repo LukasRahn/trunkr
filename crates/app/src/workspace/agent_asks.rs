@@ -6652,11 +6652,11 @@ pub(super) mod tests {
                 view.read(cx).projects.built[spot.0].checkouts[spot.1].branch.clone().unwrap()
             })
         };
-        let want = serde_json::json!({"name": "Shop", "folder": shop, "branch": branch((0, 1), cx),
-            "worktree_folder": fix});
+        let want = serde_json::json!({"name": "Shop", "folder": shop, "on_a_server": false,
+            "branch": branch((0, 1), cx), "worktree_folder": fix});
         assert_eq!(context(1, cx), want);
-        let want = serde_json::json!({"name": "Shop", "folder": shop, "branch": branch((0, 0), cx),
-            "worktree_folder": null});
+        let want = serde_json::json!({"name": "Shop", "folder": shop, "on_a_server": false,
+            "branch": branch((0, 0), cx), "worktree_folder": null});
         assert_eq!(context(2, cx), want);
 
         let switch = |folder: &str| {
