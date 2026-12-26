@@ -13,10 +13,10 @@
 //! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect.
 //!   WebKitGTK's policy decision does not say which frame navigates, so it lets through what either
 //!   rule allows and the top frame is judged again as its load starts, is redirected and commits
-//!   ([`guard_top_frame`]); a top-frame load that fails the check is stopped. Every other request
-//!   is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing nearer to this computer
-//!   than the page itself. A page without that list is no page. That list does not see what WebRTC
-//!   sends, so peer connections are off.
+//!   ([`guard_top_frame`]); a top-frame load that fails the check is stopped. Every other request,
+//!   a frame's document too, is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing
+//!   nearer to this computer than the page itself. A page without that list is no page. That list
+//!   does not see what WebRTC sends, so peer connections are off.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (its
 //! sandbox has to hold then: WebKit's bubblewrap one, which every context here switches on, #502),
@@ -272,7 +272,7 @@ fn rule_then_ready(
     let folder = folder.join("rules");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let at = CString::new(folder.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
-    let text = glib::Bytes::from_owned(webkit_rules());
+    let text = glib::Bytes::from_owned(webkit_rules(true));
     let data = Box::into_raw(Box::new((rules, guard)));
     // SAFETY: every pointer lives through the call; WebKit takes references of its own to the store
     // and the text, and gives `data` to `compiled`.

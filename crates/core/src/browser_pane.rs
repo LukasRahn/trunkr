@@ -529,12 +529,14 @@ fn is_sign_in(url: &str) -> bool {
 }
 
 /// [`request_allowed`] as the rule list both WebKits compile, for every kind of request but a
-/// document, which the guards of the top frame and of frames judge. An address is matched as
-/// WebKit writes it, so canonical. The language knows no `|`, no `{n}` and no `\d`.
+/// document, which the guards of the top frame and of frames judge. With `framed` a document in a
+/// frame is under it too: WebKitGTK does not tell a guard which frame goes somewhere. macOS does,
+/// and an older one does not know the word. An address is matched as WebKit writes it, so
+/// canonical. The language knows no `|`, no `{n}` and no `\d`.
 ///
 /// It is a little wider than [`reach`] in what it blocks (every IPv6 address that begins as one
 /// with an IPv4 address inside), never in what it lets through.
-pub fn webkit_rules() -> String {
+pub fn webkit_rules(framed: bool) -> String {
     const HERE: [&str; 3] = [
         "([^/:@]*\\.)?localhost",
         "127\\.[0-9]+\\.[0-9]+\\.[0-9]+",
@@ -576,10 +578,13 @@ pub fn webkit_rules() -> String {
     };
     let to_here = HERE.iter().chain(&INSIDE_V6).map(|host| block(asked(host), &here));
     let to_network = NETWORK.iter().map(|host| block(asked(host), &near));
-    let documents = json!({
+    let mut documents = json!({
         "trigger": {"url-filter": ".*", "resource-type": ["document"]},
         "action": {"type": "ignore-previous-rules"},
     });
+    if framed {
+        documents["trigger"]["load-context"] = json!(["top-frame"]);
+    }
     Value::Array(to_here.chain(to_network).chain([documents]).collect()).to_string()
 }
 
@@ -1687,7 +1692,7 @@ mod tests {
     /// kind and everything public.
     #[test]
     fn the_webkit_rules_agree_with_the_guard() {
-        let rules: Vec<Value> = serde_json::from_str(&webkit_rules()).unwrap();
+        let rules: Vec<Value> = serde_json::from_str(&webkit_rules(true)).unwrap();
         let blocked = |top: &str, to: &str| {
             let text = |v: &Value| v.as_str().unwrap().to_owned();
             rules.iter().any(|rule| {
@@ -1729,6 +1734,9 @@ mod tests {
         let last = rules.last().unwrap();
         assert_eq!(last["action"]["type"], "ignore-previous-rules");
         assert_eq!(last["trigger"]["resource-type"], json!(["document"]));
+        // The page itself may go back to where the pane has been; what it frames may not.
+        assert_eq!(last["trigger"]["load-context"], json!(["top-frame"]));
+        assert!(!webkit_rules(false).contains("load-context"), "an older macOS takes no such list");
         assert!(matches(last["trigger"]["url-filter"].as_str().unwrap(), "http://nas/"));
     }
 

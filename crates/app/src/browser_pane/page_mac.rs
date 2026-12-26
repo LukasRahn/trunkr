@@ -689,7 +689,7 @@ fn rule_then_ready(
     unsafe {
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
             Some(&NSString::from_str(RULES)),
-            Some(&NSString::from_str(&webkit_rules())),
+            Some(&NSString::from_str(&webkit_rules(false))),
             Some(&done),
         );
     }
