@@ -138,7 +138,8 @@ fn type_in(view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         let doc = view.read(cx).files.clone().unwrap().read(cx).doc_for_test();
         doc.update(cx, |doc, cx| doc.type_text(text, cx));
-        window.focus(&doc.read(cx).focus(), cx);
+        let focus = doc.read(cx).focus(cx);
+        window.focus(&focus, cx);
     });
     draw(cx);
 }

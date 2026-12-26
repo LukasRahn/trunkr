@@ -246,6 +246,14 @@ fn read_config_hosts() -> Vec<String> {
 }
 
 /// A file's time as the table shows it: local, to the minute.
+/// What a delete of `entries` cannot take back.
+fn delete_says(entries: impl IntoIterator<Item = Entry>) -> &'static str {
+    match entries.into_iter().any(|e| e.kind == Kind::Dir) {
+        true => "Folders go with everything in them. This can’t be undone.",
+        false => "This can’t be undone.",
+    }
+}
+
 fn time_text(ms: Option<f64>) -> String {
     let Some(ms) = ms.filter(|m| m.is_finite()) else { return String::new() };
     match chrono::Local.timestamp_millis_opt(ms as i64).single() {
@@ -847,7 +855,8 @@ impl Column {
         };
         let (this, at) = (cx.weak_entity(), self.at());
         let title = format!("Delete {what}?");
-        let body = "Folders go with everything in them. This can’t be undone.";
+        let selected = self.rows.iter().filter(|e| self.sel.selected.contains(&e.name));
+        let body = delete_says(selected.cloned());
         confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |this, cx| {

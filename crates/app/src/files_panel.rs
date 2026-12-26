@@ -31,13 +31,13 @@ use trunkr_core::sftp::{posix_join, visible_name};
 use trunkr_core::workspace_files::{FileError, FileList, FileText, files_root, safe_resolve};
 use trunkr_sftp::{Files, Fs};
 use trunkr_ui::{
-    Button, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
-    Problem, PromptOptions, ScrollArea, Size, Tip, chrome, confirm, cut_text, flash_refused, hsla,
-    open_dialog, open_menu, prompt,
+    Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, Problem, PromptOptions,
+    ScrollArea, Size, Tip, chrome, confirm, cut_text, flash_refused, hsla, open_dropdown,
+    open_menu, prompt,
 };
 
 use crate::config::AppConfig;
-use crate::editor_dialogs::{ask_discard, unreadable};
+use crate::editor_dialogs::{Leave, ask_save, unreadable};
 use crate::git_panel::{Help, Off, PATIENCE, middle, off_line, running};
 use crate::icons;
 use crate::servers::{self, Link, Reached, Servers};
@@ -320,13 +320,13 @@ fn moved(open: &str, from: &str, to: &str) -> Option<String> {
     open.strip_prefix(from).filter(|rest| rest.starts_with('/')).map(|rest| format!("{to}{rest}"))
 }
 
-/// The unsaved-changes question when a workspace switch would close the file.
-#[derive(Clone, Copy)]
-enum Leave {
-    Discard,
-    Stay,
-    Save,
+/// A file as it is asked about: by its name, as the head over it shows it.
+fn file_name(path: &str) -> String {
+    visible_name(path.rsplit('/').next().unwrap_or(path))
 }
+
+/// What a row of a menu does with the entry it is about.
+type Op = fn(&mut FilesPanel, String, &mut Window, &mut Context<FilesPanel>);
 
 /// What a poll reads off the UI thread: the open folders, and the open file if it changed.
 struct Look {
@@ -419,6 +419,12 @@ impl FilesPanel {
             DocOut::Rename => {
                 if let Some(path) = this.doc.read(cx).path().map(str::to_owned) {
                     this.rename_entry(path, window, cx);
+                }
+            }
+            DocOut::Menu(at) => {
+                if let Some(path) = this.doc.read(cx).path().map(str::to_owned) {
+                    let items = this.entry_items(path, false, cx);
+                    open_dropdown(window, cx, MenuFamily::Context, *at, items);
                 }
             }
             DocOut::Close => this.ask_close(window, cx),
@@ -595,8 +601,56 @@ impl FilesPanel {
         }
     }
 
+    /// Runs `then` once the open file's unsaved changes are out of the way: at once without any,
+    /// else after the question; not at all where the user stays, or a save does not go through.
+    fn leave_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(path) = self.unsaved(cx) else { return then(self, window, cx) };
+        let (this, asked) = (cx.weak_entity(), self.root.clone());
+        ask_save(&file_name(&path), window, cx, move |choice, window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                // The panel moved on under the question (#890): it was about another folder's file.
+                if this.root == asked {
+                    this.left_file(choice, window, cx, then);
+                }
+            });
+        });
+    }
+
+    /// The question of [`leave_file`](Self::leave_file) was answered.
+    fn left_file(
+        &mut self,
+        choice: Leave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        match choice {
+            Leave::Stay => {}
+            Leave::DontSave => {
+                self.doc.update(cx, |doc, cx| doc.drop_changes(cx));
+                then(self, window, cx);
+            }
+            Leave::Save => {
+                let (this, asked) = (cx.weak_entity(), self.root.clone());
+                let then = move |window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.root == asked {
+                            then(this, window, cx);
+                        }
+                    });
+                };
+                self.doc.update(cx, |doc, cx| doc.save_then(window, cx, then));
+            }
+        }
+    }
+
     /// Moves to another workspace (or none). Unsaved changes in the open file are asked about
-    /// first (`setWorkspace`): Save, Discard, or stay where it is.
+    /// first (`setWorkspace`).
     fn switch(
         &mut self,
         workspace: Option<String>,
@@ -622,41 +676,24 @@ impl FilesPanel {
             crate::workspace::say(window, cx, Message::failed("Files", said));
             return self.commit(workspace, name, root, home, cx);
         }
-        let mut opts = DialogOptions::new(
-            "Unsaved changes",
-            vec![
-                Choice::new("Discard", ChoiceKind::Danger, Leave::Discard),
-                Choice::new("Cancel", ChoiceKind::Normal, Leave::Stay),
-                Choice::new("Save", ChoiceKind::Primary, Leave::Save),
-            ],
-        );
-        opts.body = Some(format!("Save changes to “{dirty}” before switching?").into());
-        opts.dismiss = 1;
-        opts.focus = 2;
         let this = cx.weak_entity();
-        open_dialog(window, cx, opts, move |choice, window, cx| {
+        ask_save(&file_name(&dirty), window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 // Another switch came while this dialog was up (two dialogs stack): that one
                 // decides; this one's workspace, root and name are out of date.
                 if this.switch_gen != generation {
                     return;
                 }
-                match choice {
-                    Leave::Stay => this.declined = Some(workspace),
-                    Leave::Discard => this.commit(workspace, name, root, home, cx),
-                    Leave::Save => {
-                        let panel = cx.weak_entity();
-                        let then = move |_: &mut Window, cx: &mut App| {
-                            let _ = panel.update(cx, |this, cx| {
-                                // Another switch came while it saved: that one decides.
-                                if this.switch_gen == generation {
-                                    this.commit(workspace, name, root, home, cx);
-                                }
-                            });
-                        };
-                        this.doc.update(cx, |doc, cx| doc.save_then(window, cx, then));
-                    }
+                if choice == Leave::Stay {
+                    this.declined = Some(workspace);
+                    return;
                 }
+                this.left_file(choice, window, cx, move |this, _, cx| {
+                    // Another switch came while it saved: that one decides.
+                    if this.switch_gen == generation {
+                        this.commit(workspace, name, root, home, cx);
+                    }
+                });
             });
         });
     }
@@ -832,13 +869,7 @@ impl FilesPanel {
             }
             return self.report(true, cx);
         }
-        if let Some(path) = self.unsaved(cx) {
-            let this = cx.weak_entity();
-            return ask_discard(&visible_name(&path), window, cx, move |window, cx| {
-                let _ = this.update(cx, |this, cx| this.load(rel, at, window, cx));
-            });
-        }
-        self.load(rel, at, window, cx);
+        self.leave_file(window, cx, move |this, window, cx| this.load(rel, at, window, cx));
     }
 
     fn load(&mut self, rel: String, at: Option<Spot>, window: &mut Window, cx: &mut Context<Self>) {
@@ -887,9 +918,8 @@ impl FilesPanel {
     }
 
     /// A file a pane's output pointed at (#848), `rel` from the root and found to be a file there:
-    /// its row shown, the file open, the caret on its line, the keyboard on the document, never in
-    /// the text (keys meant for the terminal must not edit the file). Nothing when the panel is not
-    /// on workspace `id`: the switch to it was refused over an unsaved edit.
+    /// its row shown, the file open over the panes, the caret on its line. Nothing when the panel is
+    /// not on workspace `id`: the switch to it was refused over an unsaved edit.
     pub fn open_at(
         &mut self,
         id: &str,
@@ -992,11 +1022,7 @@ impl FilesPanel {
 
     /// ✕, Esc or the document row's ×: closes the file, asking first about unsaved changes.
     fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.unsaved(cx) else { return self.close_now(cx) };
-        let this = cx.weak_entity();
-        ask_discard(&visible_name(&path), window, cx, move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.close_now(cx));
-        });
+        self.leave_file(window, cx, |this, _, cx| this.close_now(cx));
     }
 
     fn close_now(&mut self, cx: &mut Context<Self>) {
@@ -1026,42 +1052,56 @@ impl FilesPanel {
         if self.files().is_none() {
             return;
         }
-        type Op = fn(&mut FilesPanel, String, &mut Window, &mut Context<FilesPanel>);
-        let (this, shown) = (cx.weak_entity(), self.root.clone());
-        let act = |op: Op, arg: String| {
-            let (this, shown) = (this.clone(), shown.clone());
-            move |window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |this, cx| {
-                    // The panel moved on while the menu was open (#890): its rows were another
-                    // folder's.
-                    if this.root != shown {
-                        return this.failed(FOLDER_CHANGED, cx);
-                    }
-                    op(this, arg.clone(), window, cx)
-                });
-            }
+        // Inside a folder, or beside a file.
+        let base = match &row {
+            Some((path, true)) => path.clone(),
+            Some((path, false)) => parent_dir(path).to_owned(),
+            None => String::new(),
         };
-        let items = match row {
-            Some((path, dir)) => {
-                // Inside a folder, or beside a file.
-                let base = if dir { path.clone() } else { parent_dir(&path).to_owned() };
-                let remove: Op = if dir { Self::delete_folder } else { Self::delete_file };
-                vec![
-                    MenuItem::item("New file…", act(Self::new_file, base.clone())),
-                    MenuItem::item("New folder…", act(Self::new_folder, base)),
-                    MenuItem::Separator,
-                    MenuItem::item("Rename…", act(Self::rename_entry, path.clone())),
-                    MenuItem::item("Copy path", act(Self::copy_path, path.clone())),
-                    MenuItem::Separator,
-                    MenuItem::item("Delete\u{2026}", act(remove, path)).danger(),
-                ]
-            }
-            None => vec![
-                MenuItem::item("New file…", act(Self::new_file, String::new())),
-                MenuItem::item("New folder…", act(Self::new_folder, String::new())),
-            ],
-        };
+        let mut items = vec![
+            self.entry_item("New file…", Self::new_file, base.clone(), cx),
+            self.entry_item("New folder…", Self::new_folder, base, cx),
+        ];
+        if let Some((path, dir)) = row {
+            items.push(MenuItem::Separator);
+            items.extend(self.entry_items(path, dir, cx));
+        }
         open_menu(window, cx, MenuFamily::Context, at, items);
+    }
+
+    /// What can be done with the entry `path` itself: on its row, and over the file while it is open.
+    fn entry_items(&self, path: String, dir: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let mut items = vec![
+            self.entry_item("Rename…", Self::rename_entry, path.clone(), cx),
+            self.entry_item("Copy path", Self::copy_path, path.clone(), cx),
+        ];
+        if matches!(self.root, Some(Root::Here(_))) {
+            items.push(self.entry_item("Show in folder", Self::show_in_folder, path.clone(), cx));
+        }
+        let remove: Op = if dir { Self::delete_folder } else { Self::delete_file };
+        items.push(MenuItem::Separator);
+        items.push(self.entry_item("Delete…", remove, path, cx).danger());
+        items
+    }
+
+    fn entry_item(
+        &self,
+        says: &'static str,
+        op: Op,
+        path: String,
+        cx: &mut Context<Self>,
+    ) -> MenuItem {
+        let (this, shown) = (cx.weak_entity(), self.root.clone());
+        MenuItem::item(says, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                // The panel moved on while the menu was open (#890): its rows were another
+                // folder's.
+                if this.root != shown {
+                    return this.failed(FOLDER_CHANGED, cx);
+                }
+                op(this, path.clone(), window, cx)
+            });
+        })
     }
 
     fn new_file(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1212,6 +1252,13 @@ impl FilesPanel {
         cx.write_to_clipboard(ClipboardItem::new_string(root.path(&rel)));
     }
 
+    /// The entry in the system's own file manager, marked there.
+    fn show_in_folder(&mut self, rel: String, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root @ Root::Here(_)) = &self.root {
+            cx.reveal_path(Path::new(&root.path(&rel)));
+        }
+    }
+
     fn delete_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_delete(path, false, window, cx);
     }
@@ -1256,11 +1303,7 @@ impl FilesPanel {
     /// "Change folder": another folder in the system's dialog, for this workspace and session.
     /// Unsaved changes are asked about first: the open file may not be in the new folder.
     fn choose_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dirty) = self.unsaved(cx) else { return self.pick_root(window, cx) };
-        let this = cx.weak_entity();
-        ask_discard(&dirty, window, cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| this.pick_root(window, cx));
-        });
+        self.leave_file(window, cx, |this, window, cx| this.pick_root(window, cx));
     }
 
     fn pick_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1288,14 +1331,10 @@ impl FilesPanel {
     /// ⌂: back to the workspace's own folder.
     fn reset_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.clone() else { return };
-        let Some(dirty) = self.unsaved(cx) else { return self.reroot(&id, None, cx) };
-        let this = cx.weak_entity();
-        ask_discard(&dirty, window, cx, move |_, cx| {
-            let _ = this.update(cx, |this, cx| {
-                if this.workspace.as_deref() == Some(id.as_str()) {
-                    this.reroot(&id, None, cx);
-                }
-            });
+        self.leave_file(window, cx, move |this, _, cx| {
+            if this.workspace.as_deref() == Some(id.as_str()) {
+                this.reroot(&id, None, cx);
+            }
         });
     }
 
@@ -1497,7 +1536,7 @@ impl SideTabView for FilesPanel {
     }
 
     fn doc_focus(&self, cx: &App) -> FocusHandle {
-        self.doc.read(cx).focus()
+        self.doc.read(cx).focus(cx)
     }
 
     fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1778,6 +1817,43 @@ mod tests {
             panel.update(cx, |p, cx| p.set_context(&at("wb", "Beta"), window, cx))
         });
         cx.update(|_, cx| assert_eq!(panel.read(cx).name.as_deref(), Some("Beta")));
+    }
+
+    /// A file typed into and left for another: Save keeps the text and moves on, "Don't save"
+    /// leaves the disk alone and asks no second time, Cancel stays.
+    #[gpui::test]
+    fn a_changed_file_is_saved_or_dropped_before_the_next_one_opens(cx: &mut gpui::TestAppContext) {
+        let (panel, cx, dirs) = two_workspaces(cx);
+        let file = dirs[0].path().join("a.txt");
+        std::fs::write(dirs[0].path().join("b.txt"), "two\n").unwrap();
+        for (choice, on_disk, shown) in [
+            (Leave::Stay, "one\n", "a.txt"),
+            (Leave::DontSave, "one\n", "b.txt"),
+            (Leave::Save, "xone\n", "b.txt"),
+        ] {
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.close_now(cx);
+                    p.load("a.txt".into(), None, window, cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.doc.update(cx, |d, cx| d.type_text("x", cx));
+                    p.left_file(choice, window, cx, |p, window, cx| {
+                        p.open_file("b.txt".into(), window, cx)
+                    });
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk, "{choice:?}");
+            cx.update(|_, cx| {
+                let p = panel.read(cx);
+                assert_eq!(p.doc.read(cx).path(), Some(shown), "{choice:?}");
+                assert_eq!(p.unsaved(cx).is_some(), choice == Leave::Stay, "{choice:?}");
+            });
+        }
     }
 
     /// What quitting asks about: the open file, once it has unsaved changes.

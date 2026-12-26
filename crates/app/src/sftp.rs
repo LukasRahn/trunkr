@@ -477,31 +477,17 @@ impl SftpWindow {
         }
     }
 
-    /// The window's ×: with unsaved edits "Discard unsaved changes?" first, the window staying
-    /// until the answer.
+    /// The window's ×: unsaved edits are asked about first, the window staying until the answer.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let dirty = self.editor.as_ref().is_some_and(|e| e.read(cx).is_dirty());
-        if !dirty || self.closing {
-            return true;
-        }
+        let changed = self.editor.clone().filter(|e| e.read(cx).is_dirty());
+        let Some(editor) = changed.filter(|_| !self.closing) else { return true };
         let this = cx.weak_entity();
-        let body = "The open file has changes you haven\u{2019}t saved.";
-        trunkr_ui::confirm(
-            window,
-            cx,
-            "Discard unsaved changes?",
-            body,
-            "Discard",
-            "Keep editing",
-            {
-                move |discard, window, cx| {
-                    if discard {
-                        let _ = this.update(cx, |w, _| w.closing = true);
-                        window.remove_window();
-                    }
-                }
-            },
-        );
+        editor.update(cx, |e, cx| {
+            e.leave(window, cx, move |window, cx| {
+                let _ = this.update(cx, |w, _| w.closing = true);
+                window.remove_window();
+            })
+        });
         false
     }
 

@@ -1,10 +1,10 @@
-//! What the Files editor and the SFTP editor share: why a file did not open, and the two questions
-//! over a file being edited (unsaved changes, a newer version on disk), so a wording or behaviour
-//! fix lands in both.
+//! What every text open in the app shares (a file of Files, one of the SFTP browser, a memory note):
+//! why a file did not open, and the two questions over one being edited (unsaved changes, a newer
+//! version on disk), so a wording or behaviour fix lands in all.
 
 use gpui::{App, Window};
 use trunkr_core::workspace_files::Unreadable;
-use trunkr_ui::{Choice, ChoiceKind, DialogOptions, confirm, open_dialog};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
 
 /// Why a file did not open (`readErrorMessage`).
 pub fn unreadable(why: Unreadable) -> &'static str {
@@ -67,18 +67,30 @@ pub fn ask_over(
     open_dialog(window, cx, opts, then);
 }
 
-/// "Discard unsaved changes?" (`confirmDiscard`); `then` runs on Discard.
-pub fn ask_discard(
+/// What happens to the unsaved changes of a text that is about to go from the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    Save,
+    DontSave,
+    /// The text stays open, and what was to follow does not happen.
+    Stay,
+}
+
+/// The text `name` has unsaved changes and is about to go. Save is the main answer; Esc and a click
+/// beside the question stay.
+pub fn ask_save(
     name: &str,
     window: &mut Window,
     cx: &mut App,
-    then: impl FnOnce(&mut Window, &mut App) + 'static,
+    then: impl FnOnce(Leave, &mut Window, &mut App) + 'static,
 ) {
-    let title = "Discard unsaved changes?";
-    let body = format!("“{name}” has changes you haven’t saved.");
-    confirm(window, cx, title, body, "Discard", "Keep editing", move |yes, window, cx| {
-        if yes {
-            then(window, cx);
-        }
-    });
+    let choices = vec![
+        Choice::new("Don’t save", ChoiceKind::Normal, Leave::DontSave),
+        Choice::new("Cancel", ChoiceKind::Normal, Leave::Stay),
+        Choice::new("Save", ChoiceKind::Primary, Leave::Save),
+    ];
+    let mut opts = DialogOptions::new(format!("Save changes to “{name}”?"), choices);
+    opts.dismiss = 1;
+    opts.focus = 2;
+    open_dialog(window, cx, opts, then);
 }
