@@ -15,6 +15,7 @@ mod discard;
 mod drafts;
 mod graph;
 mod history;
+mod identity;
 mod marked;
 mod notes;
 mod operation;
@@ -96,7 +97,6 @@ const QUICK_MS: u64 = 3000;
 
 /// What git's side says of a job the user ended.
 const CANCELLED: &str = "Cancelled";
-const WHO_ARE_YOU: &str = "Set your git name and email first";
 
 const NOT_READ: &str = "Reading the changes. Try again";
 const AMEND_STOPPED: &str = "There is a new commit. Amend stopped";
@@ -1278,7 +1278,6 @@ impl GitPanel {
 /// Why something failed, with what helps where that is not said.
 fn explained(why: String) -> String {
     let help = match why.as_str() {
-        WHO_ARE_YOU => "git config --global user.name \"Your Name\", then user.email",
         SSH_SIGN_IN => "load the key with ssh-add, or connect once in a terminal",
         _ => return why,
     };

@@ -1489,6 +1489,62 @@ mod tests {
         assert!(cx.debug_bounds("menu-row-0").is_some(), "the menu beside the refresh");
     }
 
+    /// git, with `file` as the settings of its user, never this PC's.
+    fn with_global(file: &Path) -> trunkr_git::run::Run {
+        let file: &'static str = Box::leak(file.to_str().unwrap().to_owned().into_boxed_str());
+        Box::new(move |call| {
+            let own = [("GIT_CONFIG_GLOBAL", file), ("GIT_CONFIG_NOSYSTEM", "1")];
+            let env: Vec<_> = call.opts.env.iter().copied().chain(own).collect();
+            let opts = trunkr_git::run::Opts { env: env.leak(), ..*call.opts };
+            run_git(&Call { opts: &opts, ..*call })
+        })
+    }
+
+    /// A commit by somebody git does not know asks who that is, and is made once that is said. Until
+    /// then nothing is staged for it.
+    #[gpui::test]
+    fn a_commit_asks_who_commits_where_git_does_not_know(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        for key in ["user.name", "user.email"] {
+            git(shop, &["config", "--unset", key]);
+        }
+        let theirs = dir.path().join("gitconfig");
+        std::fs::write(&theirs, "[user]\n\tuseConfigOnly = true\n").unwrap();
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(shop);
+        cx.update(|cx| use_git(Git::new(with_global(&theirs), store), cx));
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        click("git-message", cx);
+        cx.simulate_input("Fix the cart");
+        draw(cx);
+        let commits = |cx: &mut VisualTestContext| {
+            click("button:git-commit", cx);
+            assert_eq!(question(cx).as_deref(), Some("Who commits?"));
+        };
+        commits(cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(question(cx), None);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"], "something is staged");
+
+        commits(cx);
+        cx.simulate_input("Ada L");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(question(cx).is_some(), "an email is missing");
+        // The keyboard is in the field that is wrong.
+        cx.simulate_input("ada@example.org");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(question(cx), None);
+        let last = git(shop, &["log", "-1", "--format=%an <%ae> %s"]);
+        assert_eq!(last, "Ada L <ada@example.org> Fix the cart");
+    }
+
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.
     #[gpui::test]
     fn a_branch_is_made_at_a_commit(cx: &mut TestAppContext) {
