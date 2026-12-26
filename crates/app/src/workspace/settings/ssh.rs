@@ -751,8 +751,18 @@ impl Render for ProfileForm {
                 this.more = !this.more;
                 cx.notify();
             }));
-        let fold = div().flex().ml(px(-8.0)).mb(px(12.0)).child(fold);
+        let below = if self.more { 12.0 } else { 4.0 };
+        let fold = div().flex().ml(px(-8.0)).mb(px(below)).child(fold);
         let key = self.identity_file.clone();
+        let key_note = div()
+            .debug_selector(|| "ssh-prof-key-note".into())
+            .flex()
+            .items_center()
+            .text_size(px(tokens::UI_FONT_XS))
+            .line_height(relative(1.5))
+            .text_color(hsla(t.text_faint))
+            .child("Private key, not the .pub file")
+            .child(info_tip("ssh-prof-key-info", "Leave empty for your default key or ssh-agent."));
         let key_name = key.as_deref().map(|k| k.rsplit(['\\', '/']).next().unwrap_or(k).to_owned());
         let key_row = div()
             .flex()
@@ -767,6 +777,7 @@ impl Render for ProfileForm {
                     div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text)).child(name)
                 })
             }))
+            .when(key.is_none(), |d| d.child(key_note))
             .when(key.is_some(), |d| {
                 let clear = IconButton::close("ssh-prof-key-clear", IconKind::Nav).on_press(
                     cx.listener(|this, _: &Pressed, _, cx| {
@@ -789,16 +800,6 @@ impl Render for ProfileForm {
                     .child("Key not on this device"),
             )
         });
-        let key_desc = div()
-            .debug_selector(|| "ssh-prof-key-note".into())
-            .mt(px(8.0))
-            .flex()
-            .items_center()
-            .text_size(px(tokens::UI_FONT_XS))
-            .line_height(relative(1.5))
-            .text_color(hsla(t.text_faint))
-            .child("Private key, not the .pub file")
-            .child(info_tip("ssh-prof-key-info", "Leave empty for your default key or ssh-agent."));
         let options_label = div()
             .flex()
             .items_center()
@@ -816,7 +817,7 @@ impl Render for ProfileForm {
             .child(labelled(
                 "Key file",
                 true,
-                div().flex().flex_col().child(key_row).children(key_gone).child(key_desc),
+                div().flex().flex_col().child(key_row).children(key_gone),
                 &t,
             ))
             .child(labelled("Run after connecting", true, self.init_command.clone(), &t))
@@ -827,11 +828,11 @@ impl Render for ProfileForm {
                     .child(div().mt(px(-4.0)).mb(px(4.0)).child(options_label))
                     .child(self.options.clone()),
             )
-            .child(div().mb(px(12.0)).child(check(
+            .child(div().mb(px(4.0)).child(check(
                 "ssh-prof-keepalive",
                 self.keep_alive,
                 "Keep terminals running (tmux)",
-                Some("Needs tmux on the server. Reconnects and reattaches after a network drop."),
+                Some("Needs tmux on the server. Reconnects after a network drop."),
                 |f, on| f.keep_alive = on,
             )));
         let line = "No secure storage: a password cannot be kept";
@@ -888,7 +889,8 @@ impl Render for FormError {
             .items_center()
             .gap(px(tokens::SPACE_SM))
             .min_h(px(tokens::CTL_H_SM))
-            .mt(px(4.0))
+            // Clear of a field the scroll cuts, in a low window.
+            .mt(px(12.0))
             .mb(px(tokens::SPACE_LG))
             .text_size(px(tokens::UI_FONT_SM))
             .child(div().flex_none().child(button));
