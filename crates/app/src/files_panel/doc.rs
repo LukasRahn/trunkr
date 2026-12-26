@@ -202,9 +202,11 @@ impl FileDoc {
     }
 
     /// The open file's folder is reached over `files` now: its server was connected again.
-    pub fn go_over(&mut self, files: Files) {
+    pub fn go_over(&mut self, files: Files, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
             open.files = files;
+            self.problem.clear();
+            cx.notify();
         }
     }
 

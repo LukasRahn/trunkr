@@ -20,6 +20,9 @@ use crate::fs::{Fs, is_inside, name_allowed, remove_tree};
 use crate::session::{Error, ErrorKind, Result};
 use crate::text::{NotOpened, Saved, read_text, stamp_of, write_text};
 
+/// Said of whatever the connection went away under: what ssh said last tells nobody more.
+const LOST: &str = "Connection lost";
+
 #[derive(Clone)]
 pub enum Files {
     /// A folder of this device.
@@ -63,7 +66,10 @@ impl Files {
     pub fn read(&self, rel: &str) -> std::result::Result<FileText, NotOpened> {
         match self {
             Files::Here(root) => here::read_file(root, rel).map_err(NotOpened::from),
-            Files::There { fs, root } => There::of(fs, root).read(rel),
+            Files::There { fs, root } => There::of(fs, root).read(rel).map_err(|no| {
+                let message = no.message.map(|why| if self.closed() { LOST.into() } else { why });
+                NotOpened { message, ..no }
+            }),
         }
     }
 
@@ -84,6 +90,7 @@ impl Files {
                 match write_text(there.fs, &path, content, eol, expect) {
                     Saved::Written(stamp) => Ok(stamp),
                     Saved::Conflict => Err(FileError::Conflict),
+                    Saved::Refused(_) if self.closed() => Err(FileError::Io(LOST.into())),
                     Saved::Refused(why) => Err(FileError::Io(why)),
                 }
             }
@@ -141,6 +148,7 @@ fn refused(e: Error) -> FileError {
         ErrorKind::Invalid => FileError::InvalidPath,
         ErrorKind::Exists => FileError::Exists,
         ErrorKind::NotFound => FileError::Gone,
+        ErrorKind::Disconnected => FileError::Io(LOST.into()),
         _ => FileError::Io(e.message),
     }
 }
@@ -288,8 +296,11 @@ mod tests {
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
         {
+            // cmd takes a `/` for an option.
+            let own = |path: &Path| path.to_str().unwrap().replace('/', "\\");
             let mut make = std::process::Command::new("cmd");
-            let out = make.args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+            make.args(["/C", "mklink", "/J", &own(link), &own(target)]);
+            let out = make.output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
     }

@@ -73,11 +73,15 @@ fn hand_out(fs: Result<Arc<RemoteFs>, String>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| Servers::fake_files("p1", fs, cx));
 }
 
-/// Where the window shows `text`, the last one painted.
+/// Where the window shows `text`, the last one painted. A longer one may be cut in the middle of it.
 fn at(text: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     draw(cx);
     cx.update(|window, _| {
-        window.painted_text().iter().rev().find(|line| line.text == text).map(|line| line.visible)
+        let is = |line: &str| {
+            let start = line.strip_suffix('\u{2026}').filter(|start| start.len() > 20);
+            line == text || start.is_some_and(|start| text.starts_with(start))
+        };
+        window.painted_text().iter().rev().find(|line| is(&line.text)).map(|line| line.visible)
     })
 }
 
@@ -215,7 +219,7 @@ fn entries_on_a_server_are_made_renamed_and_deleted(cx: &mut TestAppContext) {
     let (view, cx) = ssh_tab(app, cx);
     hand_out(Ok(fs), cx);
     link(Link::On, cx);
-    click("button:files-new", cx);
+    from_menu("a.txt", "New file\u{2026}", cx);
     cx.simulate_input("docs\\plan.md");
     draw(cx);
     shows(&["Use / between folders"], cx);
@@ -264,12 +268,14 @@ fn a_dropped_connection_keeps_what_was_typed(cx: &mut TestAppContext) {
     retry(cx);
     shows(&["Not up to date: Connecting to build-box\u{2026}", "notes.md"], cx);
     save(cx);
+    shows(&["Connection lost"], cx);
     assert_eq!(open(&view, cx), is("notes.md", "zero one\n", true));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
-    assert!(cx.debug_bounds("button:files-new").is_none(), "nothing can be made there now");
+    press("notes.md", MouseButton::Right, cx);
+    hides(&["New file\u{2026}"], cx);
     hand_out(Ok(second), cx);
     link(Link::On, cx);
-    hides(&["Not up to date: Connecting to build-box\u{2026}"], cx);
+    hides(&["Not up to date: Connecting to build-box\u{2026}", "Connection lost"], cx);
     save(cx);
     assert_eq!(open(&view, cx), is("notes.md", "zero one\n", false));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "zero one\n");

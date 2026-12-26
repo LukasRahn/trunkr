@@ -554,8 +554,10 @@ impl FilesPanel {
             Ok(fs) => {
                 self.reach = Reach::Open(fs);
                 self.reached = Some(cx.background_executor().now());
+                // What was lost with the last one works again.
+                self.problem.clear();
                 if let Some(files) = self.files() {
-                    self.doc.update(cx, |doc, _| doc.go_over(files));
+                    self.doc.update(cx, |doc, cx| doc.go_over(files, cx));
                 }
                 self.refresh(cx);
                 self.wait_to_say(cx);
