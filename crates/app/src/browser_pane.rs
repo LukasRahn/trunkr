@@ -2097,6 +2097,38 @@ mod tests {
         cx.update(|_, cx| assert!(host.read(cx).overlay.read(cx).menu_open(), "no Reload"));
     }
 
+    /// More copies and opens the address the bar shows, one that failed too. What works on a page
+    /// is not there without one.
+    #[gpui::test]
+    fn more_hands_on_the_address_that_failed(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let failed = "https://b.example/x";
+        let copies = |cx: &mut VisualTestContext| {
+            let rows =
+                pane.update(cx, |p, cx| p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0, picks()), cx));
+            let copy = rows.into_iter().find_map(|row| match row {
+                MenuItem::Item { label, on_select, .. } if label == "Copy address" => {
+                    Some(on_select)
+                }
+                _ => None,
+            });
+            cx.update(|window, cx| copy.expect("the row")(window, cx));
+            cx.read_from_clipboard().and_then(|copied| copied.text())
+        };
+        assert_eq!(copies(cx).as_deref(), Some("http://localhost:5173/"));
+        pane.update_in(cx, |p, window, cx| {
+            p.under_way = Some(failed.into());
+            p.failed(Why::Load(LoadError::Refused), window, cx);
+        });
+        assert_eq!(copies(cx).as_deref(), Some(failed));
+        // The first address of a pane fails.
+        pane.update(cx, |p, _| p.shown.url.clear());
+        assert_eq!(copies(cx).as_deref(), Some(failed));
+        let rows = ["Copy address", "Open in your browser", "-", "Search with"];
+        assert_eq!(more_in(&pane, 900.0, cx), rows);
+    }
+
     /// The zoom is the site's: it stays with its host and port, shows in the bar while the page is
     /// not whole, and is written to this device's settings.
     #[gpui::test]
@@ -2457,6 +2489,7 @@ mod tests {
             assert_eq!(p.title().as_deref(), Some("Port forwards"));
             assert!(!offers(p, cx), "a file is nothing the system browser is given");
             p.files = None;
+            p.asked = None;
             p.shown.url = "http://localhost:5173/".into();
             assert!(offers(p, cx));
         });

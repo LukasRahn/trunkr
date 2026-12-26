@@ -553,11 +553,10 @@ impl BrowserPane {
         groups.push(first);
         // A page that is gone has only those: Reload brings it back.
         if self.ready() {
-            let url = self.shown.url.clone();
-            if !url.is_empty() {
+            if !self.shown.url.is_empty() {
                 groups.push(self.view_items(&act, cx));
-                groups.push(self.page_items(&act, url));
             }
+            groups.push(self.page_items(&act));
             groups.push(self.browser_items(&act, cx));
         }
         let mut items = Vec::new();
@@ -586,17 +585,24 @@ impl BrowserPane {
         items
     }
 
-    /// What the user does with the page.
-    fn page_items(&self, act: MakeRow, url: String) -> Vec<MenuItem> {
-        let mut items = vec![act("Copy address", None, |p, window, cx| {
-            let url = p.shown.url.clone();
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-            trunkr_ui::flash(window, cx, "Copied");
-        })];
+    /// What the user does with the page, and with the address the bar shows: one that failed too.
+    fn page_items(&self, act: MakeRow) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+        let url = self.bar_url().to_owned();
+        if !url.is_empty() {
+            items.push(act("Copy address", None, |p, window, cx| {
+                let url = p.bar_url().to_owned();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                trunkr_ui::flash(window, cx, "Copied");
+            }));
+        }
         // Not for a file's page (#691): `open_link` hands over an http(s) address only.
-        if !url.starts_with("file:") {
+        if !url.is_empty() && !url.starts_with("file:") {
             let open = move |_: &mut Window, cx: &mut App| crate::pane::open_link(&url, cx);
             items.push(MenuItem::item("Open in your browser", open));
+        }
+        if self.shown.url.is_empty() {
+            return items;
         }
         let hard = Some(PageKey::HardReload);
         items.push(act("Hard reload", hard, |p, _, cx| p.hard_reload(cx)));
