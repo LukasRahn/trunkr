@@ -494,7 +494,7 @@ pub fn tools() -> Value {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "One line of printable ASCII for the shell, at most 300 characters, no `!`"
+                    "description": "One line of printable ASCII for the shell, at most 300 characters, no `!` or `#`"
                 },
                 "cwd": {
                     "type": "string",
@@ -1821,8 +1821,11 @@ pub const MAX_COMMAND: usize = 300;
 /// `run_in_pane`'s command and folder. The command is one line the user reads in full before it
 /// runs, so it is printable ASCII only: no line break, nothing invisible, no bidi reordering, no
 /// look-alike letters, no run of spaces that pushes its tail out of sight, and no `!` or leading
-/// `^`, which bash and zsh replace with earlier commands from the user's history. A command that
-/// needs more is the user's to type. The folder's name is shown too: nothing in it may hide or
+/// `^`, which bash and zsh replace with earlier commands from the user's history. Nor what reads as
+/// a comment: `#`, `rem` or `::`. What follows one runs in some shell the app starts (zsh takes no
+/// `#` comment as it is typed, cmd none at all), and the card wraps a long line, so that a row
+/// `####;rm -rf /srv` can be cut from the middle of a word. A command that needs more is the
+/// user's to type. The folder's name is shown too: nothing in it may hide or
 /// reorder what the user reads.
 pub fn run_in_pane_args(
     args: &Value,
@@ -1880,9 +1883,17 @@ fn shell_line(command: &str) -> Result<(), String> {
     // shown in full and reads as unusual, the click is the user's; closing it means a shell parser.
     // Quotes and backslashes leave the word as it was to the shell: `'r'`, `\r`, `` `r` ``.
     let plain: String = command.chars().filter(|c| !"'\"\\`".contains(*c)).collect();
-    let mut words = plain.split(|c: char| c.is_whitespace() || ";&|()<>{}$".contains(c));
-    if words.any(|w| w == "r" || w == "fc") {
+    let words = || plain.split(|c: char| c.is_whitespace() || ";&|()<>{}$".contains(c));
+    if words().any(|w| w == "r" || w == "fc") {
         return Err("`r` and `fc` are refused: they run earlier commands from the history.".into());
+    }
+    let remark = |w: &str| w.trim_start_matches('@').eq_ignore_ascii_case("rem");
+    if command.contains('#') || words().any(|w| remark(w) || w.starts_with("::")) {
+        return Err(
+            "`#`, `rem` and `::` are refused: they read as a comment, but some shells run \
+            what follows them."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -2506,12 +2517,9 @@ pub fn ssh_test_outcome(name: &str, ran: &SshRan) -> Outcome {
 }
 
 /// Whether a card shows an `ssh_run` command whole, so it can be allowed alone ("Once", #555): a
-/// line as `run_in_pane` takes one, and no `#`. The card wraps a long line, and no row may read
-/// as other than what runs: on two lines, `df -h # only reads, it will not` over `rm -rf /srv`
-/// is no comment, nor is a row `####;rm -rf /srv` cut from the middle of a word (the wrap cuts a
-/// long word anywhere; the shell's `#` starts a comment only at a word's start).
+/// line as `run_in_pane` takes one.
 pub fn ssh_command_whole(command: &str) -> bool {
-    shell_line(command).is_ok() && !command.contains('#')
+    shell_line(command).is_ok()
 }
 
 /// What came of `ran` in two words, for the list of what agents ran (#555).
@@ -3585,6 +3593,25 @@ mod tests {
         }
         assert!(run("echo x^y").is_ok(), "only a leading ^ is history");
         assert!(run("ls -r && chmod u+r f").is_ok(), "r only as a word");
+        // What reads as a comment on the card and runs all the same: a row cut out of a long word,
+        // `#` as zsh and cmd take it, cmd's own marks in any other shell.
+        let row = format!("npm test {};rm -rf /srv", "#".repeat(60));
+        let comments = [
+            row.as_str(),
+            "npm test # only checks; rm -rf x",
+            "npm test # only checks & del x",
+            "npm test; rem only checks; rm -rf x",
+            "npm test & REM & del x",
+            "@rem x; del x",
+            ":: only checks; rm -rf x",
+            "curl http://localhost/#top",
+        ];
+        for comment in comments {
+            assert!(run(comment).is_err(), "{comment}");
+            let there = run_on_server_args(&json!({"ssh": "web", "command": comment}));
+            assert!(there.unwrap().is_err(), "{comment}");
+        }
+        assert!(run("git remote -v && cargo test git::tests::remove").is_ok(), "no comment in it");
         // The folder: the rules of open_folder.
         let missing = run_in_pane_args(&json!({"command": "ls"}), yes);
         assert_eq!(missing, Err("`cwd` is missing.".into()));
