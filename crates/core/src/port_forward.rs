@@ -104,7 +104,7 @@ impl Kind {
     pub fn about(self) -> &'static str {
         match self {
             Kind::Local => "A port here reaches a host behind the server",
-            Kind::Remote => "A port on the server reaches this PC",
+            Kind::Remote => concat!("A port on the server reaches ", crate::here!()),
             Kind::Socks => "Browse as the server",
         }
     }
@@ -410,12 +410,14 @@ pub fn sentence(f: &PortForward, server: &str) -> String {
         // Another machine than this PC is reached as this PC sees it (#690: an agent's card says
         // so, not that it stays on this PC).
         (Kind::Remote, Some(host), _) if !names_itself(host) => format!(
-            "Port {} on {server} \u{2192} reaches {} as this PC sees it.",
+            "Port {} on {server} \u{2192} reaches {} as {} sees it.",
             f.port,
-            f.target()
+            f.target(),
+            crate::here!()
         ),
         (Kind::Remote, ..) => {
-            format!("Port {} on {server} \u{2192} reaches {} on this PC.", f.port, f.target())
+            let here = crate::here!();
+            format!("Port {} on {server} \u{2192} reaches {} on {here}.", f.port, f.target())
         }
         (Kind::Socks, ..) => {
             format!("Set a SOCKS proxy to localhost:{} \u{2192} browse as {server}.", f.port)
@@ -569,7 +571,7 @@ pub fn listens_at(f: &PortForward) -> String {
     match f.kind {
         Kind::Local => format!("it listens at localhost:{}", f.port),
         Kind::Remote => {
-            format!("it listens on port {} of the server, not on this computer", f.port)
+            format!("it listens on port {} of the server, not on {}", f.port, crate::here!())
         }
         Kind::Socks => format!("it is a SOCKS proxy at localhost:{}", f.port),
     }
@@ -1115,11 +1117,16 @@ mod tests {
         assert_eq!(sentence(&here, "prod"), want);
         let r = parse(&forward("remote", Some("localhost"))).unwrap();
         assert_eq!(summary(&r), "Server 8080 \u{2192} localhost:5432");
-        let want = "Port 8080 on prod \u{2192} reaches localhost:5432 on this PC.";
+        let want =
+            concat!("Port 8080 on prod \u{2192} reaches localhost:5432 on ", crate::here!(), ".");
         assert_eq!(sentence(&r, "prod"), want);
         // #690: a Remote target on another machine is reached as this PC sees it.
         let nas = parse(&forward("remote", Some("192.168.1.20"))).unwrap();
-        let want = "Port 8080 on prod \u{2192} reaches 192.168.1.20:5432 as this PC sees it.";
+        let want = concat!(
+            "Port 8080 on prod \u{2192} reaches 192.168.1.20:5432 as ",
+            crate::here!(),
+            " sees it."
+        );
         assert_eq!(sentence(&nas, "prod"), want);
         let s = parse(&forward("socks", None)).unwrap();
         assert_eq!(summary(&s), "SOCKS 8080");
@@ -1128,7 +1135,7 @@ mod tests {
         // #639: what an agent hears; only local and SOCKS listen on this computer, and no
         // target's host is named.
         assert_eq!(listens_at(&l), "it listens at localhost:8080");
-        let want = "it listens on port 8080 of the server, not on this computer";
+        let want = concat!("it listens on port 8080 of the server, not on ", crate::here!());
         assert_eq!(listens_at(&r), want);
         assert_eq!(listens_at(&s), "it is a SOCKS proxy at localhost:8080");
         assert!(![&l, &r, &s].iter().any(|f| listens_at(f).contains("5432")), "a target");

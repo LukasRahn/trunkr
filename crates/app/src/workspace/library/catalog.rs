@@ -122,7 +122,7 @@ impl Offer {
         let Offer::Server(entry) = self else { return None };
         let place = match entry.run {
             EntryRun::Url(_) => "Online",
-            EntryRun::Program { .. } => "Runs on this computer",
+            EntryRun::Program { .. } => concat!("Runs on ", trunkr_core::here!()),
         };
         let key = entry.inputs.iter().any(|input| input.secret && input.required);
         Some(if key { format!("{place} \u{b7} needs a key") } else { place.to_owned() })

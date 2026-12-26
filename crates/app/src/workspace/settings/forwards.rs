@@ -774,7 +774,10 @@ fn fields_row(d: &Draft, t: &ChromeTheme) -> Div {
     let server = col("SSH server", server).flex_none().w(px(150.0));
     let (first, last) = match d.kind {
         Kind::Local => (narrow(col("Local port", port)), wide(col("Target", target))),
-        Kind::Remote => (wide(col("Target on this PC", target)), narrow(col("Server port", port))),
+        Kind::Remote => (
+            wide(col(concat!("Target on ", trunkr_core::here!()), target)),
+            narrow(col("Server port", port)),
+        ),
         Kind::Socks => {
             let anywhere = div()
                 .h(px(tokens::CTL_H_SM))

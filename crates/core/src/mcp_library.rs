@@ -1322,7 +1322,7 @@ pub fn custom(name: &str, target: &str, env: &str) -> Result<(String, Planned), 
     }
     if is_address(target) {
         if !url_ok(target) {
-            return Err("An address is https, or http on this computer.".into());
+            return Err(concat!("An address is https, or http on ", crate::here!(), ".").into());
         }
         let secrets = header_lines(env)?;
         if is_sse(target) && !secrets.is_empty() {

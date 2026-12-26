@@ -79,7 +79,7 @@ impl Git {
             return Err(why.into());
         }
         if is_network_path(into) {
-            return Err("Choose a folder on this PC".into());
+            return Err(concat!("Choose a folder on ", trunkr_core::here!()).into());
         }
         // git reads the settings of a repository around it.
         if preflight::check(Path::new(into)).is_err() {
@@ -220,7 +220,7 @@ mod tests {
             assert!(git.clone_repo(address, into, name, &Watch::default()).is_err(), "{name}");
         }
         let share = git.clone_repo(address, "//server/share", "x", &Watch::default());
-        assert_eq!(share, Err("Choose a folder on this PC".into()));
+        assert_eq!(share, Err(concat!("Choose a folder on ", trunkr_core::here!()).into()));
     }
 
     #[test]

@@ -408,7 +408,7 @@ impl LibraryPage {
             at: server.at,
             about,
             kind: if program {
-                "Server \u{b7} runs on this computer"
+                concat!("Server \u{b7} runs on ", trunkr_core::here!())
             } else {
                 "Server \u{b7} online"
             },

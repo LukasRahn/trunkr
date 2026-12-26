@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// The heading over the servers that listen here.
+const ON_THIS_PC: &str = if cfg!(windows) {
+    "ON THIS PC"
+} else if cfg!(target_os = "macos") {
+    "ON THIS MAC"
+} else {
+    "ON THIS COMPUTER"
+};
+
 /// The widest a row gets.
 const ROWS_WIDTH: f32 = 640.0;
 /// The longest search text a button shows, in characters.
@@ -39,7 +48,7 @@ impl Rows {
 fn heading(list: &[Row], at: usize) -> Option<&'static str> {
     let server = |row: &Row| matches!(row.kind, RowKind::Server(_));
     let begins = at == 0 || server(&list[at]) != server(&list[at - 1]);
-    begins.then(|| if server(&list[at]) { "ON THIS PC" } else { "RECENT" })
+    begins.then(|| if server(&list[at]) { ON_THIS_PC } else { "RECENT" })
 }
 
 /// A row's text and the faint one at its end.
@@ -449,7 +458,7 @@ mod tests {
         let page = |url: &str| Row { kind: RowKind::Page, title: String::new(), url: url.into() };
         let list = vec![Row::server(3000), Row::server(5173), page("https://a.example/")];
         let headings: Vec<_> = (0..3).map(|ix| heading(&list, ix)).collect();
-        assert_eq!(headings, [Some("ON THIS PC"), None, Some("RECENT")]);
+        assert_eq!(headings, [Some(ON_THIS_PC), None, Some("RECENT")]);
         let rows = Rows { list, at: Some(2), refusal: None, start: true };
         assert_eq!([0, 1, 2].map(|at| rows.drawn_at(at)), [1, 2, 4]);
         let typed = Rows { refusal: Some("Not an address"), start: false, ..rows };

@@ -163,7 +163,7 @@ pub(crate) fn picture(p: Picture, t: &ChromeTheme, cx: &App) -> Div {
     let hot = |part: Part| p.hot == Some(part);
     let pc_tag = tag("pf-pc-tag", &s.pc_tag, hot(Part::Pc), on, t);
     let screen = pc_icon(look, hot(Part::Pc), t);
-    let pc = machine("pf-pc-name", "This PC".into(), screen, PC_W, Some(pc_tag), t)
+    let pc = machine("pf-pc-name", trunkr_core::here!(Begin).into(), screen, PC_W, Some(pc_tag), t)
         .debug_selector(|| "pf-pc".into());
     let server_tag =
         s.server_tag.as_deref().map(|text| tag("pf-server-tag", text, hot(Part::ServerTag), on, t));
@@ -412,7 +412,7 @@ fn tunnel(p: &Picture, look: Look, t: &ChromeTheme, cx: &App) -> Div {
     let (mut left, mut right) = (half(), half());
     match p.scene.blocked {
         Some(Part::ServerTag) => {
-            let tip = "The server cannot reach this PC directly";
+            let tip = concat!("The server cannot reach ", trunkr_core::here!(), " directly");
             right = right.child(blocked(tip, false, look, t));
         }
         Some(_) => left = left.child(blocked("Not reachable from here directly", true, look, t)),

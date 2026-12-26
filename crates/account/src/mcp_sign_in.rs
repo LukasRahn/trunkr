@@ -51,6 +51,7 @@ const EARLY: u64 = 60;
 pub const LATER: &str = "Can't be checked right now";
 /// Its sign-in takes no app that it does not know.
 pub const ITSELF: &str = "Your agent signs in itself";
+const NO_PORT: &str = concat!("No free port on ", trunkr_core::here!());
 const FOREIGN: &str = "Its sign-in is for another server";
 const OTHER_ISSUER: &str = "Its sign-in speaks for another one";
 const NOT_SECURE: &str = "Its sign-in is not at a secure address";
@@ -470,10 +471,10 @@ impl Attempt {
     /// Gets everything ready for the browser. `kept`: the server's sign-in of before, whose
     /// registration serves again where the sign-in still takes it.
     fn begin(offer: Offer, kept: Option<&SignIn>) -> Result<Attempt, String> {
-        let back = Loopback::open().ok_or("No free port on this computer")?;
+        let back = Loopback::open().ok_or(NO_PORT)?;
         if let Some(client) = kept.and_then(|kept| kept.client_for(&offer)) {
             // Asked with secrets of its own, so that the browser's are fresh.
-            let trial = Loopback::open().ok_or("No free port on this computer")?;
+            let trial = Loopback::open().ok_or(NO_PORT)?;
             let link = link(&offer, &client, &back, &trial);
             let heard = send(&link, &With::Nothing, 0);
             if !heard.is_some_and(|heard| (400..500).contains(&heard.status())) {

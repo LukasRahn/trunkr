@@ -746,7 +746,7 @@ impl Wizard {
         }
         let Pickers { targets, groups, accounts, default_account, .. } = &self.pickers;
         if !targets.is_empty() {
-            let mut names: Vec<SharedString> = vec!["This PC".into()];
+            let mut names: Vec<SharedString> = vec![trunkr_core::here!(Begin).into()];
             names.extend(targets.iter().map(|t| SharedString::from(visible_name(&t.name))));
             names.extend(groups.iter().map(|(name, targets)| {
                 let count = group_pane_count(targets.len());

@@ -104,7 +104,7 @@ impl Refusal {
             Refusal::Credentials => "No user or password in the address",
             Refusal::NotHtml => "Only .html and .htm files",
             Refusal::NoFile => "File not found",
-            Refusal::NotLocalFile => "Only a file on this computer",
+            Refusal::NotLocalFile => concat!("Only a file on ", crate::here!()),
             Refusal::WideFolder => "Put it in a folder of its own",
         }
     }
@@ -1182,8 +1182,8 @@ impl Tag {
 
     pub fn tip(self) -> &'static str {
         match self {
-            Tag::Local => "A page of this computer",
-            Tag::File => "A file on this computer",
+            Tag::Local => concat!("A page of ", crate::here!()),
+            Tag::File => concat!("A file on ", crate::here!()),
             Tag::NotSecure => "Others on the way can read and change this page",
             Tag::Unchecked => "You went past an error of its certificate",
         }

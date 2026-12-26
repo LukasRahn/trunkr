@@ -1,5 +1,38 @@
 //! The UI-free part of the app, testable with plain `cargo test`.
 
+/// What the interface calls the computer it runs on: `here!()`, at a sentence's begin `here!(Begin)`.
+/// "This device" is one of several that sync or are signed in.
+#[cfg(windows)]
+#[macro_export]
+macro_rules! here {
+    () => {
+        "this PC"
+    };
+    (Begin) => {
+        "This PC"
+    };
+}
+#[cfg(target_os = "macos")]
+#[macro_export]
+macro_rules! here {
+    () => {
+        "this Mac"
+    };
+    (Begin) => {
+        "This Mac"
+    };
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+#[macro_export]
+macro_rules! here {
+    () => {
+        "this computer"
+    };
+    (Begin) => {
+        "This computer"
+    };
+}
+
 pub mod agent_tools;
 pub mod agents;
 pub mod askpass;

@@ -165,7 +165,8 @@ impl BrowserPane {
             let lines = console.await.ok().flatten().unwrap_or_default();
             let look = this.read_with(cx, |this, _| this.look_again(&place, pages));
             let look = look.unwrap_or(Err(CHANGED))?;
-            let mark = new_mark().map_err(|_| "This computer gives no random number")?;
+            let mark = new_mark()
+                .map_err(|_| concat!(trunkr_core::here!(Begin), " gives no random number"))?;
             Ok(page_answer(look.state, &look.title, &look.url, HEARS, &lines, &mark))
         })
     }

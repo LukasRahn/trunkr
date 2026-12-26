@@ -505,7 +505,11 @@ pub const ROWS: &[Row] = &[
         "set-discord-presence",
         "Show Trunkr in my Discord status",
         Some("How many tabs, panes and agents, and since when."),
-        Some("Needs the Discord app on this computer. Everyone who sees your profile sees it."),
+        Some(concat!(
+            "Needs the Discord app on ",
+            crate::here!(),
+            ". Everyone who sees your profile sees it."
+        )),
     ),
     row(
         "Account",
