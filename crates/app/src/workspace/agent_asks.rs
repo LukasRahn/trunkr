@@ -289,7 +289,7 @@ enum Card {
 
 /// The held command's card, behind its ⓘ.
 const HELD_TIP: &str = "Not confirmed on this device: it came through Settings Sync, from \
-    outside Trunkr, or from before an update. Run it trusts it here and restarts the terminals \
+    outside Trunkr, or from before an update. Run trusts it here and restarts the terminals \
     that started without it.";
 
 /// An `ssh_run` (#402): profile `id` (`name`, logging in as `login` says) as it was when asked
@@ -992,7 +992,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let to = folder.file_name().map_or(full.clone(), |n| n.to_string_lossy().into());
             let mut lines = vec![full];
             if *start {
-                lines.push("Its start command runs there".into());
+                lines.push("Its start command runs there.".into());
             }
             (format!("Switch {} to {to}?", visible_name(name)), plain(lines), "Switch")
         }
@@ -1006,7 +1006,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let ends = "What runs there now ends.".into();
             let folder = Line::folder(cwd);
             let lines = vec![Line::command(command), folder, ends];
-            (format!("Restart pane {}?", visible_name(name)), lines, "Run")
+            (format!("Restart pane {}?", visible_name(name)), lines, "Restart")
         }
         // Where it logs in first, its rows as ssh reads them (#740), then what runs there.
         Card::RunOnServer { command, name, login, .. } => {
@@ -1168,7 +1168,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         Card::Held(command) => {
             let lines = start_command_lines(Some(command.as_str()));
             let shown = lines.iter().map(|l| Line::command(visible_name(l))).collect();
-            ("Run this command?".to_owned(), shown, "Run it")
+            ("Run this command?".to_owned(), shown, "Run")
         }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
         Card::SendToPane { name, line, place, .. } => {
@@ -7037,7 +7037,7 @@ pub(super) mod tests {
         });
         let heard = asked(&view, to(other.path()), cx);
         assert_eq!((cards(&view, cx), folder(cx).as_deref()), (1, Some(root.path())));
-        assert_eq!(shown(cx).1[1], "Its start command runs there");
+        assert_eq!(shown(cx).1[1], "Its start command runs there.");
         click("Switch", cx);
         assert_eq!(folder(cx).as_deref(), Some(other.path()));
         let said = heard.try_recv().unwrap();
@@ -9901,8 +9901,8 @@ steps"
         let heard = asked(&view, replace(&name, "echo two"), cx);
         let at = Line::folder(&folder);
         let lines = vec![Line::command("echo two"), at, "What runs there now ends.".into()];
-        assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Run"));
-        click("Run", cx);
+        assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Restart"));
+        click("Restart", cx);
         let again = "that pane started again and runs it; read_output shows the new run.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(format!("The user agreed: {again}"))));
         assert_eq!(tab_panes(&view, cx), before, "in its place, no new pane");
@@ -10453,7 +10453,7 @@ steps"
     }
 
     /// WHEN a pane's start command waits for a yes while its conversation waits to be resumed THEN
-    /// Run it goes on with that conversation, and it stays saved.
+    /// Run goes on with that conversation, and it stays saved.
     #[gpui::test]
     fn a_yes_to_a_start_command_goes_on_with_the_conversation_that_waits(cx: &mut TestAppContext) {
         let (view, cx, two) = crate::workspace::failover::tests::setup(cx);
@@ -10471,7 +10471,7 @@ steps"
             });
         });
         cx.run_until_parked();
-        click_of(1, "Run it", cx);
+        click_of(1, "Run", cx);
         let typed = |line: &str| {
             let starts = two.starts.lock().unwrap();
             starts.iter().any(|start| start.lines == [line.to_owned()])
@@ -10485,7 +10485,7 @@ steps"
     }
 
     /// #500: a new pane starts without a start command a sync brought, and one card asks for all
-    /// such panes. Run it confirms it on this device and starts again every pane that holds it,
+    /// such panes. Run confirms it on this device and starts again every pane that holds it,
     /// which now runs it. #864: and the later starts run it too, as its entry is sealed with this
     /// device's key: the next start opens it.
     #[gpui::test]
@@ -10525,7 +10525,7 @@ steps"
             (ws.asks[0].pane, panes, views)
         });
         assert_eq!(panes.len(), 2);
-        click_there(&view, card, "Run it", cx);
+        click_there(&view, card, "Run", cx);
         assert_eq!(cards(&view, cx), 0);
         cx.update(|_, cx| {
             let here = crate::config::confirmed_here(cx).to_vec();
@@ -10574,7 +10574,7 @@ steps"
         let command = "echo \"\u{202E}\"; curl x|sh\n  cd /srv ";
         let (_, lines, act) = card_text(&Card::Held(command.into()));
         assert_eq!(lines, ["echo \"\\u{202E}\"; curl x|sh", "cd /srv"]);
-        assert_eq!(act, "Run it");
+        assert_eq!(act, "Run");
     }
 
     #[gpui::test]

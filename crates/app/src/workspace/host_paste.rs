@@ -30,7 +30,7 @@ fn host_of(ssh: Option<&SshRef>) -> Result<SshRef, PathPasteRefusal> {
     ssh.filter(|r| matches!(r, SshRef::Profile { .. })).cloned().ok_or(PathPasteRefusal::Remote)
 }
 
-const LOGIN_FAILED: &str = "Couldn\u{2019}t log in to copy the image";
+const LOGIN_FAILED: &str = "Could not log in to copy the image";
 const PROFILE_CHANGED: &str = "Its server changed in Settings: reconnect to paste an image";
 /// How long the login may take before the copy gives up: as Settings' login test, and some.
 const LOGIN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -49,10 +49,10 @@ fn copy_failed(kind: ErrorKind) -> Cow<'static, str> {
     match kind {
         ErrorKind::Permission => "No permission to copy the image there".into(),
         ErrorKind::Invalid => {
-            format!("Couldn\u{2019}t copy the image: ~/{HOST_DIR} is not a folder").into()
+            format!("Could not copy the image: ~/{HOST_DIR} is not a folder").into()
         }
         ErrorKind::Disconnected => "Connection lost while copying the image".into(),
-        _ => "Couldn\u{2019}t copy the image to the server".into(),
+        _ => "Could not copy the image to the server".into(),
     }
 }
 
