@@ -141,7 +141,7 @@ impl SettingsPanel {
                     }
                 });
             });
-            items.extend([MenuItem::Separator, remove.danger()]);
+            items.extend([MenuItem::Separator, remove]);
             items
         });
         let id = ("ssh-entry", hash(text(p, "id")));
@@ -179,7 +179,7 @@ impl SettingsPanel {
                     }
                 });
             });
-            vec![duplicate, MenuItem::Separator, remove.danger()]
+            vec![duplicate, MenuItem::Separator, remove]
         });
         let id = ("ssh-grp-entry", hash(text(g, "id")));
         entry_row(id, text(g, "name"), group_meta(g, profiles), edit, more, t)

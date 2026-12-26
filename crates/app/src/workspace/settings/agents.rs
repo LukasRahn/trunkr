@@ -245,7 +245,7 @@ fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuIte
         }
     }
     items.push(MenuItem::Separator);
-    items.push(MenuItem::item("Remove\u{2026}", on(AgentsPage::remove)).danger());
+    items.push(MenuItem::item("Remove\u{2026}", on(AgentsPage::remove)));
     items
 }
 

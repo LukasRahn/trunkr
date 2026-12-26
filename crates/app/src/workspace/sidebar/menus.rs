@@ -269,7 +269,7 @@ impl Workspace {
         items.push(MenuItem::Separator);
         items.extend(folder_items(&folder, missing, cx));
         items.push(MenuItem::Separator);
-        items.push(item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx).danger());
+        items.push(item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx));
         items
     }
 
@@ -360,7 +360,7 @@ impl Workspace {
                 cx,
             ),
             MenuItem::Separator,
-            item("Delete saved tab\u{2026}", on(Workspace::ask_delete_saved), cx).danger(),
+            item("Delete saved tab\u{2026}", on(Workspace::ask_delete_saved), cx),
         ]
     }
 
