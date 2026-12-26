@@ -339,10 +339,9 @@ impl Page {
     /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.guard().ask(url, zone);
-        let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
-            log::error!("browser pane: no URL in {url:?}");
-            return;
-        };
+        // Of its bytes, as WebKit makes one: before macOS 14 a text with a `|` or `{` gives none.
+        let bytes = NSData::with_bytes(url.as_bytes());
+        let address = NSURL::URLWithDataRepresentation_relativeToURL(&bytes, None);
         unsafe { self.view.loadRequest(&NSURLRequest::requestWithURL(&address)) };
     }
 
