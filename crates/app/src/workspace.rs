@@ -2518,7 +2518,7 @@ impl Workspace {
                 }
             }
             Drag::Sidebar(drag) => {
-                let (x, panel) = (event.position.x.into(), self.side.shown_width());
+                let (x, panel) = (event.position.x.into(), self.side.beside());
                 let width = drag.width_at(x, Self::row_width(window), panel, GUTTER);
                 // A press on the grip alone chooses no width.
                 if width != self.sidebar.width() {
@@ -3044,6 +3044,10 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .when(self.renaming.is_none(), |d| self.with_actions(d, cx))
             .map(|d| self.guard_docs(d, cx))
+            .capture_key_down(
+                cx.listener(|this, e, window, cx| this.escape_over(e, true, window, cx)),
+            )
+            .on_key_down(cx.listener(|this, e, window, cx| this.escape_over(e, false, window, cx)))
             .capture_key_down(cx.listener(Self::escape_maximized))
             // Keep the tear-off position current even while the pointer is between panes or over
             // the sidebar. Pane-level drag handlers additionally decide whether a drop is taken.

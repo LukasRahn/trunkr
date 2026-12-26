@@ -12,8 +12,14 @@ pub const SMALL_WINDOW: f32 = 1200.0;
 pub const SIDEBAR_UNSET: f32 = 220.0;
 pub const PANEL_MIN_WIDTH: f32 = 220.0;
 pub const PANEL_MAX_WIDTH: f32 = 720.0;
+/// The panel's width until the user drags it, by how wide the window is; the first is what the
+/// config holds for a panel nobody dragged, as every panel once started with it.
+pub const PANEL_WIDTHS: [(f32, f32); 3] = [(0.0, 300.0), (SMALL_WINDOW, 340.0), (1600.0, 400.0)];
+pub const PANEL_UNSET: f32 = PANEL_WIDTHS[0].1;
 /// What the terminal area keeps before either column may go under its own minimum.
 pub const MIN_TERMINAL_WIDTH: f32 = 240.0;
+/// What the panel leaves every pane: where one would get less, it lies over them.
+pub const MIN_PANE_WIDTH: f32 = 280.0;
 
 pub fn clamp_sidebar_width(w: f32) -> f32 {
     w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
@@ -21,16 +27,32 @@ pub fn clamp_sidebar_width(w: f32) -> f32 {
 
 /// The width the user dragged the sidebar to, of the `stored` one; `None`: it goes by the window.
 pub fn chosen_sidebar_width(stored: Option<f64>) -> Option<f32> {
-    let stored = stored.filter(|w| w.is_finite())? as f32;
-    (stored != SIDEBAR_UNSET).then(|| clamp_sidebar_width(stored))
+    chosen(stored, SIDEBAR_UNSET).map(clamp_sidebar_width)
+}
+
+pub fn stored_sidebar_width(chosen: Option<f32>) -> f64 {
+    to_store(chosen, SIDEBAR_UNSET)
+}
+
+/// As [`chosen_sidebar_width`], of the panel.
+pub fn chosen_panel_width(stored: Option<f64>) -> Option<f32> {
+    chosen(stored, PANEL_UNSET).map(clamp_panel_width)
+}
+
+pub fn stored_panel_width(chosen: Option<f32>) -> f64 {
+    to_store(chosen, PANEL_UNSET)
+}
+
+fn chosen(stored: Option<f64>, unset: f32) -> Option<f32> {
+    stored.filter(|w| w.is_finite()).map(|w| w as f32).filter(|w| *w != unset)
 }
 
 /// What to store for the width `chosen`, in whole pixels. One dragged to just the width that
 /// stands for none is a pixel wider.
-pub fn stored_sidebar_width(chosen: Option<f32>) -> f64 {
+fn to_store(chosen: Option<f32>, unset: f32) -> f64 {
     match chosen.map(f32::round) {
-        None => f64::from(SIDEBAR_UNSET),
-        Some(width) if width == SIDEBAR_UNSET => f64::from(SIDEBAR_UNSET + 1.0),
+        None => f64::from(unset),
+        Some(width) if width == unset => f64::from(unset + 1.0),
         Some(width) => f64::from(width),
     }
 }
@@ -40,8 +62,29 @@ pub fn sidebar_width_in(window: f32) -> f32 {
     if window < SMALL_WINDOW { SIDEBAR_WIDTH_SMALL } else { SIDEBAR_WIDTH }
 }
 
+/// The panel's own width in a window `window` wide.
+pub fn panel_width_in(window: f32) -> f32 {
+    let fits = PANEL_WIDTHS.into_iter().rev().find(|(from, _)| window >= *from);
+    fits.map_or(PANEL_UNSET, |(_, width)| width)
+}
+
 pub fn clamp_panel_width(w: f32) -> f32 {
     w.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
+}
+
+/// How wide a panel of width `panel` stands beside `across` panes side by side, each of which keeps
+/// [`MIN_PANE_WIDTH`]: it gives way down to [`PANEL_UNSET`]. `None`: there is no room for that, so
+/// it lies over the panes.
+pub fn panel_beside(
+    row: f32,
+    sidebar: Option<f32>,
+    panel: f32,
+    divider: f32,
+    across: usize,
+) -> Option<f32> {
+    let panes = across.max(1) as f32 * (MIN_PANE_WIDTH + divider) - divider;
+    let room = row - sidebar.map_or(0.0, |width| width + divider) - divider - panes;
+    (room >= panel.min(PANEL_UNSET)).then(|| panel.min(room))
 }
 
 /// The widths to draw the sidebar and the panel at (`None`: hidden, which takes no room and
@@ -144,6 +187,30 @@ mod tests {
         assert_eq!(chosen_sidebar_width(Some(stored_sidebar_width(Some(220.2)))), Some(221.0));
         assert_eq!([1920.0, 1200.0].map(sidebar_width_in), [288.0; 2]);
         assert_eq!([1199.0, 760.0].map(sidebar_width_in), [240.0; 2]);
+    }
+
+    #[test]
+    fn a_panel_nobody_dragged_goes_by_the_window() {
+        assert_eq!([None, Some(300.0)].map(chosen_panel_width), [None; 2]);
+        for chosen in [None, Some(299.0), Some(301.0), Some(720.0)] {
+            assert_eq!(chosen_panel_width(Some(stored_panel_width(chosen))), chosen);
+        }
+        assert_eq!([800.0, 1280.0, 1920.0].map(panel_width_in), [300.0, 340.0, 400.0]);
+    }
+
+    /// The panel never takes a pane under its 280: it gives way first, then lies over them.
+    #[test]
+    fn the_panel_lies_over_panes_it_would_squeeze() {
+        let beside = |row, panel, across| panel_beside(row, Some(240.0), panel, 8.0, across);
+        // 240 + 8 + 280 + 8 + 300 = 836.
+        assert_eq!(beside(836.0, 300.0, 1), Some(300.0));
+        assert_eq!(beside(835.0, 300.0, 1), None);
+        assert_eq!(beside(836.0, 300.0, 2), None, "two panes of 164");
+        assert_eq!(beside(1124.0, 300.0, 2), Some(300.0));
+        // A wider one gives way as far as its usual width, a narrower one as it is.
+        assert_eq!(beside(900.0, 500.0, 1), Some(364.0));
+        assert_eq!(beside(800.0, 220.0, 1), Some(220.0));
+        assert_eq!(panel_beside(588.0, None, 300.0, 8.0, 1), Some(300.0));
     }
 
     #[test]
