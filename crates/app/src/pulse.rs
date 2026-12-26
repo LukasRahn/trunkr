@@ -98,16 +98,18 @@ pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
 }
 
 fn heal(pulse: bool, former_here: bool, main: &Path, profiles: &[PathBuf], home: &Path) {
+    // First, as an agent may start in one of them any moment: the hook's program is tried out below,
+    // which a virus scanner can make long.
+    for dir in profiles {
+        if let Err(e) = exclude_home_instructions(dir, main, home) {
+            log::warn!("pulse: ~/.claude's instructions reach an account: {e}");
+        }
+    }
     if pulse && let Err(e) = place(|program| hooks::refresh(main, profiles, program)) {
         log::warn!("pulse: the hook was not registered: {e}");
     }
     if !former_here {
         hooks::retire_former(main, profiles);
-    }
-    for dir in profiles {
-        if let Err(e) = exclude_home_instructions(dir, main, home) {
-            log::warn!("pulse: ~/.claude's instructions reach an account: {e}");
-        }
     }
 }
 
