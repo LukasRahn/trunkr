@@ -178,7 +178,8 @@ pub(super) fn watch(cx: &mut Context<DiffDoc>) {
     cx.observe_global::<Store>(|doc, cx| doc.look_at_notes(cx)).detach();
 }
 
-/// The checkout `root` ([`RepoAt::key`]) is gone. Another one may get its folder, and these notes are not for it.
+/// The checkout `root` ([`RepoAt::key`]) is gone. Another one may get its folder, and these notes
+/// are not for it.
 pub(crate) fn forget_notes(root: &str, cx: &mut App) {
     if all(cx).of(root).next().is_some() {
         change(cx, |notes| notes.clear(root));

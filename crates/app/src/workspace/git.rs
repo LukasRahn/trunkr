@@ -1705,6 +1705,31 @@ mod tests {
         assert_eq!(git(shop, &["branch", "--format=%(refname:short)"]), "main");
     }
 
+    /// Esc in the branch list gives the keyboard back to the diff over the panes, which stays in
+    /// front, and the next Esc closes it.
+    #[gpui::test]
+    fn the_branch_list_leaves_an_open_diff_in_front(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "a\nb\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        click("git-row-Changes-a.txt", cx);
+        let in_front = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| view.read(cx).side.front().is_some())
+        };
+        assert!(in_front(cx));
+        click("git-branch", cx);
+        assert!(cx.debug_bounds("git-branches").is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(in_front(cx));
+        assert!(cx.debug_bounds("git-branches").is_none());
+        cx.simulate_keystrokes("escape");
+        assert!(!in_front(cx));
+    }
+
     /// A switch changes the files under an agent at work, and leaves commits no branch has: both only
     /// after a question.
     #[gpui::test]
