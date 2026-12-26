@@ -278,11 +278,15 @@ impl GitPanel {
     fn close_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((list, before, _)) = self.branches.take() else { return };
         if list.read(cx).has_focus(window, cx) {
-            let workspace = self.workspace.clone();
-            window.defer(cx, move |window, cx| match before {
-                Some(before) => window.focus(&before, cx),
-                None => _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx)),
-            });
+            if let Some(before) = before {
+                // At once: a question about the branch that was picked takes it next.
+                window.focus(&before, cx);
+            } else {
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+                });
+            }
         }
         cx.notify();
     }

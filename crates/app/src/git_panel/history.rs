@@ -934,7 +934,9 @@ impl History {
                     if keys.is_none_or(|at| at + read.above() != row) {
                         return line;
                     }
-                    let ring = row_ring(tokens::RADIUS_XS, &t);
+                    let ring = row_ring(tokens::RADIUS_XS, &t)
+                        .left(px(tokens::SPACE_XS))
+                        .right(px(tokens::SPACE_XS));
                     div().relative().w_full().child(line).child(ring).into_any_element()
                 })
                 .collect();
