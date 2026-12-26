@@ -122,7 +122,7 @@ pub(super) struct Level {
     pub ids: Vec<String>,
 }
 
-fn home() -> String {
+pub(super) fn home() -> String {
     trunkr_config::paths::home_dir().unwrap_or_default().to_string_lossy().into_owned()
 }
 

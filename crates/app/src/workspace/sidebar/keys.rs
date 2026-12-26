@@ -268,9 +268,8 @@ impl Workspace {
 
     fn rename_row(&mut self, row: &RowIs, window: &mut Window, cx: &mut Context<Self>) {
         match row {
-            RowIs::Place(RowMenu::Project(id)) | RowIs::Saved(id) => {
-                self.ask_rename_entry(id, window, cx)
-            }
+            RowIs::Place(RowMenu::Project(id)) => self.ask_rename_project(id, window, cx),
+            RowIs::Saved(id) => self.ask_rename_saved(id, window, cx),
             RowIs::Place(RowMenu::Checkout(_, folder)) => {
                 self.ask_rename_checkout(folder, window, cx)
             }

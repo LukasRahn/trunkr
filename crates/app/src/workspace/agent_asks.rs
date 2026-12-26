@@ -3340,7 +3340,12 @@ impl Workspace {
         // A server's without which one that is.
         let plain = |folder: &str| super::projects::on_disk(folder).1;
         let workspace = level.own.as_ref().or(level.ids.first()).and_then(|id| {
-            let name = Self::entry_name(id, cx);
+            // The saved tab by its own name, also where a project stands on it.
+            let own = index.filter(|_| level.own.is_some());
+            let name = match own {
+                Some(index) => self.workspace_name(index, cx),
+                None => self.entry_name(id, cx),
+            };
             Some(serde_json::json!({"name": name, "folder": plain(&self.workspace_root(id, cx)?)}))
         });
         let project = index.and_then(|i| self.spot_of_tab(i)).map(|(at, checkout)| {
@@ -3738,8 +3743,11 @@ impl Workspace {
             .map(str::to_owned)
     }
 
-    /// The name of saved entry `id`; None once it is gone.
-    fn entry_name(id: &str, cx: &App) -> Option<String> {
+    /// What saved entry `id` is called, its project where it stands for one; None once it is gone.
+    fn entry_name(&self, id: &str, cx: &App) -> Option<String> {
+        if let Some(project) = self.project_of_entry(id).filter(|project| project.id == id) {
+            return Some(project.name.clone());
+        }
         let config = &cx.try_global::<crate::config::AppConfig>()?.0.config;
         let entry = trunkr_core::workspaces::find(config, id)?;
         Some(text(entry, "name").unwrap_or_default().to_owned())
@@ -3754,7 +3762,7 @@ impl Workspace {
         let Some(entry) = self.about_entry_of_pane(pane, cx) else { return Outcome::ok("") };
         let lead = self.project_of_entry(&entry).map(|project| project.id.clone());
         let id = lead.filter(|lead| !about_held(lead, cx)).unwrap_or_else(|| entry.clone());
-        let Some(name) = Self::entry_name(&id, cx) else { return Outcome::ok("") };
+        let Some(name) = self.entry_name(&id, cx) else { return Outcome::ok("") };
         let folder = self.workspace_root(&id, cx).unwrap_or_default();
         let about = about_of(&entry, cx);
         Outcome::ok(workspace_about::start_text(&name, &folder, about.as_deref()))
@@ -3773,7 +3781,7 @@ impl Workspace {
     ) {
         let entry = self.about_entry_of_pane(pane, cx);
         let named = |id: String| {
-            let own = Self::entry_name(&id, cx)?;
+            let own = self.entry_name(&id, cx)?;
             // A saved tab with an About of its own is named after its project.
             let project = self.project_of_entry(&id).filter(|p| p.id != id);
             let name = project.map(|p| format!("{} \u{b7} {own}", p.name)).unwrap_or(own);

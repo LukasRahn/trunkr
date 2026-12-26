@@ -146,7 +146,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.chosen_project() {
-            Some(id) => self.ask_rename_entry(&id, window, cx),
+            Some(id) => self.ask_rename_project(&id, window, cx),
             None => flash_refused(window, cx, NO_PROJECT),
         }
     }

@@ -18,8 +18,8 @@ use trunkr_core::folder_input::{completing, completion, resolve_folder_input};
 use trunkr_core::home::{inside, same_path, short_path};
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::projects::{
-    self, Candidate, CloneAddress, OFFERED, Place, clone_address, folder_candidates, is_path_text,
-    matching,
+    self, Candidate, CloneAddress, NO_FILES, OFFERED, Place, clone_address, folder_candidates,
+    folder_name, has_no_files, is_path_text, matching,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
@@ -37,7 +37,7 @@ use super::watch::is_whole;
 use super::{WINDOWS, home, on_disk};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
-use crate::workspace::saved::{names, new_id, with_recent};
+use crate::workspace::saved::{new_id, with_recent};
 use crate::workspace::server_folder::{FolderEvent, Found as FoundThere, ServerFolder};
 use crate::workspace::{AddProject, Workspace};
 
@@ -572,12 +572,6 @@ fn known_folders(config: &Config, worked: Vec<String>) -> Vec<String> {
     recents.chain(favourites).chain(worked).collect()
 }
 
-/// What a project on `folder` is called; a drive has no name of its own.
-fn folder_name(folder: &str) -> String {
-    let last = Path::new(folder).file_name();
-    last.map_or_else(|| folder.to_owned(), |name| name.to_string_lossy().into_owned())
-}
-
 impl Workspace {
     pub(in crate::workspace) fn add_project(
         &mut self,
@@ -810,7 +804,7 @@ impl Workspace {
     ) -> Result<String, &'static str> {
         let none = Config::new();
         let config = cx.try_global::<AppConfig>().map_or(&none, |c| &c.0.config);
-        let taken = names(config, None);
+        let taken = projects::names(config, None);
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         let name = projects::free_name(&folder_name(folder), &taken);
         let (id, now) = (new_id(), epoch_now_ms());

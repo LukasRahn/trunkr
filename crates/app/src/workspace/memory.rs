@@ -23,6 +23,7 @@ use trunkr_core::clock::{epoch_ms, epoch_now_ms};
 use trunkr_core::home::age;
 use trunkr_core::layout::PaneId;
 use trunkr_core::markdown::{self, Block, Link, Rich};
+use trunkr_core::projects::project_name;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::agent_folder::checkout_of;
@@ -1565,11 +1566,12 @@ fn project_names(cx: &App) -> HashMap<String, String> {
     let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
     let entries = config.and_then(|c| c.get("workspaces")).and_then(Value::as_array);
     let named = |entry: &Value| {
-        let text = |key: &str| entry.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
-        let folder = text("rootCwd").filter(|f| ServerPlace::of_text(f).is_none())?;
-        Some((mangle_project_dir(folder), visible_name(text("name")?)))
+        let folder = entry.get("rootCwd").and_then(Value::as_str).filter(|f| !f.is_empty());
+        let folder = folder.filter(|f| ServerPlace::of_text(f).is_none())?;
+        Some((mangle_project_dir(folder), visible_name(project_name(entry))))
     };
-    entries.into_iter().flatten().filter_map(named).collect()
+    // The first entry on a folder is the one its project is called by.
+    entries.into_iter().flatten().rev().filter_map(named).collect()
 }
 
 impl SideTabView for MemoryPanel {

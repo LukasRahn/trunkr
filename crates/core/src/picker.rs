@@ -10,7 +10,7 @@
 use crate::home::{path_key, same_path, short_path};
 use crate::js::js_space;
 use crate::layout::PaneId;
-use crate::projects::{Project, branch_name, checkout_name, place_at};
+use crate::projects::{Project, Saved, branch_name, checkout_name, place_at};
 use crate::sftp::visible_name;
 use crate::ssh::{Destination, SshRef, adhoc_allowed, parse_destination};
 use std::collections::HashSet;
@@ -363,11 +363,15 @@ fn project_entries(src: &Sources, out: &mut Vec<Entry>) {
         out.push(entry(format!("ws:{}", p.id), visible_name(&p.name), detail, target));
     }
     for p in projects {
-        let saved = p.checkouts.iter().flat_map(|c| &c.saved).filter(|s| s.id != p.id);
+        // The one the project stands on, where it is a tab the user calls otherwise.
+        let own = |s: &&Saved| s.id != p.id || (!s.bare && s.name != p.name);
+        let saved = p.checkouts.iter().flat_map(|c| &c.saved).filter(own);
         for s in saved {
             let detail = format!("Saved tab \u{b7} {}", visible_name(&p.name));
             let target = Target::SavedTab { id: s.id.clone() };
-            out.push(entry(format!("ws:{}", s.id), visible_name(&s.name), detail, target));
+            // The project has the other key of the one it stands on.
+            let kind = if s.id == p.id { "tab" } else { "ws" };
+            out.push(entry(format!("{kind}:{}", s.id), visible_name(&s.name), detail, target));
         }
     }
     for (at, p) in projects.iter().enumerate() {
@@ -983,7 +987,7 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projects::{Checkout, GitState, Saved};
+    use crate::projects::{Checkout, GitState};
 
     fn saved(id: &str, name: &str) -> Saved {
         Saved { id: id.into(), name: name.into(), panes: 1, bare: false }

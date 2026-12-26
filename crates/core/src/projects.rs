@@ -23,11 +23,17 @@ use crate::workspace_about;
 use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
 
 mod add;
+mod called;
 mod server;
 
 pub use add::{
-    Candidate, CloneAddress, OFFERED, clone_address, folder_candidates, folder_name_problem,
-    free_folder, is_path_text, matching, parent_of_newest, save_entry, usual_folder,
+    A_FOLDER, Candidate, CloneAddress, NO_FILES, OFFERED, clone_address, folder_candidates,
+    folder_name_problem, free_folder, has_no_files, is_path_text, matching, parent_of_newest,
+    save_entry, usual_folder,
+};
+pub(crate) use called::PROJECT_NAME;
+pub use called::{
+    folder_name, leads_new, named_by_folder, names, project_name, rename_project, rename_tab,
 };
 pub use server::{KEPT as KEPT_WORKTREES, last_listings, move_to_server, to_keep};
 
@@ -519,7 +525,7 @@ pub fn entry_server(w: &Value) -> Option<ServerPlace> {
 }
 
 /// Whether saved entry `w` holds no layout: one plain terminal, without a command and without a
-/// name the user gave it. A click on its project opens nothing by itself.
+/// name the user gave it or the tab. A click on its project opens nothing by itself.
 fn is_bare(w: &Value) -> bool {
     let named = |leaf: &Node| {
         let Some(name) = text(leaf, "name") else { return false };
@@ -533,6 +539,7 @@ fn is_bare(w: &Value) -> bool {
         has_folder(leaf) && PaneLaunch::of_leaf(leaf).start_command.is_none() && !named(leaf)
     };
     saved_panes(w) == 1
+        && w.get(PROJECT_NAME).is_none()
         && text(w, "startCommand").is_none_or(|c| c.trim().is_empty())
         && w.get("tree")
             .and_then(normalize_tree)
@@ -553,8 +560,7 @@ pub fn build(look: &Look) -> Vec<Project> {
         let Some(id) = text(w, "id").filter(|id| seen.insert(id)) else { continue };
         let folder = &*entry_folder(look.config, w);
         let name = text(w, "name").unwrap_or_default().to_owned();
-        let saved =
-            Saved { id: id.into(), name: name.clone(), panes: saved_panes(w), bare: is_bare(w) };
+        let saved = Saved { id: id.into(), name, panes: saved_panes(w), bare: is_bare(w) };
         let known = found.iter_mut().find(|p| groups(folder) && same(&p.folder, folder));
         if let Some(project) = known {
             // Hiding marks every entry, so one that is not marked shows the project.
@@ -569,7 +575,7 @@ pub fn build(look: &Look) -> Vec<Project> {
         let own = Checkout { folder: folder.into(), saved: vec![saved], ..Checkout::default() };
         found.push(Project {
             id: id.into(),
-            name,
+            name: project_name(w).to_owned(),
             folder: folder.into(),
             hidden: is_hidden(w),
             git: GitState::Unknown,

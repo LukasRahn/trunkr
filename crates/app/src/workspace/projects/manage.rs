@@ -6,21 +6,22 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{Context, PathPromptOptions, Window};
-use serde_json::Value;
 use trunkr_core::path_links::{is_network_path, remap_path};
-use trunkr_core::projects::{self, GitState, Place, Project, checkout_name};
+use trunkr_core::projects::{self, GitState, Kept, Place, Project, checkout_name, names};
 use trunkr_core::sftp::visible_name;
-use trunkr_core::workspaces;
-use trunkr_core::{home::same_path, layout::PaneId};
+use trunkr_core::workspaces::{self, Taken};
+use trunkr_core::{
+    home::same_path,
+    layout::{PaneId, TabKey},
+};
 use trunkr_git::service::{Git, PaneRoot, Trust};
 use trunkr_ui::{CheckText, PromptOptions, agree, confirm, flash, flash_refused, prompt};
 
 use super::watch::is_whole;
 use super::{WINDOWS, change_server, on_disk};
 use crate::config::{self, AppConfig};
-use crate::workspace::Workspace;
 use crate::workspace::git::ask_trust;
-use crate::workspace::saved::names;
+use crate::workspace::{Message, Workspace};
 
 pub(super) const REMOVED: &str = "This project was removed";
 
@@ -228,20 +229,47 @@ impl Workspace {
         );
     }
 
-    /// A new name for saved entry `id`: the project's own where it leads one. Its open tab follows.
-    pub(in crate::workspace) fn ask_rename_entry(
+    /// Whether saved entry `id` is the one a project stands on.
+    pub(in crate::workspace) fn leads_project(&self, id: &str) -> bool {
+        self.projects.built.iter().any(|project| project.id == id)
+    }
+
+    /// Asks for a new name of project `id`: its saved tabs keep theirs.
+    pub(in crate::workspace) fn ask_rename_project(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
-        let Some(entry) = workspaces::find(config, id) else { return };
-        let initial = entry["name"].as_str().unwrap_or_default().to_owned();
-        let taken = names(config, Some(id));
-        let leads = self.projects.built.iter().any(|p| p.id == id);
-        let (title, noun) =
-            if leads { ("Rename project", "project") } else { ("Rename saved tab", "saved tab") };
+        let Some(project) = self.project_of_entry(id) else { return };
+        let (id, name) = (project.id.clone(), project.name.clone());
+        self.ask_name(("Rename project", "project"), &id, name, Self::rename_project, window, cx);
+    }
+
+    /// Asks for a new name of closed saved tab `id`: its project keeps its own.
+    pub(in crate::workspace) fn ask_rename_saved(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let Some(entry) = config.and_then(|c| workspaces::find(c, id)) else { return };
+        let name = entry["name"].as_str().unwrap_or_default().to_owned();
+        self.ask_name(("Rename saved tab", "saved tab"), id, name, Self::rename_saved, window, cx);
+    }
+
+    fn ask_name(
+        &mut self,
+        (title, noun): (&'static str, &'static str),
+        id: &str,
+        initial: String,
+        rename: impl Fn(&mut Self, &str, &str, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let taken = config.map(|config| names(config, Some(id))).unwrap_or_default();
         let validate: CheckText = Rc::new(move |name: &str| {
             let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
             workspaces::validate_unique_name(name, &taken, noun)
@@ -258,11 +286,27 @@ impl Workspace {
         let (this, id) = (cx.weak_entity(), id.to_owned());
         prompt(window, cx, opts, move |name, window, cx| {
             let Some(name) = name else { return };
-            let _ = this.update(cx, |ws, cx| ws.rename_entry(&id, &name, window, cx));
+            let _ = this.update(cx, |ws, cx| rename(ws, &id, &name, window, cx));
         });
     }
 
-    pub(super) fn rename_entry(
+    pub(in crate::workspace) fn rename_project(
+        &mut self,
+        id: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.leads_project(id) {
+            return flash_refused(window, cx, REMOVED);
+        }
+        config::update(cx, |c| projects::rename_project(c, id, name));
+        self.refresh_projects(cx);
+        cx.notify();
+    }
+
+    /// Its tab, opened meanwhile, follows.
+    pub(super) fn rename_saved(
         &mut self,
         id: &str,
         name: &str,
@@ -270,13 +314,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
-        let Some(entry) = config.and_then(|c| workspaces::find(c, id)) else {
+        if config.and_then(|c| workspaces::find(c, id)).is_none() {
             return flash_refused(window, cx, REMOVED);
-        };
-        // Both stay as they are: only the name is asked.
-        let pick = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
-        let (command, shell) = (pick("startCommand"), pick("shell"));
-        config::update(cx, |c| workspaces::edit(c, id, name, command.as_deref(), shell.as_deref()));
+        }
+        let leads = self.leads_project(id);
+        config::update(cx, |c| projects::rename_tab(c, id, name, leads));
         if let Some(index) = self.tabs.tab_of_workspace(id) {
             self.tabs.rename_tab(index, name);
         }

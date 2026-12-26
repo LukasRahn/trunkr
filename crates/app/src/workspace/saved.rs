@@ -18,7 +18,7 @@ use trunkr_core::pane_names::{clamp_pane_name, free_pane_name};
 use trunkr_core::path_links::{
     commit_tree_cwds, is_network_path, missing_keys, remap_tree_cwds, set_path_link,
 };
-use trunkr_core::projects::{self, Place};
+use trunkr_core::projects::{self, Place, names};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
@@ -65,12 +65,6 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-pub(super) fn names(config: &Map<String, Value>, except: Option<&str>) -> Vec<String> {
-    let list = config.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
-    let others = list.iter().filter(|w| except.is_none_or(|id| text(w, "id") != id));
-    others.map(|w| text(w, "name").to_owned()).collect()
-}
-
 /// A fresh id for a saved workspace, an SSH profile or group: a random UUID.
 pub(super) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -105,7 +99,7 @@ impl Workspace {
         let error = saved_config(cx)
             .and_then(|config| workspaces::linked_tab_name_error(&config, id, name));
         if let Some(message) = error {
-            self.say(Message::failed("Project", message), cx);
+            self.say(Message::failed("Saved tab", message), cx);
             return;
         }
         self.tabs.rename_tab(index, name);
@@ -395,7 +389,8 @@ impl Workspace {
                     continue;
                 };
                 let tree = commit_tree_cwds(tree, open_root.as_deref(), &canonical);
-                next = workspaces::sync_layout(&next, id, &tree, title);
+                next = projects::rename_tab(&next, id, title, self.leads_project(id));
+                next = workspaces::sync_layout(&next, id, &tree);
             }
             next
         });
@@ -736,7 +731,7 @@ impl Workspace {
         config::confirm_typed(cx, &s.shown_command, &s.start_command);
         let typed = s.panes.iter().filter(|pane| pane.typed).map(|pane| pane.command.as_str());
         config::confirm_commands(cx, typed);
-        let (name, shell) = (text(entry, "name"), text(entry, "shell"));
+        let shell = text(entry, "shell");
         // The tree of an open tab is its tab's, which saves it by itself.
         let open = self.tabs.tab_of_workspace(&s.id).is_some();
         let mut tree = self.layout_of(&s.id, entry);
@@ -749,11 +744,11 @@ impl Workspace {
             tree = set_leaf_meta(&tree, &pane.leaf, &patch);
         }
         config::update(cx, |c| {
-            let next = workspaces::edit(c, &s.id, name, Some(&s.start_command), Some(shell));
+            let next = workspaces::edit(c, &s.id, Some(&s.start_command), Some(shell));
             if s.panes.is_empty() || open {
                 return next;
             }
-            workspaces::sync_layout(&next, &s.id, &tree, name)
+            workspaces::sync_layout(&next, &s.id, &tree)
         });
         self.close_wizard(window, cx);
     }
@@ -799,7 +794,8 @@ impl Workspace {
 /// The new entry `w` on `folder` in the config, unless the list is full.
 fn add_saved(w: &Value, folder: &str, cx: &mut App) -> Result<(), &'static str> {
     let Some(config) = saved_config(cx) else { return Ok(()) };
-    let next = with_recent(projects::save_entry(&config, w, cfg!(windows))?, folder);
+    let w = projects::named_by_folder(&config, w, folder, &home(), cfg!(windows));
+    let next = with_recent(projects::save_entry(&config, &w, cfg!(windows))?, folder);
     config::update(cx, |_| next);
     Ok(())
 }
@@ -958,6 +954,33 @@ pub(super) mod tests {
         });
         rename(cx, "  alpha  ");
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "alpha"));
+    }
+
+    /// WHEN the tab a project was named after, or its only pane, gets another name THEN the project
+    /// keeps its own, also in the config other devices read; Rename on the project leaves the tab.
+    #[gpui::test]
+    fn a_saved_tab_and_its_project_are_renamed_apart(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        let called = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let project = ws.projects.built.iter().find(|p| p.id == "a").unwrap();
+                let entry = ws.workspace_name(0, cx).unwrap();
+                (project.name.clone(), entry, ws.tabs.title(0).to_owned())
+            })
+        };
+        let names = |project: &str, tab: &str| (project.into(), tab.into(), tab.into());
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.rename_pane(1, "npm run dev", cx)));
+        assert_eq!(called(cx), names("Alpha", "npm run dev"));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.rename_project("a", "Web shop", window, cx))
+        });
+        assert_eq!(called(cx), names("Web shop", "npm run dev"));
+        // A name in use is refused, as the saved tab's it was typed for.
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.rename_pane(1, "Beta", cx)));
+        assert_eq!(called(cx), names("Web shop", "npm run dev"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).messages()[0].0, "Saved tab"));
     }
 
     #[gpui::test]
