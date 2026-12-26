@@ -10400,8 +10400,9 @@ steps"
         cx.simulate_resize(gpui::size(px(1280.0), px(600.0)));
         let helpers = [run_by(&view, 1, here.path(), cx), run_by(&view, 1, here.path(), cx)];
         change(&view, cx, |ws, window, cx| {
-            // Short names, which the title bar has the room for.
-            for (id, name) in [(1, "A"), (helpers[0].0, "B"), (helpers[1].0, "C")] {
+            // Two rows beside the panes, and short enough for the title bar.
+            let names = ["Shop tests", "Login form", "Cart totals"];
+            for (id, name) in [1, helpers[0].0, helpers[1].0].into_iter().zip(names) {
                 assert!(ws.tabs.rename_by(id, name, "agent", None));
             }
             // Pane 2 has ended: nobody types where the messages stand.
