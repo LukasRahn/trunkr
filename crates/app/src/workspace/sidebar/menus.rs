@@ -78,8 +78,11 @@ impl Workspace {
         agents_there(found.as_deref()).into_iter().map(row).collect()
     }
 
-    /// "New agent" of a project's or a checkout's menu.
-    fn agent_menu(&self, place: &Place, cx: &mut Context<Self>) -> MenuItem {
+    /// "New agent" of a project's or a checkout's menu. `away`: its folder cannot be worked in.
+    fn agent_menu(&self, place: &Place, away: bool, cx: &mut Context<Self>) -> MenuItem {
+        if away {
+            return MenuItem::item("New agent", |_, _| {}).disabled();
+        }
         let agents = self.agent_items(Some(place), cx);
         if agents.iter().all(is_off) {
             return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
@@ -231,7 +234,7 @@ impl Workspace {
         };
         let off = |row: MenuItem| if missing { row.disabled() } else { row };
         let mut items =
-            vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(Some(&place), cx))];
+            vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.new_worktree_item(at, cx));
         if trouble == Some(Trouble::Untrusted) {
             items.push(item("Trust\u{2026}", on(Workspace::ask_project_trust), cx));
@@ -287,7 +290,7 @@ impl Workspace {
         let off = |row: MenuItem| if away { row.disabled() } else { row };
         let rename = folder.to_owned();
         let mut items = vec![
-            off(self.agent_menu(&place, cx)),
+            self.agent_menu(&place, away, cx),
             off(self.terminal_item(Some(&place), cx)),
             MenuItem::Separator,
             item(
@@ -517,9 +520,11 @@ mod tests {
             "grid": {"rows": 1, "cols": 1}}]);
         let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
         change(&view, cx, |ws, _, cx| {
-            let keep = ["Terminal", "Find folder", "Change folder", "Open folder", "Hide"];
+            let keep =
+                ["New agent", "Terminal", "Find folder", "Change folder", "Open folder", "Hide"];
             let menu = among(ws.workspace_menu_items("shop", cx), &keep);
-            let want = ["Terminal (off)", "Hide", "Find folder\u{2026}", "Open folder (off)"];
+            let off = ["New agent (off)", "Terminal (off)"];
+            let want = [off[0], off[1], "Hide", "Find folder\u{2026}", "Open folder (off)"];
             assert_eq!(menu, want);
         });
     }

@@ -23,7 +23,7 @@ use trunkr_pulse::{Key, PulseInfo, Status};
 
 use super::Workspace;
 use super::agent_asks::Line;
-use super::projects::is_linked;
+use super::projects::{is_linked, on_disk};
 use crate::config::AppConfig;
 
 const WINDOWS: bool = cfg!(windows);
@@ -161,7 +161,7 @@ impl Workspace {
     pub(super) fn place_on_card(&self, pane: PaneId, target: PaneId) -> Option<Line> {
         let spot = |pane: PaneId| self.spot_of_tab(self.tab_index_of_pane(pane)?);
         let there = spot(target).filter(|there| spot(pane) != Some(*there))?;
-        let folder = self.projects.built[there.0].checkouts[there.1].folder.clone();
+        let folder = on_disk(&self.projects.built[there.0].checkouts[there.1].folder).1;
         Some(Line::at(&self.spot_words(pane, there), Some(folder)))
     }
 
@@ -238,6 +238,14 @@ impl Workspace {
                     .into(),
             );
         };
+        // The new agent runs on this device.
+        if project.server().is_some() {
+            return Err(
+                "This pane's project is on a server: without `folder` the new agent works in \
+                your own folder."
+                    .into(),
+            );
+        }
         let there = || project.checkouts.iter().enumerate().filter(|(_, c)| !c.gone);
         let is = |checkout: &Checkout| same(&checkout.folder, &folder.to_string_lossy());
         if let Some((_, checkout)) = there().find(|(_, checkout)| is(checkout)) {

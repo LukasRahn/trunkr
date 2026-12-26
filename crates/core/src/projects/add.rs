@@ -212,9 +212,9 @@ pub fn parent_of_newest(
 
 /// `config` with the new entry `entry`, whose folder is one of this device or of a server, as
 /// [`Project::folder`] has it; an error: the list is full. A server's stands under `server`, where
-/// nobody takes it for one of this device. Where the entries already on that folder are re-linked to it, this one gets the folder the
-/// other devices know and the re-link too. With this device's folder it would be a project of its
-/// own there, and one whose folder is missing.
+/// nobody takes it for one of this device. Where the entries already on that folder are re-linked to
+/// it, this one gets the folder the other devices know and the re-link too. With this device's
+/// folder it would be a project of its own there, and one whose folder is missing.
 pub fn save_entry(config: &Config, entry: &Value, windows: bool) -> Result<Config, &'static str> {
     let folder = text(entry, "rootCwd").unwrap_or_default();
     if let Some(there) = ServerPlace::of_text(folder) {

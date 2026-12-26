@@ -40,9 +40,10 @@ impl Place {
     }
 }
 
-/// The projects of the window, in the sidebar's order.
+/// The projects of the window, in the sidebar's order; not those on a server, whose agents get
+/// nothing of the library.
 pub(super) fn places(workspace: &Workspace) -> Vec<Place> {
-    let built = workspace.projects.built.iter();
+    let built = workspace.projects.built.iter().filter(|p| p.server().is_none());
     let place = |p: &trunkr_core::projects::Project| Place {
         name: p.name.clone(),
         ids: p.entries.clone(),

@@ -102,7 +102,7 @@ impl Workspace {
         .detach();
     }
 
-    /// "Change server\u{2026}", "Pick a server\u{2026}": the folder on a server that project `id` is on
+    /// "Change server…", "Pick a server…": the folder on a server that project `id` is on
     /// from now on.
     pub(in crate::workspace) fn pick_project_server(
         &mut self,

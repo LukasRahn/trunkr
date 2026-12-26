@@ -222,7 +222,8 @@ impl Workspace {
         cell
     }
 
-    /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its own folder or else `root`, and shows the first. Each starts on a thread of its own
+    /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its
+    /// own folder or else `root`, and shows the first. Each starts on a thread of its own
     /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
     /// shown again, or Home when no tab is left. The panes.
     pub(super) fn start_tab(

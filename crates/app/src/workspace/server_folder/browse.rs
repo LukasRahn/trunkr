@@ -251,7 +251,8 @@ impl Folders {
         let up = usize::from(self.has_up());
         let name = at.checked_sub(up).and_then(|at| self.shown().get(at).map(|n| (*n).clone()));
         let repo = name.as_ref().is_some_and(|name| self.repos.contains(name));
-        let says = name.map_or_else(|| "\u{2039} ..".to_owned(), |name| visible_name(&name));
+        let glyph = if name.is_some() { icons::FOLDER } else { icons::UP };
+        let says = name.map_or_else(|| "Up one folder".to_owned(), |name| visible_name(&name));
         let hover = t.hover_on(t.bg_elev);
         let marked = self.marked == at;
         div()
@@ -269,9 +270,7 @@ impl Folders {
             .when(marked, |d| d.bg(hsla(t.bg_active)))
             .when(!marked, |d| d.hover(move |s| s.bg(hsla(hover))))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_row(at, cx)))
-            .when(at >= up, |d| {
-                d.child(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint)))
-            })
+            .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
             .child(cut_text(("server-folder-name", at), says).flex_1())
             .when(repo, |d| {
                 d.child(
