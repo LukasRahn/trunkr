@@ -179,9 +179,12 @@ impl Workspace {
         };
         let close = row_button(("close-chip", index), icons::CLOSE, t)
             .debug_selector(move || format!("close-chip-{index}"))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.close_tab_of(first, window, cx);
+                // The second click of a double-click falls on the chip that moved up under it.
+                if event.click_count() < 2 {
+                    this.close_tab_of(first, window, cx);
+                }
             }));
         let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
         // Where the × comes, nearer to its own name than to the next chip's.
@@ -378,17 +381,14 @@ impl Workspace {
             ),
             Err(why) => MenuItem::item("Open in window", |_, _| {}).disabled().tip(why),
         };
-        vec![
-            item(
-                "Rename",
-                Box::new(move |ws, window, cx| ws.rename_in_strip(pane, window, cx)),
-                cx,
-            ),
-            save,
-            window,
-            MenuItem::Separator,
-            item("Close", Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx)), cx),
-        ]
+        let rename = item(
+            "Rename",
+            Box::new(move |ws, window, cx| ws.rename_in_strip(pane, window, cx)),
+            cx,
+        );
+        let mut items = vec![rename, save, window];
+        items.extend(self.close_rows(pane, cx));
+        items
     }
 
     /// The pane a tab with the panes `docked` can hand to a window of its own, or why it cannot: a
@@ -611,7 +611,7 @@ mod tests {
         };
         let want = |save: &str, window: bool| {
             let rows =
-                [("Rename", true), (save, true), ("Open in window", window), ("Close", true)];
+                [("Rename", true), (save, true), ("Open in window", window), ("Close tab", true)];
             rows.map(|(label, on)| (label.to_owned(), on)).to_vec()
         };
         assert_eq!(rows(1, cx), want("Edit commands\u{2026}", true));

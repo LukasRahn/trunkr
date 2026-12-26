@@ -567,16 +567,13 @@ pub fn shell_choices(current: Option<&str>, windows: bool) -> Vec<(Option<String
 
 /// The question before a pane restarts with another shell (`shellSwitchConfirm`): title, body,
 /// confirm label. `kind` `None` is the default shell.
-pub fn shell_switch_confirm(
-    kind: Option<&str>,
-    windows: bool,
-) -> (&'static str, String, &'static str) {
+pub fn shell_switch_confirm(kind: Option<&str>, windows: bool) -> (String, String, String) {
     let name = match kind {
         Some(kind) => format!("\u{201c}{}\u{201d}", shell_label(kind, windows)),
         None => "the default shell".into(),
     };
-    let body = format!("This terminal restarts with {name}. Running processes in it will end.");
-    ("Switch shell", body, "Restart terminal")
+    let body = format!("This terminal restarts with {name}.");
+    ("Switch shell".into(), body, "Restart terminal".into())
 }
 
 #[cfg(test)]
@@ -586,16 +583,10 @@ mod tests {
     #[test]
     fn a_shell_switch_names_the_shell_or_the_default() {
         let (title, body, ok) = shell_switch_confirm(Some("pwsh"), true);
-        assert_eq!((title, ok), ("Switch shell", "Restart terminal"));
-        assert_eq!(
-            body,
-            "This terminal restarts with \u{201c}PowerShell 7 (pwsh)\u{201d}. Running processes in it will end."
-        );
+        assert_eq!((&*title, &*ok), ("Switch shell", "Restart terminal"));
+        assert_eq!(body, "This terminal restarts with \u{201c}PowerShell 7 (pwsh)\u{201d}.");
         let (_, body, _) = shell_switch_confirm(None, false);
-        assert_eq!(
-            body,
-            "This terminal restarts with the default shell. Running processes in it will end."
-        );
+        assert_eq!(body, "This terminal restarts with the default shell.");
     }
 
     #[test]

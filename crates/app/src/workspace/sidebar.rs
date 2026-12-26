@@ -380,17 +380,20 @@ impl Workspace {
         } else {
             mark
         };
-        let close_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
+        let close_tab = cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            this.close_tab_of(first, window, cx);
+            if event.click_count() < 2 {
+                this.close_tab_of(first, window, cx);
+            }
         });
         let close = row_button(("close-tab", index), icons::CLOSE, t).on_click(close_tab);
         // Its panes' most urgent state, while they are not listed with their own.
         let ground = fill.unwrap_or(t.bg);
         let mark = self.rolled_up(panes, ground, t, cx).filter(|_| !listing);
         let age = (!lists).then(|| self.waiting_for(first, ground, t, cx)).flatten();
-        let word = (!lists).then(|| self.state_in_words(first, cx)).flatten();
-        let rest = at_rest().children(age).children(mark);
+        let words = if lists { Vec::new() } else { self.row_says(first, cx) };
+        let queued = (!lists).then(|| self.queued_pill(first, t)).flatten();
+        let rest = at_rest().children(queued).children(age).children(mark);
         let row = row(("tab-row", index), Inset::TOP, fill, t)
             .debug_selector(move || format!("tab-row-{index}"))
             .when(filled, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
@@ -428,7 +431,7 @@ impl Workspace {
             .when(lit, |d| d.child(pointed_ring(("tab-row-lit", index), t)))
             .child(slot)
             .text_color(hsla(colour))
-            .child(self.tab_title(index, (first, word), title, folded, rail, cx))
+            .child(self.tab_title(index, (first, words), title, folded, rail, cx))
             .child(over_end(BUTTON, rest, close, hover));
         let mut rows = vec![row.into_any_element()];
         if listing {
@@ -458,8 +461,8 @@ impl Workspace {
     }
 
     /// A pane's row: a click shows its tab with it active, a double click also lets it fill the
-    /// frame (or brings the layout back, on the one that does). × closes it the way Alt+W does, in
-    /// two presses. A pane in its own window has the window icon instead of ×: closing that window
+    /// frame (or brings the layout back, on the one that does). × closes it as its
+    /// header's does. A pane in its own window has the window icon instead of ×: closing that window
     /// brings it home.
     fn pane_row(
         &self,
@@ -472,11 +475,9 @@ impl Workspace {
         let active = self.is_active_row(id);
         let close_pane = cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            // The second click of a double-click is no confirmation.
+            // The second click of a double-click falls on the row that moved up under it.
             if event.click_count() < 2 {
-                this.select_tab_of(id, window, cx);
-                this.activate(id, window, cx);
-                this.close_press(id, window, cx);
+                this.close_pane_of(id, window, cx);
             }
         });
         let close = row_button(("close-pane", id), icons::CLOSE, t).on_click(close_pane);
@@ -487,7 +488,7 @@ impl Workspace {
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.unwrap_or(t.bg);
         let (label, whole) = self.row_label(id, cx);
-        let word = self.state_in_words(id, cx);
+        let words = self.row_says(id, cx);
         let own_window = detached.then(|| {
             icon(icons::WINDOW, 14.0)
                 .flex_none()
@@ -500,7 +501,7 @@ impl Workspace {
             let mark = state_mark(state, ground, MARK, t);
             div().flex_none().debug_selector(move || format!("pane-row-mark-{id}")).child(mark)
         });
-        let rest = at_rest().children(age).children(mark);
+        let rest = at_rest().children(self.queued_pill(id, t)).children(age).children(mark);
         let hover = hover_on(fill, t);
         let tail = if detached { rest.flex_none() } else { over_end(BUTTON, rest, close, hover) };
         // One that needs the user stands out among its neighbours, as the active one does.
@@ -543,7 +544,7 @@ impl Workspace {
             .children(own_window)
             .child(tail);
         let name = whole.map_or_else(|| Said::cut(label, &cut), Said::always);
-        let says = [name].into_iter().chain(word.map(Said::always));
+        let says = [name].into_iter().chain(words.into_iter().map(Said::always));
         rail.tip(("pane-row-tip", id), says.collect(), row).into_any_element()
     }
 
@@ -556,6 +557,32 @@ impl Workspace {
         }
     }
 
+    /// What the tooltip of pane `id`'s row says after its name: its state, and what waits for it.
+    fn row_says(&self, id: PaneId, cx: &App) -> Vec<String> {
+        let queued = self.queued_said(id).map(|(n, _)| format!("{n} queued"));
+        self.state_in_words(id, cx).into_iter().chain(queued).collect()
+    }
+
+    /// How many prompts wait for pane `id`'s agent.
+    fn queued_pill(&self, id: PaneId, t: &ChromeTheme) -> Option<Div> {
+        let (n, _) = self.queued_said(id)?;
+        let pill = div()
+            .debug_selector(move || format!("pane-row-queued-{id}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .min_w(px(16.0))
+            .h(px(16.0))
+            .px(px(5.0))
+            .rounded_full()
+            .bg(hsla(t.bg_active))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_dim))
+            .child(n.to_string());
+        Some(pill)
+    }
+
     /// How long pane `id` has waited, only while it needs the user (#753).
     fn waiting_for(
         &self,
@@ -565,7 +592,10 @@ impl Workspace {
         cx: &App,
     ) -> Option<Stateful<Div>> {
         let state = self.pane_state(id, cx).filter(|state| *state == AgentState::NeedsYou)?;
-        let age = self.state_age(id, trunkr_ui::mono_ms())?;
+        // Not in the first minute: the mark says that it waits, and the name needs the room.
+        let now = trunkr_ui::mono_ms();
+        self.held_ms(id, now).filter(|&held| held >= 60_000)?;
+        let age = self.state_age(id, now)?;
         let age = div()
             .id(("pane-row-age", id))
             .debug_selector(move || format!("pane-row-age-{id}"))
@@ -629,11 +659,11 @@ impl Workspace {
     }
 
     /// A tab row's title: the inline field while it is being renamed, else the name, which a
-    /// double-click renames. `word`: the state of the one pane it is.
+    /// double-click renames. `words`: what else its tooltip says of the one pane it is.
     fn tab_title(
         &self,
         index: usize,
-        (first, word): (PaneId, Option<String>),
+        (first, words): (PaneId, Vec<String>),
         title: SharedString,
         folded: bool,
         rail: &Rail,
@@ -646,8 +676,8 @@ impl Workspace {
             return div().flex_1().min_w(px(0.0)).child(field.clone()).into_any_element();
         }
         let cut = rail.cut(BUTTON);
-        let says = [Said::cut(title.clone(), &cut)].into_iter().chain(word.map(Said::always));
-        let says = says.collect();
+        let words = words.into_iter().map(Said::always);
+        let says = [Said::cut(title.clone(), &cut)].into_iter().chain(words).collect();
         let label = div()
             .id(("tab-title", index))
             .size_full()

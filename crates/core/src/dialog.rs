@@ -70,10 +70,56 @@ pub fn enter_target(focused_choice: Option<usize>, focus: usize) -> usize {
     focused_choice.unwrap_or(focus)
 }
 
-/// What is asked before the user closes a tab that runs something (`requestCloseTab`): its title
-/// and body; `None` when nothing runs there and it simply closes.
-pub fn close_tab_question(title: &str, live: usize) -> Option<(String, String)> {
-    Some((format!("Close \u{201c}{title}\u{201d}?"), ends(live)?))
+/// What closing a tab or a pane ends that does not come back with it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Ends {
+    /// Agents at work.
+    pub working: usize,
+    /// Agents that wait for the user.
+    pub waiting: usize,
+    /// Agents at rest whose conversation would not come back.
+    pub open: usize,
+    /// Programs in a shell.
+    pub commands: usize,
+    /// Connections to a server.
+    pub servers: usize,
+    /// Terminals nobody can look into (WSL's).
+    pub unknown: usize,
+}
+
+impl Ends {
+    /// One short sentence for each; `None` when nothing is lost.
+    pub fn said(self) -> Option<String> {
+        let each = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(one.to_owned()),
+            n => Some(format!("{n} {many}")),
+        };
+        let lines = [
+            each(
+                self.working,
+                "An agent in it is still working.",
+                "agents in it are still working.",
+            ),
+            each(self.waiting, "An agent in it waits for you.", "agents in it wait for you."),
+            each(self.open, "An agent in it is still open.", "agents in it are still open."),
+            each(
+                self.commands,
+                "A command in it is still running.",
+                "commands in it are still running.",
+            ),
+            each(self.servers, "Its connection to the server ends.", "connections to servers end."),
+            (self.unknown > 0).then(|| "What still runs in it ends.".to_owned()),
+        ];
+        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        (!lines.is_empty()).then(|| lines.join(" "))
+    }
+}
+
+/// What is asked before the user closes a tab or a pane that ends something: its title and body;
+/// `None` when nothing is lost and it simply closes.
+pub fn close_question(title: &str, ends: Ends) -> Option<(String, String)> {
+    Some((format!("Close \u{201c}{title}\u{201d}?"), ends.said()?))
 }
 
 /// "2 terminals will end."; `None` for none.
@@ -102,7 +148,7 @@ pub fn unsaved_line(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChoiceKind, ChoiceSpec, UnsafeDialog, check_safe_defaults, close_tab_question,
+        ChoiceKind, ChoiceSpec, Ends, UnsafeDialog, check_safe_defaults, close_question,
         enter_target, quit_question,
     };
 
@@ -133,13 +179,15 @@ mod tests {
     }
 
     #[test]
-    fn closing_asks_only_while_something_runs() {
-        assert_eq!(close_tab_question("Web", 0), None);
-        let (title, body) = close_tab_question("Web", 1).unwrap();
+    fn closing_asks_only_where_something_is_lost() {
+        assert_eq!(close_question("Web", Ends::default()), None);
+        let one = Ends { working: 1, ..Ends::default() };
+        let (title, body) = close_question("Web", one).unwrap();
         assert_eq!(title, "Close \u{201c}Web\u{201d}?");
-        assert_eq!(body, "1 terminal will end.");
-        let (_, body) = close_tab_question("Web", 3).unwrap();
-        assert_eq!(body, "3 terminals will end.");
+        assert_eq!(body, "An agent in it is still working.");
+        let more = Ends { working: 2, commands: 1, ..Ends::default() };
+        let (_, body) = close_question("Web", more).unwrap();
+        assert_eq!(body, "2 agents in it are still working. A command in it is still running.");
         assert_eq!(quit_question(0, &[]), None);
         assert_eq!(quit_question(1, &[]).as_deref(), Some("1 terminal will end."));
         assert_eq!(quit_question(2, &[]).as_deref(), Some("2 terminals will end."));

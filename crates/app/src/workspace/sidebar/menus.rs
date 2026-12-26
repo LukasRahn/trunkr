@@ -16,7 +16,7 @@ use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
 use crate::workspace::pane_agent::NewAgent;
 use crate::workspace::projects::{agents_there, on_disk};
-use crate::workspace::{EditWorkspace, OpenPicker};
+use crate::workspace::{EditWorkspace, OpenPicker, ReopenTab};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
 /// keeps to a dozen rows.
@@ -127,6 +127,14 @@ impl Workspace {
         place: Option<Place>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
+        let mut items = self.start_items(place, cx);
+        if let Some(reopen) = self.reopen_item(cx) {
+            items.extend([MenuItem::Separator, reopen]);
+        }
+        items
+    }
+
+    fn start_items(&self, place: Option<Place>, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let mut items = self.agent_items(place.as_ref(), cx);
         if items.len() > AGENTS {
             let more = items.split_off(AGENTS - 1);
@@ -397,8 +405,33 @@ impl Workspace {
         if self.addable_folder(pane).is_some() {
             items.push(item("Add as project", on(Workspace::add_as_project), cx));
         }
-        items.extend([MenuItem::Separator, item("Close tab", on(Workspace::close_tab_of), cx)]);
+        items.extend(self.close_rows(pane, cx));
         items
+    }
+
+    /// The end of a tab's menu: Close for the tab that holds `pane`, and the way back for what
+    /// closed last.
+    pub(in crate::workspace) fn close_rows(
+        &self,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        let close: Act = Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx));
+        let mut rows = vec![MenuItem::Separator, item("Close tab", close, cx)];
+        rows.extend(self.reopen_item(cx));
+        rows
+    }
+
+    /// "Reopen closed tab" with its key, while there is one (or a pane) to bring back.
+    fn reopen_item(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
+        let what = if self.tabs.closed_a_pane()? { "pane" } else { "tab" };
+        let act: Act = Box::new(|ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
+        let row = item(format!("Reopen closed {what}"), act, cx);
+        let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+        Some(match keys.chord(KeyAction::ReopenTab) {
+            Some(chord) => row.right(chord.to_owned()),
+            None => row,
+        })
     }
 
     /// "Library…" of a project's menu: all that is installed, with a tick for what its agents get.
