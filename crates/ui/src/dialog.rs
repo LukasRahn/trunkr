@@ -182,32 +182,7 @@ impl DialogView {
         if self.waits(window) {
             return;
         }
-        if backwards {
-            window.focus_prev(cx);
-        } else {
-            window.focus_next(cx);
-        }
-        if self.card_focus.contains_focused(window, cx) {
-            return;
-        }
-        let stops = self.stops(window, cx);
-        let stop = if backwards { stops.last() } else { stops.first() };
-        window.focus(stop.unwrap_or(&self.card_focus), cx);
-    }
-
-    /// Every control of the card in its order. It moves the focus to find them.
-    fn stops(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<FocusHandle> {
-        let mut stops = Vec::new();
-        // From the card itself, the next stop is its first control.
-        window.focus(&self.card_focus, cx);
-        loop {
-            window.focus_next(cx);
-            let inside = self.card_focus.contains_focused(window, cx);
-            match window.focused(cx).filter(|stop| inside && *stop != self.card_focus) {
-                Some(stop) if !stops.contains(&stop) => stops.push(stop),
-                _ => return stops,
-            }
-        }
+        crate::keys::walk(&self.card_focus, backwards, window, cx);
     }
 
     /// Closes with choice `index`. A dismissal skips validation (there must be a way out).

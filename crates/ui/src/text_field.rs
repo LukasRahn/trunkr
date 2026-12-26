@@ -139,6 +139,7 @@ fn field_box(t: &ChromeTheme, radius: f32, invalid: bool, focused: bool) -> gpui
         .border_color(hsla(field_line(t, invalid, focused)))
         .rounded(crate::rpx(radius))
         .text_color(hsla(t.text))
+        .when(focused, |d| d.child(crate::keys::keys_are_here()))
 }
 
 /// The compact field's box round a bare `input`, for a view that keeps the input itself.

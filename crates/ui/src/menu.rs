@@ -1,6 +1,8 @@
-//! Menus: the context menu and the floating menu (the pane, model and git menus). A menu takes no
-//! focus: typing, Ctrl+C and Ctrl+V go on to the terminal or field that has it; only Esc is taken
-//! (it closes the menu).
+//! Menus: the context menu and the floating menu (the pane, model and git menus). An open menu has
+//! the keyboard: the arrows, Home and End move its mark, Right and Left go into a submenu and back,
+//! Enter chooses, a letter jumps to the row that begins with it and Esc closes. No other key does
+//! anything, here or behind it. It moves no focus for that (`OverlayHost::intercept_keys`), so what
+//! had the keyboard before has it again.
 //!
 //! Every menu follows one grammar (#575): a check mark in a left gutter for the current choice or a
 //! switch that is on (the gutter is there as soon as any row can carry one), the label, then a right
@@ -12,13 +14,14 @@ use std::rc::{Rc, Weak};
 
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, DispatchPhase, ElementId, FontWeight, HighlightStyle,
-    Hitbox, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    ScrollWheelEvent, SharedString, StyledText, Task, TextRun, Window, canvas, div, font, point,
-    prelude::*, px,
+    Hitbox, HitboxBehavior, Hsla, Keystroke, MouseButton, MouseDownEvent, Pixels, Point,
+    ScrollHandle, ScrollWheelEvent, SharedString, StyledText, Task, TextRun, Window, canvas, div,
+    font, point, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::placement::{Align, DROPDOWN_GAP};
 use trunkr_core::submenu::SubmenuHover;
+use trunkr_core::typeahead::TypeAhead;
 
 use crate::overlay::OverlayHost;
 use crate::popup::{Place, Popup};
@@ -136,7 +139,7 @@ impl SubmenuHandle {
         let Some(content) = self.0.upgrade() else { return };
         *content.borrow_mut() = state;
         if let Some(host) = OverlayHost::for_window(window, cx) {
-            host.update(cx, |_, cx| cx.notify());
+            host.update(cx, |h, cx| h.submenu_ready(cx));
         }
     }
 }
@@ -290,6 +293,35 @@ impl MenuItem {
     pub(crate) fn opens_submenu(&self) -> bool {
         matches!(self, MenuItem::Submenu { .. })
     }
+
+    /// Whether the keys can mark it: what a click can choose. A submenu's own row opens nothing.
+    fn markable(&self, nested: bool) -> bool {
+        match self {
+            MenuItem::Item { disabled, inert, .. } => !disabled && !inert,
+            MenuItem::Submenu { .. } => !nested,
+            MenuItem::Swatches { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+/// The row after `at` the keys can mark, `down` or up, on round the ends; from none the first or
+/// the last.
+fn next_row(items: &[MenuItem], nested: bool, at: Option<usize>, down: bool) -> Option<usize> {
+    let n = items.len();
+    let last = n.checked_sub(1)?;
+    let row = |i: usize| if down { i } else { last - i };
+    let from = at.map_or(0, |at| row(at.min(last)) + 1);
+    (0..n).map(|i| row((from + i) % n)).find(|&i| items[i].markable(nested))
+}
+
+/// What a key did in the open menu.
+pub(crate) enum MenuKey {
+    Done,
+    Close,
+    /// The submenu of this row opens, and the keys go into it.
+    Open(usize),
+    Choose(OnSelect),
 }
 
 pub(crate) struct MenuState {
@@ -309,6 +341,13 @@ pub(crate) struct MenuState {
     pub sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Applies a pending submenu switch when it is due.
     pub timer: Option<Task<()>>,
+    /// The row the pointer is on or the keys are at.
+    mark: Option<usize>,
+    /// The same in the open submenu, while the pointer or the keys are in that.
+    sub_mark: Option<usize>,
+    /// The marked dot of a marked row of colours; one past them is "no colour".
+    swatch: usize,
+    typed: TypeAhead,
 }
 
 impl MenuState {
@@ -326,7 +365,125 @@ impl MenuState {
             menu_bounds: Rc::default(),
             sub_bounds: Rc::default(),
             timer: None,
+            mark: None,
+            sub_mark: None,
+            swatch: 0,
+            typed: TypeAhead::new(),
         }
+    }
+
+    pub(crate) fn mark_first(&mut self) {
+        self.mark = next_row(&self.items, false, None, true);
+    }
+
+    /// The rows of the open submenu; none while they are still to come.
+    fn sub_items(&self) -> Vec<MenuItem> {
+        let open = self.hover.open().and_then(|row| self.items.get(row));
+        let Some(MenuItem::Submenu { content, .. }) = open else { return Vec::new() };
+        match &*content.0.borrow() {
+            SubState::Ready(items) => items.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pointer came over a row or left it. Whether the mark moved.
+    pub(crate) fn point(&mut self, row: usize, nested: bool, over: bool) -> bool {
+        let before = (self.mark, self.sub_mark);
+        let mark = if nested { &mut self.sub_mark } else { &mut self.mark };
+        if over {
+            (*mark, self.swatch) = (Some(row), 0);
+        } else if *mark == Some(row) {
+            *mark = None;
+        }
+        if over && !nested {
+            self.sub_mark = None;
+        }
+        before != (self.mark, self.sub_mark)
+    }
+
+    /// The keys go into the submenu that just opened, to its first row.
+    pub(crate) fn enter_submenu(&mut self) {
+        // Before its rows are there: the first of what comes ([`Self::submenu_ready`]).
+        self.sub_mark = Some(next_row(&self.sub_items(), true, None, true).unwrap_or(0));
+    }
+
+    pub(crate) fn submenu_ready(&mut self) {
+        if self.sub_mark.is_some() {
+            self.enter_submenu();
+        }
+    }
+
+    /// What `k` does, `now` in ms.
+    pub(crate) fn key(&mut self, k: &Keystroke, now: u64) -> MenuKey {
+        let nested = self.sub_mark.is_some();
+        let items = if nested { self.sub_items() } else { self.items.clone() };
+        let at = if nested { self.sub_mark } else { self.mark };
+        let on = at.and_then(|at| items.get(at)).filter(|item| item.markable(nested));
+        let m = k.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return MenuKey::Done;
+        }
+        let to = match (k.key.as_str(), on) {
+            ("escape", _) if !nested => return MenuKey::Close,
+            ("escape" | "left", _) if nested => {
+                self.sub_mark = None;
+                self.hover.close();
+                return MenuKey::Done;
+            }
+            (key @ ("left" | "right"), Some(MenuItem::Swatches { colours, .. })) => {
+                let dots = colours.len() + 1;
+                let step = if key == "left" { dots - 1 } else { 1 };
+                self.swatch = (self.swatch + step) % dots;
+                return MenuKey::Done;
+            }
+            ("left", _) => {
+                self.hover.close();
+                return MenuKey::Done;
+            }
+            ("right" | "enter" | "space", Some(MenuItem::Submenu { .. })) => {
+                return at.map_or(MenuKey::Done, MenuKey::Open);
+            }
+            ("enter" | "space", Some(MenuItem::Item { on_select, .. })) => {
+                return MenuKey::Choose(on_select.clone());
+            }
+            ("enter" | "space", Some(MenuItem::Swatches { colours, on_pick })) => {
+                let pick = (self.swatch < colours.len()).then_some(self.swatch);
+                let on_pick = on_pick.clone();
+                return MenuKey::Choose(Rc::new(move |window, cx| on_pick(pick, window, cx)));
+            }
+            ("down", _) => next_row(&items, nested, at, true),
+            ("up", _) => next_row(&items, nested, at, false),
+            ("home", _) => next_row(&items, nested, None, true),
+            ("end", _) => next_row(&items, nested, None, false),
+            _ => {
+                let label = |item: &MenuItem| match item {
+                    MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. }
+                        if item.markable(nested) =>
+                    {
+                        label.to_string()
+                    }
+                    _ => String::new(),
+                };
+                let labels: Vec<String> = items.iter().map(label).collect();
+                let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+                crate::typeahead_char(k).and_then(|c| self.typed.key(c, now, &labels, at))
+            }
+        };
+        if let Some(to) = to {
+            self.swatch = 0;
+            if nested {
+                self.sub_mark = Some(to);
+                self.sub_scroll.scroll_to_item(to);
+            } else {
+                // The keys left the row whose submenu the pointer opened.
+                if self.hover.open() != Some(to) {
+                    self.hover.close();
+                }
+                self.mark = Some(to);
+                self.scroll.scroll_to_item(to);
+            }
+        }
+        MenuKey::Done
     }
 
     /// The loader of `row`'s submenu if it still has to run; it runs once.
@@ -374,6 +531,23 @@ pub fn open_dropdown(
             if let Some((button, _)) = anchor {
                 h.hang_off(button);
             }
+        });
+    }
+}
+
+/// As `open_dropdown`, off `button` whoever asked for it: for a key that opens a button's list.
+pub fn open_dropdown_off(
+    window: &Window,
+    cx: &mut App,
+    family: MenuFamily,
+    (button, align): (Bounds<Pixels>, Align),
+    items: Vec<MenuItem>,
+) {
+    if let Some(host) = OverlayHost::for_window(window, cx) {
+        host.update(cx, |h, cx| {
+            let button = h.hung_from(button);
+            h.open_menu(family, Place::Dropdown(button, align), items, cx);
+            h.hang_off(button);
         });
     }
 }
@@ -634,14 +808,20 @@ fn record(at: impl Fn(Bounds<Pixels>) + 'static) -> impl IntoElement {
     canvas(move |bounds, _, _| at(bounds), |_, _, _, _| ()).absolute().top_0().left_0().size_full()
 }
 
-/// One row of `items`. `menu` is the open menu's state when these are the menu's own rows (they
-/// steer its submenu); `None` for a submenu's rows.
-fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyElement {
+/// One row of `items`: of the open `menu`'s own, which steer its submenu, or of the submenu's
+/// (`nested`).
+fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) -> AnyElement {
     let t = look.t;
+    let marked = Some(i) == if nested { menu.sub_mark } else { menu.mark };
+    // The submenu has the mark: its own row stays lit as the open one.
+    let in_submenu = !nested && menu.sub_mark.is_some();
     let over_row = move |hovered: &bool, window: &mut Window, cx: &mut App| {
-        if *hovered {
-            with_host(window, cx, |h, window, cx| h.menu_over_row(i, window, cx));
-        }
+        with_host(window, cx, |h, window, cx| {
+            h.menu_pointed(i, nested, *hovered, window, cx);
+            if *hovered && !nested {
+                h.menu_over_row(i, window, cx);
+            }
+        });
     };
     match item {
         MenuItem::Item {
@@ -720,19 +900,19 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
             row_shell(look, i, *current, body, right.as_ref(), false)
                 .children(remove)
                 .text_color(hsla(colour))
-                .when(menu.is_some(), |d| d.on_hover(over_row))
+                .on_hover(over_row)
                 .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(hsla(hover_bg))).on_click(
-                        move |_, window, cx| {
+                    d.cursor_pointer()
+                        .when(marked && !in_submenu, |d| d.bg(hsla(hover_bg)))
+                        .on_click(move |_, window, cx| {
                             close(window, cx);
                             on_select(window, cx);
-                        },
-                    )
+                        })
                 })
                 .into_any_element()
         }
         MenuItem::Submenu { label, right, current, .. } => {
-            let open = menu.is_some_and(|m| m.hover.open() == Some(i));
+            let open = !nested && menu.hover.open() == Some(i);
             let body = div()
                 .flex()
                 .flex_1()
@@ -741,27 +921,24 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
             let hover_bg = look.hover_bg;
             let shell = row_shell(look, i, *current, body, right.as_ref(), true)
                 .text_color(hsla(t.text))
-                .when(open, |d| d.bg(hsla(hover_bg)));
-            match menu {
-                Some(m) => {
-                    let bounds = m.row_bounds.clone();
-                    shell
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hsla(hover_bg)))
-                        .on_hover(over_row)
-                        .on_click(move |_, window, cx| {
-                            with_host(window, cx, |h, window, cx| h.open_submenu(i, window, cx));
-                        })
-                        .child(record(move |b| {
-                            if let Some(slot) = bounds.borrow_mut().get_mut(i) {
-                                *slot = Some(b);
-                            }
-                        }))
-                        .into_any_element()
-                }
-                // One level only: a submenu inside a submenu is a row that opens nothing.
-                None => shell.into_any_element(),
+                .when(open || marked && !in_submenu && !nested, |d| d.bg(hsla(hover_bg)));
+            // One level only: a submenu inside a submenu is a row that opens nothing.
+            if nested {
+                return shell.into_any_element();
             }
+            let bounds = menu.row_bounds.clone();
+            shell
+                .cursor_pointer()
+                .on_hover(over_row)
+                .on_click(move |_, window, cx| {
+                    with_host(window, cx, |h, window, cx| h.open_submenu(i, window, cx));
+                })
+                .child(record(move |b| {
+                    if let Some(slot) = bounds.borrow_mut().get_mut(i) {
+                        *slot = Some(b);
+                    }
+                }))
+                .into_any_element()
         }
         MenuItem::Head(text) => div()
             .py(px(tokens::MENU_ITEM_PAD_Y))
@@ -794,6 +971,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
             // 18 px dots, a border round each; the × on a plain one is "no colour".
             let swatch = |key: usize, pick: Option<usize>, on_pick: &OnPick| {
                 let on_pick = on_pick.clone();
+                let ringed = marked && menu.swatch == pick.unwrap_or(colours.len());
                 div()
                     .id(("swatch", key))
                     .debug_selector(move || match pick {
@@ -809,6 +987,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
                     .border_1()
                     .border_color(hsla(t.border))
                     .cursor_pointer()
+                    .when(ringed, |d| d.relative().child(crate::focus_ring(9.0, 1.0, &t)))
                     .on_click(move |_, window, cx| {
                         close(window, cx);
                         on_pick(pick, window, cx);
@@ -906,7 +1085,7 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
                 prefix: "submenu",
                 ..look
             };
-            items.iter().enumerate().map(|(i, item)| row(look, i, item, None)).collect()
+            items.iter().enumerate().map(|(i, item)| row(look, i, item, menu, true)).collect()
         }
         SubState::Loading(_) => vec![note("Loading…".into(), t.text_faint, "submenu-loading")],
         SubState::Failed(text) => vec![note(text.clone(), t.danger, "submenu-failed")],
@@ -946,7 +1125,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
         prefix: "menu",
     };
     let rows: Vec<AnyElement> =
-        menu.items.iter().enumerate().map(|(i, item)| row(look, i, item, Some(menu))).collect();
+        menu.items.iter().enumerate().map(|(i, item)| row(look, i, item, menu, false)).collect();
     let submenu = render_submenu(menu, look, window);
     // Its box is gone with it: a press there is outside the menu again.
     if submenu.is_none() {

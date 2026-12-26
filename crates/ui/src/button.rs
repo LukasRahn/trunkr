@@ -1,17 +1,19 @@
 //! Buttons: the regular tier (34 px), the compact tier (30 px) and the small icon buttons.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, FontWeight, KeyBinding, KeyDownEvent, SharedString,
-    Window, actions, div, prelude::*, px,
+    AnyElement, App, Bounds, Div, ElementId, FocusHandle, FontWeight, KeyBinding, KeyDownEvent,
+    Pixels, SharedString, Stateful, Window, actions, canvas, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
 use crate::hover::{HoverFade, between};
-use crate::{ForcedState, Size, chrome, focus_ring, focus_visible, hsla, ui_font};
+use crate::overlay::OverlayHost;
+use crate::{ForcedState, Size, chrome, focus_ring, focus_visible, hsla, row_ring, ui_font};
 
-type Handler = Rc<dyn Fn(&Pressed, &mut Window, &mut App)>;
+pub(crate) type Handler = Rc<dyn Fn(&Pressed, &mut Window, &mut App)>;
 
 actions!(button, [Press]);
 
@@ -214,6 +216,72 @@ pub(crate) fn is_press_key(event: &KeyDownEvent) -> bool {
     !k.modifiers.modified() && matches!(k.key.as_str(), "enter" | "space")
 }
 
+/// `el`, a button: when a key presses it, a menu it opens hangs off it, as after a click.
+fn hangs_menus<E: InteractiveElement + ParentElement>(el: E) -> E {
+    let drawn = Rc::<Cell<Bounds<Pixels>>>::default();
+    let at = drawn.clone();
+    el.capture_action(move |_: &Press, window, cx| {
+        if let Some(host) = OverlayHost::for_window(window, cx) {
+            host.update(cx, |h, _| h.pressed_by_key(at.get()));
+        }
+    })
+    .child(canvas(move |bounds, _, _| drawn.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+}
+
+/// `el`, a row or a tile with the id `id`, as a button of its own look: a Tab stop with a ring
+/// inside its corners of `radius`, which a click, Enter or Space presses.
+pub fn pressable(
+    id: impl Into<ElementId>,
+    el: Stateful<Div>,
+    radius: f32,
+    on_press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
+) -> Pressable {
+    Pressable { id: id.into(), el, radius, on_press: Rc::new(on_press) }
+}
+
+#[derive(IntoElement)]
+pub struct Pressable {
+    id: ElementId,
+    el: Stateful<Div>,
+    radius: f32,
+    on_press: Handler,
+}
+
+impl RenderOnce for Pressable {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        as_button(self.el, &self.id, self.radius, self.on_press, window, cx)
+    }
+}
+
+/// See [`pressable`].
+pub(crate) fn as_button(
+    el: Stateful<Div>,
+    id: &ElementId,
+    radius: f32,
+    on_press: Handler,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let focus = own_focus(id, window, cx);
+    let ringed = focus_visible(&focus, window);
+    let (click, key) = (on_press.clone(), on_press);
+    el.relative()
+        .key_context(CONTEXT)
+        .track_focus(&focus)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| click(&Pressed, window, cx))
+        .on_action(move |_: &Press, window, cx| {
+            // Not for a switch or a button in it that has the keyboard itself.
+            if focus.is_focused(window) {
+                key(&Pressed, window, cx);
+            } else {
+                cx.propagate();
+            }
+        })
+        .map(hangs_menus)
+        .when(ringed, |el| el.child(row_ring(radius, chrome(cx))))
+}
+
 /// The keyboard focus of an element without a view of its own: kept per element id.
 pub(crate) fn own_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     let state = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true));
@@ -299,6 +367,7 @@ impl RenderOnce for Button {
                     })
             })
             .when(!enabled, |d| d.opacity(0.45))
+            .when(enabled, hangs_menus)
             .when(spinner.is_some(), |d| d.gap(px(tokens::SPACE_SM)))
             .children(leading)
             .children(spinner)
@@ -428,6 +497,7 @@ impl RenderOnce for IconButton {
                     press(&Pressed, window, cx);
                 }
             })
+            .map(hangs_menus)
             .child(icon)
     }
 }

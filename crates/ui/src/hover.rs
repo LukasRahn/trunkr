@@ -2,6 +2,8 @@
 //! gpui's `.hover()` switches at once. An element keeps where it is between its two looks in a
 //! state of its own, by its id, while it is drawn frame after frame.
 
+use std::rc::Rc;
+
 use gpui::{
     App, Div, ElementId, Entity, MouseButton, Stateful, StatefulInteractiveElement, Svg,
     Transformation, Window, div, prelude::*, px, radians,
@@ -9,6 +11,7 @@ use gpui::{
 use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Curve, Tween};
 
+use crate::button::{Handler, Pressed, as_button};
 use crate::{hsla, mono_ms, motion};
 
 /// Where an element is between its look (0) and its hover look (1), and whether a press on it is
@@ -136,16 +139,27 @@ pub struct Hovering {
     el: Stateful<Div>,
     look: HoverLook,
     forced: bool,
+    press: Option<(f32, Handler)>,
 }
 
 pub fn hovering(id: impl Into<ElementId>, el: Stateful<Div>, look: HoverLook) -> Hovering {
-    Hovering { id: id.into(), el, look, forced: false }
+    Hovering { id: id.into(), el, look, forced: false, press: None }
 }
 
 impl Hovering {
     /// Drawn in its hover look whatever the pointer does (the gallery, a held drag).
     pub fn forced(mut self, forced: bool) -> Self {
         self.forced = forced;
+        self
+    }
+
+    /// A button too, its corners of `radius` ([`crate::pressable`]).
+    pub fn on_press(
+        mut self,
+        radius: f32,
+        press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.press = Some((radius, Rc::new(press)));
         self
     }
 }
@@ -155,8 +169,11 @@ impl RenderOnce for Hovering {
         let fade = HoverFade::new(&self.id, window, cx);
         let a = if self.forced { 1.0 } else { fade.amount(window, cx) };
         let look = self.look;
-        self.el
-            .when_some(look.bg, |el, (from, to)| el.bg(hsla(between(from, to, a))))
+        let el = match self.press {
+            Some((radius, press)) => as_button(self.el, &self.id, radius, press, window, cx),
+            None => self.el,
+        };
+        el.when_some(look.bg, |el, (from, to)| el.bg(hsla(between(from, to, a))))
             .when_some(look.fg, |el, (from, to)| el.text_color(hsla(between(from, to, a))))
             .when_some(look.border, |el, (from, to)| el.border_color(hsla(between(from, to, a))))
             .map(|d| fade.track(d))
