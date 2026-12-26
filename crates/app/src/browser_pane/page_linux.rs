@@ -20,7 +20,8 @@
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (its
 //! sandbox has to hold then: WebKit's bubblewrap one, which every context here switches on, #502),
-//! and what [`trunkr_core::browser_pane`] names as known limits.
+//! and what [`trunkr_core::browser_pane`] names as known limits. And one of its own: a script that
+//! sends the page inward is refused without a word, as it may be a frame's.
 //!
 //! Wayland has no way to put another program's surface into gpui's window, and without `bwrap` and
 //! `xdg-dbus-proxy` the sandbox cannot run: there the pane says why, and the ways in are hidden
@@ -75,7 +76,8 @@ use x11rb::rust_connection::RustConnection;
 
 use super::data::delete_store;
 use super::guard::{
-    Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run, Wish,
+    Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run,
+    Wish, is_blank,
 };
 use super::trust;
 use super::webkit::{self as shared, Matches, Row};
@@ -380,6 +382,8 @@ struct Notes {
     /// The certificate the last load failed on, where the user may go past it.
     refused: RefCell<Option<(trust::Shown, gio::TlsCertificate)>>,
     matches: RefCell<Matches>,
+    /// Where the frame goes that was let go last, but to no empty page.
+    target: RefCell<Option<String>>,
     /// The user clicked or typed for what a frame loads.
     clicked: Cell<bool>,
     /// The load under way became a file.
@@ -794,11 +798,16 @@ impl Drop for Page {
     }
 }
 
-/// Judges the top frame's load as it is now: one that may not go there is stopped, and the pane
-/// hears of it. Whether it may go on.
-fn guard_top_frame(view: &WebView, guard: &Guard, redirect: Redirect, clicked: bool) -> bool {
-    let to = view.uri().map(|u| u.to_string()).unwrap_or_default();
-    let may = guard.top(&to, redirect, clicked);
+/// Judges the top frame's load, which goes to `to`: one that may not is stopped, and the pane hears
+/// of it. Whether it may go on.
+fn guard_top_frame(
+    view: &WebView,
+    guard: &Guard,
+    to: &str,
+    redirect: Redirect,
+    clicked: bool,
+) -> bool {
+    let may = guard.top(to, redirect, clicked);
     if !may {
         view.stop_loading();
     }
@@ -929,13 +938,15 @@ fn decide(
         guard.tab(&to, true);
     } else if guard.any_frame(&to, redirect) {
         // What either the top-frame or the frame rule allows: WebKitGTK does not say which frame
-        // it is. The top frame is judged again by `guard_top_frame`.
+        // it is. The top frame is judged again by `guard_top_frame`, a frame by the rule list.
+        notes.target.replace(Some(to).filter(|to| !to.starts_with("about:")));
         decision.use_();
     } else {
         decision.ignore();
-        // Refused again, and with a word or a page of its own: the user clicked.
-        if wish.clicked {
-            guard.top(&to, redirect, true);
+        // Refused again, and with a word or a page of its own: the user clicked, or a page they
+        // wait for is sent on.
+        if wish.clicked || (redirect == Redirect::Yes && guard.is_coming()) {
+            guard.top(&to, redirect, wish.clicked);
         }
     }
 }
@@ -1320,29 +1331,31 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
     let failed: Rc<Cell<Option<Option<LoadError>>>> = Rc::default();
     let (judge, end, seen) = (guard.clone(), failed.clone(), notes.clone());
     view.connect_load_changed(move |view, event| {
-        // The empty page a refused one is replaced with.
-        if view.uri().is_some_and(|uri| uri == "about:blank") {
-            return;
-        }
+        let at = address(view.uri());
+        let is_empty = at == "about:blank";
         match event {
             LoadEvent::Started => {
                 end.set(None);
                 seen.is_file.set(false);
                 seen.refused.take();
-                if guard_top_frame(view, &judge, Redirect::No, seen.clicked.get()) {
+                // Until a load is redirected or commits, the view names the page before it, but for
+                // a load of the app's.
+                let to = seen.target.take().unwrap_or(at);
+                let clicked = seen.clicked.get();
+                if !is_blank(&to) && guard_top_frame(view, &judge, &to, Redirect::No, clicked) {
                     judge.started();
                 }
             }
             LoadEvent::Redirected => {
-                if guard_top_frame(view, &judge, Redirect::Yes, false) {
+                if guard_top_frame(view, &judge, &at, Redirect::Yes, false) {
                     judge.started();
                 }
             }
             LoadEvent::Committed => {
                 // A commit at an address nobody judged is the guard's backstop: nothing of it
                 // stays shown.
-                let judged = view.uri().is_some_and(|uri| uri == judge.under_way());
-                if judged || guard_top_frame(view, &judge, Redirect::Yes, false) {
+                let judged = at == judge.under_way();
+                if judged || guard_top_frame(view, &judge, &at, Redirect::Yes, false) {
                     seen.matches.take();
                     judge.committed(true);
                 } else {
