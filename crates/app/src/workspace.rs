@@ -1175,14 +1175,16 @@ impl Workspace {
         }
     }
 
-    /// The documents with unsaved changes a quit would lose: the file in Files, the note being
-    /// edited in Memory and the file in the SFTP window's editor, which goes with the app (#856).
+    /// What has unsaved changes a quit would lose: the file in Files, the note being edited in Memory,
+    /// the file in the SFTP window's editor, which goes with the app (#856), and the port forward
+    /// open in Settings.
     fn unsaved_docs(&self, cx: &gpui::App) -> Vec<String> {
         let file = self.files.as_ref().and_then(|files| files.read(cx).unsaved(cx));
         let note = self.memory.as_ref().and_then(|memory| memory.read(cx).unsaved(cx));
         let sftp = self.sftp_window().and_then(|w| w.read(cx).ok()?.unsaved(cx));
         let placed = self.sftp_view.as_ref().and_then(|v| v.read(cx).unsaved(cx));
-        file.into_iter().chain(note).chain(sftp).chain(placed).collect()
+        let forward = self.unsaved_forward(cx);
+        file.into_iter().chain(note).chain(sftp).chain(placed).chain(forward).collect()
     }
 
     /// The window's × or Alt+F4: where it ends something that runs, or loses an unsaved document

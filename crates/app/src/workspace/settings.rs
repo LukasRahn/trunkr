@@ -4,10 +4,10 @@
 //! beside the card closes it.
 
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Point,
-    ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle, Window,
-    actions, div, prelude::*, px, relative,
+    Action, AnyElement, AnyWindowHandle, App, ClickEvent, Context, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    Point, ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle,
+    Window, actions, div, prelude::*, px, relative,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -273,8 +273,11 @@ pub(super) struct SettingsPanel {
     /// Codex's config still names the app from before the rename: read when Agent tools shows.
     codex_former: bool,
     /// Port forwards' list and editor (#393), made when Servers first shows; the workspace keeps it
-    /// while the panel is closed, with what was typed there.
+    /// while the panel is closed.
     forwards: Option<Entity<forwards::ForwardsEditor>>,
+    /// Where the user goes once they gave up the edits of a port forward, about which they are asked.
+    leaving: Option<Leaving>,
+    window: AnyWindowHandle,
     /// "What this device syncs" is unfolded.
     sync_open: bool,
     /// The window's workspace: which tmux sessions its panes use (a profile's Kept terminals).
@@ -284,6 +287,8 @@ pub(super) struct SettingsPanel {
     _theme_changed: Subscription,
     _subscriptions: Vec<Subscription>,
 }
+
+type Leaving = Box<dyn FnOnce(&mut SettingsPanel, &mut Context<SettingsPanel>)>;
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
 
@@ -417,6 +422,8 @@ impl SettingsPanel {
             account_page: None,
             codex_former: false,
             forwards: None,
+            leaving: None,
+            window: window.window_handle(),
             sync_open: false,
             workspace,
             ssh_sessions: None,
@@ -441,8 +448,45 @@ impl SettingsPanel {
 
     /// The panel goes with `event`: what Run on open holds unsaved is saved first, whichever way.
     fn leave(&mut self, event: SettingsEvent, cx: &mut Context<Self>) {
-        self.commit_start_command(cx);
-        cx.emit(event);
+        self.once_left(cx, |this, cx| {
+            this.commit_start_command(cx);
+            cx.emit(event);
+        });
+    }
+
+    /// `then`, which leaves the page: at once, but for a port forward with changes that are not saved
+    /// only after the user's Discard.
+    fn once_left(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let edited = |e: &Entity<forwards::ForwardsEditor>| e.read(cx).has_edits(cx);
+        if self.cat != Cat::Servers || !self.forwards.as_ref().is_some_and(edited) {
+            return then(self, cx);
+        }
+        // The question that is up is this one's too.
+        if self.leaving.replace(Box::new(then)).is_some() {
+            return;
+        }
+        let (me, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let answered = move |yes: bool, window: &mut Window, cx: &mut App| {
+                // The question gives the keyboard back first.
+                window.defer(cx, move |_, cx| {
+                    let _ = me.update(cx, |this, cx| this.answered_leaving(yes, cx));
+                });
+            };
+            let _ = window.update(cx, |_, window, cx| forwards::ask_discard(window, cx, answered));
+        });
+    }
+
+    fn answered_leaving(&mut self, yes: bool, cx: &mut Context<Self>) {
+        let Some(then) = self.leaving.take().filter(|_| yes) else { return };
+        if let Some(editor) = self.forwards.clone() {
+            editor.update(cx, |editor, cx| editor.drop_edits(cx));
+        }
+        then(self, cx);
     }
 
     /// Whether a row of the Keys page waits for a chord: the way back's key is that chord then.
@@ -467,6 +511,32 @@ impl SettingsPanel {
 
     /// The page of `cat`, from its top.
     fn show_cat(&mut self, cat: Cat, cx: &mut Context<Self>) {
+        self.show_at(cat, None, cx);
+    }
+
+    /// The page of `cat`, at `spot` where one is given: a row, or a section's heading.
+    fn show_at(&mut self, cat: Cat, spot: Option<&'static str>, cx: &mut Context<Self>) {
+        self.on_page(cat, cx, move |this, _| this.reveal = spot);
+    }
+
+    /// `then` on the page of `cat`, which shows from its top, once the user leaves the one they are on.
+    fn on_page(
+        &mut self,
+        cat: Cat,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let turn = move |this: &mut Self, cx: &mut Context<Self>| {
+            this.turn_to(cat, cx);
+            then(this, cx);
+        };
+        match cat == self.cat {
+            true => turn(self, cx),
+            false => self.once_left(cx, turn),
+        }
+    }
+
+    fn turn_to(&mut self, cat: Cat, cx: &mut Context<Self>) {
         self.cat = cat;
         self.problem.clear();
         // A gallery theme tried on Appearance shows only there (#942). Deferred: the
@@ -510,12 +580,6 @@ impl SettingsPanel {
         }
         self.scroll.set_offset(Point::default());
         cx.notify();
-    }
-
-    /// The page of `cat`, at `spot` where one is given: a row, or a section's heading.
-    fn show_at(&mut self, cat: Cat, spot: Option<&'static str>, cx: &mut Context<Self>) {
-        self.show_cat(cat, cx);
-        self.reveal = spot;
     }
 
     /// A page in the nav; `keys`: the nav has the keyboard.
@@ -808,8 +872,7 @@ impl SettingsPanel {
             }))
             .on_action(cx.listener(|this, e: &RecordKey, _, cx| {
                 if let Some(action) = KeyAction::from_id(&e.id) {
-                    this.show_cat(Cat::Keys, cx);
-                    this.record(action);
+                    this.on_page(Cat::Keys, cx, move |this, _| this.record(action));
                 }
             }))
     }
@@ -1087,7 +1150,7 @@ impl Workspace {
             window.focus(&back, cx);
         }
         self.open.settings_page = Some(panel.read(cx).cat);
-        // What is typed there stays; one changed elsewhere meanwhile is read afresh on the page.
+        // One changed elsewhere meanwhile is read afresh on the page.
         self.open.forwards = panel.read(cx).forwards.clone();
         self.open.settings = None;
         let keys = self.focus.clone();
