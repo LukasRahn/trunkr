@@ -539,7 +539,7 @@ impl Workspace {
             GitWhere::Server(place) => Some(place.profile),
             _ => None,
         };
-        Servers::in_use(open, in_view, cx);
+        Servers::in_use(open, in_view, self.servers_logged_in(), cx);
     }
 
     /// The connection to a server came up, dropped or was given up.
@@ -549,6 +549,14 @@ impl Workspace {
         if let Some(files) = self.files.clone() {
             // Who changed it may be the panel itself.
             cx.defer(move |cx| files.update(cx, |files, cx| files.servers_changed(cx)));
+        }
+        cx.notify();
+    }
+
+    /// What one step on a server waits for may be another thing now: its row and the tab Git say so.
+    pub(crate) fn steps_moved(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.git_panel {
+            panel.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
     }
@@ -577,6 +585,25 @@ impl Workspace {
         let Some(panel) = self.git_panel.clone() else { return };
         // Who changed it may be the panel itself.
         cx.defer(move |cx| panel.update(cx, |panel, cx| panel.look_again(cx)));
+    }
+
+    /// The user vouched for the folder the tab Git shows, and that is being written down (`done`: it
+    /// was, or could not be).
+    pub(super) fn tell_vouched(&self, done: bool, cx: &mut Context<Self>) {
+        if let Some(panel) = self.git_panel.clone() {
+            cx.defer(move |cx| panel.update(cx, |panel, cx| panel.vouched(done, cx)));
+        }
+    }
+
+    /// Whether the tab Git shows a checkout of the project on `folder`.
+    pub(super) fn git_shows(&self, folder: &str) -> bool {
+        match self.git_where() {
+            GitWhere::Local { project: Some(own), .. } => same_path(&own, folder, cfg!(windows)),
+            GitWhere::Server(there) => {
+                self.project_with(&there.text()).is_some_and(|project| project.folder == folder)
+            }
+            _ => false,
+        }
     }
 
     /// The agent in pane `pane` stopped working: in the folder the tab Git shows it may have changed
@@ -719,10 +746,12 @@ impl Workspace {
                 Trust::Confirm(_) => Err(TRUST_CHANGED),
             }
         };
+        self.tell_vouched(false, cx);
         self.in_background_on(&disk, window, cx, work, |ws, done, window, cx| {
             if let Err(why) = done {
                 flash_refused(window, cx, why);
             }
+            ws.tell_vouched(true, cx);
             ws.trust_changed(cx);
         });
     }

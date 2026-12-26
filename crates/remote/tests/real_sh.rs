@@ -299,7 +299,9 @@ fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     let mut ssh = shell("sh", &tools, tmp.path(), "");
     drop(ssh.stdin.take());
     let out = ssh.wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("\ntrunkr-runner 1 "));
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let time = said.strip_prefix("\ntrunkr-runner 1 ").and_then(|rest| rest.split(' ').next());
+    assert!(time.is_some_and(|time| time.parse::<u32>().is_ok()), "{said}");
     assert!(out.status.success());
 }
 

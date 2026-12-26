@@ -80,6 +80,8 @@ pub fn parse_port(raw: &str) -> Result<Option<u16>, &'static str> {
 pub enum DraftField {
     Host,
     Port,
+    /// The key file.
+    Key,
     Options,
     Name,
 }

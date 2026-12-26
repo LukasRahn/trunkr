@@ -134,7 +134,7 @@ impl Workspace {
             };
             let tip = "The files on this pane\u{2019}s server";
             items.push(MenuItem::Separator);
-            items.push(MenuItem::item("SFTP browser", browse).tip(tip));
+            items.push(MenuItem::item(trunkr_core::sftp::OPEN, browse).tip(tip));
         }
         items
     }

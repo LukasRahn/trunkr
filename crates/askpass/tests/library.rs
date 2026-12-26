@@ -13,8 +13,8 @@ use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOL_VARS};
 use trunkr_core::library_scope::ForProjects;
 use trunkr_core::mcp_library::{
-    ACCOUNT_KEY, Access, FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn, failed_start,
-    spawn_reply,
+    ACCOUNT_KEY, Access, FAILED, Folders, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn,
+    failed_start, spawn_reply,
 };
 use trunkr_mcp::testing::Server as Http;
 
@@ -38,9 +38,9 @@ fn shell(id: &str, script: &str, on: bool) -> Server {
     }
 }
 
-/// The empty folder the app of a test in `dir` names to npx.
-fn npx_folder(dir: &Path) -> PathBuf {
-    dir.join("npx-empty")
+/// The folders the app of a test in `dir` has for the list's server `id`.
+fn folders(dir: &Path, id: &str) -> Folders {
+    Folders { empty: dir.join("npx-empty"), own: dir.join("own").join(id) }
 }
 
 /// The app's end: the tools' listener, answering a helper as the app does and refusing the rest.
@@ -54,8 +54,13 @@ fn app_hearing(
     servers: Vec<Server>,
     failed: impl Fn((String, String)) + Send + Sync + 'static,
 ) -> ToolServer {
-    let npx = npx_folder(dir);
-    std::fs::create_dir_all(&npx).unwrap();
+    let data = dir.to_owned();
+    let folders = move |server: &Server| {
+        let folders = folders(&data, &server.id);
+        std::fs::create_dir_all(&folders.empty).unwrap();
+        std::fs::create_dir_all(&folders.own).unwrap();
+        Ok(folders)
+    };
     let handler: Handler = Box::new(move |_, tool, args| {
         if tool == FAILED {
             failed_start(&servers, &[], args).map(&failed);
@@ -65,7 +70,7 @@ fn app_hearing(
             return Outcome::error("not a server");
         }
         let open = |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}{k}"));
-        spawn_reply(&servers, &[], args, &npx, open, |_, _| Access::Without)
+        spawn_reply(&servers, &[], args, &folders, open, |_, _| Access::Without)
     });
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     ToolServer::start(dir, move || Some(helper.clone()), handler).unwrap()
@@ -144,7 +149,8 @@ fn a_kept_panes_server_starts_and_gets_no_variable_of_either_set() {
 
 /// A repository decides nothing of what npx runs for a list's server: npx takes an empty folder for
 /// the project's and for its own npm's, and starts outside a folder that brings a `node` along. One
-/// with a key of the user's always starts outside, as such a folder also has a `.env`. Nor does a
+/// with a key of the user's always starts outside, as such a folder also has a `.env`: each in a
+/// folder of its own, where it finds again what it wrote and no other server reads that. Nor does a
 /// list's server get the key of the agent's account, unless the user entered one for it. The user's
 /// own command stays as it is.
 #[test]
@@ -203,13 +209,14 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let is = |folder: &str, wanted: &Path| {
         Path::new(folder).canonicalize().unwrap() == wanted.canonicalize().unwrap()
     };
-    let empty = npx_folder(dir.path());
+    let empty = folders(dir.path(), "").empty;
+    let own = |id: &str| folders(dir.path(), id).own;
     let whole = format!("--prefix {} -y ok-mcp@1.2.3", empty.display());
     let ([folder, args, key, npm], why) = said("listed");
     assert!(is(&folder, &below) && is(&npm, &empty), "{folder} {npm}");
     assert_eq!((args.replace('"', "").as_str(), key.as_str(), why.as_str()), (&*whole, "", ""));
     let ([folder, _, key, npm], why) = said("keyed");
-    assert!(is(&folder, &empty) && is(&npm, &empty), "{folder} {npm}");
+    assert!(is(&folder, &own("keyed")) && is(&npm, &empty), "{folder} {npm}");
     assert_eq!((key.as_str(), why.as_str()), ("mine", ""));
     let ([folder, args, key, npm], _) = said("own");
     assert!(is(&folder, &below), "{folder}");
@@ -217,7 +224,7 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     // npx would run the server on this one.
     std::fs::write(bin.join(if cfg!(windows) { "node.cmd" } else { "node" }), "").unwrap();
     let ([folder, ..], why) = said("listed");
-    assert!(is(&folder, &empty), "{folder}");
+    assert!(is(&folder, &own("listed")), "{folder}");
     assert!(why.contains("a node of its own"), "{why}");
     assert!(is(&said("own").0[0], &below));
 }
@@ -317,7 +324,8 @@ fn a_refused_token_is_another_one_at_the_next_try() {
             let token = if refused.is_some() { "second" } else { "first" };
             Access::Token { token: token.into(), until: None }
         };
-        spawn_reply(std::slice::from_ref(&server), &[], args, Path::new("npx"), |_| None, token)
+        let none = |_: &Server| Ok(Folders::default());
+        spawn_reply(std::slice::from_ref(&server), &[], args, none, |_| None, token)
     });
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     let app = ToolServer::start(dir.path(), move || Some(helper.clone()), handler).unwrap();

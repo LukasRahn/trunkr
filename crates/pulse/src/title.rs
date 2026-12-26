@@ -16,6 +16,9 @@
 //! A few other agents show their state as the title's first character. Which one means what stands
 //! in the catalog ([`TitleRule`]) and is read only in a pane that was started with that agent
 //! ([`rule_status`]): the characters are common ones, and another program's title says nothing.
+//!
+//! Claude Code writes what it works on into its title ([`claude_topic`]). From a server, where nobody
+//! reads its records, that is the only word of it.
 
 use trunkr_core::agents::TitleRule;
 
@@ -27,6 +30,17 @@ use crate::{Agent, Key, PulseInfo, Status};
 pub fn spinner_title(title: &str) -> bool {
     let mut chars = title.chars();
     matches!(chars.next(), Some('\u{2801}'..='\u{28ff}')) && chars.next() == Some(' ')
+}
+
+/// What a Claude Code works on by its `title`: a mark, which turns while it works, then the topic.
+/// Its own name stands there until it has one. Another program's title can look like that: only for
+/// a terminal whose status says that Claude Code is in it.
+pub fn claude_topic(title: &str) -> Option<&str> {
+    let (mark, topic) = title.trim_start().split_once(' ')?;
+    let topic = topic.trim();
+    let marked = !mark.is_empty() && mark.chars().all(|c| !c.is_ascii() && !c.is_alphanumeric());
+    let own = topic.eq_ignore_ascii_case("Claude Code");
+    (marked && !topic.is_empty() && !own).then_some(topic)
 }
 
 /// The pane's new status after its title became `title` (`None`: no title), with `current` the
@@ -89,7 +103,7 @@ fn status(status: Status, key: Key, label: &str) -> PulseInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{rule_status, spinner_title, title_status};
+    use super::{claude_topic, rule_status, spinner_title, title_status};
     use crate::{Agent, Key, PulseInfo, Status};
     use trunkr_core::agents::{StateFrom, TitleRule, find};
 
@@ -106,6 +120,24 @@ mod tests {
         for rest in ["proj", "", "\u{2800} blank pattern", "\u{2807}proj", "x \u{2807} y", "* proj"]
         {
             assert!(!spinner_title(rest), "{rest}");
+        }
+    }
+
+    #[test]
+    fn claude_codes_title_tells_its_topic() {
+        for title in ["\u{2733} Fix the login", "\u{2802} Fix the login", "\u{2810} Fix the login "]
+        {
+            assert_eq!(claude_topic(title), Some("Fix the login"), "{title}");
+        }
+        for none in [
+            "\u{2733} Claude Code",
+            "\u{2733} ",
+            "",
+            "build-box",
+            "me@build-box: ~/api",
+            "vim a.rs",
+        ] {
+            assert_eq!(claude_topic(none), None, "{none}");
         }
     }
 

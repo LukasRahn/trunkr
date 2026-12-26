@@ -25,8 +25,8 @@ use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    Button, HoverLook, MarkShape, MenuFamily, MenuItem, Pressed, Size, Tip, cut_text, hovering,
-    hsla, mono_ms, open_dropdown, shadow, ui_font,
+    Button, ButtonVariant, HoverLook, MarkShape, MenuFamily, MenuItem, Pressed, Size, Tip,
+    cut_text, hovering, hsla, mono_ms, open_dropdown, shadow, ui_font,
 };
 
 use super::{ReopenTab, Workspace};
@@ -70,14 +70,15 @@ pub struct Message {
     why: Option<&'static str>,
     target: Target,
     action: Option<(&'static str, Run)>,
+    or: Option<(&'static str, Run)>,
     key: Option<&'static str>,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
-        let (why, target, action, key) = (None, Target::None, None, None);
-        Message { kind, title, line, why, target, action, key }
+        let (why, target, action, or, key) = (None, Target::None, None, None, None);
+        Message { kind, title, line, why, target, action, or, key }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -121,6 +122,15 @@ impl Message {
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         Message { action: Some((label, Rc::new(run))), ..self }
+    }
+
+    /// A second button beside [`Self::action`]'s, the quieter of the two.
+    pub(super) fn or(
+        self,
+        label: &'static str,
+        run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Self {
+        Message { or: Some((label, Rc::new(run))), ..self }
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
@@ -231,6 +241,7 @@ impl Workspace {
         card.by_pane = by_pane;
         card.why = m.why;
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
+        card.or = m.or.map(|(label, run)| (label.to_owned(), run));
         card.key = m.key.map(str::to_owned);
         card.entry = entry;
         cx.notify();
@@ -573,7 +584,7 @@ impl Workspace {
         } else {
             line.flex_1().min_w(px(0.0)).into_any_element()
         };
-        let action = card.action.as_ref().map(|(label, run)| {
+        let button = |key: &'static str, (label, run): &(String, Run)| {
             let run = run.clone();
             let press = cx.listener(move |ws, _: &Pressed, window, cx| {
                 // Not a click on the message too.
@@ -582,10 +593,17 @@ impl Workspace {
                     run(ws, window, cx);
                 }
             });
-            Button::new(("message-action", id), label.clone()).size(Size::Compact).on_press(press)
-        });
+            Button::new((key, id), label.clone()).size(Size::Compact).on_press(press)
+        };
+        let action = card.action.as_ref().map(|action| button("message-action", action));
+        let or = card.or.as_ref().map(|or| button("message-or", or).variant(ButtonVariant::Ghost));
         let empty = card.line.is_empty() && action.is_none();
         let row = || div().flex().items_center().gap(px(8.0));
+        // Two buttons stand under the line, which would have no room beside them.
+        let (beside, under) = match or {
+            Some(or) => (None, Some(row().justify_end().pt(px(4.0)).child(or).children(action))),
+            None => (action, None),
+        };
         let column = self.messages.column.clone();
         let high = gpui::canvas(
             move |area, _, _| column.borrow_mut().drawn(id, area.size.height.into()),
@@ -629,8 +647,9 @@ impl Workspace {
                     .min_w(px(0.0))
                     .child(row().h(px(20.0)).child(title).child(close))
                     .when(!empty, |d| {
-                        d.child(row().text_color(hsla(t.text_dim)).child(line).children(action))
-                    }),
+                        d.child(row().text_color(hsla(t.text_dim)).child(line).children(beside))
+                    })
+                    .children(under),
             );
         // Each message comes in once; a new one about the same pane comes in anew.
         let entrance = SharedString::from(format!("message-in-{id}-{}", card.at));

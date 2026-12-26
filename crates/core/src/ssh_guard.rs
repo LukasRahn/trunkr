@@ -190,6 +190,16 @@ pub fn last_visible_line(tail: &str) -> Option<String> {
     Some(line[..end].to_owned())
 }
 
+/// Whether the output is that of a session: a line of this app's own script on the server, the
+/// greeting of a login, or a shell at its prompt. ssh says none of it before the login is through; a
+/// server can only claim it of itself.
+pub fn logged_in(tail: &str) -> bool {
+    let visible = strip_terminal_noise(tail);
+    let mut lines = visible.split(['\r', '\n']);
+    lines.any(|line| line.starts_with("[Trunkr] ") || line.starts_with("Last login: "))
+        || shell_prompt_tail(&visible)
+}
+
 /// Whether the output ends with the user leaving tmux, whose session runs on: tmux says so, and ssh
 /// has a line of its own after it. With no line break before it: tmux clears the screen first.
 pub fn left_tmux(tail: &str) -> bool {
@@ -548,6 +558,29 @@ impl SshGuards {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_is_told_from_what_ssh_asks_before_it() {
+        let before = [
+            "",
+            "Warning: Permanently added 'box' (ED25519) to the list of known hosts.\r\n",
+            "me@box's password: ",
+            "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+            "########\r\n# Keep out #\r\n########\r\n",
+            "ssh: connect to host box port 22: Connection refused\r\n",
+        ];
+        for said in before {
+            assert!(!logged_in(said), "{said:?}");
+        }
+        let after = [
+            "me@box's password: \r\nLast login: Tue Dec  1 09:12:03 2026 from 10.0.0.2\r\n",
+            "\u{1b}[?1h[Trunkr] Re-attached to the running tmux session.\r\n",
+            "Welcome\r\nme@box:~$ ",
+        ];
+        for said in after {
+            assert!(logged_in(said), "{said:?}");
+        }
+    }
 
     /// What tmux 3.4 and ssh leave at a detach, and at the end of the shell.
     #[test]
