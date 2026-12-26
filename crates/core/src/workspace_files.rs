@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Entries per listing, so a huge folder cannot stall the tree (it opens one level at a time).
-const MAX_ENTRIES: usize = 2000;
+pub const MAX_ENTRIES: usize = 2000;
 
 /// Printed paths deeper than this below the root are never linked.
 pub const MAX_TERMINAL_PATH_SEGMENTS: usize = 64;
@@ -45,6 +45,14 @@ pub struct FileList {
     pub entries: Vec<FileEntry>,
     /// More than [`MAX_ENTRIES`] were there.
     pub truncated: bool,
+}
+
+impl FileList {
+    /// `entries` in the tree's order: folders first, then by name without case or accents.
+    pub fn new(mut entries: Vec<FileEntry>, truncated: bool) -> FileList {
+        entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| collate(&a.name, &b.name, false)));
+        FileList { entries, truncated }
+    }
 }
 
 /// An opened file.
@@ -343,9 +351,8 @@ pub fn terminal_path_resolver<'a>(
 
 // ---- reading ------------------------------------------------------------------------------------
 
-/// One folder level, folders first, then by name without case or accents; `None` when the target
-/// is missing, not a folder, outside the root or unreadable. A name that is not UTF-8 is left out:
-/// the tree could not name it back.
+/// One folder level; `None` when the target is missing, not a folder, outside the root or
+/// unreadable. A name that is not UTF-8 is left out: the tree could not name it back.
 pub fn list_dir(root: &Path, rel: &str) -> Option<FileList> {
     let dir = on_disk(&safe_resolve_real(root, rel)?);
     let mut entries = Vec::new();
@@ -369,8 +376,7 @@ pub fn list_dir(root: &Path, rel: &str) -> Option<FileList> {
         };
         entries.push(FileEntry { name, dir });
     }
-    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| collate(&a.name, &b.name, false)));
-    Some(FileList { entries, truncated })
+    Some(FileList::new(entries, truncated))
 }
 
 /// A text file's content. UTF-8 is decoded strictly, BOM kept: a cp1252 file holds no NUL, and

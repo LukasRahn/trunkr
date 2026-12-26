@@ -16,12 +16,14 @@
 
 pub mod connect;
 pub mod engine;
+pub mod files;
 pub mod fs;
 pub mod paste;
 pub mod session;
 pub mod text;
 pub mod wire;
 
+pub use files::Files;
 pub use fs::{Fs, FsStat, Listing, LocalFs, RemoteFs};
 pub use session::{Error, ErrorKind, Result, Session};
 
