@@ -65,7 +65,7 @@ pub(super) fn agents_page(
     let found = found.map(|def| (def, def.commands[0])).collect();
     cx.update(|window, cx| {
         let looked_at = Some(trunkr_ui::mono_ms());
-        cx.set_global(crate::agents::Agents { found, looked_at, ..Default::default() });
+        cx.set_global(crate::agents::Agents { found, looked_at });
         view.update(cx, |ws, cx| ws.open_settings_on(Cat::Agents, window, cx));
     });
     cx.run_until_parked();

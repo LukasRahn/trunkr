@@ -1093,7 +1093,7 @@ mod tests {
         let out = run.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
-        assert!(data.join("home/.claude").join(names::PULSE_DIR).join("hook.cjs").is_file());
+        assert!(trunkr_pulse::hooks::hook_path(&data.join("home/.claude")).is_file());
         assert!(
             data.join("home")
                 .join(names::HOME_DIR)

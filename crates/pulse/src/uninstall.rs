@@ -22,7 +22,7 @@ use trunkr_config::paths::is_within;
 
 use crate::hooks;
 
-/// The hook's folder in a Claude folder: the hook copy and its usage cache (`hooks::MARKER`), and
+/// The hook's folder in a Claude folder: its program and its usage cache (`hooks::MARKER`), and
 /// an older install's.
 const HOOK_DIRS: [&str; 2] = [hooks::MARKER, names::OLD_PULSE_DIR];
 /// What the places may be called: anything else is not ours.
@@ -32,7 +32,8 @@ const UPDATER_DIRS: [&str; 2] = [names::UPDATER_DIR, names::OLD_UPDATER_DIR];
 const HOMES: [&str; 3] = [names::HOME_DIR, names::DEV_HOME_DIR, names::OLD_HOME_DIR];
 /// The login profiles' folder in the Trunkr home (`accounts::profile_dir`).
 const PROFILES_DIR: &str = "claude-profiles";
-/// How long the data folder's delete tries again on Windows: what `Targets::before` ended lets go
+/// How long the delete of a folder with a program in it tries again on Windows. The data folder:
+/// what `Targets::before` ended lets go
 /// of its files a moment later (a kept terminal's holder runs from a copy in it, #806), and its
 /// console host only once every program on it closed, which Windows gives 5 s.
 const IN_USE_WAIT: Duration = Duration::from_secs(10);
@@ -171,7 +172,8 @@ fn unhook(targets: &Targets, report: &mut Report) {
             let there = |dir: &PathBuf| fs::symlink_metadata(dir).is_ok();
             for dir in hook_dirs(targets).into_iter().filter(there) {
                 match &kept {
-                    None => report.note(dir.clone(), remove_tree(&dir)),
+                    // A hook may run just now, or its worker, a few seconds at most.
+                    None => report.note(dir.clone(), remove_tree_within(&dir, IN_USE_WAIT)),
                     Some(why) => report.failed.push((dir, why.clone())),
                 }
             }
@@ -238,7 +240,7 @@ fn clear_read_only(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::{Refused, Report, Targets, delete_user_data, unhook};
-    use crate::hooks::{self, HOOK_JS, hook_path};
+    use crate::hooks::{self, Program, hook_path};
     use serde_json::{Value, json};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -284,7 +286,10 @@ mod tests {
         for folder in ["codex-accounts", "opencode-accounts"] {
             put(&home.join(folder).join("work").join("auth.json"), "{\"login\": 1}");
         }
-        hooks::enable(&claude, &profiles).unwrap();
+        let helper = root.path().join("helper");
+        put(&helper, "program");
+        hooks::enable(&claude, &profiles, &Program { helper: &helper, runs: &|_| Ok(()) }).unwrap();
+        put(&claude.join(names::PULSE_DIR).join("hook.cjs"), "// an older version's");
         put(&claude.join(names::PULSE_DIR).join("usage-cache.json"), "{}");
         let targets = Targets {
             data_dirs: vec![data, older.join(names::OLD_DATA_DIR)],
@@ -331,7 +336,7 @@ mod tests {
     fn everything_in_the_table_goes_and_the_hook_is_unregistered() {
         let u = user();
         assert!(registered(&u.claude) && u.profiles.iter().all(|p| registered(p)));
-        assert_eq!(fs::read_to_string(hook_path(&u.claude)).unwrap(), HOOK_JS);
+        assert_eq!(fs::read_to_string(hook_path(&u.claude)).unwrap(), "program");
 
         let report = delete_user_data(&u.targets).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);

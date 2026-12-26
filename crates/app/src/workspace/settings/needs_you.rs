@@ -27,7 +27,7 @@ impl SettingsPanel {
         // The rest only works with agent status (`PULSE[0]`): indented under it.
         let live = pulse[PULSE[0]] == true;
         let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
-        let node = needs_node(&self.workspace, cx);
+        let fails = hook_fails(&self.workspace, cx);
         let mut switches: Vec<AnyElement> = PULSE
             .iter()
             .zip(ids)
@@ -35,7 +35,7 @@ impl SettingsPanel {
             .map(|(i, (key, id))| {
                 let key = *key;
                 let r = row_of(id);
-                let desc = if i == 0 { node.or(r.desc) } else { r.desc };
+                let desc = if i == 0 { fails.or(r.desc) } else { r.desc };
                 let row =
                     check(id, pulse[key] == true, r.label, desc, r.tip, move |on, window, cx| {
                         set_pulse(window, cx, key, on)
@@ -63,10 +63,11 @@ impl SettingsPanel {
     }
 }
 
-/// What agent status, and all that goes by it, says where Claude Code's hook cannot run.
-pub(super) fn needs_node(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<&'static str> {
-    let lacks = workspace.upgrade().is_some_and(|ws| ws.read(cx).lacks_node(cx));
-    lacks.then_some("Claude Code needs Node.js for this, not found here")
+/// What agent status, and all that goes by it, says where Claude Code's hook does not run.
+pub(super) fn hook_fails(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<&'static str> {
+    let silent = workspace.upgrade().is_some_and(|ws| !ws.read(cx).claude_spoke());
+    let fails = silent && crate::pulse::hook_fails();
+    fails.then_some("Claude Code cannot start Trunkr's helper here")
 }
 
 /// One of `settings.pulse`'s switches. The first one also adds the agent status hook to Claude Code, or
@@ -80,15 +81,18 @@ fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
     let hook = crate::pulse::set_hook(config, on, cx);
     let window = window.window_handle();
     cx.spawn(async move |cx| {
-        let Err(failed) = hook.await else { return };
+        let failed = hook.await.err().filter(|failed| failed.is_latest());
         cx.update(|cx| {
-            if !failed.is_latest() {
-                return;
+            if let Some(failed) = &failed {
+                save_pulse(cx, "enabled", failed.back_to);
             }
-            save_pulse(cx, "enabled", failed.back_to);
             let _ = window.update(cx, |_, window, cx| {
-                let why = "Agent status could not change Claude Code's settings";
-                page_failed(Cat::Agents.label(), why, window, cx)
+                // Whether the hook runs is known by now ([`hook_fails`]).
+                window.refresh();
+                if failed.is_some() {
+                    let why = "Agent status could not change Claude Code's settings";
+                    page_failed(Cat::Agents.label(), why, window, cx)
+                }
             });
         });
     })
