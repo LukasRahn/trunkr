@@ -8,6 +8,12 @@ ci/macos/*.sh text eol=lf
 # The third-party notices: LF as CI writes them, and its script runs under bash from any checkout.
 ci/notices/** text eol=lf
 /THIRD-PARTY-NOTICES.txt text eol=lf
+# The scripted runs: played in a Linux container from any checkout.
+ci/names.sh text eol=lf
+ci/scenarios/** text eol=lf
+ci/agent-run/** text eol=lf
+ci/account-run/** text eol=lf
+ci/library-run/** text eol=lf
 # The loop that runs on a server: a shell there reads it.
 crates/remote/src/loop.sh text eol=lf
 # A release's own file, carried on unchanged.

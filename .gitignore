@@ -3,6 +3,10 @@ node_modules/
 # A scripted run's lines and pictures (#1005: --script-out, ci/scenarios/run.sh).
 /script-out/
 /scenarios/
+# The other scripted runs write theirs where they are started (ci/<run>/run.sh).
+/agent-run/
+/account-run/
+/library-run/
 # The macOS update run's logs and pictures (#1009: ci/macos/update-run.sh).
 /update-run-out/
 
