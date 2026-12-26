@@ -637,6 +637,15 @@ impl Workspace {
         if fx.changed {
             cx.notify();
         }
+        // What the closed one lay over may have been opened in another checkout.
+        if fx.back
+            && let Some(under) = self.side.front()
+        {
+            let here = self.side.docs_in(self.chosen_place().as_ref());
+            if !here.iter().any(|row| row.kind == under) {
+                self.side.send_back();
+            }
+        }
         let Some(doc) = self.side.mounted_doc(kind) else { return };
         let doc = (doc.focus)(cx);
         if fx.focus.is_some() {
@@ -644,7 +653,7 @@ impl Workspace {
         }
         // The document in front closed. The keyboard goes back only from the document itself (or
         // from nothing), as a field elsewhere keeps it: to the list it was opened from by key, else
-        // to the panes.
+        // to what is in front now.
         let had = |focus: &FocusHandle| focus.contains_focused(window, cx);
         let had = had(&self.side.cover_focus) || had(&doc) || window.focused(cx).is_none();
         if fx.back && had {
