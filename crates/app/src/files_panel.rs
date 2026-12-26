@@ -444,6 +444,7 @@ impl FilesPanel {
                 }
             }
             DocOut::Close => this.ask_close(window, cx),
+            DocOut::ToList => cx.emit(DocEvent::ToList),
         });
         // The tree marks the file it shows.
         cx.observe(&doc, |_, _, cx| cx.notify()).detach();

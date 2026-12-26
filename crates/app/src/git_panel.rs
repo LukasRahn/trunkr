@@ -15,6 +15,7 @@ mod discard;
 mod drafts;
 mod graph;
 mod history;
+mod identity;
 mod marked;
 mod notes;
 mod operation;
@@ -97,7 +98,6 @@ const QUICK_MS: u64 = 3000;
 
 /// What git's side says of a job the user ended.
 const CANCELLED: &str = "Cancelled";
-const WHO_ARE_YOU: &str = "Set your git name and email first";
 
 const NOT_READ: &str = "Reading the changes. Try again";
 const AMEND_STOPPED: &str = "There is a new commit. Amend stopped";
@@ -318,6 +318,8 @@ pub struct GitPanel {
     wanted: Option<(Wanted, bool)>,
     /// The branch list, while it is open.
     branches: Option<(Entity<BranchList>, Option<FocusHandle>, Subscription)>,
+    /// The branch's name, which has the list: Tab goes on from there.
+    name_focus: FocusHandle,
     /// A commit was made: with nothing left the message goes, and the keyboard back to the panes.
     committed: bool,
     /// Where the commit button was last painted: what a commit by key says is said there.
@@ -448,6 +450,7 @@ impl GitPanel {
             wants_keys: false,
             wanted: None,
             branches: None,
+            name_focus: cx.focus_handle().tab_stop(true),
             committed: false,
             commit_at: Rc::default(),
             name_at: Rc::default(),
@@ -1314,11 +1317,16 @@ impl GitPanel {
 /// Why something failed, with what helps where that is not said.
 fn explained(why: String) -> String {
     let help = match why.as_str() {
-        WHO_ARE_YOU => "git config --global user.name \"Your Name\", then user.email",
         SSH_SIGN_IN => "load the key with ssh-add, or connect once in a terminal",
         _ => return why,
     };
     format!("{why}: {help}")
+}
+
+/// Tab comes to it last: to a branch, a refresh or another part one goes now and then, from the
+/// list to the message with every commit.
+fn tabbed_last(d: Div) -> Div {
+    div().flex_none().tab_group().tab_index(1).child(d)
 }
 
 /// What the diff's tab says: the file, and on hover all of its path and which diff it is.
@@ -1370,6 +1378,7 @@ impl Render for GitPanel {
         let focus = self.keys.focus.clone().tab_stop(self.part == Part::Changes);
         let body = tabbing_in(div(), "", &focus)
             .track_focus(&focus)
+            .tab_group()
             .on_key_down(cx.listener(Self::list_key))
             .size_full()
             .flex()
@@ -1400,12 +1409,13 @@ impl Render for GitPanel {
             this.problem.clear();
             cx.notify();
         });
+        let problem = self.problem.row("git-problem", &t, close).map(keeps_keys);
         let mut body = body
-            .child(self.render_branch(open, &t, cx))
+            .child(tabbed_last(self.render_branch(open, &t, cx)))
             .children(self.render_waits(&open.at, &t, cx))
-            .children(self.problem.row("git-problem", &t, close).map(keeps_keys))
+            .children(problem.map(tabbed_last))
             .children(self.render_operation(open, &t, cx))
-            .child(self.render_parts(open, &t, cx));
+            .child(tabbed_last(self.render_parts(open, &t, cx)));
         let view: Option<AnyView> = match self.part {
             Part::Changes => None,
             Part::History => Some(self.history.clone().into()),

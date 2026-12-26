@@ -231,6 +231,8 @@ pub struct Note {
     pub slug: String,
     /// The note's own title, else its slug made readable.
     pub title: String,
+    /// What it says in one line, where its frontmatter has that.
+    pub description: Option<String>,
     pub tags: Vec<String>,
     pub ghost: bool,
     pub mtime: Option<SystemTime>,
@@ -289,8 +291,14 @@ pub fn build_graph(mut files: Vec<NoteFile>) -> Graph {
             by_slug.entry(normalize_slug(title)).or_insert(graph.notes.len());
         }
         let title = p.title.unwrap_or_else(|| humanize(&slug));
-        let note = Note { slug: slug.clone(), title, tags: p.tags, ghost: false, mtime: f.mtime };
-        graph.notes.push(note);
+        graph.notes.push(Note {
+            slug: slug.clone(),
+            title,
+            description: p.description,
+            tags: p.tags,
+            ghost: false,
+            mtime: f.mtime,
+        });
         outgoing.push((slug, p.links));
     }
     let mut seen = HashSet::new();
@@ -304,6 +312,7 @@ pub fn build_graph(mut files: Vec<NoteFile>) -> Graph {
                     graph.notes.push(Note {
                         slug: target.clone(),
                         title,
+                        description: None,
                         tags: Vec::new(),
                         ghost: true,
                         mtime: None,

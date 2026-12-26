@@ -301,17 +301,16 @@ impl BrowserPane {
             let open = Button::new("bp-blocked-open", "Open").size(Size::Compact).on_press(press);
             div().flex_none().debug_selector(|| "bp-blocked-open".into()).child(open)
         });
+        let (glyph, tip) = (icons::CLOSE, "Close".into());
+        let close = cx.listener(|this, _: &Pressed, _, cx| {
+            this.refused.url = None;
+            cx.notify();
+        });
         strip(t)
             .debug_selector(|| "bp-blocked".into())
             .child(cut_text("bp-blocked-line", line).flex_1())
             .children(open)
-            .child(
-                bar::bar_button("bp-blocked-x", icons::CLOSE, "Close".into(), true, t.text_dim, t)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.refused.url = None;
-                        cx.notify();
-                    })),
-            )
+            .child(bar::bar_button("bp-blocked-x", glyph, tip, true, t.text_dim, t, close))
     }
 }
 

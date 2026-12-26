@@ -15,7 +15,7 @@ use trunkr_git::status::RepoStatus;
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Place, Popup, Pressed, PromptOptions,
     Tip, cut_text, hsla, menu_anchor, mono_ms, motion, open_dialog, open_dropdown, pressable,
-    prompt, rpx,
+    prompt, rpx, walk,
 };
 
 use super::branch_list::{BranchList, Pick};
@@ -113,6 +113,7 @@ impl GitPanel {
                 None => this.open_branches(window, cx),
             }),
         );
+        let name = name.focus_handle(&self.name_focus);
         let fetched = open.fetched.and_then(|at| age(epoch_ms(at), epoch_now_ms()));
         let end = match self.job().filter(|job| job.shows == Shows::Line) {
             Some(job) => Some(self.render_running(job, t, cx)),
@@ -297,9 +298,15 @@ impl GitPanel {
         if matches!(pick, Pick::Nothing(Some(at)) if self.name_at.get().contains(at)) {
             return;
         }
+        if let Pick::Tab { back } = *pick {
+            self.branches = None;
+            window.focus(&self.name_focus, cx);
+            walk(&self.keys.focus, back, window, cx);
+            return cx.notify();
+        }
         self.close_branches(window, cx);
         match pick {
-            Pick::Nothing(_) => {}
+            Pick::Nothing(_) | Pick::Tab { .. } => {}
             Pick::Delete(name) => self.delete_branch(name.clone(), window, cx),
             Pick::New(name) => self.switch(To::New(name.clone()), window, cx),
             Pick::Branch(branch) => match &branch.worktree {

@@ -286,7 +286,7 @@ impl LogDoc {
 
 impl Render for LogDoc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
+        let t = crate::theme::paper(cx).chrome;
         let Some(subject) = &self.subject else { return div().into_any_element() };
         let body = match (&self.read, &self.failed) {
             (Some(read), _) => self.render_read(read, &t),

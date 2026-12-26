@@ -248,6 +248,25 @@ pub fn dev_name(port: u16) -> &'static str {
     DEV_PORTS.iter().find(|(p, _)| *p == port).map(|(_, name)| *name).unwrap_or_default()
 }
 
+/// The most ports [`printed_ports`] takes: each is asked every few seconds.
+const PRINTED_MAX: usize = 8;
+
+/// The ports of servers on this computer that `texts` (what the terminals show) name, a text's last
+/// one first: a dev server says there where it listens. Only the number is taken, never the address.
+pub fn printed_ports<T: AsRef<str>>(texts: impl IntoIterator<Item = T>) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for text in texts {
+        let lines = text.as_ref().lines().rev().filter(|line| line.contains("http://"));
+        for url in lines.flat_map(crate::links::find_urls).map(|(_, url)| url) {
+            let Ok(url) = Url::parse(&url) else { continue };
+            let port = url.port().filter(|_| url.scheme() == "http" && reach(&url) == Reach::Here);
+            ports.extend(port.filter(|port| !ports.contains(port)));
+        }
+    }
+    ports.truncate(PRINTED_MAX);
+    ports
+}
+
 /// The feeds the start page offers (#299), as a site's name and its address.
 pub const FEEDS: [(&str, &str); 3] = [
     ("YouTube", "https://www.youtube.com/shorts"),
@@ -1560,6 +1579,22 @@ mod tests {
             assert!(is_local_url(&url) && is_here(&url));
             assert_eq!(dev_name(port), name);
         }
+    }
+
+    #[test]
+    fn a_servers_port_is_read_off_its_terminal() {
+        let vite =
+            "  VITE ready\n  Local:   http://localhost:5199/\n  Network: http://10.0.0.7:5199/";
+        let two = "Listening on http://0.0.0.0:8123\nsee https://example.com:8443/docs\n\
+                   http://127.0.0.1:9000/a?b now http://[::1]:9001";
+        assert_eq!(printed_ports([vite]), [5199]);
+        assert_eq!(printed_ports([two, vite, two]), [9000, 9001, 8123, 5199]);
+        // No port, another computer, another scheme, no address: nothing to ask.
+        let none =
+            "http://localhost/ http://nas:8080/ https://localhost:8443/ localhost:3000 :4000";
+        assert!(printed_ports([none]).is_empty());
+        let many = (1..40).map(|n| format!("http://localhost:{}/", 9100 + n));
+        assert_eq!(printed_ports(many).len(), PRINTED_MAX);
     }
 
     #[test]

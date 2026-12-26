@@ -14,8 +14,8 @@ use trunkr_core::picker::label_from_cwd;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::{Branch, Branches};
 use trunkr_ui::{
-    MenuFamily, MenuItem, OverlayHost, PickerRow, TextFieldEvent, TextInput, chrome, hsla,
-    open_menu, rpx, shadow,
+    FocusNext, FocusPrev, MenuFamily, MenuItem, OverlayHost, PickerRow, TextFieldEvent, TextInput,
+    chrome, hsla, open_menu, rpx, shadow,
 };
 
 use crate::icons::{self, icon};
@@ -47,6 +47,10 @@ pub(super) fn bindings() -> Vec<KeyBinding> {
 pub(super) enum Pick {
     /// Esc, or a press outside, there.
     Nothing(Option<Point<Pixels>>),
+    /// Tab, `back` with Shift: on from the branch's name, as if the list had not been open.
+    Tab {
+        back: bool,
+    },
     Branch(Box<Branch>),
     New(String),
     /// Delete this local branch.
@@ -376,6 +380,8 @@ impl Render for BranchList {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|_, _: &FocusNext, _, cx| cx.emit(Pick::Tab { back: false })))
+            .on_action(cx.listener(|_, _: &FocusPrev, _, cx| cx.emit(Pick::Tab { back: true })))
             .on_mouse_down_out(cx.listener(|_, e: &MouseDownEvent, window, cx| {
                 // The press may be on a row's menu, which lies over the list.
                 let host = OverlayHost::for_window(window, cx);
