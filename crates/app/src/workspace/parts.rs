@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Entity, Render, StyleRefinement, WeakEntity, Window, div, prelude::*,
+    AnyElement, Context, Div, Entity, Render, StyleRefinement, WeakEntity, Window, div, prelude::*,
 };
 use trunkr_core::layout::PaneId;
 use trunkr_ui::{chrome, motion};
@@ -46,6 +46,11 @@ impl Render for PartView {
             self.draws += 1;
         }
         let part = self.part;
+        // A press on a button in here leaves the keyboard where it is too, in a terminal mostly.
+        // A field takes it itself.
+        fn keeps_keys(area: Div) -> Div {
+            area.capture_any_mouse_down(|_, window, _| window.prevent_default())
+        }
         let drawn = self.workspace.update(cx, |ws, cx| match part {
             Part::Card(id) => ws.render_card(id, cx),
             Part::TitleBar => {
@@ -53,17 +58,18 @@ impl Render for PartView {
                 ws.render_title_bar(&t, window, cx).into_any_element()
             }
             Part::Sidebar => {
-                let area = ws.render_sidebar(cx).debug_selector(|| "area-left".into());
+                let area = keeps_keys(ws.render_sidebar(cx)).debug_selector(|| "area-left".into());
                 motion::fade_in(area.size_full(), "sidebar", cx).into_any_element()
             }
             Part::Strip => {
                 let t = *chrome(cx);
-                ws.render_tab_strip(&t, window, cx).into_any_element()
+                keeps_keys(ws.render_tab_strip(&t, window, cx)).into_any_element()
             }
             // It fades in when it is shown, as the sidebar does.
             Part::SidePanel => {
                 let t = *chrome(cx);
-                let area = ws.render_side_panel(&t, cx).debug_selector(|| "area-right".into());
+                let area = keeps_keys(ws.render_side_panel(&t, cx));
+                let area = area.debug_selector(|| "area-right".into());
                 motion::fade_in(area.size_full(), "side-panel", cx).into_any_element()
             }
         });

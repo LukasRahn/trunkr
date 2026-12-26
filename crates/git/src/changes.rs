@@ -286,7 +286,9 @@ impl Git {
         let started = Instant::now();
         let read = self.read_changes(at, whole, watch);
         let cut = read.as_ref().is_ok_and(|changes| changes.cut);
-        let slow = started.elapsed() > SLOW && read != Err(Failure::Run(Failed::Cancelled));
+        // One that failed says nothing of the list, and a wait for a server's line is not git's.
+        let ran = watch.began().unwrap_or(started).elapsed();
+        let slow = ran > SLOW && read.is_ok();
         if whole || !(cut || slow) {
             return read.map_err(Failure::text);
         }
@@ -457,7 +459,7 @@ impl Git {
             return Err(STAGED_MOVED.into());
         }
         // A merge has something to say even when it changes no file.
-        let merging = self.operation(at).is_some();
+        let merging = self.operation(at)?.is_some();
         if !amend && !merging && !now.entries.iter().any(Entry::is_staged) {
             return Err("Nothing is staged".into());
         }
@@ -515,7 +517,7 @@ impl Git {
         if message.trim().is_empty() {
             return Err("Write a message first".into());
         }
-        if let Some(open) = self.operation(at).filter(|open| open.kind != Kind::Merge) {
+        if let Some(open) = self.operation(at)?.filter(|open| open.kind != Kind::Merge) {
             return Err(open.kind.finish_first().into());
         }
         let now = self.changes(at, watch)?;

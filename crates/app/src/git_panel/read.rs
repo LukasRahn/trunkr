@@ -167,7 +167,8 @@ pub(super) fn native(path: &str) -> String {
 pub(super) struct Found {
     pub(super) at: RepoAt,
     pub(super) changes: Arc<Changes>,
-    pub(super) operation: Option<Operation>,
+    /// `None`: git did not say.
+    pub(super) operation: Option<Option<Operation>>,
     /// `None`: git did not say.
     pub(super) standing: Option<Standing>,
     /// The message git has for the merge that is open.
@@ -225,8 +226,8 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let same = status.branch == last.branch && status.upstream == last.upstream;
     let stamp = if same { before } else { Stamp::read(&at, status) };
     let standing = git.standing(&at, status.branch.as_deref()).ok();
-    let operation = git.operation(&at);
-    let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
+    let operation = git.operation(&at).ok();
+    let merging = operation.iter().flatten().any(|open| open.kind == Kind::Merge);
     let merge_message = merging.then(|| merge_message(&at)).flatten();
     // A fetch in the main checkout brings its worktrees the same commits.
     let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();

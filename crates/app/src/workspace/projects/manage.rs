@@ -39,8 +39,12 @@ impl Workspace {
     ) {
         let Some(project) = self.project_of_entry(id) else { return };
         let (name, id, folder) = (project.name.clone(), id.to_owned(), project.folder.clone());
+        // A sync can bring one, or point its server at another machine.
+        let (_, path) = on_disk(&folder);
+        let there = self.projects.there(project);
+        let which = there.map_or_else(|| visible_name(&path), |there| there.folder(&path));
         let this = cx.weak_entity();
-        ask_trust(&name, None, window, cx, move |window, cx| {
+        ask_trust(&name, which, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
         });
     }

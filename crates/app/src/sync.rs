@@ -899,6 +899,7 @@ pub(crate) mod tests {
         cx.cx.update(|cx| on_event(cx, Event::State(Box::new(asks.clone()))));
         assert_eq!(dialogs(cx), 1);
         std::thread::sleep(trunkr_ui::GUARD);
+        cx.executor().advance_clock(trunkr_ui::QUIET);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 0);
@@ -1193,6 +1194,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 1, "answered in its first moment");
         std::thread::sleep(trunkr_ui::GUARD);
+        cx.executor().advance_clock(trunkr_ui::QUIET);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 0);

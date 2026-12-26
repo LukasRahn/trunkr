@@ -13,14 +13,14 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::workspace_files::BOM;
-use trunkr_sftp::text::{Saved, read_text, write_text};
+use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
 use trunkr_ui::{
     IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, chrome, hsla,
 };
 
 use super::Place;
 use crate::doc_head::{DocHead, EDGE, save_button};
-use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard, unreadable};
+use crate::editor_dialogs::{Conflict, ask_discard, ask_over, unreadable};
 use crate::files_panel::doc::{highlights, mixed_eol_line};
 use crate::theme::ActiveTheme;
 
@@ -53,6 +53,8 @@ pub struct Editor {
     /// The version shown, which a save asserts; `None` until it is read.
     stamp: Option<FileStamp>,
     saved: SharedString,
+    /// What the last save sent, where it broke off: the file may have a part of it.
+    cut_off: Option<String>,
     dirty: bool,
     saving: bool,
     /// What the last save or reload failed at, under the head until the next one.
@@ -74,7 +76,8 @@ impl Editor {
         });
         let sub = cx.subscribe(&input, |this, input, e: &TextFieldEvent, cx| {
             if *e == TextFieldEvent::Changed {
-                this.dirty = this.stamp.is_some() && this.saved != input.read(cx).content();
+                let changed = this.saved != input.read(cx).content() || this.cut_off.is_some();
+                this.dirty = this.stamp.is_some() && changed;
                 this.colour(cx);
             }
         });
@@ -90,6 +93,7 @@ impl Editor {
             bom: false,
             stamp: None,
             saved: SharedString::default(),
+            cut_off: None,
             dirty: false,
             saving: false,
             problem: Problem::default(),
@@ -121,6 +125,7 @@ impl Editor {
                     this.mixed_eol = file.mixed_eol;
                     this.bom = bom;
                     this.stamp = Some(file.stamp);
+                    this.cut_off = None;
                     this.dirty = false;
                     this.colour(cx);
                     window.focus(&this.input.focus_handle(cx), cx);
@@ -157,11 +162,16 @@ impl Editor {
         let (fs, path, eol) = (self.place.fs.clone(), self.path.clone(), self.eol);
         let expect = expect.unwrap_or(SaveExpect::Stamp(stamp));
         let content = if self.bom { format!("{BOM}{text}") } else { text.to_string() };
-        let write = cx
-            .background_executor()
-            .spawn(async move { write_text(fs.as_ref(), &path, &content, eol, expect) });
+        let cut_off = self.cut_off.clone();
+        let write = cx.background_executor().spawn(async move {
+            // What came of a save that broke off is the user's own: this one goes over it.
+            let left = cut_off.filter(|_| expect != SaveExpect::Overwrite);
+            let left = left.and_then(|sent| left_of(fs.as_ref(), &path, &sent, eol));
+            let expect = left.map_or(expect, SaveExpect::Stamp);
+            (write_text(fs.as_ref(), &path, &content, eol, expect), content)
+        });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let saved = write.await;
+            let (saved, content) = write.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match saved {
@@ -169,10 +179,15 @@ impl Editor {
                         this.stamp = Some(stamp);
                         this.mixed_eol = false;
                         this.saved = text.clone();
+                        this.cut_off = None;
                         this.dirty = this.input.read(cx).text() != text;
                     }
                     Saved::Conflict => this.ask_conflict(window, cx),
                     Saved::Refused(message) => this.failed(visible_name(&message), cx),
+                    Saved::CutOff(message) => {
+                        (this.cut_off, this.dirty) = (Some(content), true);
+                        this.failed(visible_name(&message), cx);
+                    }
                 }
                 cx.notify();
             });
@@ -189,7 +204,8 @@ impl Editor {
     /// The file changed on the other side since it was opened: Cancel leaves both as they are.
     fn ask_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        ask_conflict(&self.name(), window, cx, move |pick, window, cx| {
+        let cut_off = self.cut_off.is_some();
+        ask_over(&self.name(), cut_off, window, cx, move |pick, window, cx| {
             let _ = this.update(cx, |e, cx| match pick {
                 Conflict::Reload => e.load(window, cx),
                 Conflict::Cancel => {}

@@ -19,6 +19,7 @@ use trunkr_core::projects::{
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::{Branch, Branches};
+use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
 use trunkr_pulse::send::agent_line;
@@ -113,13 +114,16 @@ enum Make {
 /// What git said of the repository as the dialog opened.
 struct Repo {
     branches: Branches,
+    /// Whether two of them cannot differ only in case.
+    folds: bool,
     entries: Vec<Entry>,
 }
 
 fn look(git: &Git, root: &str) -> Result<Repo, String> {
-    let branches = git.branches(root)?;
+    // First: it clears away the branch of one that a lost connection left half made.
     let entries = git.list_worktrees(root, &[])?.into_iter().map(|row| row.entry).collect();
-    Ok(Repo { branches, entries })
+    let branches = git.branches(root)?;
+    Ok(Repo { branches, folds: git.folds_case(root), entries })
 }
 
 /// `refs/remotes/origin/x` as `origin/x`.
@@ -150,6 +154,12 @@ fn beside(disk: &Disk, main: &str, branch: &str) -> String {
     }
 }
 
+/// Whether the agent that starts in the new worktree of `project` gives it its name. Nobody hears what
+/// one on a server works on: there its branch stays the name.
+fn is_named_later(form: &Form, project: &str) -> bool {
+    form.branch.is_empty() && on_disk(project).0 == Disk::Here
+}
+
 /// The last part of path `folder`.
 fn last_part(folder: &str) -> String {
     folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or_default().to_owned()
@@ -177,8 +187,8 @@ struct NewDialog {
     message: Entity<TextArea>,
     /// Where the new folder goes.
     folder: String,
-    /// Counts the looks at the disk: the answer of an older one is dropped.
-    seq: u64,
+    /// The look at the disk for the name as it is typed now.
+    looks: Watch,
     problem: Problem,
     /// Enter came before git's answer.
     early: bool,
@@ -253,7 +263,7 @@ impl NewDialog {
             start,
             message,
             folder: String::new(),
-            seq: 0,
+            looks: Watch::default(),
             problem,
             early: false,
             again,
@@ -334,7 +344,7 @@ impl NewDialog {
     }
 
     fn show_placeholder(&self, cx: &mut Context<Self>) {
-        let agent = matches!(self.started(cx), Start::Agent(_));
+        let agent = matches!(self.started(cx), Start::Agent(_)) && self.disk == Disk::Here;
         let says = if agent { BY_AGENT } else { BRANCH };
         self.branch.update(cx, |field, cx| field.set_placeholder(says.into(), cx));
     }
@@ -350,7 +360,8 @@ impl NewDialog {
     /// Where the worktree for the typed name goes: the name's own folder at once, with a number once
     /// the disk said that there is something.
     fn look_for_folder(&mut self, cx: &mut Context<Self>) {
-        self.seq += 1;
+        // One for each key, and a server answers them one by one.
+        std::mem::take(&mut self.looks).cancel();
         let name = self.name(cx);
         let entries = self.repo.as_ref().map(|repo| repo.entries.clone()).unwrap_or_default();
         let main = entries.first().map_or(self.root.as_str(), |main| &main.path);
@@ -358,14 +369,17 @@ impl NewDialog {
         if self.repo.is_none() || validate_branch_name(&name).is_some() {
             return;
         }
-        let (seq, root, git) = (self.seq, self.root.clone(), service_on(&self.disk, cx));
+        let (watch, root, git) =
+            (self.looks.clone(), self.root.clone(), service_on(&self.disk, cx));
+        let asked = watch.clone();
         let look = cx
             .background_executor()
-            .spawn(async move { git.free_worktree_dir(&root, &name, &entries) });
+            .spawn(async move { git.free_worktree_dir(&root, &name, &entries, &asked) });
         cx.spawn(async move |this, cx| {
-            let folder = look.await;
+            // A server that does not say: the plain name stays.
+            let Ok(folder) = look.await else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.seq == seq && this.folder != folder {
+                if !watch.cancelled() && this.folder != folder {
                     this.folder = folder;
                     cx.notify();
                 }
@@ -378,7 +392,7 @@ impl NewDialog {
     fn leads_to(&self, cx: &Context<Self>) -> Option<Named<'_>> {
         let name = self.name(cx);
         let repo = self.repo.as_ref().filter(|_| validate_branch_name(&name).is_none())?;
-        Some(named(&repo.branches, &name))
+        Some(named(&repo.branches, &name, repo.folds))
     }
 
     fn refuse(
@@ -641,7 +655,7 @@ impl Workspace {
             self.fold_project(&id, cx);
         }
         let again = form.clone();
-        let unnamed = form.branch.is_empty();
+        let unnamed = is_named_later(&form, &project.folder);
         let begin = Begin {
             name: if unnamed { NEW_WORK.to_owned() } else { branch.clone() },
             folder,
@@ -682,7 +696,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let unnamed = form.branch.is_empty();
+        let unnamed = is_named_later(form, project);
         let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
         if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
             return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);

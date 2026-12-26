@@ -267,6 +267,7 @@ impl BrowserPane {
         );
         self.fake = Some(PageState {
             url: url.into(),
+            committed: url.into(),
             title: "Shop".into(),
             can_back: false,
             can_forward: false,

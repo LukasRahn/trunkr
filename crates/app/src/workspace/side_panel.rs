@@ -679,8 +679,6 @@ impl Workspace {
                     .flex_none()
                     .gap(px(tokens::SPACE_XS))
                     .p(px(tokens::SPACE_XS))
-                    // A look at another tab leaves the keyboard in the terminal.
-                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .children(bar),
             )
             // Each tab's page fades in when it is picked.

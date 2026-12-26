@@ -239,18 +239,18 @@ const NO_FILES: &str = "Files shows no folder here";
 /// Said when the pane went to another folder while the question was up.
 const TRUST_CHANGED: &str = "The folder changed. Try again";
 
-/// Asks whether the user vouches for the repository called `name`, and runs `yes` if so. `which`:
-/// the folder, where the user did not add it themselves.
+/// Asks whether the user vouches for the repository called `name`, and runs `yes` if so. `which`
+/// says its folder, and the server it is on.
 pub(super) fn ask_trust(
     name: &str,
-    which: Option<String>,
+    which: String,
     window: &mut Window,
     cx: &mut App,
     yes: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let title = format!("Trust \u{201c}{}\u{201d}?", visible_name(name));
     let why = Trouble::Untrusted.tip("", false);
-    let body = which.map_or_else(|| why.clone(), |which| format!("{which}\n{why}"));
+    let body = format!("{which}\n{why}");
     agree(window, cx, title, body, "Trust", "Not now", move |agreed, window, cx| {
         if agreed {
             yes(window, cx);
@@ -674,7 +674,7 @@ impl Workspace {
         let from = if reported { "The program in this pane reported " } else { "" };
         let which = format!("{from}{}", visible_name(&root));
         let this = cx.entity().downgrade();
-        ask_trust(&label_from_cwd(&root), Some(which), window, cx, move |window, cx| {
+        ask_trust(&label_from_cwd(&root), which, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(Disk::Here, root, reported, window, cx));
         });
     }
@@ -696,7 +696,7 @@ impl Workspace {
         let Some(name) = crate::servers::name(profile, cx) else { return };
         let which = format!("On {name}: {}", visible_name(&root));
         let (this, disk) = (cx.weak_entity(), Disk::Server(profile.into()));
-        ask_trust(&label_from_cwd(&root), Some(which), window, cx, move |window, cx| {
+        ask_trust(&label_from_cwd(&root), which, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_root(disk, root, false, window, cx));
         });
     }
@@ -1095,6 +1095,16 @@ mod tests {
         click("button:git-trust", cx);
         cx.simulate_keystrokes("tab enter");
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        // Nothing on this disk says that a ref there moved: its git is asked with every read.
+        click("git-part-history", cx);
+        let looks = || {
+            let calls = calls.lock().unwrap();
+            calls.iter().filter(|call| call.contains("refs/tags")).count()
+        };
+        let before = looks();
+        look_again(&view, cx);
+        assert_eq!(looks(), before + 1);
+        click("git-part-changes", cx);
         let at = Link::Retry { at: std::time::Instant::now() };
         let rows = ["Connecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
         assert_eq!(link(at, None, cx), rows);

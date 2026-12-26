@@ -9996,6 +9996,38 @@ steps"
         }
     }
 
+    /// WHEN a pane's start command waits for a yes while its conversation waits to be resumed THEN
+    /// Run it goes on with that conversation, and it stays saved.
+    #[gpui::test]
+    fn a_yes_to_a_start_command_goes_on_with_the_conversation_that_waits(cx: &mut TestAppContext) {
+        let (view, cx, two) = crate::workspace::failover::tests::setup(cx);
+        let id = "ses_4f1b2c3d4e5f6a7b8c9d0e1f2a";
+        let thread = trunkr_pulse::agent_session::Thread::new(trunkr_pulse::Agent::OpenCode, id);
+        cx.update(|window, cx| {
+            crate::config::set_setting(cx, "startCommand", "opencode --auto".into());
+            let config = cx.global::<AppConfig>().0.config.clone();
+            view.update(cx, |ws, cx| {
+                ws.launcher.reload(&config);
+                ws.panes.get_mut(&1).unwrap().agent.waits = Some(thread.clone().unwrap());
+                let launch = ws.panes[&1].launch.clone();
+                ws.start_pane(1, launch, window, cx);
+                assert_eq!(ws.panes[&1].agent.waits, thread, "it waits for the yes");
+            });
+        });
+        cx.run_until_parked();
+        click_of(1, "Run it", cx);
+        let typed = |line: &str| {
+            let starts = two.starts.lock().unwrap();
+            starts.iter().any(|start| start.lines == [line.to_owned()])
+        };
+        let resumes = format!("opencode --auto --session {id}");
+        crate::workspace::failover::tests::until(cx, "its start", |_| typed(&resumes));
+        cx.update(|_, cx| {
+            let saved = view.read(cx).session_state().0.to_string();
+            assert!(saved.contains(id), "forgotten: {saved}");
+        });
+    }
+
     /// #500: a new pane starts without a start command a sync brought, and one card asks for all
     /// such panes. Run it confirms it on this device and starts again every pane that holds it,
     /// which now runs it. #864: and the later starts run it too, as its entry is sealed with this

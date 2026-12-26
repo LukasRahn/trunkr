@@ -83,6 +83,14 @@ impl Git {
         Ok(parse(&out.stdout))
     }
 
+    /// Whether names that differ only in case are one branch in the repository `root`: git looked at
+    /// the disk as it made it. Not known counts as no, as it does for git.
+    pub fn folds_case(&self, root: &str) -> bool {
+        let args = ["config", "--type=bool", "--get", "core.ignorecase"];
+        self.gate(root).is_ok()
+            && matches!(self.run(&Call::new(&args, root, &LOCAL)), Ok(out) if out.stdout.trim() == "true")
+    }
+
     /// Switches the checkout to a branch. One of a remote gets a local one of its name, which
     /// follows it. git refuses when that would write over something that is not committed.
     ///
@@ -127,7 +135,7 @@ impl Git {
             return NamedBranch::Never;
         }
         // A rebase detaches HEAD, so this comes before the look at what is checked out.
-        if self.operation(&at).is_some() {
+        if self.operation(&at) != Ok(None) {
             return NamedBranch::Later;
         }
         let Ok(branches) = self.branches(&at.root) else { return NamedBranch::Later };

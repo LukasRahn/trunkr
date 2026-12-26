@@ -38,6 +38,7 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
         "set-motion-speed" => trunkr_ui::motion::moving(cx),
         "set-cat" => Flags::this_build().title_bar_cat,
+        "set-keys-reset" => super::keys::has_own_chords(cx),
         "set-library" => Flags::this_build().mcp_library,
         "set-pf-restore" => Flags::this_build().port_forwards,
         id if id.starts_with("set-sync-") => settings_sync::row_shown(id, cx),

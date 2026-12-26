@@ -70,6 +70,12 @@ impl Project {
     pub fn server(&self) -> Option<ServerPlace> {
         ServerPlace::of_text(&self.folder)
     }
+
+    /// Its folder on a server is no repository now. That may pass: a disk that is not mounted yet, or a
+    /// git that did not start, reads the same.
+    fn may_be_away(&self) -> Option<ServerPlace> {
+        self.server().filter(|_| self.git == GitState::Folder)
+    }
 }
 
 /// One working folder of a project: its own, or one of the repository's worktrees.
@@ -327,7 +333,7 @@ impl Kept {
         let mut hosts = Vec::new();
         for project in projects {
             match project.git {
-                GitState::Unknown => {
+                _ if project.git == GitState::Unknown || project.may_be_away().is_some() => {
                     let its =
                         |(_, host): &&(String, String)| same_path(host, &project.folder, windows);
                     hosts.extend(self.hosts.iter().filter(its).cloned());
@@ -451,15 +457,18 @@ impl Kept {
 
     /// Without what no longer exists: projects that are gone and, once git has said what there is
     /// for every one of `projects`, the folders none of them has. Before that a folder may just not
-    /// be listed yet.
+    /// be listed yet, and those on a server stay while a project there may be away.
     pub fn prune(&mut self, projects: &[Project], answered: bool, windows: bool) {
         let there = |id: &String| projects.iter().any(|p| p.entries.contains(id));
         self.order.retain(there);
         self.folded.retain(there);
         if answered {
+            let away: Vec<ServerPlace> = projects.iter().filter_map(Project::may_be_away).collect();
             let there = |folder: &str| {
-                let all = projects.iter().flat_map(|p| &p.checkouts);
-                all.into_iter().any(|c| same_path(&c.folder, folder, windows))
+                let mut all = projects.iter().flat_map(|p| &p.checkouts);
+                let on = ServerPlace::of_text(folder);
+                all.any(|c| same_path(&c.folder, folder, windows))
+                    || on.is_some_and(|on| away.iter().any(|p| p.profile == on.profile))
             };
             self.folded_checkouts.retain(|folder| there(folder));
             self.names.retain(|(folder, _)| there(folder));
@@ -1105,6 +1114,42 @@ mod tests {
         let all = with(&next, &gone);
         assert_eq!(ids(&all), [["fix"], ["shop"]], "no worktree of it any more");
         assert!(next.clone().note_hosts(&all, false));
+    }
+
+    /// The disk of a server's project was not there for one listing: what the user called its worktrees
+    /// went for good.
+    #[test]
+    fn a_server_s_folder_that_is_away_keeps_what_hangs_below_it() {
+        let fix = "ssh:p1:/srv/api.worktrees/fix";
+        let api = entry("api", "ssh:p1:/srv/api");
+        let c = workspaces(vec![entry("fix", fix), api.clone()]);
+        let rows = vec![row("ssh:p1:/srv/api", "main", true), row(fix, "fix", false)];
+        let mut kept = Kept::default();
+        let with = |config: &Config, kept: &Kept, listing: Listing| {
+            let listings = listed(vec![("ssh:p1:/srv/api", listing)]);
+            let look =
+                Look { config, listings: &listings, used: &[], kept, home: HOME, windows: false };
+            build(&look)
+        };
+        let all = with(&c, &kept, repo(rows.clone()));
+        assert_eq!(ids(&all), [["api", "fix"]]);
+        assert!(kept.note_hosts(&all, false));
+        kept.set_name(fix, "Header", false);
+        kept.topic_mut(fix, false).branch = Some("fix".into());
+        kept.fold_checkout(fix, true, false);
+        kept.set_name("ssh:p2:/srv/old", "Old", false);
+        let before = kept.clone();
+        let away = with(&c, &kept, Listing { state: GitState::Folder, ..repo(Vec::new()) });
+        kept.prune(&away, true, false);
+        assert!(!kept.note_hosts(&away, false));
+        // Another server's is gone.
+        assert_eq!(kept.names.len(), 1);
+        assert_eq!((&kept.topics, &kept.hosts), (&before.topics, &before.hosts));
+        assert!(kept.is_checkout_folded(fix, false));
+        // A listing without it says that it is gone.
+        let gone = with(&workspaces(vec![api]), &kept, repo(rows[..1].to_vec()));
+        kept.prune(&gone, true, false);
+        assert!(kept.names.is_empty() && kept.topics.is_empty());
     }
 
     /// Only a trusted repository's own root shows its worktrees.

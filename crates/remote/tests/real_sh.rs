@@ -60,6 +60,7 @@ fn ask<'a>(args: &'a [&'a str], folder: &'a str) -> Request<'a> {
         max_out: 1 << 20,
         tail: false,
         cancelled: &|| false,
+        begins: &|| {},
     }
 }
 
@@ -153,7 +154,7 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     let tmp = tempfile::tempdir().unwrap();
     let run = Arc::new(start(&tools, tmp.path()));
     let long = ["-c", "alias.w=!exec sleep 60", "w"];
-    let began = Instant::now();
+    let start = Instant::now();
     let late = Request { limit: Duration::from_millis(400), ..ask(&long, "/") };
     assert_eq!(run.run(&late), Err(Failed::TimedOut));
     assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
@@ -173,8 +174,11 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     // It gives up before its turn comes.
     let quick = Instant::now();
     let given_up = move || quick.elapsed() > Duration::from_millis(200);
-    let queued = Request { cancelled: &given_up, ..ask(&["--version"], "/") };
+    let began = AtomicBool::new(false);
+    let begins = || began.store(true, Ordering::SeqCst);
+    let queued = Request { cancelled: &given_up, begins: &begins, ..ask(&["--version"], "/") };
     assert_eq!(run.run(&queued), Err(Failed::Cancelled));
+    assert!(!began.load(Ordering::SeqCst), "its turn did not come");
     let next = thread::spawn({
         let run = run.clone();
         move || run.run(&ask(&["--version"], "/"))
@@ -182,7 +186,79 @@ fn one_that_is_ended_leaves_the_connection_and_the_others_wait_their_turn() {
     stop.store(true, Ordering::SeqCst);
     assert_eq!(first.join().unwrap(), Err(Failed::Cancelled));
     assert!(said(next.join().unwrap()).starts_with("git version"));
-    assert!(began.elapsed() < Duration::from_secs(40), "none ran its minute");
+    assert!(start.elapsed() < Duration::from_secs(40), "none ran its minute");
+}
+
+/// A hook, or an ssh it waits for, is another process than git: it ends with it. Not with Git's `sh`
+/// on Windows, whose groups end at a program of Windows' own.
+#[cfg(unix)]
+#[test]
+fn what_a_program_started_ends_with_it() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let run = start(&tools, tmp.path());
+    let late = out.path().join("late");
+    let hook = format!("alias.w=!sh -c 'sleep 3; echo x >\"{}\"'; true", there(&late));
+    let began = Instant::now();
+    let limit = Duration::from_millis(500);
+    let w = ["-c", &hook, "w"];
+    assert_eq!(run.run(&Request { limit, ..ask(&w, "/") }), Err(Failed::TimedOut));
+    assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+    thread::sleep(Duration::from_secs(5).saturating_sub(began.elapsed()));
+    assert!(!late.exists(), "it ran on");
+}
+
+/// What a program leaves running (`git maintenance`) writes into no answer after its own.
+#[test]
+fn an_answer_has_nothing_of_what_ran_before() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let run = start(&tools, tmp.path());
+    let leaves = ["-c", "alias.w=!(sleep 1; echo late; echo late >&2) & echo now", "w"];
+    assert_eq!(said(run.run(&ask(&leaves, "/"))), "now\n");
+    let next = ["-c", "alias.w=!sleep 2; echo next", "w"];
+    let out = run.run(&ask(&next, "/")).unwrap();
+    assert_eq!((out.stdout, out.stderr), (b"next\n".to_vec(), Vec::new()));
+}
+
+/// Others write to the folder its own is in. One that is gone, or that somebody put there instead,
+/// gets nothing: the next connection makes its own.
+#[test]
+fn a_folder_that_is_not_its_own_any_more_ends_the_connection() {
+    let Some(tools) = tools() else { return };
+    for link in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = start(&tools, tmp.path());
+        assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
+        let own = std::fs::read_dir(tmp.path()).unwrap().next().unwrap().unwrap().path();
+        std::fs::remove_dir_all(&own).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        if link {
+            std::os::unix::fs::symlink(other.path(), &own).unwrap();
+        }
+        assert_eq!(run.run(&ask(&["--version"], "/")), Err(Failed::Lost), "a link: {link}");
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+    }
+}
+
+/// The app has git's ssh ask nothing, but what the server sets for git itself holds.
+#[test]
+fn the_ssh_the_server_chose_for_git_stays() {
+    let Some(tools) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let show = ["-c", "alias.s=!echo \"[$GIT_SSH][$GIT_SSH_COMMAND][$OTHER]\"", "s"];
+    let env = [("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"), ("OTHER", "x")];
+    for (before, says) in [
+        ("", "[][ssh -oBatchMode=yes][x]\n"),
+        ("export GIT_SSH=own-ssh", "[own-ssh][][x]\n"),
+        ("export GIT_SSH_COMMAND='ssh -i /k'", "[][ssh -i /k][x]\n"),
+    ] {
+        let ssh = shell("sh", &tools, tmp.path(), before);
+        let run = Runner::start(ssh, &AtomicBool::new(false)).unwrap();
+        assert_eq!(said(run.run(&Request { env: &env, ..ask(&show, "/") })), says, "{before}");
+    }
 }
 
 #[test]

@@ -4,13 +4,15 @@
 //! the workspace's content, so no workspace chord acts while it has the keys. A choice closes it and
 //! hands the workspace an action to run.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
-    Action, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful, Subscription,
-    WeakFocusHandle, Window, actions, div, prelude::*, px, relative,
+    Action, AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, Stateful,
+    Subscription, WeakFocusHandle, Window, actions, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
 use trunkr_config::atomic::write_atomic;
@@ -120,6 +122,8 @@ pub struct Picker {
     what: For,
     /// As the panes' sidebar rows show them (#990).
     marks: PaneMarks,
+    /// Where the button lies that opens it: a click there closes it.
+    button: Rc<Cell<Bounds<Pixels>>>,
     _events: Subscription,
 }
 
@@ -184,6 +188,7 @@ impl Picker {
             restore,
             what,
             marks: HashMap::new(),
+            button: Rc::default(),
             _events: events,
         };
         this.refilter(cx);
@@ -365,6 +370,11 @@ impl Picker {
         cx.notify();
     }
 
+    /// Where the button lies that opens the picker, as it is drawn.
+    pub fn set_button(&mut self, at: Rc<Cell<Bounds<Pixels>>>) {
+        self.button = at;
+    }
+
     /// What `pane`'s row shows of it.
     #[cfg(test)]
     pub(crate) fn mark_of(&self, pane: PaneId) -> Option<(PaneMark, Option<AgentState>)> {
@@ -405,10 +415,13 @@ impl Render for Picker {
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::backspace))
-            // A press anywhere else closes it and goes on to what it hit.
-            .on_mouse_down_out(
-                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PickerEvent::Closed(None))),
-            )
+            // A press anywhere else closes it and goes on to what it hit. On its own button the
+            // click does: closed by the press, it would be opened again.
+            .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if !this.button.get().contains(&e.position) {
+                    cx.emit(PickerEvent::Closed(None));
+                }
+            }))
             .child(field_box(&self.input, focused, &t))
             .child(list_box("picker-list", &self.scroll, list))
             .children(last.map(|last| div().flex_none().mt(px(8.0)).child(last)));

@@ -250,6 +250,7 @@ impl Workspace {
         // It may have gone while the question was up.
         let Some(old) = self.panes.remove(&pane) else { return };
         let launch = PaneLaunch { account, ..old.launch.clone() };
+        let waits = old.agent.waits.clone();
         // Its subscription goes with it, so the old shell's end closes nothing.
         drop(old);
         self.launcher.ssh_ended(pane);
@@ -257,7 +258,7 @@ impl Workspace {
         // a pending reconnect would restart it.
         self.ssh_panes.remove(&pane);
         self.edit_leaf(pane, |tabs| tabs.set_account(pane, launch.account.as_deref()));
-        self.start_pane(pane, launch, window, cx);
+        self.start_pane_on(pane, launch, None, waits, window, cx);
         self.activate_unless_detached(pane, window, cx);
     }
 }

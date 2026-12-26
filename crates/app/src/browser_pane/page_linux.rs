@@ -13,14 +13,15 @@
 //! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect.
 //!   WebKitGTK's policy decision does not say which frame navigates, so it lets through what either
 //!   rule allows and the top frame is judged again as its load starts, is redirected and commits
-//!   ([`guard_top_frame`]); a top-frame load that fails the check is stopped. Every other request
-//!   is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing nearer to this computer
-//!   than the page itself. A page without that list is no page. That list does not see what WebRTC
-//!   sends, so peer connections are off.
+//!   ([`guard_top_frame`]); a top-frame load that fails the check is stopped. Every other request,
+//!   a frame's document too, is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing
+//!   nearer to this computer than the page itself. A page without that list is no page. That list
+//!   does not see what WebRTC sends, so peer connections are off.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (its
 //! sandbox has to hold then: WebKit's bubblewrap one, which every context here switches on, #502),
-//! and what [`trunkr_core::browser_pane`] names as known limits.
+//! and what [`trunkr_core::browser_pane`] names as known limits. And one of its own: a script that
+//! sends the page inward is refused without a word, as it may be a frame's.
 //!
 //! Wayland has no way to put another program's surface into gpui's window, and without `bwrap` and
 //! `xdg-dbus-proxy` the sandbox cannot run: there the pane says why, and the ways in are hidden
@@ -75,7 +76,8 @@ use x11rb::rust_connection::RustConnection;
 
 use super::data::delete_store;
 use super::guard::{
-    Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run, Wish,
+    Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run,
+    Wish, is_blank,
 };
 use super::trust;
 use super::webkit::{self as shared, Matches, Row};
@@ -272,7 +274,7 @@ fn rule_then_ready(
     let folder = folder.join("rules");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let at = CString::new(folder.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
-    let text = glib::Bytes::from_owned(webkit_rules());
+    let text = glib::Bytes::from_owned(webkit_rules(true));
     let data = Box::into_raw(Box::new((rules, guard)));
     // SAFETY: every pointer lives through the call; WebKit takes references of its own to the store
     // and the text, and gives `data` to `compiled`.
@@ -380,6 +382,8 @@ struct Notes {
     /// The certificate the last load failed on, where the user may go past it.
     refused: RefCell<Option<(trust::Shown, gio::TlsCertificate)>>,
     matches: RefCell<Matches>,
+    /// Where the frame goes that was let go last, but to no empty page.
+    target: RefCell<Option<String>>,
     /// The user clicked or typed for what a frame loads.
     clicked: Cell<bool>,
     /// The load under way became a file.
@@ -474,7 +478,7 @@ impl Page {
     ) -> Result<Page, String> {
         let notes: Rc<Notes> = Rc::default();
         let focused = Rc::new(Cell::new(false));
-        lock_down(&view, &kit, &guard, &notes);
+        lock_down(&view, &kit, &guard, &notes, open.is_some());
         // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
         view.drag_dest_unset();
 
@@ -570,11 +574,6 @@ impl Page {
     /// Whether it has something of a site in it that is not on this computer.
     pub fn frames_others(&self) -> bool {
         self.guard.frames_others()
-    }
-
-    /// The address of the page shown, by what came: a script never changes its host.
-    pub fn committed(&self) -> String {
-        self.guard.page()
     }
 
     /// Loads `url`, which the user typed or picked and the caller has judged
@@ -718,6 +717,7 @@ impl Page {
     pub fn state(&self) -> Option<PageState> {
         Some(PageState {
             url: self.view.uri().map(|u| u.to_string()).unwrap_or_default(),
+            committed: self.guard.page(),
             title: self.view.title().map(|t| t.to_string()).unwrap_or_default(),
             can_back: self.view.can_go_back(),
             can_forward: self.view.can_go_forward(),
@@ -798,11 +798,16 @@ impl Drop for Page {
     }
 }
 
-/// Judges the top frame's load as it is now: one that may not go there is stopped, and the pane
-/// hears of it. Whether it may go on.
-fn guard_top_frame(view: &WebView, guard: &Guard, redirect: Redirect, clicked: bool) -> bool {
-    let to = view.uri().map(|u| u.to_string()).unwrap_or_default();
-    let may = guard.top(&to, redirect, clicked);
+/// Judges the top frame's load, which goes to `to`: one that may not is stopped, and the pane hears
+/// of it. Whether it may go on.
+fn guard_top_frame(
+    view: &WebView,
+    guard: &Guard,
+    to: &str,
+    redirect: Redirect,
+    clicked: bool,
+) -> bool {
+    let may = guard.top(to, redirect, clicked);
     if !may {
         view.stop_loading();
     }
@@ -933,13 +938,15 @@ fn decide(
         guard.tab(&to, true);
     } else if guard.any_frame(&to, redirect) {
         // What either the top-frame or the frame rule allows: WebKitGTK does not say which frame
-        // it is. The top frame is judged again by `guard_top_frame`.
+        // it is. The top frame is judged again by `guard_top_frame`, a frame by the rule list.
+        notes.target.replace(Some(to).filter(|to| !to.starts_with("about:")));
         decision.use_();
     } else {
         decision.ignore();
-        // Refused again, and with a word or a page of its own: the user clicked.
-        if wish.clicked {
-            guard.top(&to, redirect, true);
+        // Refused again, and with a word or a page of its own: the user clicked, or a page they
+        // wait for is sent on.
+        if wish.clicked || (redirect == Redirect::Yes && guard.is_coming()) {
+            guard.top(&to, redirect, wish.clicked);
         }
     }
 }
@@ -1256,7 +1263,7 @@ fn fill_menu(guard: &Rc<Guard>, menu: &ContextMenu, under: &HitTestResult) -> bo
 }
 
 /// The handlers that make the page harmless and tell the pane what it does.
-fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
+fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>, is_popup: bool) {
     let (judge, seen) = (guard.clone(), notes.clone());
     view.connect_decide_policy(move |_, decision, kind| {
         decide(decision, kind, &judge, &seen);
@@ -1324,29 +1331,40 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
     let failed: Rc<Cell<Option<Option<LoadError>>>> = Rc::default();
     let (judge, end, seen) = (guard.clone(), failed.clone(), notes.clone());
     view.connect_load_changed(move |view, event| {
-        // The empty page a refused one is replaced with.
-        if view.uri().is_some_and(|uri| uri == "about:blank") {
-            return;
-        }
+        let at = address(view.uri());
+        let is_empty = at == "about:blank";
         match event {
             LoadEvent::Started => {
                 end.set(None);
                 seen.is_file.set(false);
                 seen.refused.take();
-                if guard_top_frame(view, &judge, Redirect::No, seen.clicked.get()) {
+                // Until a load is redirected or commits, the view names the page before it, but for
+                // a load of the app's.
+                let to = seen.target.take().unwrap_or(at);
+                let clicked = seen.clicked.get();
+                if !is_blank(&to) && guard_top_frame(view, &judge, &to, Redirect::No, clicked) {
                     judge.started();
                 }
             }
             LoadEvent::Redirected => {
-                if guard_top_frame(view, &judge, Redirect::Yes, false) {
+                if guard_top_frame(view, &judge, &at, Redirect::Yes, false) {
                     judge.started();
                 }
             }
+            // A new pop-up's, the one a refused page is replaced with, or one a script sent the
+            // window to: `decide` lets that go, as it may be a frame's. In a pop-up its opener
+            // could write there what it likes, under the name of the page before.
+            LoadEvent::Committed if is_empty => {
+                if is_popup && judge.has_shown() {
+                    judge.send(PageEvent::Closed);
+                }
+            }
+            LoadEvent::Finished if is_empty => judge.stopped(),
             LoadEvent::Committed => {
                 // A commit at an address nobody judged is the guard's backstop: nothing of it
                 // stays shown.
-                let judged = view.uri().is_some_and(|uri| uri == judge.under_way());
-                if judged || guard_top_frame(view, &judge, Redirect::Yes, false) {
+                let judged = at == judge.under_way();
+                if judged || guard_top_frame(view, &judge, &at, Redirect::Yes, false) {
                     seen.matches.take();
                     judge.committed(true);
                 } else {
@@ -1355,7 +1373,7 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
             }
             LoadEvent::Finished => match end.take() {
                 None => judge.send(PageEvent::Loaded(Ok(()))),
-                Some(Some(error)) => judge.send(PageEvent::Loaded(Err(error))),
+                Some(Some(error)) => judge.failed(error),
                 Some(None) if seen.is_file.take() => judge.was_file(),
                 Some(None) => judge.stopped(),
             },
@@ -1381,9 +1399,7 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
         true
     });
     let tell = guard.clone();
-    view.connect_web_process_terminated(move |_, _| {
-        tell.send(PageEvent::Loaded(Err(LoadError::Crashed)));
-    });
+    view.connect_web_process_terminated(move |_, _| tell.failed(LoadError::Crashed));
     let tell = guard.clone();
     view.connect_uri_notify(move |_| tell.send(PageEvent::Changed));
     let tell = guard.clone();

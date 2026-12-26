@@ -5,9 +5,9 @@
 
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Point, ScrollHandle,
-    SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle, Window, actions, div,
-    prelude::*, px, relative,
+    Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Point,
+    ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle, Window,
+    actions, div, prelude::*, px, relative,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,7 +28,7 @@ use trunkr_ui::{
 };
 use trunkr_update::status::Phase;
 
-use super::{Message, Workspace, keys_back};
+use super::{Message, Workspace};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons;
 
@@ -248,6 +248,8 @@ pub(super) struct SettingsPanel {
     shown_start: String,
     /// The action whose row records a new chord, while one does.
     recording: Option<KeyAction>,
+    /// The user's own shortcuts from before Reset all, for its Undo.
+    chords_before: Option<Value>,
     /// Search (#581): the field on top of the nav, and the row a pick goes to once it is drawn.
     search: Entity<TextField>,
     reveal: Option<&'static str>,
@@ -279,6 +281,12 @@ pub(super) struct SettingsPanel {
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
+
+impl Focusable for SettingsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
@@ -356,9 +364,6 @@ impl SettingsPanel {
                     this.themes_changed(cx);
                 }
             }),
-            // A control that had the keys is gone with its page (#1177): they come back to the
-            // panel, or Esc and typing would reach nobody.
-            cx.on_focus_lost(window, |this, window, cx| keys_back(&this.focus, window, cx)),
             // A recording row never outlives the window's focus: the next chord would bind unasked.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() && this.recording.take().is_some() {
@@ -392,6 +397,7 @@ impl SettingsPanel {
             start_command,
             shown_start,
             recording: None,
+            chords_before: None,
             search,
             reveal: None,
             keystore: keystore::available(cx),
