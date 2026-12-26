@@ -501,16 +501,14 @@ mod tests {
         };
         let on =
             |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| setting(cx, "agentTools", true));
-        for keep in ["enter", "escape"] {
-            toggle(cx);
-            assert_eq!(asked(&view, cx), 1, "off without a question");
-            assert!(on(cx), "off before the answer");
-            cx.simulate_keystrokes(keep);
-            cx.run_until_parked();
-            assert!(on(cx), "{keep} switched them off");
-        }
         toggle(cx);
-        cx.simulate_keystrokes("tab enter");
+        assert_eq!(asked(&view, cx), 1, "off without a question");
+        assert!(on(cx), "off before the answer");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(on(cx), "Esc switched them off");
+        toggle(cx);
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(!on(cx), "Switch off did not");
         toggle(cx);

@@ -28,8 +28,8 @@ use trunkr_git::preflight;
 use trunkr_git::service::{Disk, Git};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Choice, ChoiceKind, DialogOptions, Size,
-    TextField, TextFieldEvent, TextFieldOptions, agree, chrome, cut_text, flash_refused, hsla,
-    open_card, open_dialog,
+    TextField, TextFieldEvent, TextFieldOptions, agree_later, chrome, cut_text, flash_refused,
+    hsla, open_card, open_dialog,
 };
 
 use super::clone::CloneForm;
@@ -836,7 +836,7 @@ impl Workspace {
         }
         match adding.untrusted.as_slice() {
             [] => {}
-            [id] => self.ask_project_trust(id, window, cx),
+            [id] => self.ask_trust_of(id, true, window, cx),
             ids => self.ask_trust_of_all(ids, window, cx),
         }
     }
@@ -848,7 +848,7 @@ impl Workspace {
         let title = "Are these folders yours, or from somebody you trust?";
         let body = format!("{}\n{}", names.join(", "), projects::TRUST_WHY);
         let this = cx.weak_entity();
-        agree(window, cx, title, body, "Trust", "Not now", move |yes, window, cx| {
+        agree_later(window, cx, title, body, "Trust", "Not now", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |ws, cx| {
                     ids.into_iter().for_each(|(id, on)| ws.trust_project(&id, on, window, cx));
@@ -1024,11 +1024,17 @@ mod tests {
         add(&view, &[shop], cx);
         assert_eq!(asked(&view, cx)[0].as_deref(), Some(ONE));
         assert_eq!(state("shop", cx), Some(GitState::Untrusted));
+        crate::workspace::pulse::tests::activate_window(cx);
+        // An Enter meant for what was open before trusts nothing.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Trust \u{201c}shop\u{201d}?"));
+        std::thread::sleep(trunkr_ui::GUARD);
         click("button:dialog-choice-1", cx);
         assert_eq!(state("shop", cx), Some(GitState::Repo));
 
         add(&view, &[docs, api], cx);
         assert_eq!(asked(&view, cx)[0].as_deref(), Some(ALL));
+        std::thread::sleep(trunkr_ui::GUARD);
         click("button:dialog-choice-1", cx);
         for name in ["docs", "api"] {
             assert_eq!(state(name, cx), Some(GitState::Repo), "{name}");

@@ -46,9 +46,15 @@ impl Resumes {
         sessions: HashMap<PaneId, Conversation>,
         left: HashMap<PaneId, String>,
     ) -> Option<Resumes> {
-        if !resume_sessions_on(config.get("settings")) {
-            return None;
-        }
+        resume_sessions_on(config.get("settings")).then(|| Self::of(config, sessions, left))?
+    }
+
+    /// [`Self::plan`] whatever the setting says.
+    fn of(
+        config: &Config,
+        sessions: HashMap<PaneId, Conversation>,
+        left: HashMap<PaneId, String>,
+    ) -> Option<Resumes> {
         let accounts = config.get("claudeAccounts").and_then(Value::as_array);
         let thread = |(pane, (agent, id)): (PaneId, Conversation)| {
             Some((pane, Thread::recorded(&agent, &id)?))
@@ -122,8 +128,9 @@ impl Resumes {
     }
 }
 
-/// Pane `id`, which did not start its agent before, starts again: the conversation `thread` that
-/// waited in it goes on as after a restart of the app.
+/// Pane `id`, which did not start its agent before or was closed, starts again: the conversation
+/// `thread` that waited in it goes on. The setting is about a start of the app: it says nothing
+/// here.
 pub fn again(
     config: &Config,
     id: PaneId,
@@ -132,7 +139,7 @@ pub fn again(
     launched: &mut Result<Launch, String>,
 ) -> Option<Thread> {
     let conversation = (thread.agent.name().to_owned(), thread.id.clone());
-    let resumes = Resumes::plan(config, HashMap::from([(id, conversation)]), HashMap::new())?;
+    let resumes = Resumes::of(config, HashMap::from([(id, conversation)]), HashMap::new())?;
     match launched {
         Ok(launch) => resumes.apply(id, pane, launch),
         Err(_) => Some(thread),

@@ -22,7 +22,7 @@ use trunkr_core::projects;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
     Align, Button, ButtonVariant, HoverLook, IconButton, IconKind, MenuFamily, MenuItem, Tip,
-    confirm, hovering, hsla, menu_anchor, open_dropdown, shadow, ui_font,
+    agree, confirm, hovering, hsla, menu_anchor, open_dropdown, shadow, ui_font,
 };
 use trunkr_update::status::Phase;
 
@@ -292,14 +292,7 @@ impl Workspace {
         let mut rows = vec![says(sftp, (running > 0).then(|| format!("{running} running")))];
         if Flags::this_build().port_forwards {
             let on = forwards_on(cx);
-            let forwards = item(
-                "Port forwards",
-                Box::new(|ws, window, cx| {
-                    ws.port_forwards_menu(&crate::port_forward::PortForwardsMenu, window, cx)
-                }),
-                cx,
-            );
-            rows.push(says(forwards, (on > 0).then(|| format!("{on} on"))));
+            rows.push(says(self.forwards_item(cx), (on > 0).then(|| format!("{on} on"))));
         }
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let prompts = item(
@@ -474,7 +467,17 @@ impl Workspace {
             });
             cx.quit();
         };
-        confirm(window, cx, "Restart to update", body, "Restart & update", "Later", answer);
+        let (title, yes) = ("Restart to update", "Restart & update");
+        match self.restart_ends_something(cx) {
+            true => confirm(window, cx, title, body, yes, "Later", answer),
+            false => agree(window, cx, title, body, yes, "Later", answer),
+        }
+    }
+
+    /// Whether a terminal, typed text or an agent's answer is lost with an update's restart.
+    fn restart_ends_something(&self, cx: &App) -> bool {
+        let runs_on = self.launcher.holders().is_some() && self.live_outside_holders(cx) == 0;
+        !runs_on || !self.unsaved_docs(cx).is_empty() || self.with_pending(None, cx).is_some()
     }
 
     /// What an update's restart does to the running sessions: with holders, terminals run on.
@@ -921,7 +924,9 @@ mod tests {
         let labels: Vec<String> = cx.update(|_, cx| {
             let rows = view.update(cx, |ws, cx| ws.tool_rows(cx));
             let label = |row| match row {
-                MenuItem::Item { label, .. } => Some(label.to_string()),
+                MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => {
+                    Some(label.to_string())
+                }
                 _ => None,
             };
             rows.into_iter().filter_map(label).collect()

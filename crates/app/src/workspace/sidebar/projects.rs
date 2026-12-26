@@ -961,8 +961,7 @@ mod tests {
         let fix = format!("checkout-shop-{}", all[1]);
         draw(cx);
         assert!(row_of(&fix, cx).is_none());
-        // An Enter meant for something else trusts nothing.
-        for answer in ["enter", "tab enter"] {
+        for answer in ["escape", "enter"] {
             click("trouble-shop", cx);
             cx.update(|_, cx| {
                 let ws = view.read(cx);

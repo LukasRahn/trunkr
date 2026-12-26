@@ -11,7 +11,7 @@ use gpui::{
     prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba};
-use trunkr_ui::hsla;
+use trunkr_ui::{Tip, hsla};
 
 use crate::icons::{self, icon};
 
@@ -89,15 +89,17 @@ pub fn moves_window<E: InteractiveElement>(element: E) -> E {
 
 /// What a window draws of its frame, last, over everything: its buttons, and on Linux its edges.
 /// `close` is asked as the platform asks for a click on its own ×: `false` keeps the window.
+/// `closes`: what that × does on hover, where it is not the plain end of the window.
 pub fn frame(
     window: &Window,
     t: &ChromeTheme,
+    closes: Option<&'static str>,
     close: impl Fn(&mut Window, &mut App) -> bool + 'static,
 ) -> Vec<AnyElement> {
     let bare = bare(window);
     let mut frame = Vec::new();
     if cfg!(windows) || bare.is_some() {
-        frame.push(window_buttons(window, t, Rc::new(close)).into_any_element());
+        frame.push(window_buttons(window, t, closes, Rc::new(close)).into_any_element());
     }
     if let Some(tiling) = bare.filter(|_| !window.is_maximized() && !window.is_fullscreen()) {
         frame.push(resize_edges(tiling, t).into_any_element());
@@ -157,6 +159,7 @@ fn resize_edges(tiling: Tiling, t: &ChromeTheme) -> Div {
 fn window_buttons(
     window: &Window,
     t: &ChromeTheme,
+    closes: Option<&'static str>,
     close: Rc<impl Fn(&mut Window, &mut App) -> bool + 'static>,
 ) -> Div {
     let symbol = t.text_dim;
@@ -202,13 +205,22 @@ fn window_buttons(
         .flex()
         .child(button("minimize", WindowControlArea::Min, icons::MINIMIZE_WINDOW, tint, symbol))
         .child(button("maximize", WindowControlArea::Max, maximize, tint, symbol))
-        .child(button(
-            "close-window",
-            WindowControlArea::Close,
-            icons::CLOSE_WINDOW,
-            Rgba::hex(CLOSE_HOVER),
-            Rgba::hex(0xffffff),
-        ))
+        .child(
+            button(
+                "close-window",
+                WindowControlArea::Close,
+                icons::CLOSE_WINDOW,
+                Rgba::hex(CLOSE_HOVER),
+                Rgba::hex(0xffffff),
+            )
+            .children(closes.map(|says| {
+                let whole = div().size_full();
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Tip::new("close-window-tip", says, whole).size_full())
+            })),
+        )
 }
 
 /// A title bar's strip that moves the window: `height` tall (one pixel more than the buttons

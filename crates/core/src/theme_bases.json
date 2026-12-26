@@ -81,8 +81,8 @@
       "hover": "#dadad9",
       "scroll": "#c9c9c7",
       "scrollHover": "#b0b0ae",
-      "accent": "#d92a12",
-      "accentContrast": "#fff6f1",
+      "accent": "#e64e10",
+      "accentContrast": "#1c1210",
       "danger": "#a8324f",
       "warning": "#7e5900",
       "added": "#266329"

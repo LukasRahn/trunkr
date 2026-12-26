@@ -42,6 +42,11 @@ pub(super) fn strip(t: &ChromeTheme) -> Div {
 }
 
 impl BrowserPane {
+    /// How high the bar and the strips under it are.
+    pub(crate) fn head_h(&self) -> f32 {
+        super::bar::BAR_H + self.strips as f32 * STRIP_H
+    }
+
     /// Everything under the bar, in a box of this size: the strips that fit, then the stage.
     pub(super) fn render_below(
         &mut self,
@@ -64,6 +69,9 @@ impl BrowserPane {
         let find = (self.finding && fits()).then(|| self.render_find(room.width.into(), t, cx));
         let rows = (0..self.downloads.strips(usize::MAX).len()).take_while(|_| fits()).count();
         let downloads = self.render_downloads(room.width.into(), rows, t, cx);
+        let one = [question.is_some(), blocked.is_some(), find.is_some()];
+        let picks = if pick.is_some() { self.pick.rows(room.width.into()) } else { 0 };
+        self.strips = one.into_iter().filter(|shown| *shown).count() + picks + rows;
         div()
             .size_full()
             .flex()

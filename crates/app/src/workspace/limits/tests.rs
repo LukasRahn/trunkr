@@ -5,7 +5,6 @@ use gpui::{Entity, TestAppContext};
 use serde_json::{Value, json};
 use trunkr_core::agents::find;
 use trunkr_core::own_login::OWN_LOGIN;
-use trunkr_pulse::bell::Kind;
 use trunkr_ui::MenuItem;
 
 use super::super::failover::tests::{Cx, Two, setup};
@@ -112,9 +111,8 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
         let tip = format!("limit reached \u{b7} r{}", &resets[1..]);
         assert_eq!(ws.pane_doing(2, cx), Some(tip));
         assert_eq!(ws.bell_rings, 1);
-        let news = ws.messages.bell.news();
-        let news: Vec<(Kind, bool)> = news.iter().map(|e| (e.kind, e.read)).collect();
-        assert_eq!(news, [(Kind::Failed, true)], "the bell counts it as one that needs the user");
+        assert_eq!(ws.needing(mono_ms(), cx), [2], "the bell counts it as one that needs the user");
+        assert_eq!(ws.messages.bell.news(), [], "and lists it once");
     });
     // The menu of the other pane says it of the account.
     let list = cx.update(|_, cx| view.update(cx, |ws, cx| ws.account_list(1, cx)));

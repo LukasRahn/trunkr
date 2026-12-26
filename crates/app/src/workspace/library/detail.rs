@@ -293,7 +293,7 @@ impl LibraryPage {
             }
             let _ = page.update(cx, |page, cx| page.follow_stock(cx));
         });
-        vec![remove.tip(tip).danger()]
+        vec![remove.tip(tip)]
     }
 
     /// The other agents here, which read a skill from one folder of the user's in every project:

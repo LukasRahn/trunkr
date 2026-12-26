@@ -13,7 +13,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
 use trunkr_core::{home::same_path, layout::PaneId};
 use trunkr_git::service::{Git, PaneRoot, Trust};
-use trunkr_ui::{CheckText, PromptOptions, confirm, flash, flash_refused, prompt};
+use trunkr_ui::{CheckText, PromptOptions, agree, confirm, flash, flash_refused, prompt};
 
 use super::watch::is_whole;
 use super::{WINDOWS, change_server, on_disk};
@@ -37,6 +37,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask_trust_of(id, false, window, cx);
+    }
+
+    /// [`Self::ask_project_trust`]; `follows`: right after the project came into the list.
+    pub(super) fn ask_trust_of(
+        &mut self,
+        id: &str,
+        follows: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self.project_of_entry(id) else { return };
         let (id, folder) = (id.to_owned(), project.folder.clone());
         // A sync can bring one, or point its server at another machine.
@@ -44,7 +55,7 @@ impl Workspace {
         let there = self.projects.there(project);
         let which = there.map_or_else(|| visible_name(&path), |there| there.folder(&path));
         let this = cx.weak_entity();
-        ask_trust(which, window, cx, move |window, cx| {
+        ask_trust(which, follows, window, cx, move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
         });
     }
@@ -360,7 +371,7 @@ impl Workspace {
             _ => body += &format!(" Its {saved} saved tabs are deleted{everywhere}."),
         }
         let (this, ids) = (cx.weak_entity(), project.entries.clone());
-        confirm(window, cx, "Remove project?", body, "Remove", "Cancel", move |yes, window, cx| {
+        agree(window, cx, "Remove project?", body, "Remove", "Cancel", move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |ws, cx| ws.remove_entries(&ids, window, cx));
             }
@@ -381,19 +392,11 @@ impl Workspace {
         let everywhere = crate::sync::everywhere(cx);
         let body = format!("\u{201c}{name}\u{201d} is deleted{everywhere}. Your files stay.");
         let (this, id) = (cx.weak_entity(), id.to_owned());
-        confirm(
-            window,
-            cx,
-            "Delete saved tab?",
-            body,
-            "Delete",
-            "Cancel",
-            move |yes, window, cx| {
-                if yes {
-                    let _ = this.update(cx, |ws, cx| ws.delete_saved(id, window, cx));
-                }
-            },
-        );
+        agree(window, cx, "Delete saved tab?", body, "Delete", "Cancel", move |yes, window, cx| {
+            if yes {
+                let _ = this.update(cx, |ws, cx| ws.delete_saved(id, window, cx));
+            }
+        });
     }
 
     pub(super) fn delete_saved(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {

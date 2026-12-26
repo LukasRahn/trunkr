@@ -126,9 +126,11 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     // Work is full too, and the agent's own login still is.
     meet(&view, &to, "row-2", first + 3_600_000, cx);
     assert_eq!(card(&view, 1, cx), None);
-    let line = format!("All Claude Code accounts are full until{}", &resets["Resets at".len()..]);
-    let said = news(&view, cx)[0].clone();
-    assert_eq!(said, ("fix".to_owned(), line), "by the pane's own name");
+    let at = &resets["Resets at".len()..];
+    let line = format!("All Claude Code accounts are full. The first has room at{at}");
+    assert_eq!(news(&view, cx)[0], ("fix".to_owned(), line.clone()));
+    let waits = cx.update(|_, cx| view.read(cx).waits_line(1, cx));
+    assert_eq!(waits, Some(line), "it says so under its terminal too");
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     pass(COUNT * 2, cx);
     assert_eq!(leaf_account(&view, 1, cx), "w");
@@ -217,8 +219,8 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     assert!(counts && lines(&view, cx)[0] != said);
     switch(false, cx);
     pass(COUNT, cx);
-    left_alone(&view, &two, cx);
     assert_eq!(lines(&view, cx)[0], said);
+    left_alone(&view, &two, cx);
 }
 
 /// The account that was announced fills up while the card counts: the card names the next one, and
@@ -363,6 +365,19 @@ fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) 
         assert_eq!(lines(&view, cx), [format!("Limit reached. {resets}")]);
     }
     assert!(is_full("codex:system", cx));
-    let state = cx.update(|_, cx| view.read(cx).pane_state(2, cx));
-    assert_eq!(state, Some(AgentState::NeedsYou));
+    let state = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).pane_state(2, cx));
+    assert_eq!(state(cx), Some(AgentState::NeedsYou));
+    // The next start knows that limit, and nothing of the pane: it waits as before, and says so
+    // under its terminal, with no message of it.
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            ws.panes.get_mut(&2).unwrap().limit.wait_at(None);
+            ws.messages = Default::default();
+            ws.resume_switches(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!((state(cx), lines(&view, cx)), (Some(AgentState::NeedsYou), Vec::new()));
+    let line = cx.update(|_, cx| view.read(cx).waits_line(2, cx));
+    assert_eq!(line, Some(format!("Limit reached. {resets}")));
 }

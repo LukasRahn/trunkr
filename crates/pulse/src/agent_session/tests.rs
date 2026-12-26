@@ -560,3 +560,36 @@ fn the_age_is_read_from_the_file_itself() {
     File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
     assert!(!m.exists(SID, None, &m.project));
 }
+
+// --- What the agents did when the app closed ---
+
+/// WHEN the app is closed while an agent rests THEN the next start knows what it was, since when and
+/// whether the user saw it, so that only another state, or the same one begun later, is news.
+#[test]
+fn a_session_records_what_each_agent_did() {
+    let seen = LeftState { state: AgentState::Done, since: 90_000, seen: true };
+    let works = LeftState { state: AgentState::Working, since: 80_000, seen: false };
+    let tree = json!({"type": "split", "id": "split-4", "direction": "row", "children": [
+        {"type": "leaf", "id": "pane-1", "cwd": "/w"},
+        {"type": "leaf", "id": "pane-2", "cwd": "/w", "agentState": {"is": "done"}},
+        {"type": "leaf", "id": "pane-3", "cwd": "/w"}]});
+    let tree = with_left_states(&tree, &|id| match id {
+        "pane-1" => Some(seen),
+        "pane-3" => Some(works),
+        _ => None,
+    });
+    let text = tree.to_string();
+    assert_eq!(text.matches("agentState").count(), 2, "an old one stayed: {text}");
+    let layout = json!({"tabs": [{"tree": tree}]});
+    assert_eq!(left_states(Some(&layout)), HashMap::from([(1, seen), (3, works)]));
+    for broken in [json!({"is": "dancing", "since": 1}), json!({"is": "done"}), json!(7)] {
+        let leaf = json!({"type": "leaf", "id": "pane-1", "agentState": broken});
+        assert!(left_states(Some(&json!({"tabs": [{"tree": leaf}]}))).is_empty());
+    }
+
+    let done = Some(AgentState::Done);
+    assert!(seen.is_still(done, Some(90_400)) && seen.is_still(done, None));
+    assert!(!seen.is_still(done, Some(3_600_000)), "a turn that ended meanwhile is news");
+    assert!(!seen.is_still(Some(AgentState::NeedsYou), None) && !seen.is_still(None, None));
+    assert!(!works.is_still(done, Some(80_000)));
+}

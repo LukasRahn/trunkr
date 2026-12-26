@@ -78,8 +78,8 @@ pub fn is_pinned(w: &Value) -> bool {
 }
 
 /// `tree` without the conversations its panes' agents were in, Claude Code's (`agentSession`,
-/// #1224) and the others' (`agentThread`): a workspace's tree syncs to the user's other devices,
-/// where an id from this one names nothing.
+/// #1224) and the others' (`agentThread`), and what those agents did (`agentState`): a workspace's
+/// tree syncs to the user's other devices, where an id from this one names nothing.
 pub fn strip_agent_sessions(tree: &Node) -> Node {
     let mut out = tree.clone();
     if is_split(tree) {
@@ -89,6 +89,7 @@ pub fn strip_agent_sessions(tree: &Node) -> Node {
     } else if let Some(obj) = out.as_object_mut() {
         obj.shift_remove("agentSession");
         obj.shift_remove("agentThread");
+        obj.shift_remove("agentState");
     }
     out
 }

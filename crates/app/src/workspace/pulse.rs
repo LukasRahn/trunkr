@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::picker::OpenPane;
 use trunkr_core::sound::Sound;
+use trunkr_pulse::agent_session::LeftState;
 use trunkr_pulse::bell::Kind;
 use trunkr_pulse::display;
 use trunkr_pulse::queue;
@@ -50,6 +52,10 @@ pub(super) struct PanePulse {
     /// Its state as if nobody had looked, and when it began (`mono_ms`, below 0 before the app's
     /// start): how long it has held (#753). Another tool or a look at the pane keeps the time.
     pub(super) since: Option<(AgentState, i64)>,
+    /// The same moment for the session (ms since the epoch).
+    at: u64,
+    /// What it did when the app was closed, until its agent speaks again.
+    pub(super) left: Option<LeftState>,
     /// Looked at since it finished ([`Workspace::pulse_seen`]): Done no longer shows.
     seen: bool,
     /// Where its agent's session started ([`super::agent_folder`]).
@@ -61,6 +67,27 @@ pub(super) struct PanePulse {
     /// The status it took last: the same again changes only its own card, if that (#863). Without
     /// one the pane has no state ([`Workspace::drop_states`]).
     last: Option<PulseInfo>,
+}
+
+impl PanePulse {
+    /// A new pane's, whose agent did `left` when the app was closed.
+    pub(super) fn after(left: Option<LeftState>) -> Self {
+        PanePulse { left, ..PanePulse::default() }
+    }
+
+    /// What the session records of it.
+    pub(super) fn leaves(&self) -> Option<LeftState> {
+        let now = self.since.map(|(state, _)| LeftState { state, since: self.at, seen: self.seen });
+        now.or(self.left)
+    }
+
+    /// Its agent's turn ended `at` (ms since the epoch), says the agent's own record.
+    pub(super) fn ended_at(&mut self, at: u64) {
+        if let Some((AgentState::Done, since)) = &mut self.since {
+            *since = mono_ms() as i64 - epoch_now_ms().saturating_sub(at) as i64;
+            self.at = at;
+        }
+    }
 }
 
 /// `settings.pulse` as the app runs with it.
@@ -183,15 +210,22 @@ impl Workspace {
     }
 
     /// What the user reads of pane `id`'s agent, the one reading for every mark, frame, list and
-    /// count: it needs them while it waits at its plan's limit or on its way to another account,
-    /// else what its status says.
+    /// count: it needs them while a question of its waits for their click, while it waits at its
+    /// plan's limit or on its way to another account, else what its status says.
     pub(super) fn pane_state(&self, id: PaneId, cx: &App) -> Option<AgentState> {
-        if self.failover_holds(id) {
+        if self.failover_holds(id) || self.question_of(id).is_some() {
             return Some(AgentState::NeedsYou);
         }
         let pane = self.panes.get(&id)?;
         let info = pane.view.read(cx).pulse().filter(|_| pane.pulse.last.is_some());
         shown_state(info, pane.pulse.seen)
+    }
+
+    /// Whether pane `id`'s agent is at work, also while a question of its tools waits for the user.
+    pub(super) fn agent_works(&self, id: PaneId, cx: &App) -> bool {
+        self.pane_state(id, cx) == Some(AgentState::Working)
+            || self.question_of(id).is_some()
+                && shown_state(self.pulse_of(id, cx).as_ref(), true) == Some(AgentState::Working)
     }
 
     /// The status was switched off: every mark goes, and no wait is left to be reminded of. A pane
@@ -219,8 +253,12 @@ impl Workspace {
         state_line(state, doing.as_deref(), self.held_ms(id, mono_ms()).unwrap_or(0))
     }
 
-    /// What stands behind pane `id`'s state ([`state::doing`]), or that its plan is used up.
+    /// What stands behind pane `id`'s state ([`state::doing`]): the question it asks, or that its
+    /// plan is used up.
     pub(super) fn pane_doing(&self, id: PaneId, cx: &App) -> Option<String> {
+        if let Some((asks, _)) = self.question_of(id) {
+            return Some(asks);
+        }
         match self.limit_line(id) {
             Some(line) => Some(line[..1].to_lowercase() + &line[1..]),
             None => self.pulse_of(id, cx).and_then(|info| state::doing(&info)),
@@ -313,25 +351,33 @@ impl Workspace {
         pane.pulse.last = info.cloned();
         let kind = wait::wait_kind_of(info);
         let state = shown_state(info, false);
-        let held = state.filter(|_| first).map_or(0, |s| pane.view.read(cx).held(s)) as i64;
+        let told = state.filter(|_| first).and_then(|s| pane.view.read(cx).since(s));
+        // It says again what it was when the app was closed: no news, and as seen as it was then.
+        let left = pane.pulse.left.take();
+        let still = left.filter(|left| first && left.is_still(state, told));
+        let at = told.or(still.map(|left| left.since));
+        let held = at.map_or(0, |at| epoch_now_ms().saturating_sub(at)) as i64;
         let began = mono_ms() as i64 - held;
         let rested = pane.pulse.since.is_some_and(|(s, _)| s == AgentState::Working)
             && state != Some(AgentState::Working);
         if pane.pulse.since.map(|(s, _)| s) != state {
             pane.pulse.since = state.map(|s| (s, began));
+            pane.pulse.at = at.unwrap_or_else(epoch_now_ms);
         }
         // A question after an approval is the same state, but a wait of its own.
         pane.pulse.wait = wait::next_wait(pane.pulse.wait, kind, began);
-        // Kept from before the app's start: its notice now is the word for it, no reminder
-        // right behind that one.
-        if held >= DEFAULT_STUCK_AFTER_MS {
+        // Kept from before the app's start: its notice now, or the one it had then, is the word for
+        // it, no reminder right behind that one.
+        if held >= DEFAULT_STUCK_AFTER_MS || still.is_some() {
             pane.pulse.wait = pane.pulse.wait.map(wait::mark_escalated);
         }
         // Any other status ends a Done that was seen: the next one shows again. Done once more (a
         // repeated report) leaves it seen, and one the user watches come is seen at once.
         let done = state == Some(AgentState::Done);
-        pane.pulse.seen = done && (looked_at || repeated && pane.pulse.seen);
+        let was_seen = still.is_some_and(|left| left.seen) || repeated && pane.pulse.seen;
+        pane.pulse.seen = done && (looked_at || was_seen);
         let notice = display::next_notice(info, &mut pane.pulse.last_notice);
+        let notice = notice.filter(|_| still.is_none());
         let news = !again || before != drawn(&pane.pulse) || notice.is_some();
         if rested {
             self.agent_rested(id, cx);
@@ -360,6 +406,18 @@ impl Workspace {
         } else {
             self.notify_part(Part::Card(id), cx);
         }
+    }
+
+    /// The app was closed while agents worked, and they went on: one quiet line says so.
+    pub(super) fn tell_kept_running(&mut self, cx: &mut Context<Self>) {
+        let ran =
+            |p: &&super::Pane| p.pulse.left.is_some_and(|left| left.state == AgentState::Working);
+        let line = match self.panes.values().filter(ran).count() {
+            0 => return,
+            1 => "1 agent kept running".to_owned(),
+            n => format!("{n} agents kept running"),
+        };
+        self.say(Message::news(line, ""), cx);
     }
 
     /// Tells the user `notice` about pane `id`, where they will see it, with its sound.
@@ -391,26 +449,21 @@ impl Workspace {
         }
     }
 
-    /// Tells the user that the limit of pane `id`'s plan is reached, with all that goes with a pane
-    /// that came to need them. It asks nothing that looking there would show, so it is a message in
-    /// any case.
+    /// Tells the user `m` of the limit of pane `id`'s plan, with all that goes with a pane that came
+    /// to need them. It asks nothing that looking there would show, so it is a message in any case.
     pub(super) fn tell_limit(
         &mut self,
         id: PaneId,
-        title: String,
-        line: String,
+        m: Message,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let active = window.is_window_active();
         if notify_channel(&settings(cx).0, active, self.is_watched(id)) == Some(Channel::Os) {
-            self.notify_system(id, title.clone(), line.clone(), cx);
+            let (title, line) = m.words();
+            self.notify_system(id, title, line, cx);
         }
-        let message = Message::failed(title, line);
-        // One that does not wait is not known to be the one: the message leads nowhere, and what
-        // that pane has to say stands beside it.
-        let waits = self.failover_holds(id);
-        self.say(if waits { message.pane(id).counted() } else { message }, cx);
+        self.say(m, cx);
         self.bell_rings += 1;
         self.sound(Kind::NeedsYou, cx);
     }
@@ -435,11 +488,12 @@ impl Workspace {
         }
     }
 
-    /// Whether the user looks at pane `id`: the active pane of the tab on screen, no page and no
-    /// document over it; or the torn-off pane last clicked into, whose own window says whether it
+    /// Whether the user looks at pane `id`: the active pane of the tab on screen, no page, no
+    /// document and no Settings over it; or the torn-off pane last clicked into, whose own window says whether it
     /// is in front.
     fn is_watched(&self, id: PaneId) -> bool {
-        let in_front = self.panes_in_front() && layout::contains(self.tabs.active(), id);
+        let bare = self.panes_in_front() && self.open.settings.is_none();
+        let in_front = bare && layout::contains(self.tabs.active(), id);
         id == self.active && (self.detached.panes.contains_key(&id) || in_front)
     }
 
@@ -476,7 +530,7 @@ impl Workspace {
     /// state (#753).
     fn tick_ages(&mut self, cx: &mut Context<Self>) {
         let minute = mono_ms() / 60_000;
-        let aging = self.panes.values().any(|p| p.pulse.since.is_some());
+        let aging = !self.asks.is_empty() || self.panes.values().any(|p| p.pulse.since.is_some());
         if minute != self.age_minute && aging {
             self.age_minute = minute;
             cx.notify();
@@ -487,7 +541,9 @@ impl Workspace {
     /// how long this question has waited.
     pub(super) fn held_ms(&self, id: PaneId, now: u64) -> Option<u64> {
         let pulse = &self.panes.get(&id)?.pulse;
-        let since = pulse.wait.map(|w| w.since).or(pulse.since.map(|(_, since)| since))?;
+        let since = pulse.wait.map(|w| w.since);
+        let asked = self.question_of(id).map(|(_, asked)| asked as i64);
+        let since = since.or(asked).or(pulse.since.map(|(_, since)| since))?;
         Some((now as i64).saturating_sub(since).max(0) as u64)
     }
 
@@ -497,24 +553,18 @@ impl Workspace {
     }
 
     /// The jump key (#753): the agent that has waited on the user longest gets the keys; pressed
-    /// on one that waits, the next. While none waits, nothing moves.
+    /// on one that waits, the next. They are those the bell lists, one at its limit too. While none
+    /// waits, nothing moves.
     pub(super) fn next_waiting(
         &mut self,
         _: &super::NextWaiting,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut waits: Vec<(i64, PaneId)> =
-            self.panes.iter().filter_map(|(&id, p)| Some((p.pulse.wait?.since, id))).collect();
-        waits.sort_unstable();
-        let at = |pane: PaneId| waits.iter().position(|&(_, id)| id == pane);
-        let next = match at(self.active).or_else(|| self.jumped.and_then(at)) {
-            Some(at) => waits[(at + 1) % waits.len()].1,
-            None => match waits.first() {
-                Some(&(_, id)) => id,
-                None => return,
-            },
-        };
+        let waits = self.needing(mono_ms(), cx);
+        let at = |pane: PaneId| waits.iter().position(|&id| id == pane);
+        let next = at(self.active).or_else(|| self.jumped.and_then(at)).map_or(0, |at| at + 1);
+        let Some(&next) = waits.get(next).or_else(|| waits.first()) else { return };
         self.jumped = Some(next);
         self.show_pane_of(&layout::leaf_id(next), window, cx);
     }
@@ -530,6 +580,7 @@ impl Workspace {
     /// nowhere to go.
     pub fn show_pane_of(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.open_pane_of(leaf) else { return };
+        self.leave_settings(cx);
         if self.focus_detached(id, cx) {
             return;
         }
@@ -602,7 +653,12 @@ impl Workspace {
     /// window is active. Done, its mark goes until its next state, as one goes that comes while the
     /// user is in the pane. One that needs the user keeps its mark until answered.
     pub(super) fn pulse_seen(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        self.messages_seen(id, cx);
+        self.pane_seen(id, false, cx);
+    }
+
+    /// [`Self::pulse_seen`]; `came`: the user was elsewhere before.
+    pub(super) fn pane_seen(&mut self, id: PaneId, came: bool, cx: &mut Context<Self>) {
+        self.messages_seen(id, came, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let done = shown_state(pane.pulse.last.as_ref(), false) == Some(AgentState::Done);
         if done && !pane.pulse.seen {
@@ -799,6 +855,15 @@ pub(super) mod tests {
         set_info(view, id, PulseInfo { status, needs_approval: true, ..Default::default() }, cx);
     }
 
+    /// Pane `id` has waited for the user since `since` (`mono_ms`).
+    fn waits_since(view: &Entity<Workspace>, id: PaneId, since: i64, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.panes.get_mut(&id).unwrap().pulse.wait.as_mut().unwrap().since = since;
+            })
+        });
+    }
+
     pub(in crate::workspace) fn set_info(
         view: &Entity<Workspace>,
         id: PaneId,
@@ -839,7 +904,7 @@ pub(super) mod tests {
     fn a_waiting_panes_row_keeps_its_name(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
         ask_approval(&view, 2, cx);
-        waited(&view, 2, 2 * 60_000, cx);
+        waited(&view, 2, 5 * 60_000, cx);
         let look = |width: f32, cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(width)));
             draw(cx);
@@ -1004,22 +1069,22 @@ pub(super) mod tests {
             cx.update(|_, cx| {
                 let ws = view.read(cx);
                 let asked = ws.overlay.read(cx).top_dialog_title(cx).map(|title| title.to_string());
-                (ws.active, ws.panes.contains_key(&2), ws.close_arm.pane, asked)
+                (ws.active, ws.panes.contains_key(&2), asked)
             })
         };
         for _ in 0..2 {
             click_on("pane-row-mark-2", cx);
-            assert_eq!(look(cx), (2, true, None, None));
+            assert_eq!(look(cx), (2, true, None));
         }
         let asked = Some("Close pane?".to_owned());
         for status in [Status::Waiting, Status::Working] {
             set_status(&view, 2, status, cx);
             cx.simulate_mouse_move(mark.center(), None, gpui::Modifiers::none());
             click_on("pane-row-close-2", cx);
-            assert_eq!(look(cx), (2, true, None, asked.clone()), "{status:?}");
+            assert_eq!(look(cx), (2, true, asked.clone()), "{status:?}");
             cx.simulate_keystrokes("escape");
             draw(cx);
-            assert_eq!(look(cx), (2, true, None, None), "{status:?}");
+            assert_eq!(look(cx), (2, true, None), "{status:?}");
         }
     }
 
@@ -1050,7 +1115,7 @@ pub(super) mod tests {
         let (done, at) = since(cx);
         assert_eq!(done, AgentState::Done);
         assert!(at < far, "a new state kept the old start");
-        assert_eq!(age(at as u64, cx), "<1m");
+        assert_eq!(age(at as u64, cx), "now");
         // A look at the pane ends the mark, not the state's time.
         activate_window(cx);
         activate(&view, 2, cx);
@@ -1084,51 +1149,112 @@ pub(super) mod tests {
         cx.update(|_, cx| view.read(cx).panes[&1].pulse.wait).expect("no wait")
     }
 
-    /// Acceptance (#1185): an agent that waited before the quit goes on from there once the app
-    /// attached to its kept terminal, with no reminder right behind its notice; its next state
-    /// begins now.
-    #[gpui::test]
-    fn a_kept_terminals_wait_goes_on_from_where_it_was(cx: &mut TestAppContext) {
+    /// Pane 1 on a terminal that ran on while the app was closed: its agent said `report` as the last
+    /// thing, `ago` ms before now, and the session has what it did then in `left`.
+    fn kept<'a>(
+        report: &str,
+        ago: u64,
+        left: Option<LeftState>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.executor().allow_parking();
         cx.update(|_, cx| cx.set_global(PulseSettings(serde_json::json!({"enabled": true}))));
-        let state = r#"{"k":"input","label":"Needs input"}"#;
-        let asks = format!("\x1b]777;{}{state}\x1b\\", trunkr_pulse::PULSE_PREFIX);
-        let before = trunkr_term::Before {
-            cwd: None,
-            since: Some(trunkr_core::clock::epoch_now_ms() - 12 * 60_000),
-            ..Default::default()
-        };
+        let said = format!("\x1b]777;{}{report}\x1b\\", trunkr_pulse::PULSE_PREFIX);
+        let since = Some(epoch_now_ms() - ago);
+        let before = trunkr_term::Before { cwd: None, since, ..Default::default() };
         let (wake, woken) = async_channel::bounded(1);
         let theme = *trunkr_core::palette::ThemeId::default().terminal();
-        let terminal = trunkr_term::Terminal::printed_on(before, asks.into(), theme, wake).unwrap();
-        let shell = crate::pane::Shell::attached_for_test(terminal, woken);
+        let terminal = trunkr_term::Terminal::printed_on(before, said.into(), theme, wake).unwrap();
+        let shell = Shell::attached_for_test(terminal, woken).left(left);
         cx.update(|window, cx| {
-            view.update(cx, |ws, cx| {
-                let launch = trunkr_core::shell::PaneLaunch::default();
-                ws.new_pane(1, shell, launch, window, cx);
-            })
+            view.update(cx, |ws, cx| ws.new_pane(1, shell, PaneLaunch::default(), window, cx))
         });
-        let pulse = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let pulse = &view.read(cx).panes[&1].pulse;
-                (pulse.since, pulse.wait)
-            })
-        };
         let end = std::time::Instant::now() + Duration::from_secs(10);
-        while pulse(cx).0.is_none() {
+        while cx.update(|_, cx| view.read(cx).panes[&1].pulse.since.is_none()) {
             assert!(std::time::Instant::now() < end, "the status never came");
             std::thread::sleep(Duration::from_millis(10));
             cx.executor().advance_clock(Duration::from_millis(20));
             cx.run_until_parked();
         }
-        let age = cx.update(|_, cx| view.read(cx).state_age(1, mono_ms()));
-        assert_eq!(age.as_deref(), Some("12m"));
-        let wait = pulse(cx).1.expect("a wait");
+        (view, cx)
+    }
+
+    const ASKS: &str = r#"{"k":"input","label":"Needs input"}"#;
+    const DONE: &str = r#"{"k":"done","label":"Finished"}"#;
+    const MIN: u64 = 60_000;
+
+    fn age(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| view.read(cx).state_age(1, mono_ms())).map(|age| age.to_string())
+    }
+
+    /// Acceptance (#1185): an agent that waited before the quit goes on from there once the app
+    /// attached to its kept terminal, with no reminder right behind its notice; its next state
+    /// begins now.
+    #[gpui::test]
+    fn a_kept_terminals_wait_goes_on_from_where_it_was(cx: &mut TestAppContext) {
+        let (view, cx) = kept(ASKS, 12 * MIN, None, cx);
+        assert_eq!(age(&view, cx).as_deref(), Some("12m"));
+        let wait = cx.update(|_, cx| view.read(cx).panes[&1].pulse.wait).expect("a wait");
         assert_eq!(wait.escalations, 1, "a reminder right behind its notice");
+        assert_eq!(cx.update(|_, cx| view.read(cx).bell_rings), 1, "nobody heard of it");
         set_status(&view, 1, Status::Working, cx);
-        let age = cx.update(|_, cx| view.read(cx).state_age(1, mono_ms()));
-        assert_eq!(age.as_deref(), Some("<1m"));
+        assert_eq!(age(&view, cx).as_deref(), Some("now"));
+    }
+
+    /// WHEN the app starts again THEN an agent that is as it was when it closed is no news, and what
+    /// the user had seen stays seen.
+    #[gpui::test]
+    fn an_agent_that_is_as_it_was_is_no_news_at_the_start(cx: &mut TestAppContext) {
+        let since = epoch_now_ms() - 90 * MIN;
+        let left = LeftState { state: AgentState::Done, since, seen: true };
+        let (view, cx) = kept(DONE, 90 * MIN, Some(left), cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.messages(), [], "told again");
+            assert_eq!(ws.messages.bell.unread(), 0, "in the bell again");
+            assert_eq!(ws.pane_state(1, cx), None, "it wears its done mark again");
+            // The next start hears the same.
+            let next = ws.panes[&1].pulse.leaves().expect("nothing to record");
+            assert!(next.seen && next.since.abs_diff(since) < 2_000, "{next:?}");
+        });
+    }
+
+    /// WHEN an agent got done while the app was closed THEN the start says so, with the time it was
+    /// done, and one line that says it had run on.
+    #[gpui::test]
+    fn an_agent_that_got_done_meanwhile_is_news(cx: &mut TestAppContext) {
+        let since = epoch_now_ms() - 90 * MIN;
+        let left = LeftState { state: AgentState::Working, since, seen: false };
+        let (view, cx) = kept(DONE, 20 * MIN, Some(left), cx);
+        assert_eq!(age(&view, cx).as_deref(), Some("20m"));
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).pane_state(1, cx), Some(AgentState::Done));
+            assert_eq!(view.read(cx).messages.bell.unread(), 1, "nobody heard of it");
+        });
+    }
+
+    /// What ran on while the app was closed is one line, however many they were.
+    #[gpui::test]
+    fn agents_that_ran_on_are_one_line(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 3);
+        let said = |ran: &[PaneId], cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    let since = epoch_now_ms();
+                    let left = LeftState { state: AgentState::Working, since, seen: false };
+                    for (id, pane) in &mut ws.panes {
+                        pane.pulse.left = ran.contains(id).then_some(left);
+                    }
+                    ws.messages = Default::default();
+                    ws.tell_kept_running(cx);
+                    ws.messages().into_iter().map(|(title, _)| title).collect::<Vec<_>>()
+                })
+            })
+        };
+        assert_eq!(said(&[], cx), Vec::<String>::new());
+        assert_eq!(said(&[2], cx), ["1 agent kept running"]);
+        assert_eq!(said(&[1, 2, 3], cx), ["3 agents kept running"]);
     }
 
     /// #753: the jump key gives the keys to the agent that has waited longest, then to the next
@@ -1148,14 +1274,19 @@ pub(super) mod tests {
         set_status(&view, 1, Status::Waiting, cx);
         set_status(&view, 3, Status::Waiting, cx);
         // Pane 3 has waited longer.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.panes.get_mut(&3).unwrap().pulse.wait.as_mut().unwrap().since = -1_000;
-            })
-        });
+        waits_since(&view, 3, -1_000, cx);
         assert_eq!(jump(cx), 3, "not the longest wait first");
         assert_eq!(jump(cx), 1, "not the next one waiting");
         assert_eq!(jump(cx), 3, "not round again");
+        // One at its limit needs the user too: the bell lists it, so the key goes there.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(Some(None)));
+        });
+        let round = [jump(cx), jump(cx), jump(cx)];
+        assert_eq!(round, [1, 2, 3], "it skips the one at its limit");
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(None));
+        });
         // A torn-off pane takes the keys in its own window and leaves the active pane as it was:
         // the next press goes on from the pane it went to.
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));

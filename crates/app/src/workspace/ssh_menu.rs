@@ -10,7 +10,7 @@ use trunkr_core::shell::{PaneLaunch, shell_choices, shell_switch_confirm};
 use trunkr_core::ssh::{
     MenuChoice, THIS_PC, is_own_target, menu_choices, menu_targets, switch_confirm, target_list,
 };
-use trunkr_ui::{MenuItem, confirm, flash_refused};
+use trunkr_ui::{MenuItem, flash_refused};
 
 use super::{OpenOnServer, SwitchPaneSsh, Workspace};
 use crate::launch::{config_hosts, give_ssh_session};
@@ -139,13 +139,13 @@ impl Workspace {
         items
     }
 
-    /// What a restart of pane `pane` ends, by name: "npm run dev stops."
-    fn restart_ends(&self, pane: PaneId, cx: &Context<Self>) -> String {
+    /// What a restart of pane `pane` ends, by name: "npm run dev stops."; `None` where nothing runs.
+    fn restart_ends(&self, pane: PaneId, cx: &Context<Self>) -> Option<String> {
         let agent = self.agent_of(pane, cx).map(|agent| agent.name.to_owned());
         let command = || self.panes.get(&pane)?.view.read(cx).command().map(String::from);
         match agent.or_else(command) {
-            Some(what) => format!("{what} stops."),
-            None => "What runs in it stops.".into(),
+            Some(what) => Some(format!("{what} stops.")),
+            None => self.loses(pane, cx).then(|| "What runs in it stops.".into()),
         }
     }
 
@@ -161,13 +161,10 @@ impl Workspace {
         if self.panes.get(&pane).is_none_or(|p| p.launch.shell == kind) {
             return;
         }
-        let ends = self.restart_ends(pane, cx);
-        let (title, body, ok) = shell_switch_confirm(kind.as_deref(), cfg!(windows), &ends);
-        let this = cx.entity().downgrade();
-        confirm(window, cx, title, body, ok, "Cancel", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| ws.switch_shell(pane, kind, window, cx));
-            }
+        let ends = self.restart_ends(pane, cx).unwrap_or_default();
+        let asked = shell_switch_confirm(kind.as_deref(), cfg!(windows), &ends);
+        self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
+            ws.switch_shell(pane, kind, window, cx)
         });
     }
 
@@ -226,14 +223,11 @@ impl Workspace {
     ) {
         let Some(p) = self.panes.get(&pane) else { return };
         let own = p.launch.start_command.clone();
-        let ends = self.restart_ends(pane, cx);
-        let (title, body, ok) =
-            switch_confirm(target.as_ref().map(|_| name.as_str()), own.as_deref(), &ends);
-        let this = cx.entity().downgrade();
-        confirm(window, cx, title, body, ok, "Cancel", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| ws.switch_target(pane, target, window, cx));
-            }
+        let ends = self.restart_ends(pane, cx).unwrap_or_default();
+        let to = target.as_ref().map(|_| name.as_str());
+        let asked = switch_confirm(to, own.as_deref(), &ends);
+        self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
+            ws.switch_target(pane, target, window, cx)
         });
     }
 

@@ -19,7 +19,7 @@ use std::time::Instant;
 use gpui::{App, Context, EntityId, Window};
 use trunkr_core::agents::{self, AgentDef};
 use trunkr_core::layout::PaneId;
-use trunkr_core::own_login::OWN_LOGIN;
+use trunkr_core::own_login::{OWN_LOGIN, inside};
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::Prepare;
@@ -35,7 +35,7 @@ use crate::pane::Shell;
 mod at_limit;
 
 use at_limit::{Count, Stop};
-pub(super) use at_limit::{CountLook, render_count};
+pub(super) use at_limit::{CountLook, render_count, render_waits};
 
 /// A pane's way to another account.
 pub(super) enum Phase {
@@ -133,7 +133,7 @@ impl Continue {
 /// What did not work: the way to account `to`, or the restart under its own (`None`).
 fn could_not(to: Option<&str>, why: &Stays) -> String {
     match to {
-        Some(to) => format!("Could not switch to {to}: {why}"),
+        Some(to) => format!("Could not switch to {}: {why}", inside(to)),
         None => format!("Could not restart: {why}"),
     }
 }
@@ -235,7 +235,9 @@ impl Workspace {
                                 Some(name) if by_itself => {
                                     ws.await_word(pane, name, thread.agent, cx)
                                 }
-                                Some(name) => ws.hint(pane, format!("Now on {name}"), false, cx),
+                                Some(name) => {
+                                    ws.hint(pane, format!("Now on {}", inside(&name)), false, cx)
+                                }
                             }
                             // Until the session has the new account, a start finds the old one, and
                             // announces the switch again.
@@ -423,7 +425,8 @@ impl Workspace {
             Say::Nothing => self.say_stays(pane, to, why, cx),
             Say::Continue => {
                 let title = self.pane_label(pane, cx).to_string();
-                self.tell_limit(pane, title, could_not(to, why), window, cx);
+                let failed = Message::failed(title, could_not(to, why)).pane(pane);
+                self.tell_limit(pane, failed, window, cx);
             }
         }
     }

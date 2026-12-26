@@ -559,12 +559,11 @@ fn allowing_a_tool_that_always_asked_takes_a_confirm(cx: &mut gpui::TestAppConte
     let press = |allow: bool, cx: &mut gpui::VisualTestContext| click_tool(&panel, tool, allow, cx);
     press(true, cx);
     assert_eq!((dialogs(cx), allowed(cx)), (1, false), "switched before the confirm");
-    // Enter takes the default, Cancel.
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!((dialogs(cx), allowed(cx)), (0, false), "Cancel switched it");
     press(true, cx);
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!((dialogs(cx), allowed(cx)), (0, true), "the confirm's Allow did not");
     press(true, cx);
@@ -598,7 +597,7 @@ fn without_a_keystore_a_tool_that_always_asked_stays_on_ask(cx: &mut gpui::TestA
     let panel = tools_page(&view, cx);
     let tool = agent_tools::CREATE_WORKSPACE;
     click_tool(&panel, tool, true, cx);
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     cx.update(|_, cx| {
         // The test's window has no data folder: no keystore.
@@ -634,13 +633,13 @@ fn allowing_a_tool_with_ssh_calls_takes_a_confirm(cx: &mut gpui::TestAppContext)
         cx.run_until_parked();
     };
     // The test's window has no data folder: no keystore.
-    allow("tab enter", cx);
+    allow("enter", cx);
     assert_eq!((overlay(cx), state(cx)), ((0, true), (true, false)));
     let storage = std::sync::Arc::new(SafeStorage::with_random_key());
     cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
-    allow("enter", cx);
+    allow("escape", cx);
     assert_eq!(state(cx), (true, false), "Cancel changed it");
-    allow("tab enter", cx);
+    allow("enter", cx);
     assert_eq!(state(cx), (true, true), "the confirm's Allow did not seal it");
     cx.update(|_, cx| allow_every_tool(cx, true));
     assert_eq!(state(cx), (true, true), "All tools' Allow dropped the seal");
@@ -920,12 +919,11 @@ fn a_permission_mode_picked_in_settings_is_what_a_new_pane_runs(cx: &mut gpui::T
     };
     pick(BYPASS, cx);
     assert_eq!((dialogs(cx), saved(cx).0), (1, plan.clone()), "kept before the warning");
-    // Enter takes the default, Cancel.
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!((dialogs(cx), saved(cx).0), (0, plan), "Cancel kept it");
     pick(BYPASS, cx);
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let bypass = "claude --permission-mode bypassPermissions".to_owned();
     assert_eq!(saved(cx), (bypass, Some(BYPASS.into()), true), "the warning's Bypass");
@@ -1019,7 +1017,7 @@ fn bypass_for_a_later_line_warns_first(cx: &mut gpui::TestAppContext) {
     click_on("menu-row-6", cx); // Bypass permissions
     let dialogs = cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count());
     assert_eq!((dialogs, saved_start(cx)), (1, (two.to_owned(), false)));
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let both = "claude --dangerously-skip-permissions\nclaude --permission-mode bypassPermissions";
     assert_eq!(saved_start(cx), (both.to_owned(), false), "a pick confirms nothing (#742)");

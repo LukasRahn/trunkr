@@ -147,8 +147,9 @@ pub struct Plans {
     /// Where that is kept; `None`: only for this run.
     file: Option<PathBuf>,
     codex: HashMap<String, Asked>,
-    /// The agents whose accounts are all full, as the user was told, and until when (ms) that holds.
-    all_full: HashMap<&'static str, u64>,
+    /// The agents whose accounts are all full, as the user was told: until when (ms) that holds, and
+    /// when the first has room again, if anybody knows.
+    all_full: HashMap<&'static str, (u64, Option<u64>)>,
 }
 
 impl Global for Plans {}
@@ -209,15 +210,21 @@ pub fn finished_turn(key: &str, began: u64, cx: &mut App) {
     }
 }
 
-/// Every account of `agent` is full, `until` one of them may have room again: whether that is news,
-/// as it is once, however many panes meet it.
-pub fn all_full(agent: &'static str, until: u64, cx: &mut App) -> bool {
+/// Every account of `agent` is full, `until` one of them may have room again, the `first` one if
+/// anybody knows: whether that is news, as it is once, however many panes meet it.
+pub fn all_full(agent: &'static str, first: Option<u64>, until: u64, cx: &mut App) -> bool {
     let told = &mut cx.default_global::<Plans>().all_full;
-    let news = told.get(agent).is_none_or(|until| *until <= epoch_now_ms());
+    let news = told.get(agent).is_none_or(|(until, _)| *until <= epoch_now_ms());
     if news {
-        told.insert(agent, until);
+        told.insert(agent, (until, first));
     }
     news
+}
+
+/// While every account of `agent` is full: when the first has room again, if anybody knows.
+pub fn first_room(agent: &str, cx: &App) -> Option<Option<u64>> {
+    let told = cx.try_global::<Plans>()?.all_full.get(agent)?;
+    (told.0 > epoch_now_ms()).then_some(told.1)
 }
 
 /// `switch` is announced in its pane. It is kept until it is through, or off.
