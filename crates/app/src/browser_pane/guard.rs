@@ -460,7 +460,8 @@ impl Guard {
     }
 
     /// Whether the top frame may go to `to`. What it may not is the pane's to tell or to ask, by
-    /// whether the user clicked or gave the address that led there.
+    /// whether the user clicked or gave the address that led there. Where nobody says whether that
+    /// address leads there or a script of the page before it, only a click counts.
     pub fn top(&self, to: &str, redirect: Redirect, clicked: bool) -> bool {
         if self.retired.get() || self.blank.get() && is_blank(to) {
             return is_blank(to);
@@ -468,7 +469,7 @@ impl Guard {
         if redirect == Redirect::No || self.asked.get() {
             self.by_user.set(self.asked.get());
         }
-        let clicked = clicked || (redirect != Redirect::No && self.by_user.get());
+        let clicked = clicked || (redirect == Redirect::Yes && self.by_user.get());
         let (judged, from) = self.judge(to, redirect);
         if judged != Move::Go {
             self.held(judged, from, to, clicked);
@@ -589,6 +590,7 @@ impl Guard {
     /// The load that ended last, and none has begun since, was one of a file, whether the user
     /// gets it or not. Windows' engine called it a lost connection.
     pub fn was_file(&self) {
+        self.coming.set(false);
         *self.under_way.borrow_mut() = self.page.borrow().clone();
         self.send(PageEvent::WasFile);
     }
@@ -665,9 +667,23 @@ impl Guard {
         self.under_way.borrow().clone()
     }
 
+    /// Whether it has shown a page: a pop-up's first empty one is its opener's.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn has_shown(&self) -> bool {
+        self.has_shown.get()
+    }
+
+    /// The load ended without its page, or the page crashed.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn failed(&self, why: LoadError) {
+        self.coming.set(false);
+        self.send(PageEvent::Loaded(Err(why)));
+    }
+
     /// The load ended with neither page nor error. Not told when the pane has asked for the next
     /// one: that is what ended it.
     pub fn stopped(&self) {
+        self.coming.set(false);
         if !self.asked.get() {
             self.send(PageEvent::Stopped);
         }
@@ -728,7 +744,8 @@ mod tests {
     }
 
     /// A typed public address that redirects to this computer is refused, whatever page is
-    /// shown; one the user typed there passes, and so does the way back to it.
+    /// shown; one the user typed there passes, and so does the way back to it. Where the engine
+    /// does not say that it was a redirect, the question is not the user's own.
     #[test]
     fn a_redirect_is_judged_by_where_it_comes_from() {
         let (guard, events) = guard();
@@ -745,7 +762,50 @@ mod tests {
             _ => None,
         });
         let line = "example.com wants to open localhost:3000".to_owned();
-        assert_eq!(asked.collect::<Vec<_>>(), [(line.clone(), true), (line, true)]);
+        assert_eq!(asked.collect::<Vec<_>>(), [(line.clone(), true), (line, false)]);
+    }
+
+    /// While the address the user typed is on its way, a script of the page before it brings up no
+    /// other program: WKWebView does not say that it was no redirect.
+    #[test]
+    fn a_script_is_no_click_while_a_typed_address_loads() {
+        let (guard, events) = guard();
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        guard.ask("https://example.org/", Zone::Web);
+        assert!(guard.top("https://example.org/", Redirect::Maybe, false));
+        guard.started();
+        all(&events);
+        assert!(!guard.top("zoommtg://x", Redirect::Maybe, false));
+        assert!(matches!(&all(&events)[..], [PageEvent::Blocked(_, false)]));
+        assert!(!guard.top("zoommtg://x", Redirect::Maybe, true));
+        assert!(matches!(&all(&events)[..], [PageEvent::Ask(_, Ask::External { .. }, true)]));
+    }
+
+    /// A load that ends without a page is over: what asks for a log-in then is the page shown,
+    /// and a no holds for it.
+    #[test]
+    fn a_load_without_a_page_is_not_coming_any_more() {
+        let (guard, _events) = guard();
+        let ends: [&dyn Fn(); 4] = [
+            &|| guard.stopped(),
+            &|| guard.was_file(),
+            &|| guard.failed(LoadError::Refused),
+            // The next one ended it.
+            &|| {
+                guard.ask("https://example.org/", Zone::Web);
+                guard.stopped();
+            },
+        ];
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        for end in ends {
+            assert!(guard.top("https://example.com/a", Redirect::No, false));
+            guard.started();
+            assert!(guard.is_coming());
+            end();
+            assert!(!guard.is_coming());
+        }
     }
 
     /// A question is answered once, by a no where nobody can be asked or the page goes.

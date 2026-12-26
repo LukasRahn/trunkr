@@ -1007,7 +1007,7 @@ impl DelegateIvars {
     /// The load ended with `error`.
     fn failed(&self, error: &NSError) {
         match load_error(error) {
-            Some(error) => self.guard.send(PageEvent::Loaded(Err(error))),
+            Some(error) => self.guard.failed(error),
             None if self.is_file.take() => self.guard.was_file(),
             None => self.guard.stopped(),
         }
@@ -1281,7 +1281,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn crashed(&self, _view: &WKWebView) {
             self.ivars().load.set(null());
-            self.ivars().guard.send(PageEvent::Loaded(Err(LoadError::Crashed)));
+            self.ivars().guard.failed(LoadError::Crashed);
         }
     }
 

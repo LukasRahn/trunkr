@@ -1351,7 +1351,7 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
             }
             LoadEvent::Finished => match end.take() {
                 None => judge.send(PageEvent::Loaded(Ok(()))),
-                Some(Some(error)) => judge.send(PageEvent::Loaded(Err(error))),
+                Some(Some(error)) => judge.failed(error),
                 Some(None) if seen.is_file.take() => judge.was_file(),
                 Some(None) => judge.stopped(),
             },
@@ -1377,9 +1377,7 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
         true
     });
     let tell = guard.clone();
-    view.connect_web_process_terminated(move |_, _| {
-        tell.send(PageEvent::Loaded(Err(LoadError::Crashed)));
-    });
+    view.connect_web_process_terminated(move |_, _| tell.failed(LoadError::Crashed));
     let tell = guard.clone();
     view.connect_uri_notify(move |_| tell.send(PageEvent::Changed));
     let tell = guard.clone();
