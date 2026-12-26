@@ -70,13 +70,8 @@ impl Workspace {
         tabs.chain(docs.into_iter().map(Chip::Doc)).collect()
     }
 
-    /// The strip, `width` wide.
-    pub(super) fn render_tab_strip(
-        &self,
-        width: f32,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The strip, as wide as the body has it.
+    pub(super) fn render_tab_strip(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let style = crate::theme::style(cx);
         let filled = style.ground.is_some() || style.background.is_some();
         let t = &crate::theme::over_fill(t, filled);
@@ -85,7 +80,7 @@ impl Workspace {
             Chip::Tab { index, .. } => self.is_front_tab(*index),
             Chip::Doc(doc) => doc.active,
         });
-        let fit = header_fit::chips(chips.len(), width - END);
+        let fit = header_fit::chips(chips.len(), self.strip_width - END);
         let drawn = header_fit::drawn(chips.len(), fit, front);
         let (mut shown, mut folded) = (Vec::new(), Vec::new());
         for (i, chip) in chips.into_iter().enumerate() {

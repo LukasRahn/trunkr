@@ -79,7 +79,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Action, AnyElement, AnyView, AnyWindowHandle, Bounds, Context, Div, DragMoveEvent, ElementId,
@@ -372,6 +372,10 @@ pub struct Workspace {
     strip_free: Rc<Cell<Bounds<Pixels>>>,
     /// Where the whole strip was drawn last.
     strip_at: Rc<Cell<Bounds<Pixels>>>,
+    /// How wide the body has the tab strip.
+    strip_width: f32,
+    /// The panes this window draws, as of its last frame.
+    on_screen: Vec<PaneId>,
     /// What the window's own title says now.
     window_title: String,
     /// The prompt library's column a pane shows (#940).
@@ -815,6 +819,8 @@ impl Workspace {
             sidebar: sidebar::SidebarState::load(cx),
             strip_free: Rc::default(),
             strip_at: Rc::default(),
+            strip_width: 0.0,
+            on_screen: Vec::new(),
             window_title: String::new(),
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
@@ -898,7 +904,6 @@ impl Workspace {
         Self::start_git_poll(cx);
         Self::watch_projects(cx);
         Self::start_wait_sweep(window, cx);
-        this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
         this.refresh_projects(cx);
         this.show_last_chosen(window, cx);
@@ -1020,7 +1025,7 @@ impl Workspace {
                 trunkr_ui::motion::refresh_os(cx);
                 this.keep_blinking(window, cx);
                 this.active_back_from_tearoff(cx);
-                this.look_at_projects(cx);
+                this.refresh_git(cx);
             }
         })
         .detach();
@@ -1083,11 +1088,17 @@ impl Workspace {
         let live: Vec<PaneId> = self.panes.keys().copied().filter(|&p| self.is_live(p)).collect();
         let unsaved = self.unsaved_docs(cx);
         let (kept, _) = self.quit_counts(&live, cx);
-        // Of what ends, only a terminal that runs something is worth a question.
-        let busy: Vec<PaneId> =
-            live.iter().copied().filter(|&p| self.runs_something(p, cx)).collect();
-        let (busy_kept, busy) = self.quit_counts(&busy, cx);
         let keep = choice.unwrap_or_else(|| KeepTerminals::of(crate::config::settings(cx)));
+        // Ending them (the setting, macOS's menu) ends every holder, those no tab shows too
+        // (#809).
+        let end = keep == KeepTerminals::Never;
+        // Of what ends, only a terminal that runs something is worth a question. One list of the
+        // processes answers for all of them, and none is read for those that run on.
+        let since = Instant::now();
+        let ends = |p: &PaneId| end || !self.on_holder(*p, cx);
+        let asked = live.iter().copied().filter(ends);
+        let busy: Vec<PaneId> = asked.filter(|&p| self.runs_something(p, since, cx)).collect();
+        let (busy_kept, busy) = self.quit_counts(&busy, cx);
         if kept > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
             window.activate_window();
             if !self.quit.asking {
@@ -1097,9 +1108,6 @@ impl Workspace {
             }
             return false;
         }
-        // Ending them (the setting, macOS's menu) ends every holder, those no tab shows too
-        // (#809).
-        let end = keep == KeepTerminals::Never;
         let ending = if end { busy } else { busy - busy_kept };
         let body = self.with_pending(quit_question(ending, &unsaved));
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
@@ -1127,26 +1135,29 @@ impl Workspace {
     }
 
     /// Whether ending pane `pane` ends more than a shell at its prompt: a program its shell
-    /// started, a connection, an agent of its own.
-    fn runs_something(&self, pane: PaneId, cx: &gpui::App) -> bool {
+    /// started, a connection, an agent of its own. It is asked anew, or was since `since`.
+    fn runs_something(&self, pane: PaneId, since: Instant, cx: &gpui::App) -> bool {
         // Where nothing can say so, yes (WSL's programs run where no list of processes shows
         // them): a question too many ends nothing.
         let Some(p) = self.panes.get(&pane) else { return false };
         let kind = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
         let tells = p.launch.ssh.is_none() && kind != ShellKind::Wsl;
-        !tells || p.view.read(cx).runs_program(0).unwrap_or(true)
+        !tells || p.view.read(cx).runs_program(since).unwrap_or(true)
     }
 
     /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
     /// the user says otherwise, and all of them. The terminals no tab shows (one that could not
     /// be attached to) are kept or end with the others (#809), so they count among both (#837).
     pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
-        let on_holder = |p: &PaneId| self.panes.get(p).is_some_and(|p| p.view.read(cx).on_holder());
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
-        let kept = live.iter().filter(|p| on_holder(p)).count() + untabbed;
+        let kept = live.iter().filter(|p| self.on_holder(**p, cx)).count() + untabbed;
         (kept, live.len() + untabbed)
+    }
+
+    fn on_holder(&self, pane: PaneId, cx: &gpui::App) -> bool {
+        self.panes.get(&pane).is_some_and(|p| p.view.read(cx).on_holder())
     }
 
     /// Saves the session now and not with the next autosave, and does `then` once it is on the
@@ -1429,6 +1440,7 @@ impl Workspace {
                 this.activate(id, window, cx)
             }
             PaneEvent::Looked => this.pulse_seen(id, cx),
+            PaneEvent::MayHaveStarted => this.look_for_start(id, cx),
             PaneEvent::Typed => {
                 this.typed_at_limit(id, window, cx);
                 this.typed_in_started(id, cx);
@@ -2513,6 +2525,18 @@ impl Workspace {
         }
     }
 
+    /// This frame draws the panes `drawn`. The output of any other one, unless it is out in a
+    /// window of its own, draws nothing until it is shown again.
+    fn put_on_screen(&mut self, drawn: &[PaneId], window: &mut Window, cx: &mut Context<Self>) {
+        for (id, pane) in &self.panes {
+            if !drawn.contains(id) && !self.detached.panes.contains_key(id) {
+                pane.view.read(cx).off_screen();
+            }
+        }
+        self.on_screen = drawn.to_vec();
+        self.start_blink(window, cx);
+    }
+
     fn render_node(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
         if tree::is_leaf(node) {
             return match layout::pane_of(tree::id_of(node)) {
@@ -2896,6 +2920,10 @@ fn fade_cover(id: impl Into<ElementId>, t: &ChromeTheme, cx: &gpui::App) -> impl
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.parts.frames += 1;
+        }
         self.refresh_detached_origins(cx);
         let width = f32::from(window.viewport_size().width);
         self.sidebar.fit_window(width);
@@ -2928,6 +2956,7 @@ impl Render for Workspace {
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
         let drawn = if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
+        self.put_on_screen(&drawn, window, cx);
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();

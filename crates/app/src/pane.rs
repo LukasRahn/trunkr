@@ -333,7 +333,7 @@ impl Shell {
         terminal: Terminal,
         woken: async_channel::Receiver<()>,
     ) -> Shell {
-        Shell { terminal, woken: Some(woken), ..Shell::idle() }
+        Shell { terminal, woken: Some(woken), started: 1, ..Shell::idle() }
     }
 
     /// A shell that runs nothing, for the window tests: its terminal ends at once.
@@ -381,8 +381,12 @@ pub enum PaneEvent {
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
     Status(PulseInfo),
-    /// Another program runs in its shell, or none any more ([`TerminalView::command`]).
+    /// Another program runs in its shell, or none any more ([`TerminalView::command`],
+    /// [`TerminalView::ran_program`]).
     Command,
+    /// Output came a second ago and no agent has spoken yet: one may have started, and left its
+    /// start report ([`TerminalView::wants_start_report`]).
+    MayHaveStarted,
     /// Its shell reported a new local folder (OSC 7): terminal output, so untrusted.
     Cwd(std::path::PathBuf),
     /// A printed file path was clicked (#848): `rel` is a file under workspace `workspace`'s
@@ -427,6 +431,39 @@ struct CwdLook {
     last: Option<PathBuf>,
 }
 
+/// A look some time after output: one at a time, and one more when output came during it.
+#[derive(Default)]
+struct Look {
+    running: bool,
+    again: bool,
+}
+
+impl Look {
+    /// Output came: whether a look is under way, which another one follows.
+    fn asked(&mut self) -> bool {
+        self.again = self.running;
+        self.running
+    }
+
+    /// The look is over: whether another one follows.
+    fn ended(&mut self) -> bool {
+        self.running = std::mem::take(&mut self.again);
+        self.running
+    }
+}
+
+/// How old a list of the system's processes may be for a watch or a click.
+pub const LIST_AGE: Duration = Duration::from_secs(2);
+
+/// The moment `ago` back, [`LIST_AGE`] at most.
+pub fn lately(ago: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_sub(ago.min(LIST_AGE)).unwrap_or(now)
+}
+
+/// How long after output it is looked for an agent's start report.
+const START_LOOK: Duration = Duration::from_secs(1);
+
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
 const COMMAND_LOOK: Duration = Duration::from_secs(1);
@@ -457,18 +494,18 @@ struct CommandLook {
 /// What the shell with process id `pid` runs in front, in the words that name its pane. Asks the
 /// system: off the UI thread.
 #[cfg(windows)]
-fn command_of(pid: u32, prompt: Option<std::time::SystemTime>) -> Option<String> {
+fn command_of(pid: u32, prompt: Option<std::time::SystemTime>, since: Instant) -> Option<String> {
     let front = |c: &trunkr_askpass::peer::Child| {
         prompt.is_none_or(|prompt| c.started + PROMPT_LAG > prompt)
     };
-    let children = trunkr_askpass::peer::children(pid).into_iter().filter(front);
+    let children = trunkr_askpass::peer::children(pid, since).into_iter().filter(front);
     let mut names =
         children.filter_map(|c| command_name::command_name(&command_name::split_line(&c.line)));
     names.next()
 }
 
 #[cfg(not(windows))]
-fn command_of(pid: u32, _: Option<std::time::SystemTime>) -> Option<String> {
+fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<String> {
     command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)
 }
 
@@ -646,9 +683,14 @@ pub struct TerminalView {
     command_look: CommandLook,
     /// Text the user typed that no Enter took yet ([`Self::has_draft`]).
     draft: Cell<bool>,
-    /// When the system was last asked whether the pane's shell runs a program, and its answer
-    /// ([`Self::runs_program`]).
-    busy: Cell<Option<(u64, bool)>>,
+    /// Whether the pane's shell ran a program when it was last looked at ([`Self::ran_program`]).
+    busy: Cell<bool>,
+    /// The look whether a program that rests is still there ([`Self::look_rested`]).
+    rest_look: Look,
+    /// The look for the start report of an agent ([`Self::look_start`]).
+    start_look: Look,
+    /// A window drew it last time, and no frame since was without it.
+    on_screen: Cell<bool>,
     /// When the shell started and when the last status came, in ms since the epoch (0: none).
     started: u64,
     status_at: u64,
@@ -843,7 +885,10 @@ impl TerminalView {
             command: None,
             command_look: CommandLook { ran_on: attached, ..CommandLook::default() },
             draft: Cell::new(false),
-            busy: Cell::new(None),
+            busy: Cell::new(true),
+            rest_look: Look::default(),
+            start_look: Look::default(),
+            on_screen: Cell::new(false),
             started,
             status_at: 0,
             composing: None,
@@ -918,7 +963,13 @@ impl TerminalView {
                     view.take_pulse(cx);
                     view.take_program(cx);
                     view.take_title(cx);
-                    cx.notify();
+                    view.look_start(cx);
+                    view.look_rested(cx);
+                    // One in a tab behind another is drawn anew when it is shown again. A notify
+                    // would draw the window, which reads every pane, for output nobody sees.
+                    if view.on_screen.get() {
+                        cx.notify();
+                    }
                 });
                 // The window that drew it last closed (a torn-off pane back in its tab): gpui
                 // knows no window for it until a frame draws it again. This batch is taken again
@@ -1041,6 +1092,7 @@ impl TerminalView {
         let mut at_once = std::mem::take(&mut self.command_look.ran_on);
         cx.spawn(async move |view, cx| {
             loop {
+                let since = Instant::now();
                 if !at_once {
                     cx.background_executor().timer(COMMAND_LOOK).await;
                 }
@@ -1063,7 +1115,7 @@ impl TerminalView {
                 if early {
                     continue;
                 }
-                let runs = cx.background_spawn(async move { command_of(pid, prompt) }).await;
+                let runs = cx.background_spawn(async move { command_of(pid, prompt, since) }).await;
                 let holds = std::mem::take(&mut at_once);
                 let again = view.update(cx, |view, cx| {
                     let settled = holds || runs.is_none() || runs == view.command_look.seen;
@@ -1152,16 +1204,29 @@ impl TerminalView {
     }
 
     /// Whether the pane's shell has a program running; `None` where no shell runs. It reads the
-    /// system's list of processes, unless its last answer is younger than `max_age` ms.
-    pub fn runs_program(&self, max_age: u64) -> Option<bool> {
-        let pid = self.terminal.pid()?;
-        let now = trunkr_ui::mono_ms();
-        let known = self.busy.get().filter(|(at, _)| now.saturating_sub(*at) < max_age);
-        let busy = known.map_or_else(|| trunkr_askpass::peer::has_children(pid), |(_, busy)| busy);
-        if known.is_none() {
-            self.busy.set(Some((now, busy)));
-        }
+    /// system's list of processes, unless somebody did at `since` or later.
+    pub fn runs_program(&self, since: Instant) -> Option<bool> {
+        let busy = trunkr_askpass::peer::has_children(self.terminal.pid()?, since);
+        self.busy.set(busy);
         Some(busy)
+    }
+
+    /// The same as it was last seen, for what is drawn: a program that told its status runs until a
+    /// look says that it ended.
+    pub fn ran_program(&self) -> Option<bool> {
+        self.terminal.pid().map(|_| self.busy.get())
+    }
+
+    /// A look said whether the shell has a program running: what is drawn of it follows.
+    pub fn note_program(&self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy.replace(busy) != busy {
+            cx.emit(PaneEvent::Command);
+        }
+    }
+
+    /// The window drew a frame without it.
+    pub fn off_screen(&self) {
+        self.on_screen.set(false);
     }
 
     /// Whether the user typed text into this pane that no Enter (or Ctrl+C) has taken since: their
@@ -1318,13 +1383,19 @@ impl TerminalView {
         cx.spawn(async move |view, cx| {
             let mut seen = false;
             while let Ok(at) = view.update(cx, |view, _| view.status_at) {
-                let busy =
-                    cx.background_spawn(async move { trunkr_askpass::peer::has_children(pid) });
-                let busy = busy.await;
+                // From before the report is too old.
+                let told = Duration::from_millis(epoch_now_ms().saturating_sub(at));
+                let since = lately(told);
+                let busy = cx
+                    .background_spawn(async move { trunkr_askpass::peer::has_children(pid, since) })
+                    .await;
                 let go_on = view.update(cx, |view, cx| {
                     let running = program::running(view.pulse.as_ref());
                     // A report that came during the look is weighed at the next one.
                     let fresh = view.status_at == at;
+                    if fresh {
+                        view.note_program(busy, cx);
+                    }
                     let ended = seen && !busy && fresh;
                     if running && ended {
                         view.set_status(program::cleared(), cx);
@@ -1337,6 +1408,63 @@ impl TerminalView {
                 }
                 seen |= busy;
                 cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// After output, while a program's last status is one of rest: whether that program is still
+    /// there. The shell's prompt comes back once it ended, and nothing else says so.
+    fn look_rested(&mut self, cx: &mut Context<Self>) {
+        let rests = |info: &PulseInfo| {
+            info.agent == Agent::Program
+                && info.key != Some(Key::Idle)
+                && !program::running(Some(info))
+        };
+        if !self.busy.get() || !self.pulse.as_ref().is_some_and(rests) || self.rest_look.asked() {
+            return;
+        }
+        let Some(pid) = self.terminal.pid() else { return };
+        self.rest_look.running = true;
+        cx.spawn(async move |view, cx| {
+            loop {
+                let since = Instant::now();
+                cx.background_executor().timer(COMMAND_LOOK).await;
+                let Ok(at) = view.update(cx, |view, _| view.status_at) else { return };
+                let busy = cx
+                    .background_spawn(async move { trunkr_askpass::peer::has_children(pid, since) })
+                    .await;
+                let again = view.update(cx, |view, cx| {
+                    if view.status_at == at && view.pulse.as_ref().is_some_and(rests) {
+                        view.note_program(busy, cx);
+                    }
+                    view.rest_look.ended()
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// After output, while no agent has spoken here: one that starts prints right after its hook
+    /// left the start report, so a second later the workspace looks for that.
+    fn look_start(&mut self, cx: &mut Context<Self>) {
+        if !self.wants_start_report() || self.start_look.asked() {
+            return;
+        }
+        self.start_look.running = true;
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(START_LOOK).await;
+                let again = view.update(cx, |view, cx| {
+                    cx.emit(PaneEvent::MayHaveStarted);
+                    view.start_look.ended()
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
             }
         })
         .detach();
@@ -1376,8 +1504,9 @@ impl TerminalView {
         if let Some(info) = info {
             self.set_status(info, cx);
         } else if let Some(info) = unnamed.filter(|_| named) {
-            // The same status, now known to be Codex's.
+            // The same status, now known to be Codex's: the pane goes by that.
             cx.emit(PaneEvent::Status(info));
+            cx.emit(PaneEvent::Command);
         }
     }
 
@@ -1392,6 +1521,7 @@ impl TerminalView {
         // Another agent speaks, or what spoke is gone.
         let other = !matches!(info.agent, Agent::Program | Agent::Codex);
         self.codex &= !other && info.key != Some(Key::Idle);
+        self.busy.set(info.key != Some(Key::Idle));
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
         cx.emit(PaneEvent::Status(info));
@@ -1412,6 +1542,7 @@ impl TerminalView {
             Some(_) => self.set_status(program::cleared(), cx),
             None => cx.notify(),
         }
+        self.busy.set(false);
     }
 
     /// Whether this pane could take its agent's start report: none of its agents has said anything,
@@ -2231,6 +2362,7 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn_in = Some(window.window_handle());
+        self.on_screen.set(true);
         let terminal = self.terminal.clone();
         let placement = self.placement.clone();
         let view = cx.entity().downgrade();

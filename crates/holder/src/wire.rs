@@ -38,6 +38,8 @@ pub const EXIT: u8 = 9;
 /// App → holder: the exit code arrived (#809). Only then is the holder's work done once that app
 /// goes: one cut off before it read the code finds it again at its next attach.
 pub const SEEN: u8 = 10;
+/// App → holder: how many lines of history to keep (u32 LE), after each attach and at a change.
+pub const SCROLLBACK: u8 = 11;
 
 #[derive(Serialize, Deserialize)]
 pub struct AppHello {
@@ -63,6 +65,9 @@ pub struct State {
     /// since the epoch. Absent from an older holder, and where there is none.
     pub cwd: Option<String>,
     pub since: Option<u64>,
+    /// How many lines of history the holder keeps: the paint has up to as many. Absent from an
+    /// older holder.
+    pub scrollback: Option<usize>,
 }
 
 /// A frame of `kind` with `payload`, which must fit one ([`MAX_FRAME`]).
@@ -140,6 +145,7 @@ mod tests {
     fn an_older_holders_state_reads_without_the_new_fields() {
         let state: State = serde_json::from_str(r#"{"cols":80,"rows":24,"title":null}"#).unwrap();
         assert_eq!((state.cols, state.cwd, state.since), (80, None, None));
+        assert_eq!(state.scrollback, None);
     }
 
     #[test]

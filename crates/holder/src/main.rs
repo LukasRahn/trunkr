@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use trunkr_askpass::peer::ChildWatch;
 use trunkr_core::palette::ThemeId;
 use trunkr_holder::transport::{self, Closer, Conn, Listener, Reader, Writer};
 use trunkr_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State};
@@ -350,6 +351,13 @@ fn serve(holder: &Holder, conn: Conn, id: u64) {
                     term.resize(size);
                 }
             }
+            Ok((wire::SCROLLBACK, lines)) => {
+                if let (Ok(lines), Some(term)) =
+                    (<[u8; 4]>::try_from(lines.as_slice()), lock(&holder.term).as_ref())
+                {
+                    term.set_scrollback(u32::from_le_bytes(lines) as usize);
+                }
+            }
             Ok((wire::KILL, _)) => {
                 holder.finish();
                 return;
@@ -411,6 +419,7 @@ fn attach(holder: &Holder, id: u64, queue: Queue) {
             title: term.title(),
             cwd: term.reported_cwd().and_then(|dir| dir.into_os_string().into_string().ok()),
             since: term.state_since().map(|(_, since)| since),
+            scrollback: Some(term.scrollback()),
         };
         queue.push(wire::STATE, &serde_json::to_vec(&state).unwrap_or_default());
         for piece in paint.chunks(MAX_FRAME) {
@@ -450,13 +459,13 @@ fn detach(holder: &Holder, id: u64) {
 // sooner without clearing it is never seen here, and a pane attached later shows it working until
 // another program ran there; look at each new report too if that is seen.
 fn watch_program(holder: &Holder) {
-    let mut seen = false;
+    let (mut seen, mut children) = (false, ChildWatch::default());
     while lock(&holder.exit).is_none() {
         let Some(running) = lock(&holder.term).as_ref().map(Terminal::program_running) else {
             return;
         };
         // Unlocked: a list of the processes takes a while.
-        let busy = running.is_some() && trunkr_askpass::peer::has_children(holder.pid);
+        let busy = running.is_some() && children.has_children(holder.pid);
         match lock(&holder.term).as_ref() {
             Some(term) => look(term, running, busy, &mut seen),
             None => return,

@@ -4,7 +4,7 @@
 //! pane just opened is typed in once its agent reports ready.
 
 use std::borrow::Cow;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AsyncWindowContext, ClipboardItem, Context, Window, WindowHandle};
 use trunkr_core::layout::{self, PaneId};
@@ -177,7 +177,7 @@ impl Workspace {
     /// from memory.
     fn agent_gone(&self, pane: PaneId, cx: &App) -> bool {
         let here = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none());
-        here.is_some_and(|p| p.view.read(cx).runs_program(0) == Some(false))
+        here.is_some_and(|p| p.view.read(cx).runs_program(Instant::now()) == Some(false))
     }
 
     /// `text` into `pane`'s prompt queue, with its lines, for [`Workspace::deliver`].

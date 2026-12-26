@@ -30,8 +30,6 @@ use crate::pulse::PulseSettings;
 
 /// How often the waits are checked for the ten-minute reminder.
 const SWEEP: Duration = Duration::from_secs(30);
-/// How often a pane that has heard from no agent looks for its agent's start report.
-const START_POLL: Duration = Duration::from_secs(1);
 /// One swell of a blinking frame, at the set speed.
 const SWELL_MS: u64 = 1400;
 /// How many steps the swell moves in. The blink looks at every display frame, but draws the
@@ -248,26 +246,17 @@ impl Workspace {
         .detach();
     }
 
-    /// Looks every [`START_POLL`] for the start reports of the panes no agent has spoken in yet (a
-    /// poll of those panes), while Pulse is on: a fresh agent then shows Ready before its first
-    /// prompt.
-    pub(super) fn start_report_poll(&self, cx: &mut Context<Self>) {
-        let Some(root) = self.launcher.queue_root() else { return };
+    /// Pane `id`, in which no agent has spoken yet, printed something a second ago: a look for the
+    /// start report of an agent that started there, while Pulse is on. A fresh agent then shows
+    /// Ready before its first prompt.
+    pub(super) fn look_for_start(&self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(root) = self.launcher.queue_root().filter(|_| crate::pulse::enabled(cx)) else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(START_POLL).await;
-                let Ok(silent) = this.update(cx, |ws, cx| ws.silent_panes(cx)) else { return };
-                if silent.is_empty() {
-                    continue;
-                }
-                let root = root.clone();
-                let read =
-                    cx.background_executor().spawn(async move { read_reports(&root, silent) });
-                let reports = read.await;
-                if this.update(cx, |ws, cx| ws.take_start_reports(reports, cx)).is_err() {
-                    return;
-                }
-            }
+            let read = cx.background_executor().spawn(async move { read_reports(&root, vec![id]) });
+            let reports = read.await;
+            let _ = this.update(cx, |ws, cx| ws.take_start_reports(reports, cx));
         })
         .detach();
     }
@@ -282,15 +271,6 @@ impl Workspace {
         };
         cx.try_global::<crate::agents::Agents>().is_some_and(|agents| agents.lacks_node)
             && !self.panes.values().any(spoke)
-    }
-
-    fn silent_panes(&self, cx: &App) -> Vec<PaneId> {
-        // Read each round, not once: Pulse can be turned on after the window opened.
-        if !crate::pulse::enabled(cx) {
-            return Vec::new();
-        }
-        let silent = self.panes.iter().filter(|(_, p)| p.view.read(cx).wants_start_report());
-        silent.map(|(&id, _)| id).collect()
     }
 
     fn take_start_reports(&mut self, reports: Vec<(PaneId, u64, String)>, cx: &mut Context<Self>) {
@@ -561,23 +541,27 @@ impl Workspace {
         self.activate(id, window, cx);
     }
 
+    /// Starts the blink ([`Self::start_blink`]) and draws it.
+    pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_blink(window, cx) {
+            cx.notify();
+        }
+    }
+
     /// Starts the blink, unless it runs already or nothing blinks; it stops itself once nothing
     /// does. It looks at each frame of the main window, not at a timer, and draws again only when
     /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`trunkr_ui::motion`) it
     /// does not run: the frame stays tinted.
-    pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A minimized main window takes the frames up again when it comes back; a window of
         // its own could close with the blink still waiting for its next frame.
         let elsewhere = window.window_handle() != self.main_window;
-        if self.blink.is_some() || elsewhere || !motion::moving(cx) {
-            return;
-        }
-        if !self.blinking(cx) {
-            return;
+        if self.blink.is_some() || elsewhere || !motion::moving(cx) || !self.blinking(cx) {
+            return false;
         }
         self.blink = Some(Blink::start(mono_ms()));
-        cx.notify();
         cx.on_next_frame(window, Self::blink_frame);
+        true
     }
 
     /// A frame of the main window while the blink runs: drawn again if the look moved on a step,
@@ -594,7 +578,7 @@ impl Workspace {
         if moved {
             // Only the blinking frames are drawn again: a notify of the workspace would draw every
             // card.
-            for &id in self.panes.keys() {
+            for &id in &self.on_screen {
                 if self.blink_color_of(id, cx).is_some() {
                     self.notify_part(Part::Card(id), cx);
                 }
@@ -603,9 +587,9 @@ impl Workspace {
         cx.on_next_frame(window, Self::blink_frame);
     }
 
-    /// Whether a frame blinks: a pane needs the user.
+    /// Whether a frame blinks: a pane on screen needs the user.
     fn blinking(&self, cx: &App) -> bool {
-        self.panes.keys().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou))
+        self.on_screen.iter().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou))
     }
 
     /// The colour pane `id`'s frame blinks in, if it does: it needs the user.
@@ -1053,6 +1037,7 @@ pub(super) mod tests {
         let before = trunkr_term::Before {
             cwd: None,
             since: Some(trunkr_core::clock::epoch_now_ms() - 12 * 60_000),
+            ..Default::default()
         };
         let (wake, woken) = async_channel::bounded(1);
         let theme = *trunkr_core::palette::ThemeId::default().terminal();
@@ -1194,6 +1179,48 @@ pub(super) mod tests {
         assert!(blink(&view, cx).is_none());
         next_frame(cx);
         assert!(blink(&view, cx).is_none());
+    }
+
+    /// An agent that waits in a tab behind another blinks for nobody; it does once its tab
+    /// shows, and only as long.
+    #[gpui::test]
+    fn a_pane_in_a_hidden_tab_blinks_once_it_shows(cx: &mut TestAppContext) {
+        let (view, _wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
+        set_status(&view, 2, Status::Waiting, cx);
+        assert!(blinks(&view, 2, cx) && blink(&view, cx).is_none(), "nobody sees it");
+        crate::workspace::parts::tests::show_tab_of(&view, 2, cx);
+        assert!(blink(&view, cx).is_some(), "it stands still");
+        crate::workspace::parts::tests::show_tab_of(&view, 1, cx);
+        next_frame(cx);
+        assert!(blink(&view, cx).is_none(), "it goes on behind another tab");
+    }
+
+    /// A fresh agent shows Ready a moment after it came up, by the report its hook left;
+    /// nothing is looked for before anything is printed.
+    #[gpui::test]
+    fn a_start_report_is_taken_after_output(cx: &mut TestAppContext) {
+        let (view, wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
+        let home = tempfile::tempdir().unwrap();
+        let root = cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.launcher.set_queues(home.path().to_path_buf(), "test");
+                ws.launcher.queue_root().unwrap()
+            })
+        });
+        let dir = queue::pane_dir(&root, &layout::leaf_id(2)).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("session-started.json"), r#"{"k":"ready","label":"Ready"}"#)
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(30));
+        cx.run_until_parked();
+        let status = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).pulse_of(2, cx).map(|info| info.key))
+        };
+        assert_eq!(status(cx), None, "looked for though nothing ran");
+        crate::workspace::parts::tests::print(&view, &wakes, 2, "welcome", cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(status(cx), Some(Some(trunkr_pulse::Key::Ready)));
     }
 
     /// #510: a pane whose output flips done and working as fast as it likes raises one
@@ -1387,7 +1414,7 @@ pub(super) mod tests {
 
     /// How often chrome part `part` was drawn.
     fn draws(view: &Entity<Workspace>, part: Part, cx: &mut VisualTestContext) -> usize {
-        cx.update(|_, cx| view.read(cx).parts.0[&part].read(cx).draws)
+        cx.update(|_, cx| view.read(cx).parts.views[&part].read(cx).draws)
     }
 
     #[gpui::test]

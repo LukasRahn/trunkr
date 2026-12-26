@@ -612,17 +612,19 @@ impl Workspace {
         }
     }
 
-    /// The right panel: its tab bar with `tabs` (those no pane shows, #940) over the body of the
-    /// one picked last, or of the first while a pane shows that one.
-    pub(super) fn render_side_panel(
-        &mut self,
-        tabs: &[SideTab],
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The panel's tabs (those no pane shows, #940), and the one it shows: the one picked last, or
+    /// the first while a pane shows that one.
+    pub(super) fn side_tabs(&self) -> (Vec<SideTab>, SideTab) {
+        let tabs: Vec<SideTab> =
+            SideTab::ALL.into_iter().filter(|tab| !self.in_pane(*tab)).collect();
         let shown = if tabs.contains(&self.side.tab) { self.side.tab } else { tabs[0] };
-        self.side.drawn.insert(shown);
-        let bar = tabs.iter().map(|&tab| {
+        (tabs, shown)
+    }
+
+    /// The right panel: its tab bar over the body of the tab it shows.
+    pub(super) fn render_side_panel(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let (tabs, shown) = self.side_tabs();
+        let bar = tabs.into_iter().map(|tab| {
             let active = tab == shown;
             let colour = if active { t.text } else { t.text_dim };
             let tab_id = SharedString::from(format!("side-tab-{}", tab.id()));

@@ -67,7 +67,7 @@ pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
         }
     })?;
     let ended = Arc::new(Ended::default());
-    let sizes = out.clone();
+    let (sizes, lines) = (out.clone(), out.clone());
     let remote = Remote {
         reader: Box::new(Frames {
             reader,
@@ -80,8 +80,16 @@ pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
         resize: Box::new(move |size: WindowSize| {
             let _ = sizes.send(wire::frame(wire::RESIZE, &wire::resize_payload(size)));
         }),
+        scrollback: Box::new(move |keep: usize| {
+            let keep = u32::try_from(keep).unwrap_or(u32::MAX);
+            let _ = lines.send(wire::frame(wire::SCROLLBACK, &keep.to_le_bytes()));
+        }),
         child: Box::new(Program { pid: theirs.pid, ended, killer: Killer(out) }),
-        before: Before { cwd: state.cwd.as_ref().map(Into::into), since: state.since },
+        before: Before {
+            cwd: state.cwd.as_ref().map(Into::into),
+            since: state.since,
+            scrollback: state.scrollback,
+        },
     };
     Ok(Attached { hello: theirs, state, remote })
 }
