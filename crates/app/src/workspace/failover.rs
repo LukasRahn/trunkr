@@ -35,13 +35,12 @@ use crate::pane::Shell;
 mod at_limit;
 
 use at_limit::{Count, Stop};
-pub(super) use at_limit::{CountLook, render_count, render_waits};
 
 /// A pane's way to another account.
 pub(super) enum Phase {
     /// Its agent met the limit: which account has room is looked up.
     Checking(Stop),
-    /// The card over it counts down to the switch.
+    /// The line under it counts down to the switch.
     Counting(Count),
     /// To the account `to` (`None`: its own, it only starts again), from the first look whether it
     /// can go until its program starts there.
