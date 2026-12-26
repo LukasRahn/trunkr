@@ -1,11 +1,11 @@
-//! Handoff (#290): a pane's agent writes a brief, and a new pane beside it, under
-//! any account, is told to read it. The rules are `trunkr_pulse::handoff`'s. The request is
+//! "Continue in a new chat" (#290): a pane's agent writes a summary, and a new pane beside it, under
+//! any account, is told to read it. In the code that is a handoff and its brief. The rules are `trunkr_pulse::handoff`'s. The request is
 //! typed at its prompt, or queued while the agent works (`send::send_line`); the follow-up is typed
 //! once the new agent is ready, never on a command line. The old pane is never touched after the
 //! request, and no brief is ever deleted.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window, WindowHandle};
@@ -28,9 +28,14 @@ use super::{Message, Workspace};
 const AGENT_COMMAND: &str = "claude";
 const GONE: &str = "the pane is gone";
 const NOT_IN_TAB: &str = "the pane is not in a tab";
+const NO_SUMMARY: &str = "the agent wrote no summary";
 
-fn failed(reason: &str) -> String {
-    format!("Handoff failed: {reason}")
+/// A chat that goes on in a new one, until that one is open ([`Workspace::continue_item`]).
+pub(super) struct Handoff {
+    /// Its brief, which tells it from a later one of the same pane.
+    path: PathBuf,
+    /// The request waits in the agent's queue under this name.
+    queued: Option<String>,
 }
 
 /// What the new pane's leaf keeps, and what it starts with: beside `source` in its folder (or in
@@ -50,50 +55,74 @@ fn successor(
 }
 
 impl Workspace {
-    /// "Hand off \u{25b8}" in the pane menu: for a live local Claude agent in a tab, a submenu of
-    /// the accounts to hand off to, the pane's own among them (that one is only a fresh context).
-    /// Out in its own window a pane has nothing to open beside it.
-    pub(super) fn handoff_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
+    /// "Continue in a new chat" in the pane menu: for a live local Claude agent in a tab, under the
+    /// pane's own account or another one. Out in its own window a pane has nothing to open beside
+    /// it.
+    pub(super) fn continue_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
         if !crate::pulse::enabled(cx) {
             return None;
         }
         self.tabs.tab_of(pane)?;
         self.send_route(pane, cx)?;
-        Some(MenuItem::submenu("Hand off", self.handoff_choices(pane, cx)?))
+        let mut choices = self.continue_choices(pane, cx)?;
+        choices.extend([
+            MenuItem::Separator,
+            MenuItem::Note("The agent writes a summary for it".into()),
+        ]);
+        Some(MenuItem::submenu("Continue in a new chat", choices))
     }
 
-    /// Hand off's list: System and every account, ✓ on the one the pane runs.
-    pub(super) fn handoff_choices(
+    /// The accounts the new chat can run under: the pane's own first, then the others.
+    pub(super) fn continue_choices(
         &self,
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> Option<Vec<MenuItem>> {
-        // A removed account's pane runs as System, and Claude account ▸ ticks that (#608).
+        // A removed account's pane runs as System (#608).
         let current = self.running_account(self.panes.get(&pane)?, "claude").map(str::to_owned);
         let this = cx.entity().downgrade();
-        let choices = std::iter::once((None, "System".to_owned()))
+        let accounts = std::iter::once((None, "System".to_owned()))
             .chain(self.launcher.accounts("claude").into_iter().map(|(id, name)| (Some(id), name)));
-        let items = choices
-            .map(|(id, name)| {
-                let is = id == current;
-                let (label, this) = (name.clone(), this.clone());
-                let pick = move |window: &mut Window, cx: &mut App| {
-                    let (id, name) = (id.clone(), name.clone());
-                    let _ = this.update(cx, |ws, cx| ws.start_handoff(pane, id, name, window, cx));
-                };
-                let item = MenuItem::item(label, pick).current(is);
-                if is { item.tip("The same account, with a fresh context") } else { item }
+        let (own, others): (Vec<_>, Vec<_>) = accounts.partition(|(id, _)| *id == current);
+        let item = |id: Option<String>, with: Option<String>| {
+            let this = this.clone();
+            let label = with.as_ref().map_or("Same account".into(), |name| format!("With {name}"));
+            MenuItem::item(label, move |window: &mut Window, cx: &mut App| {
+                let (id, with) = (id.clone(), with.clone());
+                let _ = this.update(cx, |ws, cx| ws.start_handoff(pane, id, with, window, cx));
             })
-            .collect();
-        Some(items)
+        };
+        let own = own.into_iter().map(|(id, _)| item(id, None));
+        Some(own.chain(others.into_iter().map(|(id, name)| item(id, Some(name)))).collect())
     }
 
-    /// One handoff per pane until its new pane is open: a second one would ask for a second brief.
+    /// What pane `pane`'s header says while its chat is on the way to a new one.
+    pub(super) fn handoff_hint(&self, pane: PaneId) -> Option<&'static str> {
+        let handoff = self.handoffs.get(&pane)?;
+        let waits = handoff.queued.as_ref().is_some_and(|entry| self.has_queued(pane, entry));
+        Some(if waits { "Waits for the agent" } else { "Writing a summary for the new chat" })
+    }
+
+    /// Whether queued prompt `entry` of `pane` is the request for a brief: none of the user's.
+    pub(super) fn is_request(&self, pane: PaneId, entry: &str) -> bool {
+        self.handoffs.get(&pane).is_some_and(|h| h.queued.as_deref() == Some(entry))
+    }
+
+    /// No new chat after all. An agent that writes already writes to its end.
+    pub(super) fn stop_handoff(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if let Some(entry) = self.handoffs.remove(&pane).and_then(|handoff| handoff.queued) {
+            self.withdraw(pane, &entry, cx);
+        }
+        self.redraw_header(pane, cx);
+    }
+
+    /// One per pane until its new pane is open: a second one would ask for a second brief. `with`:
+    /// another account than the pane's, by its name.
     fn start_handoff(
         &mut self,
         pane: PaneId,
         account: Option<String>,
-        who: String,
+        with: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -102,36 +131,47 @@ impl Workspace {
         if draft && self.send_route(pane, cx) == Some(Route::Type) {
             return flash_refused(window, cx, "Your own text waits in the prompt");
         }
-        if !self.handoffs.insert(pane) {
-            return flash_refused(window, cx, "Already handing off");
+        if self.handoffs.contains_key(&pane) {
+            return flash_refused(window, cx, "A new chat is on its way");
         }
         let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
         let dir = dir.filter(|dir| fs::create_dir_all(dir).is_ok());
         let main = self.main_window.downcast::<Workspace>();
         let Some((dir, main)) = dir.zip(main) else {
-            self.handoffs.remove(&pane);
-            let why = failed("no folder for the brief");
-            return self.say(Message::failed("Hand off", why).pane(pane), cx);
+            return self.no_new_chat(pane, "no folder for the summary", account, with, cx);
         };
         // Eight digits: the path is read in the agent's input, and a data folder keeps few briefs.
         let id = Uuid::new_v4().simple().to_string();
         let path = dir.join(format!("{}.md", &id[..8]));
         // Its header says so until the brief is there.
+        self.handoffs.insert(pane, Handoff { path: path.clone(), queued: None });
         self.redraw_header(pane, cx);
         cx.spawn_in(window, async move |this, cx| {
             let written = await_brief(this.clone(), main, pane, &path, cx).await;
+            // Whether it is still wanted: the user can stop it.
             let over = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
-                ws.handoffs.remove(&pane);
-                ws.redraw_header(pane, cx);
+                let own = ws.handoffs.get(&pane).is_some_and(|handoff| handoff.path == path);
+                if own {
+                    ws.handoffs.remove(&pane);
+                    ws.redraw_header(pane, cx);
+                }
+                own
             };
             let told = this.update_in(cx, |ws, window, cx| {
-                over(ws, cx);
+                if !over(ws, cx) {
+                    return;
+                }
                 let opened = written.and_then(|()| {
                     let follow = follow_up_line(&path);
-                    ws.open_successor(pane, account, None, &who, &follow, window, cx).map(|_| ())
+                    let done = match &with {
+                        Some(name) => format!("New chat started with {name}"),
+                        None => "New chat started".to_owned(),
+                    };
+                    let account = account.clone();
+                    ws.open_successor(pane, account, None, done, &follow, window, cx).map(|_| ())
                 });
                 if let Err(why) = opened {
-                    ws.say(Message::failed("Hand off", failed(why)).pane(pane), cx);
+                    ws.no_new_chat(pane, why, account, with, cx);
                 }
             });
             // Its window closed meanwhile: the header says no longer that a brief is written.
@@ -142,9 +182,26 @@ impl Workspace {
         .detach();
     }
 
+    /// The chat of `pane` goes on in no new one, and `why`; Try again asks once more.
+    fn no_new_chat(
+        &mut self,
+        pane: PaneId,
+        why: &str,
+        account: Option<String>,
+        with: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.pane_label(pane, cx).to_string();
+        let said = Message::failed(name, format!("No new chat: {why}")).pane(pane);
+        let said = said.action("Try again", move |ws, window, cx| {
+            ws.start_handoff(pane, account.clone(), with.clone(), window, cx)
+        });
+        self.say(said, cx);
+    }
+
     /// The new pane beside `pane`, wherever that is now, or in a tab of its own
     /// ([`Workspace::open_for`]), in `cwd` (the agent's own folder, when it is known and there) or else
-    /// `pane`'s, and `follow` for its agent once it is ready. It takes neither the tab on screen nor
+    /// `pane`'s, and `follow` for its agent once it is ready, when `done` is said. It takes neither the tab on screen nor
     /// the keyboard: a handoff can end long after the click. Why it did not open, for the caller to
     /// say.
     #[allow(clippy::too_many_arguments)]
@@ -153,7 +210,7 @@ impl Workspace {
         pane: PaneId,
         account: Option<String>,
         cwd: Option<std::path::PathBuf>,
-        who: &str,
+        done: String,
         follow: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -174,7 +231,7 @@ impl Workspace {
         if let Some(new) = self.panes.get_mut(&id) {
             new.launch.start_command = None;
         }
-        self.arm_brief(id, name, line, Some(format!("Handed off to {who}")), cx);
+        self.arm_brief(id, name, line, Some(done), cx);
         cx.notify();
         Ok((id, opened))
     }
@@ -208,13 +265,21 @@ async fn await_brief(
     let queued = match send_line(main, pane, &line, false, cx).await {
         Sent::Typed => None,
         Sent::Queued(entry) => Some(entry),
-        Sent::NoAgent => return Err("no agent"),
-        Sent::NoPrompt => return Err("Claude's prompt is not on screen"),
-        Sent::NotQueued => return Err("the queue refused it"),
-        Sent::NotSubmitted => {
-            return Err("the agent moved on, the line is in its input");
-        }
+        Sent::NoAgent => return Err("the agent has ended"),
+        Sent::NoPrompt => return Err("the agent's prompt is not on screen"),
+        Sent::NotQueued => return Err("too much is queued already"),
+        Sent::NotSubmitted => return Err("the request is still in its prompt"),
     };
+    if let Some(entry) = queued.clone() {
+        let _ = this.update(cx, |ws, cx| match ws.handoffs.get_mut(&pane) {
+            Some(handoff) if handoff.path == path => {
+                handoff.queued = Some(entry);
+                ws.refresh_queue(pane, cx);
+            }
+            // Stopped meanwhile.
+            _ => ws.withdraw(pane, &entry, cx),
+        });
+    }
     let since = mono_ms();
     let mut turn = Turn::default();
     let mut before = false;
@@ -224,6 +289,10 @@ async fn await_brief(
             ws.panes.contains_key(&pane).then(|| ws.send_route(pane, cx) == Some(Route::Type))
         });
         let Ok(Some(at_prompt)) = at_prompt else { return Err(GONE) };
+        let wanted = |ws: &Workspace| ws.handoffs.get(&pane).is_some_and(|h| h.path == path);
+        if !this.read_with(cx, |ws, _| wanted(ws)).unwrap_or(false) {
+            return Err(NO_SUMMARY);
+        }
         let now = mono_ms();
         turn = next_turn(turn, at_prompt, now);
         let written = brief_written(path);
@@ -236,9 +305,9 @@ async fn await_brief(
                 if let Some(entry) = &queued {
                     let _ = this.update(cx, |ws, cx| ws.withdraw(pane, entry, cx));
                 }
-                return Err("the brief was not written in time");
+                return Err(NO_SUMMARY);
             }
-            Wait::Stopped => return Err("the agent stopped without a brief"),
+            Wait::Stopped => return Err(NO_SUMMARY),
         }
     }
 }
@@ -294,7 +363,7 @@ mod tests {
                 pane.set_draft(true);
                 pane.take_sent();
             });
-            view.update(cx, |ws, cx| ws.start_handoff(1, None, "System".into(), window, cx));
+            view.update(cx, |ws, cx| ws.start_handoff(1, None, None, window, cx));
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

@@ -365,6 +365,19 @@ fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) 
         assert_eq!(lines(&view, cx), [format!("Limit reached. {resets}")]);
     }
     assert!(is_full("codex:system", cx));
-    let state = cx.update(|_, cx| view.read(cx).pane_state(2, cx));
-    assert_eq!(state, Some(AgentState::NeedsYou));
+    let state = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).pane_state(2, cx));
+    assert_eq!(state(cx), Some(AgentState::NeedsYou));
+    // The next start knows that limit, and nothing of the pane: it waits as before, and says so
+    // under its terminal, with no message of it.
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            ws.panes.get_mut(&2).unwrap().limit.wait_at(None);
+            ws.messages = Default::default();
+            ws.resume_switches(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!((state(cx), lines(&view, cx)), (Some(AgentState::NeedsYou), Vec::new()));
+    let line = cx.update(|_, cx| view.read(cx).waits_line(2, cx));
+    assert_eq!(line, Some(format!("Limit reached. {resets}")));
 }

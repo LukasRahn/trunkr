@@ -61,13 +61,34 @@ impl PaneLimit {
         self.met.take().is_some()
     }
 
-    /// While a look runs, `notice` of the turn's end waits for what it finds.
+    /// While a look runs, `notice` of the turn's end waits for what it finds; one that a limit ended
+    /// is told as that.
     pub(super) fn hold(&mut self, notice: Notice) -> Option<Notice> {
+        if self.met.is_some() {
+            return None;
+        }
         if !self.looking {
             return Some(notice);
         }
         self.kept = Some(notice);
         None
+    }
+
+    /// A look starts: its number, for [`Self::looked`].
+    pub(super) fn look(&mut self) -> u64 {
+        self.looks += 1;
+        self.looking = true;
+        self.looks
+    }
+
+    /// Look `number` is through: what is told of the turn's end if no limit ended it. `None`: another
+    /// began since, or the agent went on.
+    pub(super) fn looked(&mut self, number: u64) -> Option<Option<Notice>> {
+        if self.looks != number {
+            return None;
+        }
+        self.looking = false;
+        Some(self.kept.take())
     }
 
     pub(super) fn is_met(&self) -> bool {
@@ -185,9 +206,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
-        p.limit.looks += 1;
-        p.limit.looking = true;
-        let (started, number) = (p.started, p.limit.looks);
+        let (started, number) = (p.started, p.limit.look());
         let (look, main) = (Arc::new(look), self.main_window);
         cx.spawn(async move |this, cx| {
             let mut end = TurnEnd::Open;
@@ -214,9 +233,7 @@ impl Workspace {
             let _ = main.update(cx, |_, window, cx| {
                 this.update(cx, |ws, cx| {
                     let p = ws.panes.get_mut(&pane).filter(|p| p.started == started);
-                    let Some(p) = p.filter(|p| p.limit.looks == number) else { return };
-                    p.limit.looking = false;
-                    let kept = p.limit.kept.take();
+                    let Some(kept) = p.and_then(|p| p.limit.looked(number)) else { return };
                     if !ws.quit.under_way {
                         ws.turn_ended(pane, began, end, kept, window, cx);
                     }

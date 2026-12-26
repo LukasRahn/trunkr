@@ -318,6 +318,17 @@ pub fn full_line(first: Option<(&str, u64)>, now: u64) -> String {
     }
 }
 
+/// What stands at `now` in the pane of an agent, called `agent`, whose accounts are all full by
+/// `marks`.
+pub fn all_full_line(agent: &str, marks: &[Mark], now: u64) -> String {
+    let first = marks.iter().filter(|mark| !mark.guess).map(|mark| mark.until).min();
+    let all = format!("All {agent} accounts are full");
+    match first.and_then(|at| time_label(at as f64, now as f64)) {
+        Some(time) => format!("{all}. The first has room at {time}"),
+        None => all,
+    }
+}
+
 impl Mark {
     /// "until 15:00", for a full account at `now`; `None` when nobody knows until when.
     pub fn until_label(&self, now: u64) -> Option<String> {
@@ -571,5 +582,18 @@ mod tests {
         assert_eq!(full_line(Some(("Work", NOW + HOUR)), NOW), said);
         let unknown = "All accounts are full. Reset time unknown";
         assert_eq!([None, Some(("Work", NOW))].map(|first| full_line(first, NOW)), [unknown; 2]);
+    }
+
+    /// The line that stays in the pane says when the first account has room, by what their plans
+    /// said and not by a guess.
+    #[test]
+    fn an_agent_whose_accounts_are_all_full_says_when_one_has_room() {
+        let mark =
+            |hours: u64, guess| Mark { until: NOW + hours * HOUR, set: NOW, meter: None, guess };
+        let time = time_label((NOW + 2 * HOUR) as f64, NOW as f64).unwrap();
+        let marks = [mark(5, false), mark(1, true), mark(2, false)];
+        let said = format!("All Codex accounts are full. The first has room at {time}");
+        assert_eq!(all_full_line("Codex", &marks, NOW), said);
+        assert_eq!(all_full_line("Codex", &[mark(1, true)], NOW), "All Codex accounts are full");
     }
 }

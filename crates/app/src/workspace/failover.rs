@@ -34,7 +34,7 @@ use crate::pane::Shell;
 mod at_limit;
 
 use at_limit::{Count, Stop};
-pub(super) use at_limit::{CountLook, render_count};
+pub(super) use at_limit::{CountLook, render_count, render_waits};
 
 /// A pane's way to another account.
 pub(super) enum Phase {
