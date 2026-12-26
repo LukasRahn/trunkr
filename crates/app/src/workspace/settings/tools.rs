@@ -102,7 +102,7 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
 ];
 
 /// What goes for a tool without a choice, on its right.
-fn goes_as(tool: &str) -> &'static str {
+pub(super) fn goes_as(tool: &str) -> &'static str {
     match tool {
         agent_tools::SSH_RUN => "Asks once per pane",
         agent_tools::TEST_SSH | agent_tools::ADD_SSH | agent_tools::ADD_FORWARD => "Always asks",

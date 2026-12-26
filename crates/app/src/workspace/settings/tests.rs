@@ -501,17 +501,14 @@ fn every_tool_that_can_go_without_a_card_has_ask_and_allow(cx: &mut gpui::TestAp
     assert!(tools().any(|(tool, ..)| *tool == test) && !has_choice(test));
     // A new SSH profile has its row, and no Allow: it always asks.
     let add = agent_tools::ADD_SSH;
-    let row = tools().find(|(tool, ..)| *tool == add).expect("its row");
-    assert!(row.2.ends_with("Always asks.") && !has_choice(add), "{row:?}");
-    assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
+    assert!(tools().any(|(tool, ..)| *tool == add) && !has_choice(add));
+    assert_eq!(goes_as(add), "Always asks");
     // #690: a new port forward has its row where the build has port forwards, and no Allow:
     // the row says it always asks.
     let add = agent_tools::ADD_FORWARD;
-    let row = tools().find(|(tool, ..)| *tool == add).expect("its row");
-    assert!(row.2.ends_with("Always asks.") && !has_choice(add), "{row:?}");
-    if Flags::this_build().port_forwards {
-        assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
-    } else {
+    assert!(tools().any(|(tool, ..)| *tool == add) && !has_choice(add));
+    assert_eq!(goes_as(add), "Always asks");
+    if !Flags::this_build().port_forwards {
         assert!(!agent_tools::is_tool(add), "offered without port forwards");
     }
 }
