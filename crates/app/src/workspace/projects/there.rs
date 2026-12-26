@@ -457,6 +457,14 @@ mod tests {
 
     /// [`git`], which writes down what it is asked.
     fn git_seen(seen: Arc<std::sync::Mutex<Vec<String>>>) -> Git {
+        let git = untrusted(seen);
+        let root = PaneRoot { root: API.into(), reported: false };
+        assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
+        git
+    }
+
+    /// [`git_seen`] before the user vouched for the repository.
+    fn untrusted(seen: Arc<std::sync::Mutex<Vec<String>>>) -> Git {
         let run = move |call: &Call| {
             seen.lock().unwrap().push(call.args.join(" "));
             let trees = format!(
@@ -474,10 +482,7 @@ mod tests {
             };
             Ok::<_, Failed>(Output { stdout, ..Output::default() })
         };
-        let git = Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1");
-        let root = PaneRoot { root: API.into(), reported: false };
-        assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
-        git
+        Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1")
     }
 
     fn link(link: Link, git: Option<Git>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -575,6 +580,26 @@ mod tests {
         let root = PaneRoot { root: API.into(), reported: false };
         assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
         git
+    }
+
+    /// The tab Git went on saying that the folder is not trusted, up to ten seconds after the yes.
+    #[gpui::test]
+    fn a_project_the_user_vouched_for_shows_in_the_tab_git_at_once(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        link(Link::On, Some(untrusted(Arc::default())), cx);
+        click("project-api", cx);
+        change(&view, cx, |ws, window, cx| {
+            let tab = crate::workspace::ShowSideTab { tab: "git".into() };
+            ws.show_side_tab(&tab, window, cx)
+        });
+        let says = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
+        };
+        assert_eq!(says(cx), ["Git is off here"]);
+        click("button:git-trust", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(says(cx), [""; 0], "it has its changes, of which there are none");
     }
 
     /// Nobody hears what an agent there works on, so it names no worktree: its branch does.

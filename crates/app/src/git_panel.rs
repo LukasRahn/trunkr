@@ -285,6 +285,10 @@ pub struct GitPanel {
     front: bool,
     /// Counts the folders looked at: an answer about an earlier one is dropped.
     epoch: u64,
+    /// The user vouched for the folder, which is being written down. And how often that began or was
+    /// done: git's "not trusted" from before says nothing any more.
+    vouching: bool,
+    vouched: u64,
     /// Ends the read that runs.
     watch: Watch,
     refresher: Refresher,
@@ -425,6 +429,8 @@ impl GitPanel {
             cleaned: HashSet::new(),
             front: window.is_window_active(),
             epoch: 0,
+            vouching: false,
+            vouched: 0,
             watch: Watch::default(),
             refresher: Refresher::default(),
             owed: false,
@@ -733,6 +739,7 @@ impl GitPanel {
         self.owed = false;
         self.watch = Watch::default();
         let (watch, epoch, writes) = (self.watch.clone(), self.epoch, self.writes);
+        let vouched = self.vouched;
         let (git, began) = (git_on(&disk, cx), mono_ms());
         let found = cx.background_executor().spawn({
             let (git, watch) = (git.clone(), watch.clone());
@@ -746,6 +753,10 @@ impl GitPanel {
                     return None;
                 }
                 this.read_to = writes;
+                let old = this.vouching || this.vouched != vouched;
+                if old && matches!(found, Err(Off::Untrusted { .. })) {
+                    return None;
+                }
                 this.take(found, cx)
             });
             let Ok(took) = took else { return };
@@ -1207,6 +1218,20 @@ impl GitPanel {
         self.state = State::Reading;
         self.slow = true;
         cx.notify();
+    }
+
+    /// The user vouched for the folder on screen; `done`: that is written down, or was refused.
+    pub(crate) fn vouched(&mut self, done: bool, cx: &mut Context<Self>) {
+        self.vouching = !done;
+        self.vouched += 1;
+        if matches!(self.state, State::Off(Off::Untrusted { .. })) {
+            self.state = State::Reading;
+            self.slow = true;
+            cx.notify();
+        }
+        if done {
+            self.look_again(cx);
+        }
     }
 
     fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {

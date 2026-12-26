@@ -84,12 +84,19 @@ impl Workspace {
                 Trust::Confirm(_) => Err("The folder changed. Try again"),
             }
         };
+        let shown = self.git_shows(&folder);
+        if shown {
+            self.tell_vouched(false, cx);
+        }
         self.in_background_on(&disk, window, cx, work, move |ws, done, window, cx| {
             if let Err(why) = done {
                 flash_refused(window, cx, why);
             }
             ws.project_changed(&folder, cx);
             ws.refresh_git(cx);
+            if shown {
+                ws.tell_vouched(true, cx);
+            }
         });
     }
 
