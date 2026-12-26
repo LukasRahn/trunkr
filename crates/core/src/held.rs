@@ -88,6 +88,24 @@ mod tests {
         assert!(!keys.press("w", None, 1780), "a quick second press is one");
     }
 
+    /// A held Ctrl+W closes the terminal it was pressed in, and the web page beside it gets the
+    /// keyboard: its first repeat goes there.
+    #[test]
+    fn a_held_key_goes_on_where_the_keyboard_went() {
+        let mut app = HeldKeys::default();
+        assert!(!app.press("w", None, 1000));
+        let mut page = app.clone();
+        app.forget();
+        assert!(page.press("w", None, 1600), "pressed anew in the page");
+        assert!(page.press("w", None, 1630));
+        let mut page = app.clone();
+        assert!(!page.press("w", None, 1600), "nothing was held before");
+        app.press("w", None, 2000);
+        let mut page = app.clone();
+        page.release(2300);
+        assert!(!page.press("w", None, 2600), "let go in the page meanwhile");
+    }
+
     #[test]
     fn a_key_let_go_elsewhere_is_not_held_for_long() {
         let mut keys = HeldKeys::default();

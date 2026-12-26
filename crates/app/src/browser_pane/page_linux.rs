@@ -405,6 +405,8 @@ pub struct Page {
     guard: Rc<Guard>,
     notes: Rc<Notes>,
     focused: Rc<Cell<bool>>,
+    /// The keys pressed in it, or before it got them ([`Self::knows_keys`]).
+    keys: Rc<RefCell<HeldKeys>>,
     /// Where it was put last, in the window's pixels, and its zoom; `None` while hidden.
     placed: Cell<Option<Placement>>,
     /// The pane has a pop-up as long as this is there.
@@ -549,17 +551,18 @@ impl Page {
         // The window hears of a key before the page in it.
         let (tell, chords, down) = (guard.clone(), kit.chords.clone(), keys.clone());
         window.connect_key_press_event(move |_, key| {
-            let stroke = stroke_of(key);
+            let (name, stroke) = stroke_of(key);
             // GTK does not say whether the key is held.
-            let held = down.borrow_mut().press(&stroke, None, trunkr_ui::mono_ms());
+            let held = down.borrow_mut().press(&name, None, trunkr_ui::mono_ms());
             if !chords.borrow().contains(&stroke) {
                 return Propagation::Proceed;
             }
             tell.send(PageEvent::Key(stroke, held));
             Propagation::Stop
         });
+        let up = keys.clone();
         window.connect_key_release_event(move |_, _| {
-            keys.borrow_mut().release(trunkr_ui::mono_ms());
+            up.borrow_mut().release(trunkr_ui::mono_ms());
             Propagation::Proceed
         });
         PAGES.with_borrow_mut(|pages| {
@@ -567,7 +570,7 @@ impl Page {
             pages.push((view.downgrade(), Rc::downgrade(&guard), Rc::downgrade(&notes)));
         });
         let placed = Cell::new(None);
-        Ok(Page { kit, window, view, guard, notes, focused, placed, _open: open })
+        Ok(Page { kit, window, view, guard, notes, focused, keys, placed, _open: open })
     }
 
     /// The store it was made in: a page of another one needs another `Page`.
@@ -771,6 +774,14 @@ impl Page {
         self.focused.get()
     }
 
+    /// The page gets the keyboard next. `keys` are those pressed before: one still held down goes on
+    /// there, and is not pressed anew.
+    pub fn knows_keys(&self, keys: HeldKeys) {
+        if !self.focused.get() {
+            self.keys.replace(keys);
+        }
+    }
+
     /// The keyboard to the page, as a click on it gives it.
     pub fn take_keys(&self) {
         let xid = self
@@ -890,8 +901,8 @@ fn wish_of(action: &NavigationAction) -> Wish {
     }
 }
 
-/// A key press as gpui spells it on X11.
-fn stroke_of(key: &gtk::gdk::EventKey) -> String {
+/// A key press as gpui spells it on X11: the key, and it with what is held beside it.
+fn stroke_of(key: &gtk::gdk::EventKey) -> (String, String) {
     use gtk::gdk::ModifierType as Held;
 
     let (held, mut symbol) = (key.state(), key.keyval());
@@ -908,7 +919,9 @@ fn stroke_of(key: &gtk::gdk::EventKey) -> String {
     let name = symbol.name().map(String::from).unwrap_or_default();
     let name = shared::x_key(&name, symbol.to_unicode(), &mut shift);
     let (ctrl, alt) = (held.contains(Held::CONTROL_MASK), held.contains(Held::MOD1_MASK));
-    spelled(&name, ctrl, alt, shift, held.intersects(Held::MOD4_MASK | Held::SUPER_MASK))
+    let super_ = held.intersects(Held::MOD4_MASK | Held::SUPER_MASK);
+    let stroke = spelled(&name, ctrl, alt, shift, super_);
+    (name, stroke)
 }
 
 /// Judges what a frame goes to, what comes for it, and a window the page asks for.

@@ -1688,7 +1688,7 @@ impl BrowserPane {
                 }
                 (page, hole, zoom, over)
             },
-            move |bounds, (page_box, hole, zoom, over), window, _| {
+            move |bounds, (page_box, hole, zoom, over), window, cx| {
                 let holes: Vec<Rect> = hole.iter().map(|h| rect_of(*h)).collect();
                 let whole = rect_of(bounds);
                 for part in around(whole, &holes) {
@@ -1726,10 +1726,14 @@ impl BrowserPane {
                     let shows = hole.is_some() && !under;
                     let asked = shows && window.is_window_active() && keys.take();
                     if asked && focus.is_focused(window) {
+                        // X11 never says that a key is held: the one that closed the pane before
+                        // this one may still be.
+                        #[cfg(target_os = "linux")]
+                        page.knows_keys(trunkr_ui::known_keys(cx));
                         page.take_keys();
                     }
                 }
-                let _ = (zoom, user_zoom, under);
+                let _ = (zoom, user_zoom, under, cx);
             },
         )
         .absolute()

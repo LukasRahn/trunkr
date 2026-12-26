@@ -180,6 +180,11 @@ fn let_go(cx: &mut App) {
     cx.default_global::<Held>().now = false;
 }
 
+/// The keys as the app knows them, for what gets them now and hears a held one only as pressed anew.
+pub fn known_keys(cx: &App) -> HeldKeys {
+    cx.try_global::<Held>().map(|held| held.keys.clone()).unwrap_or_default()
+}
+
 /// The keys go elsewhere, or came from there: the next one pressed is not held.
 pub fn forget_keys(cx: &mut App) {
     cx.set_global(Held::default());
