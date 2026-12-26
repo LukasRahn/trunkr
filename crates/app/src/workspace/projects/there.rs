@@ -415,7 +415,7 @@ mod tests {
     use trunkr_git::trust::ServerTrust;
 
     use super::*;
-    use crate::workspace::projects::clone::tests::{click, title};
+    use crate::workspace::projects::clone::tests::{click, draw, title};
     use crate::workspace::projects::tests::{change, shown, tab, window};
 
     const API: &str = "/home/me/work/api";
@@ -494,6 +494,13 @@ mod tests {
     /// `says` of [`shown`] that is about a server or a worktree.
     fn has(lines: &[String], says: &str) -> bool {
         lines.iter().any(|line| line == says)
+    }
+
+    /// Whether the button `selector` is drawn. A pane whose program never started offers a "Try
+    /// again" too, so its words alone say nothing.
+    fn offers(selector: &str, cx: &mut VisualTestContext) -> bool {
+        draw(cx);
+        cx.debug_bounds(selector.to_owned().leak()).is_some()
     }
 
     /// The terminal of pane `pane` there.
@@ -774,13 +781,14 @@ mod tests {
         link(Link::On, Some(makes_worktrees(lost.clone())), cx);
         lost.store(true, SeqCst);
         change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
-        assert!(has(&shown(cx), "Try again"), "{:?}", shown(cx));
-        click("button:worktree-again", cx);
-        assert!(has(&shown(cx), "Try again"), "still no answer, and no way on");
+        let again = "button:worktree-again";
+        assert!(offers(again, cx), "{:?}", shown(cx));
+        click(again, cx);
+        assert!(offers(again, cx), "still no answer, and no way on");
         // It is back, and the connection is told of.
         lost.store(false, SeqCst);
         let lines = link(Link::On, None, cx);
-        assert!(has(&lines, "main") && !has(&lines, "Try again"), "{lines:?}");
+        assert!(has(&lines, "main") && !offers(again, cx), "{lines:?}");
     }
 
     /// A click on the project connects its server; one the user disconnected stays so until they
@@ -967,7 +975,8 @@ mod tests {
         cx.run_until_parked();
         let lines = shown(cx);
         assert!(has(&lines, "A terminal in it did not end"), "{lines:?}");
-        assert!(has(&lines, "Try again"), "{lines:?}");
+        let said = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+        assert!(offers(&format!("button:message-action-{said}"), cx), "{lines:?}");
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert!(ws.panes.contains_key(&2) && !ws.is_removing(&place));
@@ -992,7 +1001,7 @@ mod tests {
         change(&view, cx, |ws, window, cx| ws.pick_project_server("api", window, cx));
         assert_eq!(title(&view, cx).as_deref(), Some("Change server"));
         let lines = shown(cx);
-        assert!(has(&lines, API) && has(&lines, "Try again"), "{lines:?}");
+        assert!(has(&lines, API) && offers("button:server-folder-again", cx), "{lines:?}");
         cx.update(|_, cx| {
             let chosen: Vec<_> = view.read(cx).servers_in_use().collect();
             assert_eq!(chosen, ["p1"], "its server may go while the card is up");
