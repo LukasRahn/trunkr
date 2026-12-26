@@ -705,6 +705,43 @@ fn a_button_that_disables_itself_keeps_the_dialogs_keys(cx: &mut TestAppContext)
     assert_eq!(dialogs(&root, cx), 0, "Esc did nothing once the focused button was disabled");
 }
 
+/// "Change…" goes with the press on it, and Esc still closes the dialog.
+#[gpui::test]
+fn a_button_that_goes_leaves_the_dialog_its_keys(cx: &mut TestAppContext) {
+    struct Change(FocusHandle, Rc<Cell<bool>>);
+    impl Render for Change {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (open, this) = (self.1.clone(), cx.entity());
+            let change = Button::new("change", "Change").focus_handle(&self.0);
+            let change = change.on_press(move |_, _, cx| {
+                open.set(true);
+                this.update(cx, |_, cx| cx.notify());
+            });
+            div().children((!self.1.get()).then_some(change)).child("All projects")
+        }
+    }
+    let (root, cx) = setup(cx);
+    let open = Rc::new(Cell::new(false));
+    cx.update(|window, cx| {
+        let content = cx.new(|cx| Change(cx.focus_handle().tab_stop(true), open.clone()));
+        let choices = vec![
+            Choice::new("Cancel", ChoiceKind::Normal, 0u8),
+            Choice::new("Install", ChoiceKind::Primary, 1u8),
+        ];
+        let mut opts = DialogOptions::new("Title", choices);
+        opts.focus_view = Some(content.read(cx).0.clone());
+        opts.content = Some(AnyView::from(content));
+        open_dialog(window, cx, opts, |_, _, _| {});
+    });
+    frame(cx);
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert!(open.get());
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 0, "Esc went with the button");
+}
+
 /// The dialog that asks stays until what it asks for is done: nothing closes it while it works, a
 /// failure is said in it with the keyboard back at its start, and only the end closes it.
 #[gpui::test]

@@ -68,7 +68,7 @@ pub use problem::Problem;
 pub use read_text::ReadText;
 pub use scroll::{GUTTER, ScrollArea, UniformScroll, offset_for_thumb, page, thumb_metrics};
 pub use segmented::{Segmented, segmented};
-pub use select::{Select, SelectEvent, step, typeahead_char};
+pub use select::{OptionLine, Select, SelectEvent, step, typeahead_char};
 pub use switch::Switch;
 pub use trunkr_core::dialog::ChoiceKind;
 pub use trunkr_core::placement::Align;
