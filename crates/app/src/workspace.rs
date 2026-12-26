@@ -3274,6 +3274,13 @@ impl Render for Workspace {
             self.parts.frames += 1;
         }
         self.refresh_detached_origins(cx);
+        // The one the user was in went elsewhere, by a sync say, and nothing else is open.
+        if self.page.is_none() && self.tabs.count() == 0 && !self.on_empty_place() {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |ws, cx| ws.show_home(window, cx));
+            });
+        }
         let width = f32::from(window.viewport_size().width);
         self.sidebar.fit_window(width);
         self.side.fit_window(width);

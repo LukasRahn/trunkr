@@ -738,4 +738,26 @@ mod tests {
             assert_eq!(flags(&with(pinned_ws("x", 0), "hidden", v.clone())), (false, true), "{v}");
         }
     }
+
+    /// What was removed comes back at its place, with its About, and what came meanwhile stays.
+    #[test]
+    fn a_removed_entry_comes_back_where_it_was() {
+        let entry = |id: &str| json!({"id": id, "name": id, "rootCwd": "/w"});
+        let four = ["a", "b", "c", "d"].map(entry);
+        let config = json!({"workspaces": four});
+        let config = workspace_about::set(config.as_object().unwrap(), "b", "Payments");
+        let ids = ["b".to_owned(), "c".to_owned()];
+        let taken = Taken::of(&config, &ids);
+        let without = ids.iter().fold(config.clone(), |c, id| remove(&c, id));
+        assert_eq!(taken.put_back(&without).unwrap(), config);
+
+        let other = upsert(&without, &entry("new"));
+        let ids =
+            |c: &Config| list(c).iter().filter_map(id_of).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(ids(&taken.put_back(&other).unwrap()), ["a", "b", "c", "d", "new"]);
+        assert_eq!(taken.put_back(&config).unwrap(), config, "a sync was first");
+        let many: Vec<_> = (0..MAX_WORKSPACES).map(|n| entry(&n.to_string())).collect();
+        let full = json!({"workspaces": many});
+        assert_eq!(taken.put_back(full.as_object().unwrap()), Err(FULL));
+    }
 }

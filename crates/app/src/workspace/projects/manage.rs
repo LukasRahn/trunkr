@@ -25,6 +25,17 @@ use crate::workspace::{Message, Workspace};
 
 pub(super) const REMOVED: &str = "This project was removed";
 
+/// A project that was taken off the list, for Undo.
+struct RemovedProject {
+    project: Project,
+    taken: Taken,
+    kept: Kept,
+    /// Its open saved tabs, which run on as plain ones: the entry and the root each was opened with.
+    tabs: Vec<(TabKey, String, String)>,
+    /// Where the user was, if that was in it.
+    was_in: Option<Place>,
+}
+
 impl Workspace {
     /// The project saved entry `id` is in.
     pub(in crate::workspace) fn project_of_entry(&self, id: &str) -> Option<&Project> {
@@ -368,24 +379,40 @@ impl Workspace {
             return flash_refused(window, cx, REMOVED);
         };
         let ids = project.entries.clone();
-        let built = &self.projects.built;
-        let shown = |p: &Project| !p.hidden;
-        let at = self.chosen_spot().filter(|_| hide && self.page.is_none()).map(|(at, _)| at);
-        let at = at.filter(|&at| shown(&built[at]) && built[at].entries == ids);
-        let beside = at.map(|at| {
-            let after = built[at + 1..].iter().position(shown).map(|next| at + 1 + next);
-            let next = after.or_else(|| built[..at].iter().rposition(shown));
-            next.and_then(|next| self.place_at((next, 0)))
-        });
+        let next_place =
+            Some(project).filter(|p| hide && !p.hidden).and_then(|p| self.after_leaving(p));
         config::update(cx, |c| workspaces::set_hidden(c, &ids, hide).unwrap_or_else(|_| c.clone()));
         self.refresh_projects(cx);
-        match beside {
+        self.go_on_at(next_place, window, cx);
+        flash(window, cx, if hide { "Moved to Hidden" } else { "Shown again" });
+        cx.notify();
+    }
+
+    /// Where the user goes once `project` leaves the list: to the one beside it, else (`Some(None)`)
+    /// to the start page. `None`: they are not in it.
+    fn after_leaving(&self, project: &Project) -> Option<Option<Place>> {
+        let built = &self.projects.built;
+        let (at, _) = self.chosen_spot().filter(|_| self.page.is_none())?;
+        if built[at].entries != project.entries {
+            return None;
+        }
+        let shown = |p: &Project| !p.hidden;
+        let after = built[at + 1..].iter().position(shown).map(|next| at + 1 + next);
+        let next = after.or_else(|| built[..at].iter().rposition(shown));
+        Some(next.and_then(|next| self.place_at((next, 0))))
+    }
+
+    fn go_on_at(
+        &mut self,
+        next_place: Option<Option<Place>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match next_place {
             Some(Some(place)) => self.go_to_place(place, window, cx),
             Some(None) => self.show_home(window, cx),
             None => {}
         }
-        flash(window, cx, if hide { "Moved to Hidden" } else { "Shown again" });
-        cx.notify();
     }
 
     /// Asks, then takes the project off the list with all its saved tabs. The disk is left alone;
@@ -415,9 +442,74 @@ impl Workspace {
         let (this, ids) = (cx.weak_entity(), project.entries.clone());
         agree(window, cx, "Remove project?", body, "Remove", "Cancel", move |yes, window, cx| {
             if yes {
-                let _ = this.update(cx, |ws, cx| ws.remove_entries(&ids, window, cx));
+                let _ = this.update(cx, |ws, cx| ws.remove_project(&ids, window, cx));
             }
         });
+    }
+
+    /// The project of saved `entries` is taken off the list; Undo brings it back as it was. Who was
+    /// in it without a tab goes to the one beside it.
+    pub(super) fn remove_project(
+        &mut self,
+        entries: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ours = |p: &&Project| p.entries.iter().any(|id| entries.contains(id));
+        let Some(project) = self.projects.built.iter().find(ours).cloned() else {
+            return flash_refused(window, cx, REMOVED);
+        };
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let tabs = (0..self.tabs.count()).filter_map(|index| {
+            let tab = self.tabs.tab(index)?;
+            let id = tab.workspace_id.clone().filter(|id| entries.contains(id))?;
+            Some((self.tabs.tab_key(index)?, id, tab.open_root.clone()?))
+        });
+        // One that is in a tab stays there: it runs on.
+        let next_place = self.on_empty_place().then(|| self.after_leaving(&project)).flatten();
+        let back = RemovedProject {
+            taken: config.map(|c| Taken::of(c, entries)).unwrap_or_default(),
+            kept: self.projects.kept.clone(),
+            tabs: tabs.collect(),
+            was_in: self.chosen_place().filter(|_| next_place.is_some()),
+            project,
+        };
+        self.remove_entries(entries, window, cx);
+        self.go_on_at(next_place, window, cx);
+        let undo = Message::news(visible_name(&back.project.name), "Removed")
+            .action("Undo", move |ws, window, cx| ws.project_back(&back, window, cx));
+        self.say(undo, cx);
+    }
+
+    /// Undo of [`Self::remove_project`].
+    fn project_back(&mut self, back: &RemovedProject, window: &mut Window, cx: &mut Context<Self>) {
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let next = match config.map(|c| back.taken.put_back(c)) {
+            Some(Ok(next)) => next,
+            Some(Err(why)) => return flash_refused(window, cx, why),
+            None => return,
+        };
+        config::update(cx, |_| next);
+        for (key, id, root) in &back.tabs {
+            let index = (0..self.tabs.count()).find(|&i| self.tabs.tab_key(i) == Some(*key));
+            let plain = |&i: &usize| self.tabs.tab(i).is_some_and(|t| t.workspace_id.is_none());
+            if let Some(index) = index.filter(plain) {
+                self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
+            }
+        }
+        let folders: Vec<&str> = back.project.checkouts.iter().map(|c| c.folder.as_str()).collect();
+        // Before what is kept of it goes again, as nothing of a project that is not there.
+        self.refresh_projects(cx);
+        self.keep(
+            |kept, _| kept.take_back(&back.kept, &back.project.entries, &folders, WINDOWS),
+            cx,
+        );
+        self.refresh_missing(cx);
+        self.look_at_project(&back.project.folder, true, cx);
+        if let Some(place) = back.was_in.clone() {
+            self.go_to_place(place, window, cx);
+        }
+        cx.notify();
     }
 
     /// Asks, then deletes the closed saved tab `id`. The one its project stands on only loses its

@@ -461,6 +461,42 @@ impl Kept {
         self.topics.retain(|(f, _)| !same_path(f, folder, windows));
     }
 
+    /// What `was` had of a project that was removed since and is there again: its saved `entries`,
+    /// and its checkouts in `folders`.
+    pub fn take_back(&mut self, was: &Kept, entries: &[String], folders: &[&str], windows: bool) {
+        for (at, id) in was.order.iter().enumerate().filter(|(_, id)| entries.contains(id)) {
+            if !self.order.contains(id) {
+                self.order.insert(at.min(self.order.len()), id.clone());
+            }
+        }
+        for id in was.folded.iter().filter(|id| entries.contains(id)) {
+            if !self.folded.contains(id) {
+                self.folded.push(id.clone());
+            }
+        }
+        let new = |folder: &str, there: Vec<&String>| {
+            folders.iter().any(|own| same_path(own, folder, windows))
+                && !there.iter().any(|other| same_path(other, folder, windows))
+        };
+        for folder in &was.folded_checkouts {
+            if new(folder, self.folded_checkouts.iter().collect()) {
+                self.folded_checkouts.push(folder.clone());
+            }
+        }
+        for (to, was) in [(&mut self.names, &was.names), (&mut self.hosts, &was.hosts)] {
+            for (folder, said) in was {
+                if new(folder, to.iter().map(|(there, _)| there).collect()) {
+                    to.push((folder.clone(), said.clone()));
+                }
+            }
+        }
+        for (folder, topic) in &was.topics {
+            if new(folder, self.topics.iter().map(|(there, _)| there).collect()) {
+                self.topics.push((folder.clone(), topic.clone()));
+            }
+        }
+    }
+
     /// Without what no longer exists: projects that are gone and, once git has said what there is
     /// for every one of `projects`, the folders none of them has. Before that a folder may just not
     /// be listed yet, and those on a server stay while a project there may be away.
@@ -1496,6 +1532,37 @@ mod tests {
         assert!(kept.name_by(&of("b"), "Cart", false) && !kept.name_by(&of("a"), "Old", false));
         kept.prune(&built(&c, &HashMap::new()), true, false);
         assert!(kept.topics.is_empty(), "the worktree is gone");
+    }
+
+    /// A project that was removed by mistake is again where it was and as it was, and what the user
+    /// changed meanwhile stays.
+    #[test]
+    fn a_project_that_comes_back_is_as_it_was() {
+        let named = |folder: &str, name: &str| (folder.to_owned(), name.to_owned());
+        let topic = |name: &str| Topic { name: Some(name.into()), ..Topic::default() };
+        let was = Kept {
+            order: ["docs", "shop", "api"].map(String::from).into(),
+            folded: vec!["shop".into(), "docs".into()],
+            folded_checkouts: vec!["/w/cart".into(), "/w/other".into()],
+            names: vec![named("/w/cart", "Cart"), named("/w/other", "Other")],
+            topics: vec![("/w/cart".into(), topic("The cart"))],
+            hosts: vec![named("/w/cart", "/code/shop")],
+        };
+        let mut now = Kept {
+            order: ["docs", "api"].map(String::from).into(),
+            names: vec![named("/w/other", "New name")],
+            ..Kept::default()
+        };
+        now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
+        let want = Kept {
+            folded: vec!["shop".into()],
+            folded_checkouts: vec!["/w/cart".into()],
+            names: vec![named("/w/other", "New name"), named("/w/cart", "Cart")],
+            ..was.clone()
+        };
+        assert_eq!(now, want);
+        now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
+        assert_eq!(now, want, "twice");
     }
 
     #[test]
