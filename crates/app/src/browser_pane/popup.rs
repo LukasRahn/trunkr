@@ -92,6 +92,13 @@ impl BrowserPane {
         }
     }
 
+    /// The page has `url` open in a tab: in front only while it has the keys. A page may do it
+    /// seconds after the click, when the user types in another pane.
+    #[cfg(page)]
+    pub(super) fn page_opens(&self, url: &str, background: bool, cx: &mut Context<Self>) {
+        self.open_in_tab(url, background || !self.page_has_keys(), cx);
+    }
+
     /// The page opened a window: it takes the stage, and the keys where the page had them.
     #[cfg(page)]
     pub(super) fn open_popup(
@@ -193,8 +200,8 @@ impl BrowserPane {
                 }
                 self.read_popup();
             }
-            PageEvent::Leave(url) => self.open_in_tab(&url, false, cx),
-            PageEvent::Ask(id, ask, clicked) => self.on_ask(id, ask, clicked, window, cx),
+            PageEvent::Leave(url) => self.page_opens(&url, false, cx),
+            PageEvent::Ask(id, ask, by_user) => self.on_ask(id, ask, by_user, window, cx),
             PageEvent::Closed | PageEvent::Failed(_) => self.close_popup(window, cx),
             PageEvent::Gone => {
                 self.lose_downloads(cx);
@@ -207,6 +214,7 @@ impl BrowserPane {
             // What it is told of as a page in front.
             PageEvent::Blocked(..)
             | PageEvent::NewTab { .. }
+            | PageEvent::InTab(_)
             | PageEvent::Outside(_)
             | PageEvent::PopupBlocked(_)
             | PageEvent::Key(_)
@@ -362,6 +370,35 @@ mod tests {
         says.try_send(PageEvent::Closed).unwrap();
         cx.run_until_parked();
         assert!(says.is_closed());
+    }
+
+    /// A page that opens a tab after the user has gone to another pane opens it behind: in front
+    /// it would take what they type there. What they picked in a menu comes in front.
+    #[gpui::test]
+    fn a_page_opens_a_tab_in_front_only_with_the_keys(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let opens = opened.clone();
+        cx.update(|_, cx| {
+            let hears = move |_, event: &BrowserEvent, _: &mut App| {
+                if let BrowserEvent::OpenTab { background, .. } = event {
+                    opens.borrow_mut().push(*background);
+                }
+            };
+            cx.subscribe(&pane, hears).detach();
+        });
+        let url = || "https://example.com/2".to_owned();
+        for keys in [true, false] {
+            pane.update_in(cx, |p, window, cx| {
+                p.fake_keys = keys;
+                p.on_page(PageEvent::NewTab { url: url(), background: false }, window, cx);
+                p.on_page(PageEvent::NewTab { url: url(), background: true }, window, cx);
+                p.on_page(PageEvent::InTab(url()), window, cx);
+                p.on_popup(PageEvent::Leave(url()), window, cx);
+            });
+            assert_eq!(opened.take(), [!keys, true, false, !keys], "the page has the keys: {keys}");
+        }
     }
 
     /// One strip a page, however many windows it wanted. `Open` makes a tab.

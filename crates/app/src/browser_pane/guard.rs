@@ -62,8 +62,12 @@ pub enum PageEvent {
     Menu(PageMenu),
     /// The user clicked a link out of a file's folder: a page of its own.
     Leave(String),
-    /// The user clicked what opens in a new window: a tab, behind this one for `background`.
+    /// The user clicked what opens in a new window: a tab, behind this one for `background`. The
+    /// page may have waited a few seconds with it.
     NewTab { url: String, background: bool },
+    /// The user picked "Open link in new tab" in the engine's own menu.
+    #[cfg_attr(windows, allow(dead_code))]
+    InTab(String),
     /// The user picked "Open link in your browser" in the engine's own menu.
     #[cfg_attr(windows, allow(dead_code))]
     Outside(String),
@@ -568,9 +572,10 @@ impl Guard {
             return;
         }
         match self.judge(to, Redirect::No) {
-            (Move::Go | Move::Leave, _) => {
-                self.send(PageEvent::NewTab { url: to.to_owned(), background });
-            }
+            (Move::Go | Move::Leave, _) => self.send(match background {
+                true => PageEvent::NewTab { url: to.to_owned(), background },
+                false => PageEvent::InTab(to.to_owned()),
+            }),
             (judged, from) => self.held(judged, from, to, true),
         }
     }
@@ -903,6 +908,8 @@ mod tests {
             [PageEvent::NewTab { url, background: true }, PageEvent::Outside(out)]
                 if url == to && out == to
         ));
+        guard.tab(to, false);
+        assert!(matches!(&all(&events)[..], [PageEvent::InTab(url)] if url == to));
         guard.outside("http://localhost:3000/");
         assert!(all(&events).is_empty());
         guard.tab("http://localhost:3000/", false);

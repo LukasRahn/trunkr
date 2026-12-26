@@ -326,6 +326,9 @@ pub struct BrowserPane {
     /// The store that page is in, where a test cares.
     #[cfg(all(test, page))]
     fake_store: Option<Store>,
+    /// That page has the keyboard.
+    #[cfg(all(test, page))]
+    fake_keys: bool,
     #[cfg(test)]
     answered: Vec<(trunkr_core::page_asks::AskId, bool)>,
     _subscriptions: Vec<Subscription>,
@@ -484,6 +487,8 @@ impl BrowserPane {
             fake: None,
             #[cfg(all(test, page))]
             fake_store: None,
+            #[cfg(all(test, page))]
+            fake_keys: false,
             #[cfg(test)]
             answered: Vec::new(),
             _subscriptions: vec![submit, found, noted, focused, blurred, own, front],
@@ -723,7 +728,8 @@ impl BrowserPane {
             PageEvent::Leave(url) => {
                 self.navigate(&url, window, cx);
             }
-            PageEvent::NewTab { url, background } => self.open_in_tab(&url, background, cx),
+            PageEvent::NewTab { url, background } => self.page_opens(&url, background, cx),
+            PageEvent::InTab(url) => self.open_in_tab(&url, false, cx),
             PageEvent::Outside(url) => crate::pane::open_link(&url, cx),
             PageEvent::Popup(page, events) => self.open_popup(Some(*page), events, window, cx),
             PageEvent::PopupBlocked(url) => self.popup_blocked(&url),
@@ -1424,6 +1430,10 @@ impl BrowserPane {
     }
 
     pub(crate) fn page_has_keys(&self) -> bool {
+        #[cfg(all(test, page))]
+        if self.fake_keys {
+            return true;
+        }
         #[cfg(page)]
         let has = {
             let popup = self.popup.as_ref().and_then(|popup| popup.page.as_ref());
