@@ -342,34 +342,42 @@ fn key_action(
 }
 
 /// The chords as the user has them: `settings.keybindings` over the defaults for
-/// `settings.paneModifier`, plus Ctrl+PageDown/PageUp between tabs and the menu key, which no
-/// setting moves.
-/// `secondary` is Cmd on macOS and Ctrl elsewhere.
+/// `settings.paneModifier`, plus the ones no setting moves
+/// ([`trunkr_core::keybindings::fixed_chords`]; the way back is `workspace::apply`'s) and the menu
+/// key. `secondary` is Cmd on macOS and Ctrl elsewhere.
 fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     use pane::{Copy, Paste};
-    use trunkr_core::keybindings::Action as A;
+    use trunkr_core::keybindings::{Action as A, Fixed};
     use workspace::{NextTab, OpenPaneMenu, PrevTab};
     let ws = Some("Workspace");
     let term = Some("Terminal");
     let mac = cfg!(target_os = "macos");
     let bindings = resolved_bindings(config);
     let mut keys = vec![
-        KeyBinding::new("ctrl-pagedown", NextTab, ws),
-        KeyBinding::new("ctrl-pageup", PrevTab, ws),
         KeyBinding::new("menu", OpenPaneMenu, ws),
-        KeyBinding::new("shift-f10", OpenPaneMenu, ws),
         // Paste into Home's search: Ctrl+V, and the terminal's Ctrl+Shift+V.
         KeyBinding::new("secondary-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
         KeyBinding::new("ctrl-shift-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
     ];
+    for (chord, does) in trunkr_core::keybindings::fixed_chords(mac) {
+        let Some(k) = trunkr_core::keybindings::keystroke_of(chord, cfg!(windows)) else {
+            continue;
+        };
+        keys.extend(match does {
+            Fixed::PrevTab => Some(KeyBinding::new(&k, PrevTab, ws)),
+            Fixed::NextTab => Some(KeyBinding::new(&k, NextTab, ws)),
+            Fixed::PaneMenu => Some(KeyBinding::new(&k, OpenPaneMenu, ws)),
+            Fixed::Copy => Some(KeyBinding::new(&k, Copy, term)),
+            Fixed::WayBack => None,
+        });
+    }
     if mac {
         // The Edit menu's copy and paste on macOS, which no chord setting moves (#869).
         keys.push(KeyBinding::new("cmd-c", Copy, term));
         keys.push(KeyBinding::new("cmd-v", Paste, term));
     } else {
-        // Ctrl+Insert copies and Shift+Insert pastes, as in a text field; on Linux too, with the
+        // Shift+Insert pastes, as Ctrl+Insert copies and as in a text field; on Linux too, with the
         // clipboard (not the primary selection xterm's Shift+Insert pastes).
-        keys.push(KeyBinding::new("ctrl-insert", Copy, term));
         keys.push(KeyBinding::new("shift-insert", Paste, term));
         // Ctrl+V pastes too, as dictation apps send it (#1204), unless the user gave it an action:
         // gpui would prefer this deeper Terminal binding over a Workspace one.

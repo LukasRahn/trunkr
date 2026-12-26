@@ -354,8 +354,59 @@ pub fn sanitize_overrides(raw: &Value) -> Option<Map<String, Value>> {
     (!kept.is_empty()).then_some(kept)
 }
 
-/// The way back to Graphite (#815): fixed, so a theme that cannot be read can always be left. No
-/// action has it: [`record_verdict`] refuses it, and a binding saved on it is dropped.
+/// What a fixed chord does ([`fixed_chords`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fixed {
+    PrevTab,
+    NextTab,
+    PaneMenu,
+    Copy,
+    WayBack,
+}
+
+impl Fixed {
+    /// What it always does, for the recorder that refuses it.
+    pub fn does(self) -> &'static str {
+        match self {
+            Fixed::PrevTab => "goes to the previous tab",
+            Fixed::NextTab => "goes to the next tab",
+            Fixed::PaneMenu => "opens the pane's menu",
+            Fixed::Copy => "copies in a terminal",
+            Fixed::WayBack => "goes back to the Graphite theme",
+        }
+    }
+
+    /// Its name in Settings, where no action does the same.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Fixed::PaneMenu => Some("Menu of the pane"),
+            Fixed::WayBack => Some("Back to the Graphite theme"),
+            Fixed::PrevTab | Fixed::NextTab | Fixed::Copy => None,
+        }
+    }
+}
+
+/// The chords no setting moves, and what each does. No action has one: [`record_verdict`] refuses
+/// it, and a binding saved on it is dropped.
+pub fn fixed_chords(mac: bool) -> Vec<(&'static str, Fixed)> {
+    let mut fixed = vec![
+        ("Ctrl+PageUp", Fixed::PrevTab),
+        ("Ctrl+PageDown", Fixed::NextTab),
+        ("Shift+F10", Fixed::PaneMenu),
+        (way_back_chord(mac), Fixed::WayBack),
+    ];
+    if !mac {
+        fixed.push(("Ctrl+Insert", Fixed::Copy));
+    }
+    fixed
+}
+
+/// What `chord` always does, if it is a fixed one.
+fn fixed(chord: &str, mac: bool) -> Option<Fixed> {
+    fixed_chords(mac).into_iter().find(|(fixed, _)| *fixed == chord).map(|(_, does)| does)
+}
+
+/// The way back to Graphite (#815): fixed, so a theme that cannot be read can always be left.
 pub fn way_back_chord(mac: bool) -> &'static str {
     if mac { "Shift+Cmd+R" } else { "Ctrl+Shift+R" }
 }
@@ -408,8 +459,8 @@ pub fn resolve_bindings(
     let mut overridden = [false; N];
     for d in &ACTIONS {
         let Some(chord) = clean.get(d.id) else { continue };
-        // One saved on the way back (by hand, or before #815) is dropped: it stays the way back.
-        if chord.as_str() == Some(way_back_chord(mac)) {
+        // One saved on a fixed chord (by hand, a sync, or before that was one) is dropped.
+        if chord.as_str().is_some_and(|chord| fixed(chord, mac).is_some()) {
             continue;
         }
         let i = d.action as usize;
@@ -479,8 +530,8 @@ pub enum Refusal {
     System,
     /// Zoom cannot be changed.
     Zoom,
-    /// The way back to Graphite (#815) cannot be changed.
-    WayBack,
+    /// It always does this ([`fixed_chords`]).
+    Fixed(Fixed),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,8 +567,8 @@ pub fn record_verdict(
     if reserved.contains(&chord) {
         return Verdict::Refuse(Refusal::System);
     }
-    if chord == way_back_chord(mac) {
-        return Verdict::Refuse(Refusal::WayBack);
+    if let Some(does) = fixed(chord, mac) {
+        return Verdict::Refuse(Refusal::Fixed(does));
     }
     // Zoom is the platform's primary modifier with one of `zoom_intent`'s keys, Shift ignored as
     // the primary-modifier test ignores it: a US layout's zoom-in arrives as Ctrl+Shift+=. Left
@@ -1182,28 +1233,31 @@ mod tests {
         assert_eq!(verdict("Shift+Cmd+0", &mac(), MAC), zoom);
     }
 
-    /// #815: no preset puts an action on the way back, no row can record it, and a binding saved
+    /// #815: no preset puts an action on a fixed chord, no row can record one, and a binding saved
     /// on it is dropped when the bindings are read.
     #[test]
-    fn the_way_back_is_free_in_every_preset_and_cannot_be_taken() {
-        for mac in [false, true] {
-            let back = way_back_chord(mac);
+    fn a_fixed_chord_is_free_in_every_preset_and_cannot_be_taken() {
+        for (mac, chord, does) in [false, true]
+            .into_iter()
+            .flat_map(|mac| fixed_chords(mac).into_iter().map(move |(c, d)| (mac, c, d)))
+        {
             for pane in [PaneModifier::Alt, PaneModifier::CtrlShift, PaneModifier::Cmd] {
                 for global in [false, true] {
                     let taken = default_bindings(mac, global, pane);
-                    assert!(!taken.iter().flatten().any(|c| c == back), "{mac} {pane:?} {global}");
+                    assert!(!taken.iter().flatten().any(|c| c == chord), "{mac} {pane:?} {chord}");
                 }
             }
             let pane = default_pane_modifier(mac);
             let fresh = resolve_bindings(mac, true, pane, None);
-            let refused = Verdict::Refuse(Refusal::WayBack);
-            assert_eq!(record_verdict(back, Action::Find, &fresh, mac), refused, "{mac}");
-            let saved = json!({"find": back});
+            let refused = Verdict::Refuse(Refusal::Fixed(does));
+            assert_eq!(record_verdict(chord, Action::Find, &fresh, mac), refused, "{chord}");
+            let saved = json!({"find": chord});
             let read = resolve_bindings(mac, true, pane, Some(&saved));
-            assert_eq!(read.action(back), None, "{mac}");
+            assert_eq!(read.action(chord), None, "{chord}");
             assert_eq!(read.chord(Action::Find), fresh.chord(Action::Find), "the default stays");
             assert!(!read.is_override(Action::Find));
         }
+        assert!(fixed_chords(false).iter().any(|(chord, _)| *chord == way_back_chord(false)));
     }
 
     #[test]

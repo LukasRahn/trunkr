@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::keybindings::{
     Action as KeyAction, Group, PaneModifier, Refusal, ResolvedBindings, Verdict, Warning,
-    actions_for, chord_from_key, chord_tokens, default_pane_modifier, pane_modifier_options,
-    record_verdict, reset_binding, set_binding,
+    actions_for, chord_from_key, chord_tokens, default_pane_modifier, fixed_chords,
+    pane_modifier_options, record_verdict, reset_binding, set_binding,
 };
 use trunkr_core::settings_index::row_of;
 use trunkr_ui::{
@@ -66,23 +66,14 @@ impl SettingsPanel {
         for (title, group) in [("Panes", Group::Pane), ("App", Group::App)] {
             let actions =
                 actions_for(MAC, crate::global_key::SUPPORTED).filter(|def| def.group == group);
-            let mut rows: Vec<AnyElement> = actions
+            let rows = actions
                 .map(|def| spot(def.id, self.key_row(def.action, &bindings, t, cx)))
                 .collect();
-            if group == Group::App {
-                let way_back = trunkr_core::keybindings::way_back_chord(MAC);
-                let tabs = ["Ctrl+PageUp", "Ctrl+PageDown"];
-                let menu = "Or the menu key. It cannot be changed.";
-                let fixed = "It cannot be changed.";
-                let any = "Works from any theme. It cannot be changed.";
-                rows.extend([
-                    fixed_row("Previous and next tab", &tabs, fixed, t),
-                    fixed_row("Menu of the pane", &["Shift+F10"], menu, t),
-                    fixed_row("Back to the Graphite theme", &[way_back], any, t),
-                ]);
-            }
             page = page.child(heading(title, false, t)).child(card(rows, t));
         }
+        let fixed = fixed_chords(MAC).into_iter();
+        let rows = fixed.filter_map(|(chord, does)| Some(fixed_row(does.name()?, chord, t)));
+        page = page.child(heading("Fixed", false, t)).child(card(rows.collect(), t));
         let foot = div().flex().items_center().gap(px(tokens::SPACE_SM)).mt(px(tokens::SPACE_LG));
         let button = |id: &'static str, label: &'static str| {
             Button::new(id, label).size(Size::Compact).variant(ButtonVariant::Ghost)
@@ -312,19 +303,13 @@ fn pane_modifier_id(m: PaneModifier) -> &'static str {
     }
 }
 
-/// A shortcut no setting moves, at the end of the list: its caps are never clicked.
-fn fixed_row(
-    name: &'static str,
-    chords: &[&str],
-    tip: &'static str,
-    t: &ChromeTheme,
-) -> AnyElement {
-    let caps = div().id(name).flex().gap(px(tokens::SPACE_LG)).px(px(tokens::SPACE_SM));
-    let caps = caps.children(chords.iter().map(|chord| key_caps(chord, false, t)));
+/// A shortcut no setting moves: plain words instead of caps, as nothing here can be clicked.
+fn fixed_row(name: &'static str, chord: &'static str, t: &ChromeTheme) -> AnyElement {
+    let keys = div().px(px(tokens::SPACE_SM)).text_size(px(tokens::UI_FONT_SM));
     key_line(t)
         .debug_selector(move || format!("set-key-{name}"))
         .child(div().flex_1().child(name))
-        .child(Tip::new((name, 0usize), tip, caps))
+        .child(keys.text_color(hsla(t.text_dim)).child(chord))
         .child(back_slot())
         .into_any_element()
 }
@@ -365,7 +350,7 @@ fn refusal_text(why: Refusal, chord: &str) -> String {
         Refusal::NeedsModifier => "Needs a modifier (Ctrl or Alt), or an F-key.".into(),
         Refusal::System => format!("{chord} belongs to the system; Trunkr never sees it."),
         Refusal::Zoom => format!("{chord} is zoom, which cannot be changed."),
-        Refusal::WayBack => format!("{chord} always goes back to the Graphite theme."),
+        Refusal::Fixed(does) => format!("{chord} always {}.", does.does()),
     }
 }
 
