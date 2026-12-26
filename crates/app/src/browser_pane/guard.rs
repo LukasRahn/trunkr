@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_channel::{Receiver, Sender};
 use trunkr_core::browser_pane::{
-    LoadError, Move, NewWindow, Zone, frame_allowed, host_of, near_origin, new_window,
+    LoadError, Move, NewWindow, Zone, frame_allowed, host_of, is_here, near_origin, new_window,
     request_allowed, top_move,
 };
 use trunkr_core::page_asks::{Answer, Ask, AskId};
@@ -304,6 +304,10 @@ pub struct Guard {
     has_shown: Cell<bool>,
     /// The page of the last load that began is not there yet.
     coming: Cell<bool>,
+    /// The page shown has let a frame go to a site that is not on this computer.
+    frames_others: Cell<bool>,
+    /// The load under way leads back or forward, in WebKit ([`Guard::goes_back`]).
+    back: Cell<bool>,
     /// The page shown has started a file without a click ([`Guard::one_more_file`]).
     gave_file: Cell<bool>,
     /// It is closed, and there for its downloads alone ([`Loads::outlive`]).
@@ -328,6 +332,8 @@ impl Guard {
             blank: Cell::new(false),
             has_shown: Cell::new(false),
             coming: Cell::new(false),
+            frames_others: Cell::new(false),
+            back: Cell::new(false),
             gave_file: Cell::new(false),
             retired: Cell::new(false),
             popup: RefCell::default(),
@@ -354,6 +360,8 @@ impl Guard {
             blank: Cell::new(true),
             has_shown: Cell::new(false),
             coming: Cell::new(false),
+            frames_others: Cell::new(false),
+            back: Cell::new(false),
             gave_file: Cell::new(false),
             retired: Cell::new(false),
             popup: self.popup.clone(),
@@ -464,14 +472,31 @@ impl Guard {
 
     /// Whether a frame inside the page may go to `to`. Refused without a word: no user asked.
     pub fn frame(&self, to: &str) -> bool {
-        frame_allowed(self.zone.get(), &self.page.borrow(), to)
+        let may = frame_allowed(self.zone.get(), &self.page.borrow(), to);
+        if may && !is_here(to) && !to.starts_with("about:") {
+            self.frames_others.set(true);
+        }
+        may
+    }
+
+    /// The top frame is about to go back or forward. WebKit may show that page as it was left, its
+    /// frames too, and asks for none of them again: what is in them is not known then.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn goes_back(&self) {
+        self.back.set(true);
+    }
+
+    /// Whether the page shown has something of a site in it that is not on this computer.
+    pub fn frames_others(&self) -> bool {
+        self.frames_others.get()
     }
 
     /// Whether a move of some frame may go on, where the engine does not say which: by either
     /// rule. The top frame is judged by [`Guard::top`] once its load starts.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn any_frame(&self, to: &str, redirect: Redirect) -> bool {
-        self.judge(to, redirect).0 == Move::Go || self.frame(to)
+        // The frame first: it may be one either way.
+        self.frame(to) || self.judge(to, redirect).0 == Move::Go
     }
 
     /// Whether `to` may be asked for anything that is no document, by the page or frame `owner`,
@@ -612,6 +637,7 @@ impl Guard {
         *self.page.borrow_mut() = self.under_way.borrow().clone();
         self.gave_file.set(false);
         self.coming.set(false);
+        self.frames_others.set(self.back.take());
         if shows {
             self.has_shown.set(!self.blank.get());
             self.send(PageEvent::Commit);
@@ -930,6 +956,31 @@ mod tests {
         assert!(!guard.is_file());
         guard.ask("http://127.0.0.1:4123/", Zone::File { port: 4123, token: 7 });
         assert!(guard.is_file());
+    }
+
+    /// What a page of this computer has of other sites in it is known until the next page, and a
+    /// load asks for its own page until that is there.
+    #[test]
+    fn a_page_is_known_for_the_sites_it_frames() {
+        let (guard, _events) = guard();
+        guard.ask("http://localhost:5173/", Zone::Web);
+        assert!(guard.top("http://localhost:5173/", Redirect::No, false));
+        guard.started();
+        assert!(guard.is_coming());
+        guard.committed(true);
+        assert!(!guard.is_coming());
+        for own in ["about:srcdoc", "http://127.0.0.1:3000/"] {
+            assert!(guard.frame(own) && !guard.frames_others(), "{own}");
+        }
+        for (other, says) in [("https://mail.example/", true), ("http://192.168.1.1/", false)] {
+            assert!(if says { guard.frame(other) } else { guard.any_frame(other, Redirect::No) });
+            assert!(guard.frames_others(), "{other}");
+            guard.committed(true);
+            assert!(!guard.frames_others(), "another page");
+        }
+        guard.goes_back();
+        guard.committed(true);
+        assert!(guard.frames_others(), "it may have come with its frames");
     }
 
     /// A page that is only there for its downloads does nothing more.

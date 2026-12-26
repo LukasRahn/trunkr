@@ -567,6 +567,11 @@ impl Page {
         self.guard.loads_go_to(loads);
     }
 
+    /// Whether it has something of a site in it that is not on this computer.
+    pub fn frames_others(&self) -> bool {
+        self.guard.frames_others()
+    }
+
     /// The address of the page shown, by what came: a script never changes its host.
     pub fn committed(&self) -> String {
         self.guard.page()
@@ -919,6 +924,9 @@ fn decide(
     }
     let redirect = if action.is_redirect() { Redirect::Yes } else { Redirect::No };
     notes.clicked.set(wish.clicked);
+    if action.navigation_type() == NavigationType::BackForward {
+        guard.goes_back();
+    }
     let link = action.navigation_type() == NavigationType::LinkClicked;
     if link && wish.clicked && wish.background && redirect == Redirect::No {
         decision.ignore();

@@ -330,6 +330,11 @@ impl Page {
         self.guard().loads_go_to(loads);
     }
 
+    /// Whether it has something of a site in it that is not on this computer.
+    pub fn frames_others(&self) -> bool {
+        self.guard().frames_others()
+    }
+
     /// The address of the page shown, by what came: a script never changes its host.
     pub fn committed(&self) -> String {
         self.guard().page()
@@ -1107,6 +1112,9 @@ define_class!(
                     None => true,
                     Some(_) if to.is_empty() => false,
                     Some(frame) if unsafe { frame.isMainFrame() } => {
+                        if kind == WKNavigationType::BackForward {
+                            guard.goes_back();
+                        }
                         guard.top(&to, redirect, clicked)
                     }
                     Some(_) => guard.frame(&to),
