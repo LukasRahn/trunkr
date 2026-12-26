@@ -82,11 +82,56 @@ pub fn what_runs(agents: usize, terminals: usize) -> Option<String> {
     (!all.is_empty()).then(|| all.join(" and "))
 }
 
-/// What "Close tab?" says of a tab that runs something: its whole name and what ends; `None` when
-/// nothing runs there and it simply closes.
-pub fn close_tab_question(title: &str, agents: usize, terminals: usize) -> Option<String> {
-    let what = what_runs(agents, terminals)?;
-    Some(format!("Closing \u{201c}{title}\u{201d} ends {what}."))
+/// What closing a tab or a pane ends that does not come back with it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Ends {
+    /// Agents at work.
+    pub working: usize,
+    /// Agents that wait for the user.
+    pub waiting: usize,
+    /// Agents at rest whose conversation would not come back.
+    pub open: usize,
+    /// Programs in a shell.
+    pub commands: usize,
+    /// Connections to a server.
+    pub servers: usize,
+    /// Terminals nobody can look into (WSL's).
+    pub unknown: usize,
+}
+
+impl Ends {
+    /// One short sentence for each; `None` when nothing is lost.
+    pub fn said(self) -> Option<String> {
+        let each = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(one.to_owned()),
+            n => Some(format!("{n} {many}")),
+        };
+        let lines = [
+            each(
+                self.working,
+                "An agent in it is still working.",
+                "agents in it are still working.",
+            ),
+            each(self.waiting, "An agent in it waits for you.", "agents in it wait for you."),
+            each(self.open, "An agent in it is still open.", "agents in it are still open."),
+            each(
+                self.commands,
+                "A command in it is still running.",
+                "commands in it are still running.",
+            ),
+            each(self.servers, "Its connection to the server ends.", "connections to servers end."),
+            (self.unknown > 0).then(|| "What still runs in it ends.".to_owned()),
+        ];
+        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        (!lines.is_empty()).then(|| lines.join(" "))
+    }
+}
+
+/// What is asked before the user closes `what` ("tab", "pane"), called `name`, that ends something:
+/// a short title, and its whole name over what is lost; `None` when nothing is and it simply closes.
+pub fn close_question(what: &str, name: &str, ends: Ends) -> Option<(String, String)> {
+    Some((format!("Close {what}?"), format!("\u{201c}{name}\u{201d}\n{}", ends.said()?)))
 }
 
 /// "2 terminals will end."; `None` for none.
@@ -115,7 +160,7 @@ pub fn unsaved_line(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChoiceKind, ChoiceSpec, UnsafeDialog, check_safe_defaults, close_tab_question,
+        ChoiceKind, ChoiceSpec, Ends, UnsafeDialog, check_safe_defaults, close_question,
         enter_target, quit_question,
     };
 
@@ -146,12 +191,15 @@ mod tests {
     }
 
     #[test]
-    fn closing_asks_only_while_something_runs() {
-        assert_eq!(close_tab_question("Web", 0, 0), None);
-        let asked = |agents, terminals| close_tab_question("Web", agents, terminals).unwrap();
-        assert_eq!(asked(1, 0), "Closing \u{201c}Web\u{201d} ends 1 agent.");
-        assert_eq!(asked(0, 3), "Closing \u{201c}Web\u{201d} ends 3 terminals.");
-        assert_eq!(asked(2, 1), "Closing \u{201c}Web\u{201d} ends 2 agents and 1 terminal.");
+    fn closing_asks_only_where_something_is_lost() {
+        assert_eq!(close_question("tab", "Web", Ends::default()), None);
+        let asked = |ends| close_question("tab", "Web", ends).unwrap();
+        let one = Ends { working: 1, ..Ends::default() };
+        let body = "\u{201c}Web\u{201d}\nAn agent in it is still working.";
+        assert_eq!(asked(one), ("Close tab?".to_owned(), body.to_owned()));
+        let more = Ends { working: 2, commands: 1, ..Ends::default() };
+        let body = "2 agents in it are still working. A command in it is still running.";
+        assert_eq!(asked(more).1.lines().last(), Some(body));
         assert_eq!(quit_question(0, &[]), None);
         assert_eq!(quit_question(1, &[]).as_deref(), Some("1 terminal will end."));
         assert_eq!(quit_question(2, &[]).as_deref(), Some("2 terminals will end."));

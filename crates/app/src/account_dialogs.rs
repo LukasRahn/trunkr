@@ -1095,7 +1095,7 @@ pub(crate) fn remove_provider(
     let name = provider_name(provider).unwrap_or(provider);
     let title = format!("Remove {name}?");
     let body = format!("You can no longer sign in with {name}.");
-    trunkr_ui::confirm(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
+    trunkr_ui::agree(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
         if !yes {
             return done(cx);
         }

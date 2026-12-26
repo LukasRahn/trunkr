@@ -45,7 +45,7 @@ use trunkr_git::remote::{SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
-    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, confirm, cut_text,
+    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text,
     flash_at, flash_by, flash_refused, hsla, mono_ms, motion, tabbing_in,
 };
 
@@ -1100,7 +1100,7 @@ impl GitPanel {
         }
         let (this, at) = (cx.weak_entity(), at.clone());
         let title = "An agent is working here";
-        confirm(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
+        agree(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
                     if this.still_at(&at, window, cx) {

@@ -27,8 +27,8 @@ use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed,
-    Problem, Select, SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash,
-    flash_refused, hsla, open_dialog, pressable,
+    Problem, Select, SelectEvent, Size, Tip, agree, chrome, cut_text, flash, flash_refused, hsla,
+    open_dialog, pressable,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -265,7 +265,7 @@ fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuIte
         }
     }
     items.push(MenuItem::Separator);
-    items.push(MenuItem::item("Remove\u{2026}", on(AgentsPage::remove)).danger());
+    items.push(MenuItem::item("Remove\u{2026}", on(AgentsPage::remove)));
     items
 }
 
@@ -579,7 +579,7 @@ impl AgentsPage {
             }
             false => "Its key is deleted.".into(),
         };
-        confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
+        agree(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
             if remove {
                 crate::config::update(cx, |config| without_account(config, agent, &id));
             }
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     /// An account's ⋯ fits its account: the own login has only the switch, an API key no login and
-    /// no folder; Remove… comes last and red. The rows are built, never run.
+    /// no folder; Remove… comes last. The rows are built, never run.
     #[test]
     fn an_account_menu_fits_its_account() {
         let page = WeakEntity::new_invalid();
@@ -1044,10 +1044,10 @@ mod tests {
         let used = "✓Use when another is full";
         assert_eq!(
             rows(work.clone()),
-            [used, "-Move up", "Move down", "Sign in again", "Open its folder", "!Remove\u{2026}"]
+            [used, "-Move up", "Move down", "Sign in again", "Open its folder", "Remove\u{2026}"]
         );
         let new = Account { signed_out: true, ends: (true, true), ..work.clone() };
-        assert_eq!(rows(new), [used, "Open its folder", "!Remove\u{2026}"]);
+        assert_eq!(rows(new), [used, "Open its folder", "Remove\u{2026}"]);
         let claude = Account { def: def("claude"), ends: (false, true), ..work.clone() };
         let plugins = "Copy plugins\u{2026}";
         assert_eq!(
@@ -1059,11 +1059,11 @@ mod tests {
                 "Sign in again",
                 "Open its folder",
                 plugins,
-                "!Remove\u{2026}"
+                "Remove\u{2026}"
             ]
         );
         let key = Account { login: false, used: false, ends: (true, true), ..claude };
-        assert_eq!(rows(key), ["Use when another is full", "!Remove\u{2026}"]);
+        assert_eq!(rows(key), ["Use when another is full", "Remove\u{2026}"]);
         assert_eq!(rows(Account { id: None, ..work }), [used]);
     }
 

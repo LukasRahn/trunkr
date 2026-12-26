@@ -20,15 +20,13 @@ use trunkr_core::ssh_form::parse_port;
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
-    Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, confirm, cut_text, hsla,
-    open_dropdown, pressable,
+    Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, confirm, cut_text,
+    hsla, open_dropdown, pressable,
 };
 
 use super::{Cat, card, icheck, more, page_failed, section};
 use crate::port_forward::picture::{self, Picture, status_colour, status_text};
-use crate::port_forward::{
-    OpenPortForwards, PortForwards, PortForwardsMenu, Status, forwards, id_of,
-};
+use crate::port_forward::{OpenPortForwards, PortForwards, Status, forwards, id_of};
 use crate::workspace::Workspace;
 
 /// The section, as its heading and a message name it, and where it starts.
@@ -425,7 +423,7 @@ impl ForwardsEditor {
         };
         let me = cx.weak_entity();
         let body = "It stops if it is on, and goes from your other devices with the next sync.";
-        confirm(window, cx, "Delete this forward?", body, "Delete", "Cancel", move |yes, _, cx| {
+        agree(window, cx, "Delete this forward?", body, "Delete", "Cancel", move |yes, _, cx| {
             if !yes {
                 return;
             }
@@ -945,14 +943,13 @@ pub(super) fn render_section(
     ]
 }
 
-/// The quick menu (#393): every forward, ✓ while it is on, and a click switches it; on the right
-/// where it goes, or its state with a dot while it is neither on nor off. Then a new one and the
-/// editor, both in Settings.
+/// Every forward (#393), ✓ while it is on, and a click switches it; on the right where it goes, or
+/// its state with a dot while it is neither on nor off. Then the editor in Settings.
 fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
     let t = *chrome(cx);
     let profiles = crate::config::list(cx, "sshProfiles");
     let list = forwards(cx);
-    let mut items = vec![MenuItem::Caption("Port forwards".into())];
+    let mut items = Vec::new();
     for raw in &list {
         let id = id_of(raw).unwrap_or_default().to_owned();
         let status = cx.try_global::<PortForwards>().map_or(Status::Off, |p| p.status(&id));
@@ -980,22 +977,6 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
         });
     }
     items.push(MenuItem::Separator);
-    // The kinds beside the row (#674), what each does on hover: the pick opens the new forward
-    // in Settings.
-    let to = ws.clone();
-    let pick = move |kind: Kind, window: &mut Window, cx: &mut App| {
-        let _ = to.update(cx, |ws, cx| ws.new_forward(kind, window, cx));
-    };
-    let kinds = Kind::ALL.into_iter().map(|k| {
-        let pick = pick.clone();
-        MenuItem::item(k.label(), move |window, cx| pick(k, window, cx)).tip(k.about())
-    });
-    let full = list.len() >= pf::MAX_FORWARDS;
-    items.push(if full {
-        MenuItem::item("New forward", |_, _| {}).disabled().tip(pf::full_text())
-    } else {
-        MenuItem::submenu("New forward", kinds.collect())
-    });
     items.push(MenuItem::item("Edit forwards\u{2026}", move |window, cx| {
         let _ = ws.update(cx, |ws, cx| ws.open_forwards_page(window, cx));
     }));
@@ -1070,43 +1051,16 @@ impl Workspace {
         }
     }
 
-    /// "New forward" of the title bar's menu: the editor in Settings with a new forward of
-    /// `kind`. One not added yet is shown instead of a second one, and becomes that kind.
-    fn new_forward(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_forwards_page(window, cx);
-        if let Some(editor) = self.forwards_editor(cx) {
-            editor.update(cx, |e, cx| {
-                if e.focus_new(window, cx) {
-                    // The kind asked for is no edit: one not typed into stays so (#894).
-                    let clean = e.draft.as_ref().is_some_and(|d| !d.edited(cx));
-                    e.set_kind(kind, cx);
-                    if let Some(d) = e.draft.as_mut().filter(|_| clean) {
-                        d.opened = d.to_json(cx);
-                    }
-                } else {
-                    e.start_new(kind, window, cx);
-                }
-            });
+    /// "Port forwards" in the title bar's tools: the forwards beside the row, or the editor while
+    /// there is none.
+    pub(crate) fn forwards_item(&self, cx: &mut Context<Self>) -> MenuItem {
+        let (ws, name) = (cx.weak_entity(), "Port forwards");
+        if !forwards(cx).is_empty() {
+            return MenuItem::submenu(name, quick_menu(ws, cx));
         }
-    }
-
-    /// "Port forwards" in the title bar's tools: the quick menu at the pointer, or the editor at
-    /// once while there is no forward.
-    pub(crate) fn port_forwards_menu(
-        &mut self,
-        _: &PortForwardsMenu,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !Flags::this_build().port_forwards {
-            return;
-        }
-        if forwards(cx).is_empty() {
-            return self.open_forwards_page(window, cx);
-        }
-        let items = quick_menu(cx.entity().downgrade(), cx);
-        let at = window.mouse_position();
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
+        MenuItem::item(name, move |window, cx| {
+            let _ = ws.update(cx, |ws, cx| ws.open_forwards_page(window, cx));
+        })
     }
 
     /// The port forwards' editor, while Settings is open and its page was shown.
@@ -1272,14 +1226,13 @@ mod tests {
         click_forwards(cx);
         assert!(menu_open(cx), "no menu");
         assert_eq!(settings_page(&view, cx), None, "Settings opened over the menu");
-        // Row 0 is the caption; the forwards follow in the list's order.
-        assert!(cx.debug_bounds("menu-check-1").is_some(), "no ✓ on the forward that is on");
-        assert!(cx.debug_bounds("menu-check-2").is_none(), "a ✓ on the one that is off");
-        assert!(cx.debug_bounds("menu-row-2").is_some(), "the second forward is not listed");
-        click("menu-row-1", cx);
+        assert!(cx.debug_bounds("submenu-check-0").is_some(), "no ✓ on the forward that is on");
+        assert!(cx.debug_bounds("submenu-check-1").is_none(), "a ✓ on the one that is off");
+        assert!(cx.debug_bounds("submenu-row-1").is_some(), "the second forward is not listed");
+        click("submenu-row-0", cx);
         assert_eq!(status("a1", cx), Status::Off, "the click did not switch it off");
         click_forwards(cx);
-        click("menu-row-2", cx);
+        click("submenu-row-1", cx);
         let refused = Status::Failed("Its server's address is not valid".into());
         assert_eq!(status("b2", cx), refused, "the click did not switch it on");
     }
@@ -1313,7 +1266,7 @@ mod tests {
         // Off, it says where it goes, with no dot.
         cx.update(|_, cx| PortForwards::switch_off("b2", cx));
         let items = cx.update(|_, cx| quick_menu(view.downgrade(), cx));
-        let MenuItem::Item { right, dot, .. } = &items[2] else { panic!("not a row") };
+        let MenuItem::Item { right, dot, .. } = &items[1] else { panic!("not a row") };
         assert_eq!((right.as_deref(), dot.is_some()), (Some("SOCKS 1080"), false));
     }
 
@@ -1329,8 +1282,7 @@ mod tests {
         assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
     }
 
-    /// #393: "Edit forwards…" and "New forward" open the editor in Settings, in the main window;
-    /// "New forward" lists its kinds beside the row (#674), and the pick is open there.
+    /// #393: "Edit forwards…" opens the editor in Settings, in the main window.
     #[gpui::test]
     fn the_menu_opens_the_editor_in_settings_not_a_window(cx: &mut TestAppContext) {
         if !Flags::this_build().port_forwards {
@@ -1339,27 +1291,10 @@ mod tests {
         let (view, cx) = main_on(two(), cx);
         let windows = cx.update(|_, cx| cx.windows().len());
         click_forwards(cx);
-        // Caption, two forwards, the separator: New forward is row 4, Edit forwards… row 5.
-        click("menu-row-5", cx);
+        // Two forwards, the separator, Edit forwards….
+        click("submenu-row-3", cx);
         assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
         assert!(!menu_open(cx));
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| {
-                ws.open.settings = None;
-                window.focus(&ws.focus, cx);
-                cx.notify();
-            })
-        });
-        click_forwards(cx);
-        click("menu-row-4", cx);
-        assert_eq!(settings_page(&view, cx), None, "Settings opened before a kind was picked");
-        // Local, Remote, SOCKS.
-        click("submenu-row-1", cx);
-        assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
-        assert!(!menu_open(cx), "a second question for the kind");
-        let editor = cx.update(|_, cx| view.read(cx).forwards_editor(cx)).expect("the editor");
-        let new = cx.update(|_, cx| editor.read(cx).draft.as_ref().map(|d| (d.kind, d.id.clone())));
-        assert_eq!(new, Some((Kind::Remote, None)), "the picked kind is not open as a new forward");
         assert_eq!(cx.update(|_, cx| cx.windows().len()), windows, "a window of its own opened");
     }
 
@@ -1809,18 +1744,6 @@ mod tests {
         assert!(picked, "no server picked");
         cx.update(|window, cx| win.update(cx, |w, cx| w.pick("a1".into(), window, cx)));
         assert_eq!(open_and_asked(&win, cx), (Some("a1".into()), false), "a picked server asks");
-        if !Flags::this_build().port_forwards {
-            return;
-        }
-        for kind in [Kind::Remote, Kind::Socks] {
-            cx.update(|window, cx| view.update(cx, |ws, cx| ws.new_forward(kind, window, cx)));
-            draw(cx);
-        }
-        let win = cx.update(|_, cx| view.read(cx).forwards_editor(cx)).expect("the editor");
-        let kind = cx.update(|_, cx| win.read(cx).draft.as_ref().map(|d| (d.kind, d.id.clone())));
-        assert_eq!(kind, Some((Kind::Socks, None)));
-        cx.update(|window, cx| win.update(cx, |w, cx| w.pick("b2".into(), window, cx)));
-        assert_eq!(open_and_asked(&win, cx), (Some("b2".into()), false), "a picked kind asks");
     }
 
     /// A forward whose server is gone shows it as missing and keeps it on save.
@@ -1930,32 +1853,6 @@ mod tests {
         let [menu, more] = menu_of("pf-more", cx);
         assert!(near(menu.right(), more.right()), "not on the ⋯'s right edge: {menu:?}");
         assert!(near(menu.top(), more.bottom() + px(4.0)), "not just below it: {menu:?}");
-    }
-
-    /// #674: a kind picked in the title bar's menu while a new forward is not added yet makes
-    /// that one the picked kind: no second new forward, and the pick is not thrown away.
-    #[gpui::test]
-    fn a_kind_picked_over_an_unsaved_forward_changes_it(cx: &mut TestAppContext) {
-        if !Flags::this_build().port_forwards {
-            return;
-        }
-        let (view, cx) = main_on(two(), cx);
-        // The new forward's kind, its id and its name field after a pick of `kind`.
-        let mut pick = |kind: Kind| {
-            cx.update(|window, cx| view.update(cx, |ws, cx| ws.new_forward(kind, window, cx)));
-            draw(cx);
-            let editor = cx.update(|_, cx| view.read(cx).forwards_editor(cx)).expect("the editor");
-            cx.update(|_, cx| {
-                let d = editor.read(cx).draft.as_ref().expect("a new forward");
-                (d.kind, d.id.clone(), d.name.entity_id())
-            })
-        };
-        let (kind, id, first) = pick(Kind::Remote);
-        assert_eq!((kind, id), (Kind::Remote, None));
-        // The same name field: the forward not added yet, with what was typed, not another.
-        let (kind, id, second) = pick(Kind::Socks);
-        assert_eq!((kind, id), (Kind::Socks, None), "the picked kind was thrown away");
-        assert_eq!(second, first, "a second new forward");
     }
 
     /// #674: the title bar's tools hang their menu below the bar, right edges in line: over none of

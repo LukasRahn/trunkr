@@ -146,7 +146,8 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Light, in Graphite's three levels (#1039).
+    /// Light, in Graphite's three levels (#1039). Its accent is Graphite's orange, darker: as it is
+    /// there it has 2.4:1 on `bg`.
     pub const LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xe4e4e3),
         bg_elev: Rgba::hex(0xffffff),
@@ -160,8 +161,8 @@ impl ChromeTheme {
         hover: Rgba::hex(0xdadad9),
         scroll: Rgba::hex(0xc9c9c7),
         scroll_hover: Rgba::hex(0xb0b0ae),
-        accent: Rgba::hex(0xd92a12),
-        accent_contrast: Rgba::hex(0xfff6f1),
+        accent: Rgba::hex(0xe64e10),
+        accent_contrast: Rgba::hex(0x1c1210),
         danger: Rgba::hex(0xa8324f),
         warning: Rgba::hex(0x7e5900),
         added: ADDED_DEEP,
@@ -395,14 +396,24 @@ impl ChromeTheme {
         self.text.with_alpha(0.19)
     }
 
-    /// The primary button under the pointer: towards the text, so its label only gets clearer.
+    /// The primary button under the pointer: away from its label, which only gets clearer.
     pub fn primary_hover(&self) -> Rgba {
-        self.accent.mix(self.text, 0.9)
+        let light = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
+        let apart = |c: Rgba| (light(c) - light(self.accent_contrast)).abs();
+        let away = if apart(self.text) > apart(self.bg_elev) { self.text } else { self.bg_elev };
+        self.accent.mix(away, 0.9)
     }
 
-    /// A delete button under the pointer.
+    /// Under the word on a delete button while the pointer is on it: a trace of its red, as the word
+    /// must still read on it. At rest it has only a line of that round it, in every theme, so it is
+    /// never taken for the main button, which is filled.
     pub fn danger_hover(&self) -> Rgba {
-        self.danger.mix(self.text, 0.9)
+        self.danger.with_alpha(0.06)
+    }
+
+    /// The line round a delete button.
+    pub fn danger_line(&self) -> Rgba {
+        self.danger.with_alpha(0.6)
     }
 
     /// The focus ring, and the frame of what something is dragged over: the text at 57 %, just
@@ -609,7 +620,7 @@ mod tests {
     fn derived_colours_are_mixed_as_named() {
         assert_eq!(G.button().over(G.bg_elev), Rgba::hex(0x33363b));
         assert_eq!(G.primary_hover(), Rgba::hex(0xfd6848));
-        assert_eq!(G.danger_hover(), G.danger.mix(G.text, 0.9));
+        assert_eq!(G.danger_hover(), G.danger.with_alpha(0.06));
         assert_eq!(G.ring(), Rgba::hexa(0xe6e6e6, 0.57));
         assert_eq!(G.selection(), Rgba::hexa(0xe6e6e6, 0.22));
         assert_eq!(G.link(), (G.text, Rgba::hexa(0xe6e6e6, 0.4)));
@@ -674,9 +685,11 @@ mod tests {
                     assert!(read >= 4.5, "{name}: {what} on {on:?} at {read:.2}");
                 }
             }
-            for fill in [t.danger, t.danger_hover()] {
-                let label = ratio(t.accent_contrast, fill);
+            for on in [t.bg, t.ground, t.bg_elev] {
+                let label = ratio(t.danger, t.danger_hover().over(on));
                 assert!(label >= 4.5, "{name}: a delete button's text at {label:.2}");
+                let line = ratio(t.danger_line(), on);
+                assert!(line >= 2.0, "{name}: the line round a delete button at {line:.2}");
             }
         }
     }

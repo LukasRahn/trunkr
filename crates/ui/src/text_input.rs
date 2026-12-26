@@ -1182,8 +1182,6 @@ struct Prepaint {
     aside: Pixels,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
-    /// The caret's row, also while the caret blinks off.
-    caret_row: Bounds<Pixels>,
     scroll: Point<Pixels>,
     widest: Pixels,
     /// Where the text shows: the bounds less the scrollbar's gutter, and less `cut`.
@@ -1445,7 +1443,6 @@ impl Element for TextElement {
             aside: px(if empty { 2.0 } else { 0.0 }),
             selection,
             caret,
-            caret_row,
             scroll,
             widest,
             mask,
@@ -1468,7 +1465,6 @@ impl Element for TextElement {
         let focus = self.input.read(cx).focus.clone();
         if !self.input.read(cx).read_only {
             window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
-            crate::note_typing(&focus, bounds, prepaint.caret_row, window, cx);
         }
         let Some(layout) = prepaint.layout.take() else { return };
         let (origin, line_height, first) = (layout.origin, layout.line_height, prepaint.first);

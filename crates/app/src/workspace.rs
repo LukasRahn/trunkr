@@ -97,7 +97,7 @@ use trunkr_config::repair::Config;
 use trunkr_config::store::Saver;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::dialog::{close_tab_question, quit_question};
+use trunkr_core::dialog::{Ends, close_question, quit_question};
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
@@ -114,11 +114,11 @@ use trunkr_core::timers::{EscPair, EscPress};
 use trunkr_core::tree::{self, Node};
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::{Thread, with_agent_sessions};
+use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
-use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font};
+use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, agree, chrome, confirm, hsla, ui_font};
 
 use crate::config::AppConfig;
 use crate::launch::Launcher;
@@ -284,8 +284,6 @@ pub struct SwitchPaneSsh {
 const GUTTER: f32 = trunkr_core::window_layout::GAP;
 /// A card's corner (`--radius-md`).
 const CARD_RADIUS: f32 = tokens::RADIUS_MD;
-/// How long a first close press waits for the second.
-const CLOSE_ARM: Duration = Duration::from_millis(3000);
 /// How often the session is saved if it changed (`setInterval(persist, 5000)`).
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
 /// The message when the autosave could not write the config: it tries again every tick.
@@ -432,7 +430,8 @@ pub struct Workspace {
     applied: apply::Applied,
     /// The chord HUD.
     hud: chord_hud::HudState,
-    close_arm: CloseArm,
+    /// The conversations of the closed panes that can still come back.
+    closed_talks: HashMap<PaneId, Thread>,
     /// The key that was pressed last is held down, and what comes of it now is only its repeat: a
     /// chord that closes or starts something acts once a press ([`Self::guard_docs`]).
     key_held: bool,
@@ -512,7 +511,7 @@ pub struct Workspace {
     /// The lines waiting for a new pane's Claude to come up.
     briefs: Vec<send::Brief>,
     /// The panes whose handoff (#290) waits for its brief.
-    handoffs: HashSet<PaneId>,
+    handoffs: HashMap<PaneId, handoff::Handoff>,
     /// Esc twice leaves a maximized pane.
     esc: EscPair,
     /// SSH panes' reconnect ladders and exit overlays.
@@ -635,16 +634,6 @@ struct Quit {
     /// The unsaved documents the question up names. The SFTP window stays usable under it: a file
     /// changed there meanwhile is asked about before the quit goes ahead (#856).
     named: Vec<String>,
-}
-
-/// The pane a first close press armed, and which press that was, so an old timer cannot disarm
-/// a newer one.
-#[derive(Default)]
-struct CloseArm {
-    pane: Option<PaneId>,
-    epoch: u64,
-    /// The press took the state's mark away: its room stays free, so the × stays under the pointer.
-    kept: bool,
 }
 
 /// What was known of a tab before something in it closed ([`Workspace::after_close`]).
@@ -879,7 +868,7 @@ impl Workspace {
             font_save: None,
             applied: apply::Applied::of(cx),
             hud: Default::default(),
-            close_arm: CloseArm::default(),
+            closed_talks: HashMap::new(),
             key_held: false,
             boot: Boot::Showing,
             home: {
@@ -918,7 +907,7 @@ impl Workspace {
             jumped: None,
             cat: Default::default(),
             briefs: Vec::new(),
-            handoffs: HashSet::new(),
+            handoffs: HashMap::new(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
             failover: HashMap::new(),
@@ -981,6 +970,7 @@ impl Workspace {
                 this.say(Message::failed("Settings", warning), cx);
             }
             this.look_at_claudes_rules(cx);
+            this.tell_kept_running(cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
         }
@@ -1415,8 +1405,8 @@ impl Workspace {
     }
 
     /// What the autosave writes: the `lastLayout` snapshot and this window's part of `ui`. Each
-    /// local pane's leaf carries the session it remembers: this snapshot is the only tree that
-    /// may. A pane out in a window of its own is in it, back in
+    /// local pane's leaf carries the session it remembers, and what its agent does: this snapshot is
+    /// the only tree that may. A pane out in a window of its own is in it, back in
     /// its tab, as the quit saves it.
     fn session_state(&self) -> (Value, Value) {
         let all = self.tabs_for_save();
@@ -1425,9 +1415,13 @@ impl Workspace {
             let agent = &self.panes.get(&layout::pane_of(leaf)?)?.agent;
             agent.remembered.clone().or_else(|| agent.waits.clone())
         };
+        let left = |leaf: &str| self.panes.get(&layout::pane_of(leaf)?)?.pulse.leaves();
         let with: Vec<session::Tab> = tabs
             .iter()
-            .map(|t| session::Tab { tree: with_agent_sessions(&t.tree, &remembered), ..t.clone() })
+            .map(|t| {
+                let tree = with_left_states(&with_agent_sessions(&t.tree, &remembered), &left);
+                session::Tab { tree, ..t.clone() }
+            })
             .collect();
         let snap = session::snapshot(&with, all.active_index());
         let width = trunkr_core::sidebar::stored_sidebar_width(self.sidebar.dragged);
@@ -1480,7 +1474,7 @@ impl Workspace {
             tabs.name_by_server(id, server);
         });
         let refusal = shell.refusal.clone();
-        let (resumed, attached) = (shell.resumed.clone(), shell.attached);
+        let (resumed, attached, shell_left) = (shell.resumed.clone(), shell.attached, shell.left);
         let held = shell.held.clone();
         // The view's output and blink loops run in the window it is made in. A pane started
         // again in its own window lives on when that window closes (it docks back): its view is
@@ -1507,7 +1501,8 @@ impl Workspace {
             view.font_override = own;
         });
         let events = Self::pane_events(id, &view, window, cx);
-        let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
+        let git = git::PaneGit::default();
+        let pulse = pulse::PanePulse::after(shell_left);
         let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
         // One that ran on is in its conversation, with its account or without.
         if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
@@ -1731,19 +1726,16 @@ impl Workspace {
         if view.is_none() && !self.no_shell(id) {
             return;
         }
+        let away = !self.panes_in_front();
         // A pane taking the keys brings the panes back over any page and in front of an open
         // document, which stays open.
         self.leave_page();
         self.projects.chosen = None;
         self.side.send_back();
-        // An armed close belongs to the pane it was armed on.
-        if self.close_arm.pane.is_some_and(|armed| armed != id) {
-            self.close_arm.pane = None;
-        }
         let previous = std::mem::replace(&mut self.active, id);
         // The active pane of a window the user is in: looked at.
         if window.is_window_active() {
-            self.pulse_seen(id, cx);
+            self.pane_seen(id, previous != id || away, cx);
         }
         self.activated.touch(id);
         let handle = match &view {
@@ -1814,9 +1806,6 @@ impl Workspace {
         let key = self.tabs.tab_of(id).and_then(|index| self.tabs.tab_key(index));
         let was = key.map(|key| self.closing_in(key));
         self.forget_pane(id, cx);
-        if self.close_arm.pane == Some(id) {
-            self.close_arm.pane = None;
-        }
         self.tabs.close_pane(id);
         if let Some(was) = was {
             self.after_close(was, window, cx);
@@ -1890,52 +1879,124 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame and
-    /// "Press again to close"), a second press on it within [`CLOSE_ARM`] closes it. An agent at work
-    /// or waiting for the user ends only with their yes.
-    fn close_press(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let busy = match self.pane_state(id, cx) {
-            Some(AgentState::Working) => "is at work.",
-            Some(AgentState::NeedsYou) => "waits for you.",
-            _ => "",
+    /// The user closes pane `id` (its ×, its row's, its menu, its chord): asked first where that ends
+    /// something that does not come back with it, else at once, with the way back offered.
+    fn close_pane_of(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.pane_label(id, cx);
+        let close = move |ws: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| {
+            let Some(index) = ws.tab_index_of_pane(id) else { return };
+            let (name, talks) = (ws.pane_label(id, cx), ws.talks_of(&[id]));
+            let leaf = ws.detached_leaf(id).or_else(|| ws.tabs.leaf(id)).cloned();
+            if let Some((key, leaf)) = ws.tabs.tab_key(index).zip(leaf) {
+                ws.tabs.remember_pane(key, &leaf);
+            }
+            ws.close_pane(id, window, cx);
+            ws.closed_by_user(name, talks, asked, cx);
         };
-        if !busy.is_empty() {
-            let name = self.pane_label(id, cx);
-            let text = format!("\u{201c}{name}\u{201d} {busy} Closing ends it.");
-            let this = cx.entity().downgrade();
-            let answer = move |close: bool, window: &mut Window, cx: &mut gpui::App| {
-                if close {
-                    let _ = this.update(cx, |ws, cx| ws.close_pane(id, window, cx));
-                }
-            };
-            return trunkr_ui::confirm(
-                window,
-                cx,
-                "Close pane?",
-                text,
-                "Close pane",
-                "Cancel",
-                answer,
-            );
+        self.ask_to_close(("pane", &name), &[id], close, window, cx);
+    }
+
+    /// Runs `close` (told whether the user was asked): at once where closing `panes`, a "tab" or
+    /// "pane" the sidebar calls `name`, ends nothing, else on the yes to the one question both ask.
+    fn ask_to_close(
+        &mut self,
+        (what, name): (&str, &str),
+        panes: &[PaneId],
+        close: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((title, body)) = close_question(what, name, self.ends_in(panes, cx)) else {
+            return close(self, false, window, cx);
+        };
+        let this = cx.entity().downgrade();
+        let answer = move |yes: bool, window: &mut Window, cx: &mut gpui::App| {
+            if yes {
+                let _ = this.update(cx, |ws, cx| close(ws, true, window, cx));
+            }
+        };
+        trunkr_ui::confirm(window, cx, title, body, "Close", "Cancel", answer);
+    }
+
+    /// What the user closed is gone; Undo and Alt+T bring it back, its agents with what they talked
+    /// about (`talks`). Nothing is said to one who was just `asked`.
+    fn closed_by_user(
+        &mut self,
+        name: SharedString,
+        talks: Vec<(PaneId, Thread)>,
+        asked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.closed_talks.extend(talks);
+        let kept = self.tabs.closed_panes();
+        self.closed_talks.retain(|id, _| kept.contains(id));
+        if asked {
+            self.drop_undo();
+        } else {
+            self.say_closed(name.to_string(), cx);
         }
-        if self.close_arm.pane == Some(id) {
-            self.close_pane(id, window, cx);
-            return;
-        }
-        self.close_arm.pane = Some(id);
-        self.close_arm.epoch += 1;
-        self.close_arm.kept = false;
-        let epoch = self.close_arm.epoch;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CLOSE_ARM).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.close_arm.epoch == epoch && this.close_arm.pane.take().is_some() {
-                    cx.notify();
+    }
+
+    /// The conversations the agents of `panes` are in, or that wait there.
+    fn talks_of(&self, panes: &[PaneId]) -> Vec<(PaneId, Thread)> {
+        let talk = |&id: &PaneId| {
+            let agent = &self.panes.get(&id)?.agent;
+            Some((id, agent.remembered.clone().or_else(|| agent.waits.clone())?))
+        };
+        panes.iter().filter_map(talk).collect()
+    }
+
+    /// What closing `panes` ends that Undo does not bring back. A shell at its prompt comes back as
+    /// it was, an agent at rest with its conversation.
+    fn ends_in(&self, panes: &[PaneId], cx: &gpui::App) -> Ends {
+        let mut ends = Ends::default();
+        // One list of the processes answers for all of them.
+        let since = Instant::now();
+        for &id in panes.iter().filter(|&&id| self.is_live(id)) {
+            let Some(pane) = self.panes.get(&id) else { continue };
+            // The agent's own word: neither its limit nor a question of its tools is work.
+            let info = pane.view.read(cx).pulse().filter(|_| self.agent_of(id, cx).is_some());
+            let kind = self.launcher.shell_kind(&pane.launch, &self.workspace_launch(id, cx));
+            match trunkr_pulse::state::shown_state(info, true) {
+                Some(AgentState::Working) => ends.working += 1,
+                Some(AgentState::NeedsYou) => ends.waiting += 1,
+                _ if pane.launch.ssh.is_some() => ends.servers += 1,
+                _ if kind == ShellKind::Wsl => ends.unknown += 1,
+                _ if info.is_some() => {
+                    let spoke = info.is_some_and(|info| info.status == trunkr_pulse::Status::Done);
+                    ends.open += usize::from(spoke && pane.agent.remembered.is_none());
                 }
-            });
-        })
-        .detach();
-        cx.notify();
+                _ => ends.commands += usize::from(self.runs_something(id, since, cx)),
+            }
+        }
+        ends
+    }
+
+    /// Whether something ends with pane `pane` that does not come back.
+    fn loses(&self, pane: PaneId, cx: &gpui::App) -> bool {
+        self.ends_in(&[pane], cx) != Ends::default()
+    }
+
+    /// Asks (title, body, yes) before pane `pane` starts anew: in red where something running in it
+    /// ends with that, which the body says too.
+    fn ask_anew(
+        &mut self,
+        pane: PaneId,
+        (title, body, yes): (String, String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let this = cx.weak_entity();
+        let answer = move |ok: bool, window: &mut Window, cx: &mut gpui::App| {
+            if ok {
+                let _ = this.update(cx, |ws, cx| go(ws, window, cx));
+            }
+        };
+        match self.loses(pane, cx) {
+            true => confirm(window, cx, title, body, yes, "Cancel", answer),
+            false => agree(window, cx, title, body, yes, "Cancel", answer),
+        }
     }
 
     /// A pane with a fresh shell, not yet placed in a tab.
@@ -1973,6 +2034,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let waits = self.panes.get(&id).and_then(|pane| pane.agent.waits.clone());
+        let waits = waits.or_else(|| self.closed_talks.remove(&id));
         self.start_pane_on(id, launch, None, waits, window, cx);
     }
 
@@ -1990,6 +2052,7 @@ impl Workspace {
         if self.no_shell(id) {
             return;
         }
+        self.messages_over(id, cx);
         let waited = match &on {
             Some(on) => on.waits(),
             None => waits,
@@ -2093,12 +2156,15 @@ impl Workspace {
         self.new_tab_in(place, window, cx);
     }
 
-    /// Alt+T: the tab closed last comes back with its layout, names and folders, each pane with a
-    /// fresh shell.
+    /// Alt+T, a closed message's Undo: the tab or pane closed last comes back where it was, with its
+    /// layout, names and folders, each pane with a fresh shell, an agent with its conversation.
     fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.tabs.active_index();
         let Some(ids) = self.tabs.reopen() else { return };
         self.drop_undo();
+        self.leave_settings(cx);
+        // A pane back beside a maximized one would stay unseen.
+        self.restore();
         // Its workspace is open again by now: that tab is selected instead.
         if ids.is_empty() {
             self.activate_in_tab(window, cx);
@@ -2111,7 +2177,7 @@ impl Workspace {
 
     /// Ctrl+W, the picker's "Close tab". Not under Home or the wizard (#859): the tab would close
     /// unseen.
-    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_front_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panes_in_front() {
             return;
         }
@@ -2134,6 +2200,7 @@ impl Workspace {
         self.former_names.remove(&id);
         self.activated.forget(id);
         self.maximized.remove(&id);
+        self.handoffs.remove(&id);
         self.forget_messages(id);
     }
 
@@ -2161,17 +2228,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes tab `index`, its terminals with it.
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(index, false, window, cx);
+    }
+
+    /// [`Self::close_tab_at`]; `asked`: the user just said yes to it.
+    fn close_tab(
+        &mut self,
+        index: usize,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, talks) = (self.tab_label(index, cx), self.talks_of(&self.panes_in_tab(index)));
         // The torn-off ones too, while they are still there.
         self.end_there(&self.panes_in_tab(index), cx);
         self.take_back_detached(index, cx);
-        let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
         for &id in &closed {
             self.forget_pane(id, cx);
         }
-        self.tab_closed(title, closed.len(), cx);
+        self.closed_by_user(title, talks, asked, cx);
         let Some(was) = was else { return };
         let behind = !was.front;
         self.after_close(was, window, cx);
@@ -2215,39 +2294,22 @@ impl Workspace {
         self.panes.get(&pane).is_some_and(|p| p.refusal.is_none()) && !ended
     }
 
-    /// What closing tab `index` ends: its running shells (#859).
-    fn running_in_tab(&self, index: usize) -> usize {
-        self.panes_in_tab(index).iter().filter(|&&p| self.is_live(p)).count()
-    }
-
-    /// The user closes the tab holding `pane` (Ctrl+W, a chip's or a row's × or menu): with running
-    /// sessions "Close tab?" first (`requestCloseTab`). Named by a pane in it, as clicks
-    /// name a tab: its index can shift while the question is up.
+    /// The user closes the tab holding `pane` (Ctrl+W, a chip's or a row's × or menu), under the same
+    /// rule as a pane ([`Self::close_pane_of`]). Named by a pane in it, as clicks name a tab: its
+    /// index can shift while the question is up.
     fn close_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         let panes = self.panes_in_tab(index);
-        let live = self.running_in_tab(index);
-        let agent = |&&pane: &&PaneId| self.is_live(pane) && self.agent_of(pane, cx).is_some();
-        let agents = panes.iter().filter(agent).count();
         // As the sidebar names it.
         let shown = self.tab_label(index, cx);
-        let Some(body) = close_tab_question(&shown, agents, live - agents) else {
-            self.close_tab_at(index, window, cx);
-            return;
-        };
-        let this = cx.entity().downgrade();
-        let answer = move |close: bool, window: &mut Window, cx: &mut gpui::App| {
-            if !close {
-                return;
-            }
+        let own = panes.clone();
+        let close = move |ws: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| {
             // By any pane it still holds: the one that named it may have ended meanwhile.
-            let _ = this.update(cx, |ws, cx| {
-                if let Some(index) = panes.iter().find_map(|&p| ws.tab_index_of_pane(p)) {
-                    ws.close_tab_at(index, window, cx);
-                }
-            });
+            if let Some(index) = own.iter().find_map(|&p| ws.tab_index_of_pane(p)) {
+                ws.close_tab(index, asked, window, cx);
+            }
         };
-        trunkr_ui::confirm(window, cx, "Close tab?", body, "Close tab", "Cancel", answer);
+        self.ask_to_close(("tab", &shown), &panes, close, window, cx);
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -2338,13 +2400,13 @@ impl Workspace {
         self.split(Dir::Column, window, cx);
     }
 
-    /// Ctrl+Shift+W, twice. Not under Home or the wizard (#859), as [`Self::close_tab`].
+    /// Ctrl+Shift+W. Not under Home or the wizard (#859), as [`Self::close_front_tab`].
     fn close_active(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panes_in_front() {
             return;
         }
         if let Some(id) = self.active_docked() {
-            self.close_press(id, window, cx);
+            self.close_pane_of(id, window, cx);
         }
     }
 
@@ -3056,7 +3118,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_admin_settings))
             .on_action(cx.listener(Self::open_tools_settings))
             .on_action(cx.listener(Self::restart_to_update))
-            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::close_front_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::open_workspace_action))
@@ -3116,7 +3178,6 @@ impl Workspace {
             .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::open_sftp))
             .on_action(cx.listener(Self::open_port_forwards))
-            .on_action(cx.listener(Self::port_forwards_menu))
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::open_block_pane_action))
@@ -3189,7 +3250,7 @@ impl Render for Workspace {
         if cx.has_global::<crate::Discord>() {
             let panes = self.tabs.iter().map(|tab| tree::all_leaf_ids(tab).len()).sum::<usize>()
                 + self.detached.panes.len();
-            let works = |id: &&PaneId| self.pane_state(**id, cx) == Some(AgentState::Working);
+            let works = |id: &&PaneId| self.agent_works(**id, cx);
             let working = self.panes.keys().filter(works).count();
             let workspace = self.workspace_name(self.tabs.active_index(), cx);
             let view = View { tabs: self.tabs.count(), panes, working, workspace };
@@ -3292,12 +3353,13 @@ impl Render for Workspace {
             .child(self.title_bar(cx))
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
-            .children(self.render_cat(cx))
-            // Under Settings and the dialogs' dim (#1182): a message that stays covers none of
-            // their controls.
+            .children(self.render_cat(cx));
+        // The overlay beside the content, not in it: no workspace key acts behind a dialog. The
+        // messages and the bell lie over Settings, under the menus and the dialogs' dim (#1182).
+        let content = self
+            .with_settings(content)
+            .children(self.bell_over_settings(&t, cx))
             .children(self.render_messages(&t, window, cx));
-        // The overlay beside the content, not in it: no workspace key acts behind a dialog.
-        let content = self.with_settings(content);
         let root = trunkr_ui::window_root(content, &self.overlay)
             .capture_key_down(cx.listener(Self::way_back_key));
         let ws = cx.weak_entity();
@@ -3320,7 +3382,7 @@ impl Render for Workspace {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))
             })
             // Last, so they lie over everything.
-            .children(crate::window_chrome::frame(window, &buttons, move |window, cx| {
+            .children(crate::window_chrome::frame(window, &buttons, None, move |window, cx| {
                 ws.update(cx, |ws, cx| ws.should_close(window, cx)).unwrap_or(true)
             }))
             .into_any_element()
@@ -3528,8 +3590,7 @@ mod close_tests {
         assert_eq!(keys(cx), (2, false, true), "the pane brought forward has no keys");
     }
 
-    /// #859: under Home, Ctrl+W and Ctrl+Shift+W twice (the picker's Close tab and Close pane
-    /// too) close nothing unseen; with the panes in front, Ctrl+W closes the tab as before.
+    /// #859: under Home, Ctrl+W and Ctrl+Shift+W (the picker's Close tab and Close pane too) close nothing unseen; with the panes in front, Ctrl+W closes the tab as before.
     #[gpui::test]
     fn under_home_the_close_chords_close_nothing(cx: &mut gpui::TestAppContext) {
         let (view, cx) = onboarding::bare_window(cx);
@@ -3546,12 +3607,10 @@ mod close_tests {
         cx.run_until_parked();
         assert_eq!(tabs(cx), 1, "Ctrl+W closed the tab under Home");
         cx.dispatch_action(ClosePane);
-        cx.dispatch_action(ClosePane);
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(layout::panes(ws.tabs.active()), [1], "a pane closed under Home");
-            assert!(ws.close_arm.pane.is_none(), "a close was armed under Home");
         });
         // Home gone, and the keys back on the workspace, as a pane taking them does.
         cx.update(|window, cx| {
@@ -3566,8 +3625,7 @@ mod close_tests {
         assert_eq!(tabs(cx), 0, "Ctrl+W did not reach the tab");
     }
 
-    /// Held down, the close-tab chord closes one tab, not the one after it, and the close-pane chord
-    /// arms its pane and closes none.
+    /// Held down, a close chord closes one tab or one pane, not the one after it.
     #[gpui::test]
     fn a_held_chord_acts_once(cx: &mut gpui::TestAppContext) {
         use trunkr_core::keybindings::{Action as KeyAction, keystroke_of};
@@ -3604,10 +3662,6 @@ mod close_tests {
         assert_eq!(panes(cx), [2], "a held Ctrl+W went on to the next tab");
 
         press(key(KeyAction::ClosePane), cx);
-        assert_eq!(panes(cx), [2], "a held close chord closed the pane it armed");
-        cx.update(|_, cx| assert!(view.read(cx).close_arm.pane.is_some()));
-        press(key(KeyAction::ClosePane), cx);
-        assert_eq!(panes(cx), [1], "the second press closes that pane alone");
-        cx.update(|_, cx| assert!(view.read(cx).close_arm.pane.is_none(), "it armed the next"));
+        assert_eq!(panes(cx), [1], "a held close chord went on to the next pane");
     }
 }

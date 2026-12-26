@@ -162,15 +162,23 @@ fn replaces(new: Said, old: Said) -> bool {
     }
 }
 
-/// The bell's tooltip: who needs the user, and for how long the one that has waited longest has.
-pub fn tip(needs_you: usize, longest_wait_ms: Option<u64>) -> String {
-    match (needs_you, longest_wait_ms) {
-        (0, _) => "Messages".into(),
+/// The bell's tooltip: who needs the user, for how long the one that has waited longest has, and how
+/// much news (`new`) they have not seen, which the bell itself shows as a dot only.
+pub fn tip(needs_you: usize, longest_wait_ms: Option<u64>, new: usize) -> String {
+    let needs = match (needs_you, longest_wait_ms) {
+        (0, _) => String::new(),
         (1, _) => "1 agent needs you".into(),
         (n, Some(ms)) if ms >= 60_000 => {
             format!("{n} agents need you, longest {}", waited_label(ms as i64))
         }
         (n, _) => format!("{n} agents need you"),
+    };
+    match (needs.is_empty(), new) {
+        (true, 0) => "Messages".into(),
+        (true, 1) => "1 new message".into(),
+        (true, n) => format!("{n} new messages"),
+        (false, 0) => needs,
+        (false, n) => format!("{needs}, {n} new"),
     }
 }
 
@@ -209,17 +217,32 @@ impl<A> Card<A> {
         (self.kind, &self.target, &self.title, &self.line)
     }
 
-    /// How long it shows; `None`: until it is over or closed.
+    /// How long it shows; `None`: until it is over, seen or closed, as what failed is.
     fn stay_ms(&self) -> Option<u64> {
         match self.kind {
-            _ if self.key.is_some() => None,
+            _ if self.stays() => None,
             _ if self.action.is_some() => Some(12_000),
-            Kind::Failed => Some(12_000),
             Kind::NeedsYou | Kind::Done => Some(6_000),
-            Kind::News => {
+            _ => {
                 let words = format!("{} {}", self.title, self.line);
                 Some(HoldClock::reading_ms(&words).max(6_000))
             }
+        }
+    }
+
+    /// It does not go by itself.
+    pub fn stays(&self) -> bool {
+        self.key.is_some() || self.kind == Kind::Failed
+    }
+
+    /// What is lost when another one takes its place: nothing for news the bell keeps, the button
+    /// of the one, the state another holds.
+    fn weight(&self) -> u8 {
+        match () {
+            _ if self.key.is_some() => 3,
+            _ if self.action.is_some() => 2,
+            _ if self.kind == Kind::Failed => 1,
+            _ => 0,
         }
     }
 
@@ -231,41 +254,46 @@ impl<A> Card<A> {
     }
 }
 
-/// The messages, newest first. Only the first [`Stack::VISIBLE`] show; the others wait behind a
-/// `+n` and have their whole time once they show.
+/// The messages on screen, oldest first: a new one comes in at the end and moves no other. Never
+/// more than there is room for ([`Stack::ROOM`]); what has none is in the bell alone.
 pub struct Stack<A> {
     cards: Vec<Card<A>>,
     held: bool,
     next: u64,
+    room: usize,
 }
 
 impl<A> Default for Stack<A> {
     fn default() -> Self {
-        Stack { cards: Vec::new(), held: false, next: 0 }
+        Stack { cards: Vec::new(), held: false, next: 0, room: Self::ROOM }
     }
 }
 
 impl<A> Stack<A> {
-    pub const VISIBLE: usize = 3;
+    /// The most at once, with the questions that stand in the same column.
+    pub const ROOM: usize = 3;
 
-    /// Shows `card` on top, or right under the one the pointer is on: what somebody reads or is
-    /// about to press does not jump away. It replaces the one with its key, about its pane or
-    /// saying the same, in place while the pointer is on any. Returns its id.
+    /// Shows `card` at the end. It replaces the one with its key, about its pane or saying the same,
+    /// and there while the pointer is on any: what somebody reads or is about to press does not
+    /// jump away. Returns its id.
     pub fn show(&mut self, mut card: Card<A>, now: u64) -> u64 {
         let goes = |old: &Card<A>, new: &Card<A>| match (&old.key, &new.key) {
             (None, None) => replaces(new.said(), old.said()),
             (a, b) => a == b,
         };
         let replaced = self.cards.iter().position(|c| goes(c, &card));
-        let pointed = self.cards.iter().position(|c| c.clock.hovered());
-        let mut place = pointed.map_or(0, |at| at + 1);
+        let pointed = self.cards.iter().any(|c| c.clock.hovered());
+        let mut place = self.cards.len();
         card.at = now;
         match replaced {
             Some(old) => {
                 let was = self.cards.remove(old);
                 (card.id, card.clock) = (was.id, was.clock);
-                if pointed.is_some() {
-                    (place, card.at) = (old, was.at);
+                place = old;
+                if pointed {
+                    card.at = was.at;
+                } else {
+                    place = self.cards.len();
                 }
                 // News about a pane takes the place of two.
                 self.cards.retain(|c| !goes(c, &card));
@@ -283,6 +311,12 @@ impl<A> Stack<A> {
         id
     }
 
+    /// There is room for `room` messages at most.
+    pub fn set_room(&mut self, room: usize, now: u64) {
+        self.room = room;
+        self.settle(now);
+    }
+
     /// Takes the card away: it was clicked or closed.
     pub fn take(&mut self, id: u64, now: u64) -> Option<Card<A>> {
         let at = self.cards.iter().position(|c| c.id == id)?;
@@ -297,21 +331,21 @@ impl<A> Stack<A> {
         self.take(id, now)
     }
 
-    /// The pane is gone: so is what was said about it, except a failure, which leads nowhere now.
-    /// Whether a card went.
+    /// The pane is gone, or runs anew: so is what was said about it. Whether a card went.
     pub fn forget_pane(&mut self, leaf: &str, now: u64) -> bool {
-        let went = self.seen_pane(leaf, now);
-        for card in self.cards.iter_mut().filter(|c| is_pane(&c.target, leaf)) {
-            card.target = Target::None;
-        }
-        went
+        self.drop_of_pane(leaf, true, now)
     }
 
-    /// The user is in the pane: what was said about it is seen, except a failure. Whether a card
-    /// went.
-    pub fn seen_pane(&mut self, leaf: &str, now: u64) -> bool {
+    /// The user is in the pane: what was said about it is seen, and what failed there once they
+    /// `came` to it. Whether a card went.
+    pub fn seen_pane(&mut self, leaf: &str, came: bool, now: u64) -> bool {
+        self.drop_of_pane(leaf, came, now)
+    }
+
+    fn drop_of_pane(&mut self, leaf: &str, failed: bool, now: u64) -> bool {
         let before = self.cards.len();
-        self.cards.retain(|c| c.kind == Kind::Failed || !is_pane(&c.target, leaf));
+        let goes = |c: &Card<A>| is_pane(&c.target, leaf) && (failed || c.kind != Kind::Failed);
+        self.cards.retain(|c| !goes(c));
         self.settle(now);
         self.cards.len() != before
     }
@@ -345,14 +379,9 @@ impl<A> Stack<A> {
         gone
     }
 
-    /// The cards on screen, newest first.
+    /// The cards on screen, the newest last.
     pub fn visible(&self) -> &[Card<A>] {
-        &self.cards[..self.cards.len().min(Self::VISIBLE)]
-    }
-
-    /// How many wait behind the `+n`.
-    pub fn waiting(&self) -> usize {
-        self.cards.len().saturating_sub(Self::VISIBLE)
+        &self.cards
     }
 
     /// When the next card goes; `None` while no time runs.
@@ -360,21 +389,24 @@ impl<A> Stack<A> {
         self.cards.iter().filter_map(|c| c.clock.deadline()).min()
     }
 
-    /// Time runs only for what is on screen, and the pointer is on nothing that is not.
+    /// As many as there is room for: the least one goes first ([`Card::weight`]), the oldest of
+    /// those, so among three that failed plain news does not come up at all.
     fn settle(&mut self, now: u64) {
-        for (i, card) in self.cards.iter_mut().enumerate() {
-            let shows = i < Self::VISIBLE;
-            card.clock.hold(self.held || !shows, now);
-            if !shows {
-                card.clock.hover(false, now);
-            }
+        while self.cards.len() > self.room {
+            let least = self.cards.iter().enumerate().min_by_key(|(i, c)| {
+                // One under the pointer is the last to go.
+                (c.clock.hovered(), c.weight(), *i)
+            });
+            let Some((least, _)) = least else { break };
+            self.cards.remove(least);
         }
+        self.cards.iter_mut().for_each(|c| c.clock.hold(self.held, now));
     }
 }
 
-/// Where the messages stand in their column, from the top down. One that goes leaves its room: the
-/// others stay where they are, so no second click presses the next one's button. A new one on top
-/// starts the column anew.
+/// Where the messages stand in their column, from the top down. While the pointer is over them one
+/// that goes leaves its room, so no second click presses the next one's button; else the others
+/// close up.
 #[derive(Default)]
 pub struct Column {
     spots: Vec<Spot>,
@@ -396,40 +428,28 @@ impl Column {
     /// About how high one is.
     const ONE: f32 = 60.0;
 
-    /// Takes the messages on screen now, newest first. Returns how much lower the column begins
-    /// for the ones gone from its top.
-    pub fn settle(&mut self, ids: &[u64]) -> f32 {
+    /// Takes the messages on screen now, from the top down. `pointed`: the pointer is over them.
+    pub fn settle(&mut self, ids: &[u64], pointed: bool) {
         let before = std::mem::take(&mut self.spots);
-        let mut rest = ids.iter().copied().peekable();
-        for spot in &before {
-            let gone = !ids.contains(&spot.id);
-            // A newer one stands here: from here on the column is anew.
-            if !gone && rest.next_if_eq(&spot.id).is_none() {
-                self.drop_end();
-                break;
+        if pointed && !ids.is_empty() {
+            let gone = |s: &Spot| !ids.contains(&s.id);
+            self.spots = before.iter().map(|s| Spot { gone: gone(s), ..*s }).collect();
+        }
+        for &id in ids {
+            if !self.spots.iter().any(|s| s.id == id) {
+                let high = before.iter().find(|s| s.id == id).map_or(Self::ONE, |s| s.high);
+                self.spots.push(Spot { id, high, gone: false });
             }
-            self.spots.push(Spot { gone, ..*spot });
         }
-        if self.spots.iter().all(|s| s.gone) {
-            self.spots.clear();
-        }
-        let first = self.spots.iter().take_while(|s| s.gone).count();
-        let lower = self.spots.drain(..first).map(|s| s.high + Self::GAP).sum();
-        self.spots.extend(rest.map(|id| {
-            let high = before.iter().find(|s| s.id == id).map_or(Self::ONE, |s| s.high);
-            Spot { id, high, gone: false }
-        }));
-        self.drop_end();
-        lower
-    }
-
-    /// The room after the last message is nobody's.
-    fn drop_end(&mut self) {
-        while self.spots.pop_if(|s| s.gone).is_some() {}
     }
 
     pub fn spots(&self) -> &[Spot] {
         &self.spots
+    }
+
+    /// Whether one that went left its room.
+    pub fn holds_room(&self) -> bool {
+        self.spots.iter().any(|s| s.gone)
     }
 
     /// From the first message's top to the last one's bottom.
@@ -495,14 +515,14 @@ mod tests {
         let lines: Vec<&str> = bell.news().iter().map(|e| e.line.as_str()).collect();
         assert_eq!(lines, ["Done in 9 s", "Now on Work"]);
         let lines: Vec<&str> = stack.visible().iter().map(|c| c.line.as_str()).collect();
-        assert_eq!(lines, ["Done in 9 s", "Now on Work"]);
+        assert_eq!(lines, ["Now on Work", "Done in 9 s"], "the newest last");
         assert!(bell.read_pane("a") && bell.unread() == 0);
         bell.add(Kind::News, pane("a"), "a", "", "Now on Studio", false, 4);
         assert_eq!(bell.news().len(), 1, "newer news takes the place of all before it");
         stack.show(Card::new(Kind::News, pane("a"), "a", "Now on Studio"), 4);
         assert_eq!(stack.visible().len(), 1);
         stack.show(card(Kind::Done, "a"), 5);
-        assert!(stack.seen_pane("a", 6) && stack.visible().is_empty());
+        assert!(stack.seen_pane("a", false, 6) && stack.visible().is_empty());
     }
 
     #[test]
@@ -564,10 +584,14 @@ mod tests {
     #[test]
     fn the_tooltip_says_who_needs_the_user() {
         let min = 60_000;
-        assert_eq!(tip(0, None), "Messages");
-        assert_eq!(tip(1, Some(12 * min)), "1 agent needs you");
-        assert_eq!(tip(3, Some(12 * min)), "3 agents need you, longest 12 min");
-        assert_eq!(tip(3, Some(5)), "3 agents need you");
+        assert_eq!(tip(0, None, 0), "Messages");
+        assert_eq!(
+            (tip(0, None, 1), tip(0, None, 4)),
+            ("1 new message".into(), "4 new messages".into())
+        );
+        assert_eq!(tip(1, Some(12 * min), 0), "1 agent needs you");
+        assert_eq!(tip(3, Some(12 * min), 0), "3 agents need you, longest 12 min");
+        assert_eq!(tip(3, Some(5), 2), "3 agents need you, 2 new");
     }
 
     fn card(kind: Kind, leaf: &str) -> Card<()> {
@@ -578,74 +602,78 @@ mod tests {
         stack.visible().iter().map(|c| c.title.as_str()).collect()
     }
 
-    /// When the first of two goes, the second stays where it is, and one that
-    /// waited comes in below. Only a new one on top starts the column anew.
+    /// The others close up, but not under the pointer.
     #[test]
-    fn no_message_moves_up_when_another_goes() {
+    fn the_messages_close_up_once_the_pointer_is_not_over_them() {
         let mut column = Column::default();
         let ids = |c: &Column| c.spots().iter().map(|s| (s.id, s.gone)).collect::<Vec<_>>();
-        assert_eq!(column.settle(&[3, 2, 1]), 0.0);
-        column.drawn(3, 50.0);
+        column.settle(&[1, 2, 3], false);
+        column.drawn(1, 50.0);
         column.drawn(2, 70.0);
-        // The first goes: the column begins lower by its room, and a waiting one comes in below.
-        assert_eq!(column.settle(&[2, 1, 9]), 58.0);
-        assert_eq!(ids(&column), [(2, false), (1, false), (9, false)]);
-        // One in the middle leaves its room, the last one none.
-        assert_eq!(column.settle(&[2, 9]), 0.0);
-        assert_eq!(ids(&column), [(2, false), (1, true), (9, false)]);
-        assert_eq!(column.high(), 70.0 + 60.0 + 60.0 + 2.0 * Column::GAP);
-        // The next top one goes: its room and the empty one under it.
-        assert_eq!(column.settle(&[9]), 70.0 + 60.0 + 2.0 * Column::GAP);
-        // New on top: no room is kept, a height is.
-        column.drawn(9, 44.0);
-        assert_eq!(column.settle(&[10, 9]), 0.0);
-        assert_eq!((ids(&column), column.high()), (vec![(10, false), (9, false)], 112.0));
-        // All gone: the next one begins at the top.
-        assert_eq!(column.settle(&[11]), 0.0);
-        assert_eq!(column.settle(&[]), 0.0);
+        // The pointer is over them: the rooms of the ones gone stay, and a new one comes in below.
+        column.settle(&[3], true);
+        assert_eq!(ids(&column), [(1, true), (2, true), (3, false)]);
+        column.settle(&[3, 4], true);
+        assert_eq!(ids(&column), [(1, true), (2, true), (3, false), (4, false)]);
+        assert_eq!(column.high(), 50.0 + 70.0 + 60.0 + 60.0 + 3.0 * Column::GAP);
+        assert!(column.holds_room());
+        // It left them: they close up, and keep their heights.
+        column.drawn(4, 44.0);
+        column.settle(&[3, 4], false);
+        assert_eq!((ids(&column), column.high()), (vec![(3, false), (4, false)], 112.0));
+        assert!(!column.holds_room());
+        // All gone: nothing keeps a room.
+        column.settle(&[], true);
         assert!(column.spots().is_empty());
     }
 
     #[test]
-    fn a_new_message_comes_in_under_the_one_the_pointer_is_on() {
+    fn a_new_message_comes_in_at_the_end() {
         let mut stack = Stack::default();
         let a = stack.show(card(Kind::Done, "a"), 1);
         stack.show(card(Kind::Done, "b"), 2);
+        assert_eq!(shown(&stack), ["a", "b"]);
+        // One that was up already is told anew where it stands while the pointer is on any.
         stack.hover(a, true, 3);
-        stack.show(card(Kind::Done, "c"), 4);
-        assert_eq!(shown(&stack), ["b", "a", "c"]);
-        // One that was up already is told anew where it stands.
-        stack.show(card(Kind::Done, "b"), 5);
-        assert_eq!(shown(&stack), ["b", "a", "c"]);
-        stack.hover(a, false, 6);
-        stack.show(card(Kind::Done, "d"), 7);
-        assert_eq!(shown(&stack), ["d", "b", "a"]);
+        stack.show(card(Kind::Done, "a"), 4);
+        assert_eq!(shown(&stack), ["a", "b"]);
+        stack.hover(a, false, 5);
+        stack.show(card(Kind::Done, "a"), 6);
+        assert_eq!(shown(&stack), ["b", "a"]);
     }
 
     fn expired(stack: &mut Stack<()>, now: u64) -> Vec<String> {
         stack.expire(now).into_iter().map(|c| c.title).collect()
     }
 
-    /// Three show, newest on top. Who waits behind them has its whole time once it shows.
+    /// Three at once: the oldest makes room, the others are in the bell alone. What failed or has
+    /// a button gives way to no plain news.
     #[test]
-    fn three_show_and_the_others_get_their_time_later() {
+    fn three_show_at_once_and_what_only_a_card_has_goes_last() {
         let mut stack = Stack::default();
         for (n, leaf) in ["a", "b", "c", "d"].into_iter().enumerate() {
             stack.show(card(Kind::Done, leaf), n as u64);
         }
-        assert_eq!((shown(&stack), stack.waiting()), (vec!["d", "c", "b"], 1));
-        assert_eq!(expired(&mut stack, 6_003), ["d", "c", "b"]);
-        assert_eq!((shown(&stack), stack.waiting()), (vec!["a"], 0));
-        assert_eq!(stack.next_deadline(), Some(12_003));
-        assert_eq!(expired(&mut stack, 12_003), ["a"]);
-        assert_eq!(stack.next_deadline(), None);
+        assert_eq!(shown(&stack), ["b", "c", "d"]);
+        stack.show(card(Kind::Failed, "e"), 10);
+        stack.show(card(Kind::Failed, "f"), 11);
+        let undo = Card { action: Some(("Undo".into(), ())), ..card(Kind::News, "g") };
+        stack.show(undo, 12);
+        assert_eq!(shown(&stack), ["e", "f", "g"]);
+        stack.show(card(Kind::Done, "h"), 13);
+        assert_eq!(shown(&stack), ["e", "f", "g"], "plain news is in the bell");
+        stack.show(card(Kind::Failed, "i"), 14);
+        assert_eq!(shown(&stack), ["f", "g", "i"], "the oldest that failed");
+        // Questions stand in the same column: less room.
+        stack.set_room(1, 15);
+        assert_eq!(shown(&stack), ["g"]);
     }
 
     #[test]
     fn how_long_each_kind_shows() {
         let news = |line: &str| Card::<()>::new(Kind::News, Target::None, "t", line).stay_ms();
         assert_eq!(card(Kind::NeedsYou, "a").stay_ms(), Some(6_000));
-        assert_eq!(card(Kind::Failed, "a").stay_ms(), Some(12_000));
+        assert_eq!(card(Kind::Failed, "a").stay_ms(), None, "until it is seen or closed");
         assert_eq!((news("short"), news(&"x".repeat(150))), (Some(6_000), Some(8_000)));
         let undo = Card { action: Some(("Undo".into(), ())), ..card(Kind::News, "a") };
         assert_eq!(undo.stay_ms(), Some(12_000));
@@ -666,7 +694,7 @@ mod tests {
         stack.show(card(Kind::Done, "b"), 102_000);
         assert!(stack.next_deadline().is_none() && stack.expire(900_000).is_empty());
         stack.hold(false, 900_000);
-        assert_eq!(expired(&mut stack, 906_000), ["b", "a"]);
+        assert_eq!(expired(&mut stack, 906_000), ["a", "b"]);
     }
 
     /// One card a pane and a key. The text changes under the pointer, its time stays stopped and
@@ -677,11 +705,11 @@ mod tests {
         stack.show(card(Kind::NeedsYou, "a"), 0);
         stack.show(card(Kind::Done, "b"), 0);
         stack.show(card(Kind::Done, "a"), 10);
-        assert_eq!((shown(&stack), stack.visible()[0].kind), (vec!["a", "b"], Kind::Done));
-        let b = stack.visible()[1].id;
+        assert_eq!((shown(&stack), stack.visible()[1].kind), (vec!["b", "a"], Kind::Done));
+        let b = stack.visible()[0].id;
         stack.hover(b, true, 20);
         stack.show(card(Kind::Failed, "b"), 30);
-        assert_eq!((shown(&stack), stack.visible()[1].kind), (vec!["a", "b"], Kind::Failed));
+        assert_eq!((shown(&stack), stack.visible()[0].kind), (vec!["b", "a"], Kind::Failed));
         assert_eq!(expired(&mut stack, 99_000), ["a"]);
     }
 
@@ -705,15 +733,19 @@ mod tests {
         assert!(stack.take(id, 30).is_none());
     }
 
+    /// Typing in a pane is no word on what failed there; coming to it is.
     #[test]
-    fn a_pane_gone_or_looked_at_takes_its_card_but_a_failure_stays() {
+    fn a_pane_gone_or_looked_at_takes_its_card() {
         let mut stack = Stack::default();
         for (kind, leaf) in [(Kind::Done, "a"), (Kind::Failed, "b"), (Kind::NeedsYou, "c")] {
             stack.show(card(kind, leaf), 0);
         }
-        assert!(stack.seen_pane("c", 1) && !stack.seen_pane("b", 1));
-        assert!(stack.forget_pane("a", 1) && !stack.forget_pane("b", 1));
-        assert_eq!((shown(&stack), &stack.visible()[0].target), (vec!["b"], &Target::None));
+        assert!(stack.seen_pane("c", false, 1) && !stack.seen_pane("b", false, 1));
+        assert_eq!(shown(&stack), ["a", "b"]);
+        assert!(stack.seen_pane("b", true, 1));
+        stack.show(card(Kind::Failed, "b"), 2);
+        assert!(stack.forget_pane("a", 3) && stack.forget_pane("b", 3));
+        assert!(stack.visible().is_empty());
     }
 
     #[test]
@@ -729,7 +761,7 @@ mod tests {
         stack.show(holds, 0);
         assert!(stack.listed(10));
         let left: Vec<&str> = stack.visible().iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(left, ["Settings", "login"]);
+        assert_eq!(left, ["login", "Settings"]);
         assert!(!stack.listed(20));
     }
 }

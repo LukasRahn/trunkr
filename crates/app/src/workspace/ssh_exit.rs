@@ -12,6 +12,7 @@ use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::Place;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
 use trunkr_core::ssh_guard::{last_visible_line, left_tmux};
@@ -181,11 +182,23 @@ impl Workspace {
         entry.ended = Some(Ended { detail: reason, state });
         // One that connects again by itself is no news, nor is the end the user typed.
         if !waiting && code != 0 && !self.looked_at(id, cx) {
-            let name = self.pane_label(id, cx).to_string();
-            self.say(Message::failed(name, "Connection lost").pane(id), cx);
+            self.say_disconnected(id, cx);
         }
         self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
         cx.notify();
+    }
+
+    /// Names the server and where its pane is: the user may never have seen that one.
+    fn say_disconnected(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let server = self.panes.get(&id).and_then(|p| p.ssh_label.clone()).unwrap_or_default();
+        let title = format!("Server {} disconnected", visible_name(&server));
+        let (name, place) = (self.pane_label(id, cx).to_string(), self.place_label(id, cx));
+        let line = if name == place { name } else { format!("{name} in {place}") };
+        // The pane's own button: Git and Files come back with it.
+        let again = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.press_ended(id, Press::Again, window, cx)
+        };
+        self.say(Message::failed(title, line).pane(id).action("Reconnect", again), cx);
     }
 
     /// Starts pane `id`'s shell or ssh again. `auto`: the ladder's own attempt; a click starts a
@@ -554,9 +567,10 @@ mod tests {
                     let pane = ws.panes.get_mut(&1).unwrap();
                     pane.refusal = None;
                     pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
+                    pane.ssh_label = Some("build".into());
                     ws.ssh_panes.get_mut(&1).unwrap().ladder = Default::default();
                     ws.ssh_ended_with(1, Some(code), String::new(), cx);
-                    let said: Vec<_> = ws.messages().into_iter().map(|(_, line)| line).collect();
+                    let said: Vec<_> = ws.messages().into_iter().map(|(title, _)| title).collect();
                     ws.messages = Default::default();
                     said
                 })
@@ -565,7 +579,7 @@ mod tests {
         let none: Vec<String> = Vec::new();
         assert_eq!(ends(true, 255, cx), none, "it reconnects");
         assert_eq!(ends(false, 0, cx), none, "the user logged out");
-        assert_eq!(ends(false, 255, cx), ["Connection lost"]);
+        assert_eq!(ends(false, 255, cx), ["Server build disconnected"], "which one is not said");
         // In front of the user, whose pane says it.
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();

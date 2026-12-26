@@ -848,6 +848,8 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             };
             let on_select = on_select.clone();
             let enabled = !*disabled && !*inert;
+            // In a list as large as in the sidebar.
+            let mark = if look.list { 9.0 } else { 6.0 };
             let body = div()
                 .flex()
                 .flex_1()
@@ -861,7 +863,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                             .items_center()
                             .h(px(ROW_LINE))
                             .mr(px(8.0))
-                            .child(crate::mark(shape, c, t.bg_elev, 6.0)),
+                            .child(crate::mark(shape, c, t.bg_elev, mark)),
                     )
                 })
                 .child(label_text(
@@ -965,7 +967,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             .text_size(px(tokens::UI_FONT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text_faint))
-            .child(text.to_uppercase())
+            .child(text.clone())
             .into_any_element(),
         MenuItem::Swatches { colours, on_pick } => {
             // 18 px dots, a border round each; the × on a plain one is "no colour".

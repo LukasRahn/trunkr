@@ -542,11 +542,11 @@ fn a_server_is_switched_off_and_removed_on_its_row(cx: &mut gpui::TestAppContext
     hover(cx, "lib-mine-server-time");
     click(cx, "lib-remove-server-time");
     assert_eq!(dialogs(&view, cx), 1, "removed without asking");
-    press(cx, "enter");
-    assert_eq!(installed(cx).len(), 1, "Enter is Cancel");
+    press(cx, "escape");
+    assert_eq!(installed(cx).len(), 1, "Esc is Cancel");
     hover(cx, "lib-mine-server-time");
     click(cx, "lib-remove-server-time");
-    press(cx, "tab enter");
+    press(cx, "enter");
     assert!(installed(cx).is_empty());
     assert!(drawn(cx, "library-empty"));
 }

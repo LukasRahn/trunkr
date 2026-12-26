@@ -155,6 +155,11 @@ impl Workspace {
         Some(browser_pane::Project::of(place.project, cx))
     }
 
+    /// How high the head of the page in pane `pane` is; `None`: no page.
+    pub(super) fn page_head(&self, pane: PaneId, cx: &App) -> Option<f32> {
+        self.browsers.panes.get(&pane).map(|b| b.view.read(cx).head_h())
+    }
+
     /// The browser panes whose page is loaded.
     fn live_pages(&self, cx: &App) -> Vec<LivePage> {
         let page =

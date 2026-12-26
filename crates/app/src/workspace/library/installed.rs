@@ -496,7 +496,8 @@ impl LibraryPage {
         if !items.is_empty() {
             items.push(MenuItem::Separator);
         }
-        items.push(remove.danger());
+        // Red where files are deleted, as the question that follows.
+        items.push(if matches!(mine, Mine::Item(..)) { remove.danger() } else { remove });
         items
     }
 

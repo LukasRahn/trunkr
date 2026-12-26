@@ -392,6 +392,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use trunkr_core::projects::last_listings;
@@ -527,13 +530,11 @@ mod tests {
         );
     }
 
-    /// Nobody hears what an agent there works on, so it names no worktree: its branch does.
-    #[gpui::test]
-    fn a_worktree_there_goes_by_its_branch(cx: &mut TestAppContext) {
-        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
-        let made = std::sync::atomic::AtomicBool::new(false);
+    /// The git there with one branch, which makes a worktree on `work-1`. It answers nothing while
+    /// the connection is `lost`.
+    fn makes_worktrees(lost: Arc<AtomicBool>) -> Git {
+        let made = AtomicBool::new(false);
         let run = move |call: &Call| {
-            use std::sync::atomic::Ordering::SeqCst;
             let has = |arg: &str| call.args.contains(&arg);
             let id = "1".repeat(40);
             let mut trees = format!("worktree {API}\0HEAD {id}\0branch refs/heads/main\0\0");
@@ -542,6 +543,7 @@ mod tests {
                 trees += &format!("{new}branch refs/heads/work-1\0\0");
             }
             let stdout = match () {
+                _ if lost.load(SeqCst) => return Err(Failed::Spawn),
                 _ if has("--show-toplevel") => format!("{}\ntrue\n", call.cwd),
                 _ if has("--git-dir") => format!("{API}/.git\n").repeat(2),
                 _ if has("--version") => return Err(Failed::NoFolder),
@@ -561,7 +563,14 @@ mod tests {
         let git = Git::on_server(Box::new(run), ServerTrust::open(None).on("me@b"), "p1");
         let root = PaneRoot { root: API.into(), reported: false };
         assert_eq!(git.trust(&root, None), Trust::Trusted(API.into()));
-        link(Link::On, Some(git), cx);
+        git
+    }
+
+    /// Nobody hears what an agent there works on, so it names no worktree: its branch does.
+    #[gpui::test]
+    fn a_worktree_there_goes_by_its_branch(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        link(Link::On, Some(makes_worktrees(Arc::default())), cx);
         cx.update(|_, cx| Servers::fake_agents("p1", &["claude"], cx));
         cx.run_until_parked();
         change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
@@ -573,6 +582,24 @@ mod tests {
         let lines = shown(cx);
         assert!(has(&lines, "work-1"), "{lines:?}");
         assert!(!has(&lines, trunkr_core::projects::NEW_WORK), "{lines:?}");
+    }
+
+    /// WHEN the connection is lost just as the dialog opens THEN it says so and Try again asks once
+    /// more, and it asks by itself once the server is back.
+    #[gpui::test]
+    fn a_new_worktree_asks_a_server_that_was_gone_again(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        let lost = Arc::new(AtomicBool::new(false));
+        link(Link::On, Some(makes_worktrees(lost.clone())), cx);
+        lost.store(true, SeqCst);
+        change(&view, cx, |ws, window, cx| ws.new_worktree("api", window, cx));
+        assert!(has(&shown(cx), "Try again"), "{:?}", shown(cx));
+        click("button:worktree-again", cx);
+        assert!(has(&shown(cx), "Try again"), "still no answer, and no way on");
+        // It is back, and the connection is told of.
+        lost.store(false, SeqCst);
+        let lines = link(Link::On, None, cx);
+        assert!(has(&lines, "main") && !has(&lines, "Try again"), "{lines:?}");
     }
 
     /// A click on the project connects its server; one the user disconnected stays so until they

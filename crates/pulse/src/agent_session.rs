@@ -7,6 +7,7 @@
 //! Local panes only: an SSH pane runs its agent on the far side, where neither our hook nor its
 //! files are, so there is no id to remember.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -15,10 +16,13 @@ use serde_json::{Value, json};
 use trunkr_config::paths::is_safe_id;
 use trunkr_core::agents::{AgentDef, Prompt, Resume};
 use trunkr_core::js::{js_space, js_truthy};
+use trunkr_core::layout::{PaneId, pane_of};
 use trunkr_core::shell::resolve_spawn_cwd;
+use trunkr_core::tree::{all_leaves, map_leaves};
 
 use crate::accounts::profile_dir;
 use crate::memory::mangle_project_dir;
+use crate::state::AgentState;
 use crate::{Agent, Key, PulseInfo, Status, is_session_id};
 
 /// A pane's conversation.
@@ -335,6 +339,69 @@ pub fn with_agent_sessions(tree: &Value, session_of: &impl Fn(&str) -> Option<Th
         }
     }
     out
+}
+
+/// What the agent of a pane did when the app last ran, as the session records it on its leaf
+/// (`agentState`): the state it was in, since when (ms since the epoch), and whether the user had
+/// seen that. A terminal that ran on meanwhile says its state again at the next start: only what is
+/// new since then is news.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftState {
+    pub state: AgentState,
+    pub since: u64,
+    pub seen: bool,
+}
+
+const LEFT_KEY: &str = "agentState";
+const LEFT_WORDS: [(AgentState, &str); 3] = [
+    (AgentState::Done, "done"),
+    (AgentState::Working, "working"),
+    (AgentState::NeedsYou, "needsYou"),
+];
+/// The app and what holds the terminal each time a state as they hear of it.
+const LEFT_APART_MS: u64 = 2_000;
+
+impl LeftState {
+    fn to_json(self) -> Value {
+        let word = LEFT_WORDS.iter().find(|(state, _)| *state == self.state).map(|(_, word)| word);
+        json!({"is": word, "since": self.since, "seen": self.seen})
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let word = v.get("is")?.as_str()?;
+        let (state, _) = *LEFT_WORDS.iter().find(|(_, one)| *one == word)?;
+        Some(LeftState { state, since: v.get("since")?.as_u64()?, seen: v["seen"] == true })
+    }
+
+    /// Whether an agent that is in `state` now has been so since then. `since`: when that began, if
+    /// anybody but this knows.
+    pub fn is_still(&self, state: Option<AgentState>, since: Option<u64>) -> bool {
+        let apart = since.map_or(0, |since| since.abs_diff(self.since));
+        state == Some(self.state) && apart <= LEFT_APART_MS
+    }
+}
+
+/// `tree` with what each leaf's agent does now, from `left_of(leaf id)`, as [`with_agent_sessions`]
+/// sets the conversations.
+pub fn with_left_states(tree: &Value, left_of: &impl Fn(&str) -> Option<LeftState>) -> Value {
+    map_leaves(tree, &|leaf| {
+        leaf.shift_remove(LEFT_KEY);
+        let left = leaf.get("id").and_then(Value::as_str).and_then(left_of);
+        if let Some(left) = left {
+            leaf.insert(LEFT_KEY.into(), left.to_json());
+        }
+    })
+}
+
+/// What the agents did in the session `layout` records (`lastLayout`), by pane.
+pub fn left_states(layout: Option<&Value>) -> HashMap<PaneId, LeftState> {
+    let tabs = layout.and_then(|layout| layout.get("tabs")?.as_array());
+    let leaves = tabs.into_iter().flatten().filter_map(|tab| tab.get("tree")).flat_map(all_leaves);
+    let left = leaves.filter_map(|leaf| {
+        let pane = pane_of(leaf.get("id")?.as_str()?)?;
+        Some((pane, LeftState::from_json(leaf.get(LEFT_KEY)?)?))
+    });
+    left.collect()
 }
 
 /// The user's "Resume agent sessions". ABSENT MEANS ON: only an explicit `false` turns it off.

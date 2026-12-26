@@ -1,5 +1,5 @@
-//! What the window tells the user: the messages at the top right under the title bar, and the bell
-//! that keeps them ([`trunkr_pulse::bell`]). [`Workspace::say`] is the one way in, [`say`] the same
+//! What the window tells the user: the messages at the top right, in one column under the tab strip
+//! on every page and over Settings ([`Workspace::column_top`]), and the bell that keeps them ([`trunkr_pulse::bell`]). [`Workspace::say`] is the one way in, [`say`] the same
 //! from any other view. A message is for what comes without a click right before it, or long after
 //! one; what answers a click is a flash. It never asks for a yes, its texts are cleaned and cut,
 //! and a click only goes where the app itself pointed it ([`Target`]).
@@ -10,10 +10,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, Pixels,
-    SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*, px, radians,
+    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseMoveEvent,
+    Pixels, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*, px,
+    radians, relative,
 };
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::Channel;
@@ -29,20 +30,17 @@ use trunkr_ui::{
 
 use super::{ReopenTab, Workspace};
 use crate::config::AppConfig;
-use crate::icons;
 use crate::window_chrome::TITLE_BAR_HEIGHT;
+use crate::{find_bar, icons};
 
 /// A message's width and the least it takes beside the side panel, its room from the edge, and the
 /// one to what is over it.
-const WIDTH: f32 = 320.0;
+pub(super) const WIDTH: f32 = 320.0;
 const LEAST: f32 = 220.0;
 const EDGE: f32 = 12.0;
-const GAP: f32 = Column::GAP;
-/// How high the `+n` under the messages is.
-const MORE_HIGH: f32 = 26.0;
-/// How long the messages keep their place whatever lies there, once one was clicked away: a second
-/// click lands where the first did.
-const STILL_MS: u64 = 1_000;
+/// How far from the window's right edge they stand: [`EDGE`] from that of the panes.
+const RIGHT: f32 = 8.0 + EDGE;
+pub(super) const GAP: f32 = Column::GAP;
 /// How high the head of a document over the panes is, with its buttons.
 const DOC_HEAD: f32 = 40.0;
 /// A message's way in.
@@ -72,15 +70,13 @@ pub struct Message {
     target: Target,
     action: Option<(&'static str, Run)>,
     key: Option<&'static str>,
-    /// The bell counts what it is about already.
-    counted: bool,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
         let (why, target, action, key) = (None, Target::None, None, None);
-        Message { kind, title, line, why, target, action, key, counted: false }
+        Message { kind, title, line, why, target, action, key }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -89,6 +85,16 @@ impl Message {
 
     pub fn failed(title: impl Into<String>, line: impl Into<String>) -> Self {
         Self::new(Kind::Failed, title, line)
+    }
+
+    /// Pane `id` needs the user. It stands in the bell for as long as that lasts, not in its news.
+    pub(super) fn waits(id: PaneId, title: impl Into<String>, line: impl Into<String>) -> Self {
+        Self::new(Kind::NeedsYou, title, line).pane(id)
+    }
+
+    /// Its title and its line.
+    pub(super) fn words(&self) -> (String, String) {
+        (self.title.clone(), self.line.clone())
     }
 
     /// `why` when the pointer is on its line.
@@ -114,11 +120,6 @@ impl Message {
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         Message { action: Some((label, Rc::new(run))), ..self }
-    }
-
-    /// Its pane needs the user, who finds it among those in the bell: it is no news beside that.
-    pub(super) fn counted(self) -> Self {
-        Message { counted: true, ..self }
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
@@ -153,8 +154,6 @@ pub fn say_in_main(cx: &mut App, m: Message) -> Option<Message> {
 #[derive(Default)]
 pub(super) struct Messages {
     pub(super) bell: Bell,
-    /// Where its button was drawn last.
-    bell_at: Rc<Cell<Bounds<Pixels>>>,
     pub(super) stack: Stack<Run>,
     /// The message the pointer is on.
     hover: Option<u64>,
@@ -164,21 +163,21 @@ pub(super) struct Messages {
     top: Cell<Option<f32>>,
     /// Which of them stands where from there down.
     column: Rc<RefCell<Column>>,
-    /// Until when they keep their place: one was just clicked away.
-    still: u64,
+    /// Where the bell was drawn last: for its list by key, and its place over Settings.
+    bell_at: Rc<Cell<Bounds<Pixels>>>,
     /// When the next one goes, and what waits for that.
     timer: Option<(u64, Task<()>)>,
     /// The message that offers the tab closed last again.
     undo: Option<u64>,
 }
 
-/// The mark of `kind`: a state's own, a square for a failure, none for news.
-fn mark_of(kind: Kind, t: &ChromeTheme) -> Option<(MarkShape, Rgba)> {
+/// The mark of `kind`: a state's own, a square for a failure, a grey dot for other news.
+fn mark_of(kind: Kind, t: &ChromeTheme) -> (MarkShape, Rgba) {
     match kind {
-        Kind::NeedsYou => Some((MarkShape::Target, t.state(AgentState::NeedsYou.color()))),
-        Kind::Done => Some((MarkShape::Dot, t.state(AgentState::Done.color()))),
-        Kind::Failed => Some((MarkShape::Square, t.danger)),
-        Kind::News => None,
+        Kind::NeedsYou => (MarkShape::Target, t.state(AgentState::NeedsYou.color())),
+        Kind::Done => (MarkShape::Dot, t.state(AgentState::Done.color())),
+        Kind::Failed => (MarkShape::Square, t.danger),
+        Kind::News => (MarkShape::Dot, t.text_faint),
     }
 }
 
@@ -218,10 +217,14 @@ impl Workspace {
         let pane = pane_of(&m.target);
         let place = pane.map(|id| self.place_label(id, cx)).unwrap_or_default();
         let by_pane = pane.is_some_and(|id| *self.pane_label(id, cx) == *m.title);
-        let listed = m.kind != Kind::News || m.action.is_none() || m.target != Target::None;
-        let (bell, read) = (&mut self.messages.bell, m.counted);
+        let listed = match m.kind {
+            Kind::NeedsYou => false,
+            Kind::News => m.action.is_none() || m.target != Target::None,
+            Kind::Done | Kind::Failed => true,
+        };
+        let bell = &mut self.messages.bell;
         let entry = listed
-            .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, read, now));
+            .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, false, now));
         entry.filter(|_| by_pane).into_iter().for_each(|entry| bell.goes_by_pane(entry));
         let mut card = Card::new(m.kind, m.target, &m.title, &m.line);
         card.by_pane = by_pane;
@@ -233,12 +236,7 @@ impl Workspace {
         self.show_message(card, now)
     }
 
-    /// Puts `card` on top of the messages, which look for their place anew, but not from under the
-    /// pointer.
     fn show_message(&mut self, card: Card<Run>, now: u64) -> u64 {
-        if self.messages.hover.is_none() {
-            self.messages.top.set(None);
-        }
         self.messages.stack.show(card, now)
     }
 
@@ -305,18 +303,16 @@ impl Workspace {
         });
     }
 
-    /// A tab with `panes` panes closed: a layout is worth an Undo, a single pane is not. The
-    /// message of the tab closed before goes: its Undo would bring this one back.
-    pub(super) fn tab_closed(&mut self, title: String, panes: usize, cx: &mut Context<Self>) {
+    /// A tab or a pane called `title` was closed, and comes back with Undo. The message of the one
+    /// closed before goes: its Undo would bring this one back.
+    pub(super) fn say_closed(&mut self, title: String, cx: &mut Context<Self>) {
         self.drop_undo();
-        if panes >= 2 {
-            let undo = Message::news(title, "Tab closed")
-                .action("Undo", |ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
-            self.messages.undo = Some(self.put(undo, cx));
-        }
+        let undo = Message::news(title, "Closed")
+            .action("Undo", |ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
+        self.messages.undo = Some(self.put(undo, cx));
     }
 
-    /// The tab its message offers is open again, or no longer the last one closed.
+    /// What its message offers is open again, or no longer the last one closed.
     pub(super) fn drop_undo(&mut self) {
         if let Some(id) = self.messages.undo.take() {
             self.messages.stack.take(id, mono_ms());
@@ -324,11 +320,12 @@ impl Workspace {
         }
     }
 
-    /// The user has been in pane `id`: what was said about it is read.
-    pub(super) fn messages_seen(&mut self, id: PaneId, cx: &mut Context<Self>) {
+    /// The user has been in pane `id`: what was said about it is read, what failed there once they
+    /// `came` to it from elsewhere.
+    pub(super) fn messages_seen(&mut self, id: PaneId, came: bool, cx: &mut Context<Self>) {
         let leaf = layout::leaf_id(id);
         let read = self.messages.bell.read_pane(&leaf);
-        if self.messages.stack.seen_pane(&leaf, mono_ms()) {
+        if self.messages.stack.seen_pane(&leaf, came, mono_ms()) {
             self.message_gone();
         } else if !read {
             return;
@@ -336,7 +333,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Pane `id` closed: its messages go with it, a failure stays and leads nowhere.
+    /// Pane `id` closed: its messages go with it. A failure stays in the bell and leads nowhere.
     pub(super) fn forget_messages(&mut self, id: PaneId) {
         let leaf = layout::leaf_id(id);
         self.messages.bell.forget_pane(&leaf);
@@ -345,11 +342,20 @@ impl Workspace {
         }
     }
 
+    /// Pane `id` runs anew: what failed there is over.
+    pub(super) fn messages_over(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let leaf = layout::leaf_id(id);
+        self.messages.bell.read_pane(&leaf);
+        if self.messages.stack.forget_pane(&leaf, mono_ms()) {
+            self.message_gone();
+            cx.notify();
+        }
+    }
+
     /// No message's time passes unseen: it stands while the window is behind another or something
-    /// lies over them (Settings, a dialog, the boot screen).
+    /// lies over them (a dialog, the boot screen).
     fn hold_messages(&mut self, window: &Window, cx: &mut Context<Self>) {
         let held = !window.is_window_active()
-            || self.open.settings.is_some()
             || self.overlay.read(cx).dialog_count() > 0
             || self.boot == super::Boot::Showing;
         self.messages.stack.hold(held, mono_ms());
@@ -383,9 +389,7 @@ impl Workspace {
 
     /// Takes message `id` away, clicked, closed or over, and returns it: it is read.
     pub(super) fn take_message(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Card<Run>> {
-        let now = mono_ms();
-        let card = self.messages.stack.take(id, now)?;
-        self.messages.still = now + STILL_MS;
+        let card = self.messages.stack.take(id, mono_ms())?;
         if let Some(entry) = card.entry {
             self.messages.bell.read(entry);
         }
@@ -435,8 +439,9 @@ impl Workspace {
         })
     }
 
-    /// The messages, newest on top, three at most and a `+n` for the rest. A click goes where the
-    /// message points and takes it away; its × only takes it away.
+    /// The messages, the newest last, as many as there is room for beside the questions that stand
+    /// in the same column. A click goes where the message points and takes it away; its × only
+    /// takes it away.
     pub(super) fn render_messages(
         &mut self,
         t: &ChromeTheme,
@@ -444,15 +449,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         self.hold_messages(window, cx);
+        let room = Stack::<Run>::ROOM.saturating_sub(self.asks_stacked()).max(1);
+        self.messages.stack.set_room(room, mono_ms());
+        let (left, wide) = self.messages_column(window);
+        // From where the column begins: a question answered over them leaves them where they are.
+        let begins = px(self.column_top(left, left + wide, window, cx));
+        let column = move |at: Bounds<Pixels>| {
+            Bounds::from_corners(gpui::point(at.left(), begins.min(at.top())), at.bottom_right())
+        };
+        let at = self.messages.at.get();
+        let pointed = !at.is_empty() && column(at).contains(&window.mouse_position());
         let visible = self.messages.stack.visible();
         let ids: Vec<u64> = visible.iter().map(|card| card.id).collect();
-        let lower = self.messages.column.borrow_mut().settle(&ids);
+        self.messages.column.borrow_mut().settle(&ids, pointed);
         if visible.is_empty() {
             self.messages.at.set(Default::default());
             self.messages.top.set(None);
             return None;
         }
-        self.messages.top.set(self.messages.top.get().map(|top| top + lower));
         let mut shown = visible.iter().enumerate().peekable();
         let mut cards: Vec<AnyElement> = Vec::new();
         for spot in self.messages.column.borrow().spots() {
@@ -461,34 +475,24 @@ impl Workspace {
                 None => div().h(px(spot.high)).into_any_element(),
             });
         }
-        let waiting = self.messages.stack.waiting();
-        let more = (waiting > 0).then(|| {
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .bg(hsla(t.bg_elev))
-                .border_1()
-                .border_color(hsla(t.border_active))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
-                .text_color(hsla(t.text_dim))
-                .debug_selector(|| "messages-more".into())
-                .child(format!("+{waiting}"))
-        });
-        let (left, wide) = self.messages_column(window, cx);
-        let top = self.messages_top(left, wide, window, cx);
+        let (top, waits) = self.messages_top(left, wide, pointed, window, cx);
         let (at, beside) = (self.messages.at.clone(), self.panes_area());
         let panes = self.panes_area_cell();
-        let typed = trunkr_ui::typing_at(window, cx);
         // Where they lie, for the agents' questions under them (`message_gone`), the browser pages
-        // they cover (`cards_over`), and their own place in the next frame. Drawn last, so this
-        // frame's caret is noted by now: one more frame when anything moved.
+        // they cover (`cards_over`), and whether the pointer is over them: they close up once it
+        // left them.
         let probe = gpui::canvas(
             move |area, _, _| area,
-            move |_, area, window, cx| {
-                let moved = at.replace(area) != area || panes.get() != beside;
-                if moved || trunkr_ui::typing_at(window, cx) != typed {
+            move |_, area, window, _| {
+                if at.replace(area) != area || panes.get() != beside {
                     window.on_next_frame(|window, _| window.refresh());
+                }
+                if waits {
+                    window.on_mouse_event(move |e: &MouseMoveEvent, _, window, _| {
+                        if !column(area).contains(&e.position) {
+                            window.refresh();
+                        }
+                    });
                 }
             },
         );
@@ -504,11 +508,20 @@ impl Workspace {
                 .items_end()
                 .gap(px(GAP))
                 .font_family(ui_font())
+                .line_height(relative(tokens::LINE_HEIGHT))
                 .text_size(px(tokens::UI_FONT_SM))
                 .child(probe.absolute().top_0().left_0().size_full())
-                .children(cards)
-                .children(more),
+                .children(cards),
         )
+    }
+
+    /// A message's second line: what is about an agent begins with its project.
+    fn line_of(&self, card: &Card<Run>, title: &str) -> SharedString {
+        let project = pane_of(&card.target).and_then(|id| self.project_of_pane(id));
+        match project.filter(|project| project != title) {
+            Some(project) => format!("{project} \u{b7} {}", card.line).into(),
+            None => card.line.clone().into(),
+        }
     }
 
     fn message_card(
@@ -522,9 +535,10 @@ impl Workspace {
         let group = SharedString::from(format!("message-{id}"));
         let goes = card.target != Target::None;
         let pointed = hsla(t.active_frame());
-        let mark = mark_of(card.kind, t)
-            .map(|(shape, colour)| trunkr_ui::mark(shape, colour, t.bg_elev, 9.0));
+        let (shape, colour) = mark_of(card.kind, t);
+        let mark = trunkr_ui::mark(shape, colour, t.bg_elev, 9.0);
         let title = self.title_now(&card.target, card.by_pane, &card.title, cx);
+        let said = self.line_of(card, &title);
         let title = cut_text(("message-title", id), title)
             .flex_1()
             .text_size(px(tokens::UI_FONT_MD))
@@ -541,17 +555,17 @@ impl Workspace {
             .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
             .cursor_pointer()
             .text_color(hsla(t.text_faint))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
+            // One that does not go by itself says how it goes.
+            .when(!card.stays(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(cx.listener(move |ws, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 ws.take_message(id, cx);
             }))
             .child("\u{d7}");
-        let line = div().line_clamp(2).text_ellipsis().child(card.line.clone());
-        let long = card.line.chars().count() > LINE_FITS;
-        let more: Vec<&str> = long.then_some(&*card.line).into_iter().chain(card.why).collect();
+        let line = div().line_clamp(2).text_ellipsis().child(said.clone());
+        let long = said.chars().count() > LINE_FITS;
+        let more: Vec<&str> = long.then_some(&*said).into_iter().chain(card.why).collect();
         let line = if !more.is_empty() {
             let tip = Tip::new(("message-line", id), more.join("\n"), line);
             tip.flex_1().min_w(px(0.0)).into_any_element()
@@ -569,6 +583,7 @@ impl Workspace {
             });
             Button::new(("message-action", id), label.clone()).size(Size::Compact).on_press(press)
         });
+        let empty = card.line.is_empty() && action.is_none();
         let row = || div().flex().items_center().gap(px(8.0));
         let column = self.messages.column.clone();
         let high = gpui::canvas(
@@ -603,8 +618,8 @@ impl Workspace {
             }))
             // Its border is outside of what a child fills.
             .child(high.absolute().top(px(-1.0)).bottom(px(-1.0)).left_0().w(px(1.0)))
-            // The mark in the middle of the title's line; news keeps its room.
-            .child(div().flex().flex_none().items_center().w(px(9.0)).h(px(20.0)).children(mark))
+            // The mark in the middle of the title's line.
+            .child(div().flex().flex_none().items_center().w(px(9.0)).h(px(20.0)).child(mark))
             .child(
                 div()
                     .flex()
@@ -612,7 +627,9 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.0))
                     .child(row().h(px(20.0)).child(title).child(close))
-                    .child(row().text_color(hsla(t.text_dim)).child(line).children(action)),
+                    .when(!empty, |d| {
+                        d.child(row().text_color(hsla(t.text_dim)).child(line).children(action))
+                    }),
             );
         // Each message comes in once; a new one about the same pane comes in anew.
         let entrance = SharedString::from(format!("message-in-{id}-{}", card.at));
@@ -626,8 +643,9 @@ impl Workspace {
         let panes = self.panes_area();
         let beside = f32::from(window.viewport_size().width - panes.right());
         let room = f32::from(panes.size.width) >= LEAST + 2.0 * EDGE;
-        // The gutter alone is no panel.
-        if self.page.is_none() && room && beside > 2.0 * EDGE { beside + EDGE } else { EDGE }
+        // The gutter alone is no panel, and a page or Settings has the whole width.
+        let over = self.page.is_some() || self.open.settings.is_some();
+        if !over && room && beside > 2.0 * EDGE { beside + EDGE } else { RIGHT }
     }
 
     /// The same for the agents' questions, whose stack keeps the edge's room itself.
@@ -636,87 +654,115 @@ impl Workspace {
     }
 
     /// The left edge of the messages' column and its width: at the top right of the panes, narrower
-    /// where they are. Where the user types in a web page nobody knows: they stand left of one that
-    /// has the keyboard, where there is room. Every spot is the last frame's.
-    fn messages_column(&self, window: &Window, cx: &App) -> (f32, f32) {
+    /// where they are.
+    fn messages_column(&self, window: &Window) -> (f32, f32) {
         let (width, right) = (f32::from(window.viewport_size().width), self.cards_right(window));
-        let wide = match right > EDGE {
+        let wide = match right > RIGHT {
             true => WIDTH.min(f32::from(self.panes_area().size.width) - 2.0 * EDGE),
             false => WIDTH,
         };
-        let left = width - right - wide;
-        match self.typed_page(cx).map(|page| (f32::from(page.left()), f32::from(page.right()))) {
-            Some((from, to)) if to > left && from < left + wide && from >= wide + 2.0 * EDGE => {
-                (from - EDGE - wide, wide)
-            }
-            _ => (left, wide),
-        }
+        (width - right - wide, wide)
     }
 
-    /// How far down the messages stand: right under the title bar, clear of what lies in their
-    /// column (`wide` from `left` on): the agents' questions, the update card, the tab strip, the
-    /// shown panes' headers and a document's head with their buttons (#1182), and the lines the
-    /// user types in. They stay where they are while that is free, until the next one comes: nothing
-    /// moves under the pointer.
-    fn messages_top(&self, left: f32, wide: f32, window: &Window, cx: &App) -> f32 {
-        let height = f32::from(window.viewport_size().height);
-        let taken = |spots: Vec<Bounds<Pixels>>| -> Vec<(f32, f32)> {
-            let reaches = |b: &&Bounds<Pixels>| {
-                !b.is_empty() && f32::from(b.left()) < left + wide && f32::from(b.right()) > left
-            };
-            let tall = |b: &Bounds<Pixels>| (f32::from(b.top()), f32::from(b.bottom()));
-            spots.iter().filter(reaches).map(tall).collect()
+    /// Where the column at the top right begins that holds the agents' questions and the messages,
+    /// between `left` and `right`: under the tab strip and a pane's header, at the same height on
+    /// every page and over Settings, so none of their buttons is under it. Lower only where the
+    /// head of what is there ends lower: a web page's address, a find bar, a document over the
+    /// panes.
+    pub(super) fn column_top(&self, left: f32, right: f32, window: &Window, cx: &App) -> f32 {
+        let header = crate::theme::frame(cx).header_h;
+        let card = TITLE_BAR_HEIGHT + super::tab_strip::HEIGHT + f32::from(trunkr_ui::line());
+        let under = card + header;
+        if self.page.is_some() || self.open.settings.is_some() {
+            return under + GAP;
+        }
+        let there = |b: &Bounds<Pixels>| {
+            !b.is_empty() && f32::from(b.left()) < right && f32::from(b.right()) > left
         };
-        let must = self.asks_at_panes().chain(self.asks_stack_at());
-        let must = must.chain(self.update_notice_at(cx)).chain(trunkr_ui::typing_at(window, cx));
-        let must = taken(must.collect());
-        let mut all = taken(self.pane_headers_at(cx));
-        all.extend(&must);
-        let from = TITLE_BAR_HEIGHT + GAP;
-        let more = if self.messages.stack.waiting() > 0 { GAP + MORE_HIGH } else { 0.0 };
-        let high = self.messages.column.borrow().high() + more;
-        let floor = height - EDGE;
-        let still = mono_ms() < self.messages.still;
-        let stays =
-            |top: &f32| still || *top >= from && top + high <= floor && clear(*top, high, &all);
-        let top = self.messages.top.get().filter(stays);
-        let top = top.or_else(|| free_top(from, high, floor, &all));
-        let top = top.or_else(|| free_top(from, high, floor, &must)).unwrap_or(from);
-        self.messages.top.set(Some(top));
-        top
+        let heads = self.heads_at(window, cx);
+        let ends = heads.iter().filter(|b| there(b)).map(|b| f32::from(b.bottom()));
+        ends.fold(under, f32::max) + GAP
     }
 
-    /// Where the shown tab's pane headers were drawn last, after them the head of a document over
-    /// them and the tab strip.
-    fn pane_headers_at(&self, cx: &App) -> Vec<Bounds<Pixels>> {
-        if self.page.is_some() {
-            return Vec::new();
+    /// The heads at the top of the panes that have buttons: of the shown tab's upper panes, with
+    /// a web page's address or an open find bar, or of the document over them.
+    fn heads_at(&self, window: &Window, cx: &App) -> Vec<Bounds<Pixels>> {
+        let head = |b: Bounds<Pixels>, high: f32| {
+            Bounds::new(b.origin, gpui::size(b.size.width, px(high)))
+        };
+        if let Some(doc) = self.doc_over() {
+            let find = find_bar::drawn_at(find_bar::Over::Document, window, cx);
+            return find.into_iter().chain([head(doc, DOC_HEAD)]).collect();
         }
-        let high = px(crate::theme::frame(cx).header_h);
         // A maximized pane hides the others' headers.
         let panes = match self.maximized_in_tab() {
             Some(one) => vec![one],
             None => layout::panes(self.tabs.active()),
         };
-        let cards = panes.iter().filter_map(|id| self.drags.pane_bounds.get(id));
-        let cards = cards.map(|spot| spot.bounds.get()).filter(|b| !b.is_empty());
-        let headers = cards.map(|b| Bounds::new(b.origin, gpui::size(b.size.width, high)));
-        let doc =
-            self.doc_over().map(|b| Bounds::new(b.origin, gpui::size(b.size.width, px(DOC_HEAD))));
-        headers.chain(doc).chain([self.strip_at.get()]).collect()
+        let top = self.panes_area().top();
+        let high = crate::theme::frame(cx).header_h;
+        let upper = panes.iter().filter_map(|id| {
+            let card = self.drags.pane_bounds.get(id)?.bounds.get();
+            (!card.is_empty() && card.top() < top + px(high)).then_some((id, card))
+        });
+        let mut heads: Vec<Bounds<Pixels>> = Vec::new();
+        for (id, card) in upper {
+            let page = self.page_head(*id, cx);
+            heads.push(head(card, high + page.unwrap_or(0.0)));
+            heads.extend(self.find_in(card, window, cx));
+        }
+        heads
+    }
+
+    /// The find bar of the terminal whose pane lies at `card`, as last drawn, while it is open.
+    pub(super) fn find_in(
+        &self,
+        card: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        let found = find_bar::drawn_at(find_bar::Over::Terminal, window, cx);
+        found.into_iter().find(|bar| card.contains(&bar.center()))
+    }
+
+    /// How far down the messages stand: where their column begins ([`Self::column_top`]), under the
+    /// agents' questions and the update card. While the pointer is over them they stay where they
+    /// are; whether they stand elsewhere once it left.
+    fn messages_top(
+        &self,
+        left: f32,
+        wide: f32,
+        pointed: bool,
+        window: &Window,
+        cx: &App,
+    ) -> (f32, bool) {
+        let asks = self.asks_at_panes().chain(self.asks_stack_at());
+        let there = asks.chain(self.update_notice_at(cx)).filter(|b| {
+            !b.is_empty() && f32::from(b.left()) < left + wide && f32::from(b.right()) > left
+        });
+        let taken: Vec<(f32, f32)> =
+            there.map(|b| (f32::from(b.top()), f32::from(b.bottom()))).collect();
+        let from = self.column_top(left, left + wide, window, cx);
+        let high = self.messages.column.borrow().high();
+        let floor = f32::from(window.viewport_size().height) - EDGE;
+        let wants = free_top(from, high, floor, &taken).unwrap_or(from);
+        let stays = self.messages.top.get().filter(|&top| pointed && clear(top, high, &taken));
+        let top = stays.unwrap_or(wants);
+        self.messages.top.set(Some(top));
+        (top, top != wants || self.messages.column.borrow().holds_room())
     }
 
     /// The panes whose agent needs the user, the one that has waited longest first.
-    fn needing(&self, now: u64, cx: &App) -> Vec<PaneId> {
+    pub(super) fn needing(&self, now: u64, cx: &App) -> Vec<PaneId> {
         let needs = |id: &PaneId| self.pane_state(*id, cx) == Some(AgentState::NeedsYou);
         let mut panes: Vec<PaneId> = self.panes.keys().copied().filter(needs).collect();
         panes.sort_by_key(|&id| (Reverse(self.held_ms(id, now)), id));
         panes
     }
 
-    /// The bell in the title bar: how many agents need the user and how much news they have not
-    /// seen, in the colour of the first while there is one. It swings once when an agent comes to
-    /// need the user. A click opens its list.
+    /// The bell in the title bar: how many agents need the user, in their state's colour, or a dot
+    /// for news they have not seen. It swings once when an agent comes to need the user. A click
+    /// opens its list.
     pub(super) fn bell_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let id = "tool-bell";
         let now = mono_ms();
@@ -740,12 +786,17 @@ impl Workspace {
                 .into_any_element(),
             None => glyph.into_any_element(),
         };
-        let count = needing.len() + self.messages.bell.unread();
-        let (fill, ink) = match state {
-            Some(c) => (c, t.bg.readable_on(c)),
-            None => (t.bg_active, t.text),
+        let new = self.messages.bell.unread();
+        let badge = match state {
+            Some(c) => {
+                Some(super::titlebar::count_badge(id, needing.len(), c, t.bg.readable_on(c)))
+            }
+            None => (new > 0).then(|| {
+                let dot = div().debug_selector(|| "tool-bell-new".into()).absolute();
+                let dot = dot.top(px(3.0)).right(px(3.0)).size(px(7.0)).rounded_full();
+                dot.bg(hsla(t.text)).border_1().border_color(hsla(t.ground))
+            }),
         };
-        let badge = (count > 0).then(|| super::titlebar::count_badge(id, count, fill, ink));
         let button = div()
             .id(id)
             .group(id)
@@ -770,8 +821,12 @@ impl Workspace {
             .child(glyph)
             .children(badge);
         let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        let tip = bindings.labeled(&bell::tip(needing.len(), longest), KeyAction::Messages);
+        let mut tip = bell::tip(needing.len(), longest, new);
+        // Settings take the keys: the shortcut does nothing there.
+        if self.open.settings.is_none() {
+            let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+            tip = crate::resolved_bindings(config).labeled(&tip, KeyAction::Messages);
+        }
         Tip::new("tool-bell-tip", tip, button).flex_none().into_any_element()
     }
 
@@ -787,6 +842,22 @@ impl Workspace {
         trunkr_ui::open_dropdown_off(window, cx, MenuFamily::List, bell, items);
     }
 
+    /// The bell once more over Settings, whose dim lies on the title bar: its list is in reach from
+    /// there too.
+    pub(super) fn bell_over_settings(
+        &self,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        self.open.settings.as_ref()?;
+        let at = self.messages.bell_at.get();
+        // It covers the bell under the dim, and reads on that as the window's buttons do.
+        let [ground, hover] = [t.ground, t.hover].map(|colour| BACKDROP.over(colour));
+        let dimmed = ChromeTheme { ground, hover, text_dim: t.text, ..*t };
+        let over = div().absolute().left(at.left()).top(at.top());
+        (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed, cx)))
+    }
+
     /// The bell's list: who needs the user now, longest wait first, then the news, which are read
     /// from here on. One who needs the user stands there alone, with what it needs now. Its rows are
     /// those of the click, so none moves under the pointer.
@@ -795,8 +866,7 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let row =
             |kind, target: Target, (title, line, place): (String, String, String), ms, read| {
-                // News has no mark, but its room.
-                let (shape, colour) = mark_of(kind, &t).unwrap_or((MarkShape::Dot, t.bg_elev));
+                let (shape, colour) = mark_of(kind, &t);
                 let mut tip = format!("{title}: {line}");
                 if !place.is_empty() {
                     tip.push_str(&format!("\n{place}"));
@@ -806,9 +876,8 @@ impl Workspace {
                 let item = MenuItem::item(title, move |window, cx| {
                     let _ = this.update(cx, |ws, cx| ws.go_to(&target, window, cx));
                 });
-                let faint = read && kind != Kind::News;
                 let item = item
-                    .mark(shape, if faint { t.text_faint } else { colour })
+                    .mark(shape, if read { t.text_faint } else { colour })
                     .about(line)
                     .right(age(ms))
                     .tip(tip);
@@ -825,7 +894,8 @@ impl Workspace {
         for id in needing.iter().copied() {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
-            let line = self.limit_line(id).unwrap_or_else(line);
+            let asks = self.question_of(id).map(|(asks, _)| asks);
+            let line = asks.or_else(|| self.limit_line(id)).unwrap_or_else(line);
             let said = (self.pane_label(id, cx).to_string(), line, self.place_label(id, cx));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);
@@ -861,7 +931,7 @@ impl Workspace {
         items
     }
 
-    /// The titles and lines on screen, newest first.
+    /// The titles and lines on screen, the newest last.
     #[cfg(test)]
     pub(crate) fn messages(&self) -> Vec<(String, String)> {
         let shown = self.messages.stack.visible().iter();
@@ -920,7 +990,7 @@ mod tests {
         draw(cx);
     }
 
-    /// The lines on screen, newest first.
+    /// The lines on screen, newest last.
     fn lines(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
         draw(cx);
         cx.update(|_, cx| view.read(cx).messages().into_iter().map(|(_, line)| line).collect())
@@ -1113,16 +1183,19 @@ mod tests {
         assert!(lines(&view, cx).is_empty(), "said twice");
     }
 
-    /// The bell's list hangs under it: the agents that need the user first, then the news, which
-    /// are read from then on, so only the agents still count. A click on a row goes there.
+    /// The bell counts the agents that need the user and has a dot for news; its list hangs under it:
+    /// those agents first, then the news, which are read from then on. A click on a row goes there.
     #[gpui::test]
     fn the_bell_lists_who_needs_the_user_then_the_news(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 3);
         let bell = at("tool-bell", cx).expect("the bell is drawn");
         assert!(at("tool-bell-count", cx).is_none(), "a count of nothing");
         set_status(&view, 3, Status::Done, cx);
+        assert!(at("tool-bell-new", cx).is_some(), "no word of the news");
+        assert!(at("tool-bell-count", cx).is_none(), "news count as agents that wait");
         ask_approval(&view, 2, cx);
         assert_eq!(unread(&view, cx), 1);
+        assert!(at("tool-bell-count", cx).is_some() && at("tool-bell-new", cx).is_none());
         click_on("tool-bell", cx);
         assert!(menu_open(&view, cx), "no list");
         // Row 0 is "Needs you", row 1 the waiting pane, row 2 "Earlier", row 3 the finished one.
@@ -1171,11 +1244,11 @@ mod tests {
     fn the_open_bell_takes_the_messages_it_lists(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
         tell(&view, Message::news("Account", "Switched to work"), cx);
-        tell(&view, Message::news("login", "Tab closed").action("Undo", |_, _, _| {}), cx);
-        assert_eq!(lines(&view, cx), ["Tab closed", "Switched to work"]);
+        tell(&view, Message::news("login", "Closed").action("Undo", |_, _, _| {}), cx);
+        assert_eq!(lines(&view, cx), ["Switched to work", "Closed"]);
         click_on("tool-bell", cx);
         assert!(menu_open(&view, cx), "no list");
-        assert_eq!(lines(&view, cx), ["Tab closed"], "its Undo is nowhere else");
+        assert_eq!(lines(&view, cx), ["Closed"], "its Undo is nowhere else");
     }
 
     #[gpui::test]
@@ -1216,30 +1289,81 @@ mod tests {
         assert_eq!(free_top(40.0, 150.0, 400.0, &taken), None);
     }
 
-    /// A message never covers what somebody types, nor a pane's controls
-    /// (#1182). It lies at the top right, under the header of the pane there, and below the lines
-    /// around the caret when they are there.
+    /// WHEN a message comes THEN it stands at the top right under the header of the pane there, at
+    /// the same height wherever the user types, on a page and over Settings.
     #[gpui::test]
-    fn a_message_covers_neither_a_header_nor_the_typed_lines(cx: &mut TestAppContext) {
+    fn messages_have_one_place_on_every_page(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 2);
-        let news = || Message::news("Files", "Something happened");
-        tell(&view, news(), cx);
-        let card = at("message-0", cx).expect("the message is drawn");
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        tell(&view, Message::failed("Files", "Something happened"), cx);
+        let place = |cx: &mut VisualTestContext| {
+            draw(cx);
+            draw(cx);
+            let card = at("message-0", cx).expect("the message is drawn");
+            (card.right(), card.top())
+        };
+        let panes = place(cx);
         let size = cx.update(|window, _| window.viewport_size());
-        assert!(card.left() > size.width / 2.0 && card.top() < size.height / 2.0, "{card:?}");
-        let header = cx.update(|_, cx| view.read(cx).pane_headers_at(cx)[1]);
-        assert!(header.right() > card.left(), "pane 2 is not in the messages' column");
-        assert!(card.top() >= header.bottom(), "over pane 2's header: {card:?} {header:?}");
-        // The keyboard in pane 2: its caret is in its first line, right under the header.
-        activate(&view, 2, cx);
-        tell(&view, news(), cx);
-        let typed = cx.update(|window, cx| trunkr_ui::typing_at(window, cx)).expect("no caret");
-        assert!(typed.right() > card.left(), "the caret's pane is not in their column: {typed:?}");
-        let card = at("message-0", cx).expect("the message is drawn");
-        assert!(card.top() >= typed.bottom(), "over what is typed: {card:?} {typed:?}");
-        // Free up there again, it stays where it is: nothing moves away from the pointer.
-        activate(&view, 1, cx);
-        assert_eq!(at("message-0", cx), Some(card));
+        assert!(panes.0 > size.width / 2.0 && panes.1 < size.height / 2.0, "{panes:?}");
+        let header = at("pane-title-2", cx).expect("pane 2's header");
+        assert!(panes.1 >= header.bottom(), "over pane 2's buttons: {panes:?} {header:?}");
+        for id in [2, 1] {
+            activate(&view, id, cx);
+            assert_eq!(place(cx), panes, "it moved with the keyboard in pane {id}");
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+        });
+        assert_eq!(place(cx).1, panes.1, "another height over Settings");
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.leave_settings(cx);
+                ws.show_home(window, cx);
+            })
+        });
+        assert_eq!(place(cx).1, panes.1, "another height on Home");
+    }
+
+    /// WHEN Settings is open THEN a message over it can be read and a click on it goes where it
+    /// points, an agent's question can be answered, and the bell's list opens.
+    #[gpui::test]
+    fn messages_and_the_bell_work_over_settings(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        behind(&view, 2, cx);
+        let settings = |open: bool, cx: &mut VisualTestContext| {
+            if open {
+                cx.update(|window, cx| {
+                    view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+                });
+                draw(cx);
+            }
+            cx.update(|_, cx| assert_eq!(view.read(cx).open.settings.is_some(), open));
+        };
+        settings(true, cx);
+        ask_approval(&view, 2, cx);
+        draw(cx);
+        // Its × is a button too, and not a press beside Settings.
+        let card = at("message-0", cx).expect("no message over Settings");
+        cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
+        click_on("message-close-0", cx);
+        settings(true, cx);
+        click_on("tool-bell", cx);
+        assert!(menu_open(&view, cx), "the bell is out of reach");
+        click_on("menu-row-1", cx);
+        settings(false, cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "it leads elsewhere"));
+        // The same with a click on the message, and of the very pane that lies under Settings.
+        settings(true, cx);
+        set_status(&view, 2, Status::Working, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().pulse.forget_told())
+        });
+        set_status(&view, 2, Status::Done, cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).messages().len(), 1, "nothing was said"));
+        click_on("message-0", cx);
+        settings(false, cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "it leads elsewhere"));
     }
 
     /// Two messages with a button each, and a hasty second click where the first
@@ -1255,20 +1379,25 @@ mod tests {
             tell(&view, undo, cx);
         }
         let below = at("message-1", cx).expect("two messages");
+        let first = at("message-0", cx).expect("the first").center();
+        cx.simulate_mouse_move(first, None, gpui::Modifiers::none());
         let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
         let button = at(format!("button:message-action-{id}").leak(), cx).expect("its button");
         for _ in 0..2 {
             cx.simulate_click(button.center(), gpui::Modifiers::none());
             draw(cx);
         }
-        assert_eq!(*pressed.borrow(), ["two"]);
+        assert_eq!(*pressed.borrow(), ["one"]);
         assert_eq!(at("message-0", cx), Some(below), "the second one moved");
         // The button that went with its message had not taken the keyboard along.
         let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).focus_handle().clone());
         assert!(cx.update(|window, _| pane.is_focused(window)), "the keyboard went elsewhere");
-        // The next one begins the column anew, under the title bar.
+        // The next one comes in under it, and with the pointer away they close up.
         tell(&view, Message::news("three", "Discarded"), cx);
-        assert!(at("message-0", cx).expect("the third").top() < below.top());
+        assert_eq!(at("message-0", cx), Some(below), "the second one moved for the third");
+        cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
+        draw(cx);
+        assert!(at("message-0", cx).expect("the second").top() < below.top());
     }
 
     /// The messages and the agents' questions stand beside the side panel, so its
@@ -1307,8 +1436,8 @@ mod tests {
         }
     }
 
-    /// A message's time runs only while the user can see it: not in a window behind another, nor
-    /// under Settings.
+    /// A message's time runs only while the user can see it: not in a window behind another. Over
+    /// Settings it is seen as anywhere else.
     #[gpui::test]
     fn a_messages_time_stands_while_nobody_sees_it(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 1);
@@ -1334,16 +1463,15 @@ mod tests {
         assert_eq!(wait(cx), 1, "gone while the window was in the background");
         activate_window(cx);
         settings(true, cx);
-        assert_eq!(wait(cx), 1, "gone under Settings");
+        assert_eq!(wait(cx), 0, "it outlived its time over Settings");
         settings(false, cx);
-        assert_eq!(wait(cx), 0, "it outlived its time");
         assert_eq!(unread(&view, cx), 0, "news that was in front of the user is read");
     }
 
-    /// A closed tab with a layout offers itself again; one pane is no loss. The offer is no news
-    /// for the bell, and goes with another close or once the tab is back.
+    /// What the user closed offers itself again, a tab as a pane. The offer is no news for the bell,
+    /// and gives way to the next close's or goes once the tab is back.
     #[gpui::test]
-    fn a_closed_layout_offers_an_undo(cx: &mut TestAppContext) {
+    fn whatever_was_closed_offers_an_undo(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 2);
         for id in [3, 4] {
             behind(&view, id, cx);
@@ -1356,20 +1484,23 @@ mod tests {
         };
         let tabs = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).tabs.count());
         close(2, cx);
-        assert!(lines(&view, cx).is_empty(), "a single pane is worth no message");
         close(0, cx);
-        assert_eq!((tabs(cx), lines(&view, cx)), (1, vec!["Tab closed".to_owned()]));
+        assert_eq!((tabs(cx), lines(&view, cx)), (1, vec!["Closed".to_owned()]), "one offer");
         assert_eq!(unread(&view, cx), 0, "it is in the bell");
         let undo = cx.update(|_, cx| view.read(cx).messages.undo).expect("no Undo");
         click_on(format!("button:message-action-{undo}").leak(), cx);
         assert_eq!((tabs(cx), lines(&view, cx)), (2, vec![]), "Undo brought nothing back");
         cx.update(|_, cx| assert_eq!(view.read(cx).panes_in_tab(1).len(), 2));
-        // Its Undo would bring the next closed one back: the message goes with that close.
-        close(1, cx);
-        assert_eq!(lines(&view, cx).len(), 1);
-        behind(&view, 9, cx);
-        close(1, cx);
-        assert!(lines(&view, cx).is_empty(), "an Undo of another tab");
+        // One pane of it is no different.
+        let pane = cx.update(|_, cx| view.read(cx).panes_in_tab(1)[0]);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane_of(pane, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(lines(&view, cx), ["Closed"]);
+        let undo = cx.update(|_, cx| view.read(cx).messages.undo).expect("no Undo");
+        click_on(format!("button:message-action-{undo}").leak(), cx);
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).panes_in_tab(1).len(), 2, "the pane is not back");
+        });
         for id in cx.update(|_, cx| view.read(cx).panes.keys().copied().collect::<Vec<_>>()) {
             cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(id, window, cx)));
         }
@@ -1530,23 +1661,23 @@ mod tests {
         by_hand(cx);
         cx.update(|_, cx| crate::account::take_logout_by_hand(cx));
         sign_out(cx);
-        assert_eq!(lines(&view, cx), [super::super::SIGNED_OUT, "Account deleted"]);
+        assert_eq!(lines(&view, cx), ["Account deleted", super::super::SIGNED_OUT]);
     }
 
-    /// From a view that is not the workspace, after its own update: the newest three on top, a
-    /// `+n` for the rest, which come up as room is made.
+    /// From a view that is not the workspace, after its own update: three at most, the newest last;
+    /// what there is no room for is in the bell.
     #[gpui::test]
-    fn messages_pile_up_behind_a_count(cx: &mut TestAppContext) {
+    fn no_more_than_three_messages_show(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
         for n in 1..=4 {
             cx.update(|window, cx| {
                 say(window, cx, Message::news("Files", format!("Message {n}")));
             });
         }
-        assert_eq!(lines(&view, cx), ["Message 4", "Message 3", "Message 2"]);
-        assert!(at("messages-more", cx).is_some(), "no +n for the fourth");
+        assert_eq!(lines(&view, cx), ["Message 2", "Message 3", "Message 4"]);
+        let kept = cx.update(|_, cx| view.read(cx).messages.bell.news().len());
+        assert_eq!(kept, 4, "the bell lacks one");
         click_on("message-0", cx);
-        assert_eq!(lines(&view, cx), ["Message 3", "Message 2", "Message 1"]);
-        assert!(at("messages-more", cx).is_none(), "the +n stayed");
+        assert_eq!(lines(&view, cx), ["Message 3", "Message 4"]);
     }
 }

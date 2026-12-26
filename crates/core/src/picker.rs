@@ -1431,7 +1431,7 @@ mod tests {
         assert_eq!(first("theme").as_deref(), Some("Theme"), "not Fetch");
         assert_eq!(first("server").as_deref(), Some("Add server…"), "the connection last");
         assert_eq!(first("new server").as_deref(), Some("New server"), "it is called that");
-        assert!(rows("rename").is_empty());
+        assert!(rows("duplicate").is_empty());
         // Listed for its initials, and for Enter to do nothing.
         assert_eq!(shape(&rows("nese")), ["# Servers", "ssh:New server"]);
         assert_eq!(first("nese"), None);

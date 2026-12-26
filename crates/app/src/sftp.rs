@@ -917,7 +917,7 @@ impl Render for SftpWindow {
         }
         let me = cx.weak_entity();
         trunkr_ui::window_root(content.child(header).child(body), &self.overlay)
-            .children(window_chrome::frame(window, &t, move |window, cx| {
+            .children(window_chrome::frame(window, &t, None, move |window, cx| {
                 me.update(cx, |w, cx| w.should_close(window, cx)).unwrap_or(true)
             }))
             .into_any_element()

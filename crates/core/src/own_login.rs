@@ -4,6 +4,14 @@
 /// Its name.
 pub const OWN_LOGIN: &str = concat!(crate::here!(Begin), "'s login");
 
+/// An account's name inside a line: the login's own begins small there.
+pub fn inside(name: &str) -> String {
+    match name == OWN_LOGIN {
+        true => name.replacen('T', "t", 1),
+        false => name.to_owned(),
+    }
+}
+
 /// Which login that is, for `agent` as the user reads its name.
 pub fn which(agent: &str) -> String {
     format!("The login {agent} has outside Trunkr too")
@@ -24,5 +32,6 @@ mod tests {
     fn no_account_takes_its_name() {
         assert!(is_like(OWN_LOGIN) && is_like(" this PC's LOGIN ") == cfg!(windows));
         assert!(is_like("System") && !is_like("Work") && !is_like(""));
+        assert_eq!((inside("Team"), &inside(OWN_LOGIN)[..5]), ("Team".into(), "this "));
     }
 }
