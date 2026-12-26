@@ -34,11 +34,11 @@ use trunkr_sftp::fs::RemoteFs;
 use crate::config;
 use crate::ssh_ask::{self, Questions};
 use crate::ssh_exec::lease_or_no_questions;
-use crate::workspace::Workspace;
+use crate::workspace::{Message, Workspace, say_in_main};
 
 mod ends;
 
-use ends::Ends;
+use ends::{Ends, Left, ToEnd};
 
 /// How often the connections are looked at.
 const TICK: Duration = Duration::from_millis(250);
@@ -549,14 +549,14 @@ fn files_start(
     made.unwrap_or_else(|_| Err("The main window is closed".into()))
 }
 
-/// Ends the terminal that a pane with the id `session` kept running on server `id`. `false`: nobody
-/// knows whether it did. Then it ends once that server is connected again, unless a pane is on it by
-/// then ([`take_back`]).
-pub fn end_terminal(id: &str, session: &str, cx: &mut App) -> Task<bool> {
+/// Ends the terminal that a pane with the id `session`, called `title`, kept running on server
+/// `id`. `false`: nobody knows whether it did. Then it ends once that server is connected again,
+/// unless a pane is on it by then ([`take_back`]).
+pub fn end_terminal(id: &str, session: &str, title: &str, cx: &mut App) -> Task<bool> {
     let names = kept_names(session);
     let p = profile(id, cx).filter(|_| !names.is_empty() && cx.has_global::<Servers>());
     let Some(p) = p else { return Task::ready(names.is_empty()) };
-    let off = cx.global_mut::<Servers>().ends.add(id, &login_of(&p), session);
+    let off = cx.global_mut::<Servers>().ends.add(id, &login_of(&p), session, title);
     let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else {
         cx.global_mut::<Servers>().ends.save();
         return Task::ready(false);
@@ -608,14 +608,13 @@ async fn end_left(id: &str, runner: &Arc<Runner>, cx: &mut AsyncApp) {
         let Servers { ends, main, .. } = cx.global::<Servers>();
         let (mut left, main) = (ends.on(id, &login), *main);
         // The panes of the last run were there before this list was read.
-        let _ =
-            main.update(cx, |ws, _, _| left.retain(|(session, _)| !ws.has_terminal(id, session)));
+        let _ = main.update(cx, |ws, _, _| left.retain(|end| !ws.has_terminal(id, &end.session)));
         left
     });
     if left.is_empty() {
         return;
     }
-    let runner = runner.clone();
+    let (runner, ahead) = (runner.clone(), runner.ahead());
     let list = cx.background_spawn(async move {
         run_there(&runner, Program::Tmux, &["ls", "-F", ends::FORMAT], END_FOR, &|| false)
     });
@@ -625,10 +624,20 @@ async fn end_left(id: &str, runner: &Arc<Runner>, cx: &mut AsyncApp) {
         Err(_) => return,
     };
     cx.update(|cx| {
-        for (session, closed) in left {
-            match ends::to_end(&list, &session, closed) {
-                true => end_terminal(id, &session, cx).detach(),
-                false => take_back(id, &session, cx),
+        for ToEnd { session, title, closed } in left {
+            let became = ends::left(&list, &session, closed, ahead);
+            if became == Left::AsLeft {
+                end_terminal(id, &session, &title, cx).detach();
+                continue;
+            }
+            take_back(id, &session, cx);
+            // The user was told that it ends now.
+            if became == Left::Used
+                && let Some(name) = name(id, cx)
+            {
+                let line = format!("Still running on {name}, opened again since");
+                let title = if title.is_empty() { name } else { title };
+                say_in_main(cx, Message::news(title, line));
             }
         }
     });
@@ -936,7 +945,7 @@ impl Servers {
     pub(crate) fn to_end(id: &str, cx: &App) -> Vec<String> {
         let login = login_of(&profile(id, cx).unwrap());
         let ends = cx.global::<Servers>().ends.on(id, &login);
-        ends.into_iter().map(|(session, _)| session).collect()
+        ends.into_iter().map(|end| end.session).collect()
     }
 
     /// From here on whoever asks for the files of server `id` gets `reached`. No ssh is behind it.

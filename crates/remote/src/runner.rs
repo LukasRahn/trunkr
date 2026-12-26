@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::port_forward::connected;
 use trunkr_core::server_place::word;
 use trunkr_process::read_lines;
@@ -104,6 +105,8 @@ struct Line {
 /// runs.
 pub struct Runner {
     system: System,
+    /// How many seconds the server's clock is ahead of this device's.
+    ahead: i64,
     line: Mutex<Line>,
     /// Who waits, in order; the first has the turn.
     waits: Mutex<VecDeque<u64>>,
@@ -172,13 +175,15 @@ impl Runner {
         });
         let out = writer(stdin);
         let from = reader(stdout);
-        let (system, rest) = Self::greet(&ssh, &from, stop)?;
+        let (system, time, rest) = Self::greet(&ssh, &from, stop)?;
+        let now = i64::try_from(epoch_now_ms() / 1000).unwrap_or(i64::MAX);
         // The loop speaks when it is spoken to.
         if !rest.is_empty() {
             return Err(StartError::Silent);
         }
         Ok(Runner {
             system,
+            ahead: time.map_or(0, |time| time.saturating_sub(now)),
             line: Mutex::new(Line { out, from, number: 0 }),
             waits: Mutex::default(),
             moved: Condvar::new(),
@@ -188,12 +193,12 @@ impl Runner {
         })
     }
 
-    /// Reads up to the loop's first line: the system it says, and what came behind it.
+    /// Reads up to the loop's first line: the system and the time it says, and what came behind it.
     fn greet(
         ssh: &Ssh,
         from: &Receiver<Vec<u8>>,
         stop: &AtomicBool,
-    ) -> Result<(System, Vec<u8>), StartError> {
+    ) -> Result<(System, Option<i64>, Vec<u8>), StartError> {
         let mut came = Vec::new();
         loop {
             match from.recv_timeout(LOOK) {
@@ -206,7 +211,7 @@ impl Runner {
                 Err(RecvTimeoutError::Disconnected) => thread::sleep(LOOK),
             }
             match greeting(&came) {
-                Some(Greeting::Ready(system, rest)) => return Ok((system, rest)),
+                Some(Greeting::Ready(system, time, rest)) => return Ok((system, time, rest)),
                 Some(Greeting::NoTemp) => return Err(StartError::NoTemp),
                 Some(Greeting::Noise) => return Err(StartError::Silent),
                 None => {}
@@ -228,6 +233,12 @@ impl Runner {
     /// What the server runs on.
     pub fn system(&self) -> &System {
         &self.system
+    }
+
+    /// How many seconds the server's clock is ahead of this device's, less than none where it is
+    /// behind. None too where the server did not say its time.
+    pub fn ahead(&self) -> i64 {
+        self.ahead
     }
 
     /// How the connection ended, once it did.

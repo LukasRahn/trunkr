@@ -249,7 +249,7 @@ impl Workspace {
                 }
                 continue;
             }
-            let ended = servers::end_terminal(&at.profile, &session, cx);
+            let ended = servers::end_terminal(&at.profile, &session, &title, cx);
             cx.spawn(async move |this, cx| {
                 if ended.await || over {
                     return;
