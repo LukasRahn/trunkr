@@ -9,7 +9,7 @@ use trunkr_core::mcp_probe::{
     Heard, INITIALIZED, Verdict, address_verdict, hear, initialize, one_line, tools_list,
 };
 
-use crate::http::{Address, Answer, Body, Client, Fault, Head, Mirrors};
+use crate::http::{Address, Answer, Body, Client, Fault, Head, Mirrors, Wait};
 
 /// The version whose messages stand alone, without a session.
 const ALONE: &str = "2026-07-28";
@@ -20,7 +20,8 @@ pub fn test(address: &Address, wait: Duration) -> Verdict {
     let asks = Asks { client: &client, address, wait };
     if is_sse(&address.url) {
         // The older way: a stream is all there is to ask for.
-        return match client.listen(address, &Head::default(), None, Some(wait)) {
+        let wait = Wait { quiet: Some(wait), ..Wait::default() };
+        return match client.listen(address, &Head::default(), None, wait) {
             Ok(_) => Verdict::Answers,
             Err(fault) => asks.failed(&fault),
         };
