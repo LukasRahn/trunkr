@@ -25,6 +25,7 @@ use gpui::{
 use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
+use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::projects::Trouble;
@@ -646,14 +647,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let link = fav_link_key(&action.path);
+        let id = self.open_folder_behind(&action.path, window, cx);
+        self.activate_in_main(id, window, cx);
+    }
+
+    /// [`Self::open_folder`], behind what the user looks at.
+    pub(super) fn open_folder_behind(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let target = match config_of(cx) {
-            Some(c) => effective_path(c, &action.path, &link).to_owned(),
-            None => action.path.clone(),
+            Some(c) => effective_path(c, path, &fav_link_key(path)).to_owned(),
+            None => path.to_owned(),
         };
         let launch = PaneLaunch { cwd: Some(PathBuf::from(&target)), ..self.launcher.fresh() };
-        self.open_tab_at(launch, None, window, cx);
+        let id = self.open_tab_behind(launch, None, window, cx);
         config::update(cx, |c| lists::add_recent(c, &target, RECENTS));
+        id
     }
 }
 

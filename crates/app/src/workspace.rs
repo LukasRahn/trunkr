@@ -2116,7 +2116,7 @@ impl Workspace {
         // The pane goes by its server, and the tab by its pane.
         self.tabs.untitle(self.tabs.active_index());
         self.tabs.set_place(self.tabs.active_index(), place);
-        self.start_tab(ids, None, before, window, cx);
+        self.start_tab(ids, None, before, true, window, cx);
     }
 
     /// The picker dispatches on the workspace, which the pane's Ctrl+F binding never reaches, so it
@@ -2172,7 +2172,7 @@ impl Workspace {
             return;
         }
         // The reopened tab came last, so tab `before` kept its index.
-        self.start_tab(ids, None, before, window, cx);
+        self.start_tab(ids, None, before, true, window, cx);
     }
 
     /// Ctrl+W, the picker's "Close tab". Not under Home or the wizard (#859): the tab would close

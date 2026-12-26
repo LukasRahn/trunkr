@@ -125,12 +125,31 @@ impl Workspace {
     /// The tab of workspace `id` selected when it is open, else a new tab from its saved layout
     /// (`openOrFocusWorkspace`), in this device's folder for it.
     pub(super) fn open_or_focus(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_at_most(id, MAX_PANES, window, cx);
+        self.open_at_most(id, MAX_PANES, true, window, cx);
+    }
+
+    /// [`Self::open_or_focus`], behind what the user looks at: an open tab stays where it is.
+    pub(super) fn open_saved_behind(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.tab_of_workspace(id).is_none() {
+            self.open_at_most(id, MAX_PANES, false, window, cx);
+        }
     }
 
     /// [`Self::open_or_focus`], with at most `max` panes of a saved tree (#500): a test's cap is
-    /// smaller than 144 shells.
-    fn open_at_most(&mut self, id: &str, max: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// smaller than 144 shells. `front` as in [`Self::start_tab`].
+    fn open_at_most(
+        &mut self,
+        id: &str,
+        max: usize,
+        front: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.tabs.tab_of_workspace(id) {
             self.leave_page();
             self.tabs.select(index);
@@ -191,7 +210,7 @@ impl Workspace {
             .collect();
         // On a server every pane says itself where it runs.
         let here = there.is_none().then_some(root.as_str());
-        if self.start_tab(opened, here, before, window, cx).is_empty() {
+        if self.start_tab(opened, here, before, front, window, cx).is_empty() {
             return;
         }
         if let Some(place) = there.and_then(|at| Place::on(&at.profile, &at.folder, &at.folder)) {
@@ -230,12 +249,14 @@ impl Workspace {
     /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row), in its
     /// own folder or else `root`, and shows the first. Each starts on a thread of its own
     /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
-    /// shown again, or Home when no tab is left. The panes.
+    /// shown again, or Home when no tab is left. Not in `front`: the tab opens behind what the user
+    /// looks at, who may be typing there. The panes.
     pub(super) fn start_tab(
         &mut self,
         ids: Vec<PaneId>,
         root: Option<&str>,
         before: usize,
+        front: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<PaneId> {
@@ -247,6 +268,11 @@ impl Workspace {
                 launch.cwd.get_or_insert_with(|| PathBuf::from(root));
             }
             self.start_pane(id, launch, window, cx);
+        }
+        if !front {
+            self.tabs.select(before);
+            self.mend_active();
+            return ids;
         }
         if ids.is_empty() && self.tabs.count() == 0 {
             self.show_home(window, cx);
@@ -633,7 +659,7 @@ impl Workspace {
 
     /// A unique name, then the grid opens in a tab of its own; the workspace keeps the grid, and
     /// the tree too when a pane has picks of its own. `clicked`: the user's own yes (the wizard, an
-    /// agent's card), not a setting's.
+    /// agent's card), not a setting's, whose tab opens behind.
     pub(super) fn create_workspace(
         &mut self,
         c: &crate::wizard::Create,
@@ -695,7 +721,7 @@ impl Workspace {
         let _ = add_saved(&w, &folder, cx);
         let here = there.is_none().then_some(folder.as_str());
         let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.start_tab(opened, here, before, window, cx)
+            this.start_tab(opened, here, before, clicked, window, cx)
         };
         let started = match clicked {
             true => start(self, window, cx),
@@ -777,7 +803,7 @@ impl Workspace {
             self.forget_pane(pane, cx);
         }
         self.tabs.select(index);
-        if !self.start_tab(new, Some(root.as_str()), before, window, cx).is_empty() {
+        if !self.start_tab(new, Some(root.as_str()), before, true, window, cx).is_empty() {
             self.remember_layout(id);
         }
         cx.notify();
@@ -1550,7 +1576,7 @@ pub(super) mod tests {
                 json!({"type": "split", "id": "s", "direction": "row", "children": leaves});
         });
         cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_at_most("b", 3, window, cx));
+            view.update(cx, |ws, cx| ws.open_at_most("b", 3, true, window, cx));
             let ws = view.read(cx);
             let tab = ws.tabs.tab(ws.tabs.tab_of_workspace("b").expect("not opened")).unwrap();
             assert_eq!(trunkr_core::layout::panes(&tab.tree).len(), 3);

@@ -809,13 +809,7 @@ impl Workspace {
             self.open_tab_at(launch, Some(place.clone()), window, cx);
             return Some(self.active);
         }
-        let shown = (self.tabs.count() > 0).then(|| self.tabs.active_index());
-        let id = self.open_tab_behind(launch, Some(place.clone()), window, cx);
-        match shown {
-            Some(shown) => self.tabs.select(shown),
-            None => self.active = id,
-        }
-        Some(id)
+        Some(self.open_tab_behind(launch, Some(place.clone()), window, cx))
     }
 }
 

@@ -458,7 +458,7 @@ impl FilesPanel {
                 cx.defer(move |cx| {
                     let Some(handle) = cx.windows().into_iter().next() else { return };
                     let _ = handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| this.load(path, None, window, cx));
+                        let _ = this.update(cx, |this, cx| this.load(path, None, true, window, cx));
                     });
                 });
             });
@@ -628,7 +628,7 @@ impl FilesPanel {
     ) {
         let Some(path) = self.unsaved(cx) else { return then(self, window, cx) };
         let (this, asked) = (cx.weak_entity(), self.root.clone());
-        ask_save(&file_name(&path), window, cx, move |choice, window, cx| {
+        ask_save(&file_name(&path), false, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 // The panel moved on under the question (#890): it was about another folder's file.
                 if this.root == asked {
@@ -695,7 +695,7 @@ impl FilesPanel {
             return self.commit(workspace, name, root, home, cx);
         }
         let this = cx.weak_entity();
-        ask_save(&file_name(&dirty), window, cx, move |choice, window, cx| {
+        ask_save(&file_name(&dirty), true, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 // Another switch came while this dialog was up (two dialogs stack): that one
                 // decides; this one's workspace, root and name are out of date.
@@ -888,10 +888,19 @@ impl FilesPanel {
             }
             return self.report(true, cx);
         }
-        self.leave_file(window, cx, move |this, window, cx| this.load(rel, at, window, cx));
+        self.leave_file(window, cx, move |this, window, cx| this.load(rel, at, true, window, cx));
     }
 
-    fn load(&mut self, rel: String, at: Option<Spot>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads `rel` into the document, which comes to the `front` or stays behind: then no click
+    /// asked for it, so nothing is asked or said, and it gives way to what is typed meanwhile.
+    fn load(
+        &mut self,
+        rel: String,
+        at: Option<Spot>,
+        front: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(files) = self.files() else { return self.say_off(cx) };
         self.load_seq += 1;
         self.loading = Some(rel.clone());
@@ -910,6 +919,7 @@ impl FilesPanel {
                 this.loading = None;
                 let file = match read {
                     Ok(file) => file,
+                    Err(_) if !front => return cx.notify(),
                     Err(no) => {
                         this.reach_out(false, cx);
                         let why = no.message.unwrap_or_else(|| unreadable(no.why).into());
@@ -918,7 +928,10 @@ impl FilesPanel {
                 };
                 // Typed into the file shown meanwhile: asked about first, and read again.
                 if this.doc.read(cx).is_dirty() {
-                    return this.open_file_at(rel, at, window, cx);
+                    return match front {
+                        true => this.open_file_at(rel, at, window, cx),
+                        false => cx.notify(),
+                    };
                 }
                 // The way to a server's files may be another one since.
                 let files = this.files().unwrap_or(files);
@@ -928,12 +941,27 @@ impl FilesPanel {
                         at.show(doc, cx);
                     }
                 });
-                this.report(true, cx);
+                this.report(front, cx);
                 this.watch(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// [`open_at`](Self::open_at) behind what the user looks at, in the folder shown: only while
+    /// nothing in the open file is unsaved.
+    pub fn open_behind(
+        &mut self,
+        rel: &str,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.root.is_some() && !self.doc.read(cx).is_dirty() {
+            let at = line.map(|line| Spot::At(line, None));
+            self.load(rel.to_owned(), at, false, window, cx);
+        }
     }
 
     /// A file a pane's output pointed at (#848), `rel` from the root and found to be a file there:
@@ -1856,7 +1884,7 @@ mod tests {
         cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.set_context(&at("wa", "Alpha"), window, cx);
-                p.load("a.txt".into(), None, window, cx);
+                p.load("a.txt".into(), None, true, window, cx);
             })
         });
         // The folder and the file are read off the UI thread.
@@ -1912,7 +1940,7 @@ mod tests {
             cx.update(|window, cx| {
                 panel.update(cx, |p, cx| {
                     p.close_now(cx);
-                    p.load("a.txt".into(), None, window, cx);
+                    p.load("a.txt".into(), None, true, window, cx);
                 })
             });
             cx.run_until_parked();
@@ -2021,8 +2049,8 @@ mod tests {
         // Two clicks before either read lands: whichever read ends first, the second click wins.
         cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
-                p.load("b.txt".into(), None, window, cx);
-                p.load("c.txt".into(), None, window, cx);
+                p.load("b.txt".into(), None, true, window, cx);
+                p.load("c.txt".into(), None, true, window, cx);
             })
         });
         cx.run_until_parked();
@@ -2036,7 +2064,7 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         std::fs::write(sub.join("b.txt"), "two\n").unwrap();
         cx.update(|window, cx| {
-            panel.update(cx, |p, cx| p.load("sub/b.txt".into(), None, window, cx))
+            panel.update(cx, |p, cx| p.load("sub/b.txt".into(), None, true, window, cx))
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(panel.read(cx).doc.read(cx).path(), Some("sub/b.txt")));

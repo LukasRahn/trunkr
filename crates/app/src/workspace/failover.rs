@@ -397,8 +397,11 @@ impl Workspace {
     }
 
     /// Whether what the user types in the main window goes to pane `pane`.
-    fn has_keys(&self, pane: PaneId, window: &Window, cx: &App) -> bool {
-        self.panes.get(&pane).is_some_and(|p| p.view.read(cx).focus_handle().is_focused(window))
+    pub(super) fn has_keys(&self, pane: PaneId, window: &Window, cx: &App) -> bool {
+        let page = self.browser_view_of(pane);
+        page.is_some_and(|page| page.read(cx).has_keys(window, cx))
+            || (self.panes.get(&pane))
+                .is_some_and(|p| p.view.read(cx).focus_handle().is_focused(window))
     }
 
     /// The pane's new view gets the keys its last one had. Nobody else's: the user may be somewhere

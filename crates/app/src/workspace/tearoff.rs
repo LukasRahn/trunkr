@@ -604,14 +604,18 @@ impl Workspace {
         }
     }
 
-    /// `pane`, new in a tab, active. A menu in a torn-off window opened it: the main window comes
-    /// forward with it, or the keyboard would go to a pane that window does not hold.
+    /// `pane`, new in a tab, active, and its tab in front. A menu in a torn-off window opened it: the
+    /// main window comes forward with it, or the keyboard would go to a pane that window does not
+    /// hold.
     pub(super) fn activate_in_main(
         &mut self,
         pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(index) = self.tab_index_of_pane(pane) {
+            self.tabs.select(index);
+        }
         if window.window_handle() == self.main_window {
             return self.activate(pane, window, cx);
         }

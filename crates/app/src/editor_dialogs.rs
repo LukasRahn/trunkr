@@ -77,9 +77,11 @@ pub enum Leave {
 }
 
 /// The text `name` has unsaved changes and is about to go. Save is the main answer; Esc and a click
-/// beside the question stay.
+/// beside the question stay. `follows`: it only follows on something else, a change of tab say, so
+/// the user may be typing elsewhere: it waits for a pause, and Enter and Space stay.
 pub fn ask_save(
     name: &str,
+    follows: bool,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(Leave, &mut Window, &mut App) + 'static,
@@ -92,5 +94,6 @@ pub fn ask_save(
     let mut opts = DialogOptions::new(format!("Save changes to “{name}”?"), choices);
     opts.dismiss = 1;
     opts.focus = 2;
+    opts.guarded = follows;
     open_dialog(window, cx, opts, then);
 }

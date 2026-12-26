@@ -33,6 +33,8 @@ use trunkr_core::sidebar::{
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{HoverLook, RowKey, flash_refused, hovering, hsla};
 
+use super::agent_place::BY_AGENT;
+use super::messages::Message;
 use super::sidebar::NARROW_WINDOW;
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
@@ -611,6 +613,45 @@ impl Workspace {
             files.open_at(workspace, rel, line, col, window, cx);
         });
         cx.notify();
+    }
+
+    /// [`Self::open_path`] for the agent in pane `pane`, whom no click of the user's let: they may be
+    /// typing elsewhere. The file opens behind what they look at, and a message shows it. The panel
+    /// stays on its folder and on a file someone reads or edits. What the agent hears.
+    pub(super) fn open_path_behind(
+        &mut self,
+        pane: PaneId,
+        workspace: &str,
+        rel: &str,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let context = self.side_context(SideTab::Files);
+        let files = self.files.clone().filter(|_| context.files.as_deref() == Some(workspace));
+        let unsaved = files.as_ref().and_then(|files| files.read(cx).unsaved(cx));
+        let reads = self.side.front() == Some(DocKind::File);
+        if let Some(files) = files.filter(|_| unsaved.is_none() && !reads) {
+            files.update(cx, |files, cx| {
+                files.set_context(&context, window, cx);
+                files.open_behind(rel, line, window, cx);
+            });
+        }
+        let name = visible_name(rel.rsplit('/').next().unwrap_or(rel));
+        let (at, to) = (workspace.to_owned(), rel.to_owned());
+        let show = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.open_path(pane, &at, to.clone(), line, None, window, cx);
+        };
+        self.say(Message::news(name, BY_AGENT).pane(pane).action("Show", show), cx);
+        match unsaved {
+            Some(open) => format!(
+                "but the file is not open yet: the user has unsaved changes in {open}. A message \
+                 shows it to them."
+            ),
+            None => "the user is doing something else, so the file does not come to the front. A \
+                     message shows it to them."
+                .into(),
+        }
     }
 
     /// A document's chip was clicked: in front, with the keyboard.
@@ -1205,6 +1246,46 @@ mod tests {
             assert!(ws.side.front().is_none());
             assert!(!ws.side.cover_focus.is_focused(window) && window.focused(cx).is_some());
         });
+    }
+
+    /// The question about unsaved text comes by itself as the user goes on to another tab: the
+    /// next space or Enter they type there saves nothing.
+    #[gpui::test]
+    fn typing_on_in_another_tab_saves_no_unfinished_file(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs] = &folders(&root, ["shop", "docs"]);
+        let file = std::path::Path::new(shop).join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let grid = json!({"rows": 1, "cols": 1});
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop, "grid": grid},
+            {"id": "docs", "name": "Docs", "rootCwd": docs, "grid": grid}]);
+        let (view, cx) =
+            window(entries, vec![tab(1, "1", shop, None), tab(2, "2", docs, None)], cx);
+        change(&view, cx, |ws, window, cx| {
+            window.activate_window();
+            let id = ws.files_id(1).unwrap();
+            ws.open_path(1, &id, "a.txt".into(), None, None, window, cx);
+        });
+        let doc = cx.update(|_, cx| view.read(cx).files.clone().unwrap().read(cx).doc_for_test());
+        cx.update(|_, cx| doc.update(cx, |doc, cx| doc.type_text("x", cx)));
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let title = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx))
+        };
+        assert!(title(cx).is_some_and(|title| title.starts_with("Save changes to")), "not asked");
+        // At once, and once the question takes an answer.
+        cx.simulate_keystrokes("g i t space");
+        assert!(title(cx).is_some(), "it took a key meant for the terminal");
+        std::thread::sleep(std::time::Duration::from_millis(550));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+        cx.update(|_, cx| assert!(doc.read(cx).is_dirty(), "the text was dropped"));
     }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
