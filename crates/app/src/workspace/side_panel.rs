@@ -26,6 +26,7 @@ use trunkr_core::doc_tabs::{DocInfo, DocKind, DocRow, DocTabs, Effects};
 use trunkr_core::layout::Dir;
 use trunkr_core::projects::{Place, label};
 use trunkr_core::server_place::ServerPlace;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{HoverLook, flash_refused, hovering, hsla};
@@ -142,6 +143,8 @@ pub struct SideContext {
     pub shown: bool,
     /// The checkout the user is in, in words: "shop · fix/header". `None`: a loose tab, or none.
     pub name: Option<String>,
+    /// The project of it alone: "shop".
+    pub project: Option<String>,
     /// Its folder, for a loose tab the active pane's, and the active pane's Claude account:
     /// Memory's bucket is profile × project.
     pub folder: Option<PathBuf>,
@@ -159,8 +162,8 @@ pub struct SideContext {
 pub trait SideTabView: Render + EventEmitter<DocEvent> {
     /// The open document's view, drawn over the panes while it is in front.
     fn doc_view(&self) -> AnyView;
-    /// Where the keyboard goes while the document is in front: the document, not the caret in its
-    /// text.
+    /// Where the keyboard goes while the document is in front: to the caret of a text that can be
+    /// typed in, else to the document.
     fn doc_focus(&self, cx: &App) -> FocusHandle;
     /// Close the document, asking first about unsaved changes, and emit [`DocEvent::Closed`]
     /// once it is gone. A user who keeps editing keeps it, and nothing is emitted.
@@ -611,6 +614,7 @@ impl Workspace {
             return SideContext {
                 shown,
                 name: Some(label(&self.projects.built, spot)),
+                project: self.projects.built.get(spot.0).map(|p| visible_name(&p.name)),
                 files: crate::files_panel::folder_key(&place.folder),
                 folder,
                 // Without a tab there, the account a new one would take.
@@ -627,6 +631,7 @@ impl Workspace {
         SideContext {
             shown,
             name: None,
+            project: None,
             folder: started.or_else(|| pane.map(|p| p.cwd.clone())),
             account,
             files: self.files_id(at).filter(|_| open),
