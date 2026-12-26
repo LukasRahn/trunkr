@@ -1095,6 +1095,16 @@ mod tests {
         click("button:git-trust", cx);
         cx.simulate_keystrokes("tab enter");
         assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        // Nothing on this disk says that a ref there moved: its git is asked with every read.
+        click("git-part-history", cx);
+        let looks = || {
+            let calls = calls.lock().unwrap();
+            calls.iter().filter(|call| call.contains("refs/tags")).count()
+        };
+        let before = looks();
+        look_again(&view, cx);
+        assert_eq!(looks(), before + 1);
+        click("git-part-changes", cx);
         let at = Link::Retry { at: std::time::Instant::now() };
         let rows = ["Connecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
         assert_eq!(link(at, None, cx), rows);

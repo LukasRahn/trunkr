@@ -127,7 +127,7 @@ impl Git {
             return NamedBranch::Never;
         }
         // A rebase detaches HEAD, so this comes before the look at what is checked out.
-        if self.operation(&at).is_some() {
+        if self.operation(&at) != Ok(None) {
             return NamedBranch::Later;
         }
         let Ok(branches) = self.branches(&at.root) else { return NamedBranch::Later };

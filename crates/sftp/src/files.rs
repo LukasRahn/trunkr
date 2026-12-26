@@ -18,7 +18,7 @@ use trunkr_core::workspace_files::{MAX_ENTRIES, Unreadable};
 
 use crate::fs::{Fs, is_inside, name_allowed, remove_tree};
 use crate::session::{Error, ErrorKind, Result};
-use crate::text::{NotOpened, Saved, read_text, stamp_of, write_text};
+use crate::text::{NotOpened, Saved, left_of, read_text, stamp_of, write_text};
 
 /// Said of whatever the connection went away under: what ssh said last tells nobody more.
 const LOST: &str = "Connection lost";
@@ -92,9 +92,19 @@ impl Files {
                     Saved::Conflict => Err(FileError::Conflict),
                     Saved::Refused(_) if self.closed() => Err(FileError::Io(LOST.into())),
                     Saved::Refused(why) => Err(FileError::Io(why)),
+                    Saved::CutOff(_) if self.closed() => Err(FileError::CutOff(LOST.into())),
+                    Saved::CutOff(why) => Err(FileError::CutOff(why)),
                 }
             }
         }
+    }
+
+    /// The version of file `rel` that a save of `content` left when it broke off. `None`: something
+    /// else is there, or the file is here, where a save is whole or not at all.
+    pub fn left_of(&self, rel: &str, content: &str, eol: Eol) -> Option<FileStamp> {
+        let Files::There { fs, root } = self else { return None };
+        let (path, _) = There::of(fs, root).real(rel).ok()?;
+        left_of(fs.as_ref(), &path, content, eol)
     }
 
     /// A new, empty file, with any missing folders on the way; never over an existing entry.

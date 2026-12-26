@@ -780,7 +780,16 @@ impl GitPanel {
                 return None;
             }
         };
-        let merging = found.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
+        let was = match &mut self.state {
+            State::Open(open) if open.at == found.at => {
+                Some((open.operation.take(), open.stale.is_some()))
+            }
+            _ => None,
+        };
+        let (operation, back) = was.unwrap_or_default();
+        // git did not say: what it said last.
+        let operation = found.operation.unwrap_or(operation);
+        let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
         let draft = self.drafts.entry(found.at.key()).or_default();
         if let Some(why) = draft.follow(&found.changes.status.oid, merging, found.merge_message) {
             self.problem.set(why);
@@ -800,7 +809,7 @@ impl GitPanel {
             at: found.at,
             changes: found.changes,
             counts,
-            operation: found.operation,
+            operation,
             standing,
             fetched: found.fetched,
             stale: None,
@@ -813,7 +822,11 @@ impl GitPanel {
         self.follow_diff(cx);
         self.follow_parts(cx);
         // A step of the panel's own may have moved a ref the status says nothing of.
-        self.history.update(cx, |history, cx| history.check(cx));
+        self.history.update(cx, |history, cx| history.follow_status(cx));
+        if back {
+            // What it asked meanwhile got no answer either.
+            self.pulls.update(cx, |pulls, cx| pulls.hint(cx));
+        }
         self.clean_discarded(&ask.0, cx);
         cx.notify();
         Some(ask)
