@@ -25,12 +25,13 @@ of the work and the testing happens on Windows.
 - **Accounts.** Claude Code, Codex and OpenCode can each have several accounts, and you pick one
   per agent you start. When a plan reaches its limit, the agent goes on with the same conversation
   under the next account that has room. You have 10 seconds to stop that, and can switch it off.
-- **Git.** See, stage and commit changes, browse the history, push and pull, and settle conflicts.
-  A note you write on a changed line goes to the agent. Pull requests and their checks need
-  GitHub's `gh`.
+- **Git.** One button always does the next step: commit, push, pull or open a pull request. Tick the
+  files that go in, and let Claude write the message if you like. Browse the history, switch
+  branches and settle conflicts. A note you write on a changed line goes to the agent. Pull requests
+  and their checks need GitHub's `gh`.
 - **Browser pane.** Pick an element of the page and send it to an agent, with a note and a picture.
-- **Servers.** Terminals, agents, git and files over SSH, with saved passwords and reconnect. Copy
-  files over SFTP, and switch on port forwards.
+- **Servers.** Terminals, agents, git and files over SSH, with saved passwords and reconnect. "Add
+  project" offers the hosts of your SSH config. Copy files over SFTP, and switch on port forwards.
 - **Library.** Install MCP servers for Claude Code, Codex, OpenCode and Gemini CLI, skills for
   Claude Code (copied for the others) and plugins for Claude Code. You choose which projects get
   them.

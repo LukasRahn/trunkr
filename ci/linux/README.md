@@ -72,7 +72,7 @@ sudo apt remove trunkr
 
 It deletes the app's data folder in `$XDG_CONFIG_HOME` or `~/.config` (config, sealed secrets,
 trust list, sync vaults), its folder in your home folder (Claude login profiles with their logins,
-transcripts and memory, and the prompt queues) and the Pulse hook in `~/.claude` (or
+transcripts and memory, and messages that wait for an agent) and the Pulse hook in `~/.claude` (or
 `$CLAUDE_CONFIG_DIR`), taking its registration out of Claude Code's `settings.json` first; and the
 same places of an install under the app's former name. It keeps the keyring entry and your account
 and Sync vault on the server. It refuses while the app runs.
