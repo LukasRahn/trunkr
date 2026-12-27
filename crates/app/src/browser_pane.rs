@@ -238,6 +238,11 @@ struct Asked {
     begun: bool,
 }
 
+/// How often the pane reads a page that keeps changing its title or address: a script may do it
+/// hundreds of times a second.
+#[cfg(page)]
+const READ_EVERY: Duration = Duration::from_millis(100);
+
 pub struct BrowserPane {
     state: LeafState,
     shown: Shown,
@@ -251,6 +256,9 @@ pub struct BrowserPane {
     settled: bool,
     /// The page the history took last, and when: its title may come late.
     recorded: Option<(String, Instant)>,
+    /// When a change of the page was read last, and the look that takes in those since.
+    read_at: Option<Instant>,
+    next_read: Option<Task<()>>,
     field: Entity<TextInput>,
     /// The text the app put into the field last: any other was typed.
     put: Option<String>,
@@ -457,6 +465,8 @@ impl BrowserPane {
             finding_out: None,
             settled: false,
             recorded: None,
+            read_at: None,
+            next_read: None,
             field,
             rows: None,
             rows_scroll: ScrollHandle::new(),
@@ -703,7 +713,7 @@ impl BrowserPane {
                 self.asked = None;
                 self.made = Made::Off(if e == NO_RULES { NO_RULES } else { START_FAILED }.into());
             }
-            PageEvent::Changed => self.read_page(window, cx),
+            PageEvent::Changed => return self.page_changed(window, cx),
             PageEvent::Loading(url) => {
                 // Whoever asked is on its way out; a pop-up's page stays.
                 if self.popup.is_none() {
@@ -848,6 +858,29 @@ impl BrowserPane {
             return Some(state.clone());
         }
         self.page.as_ref()?.state()
+    }
+
+    /// The page's title or address changed: the pane follows at once, and one that keeps changing
+    /// every [`READ_EVERY`].
+    #[cfg(page)]
+    fn page_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.next_read.is_some() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let wait = self.read_at.map_or(Duration::ZERO, |at| READ_EVERY.saturating_sub(now - at));
+        if wait.is_zero() {
+            self.read_at = Some(now);
+            self.read_page(window, cx);
+            return cx.notify();
+        }
+        self.next_read = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |p, window, cx| {
+                p.next_read = None;
+                p.page_changed(window, cx);
+            });
+        }));
     }
 
     /// Takes over the page's history, and its address and title once they are what it shows.
@@ -2737,8 +2770,38 @@ mod tests {
             // Its own move within its host counts.
             p.fake = page_at("https://shop.example/cart", "Cart");
             p.on_page(PageEvent::Changed, window, cx);
-            assert_eq!(p.state.url, "https://shop.example/cart");
         });
+        cx.executor().advance_clock(READ_EVERY);
+        pane.update(cx, |p, _| assert_eq!(p.state.url, "https://shop.example/cart"));
+    }
+
+    /// A page that changes its title all the time is read ten times a second, not for each change,
+    /// and what it says last stays.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_page_that_keeps_changing_is_read_now_and_then(cx: &mut TestAppContext) {
+        let shop = "https://shop.example/";
+        let (pane, cx) = pane_on(shop, cx);
+        let change = |cx: &mut VisualTestContext, n: u32| {
+            pane.update_in(cx, |p, window, cx| {
+                p.fake = page_at(shop, &format!("{n}"));
+                p.on_page(PageEvent::Changed, window, cx);
+                p.shown.title.clone()
+            })
+        };
+        pane.update_in(cx, |p, window, cx| {
+            p.made = Made::Ready;
+            p.fake = page_at(shop, "Shop");
+            p.on_page(PageEvent::Commit, window, cx);
+        });
+        assert_eq!(change(cx, 1), "1", "the first shows at once");
+        assert!((2..=20).all(|n| change(cx, n) == "1"));
+        cx.executor().advance_clock(READ_EVERY);
+        pane.update(cx, |p, _| assert_eq!(p.shown.title, "20"));
+        assert_eq!(change(cx, 21), "20");
+        cx.executor().advance_clock(READ_EVERY);
+        cx.executor().advance_clock(READ_EVERY);
+        assert_eq!(change(cx, 22), "22", "after a pause it shows at once again");
     }
 
     /// The bar shows an address that failed; the leaf keeps its own until a load succeeds, which

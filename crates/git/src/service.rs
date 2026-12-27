@@ -42,7 +42,7 @@ use trunkr_core::git_names::{
 };
 use trunkr_core::home::age;
 use trunkr_core::js::js_space;
-use trunkr_core::path_links::is_network_path;
+use trunkr_core::path_links::{is_network_path, too_long_to_start_in};
 use trunkr_core::projects::free_folder;
 
 use crate::branches::Branch;
@@ -87,6 +87,7 @@ const STATUS_EVERY: Duration = Duration::from_secs(60);
 const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work-tree"];
 
 const COULD_NOT_RUN: &str = "Could not run git";
+const TOO_LONG: &str = "This folder's path is too long for git";
 const DID_NOT_FINISH: &str = "git did not finish";
 const LOCKED: &str = "Another git command is running here. Try again";
 /// What the line begins with that [`Git::write`] puts behind git's own ones ([`Git::left_over`]).
@@ -115,7 +116,7 @@ const OLD_LOCK_MS: u64 = 2 * 60 * 1000;
 /// The message for a call that did not run to an exit code.
 pub(crate) fn not_run(failed: Failed) -> String {
     match failed {
-        Failed::Spawn => COULD_NOT_RUN.into(),
+        Failed::Spawn | Failed::Broken => COULD_NOT_RUN.into(),
         Failed::TimedOut => DID_NOT_FINISH.into(),
         Failed::Cancelled => "Cancelled".into(),
         Failed::NoFolder => NoRoot::NoFolder.message().into(),
@@ -124,7 +125,7 @@ pub(crate) fn not_run(failed: Failed) -> String {
 }
 
 /// Why a folder has no repository root to work with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoRoot {
     NotRepo,
     NoGit,
@@ -136,11 +137,13 @@ pub enum NoRoot {
     Owner,
     /// A server says that there is no such folder.
     NoFolder,
+    /// Why git itself does not work here: its own line (a mistake in the user's settings), or ours.
+    Failed(String),
 }
 
 impl NoRoot {
     /// The sentence shown for it.
-    pub fn message(self) -> &'static str {
+    pub fn message(&self) -> &str {
         match self {
             NoRoot::NotRepo => "This folder is not a git repository",
             NoRoot::NoGit => "git is not available here",
@@ -148,6 +151,7 @@ impl NoRoot {
             NoRoot::Unsafe => "This repository's git files point outside it",
             NoRoot::Owner => "This folder belongs to another user",
             NoRoot::NoFolder => "The folder is not there",
+            NoRoot::Failed(why) => why,
         }
     }
 }
@@ -517,11 +521,12 @@ impl Git {
             preflight::check(&real).map_err(|_| NoRoot::Unsafe)?;
         }
         let real = real.to_str().ok_or(NoRoot::Unsafe)?;
-        let out = self.run(&Call::new(&ROOT_PROBE, real, &LOCAL)).map_err(no_answer)?;
+        let out =
+            self.run(&Call::new(&ROOT_PROBE, real, &LOCAL)).map_err(|e| no_answer(e, real))?;
         match out.stdout.split('\n').collect::<Vec<_>>().as_slice() {
             [root, "true", ""] if out.code == 0 && self.may_say(root) => Ok((*root).to_owned()),
             _ if out.code != 0 && out.stderr.contains("dubious ownership") => Err(NoRoot::Owner),
-            _ => Err(NoRoot::NotRepo),
+            _ => Err(no_root(&out)),
         }
     }
 
@@ -547,9 +552,9 @@ impl Git {
     /// converts no file and starts nothing.
     fn git_dirs(&self, dir: &str) -> Result<(String, String), NoRepo> {
         let run = self.run(&Call::new(&GIT_DIRS_ARGS, dir, &LOCAL));
-        let out = run.map_err(|failed| NoRepo::No(no_answer(failed)))?;
+        let out = run.map_err(|failed| NoRepo::No(no_answer(failed, dir)))?;
         if out.code != 0 {
-            return Err(NoRepo::No(NoRoot::NotRepo));
+            return Err(NoRepo::No(no_root(&out)));
         }
         // A fake's `/repo` is no absolute path to Windows.
         let whole = |path: &str| {
@@ -1041,12 +1046,25 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Why a call without an answer says nothing about the folder it ran in.
-fn no_answer(failed: Failed) -> NoRoot {
+/// Why a call without an answer says nothing about the folder `at` it ran in.
+fn no_answer(failed: Failed, at: &str) -> NoRoot {
     match failed {
         Failed::Spawn => NoRoot::NoGit,
+        Failed::Broken if too_long_to_start_in(at) => NoRoot::Failed(TOO_LONG.into()),
+        Failed::Broken => NoRoot::Failed(COULD_NOT_RUN.into()),
         Failed::TimedOut | Failed::Cancelled | Failed::Lost => NoRoot::Unknown,
         Failed::NoFolder => NoRoot::NoFolder,
+    }
+}
+
+/// What a git that ran and named no repository means: there is none, or it says what is wrong with
+/// it. A mistake in the user's own settings ends every call: no folder would have a repository.
+fn no_root(out: &Output) -> NoRoot {
+    let none = ["not a git repository", "must be run in a work tree"];
+    match error_line(&out.stderr) {
+        line if out.code == 0 || line.is_empty() => NoRoot::NotRepo,
+        _ if none.iter().any(|sign| out.stderr.contains(sign)) => NoRoot::NotRepo,
+        line => NoRoot::Failed(line),
     }
 }
 
@@ -1434,10 +1452,14 @@ mod tests {
     fn each_state_without_a_repository_has_its_own_words() {
         let foreign =
             "fatal: detected dubious ownership in repository at '/x'\nTo add an exception\n";
+        let settings = "fatal: bad config line 2 in file C:/Users/mara/.gitconfig\n";
         let cases = [
             (fail(128, "fatal: not a git repository"), NoRoot::NotRepo),
             (fail(128, foreign), NoRoot::Owner),
+            (fail(128, "fatal: this operation must be run in a work tree"), NoRoot::NotRepo),
+            (fail(128, settings), NoRoot::Failed(settings.trim_end().into())),
             (Err(Failed::Spawn), NoRoot::NoGit),
+            (Err(Failed::Broken), NoRoot::Failed("Could not run git".into())),
             (Err(Failed::TimedOut), NoRoot::Unknown),
         ];
         for (answer, verdict) in cases {

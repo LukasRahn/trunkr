@@ -284,3 +284,35 @@ fn sign_width() {
     let (_, rows) = Pane::run("width").text();
     assert!(has(&rows, "column 1"), "the console counts otherwise:\n{}", rows.join("\n"));
 }
+
+/// cmd at its prompt under forty lines of output, in a pane made lower and higher, narrower and
+/// wider again: what is typed after each step shows at the prompt, and no line of the output is
+/// written over or lost.
+#[test]
+fn typed_text_stays_at_cmds_prompt_while_the_pane_is_dragged() {
+    let name = "typed_text_stays_at_cmds_prompt_while_the_pane_is_dragged";
+    beside(name, dragged_prompt);
+}
+
+fn dragged_prompt() {
+    let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let pane = Pane::start(cmd, vec!["/d".into()], vec![("PROMPT".into(), Some("$G".into()))]);
+    pane.wait_until(|_, rows| has(rows, ">"));
+    pane.terminal.input(b"for /l %i in (1,1,40) do @echo line %i\r");
+    let at_prompt = |lines: &[String]| lines.last().is_some_and(|l| l == ">");
+    pane.wait_until(|lines, _| has(lines, "line 40") && at_prompt(lines));
+    let start = pane.text().0;
+    let steps = [(40, 5), (40, 12), (24, 12), (60, 12), (24, 4), (60, 14), (33, 7), (40, 12)];
+    let mut typed = String::from(">");
+    for ((num_cols, num_lines), c) in steps.into_iter().zip("abcdefgh".chars()) {
+        pane.terminal.resize(WindowSize { num_cols, num_lines, ..pane.terminal.size() });
+        // The console hears of the size and of the keys on two pipes.
+        std::thread::sleep(Duration::from_millis(500));
+        pane.terminal.input(&[c as u8]);
+        typed.push(c);
+        pane.wait_until(|lines, rows| has(lines, &typed) && has(rows, &typed));
+        let lines = pane.text().0;
+        let (last, output) = lines.split_last().unwrap();
+        assert_eq!((last, output), (&typed, &start[..start.len() - 1]), "{num_cols}x{num_lines}");
+    }
+}

@@ -88,14 +88,14 @@ impl Workspace {
         }
         let (disk, on) = on_disk(&folder);
         let work = move |git: &Git| {
-            let root = git.resolve_root(&on).map_err(|why| why.message())?;
+            let root = git.resolve_root(&on).map_err(|why| why.message().to_owned())?;
             if !is_whole(git, &root, &on) {
-                return Err("The folder changed. Try again");
+                return Err("The folder changed. Try again".to_owned());
             }
             match git.trust(&PaneRoot { root, reported: false }, None) {
                 Trust::Trusted(_) => Ok(()),
-                Trust::Refused(why) => Err(why),
-                Trust::Confirm(_) => Err("The folder changed. Try again"),
+                Trust::Refused(why) => Err(why.into()),
+                Trust::Confirm(_) => Err("The folder changed. Try again".into()),
             }
         };
         let shown = self.git_shows(&folder);

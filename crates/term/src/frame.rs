@@ -36,6 +36,8 @@ pub struct Run {
 pub struct Segment {
     pub col: usize,
     pub wide: bool,
+    /// One [`is_text_sign`]: drawn as text and inside its cell, whichever font has it.
+    pub sign: bool,
     pub text: String,
     pub runs: Vec<Run>,
 }
@@ -303,6 +305,32 @@ struct Open {
     keep: usize,
 }
 
+/// Whether `c` is one of the signs that are text by themselves and an emoji only with U+FE0F after
+/// them (Unicode's emoji data: `Emoji` without `Emoji_Presentation`): the system's fonts have a
+/// wide colour picture for them too. The four that take two cells are left out.
+fn is_text_sign(c: char) -> bool {
+    matches!(c,
+        '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
+        | '\u{2194}'..='\u{2199}' | '\u{21a9}'..='\u{21aa}' | '\u{2328}' | '\u{23cf}'
+        | '\u{23ed}'..='\u{23ef}' | '\u{23f1}'..='\u{23f2}' | '\u{23f8}'..='\u{23fa}'
+        | '\u{24c2}' | '\u{25aa}'..='\u{25ab}' | '\u{25b6}' | '\u{25c0}'
+        | '\u{25fb}'..='\u{25fc}' | '\u{2600}'..='\u{2604}' | '\u{260e}' | '\u{2611}'
+        | '\u{2618}' | '\u{261d}' | '\u{2620}' | '\u{2622}'..='\u{2623}' | '\u{2626}'
+        | '\u{262a}' | '\u{262e}'..='\u{262f}' | '\u{2638}'..='\u{263a}' | '\u{2640}'
+        | '\u{2642}' | '\u{265f}'..='\u{2660}' | '\u{2663}' | '\u{2665}'..='\u{2666}'
+        | '\u{2668}' | '\u{267b}' | '\u{267e}' | '\u{2692}' | '\u{2694}'..='\u{2697}'
+        | '\u{2699}' | '\u{269b}'..='\u{269c}' | '\u{26a0}' | '\u{26a7}'
+        | '\u{26b0}'..='\u{26b1}' | '\u{26c8}' | '\u{26cf}' | '\u{26d1}' | '\u{26d3}'
+        | '\u{26e9}' | '\u{26f0}'..='\u{26f1}' | '\u{26f4}' | '\u{26f7}'..='\u{26f9}'
+        | '\u{2702}' | '\u{2708}'..='\u{2709}' | '\u{270c}'..='\u{270d}' | '\u{270f}'
+        | '\u{2712}' | '\u{2714}' | '\u{2716}' | '\u{271d}' | '\u{2721}'
+        | '\u{2733}'..='\u{2734}' | '\u{2744}' | '\u{2747}' | '\u{2763}'..='\u{2764}'
+        | '\u{27a1}' | '\u{2934}'..='\u{2935}' | '\u{2b05}'..='\u{2b07}')
+}
+
+/// U+FE0F: the sign before it is meant as an emoji.
+const AS_EMOJI: char = '\u{fe0f}';
+
 impl RowBuilder {
     fn push(&mut self, col: usize, cell: &Cell, style: Style, background: Option<Rgb>) {
         let wide = cell.flags.contains(Flags::WIDE_CHAR);
@@ -321,8 +349,11 @@ impl RowBuilder {
         let blank = cell.flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER);
         let c = if blank || matches!(cell.c, '\0' | '\t') { ' ' } else { cell.c };
         let worth_drawing = c != ' ' || style.underline || style.strike;
-        // A wide glyph gets a segment of its own, sized to two cells; so does the text after it.
-        if wide || self.open.as_ref().is_some_and(|o| o.next_col != col || o.segment.wide) {
+        let sign = !wide && is_text_sign(c) && cell.zerowidth().is_none_or(|z| z != [AS_EMOJI]);
+        // A wide glyph gets a segment of its own, sized to two cells, and a sign one of its own;
+        // so does the text after them.
+        let ends = |o: &Open| o.next_col != col || o.segment.wide || o.segment.sign;
+        if wide || sign || self.open.as_ref().is_some_and(ends) {
             self.close();
         }
         if self.open.is_none() {
@@ -330,7 +361,7 @@ impl RowBuilder {
                 return; // never start a segment with a blank
             }
             self.open = Some(Open {
-                segment: Segment { col, wide, text: String::new(), runs: Vec::new() },
+                segment: Segment { col, wide, sign, text: String::new(), runs: Vec::new() },
                 next_col: col,
                 keep: 0,
             });
@@ -536,6 +567,21 @@ mod tests {
         let segs = &f.rows[0].segments;
         assert_eq!(texts(&f, 0), vec![(0, "a"), (1, "漢"), (3, "b")]);
         assert!(segs[1].wide && !segs[0].wide && !segs[2].wide);
+    }
+
+    /// Claude Code's pause sign and its star are text: a sign of its own each. The same sign asked
+    /// for as an emoji, and what is an emoji by itself, are drawn as they were.
+    #[test]
+    fn a_text_sign_is_told_apart_from_an_emoji() {
+        let f = render(20, 1, "a\u{23f8} \u{2733}b \u{26a0}\u{fe0f} \u{1f600}".as_bytes());
+        let segs = &f.rows[0].segments;
+        let signs: Vec<_> = segs.iter().filter(|s| s.sign).map(|s| s.text.as_str()).collect();
+        assert_eq!(signs, ["\u{23f8}", "\u{2733}"]);
+        assert_eq!(
+            texts(&f, 0),
+            [(0, "a"), (1, "\u{23f8}"), (3, "\u{2733}"), (4, "b \u{26a0}"), (8, "\u{1f600}"),]
+        );
+        assert!(segs[4].wide);
     }
 
     #[test]

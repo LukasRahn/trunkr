@@ -178,6 +178,12 @@ pub fn is_network_path(p: &str) -> bool {
     (sep(0) && sep(1)) || (sep(0) && b.get(1..3) == Some(&b"??"[..]) && sep(3))
 }
 
+/// Whether Windows starts no program in `folder`: its path is over 258 characters long, which are
+/// 260 with the `\` and the end that Windows adds. Its files open all the same.
+pub fn too_long_to_start_in(folder: &str) -> bool {
+    cfg!(windows) && folder.encode_utf16().count() > 258
+}
+
 /// Whether `cwd` is `root` or lies under it. A live Windows cwd often differs in the case of the
 /// drive or a segment from the picked folder (#176), so the compare folds case there.
 pub fn is_under(cwd: &str, root: &str) -> bool {
@@ -285,6 +291,13 @@ mod tests {
     fn obj(v: Value) -> Map<String, Value> {
         let Value::Object(m) = v else { unreachable!("an object literal") };
         m
+    }
+
+    /// Measured on Windows 11, with its long paths switched on: 258 starts, 259 does not.
+    #[test]
+    fn windows_starts_nothing_in_a_folder_of_over_258_characters() {
+        assert!(!too_long_to_start_in(&"\u{fc}".repeat(258)));
+        assert_eq!(too_long_to_start_in(&"\u{fc}".repeat(259)), cfg!(windows));
     }
 
     #[test]

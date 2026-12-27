@@ -741,6 +741,7 @@ impl Gh {
         let out = (self.start)(&Call { cwd: &self.folder, ..call });
         out.map_err(|failed| match failed {
             Failed::Spawn | Failed::NoFolder => Trouble::NoGh,
+            Failed::Broken => Trouble::Failed("gh could not be started".into()),
             Failed::TimedOut | Failed::Lost => Trouble::Offline,
             Failed::Cancelled => Trouble::Cancelled,
         })

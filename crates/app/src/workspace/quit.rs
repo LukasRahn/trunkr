@@ -393,6 +393,27 @@ pub(super) mod tests {
         assert!(quits);
     }
 
+    /// A pane closed right after it opened, its shell not up yet (a computer under load takes
+    /// seconds): there is no command in it, so neither closing it nor the quit asks.
+    #[gpui::test]
+    fn a_shell_that_is_still_starting_is_nothing_to_ask_about(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, Some("never"), &[1, 2]);
+        let (starting, _open): (Vec<Shell>, Vec<_>) =
+            [1, 2].map(|_| Shell::silent("")).into_iter().unzip();
+        let quits = cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                assert_eq!(ws.ends_in(&[1, 2], cx).commands, 2, "what runs is counted");
+                for (id, shell) in (1..).zip(starting) {
+                    ws.new_pane(id, shell, PaneLaunch::default(), window, cx);
+                    assert!(ws.is_live(id));
+                }
+                assert_eq!(ws.ends_in(&[1, 2], cx).commands, 0);
+                ws.should_close(window, cx)
+            })
+        });
+        assert!(quits);
+    }
+
     #[gpui::test]
     fn a_quit_set_to_never_asks_about_what_runs(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, Some("never"), &[1, 2]);

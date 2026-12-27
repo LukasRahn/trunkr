@@ -91,7 +91,7 @@ pub(super) fn look_there(
         Err(NoRoot::NoFolder) => return Err(No::Bad(GONE.into())),
         Err(NoRoot::NotRepo) => return Ok(without_git("No git here")),
         Err(NoRoot::NoGit) => return Ok(without_git("No git on the server")),
-        Err(why @ (NoRoot::Unknown | NoRoot::Unsafe | NoRoot::Owner)) => {
+        Err(why) => {
             return Ok(plain(why.message()));
         }
     };

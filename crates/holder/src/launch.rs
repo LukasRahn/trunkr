@@ -144,12 +144,29 @@ fn spawn(binary: &Path) -> io::Result<Child> {
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    keep_own_output();
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     match piped(binary).creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             piped(binary).creation_flags(flags).spawn()
         }
         spawned => spawned,
+    }
+}
+
+/// This process's own input and output stay its own. The holder gets others, but Windows also hands
+/// a new process every handle marked as inheritable, as these are where a script started the app:
+/// what reads the app's output would wait until the last kept terminal has ended. A program that is
+/// given them on purpose gets copies.
+#[cfg(windows)]
+fn keep_own_output() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for own in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain calls on a handle of this process; where there is none, nothing changes.
+        unsafe { SetHandleInformation(GetStdHandle(own), HANDLE_FLAG_INHERIT, 0) };
     }
 }
 

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event::{Event, EventListener, VoidListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -1146,8 +1146,12 @@ impl Terminal {
         if self.typed.is_none() && pty_size(before) == pty_size(size) {
             return;
         }
+        // Under one lock: what the console draws for the new size is read into the new size.
+        let mut term = self.term.lock();
         (self.sizer)(size);
-        resize_term(&mut self.term.lock(), size);
+        let prompt = cfg!(windows) && in_cmd(self.title().as_deref());
+        resize_term(&mut term, size, prompt);
+        drop(term);
         self.shared.changed();
     }
 
@@ -1406,11 +1410,67 @@ fn term_size(size: WindowSize) -> TermSize {
     TermSize::new(size.num_cols.into(), size.num_lines.into())
 }
 
-/// Resizes the terminal and keeps on the screen what fits there. A narrower screen wraps its rows
-/// and pushes as many out of its top, however free it is under the cursor: an idle shell lost the
-/// first half of its prompt that way, and all of it once the pane got wider again. So those rows
-/// come back while the ones under the cursor are blank.
-fn resize_term<T: EventListener>(term: &mut Term<T>, size: WindowSize) {
+/// Resizes the terminal and keeps on the screen what fits there. `prompt`: cmd reads a line in it
+/// ([`in_cmd`]), so the cursor stays on the row the console has it on ([`console_row`]).
+fn resize_term<T: EventListener>(term: &mut Term<T>, size: WindowSize, prompt: bool) {
+    // A full-screen program, or one that draws its own input as an agent does (it takes pastes),
+    // asks where the cursor is once it hears of the size: its pane fills up from the scrollback.
+    let own = TermMode::ALT_SCREEN | TermMode::BRACKETED_PASTE;
+    let row = (prompt && !term.mode().intersects(own)).then(|| console_row(term, size));
+    fit(term, size);
+    let Some(row) = row else { return };
+    let above = usize::try_from(term.grid().cursor.point.line.0 - row).unwrap_or(0);
+    if above > 0 {
+        push_out(term, above);
+    }
+}
+
+/// Whether cmd reads the lines typed here, or a program it started may: by the title, which is
+/// cmd's own path at its prompt and `<path> - <command>` while a command runs. Not PowerShell in
+/// a cmd: it remembers the row of its prompt over a resize, and stands right once the rows a lower
+/// pane pushed out are back.
+fn in_cmd(title: Option<&str>) -> bool {
+    let title = title.unwrap_or_default().to_ascii_lowercase();
+    let (shell, command) = title.split_once(" - ").unwrap_or((&title, ""));
+    let powershell = command.starts_with("powershell") || command.starts_with("pwsh");
+    shell.ends_with("cmd.exe") && !powershell
+}
+
+/// The row the Windows console has its cursor on once it is `size`. It has no scrollback: a higher
+/// or wider one gets blank rows at its bottom, never old ones at its top. It asks the terminal
+/// where the cursor went, but only at the program's next call, and cmd makes none while it reads a
+/// line: what is typed then shows on the row the console thinks it is on.
+fn console_row<T>(term: &Term<T>, size: WindowSize) -> i32 {
+    let grid = term.grid();
+    let (lines, columns) = (grid.screen_lines(), grid.columns());
+    // The screen alone, as the console has it, with room for every row it wraps into.
+    let config = term_config(lines * columns);
+    let mut screen = Term::new(config, &TermSize::new(columns, lines), VoidListener);
+    for line in (0..lines as i32).map(Line) {
+        screen.grid_mut()[line] = grid[line].clone();
+    }
+    screen.grid_mut().cursor = grid.cursor.clone();
+    fit(&mut screen, size);
+    screen.grid().cursor.point.line.0
+}
+
+/// Moves the top `rows` rows into the scrollback, the cursor and the selection with the text.
+fn push_out<T: EventListener>(term: &mut Term<T>, rows: usize) {
+    let screen = Line(0)..Line(term.screen_lines() as i32);
+    if let Some(selection) = term.selection.take() {
+        term.selection = selection.rotate(term, &screen, rows as i32);
+    }
+    let grid = term.grid_mut();
+    grid.scroll_up(&screen, rows);
+    grid.cursor.point.line -= rows;
+    grid.saved_cursor.point.line = (grid.saved_cursor.point.line - rows).max(Line(0));
+}
+
+/// Resizes the terminal. A narrower screen wraps its rows and pushes as many out of its top,
+/// however free it is under the cursor: an idle shell lost the first half of its prompt that way,
+/// and all of it once the pane got wider again. So those rows come back while the ones under the
+/// cursor are blank.
+fn fit<T: EventListener>(term: &mut Term<T>, size: WindowSize) {
     let before = term.grid().history_size();
     term.resize(term_size(size));
     if term.mode().contains(TermMode::ALT_SCREEN) {
@@ -1606,7 +1666,7 @@ mod tests {
     use super::{
         AgentState, Arc, Before, Config, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap,
         NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term, Terminal,
-        WindowSize, advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes,
+        WindowSize, advance, clamp_scroll, focus_report, in_cmd, mouse_bytes, mpsc, parser_bytes,
         paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config, term_size,
         wheel_key,
     };
@@ -1614,7 +1674,8 @@ mod tests {
     use crate::marks::{MAX_MARKS, MAX_PUSHES};
     use crate::mouse::{Action, Button, MouseEvent};
     use alacritty_terminal::grid::Dimensions;
-    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::{Selection, SelectionType};
     use trunkr_core::palette::{Rgb, Theme, ThemeId};
 
     /// A terminal without a shell: what it answers lands in the returned channel.
@@ -1638,19 +1699,18 @@ mod tests {
     /// one row again once the pane is as wide as before. A full screen still scrolls.
     #[test]
     fn a_wrapped_prompt_stays_on_the_screen_when_the_pane_gets_narrower() {
+        for prompt in [false, true] {
+            wrapped_prompt(|term, size| resize_term(term, size, prompt));
+        }
+    }
+
+    fn wrapped_prompt(resize_term: impl Fn(&mut Term<Listener>, WindowSize)) {
         let (mut term, _, _) = term(ThemeId::Graphite);
         let wide = WindowSize { num_cols: 80, num_lines: 6, cell_width: 8, cell_height: 17 };
         let narrow = WindowSize { num_cols: 30, ..wide };
         resize_term(&mut term, wide);
         let prompt = format!("PS C:\\{}> ", "folder\\".repeat(6));
         feed(&mut term, format!("one\r\n{prompt}").as_bytes());
-        let rows = |term: &Term<Listener>| {
-            let grid = term.grid();
-            let row = |l| (0..grid.columns()).map(move |c| grid[Line(l)][Column(c)].c);
-            let rows = (0..grid.screen_lines() as i32).map(|l| row(l).collect::<String>());
-            let rows: Vec<_> = rows.map(|r| r.trim_end().to_owned()).collect();
-            (rows, grid.cursor.point.line.0, grid.history_size())
-        };
         let start = rows(&term);
         assert_eq!((&*start.0[1], start.1, start.2), (prompt.trim_end(), 1, 0));
         for _ in 0..2 {
@@ -1667,6 +1727,91 @@ mod tests {
         resize_term(&mut term, narrow);
         let (seen, cursor, _) = rows(&term);
         assert_eq!((seen[4..6].concat(), cursor), (prompt.trim_end().to_owned(), 5));
+    }
+
+    /// The screen's rows, the cursor's row and how many are in the scrollback.
+    fn rows(term: &Term<Listener>) -> (Vec<String>, i32, usize) {
+        let grid = term.grid();
+        let row = |l| (0..grid.columns()).map(move |c| grid[Line(l)][Column(c)].c);
+        let rows = (0..grid.screen_lines() as i32).map(|l| row(l).collect::<String>());
+        let rows: Vec<_> = rows.map(|r| r.trim_end().to_owned()).collect();
+        (rows, grid.cursor.point.line.0, grid.history_size())
+    }
+
+    /// What the pinned console wrote for `echo HI` typed at cmd's prompt, after its pane was made
+    /// lower and higher again, or narrower and wider again: on the row the prompt stands on, not
+    /// in the old output. The rows the smaller pane pushed out stay in the scrollback.
+    #[test]
+    fn what_is_typed_at_cmds_prompt_stands_there_after_the_pane_grew() {
+        let long = "the quick brown fox jumps over the lazy dog again and again";
+        let size = |num_cols, num_lines| WindowSize {
+            num_cols,
+            num_lines,
+            cell_width: 8,
+            cell_height: 17,
+        };
+        let cases: [(_, _, _, &[u8]); 2] = [
+            (size(60, 20), size(60, 8), "", b"\x1b[8;2Hecho HI\x1b[8;9H"),
+            (size(100, 20), size(50, 20), long, b"\x1b[11;2Hecho HI\x1b[11;9H"),
+        ];
+        for (full, small, text, typed) in cases {
+            let (mut term, _, _) = term(ThemeId::Graphite);
+            resize_term(&mut term, full, true);
+            let line = |n| format!("line {n} {text}").trim_end().to_owned();
+            let out: String = (1..=40).map(|n| line(n) + "\r\n").collect();
+            feed(&mut term, format!("{out}\r\n>").as_bytes());
+            resize_term(&mut term, small, true);
+            resize_term(&mut term, full, true);
+            feed(&mut term, typed);
+            let (seen, cursor, _) = rows(&term);
+            let at = cursor as usize;
+            assert_eq!(seen[at], ">echo HI", "{seen:#?}");
+            assert_eq!(seen[at - 2], line(40), "no row of the output is written over");
+            assert!(seen[at + 1..].iter().all(String::is_empty), "{seen:#?}");
+            let all = tail_text(&term, 100);
+            let lines: Vec<_> =
+                (1..=40).map(line).chain([String::new(), ">echo HI".into()]).collect();
+            assert_eq!(all.lines().collect::<Vec<_>>(), lines);
+        }
+    }
+
+    /// A selection stands on its text while cmd's prompt keeps its row, and a program that draws
+    /// its own input fills the grown pane from the scrollback, as PowerShell does (which stands
+    /// on the same row again once the pane is as high as before).
+    #[test]
+    fn only_cmds_prompt_keeps_its_row_in_a_grown_pane() {
+        let full = WindowSize { num_cols: 60, num_lines: 20, cell_width: 8, cell_height: 17 };
+        let low = WindowSize { num_lines: 8, ..full };
+        let out: String = (1..=40).map(|n| format!("line {n}\r\n")).collect();
+        for (before, prompt, row) in [("", true, 7), ("\x1b[?2004h", true, 19), ("", false, 19)] {
+            let (mut term, _, _) = term(ThemeId::Graphite);
+            resize_term(&mut term, full, prompt);
+            feed(&mut term, format!("{before}{out}>").as_bytes());
+            let start = rows(&term);
+            resize_term(&mut term, low, prompt);
+            let at = Point::new(Line(6), Column(0));
+            let mut selection = Selection::new(SelectionType::Simple, at, Side::Left);
+            selection.update(Point::new(Line(6), Column(6)), Side::Right);
+            term.selection = Some(selection);
+            assert_eq!(term.selection_to_string().as_deref(), Some("line 40"));
+            resize_term(&mut term, full, prompt);
+            assert_eq!(rows(&term).1, row, "{before:?} {prompt}");
+            assert_eq!(term.selection_to_string().as_deref(), Some("line 40"));
+            assert_eq!(rows(&term) == start, row == 19);
+        }
+    }
+
+    #[test]
+    fn cmd_is_known_by_its_title() {
+        let cmd = r"C:\Windows\System32\cmd.exe";
+        let mut run = vec![cmd.to_owned(), format!("Administrator: {cmd}")];
+        run.extend(["set  /p x=what: ", "python"].map(|command| format!("{cmd} - {command}")));
+        assert!(run.iter().all(|title| in_cmd(Some(title))));
+        let others = ["powershell  -NoLogo", "pwsh"].map(|command| format!("{cmd} - {command}"));
+        assert!(!others.iter().any(|title| in_cmd(Some(title))));
+        for title in [None, Some(""), Some("Windows PowerShell"), Some("my own - cmd.exe")] {
+            assert!(!in_cmd(title), "{title:?}");
+        }
     }
 
     fn feed(term: &mut Term<Listener>, bytes: &[u8]) {

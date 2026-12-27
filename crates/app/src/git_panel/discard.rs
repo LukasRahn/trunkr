@@ -17,7 +17,7 @@ use trunkr_ui::{
     hsla, open_dialog,
 };
 
-use super::changes::{Later, NO_NAME, letter, letter_mark, split};
+use super::changes::{Later, NO_NAME, grouped, letter, letter_mark, split};
 use super::next::Offer;
 use super::{GitPanel, Job, Shows};
 use crate::icons;
@@ -52,7 +52,7 @@ fn name(path: &str) -> String {
 }
 
 fn files(n: usize) -> String {
-    if n == 1 { "1 file".into() } else { format!("{n} files") }
+    if n == 1 { "1 file".into() } else { format!("{} files", grouped(n)) }
 }
 
 /// What a discard means for a row.
@@ -422,7 +422,8 @@ mod tests {
 
         let undone = |files, left| Undone { files, left, folder: PathBuf::new() };
         assert_eq!(undone_line("src/a.rs", &undone(1, vec![])), Ok("Brought back a.rs".into()));
-        assert_eq!(undone_line("src/a.rs", &undone(7, vec![])), Ok("Brought back 7 files".into()));
+        let many = undone_line("src/a.rs", &undone(5000, vec![]));
+        assert_eq!(many, Ok("Brought back 5,000 files".into()));
         let since = vec![left("src/a.rs", "changed since")];
         let line = "a.rs: changed since. Its copy is kept".to_owned();
         let none = undone_line("src/a.rs", &undone(0, since.clone()));

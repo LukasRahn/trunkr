@@ -462,6 +462,17 @@ fn a_repository_no_longer_trusted_takes_all_its_worktrees_along() {
     assert!(kept.is_trusted(path(&other)) && kept.list().len() == 1, "{:?}", kept.list());
 }
 
+/// Windows starts no program there, git neither: the folder says so, and not that git is missing.
+#[cfg(windows)]
+#[test]
+fn a_folder_with_too_long_a_path_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("d".repeat(120)).join("e".repeat(120)).join("f".repeat(40));
+    fs::create_dir_all(&dir).unwrap();
+    let verdict = NoRoot::Failed("This folder's path is too long for git".into());
+    assert_eq!(service(&[&dir]).resolve_root(path(&dir)), Err(verdict));
+}
+
 #[test]
 fn the_stamp_changes_with_what_a_listing_would_show() {
     let tmp = tempfile::tempdir().unwrap();

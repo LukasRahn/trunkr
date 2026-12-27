@@ -198,14 +198,16 @@ pub struct Output {
 /// The program did not run to an exit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failed {
-    /// It could not start (not installed), or ended without an exit code.
+    /// There is no such program.
     Spawn,
+    /// It is there and could not start, or ended without an exit code.
+    Broken,
     /// Killed at its timeout. That says nothing about git being there: a cold disk or a virus scan
     /// can take one call past it.
     TimedOut,
     /// Killed because its [`Watch`] was cancelled.
     Cancelled,
-    /// The folder to run in is not there. Only a server's git says so: here it is [`Self::Spawn`].
+    /// The folder to run in is not there. Only a server's git says so: here it is [`Self::Broken`].
     NoFolder,
     /// The connection to the server is gone, or was not there. What ran may have done its work.
     Lost,
@@ -252,7 +254,16 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
     let deadline = Instant::now() + call.opts.timeout;
     // One that stands by now is another git's, and this one gives up at once.
     let lock = call.lock.filter(|lock| is_missing(lock));
-    let mut child = command.ok_or(Failed::Spawn)?.spawn().map_err(|_| Failed::Spawn)?;
+    let mut command = command.ok_or(Failed::Spawn)?;
+    let mut child = command.spawn().map_err(|e| {
+        // Unix says the same of a folder that is not there. Windows does not, and here it gets the
+        // program's name alone.
+        let program = || cfg!(windows) || is_missing(command.get_program().as_ref());
+        match e.kind() == io::ErrorKind::NotFound && program() {
+            true => Failed::Spawn,
+            false => Failed::Broken,
+        }
+    })?;
     let tree = Tree::of(&child);
     // Every pipe has a thread of its own: git may print before it has read all, and a full pipe
     // must not stall it.
@@ -273,7 +284,7 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            Err(_) => return Err(Failed::Spawn),
+            Err(_) => return Err(Failed::Broken),
         };
         tree.kill();
         let _ = child.kill();
@@ -281,7 +292,7 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
         lock.inspect(|lock| drop_lock(lock));
         return Err(failed);
     };
-    let code = status.code().ok_or(Failed::Spawn)?;
+    let code = status.code().ok_or(Failed::Broken)?;
     // git is done, but something it started may still hold its output.
     let rest = |pipe: mpsc::Receiver<Drained>| loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -656,6 +667,19 @@ mod tests {
         assert_eq!(args[..2], UNTRUSTED_REPO_ARGS.map(OsStr::new));
         assert_eq!(args.last(), Some(&OsStr::new("pull")));
         assert_eq!(args.contains(&OsStr::new("core.longpaths=true")), cfg!(windows));
+    }
+
+    /// "git not found" only where there is none: a program that is there and does not start says
+    /// something else.
+    #[test]
+    fn a_program_that_cannot_start_is_not_one_that_is_not_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("no-program.exe");
+        let start = || finish(Some(Command::new(&file)), &Call::new(&[], ".", &NET));
+        assert_eq!(start().unwrap_err(), Failed::Spawn);
+        fs::write(&file, "text").unwrap();
+        assert_eq!(start().unwrap_err(), Failed::Broken);
+        assert_eq!(finish(None, &Call::new(&[], ".", &NET)).unwrap_err(), Failed::Spawn);
     }
 
     /// gh knows no repository but the one a call names: not one of the app's own environment, and a

@@ -61,6 +61,15 @@ impl Ended {
         Ended { detail, never: false, edit: false, state, since: Instant::now(), at: 0 }
     }
 
+    /// It never started: why (a pane's [`refusal`](crate::pane::Shell::refusal)).
+    fn refused(why: &str) -> Ended {
+        let (message, detail) = match why.split_once('\n') {
+            Some((message, detail)) => (message, Some(detail.to_owned())),
+            None => (why, None),
+        };
+        Ended::new(detail, EndedState::Stopped { message: message.into(), retry: true })
+    }
+
     /// The user ended it, or what it ran in.
     fn by_user() -> Ended {
         let state = EndedState::Stopped { message: "Connection ended".into(), retry: false };
@@ -114,9 +123,7 @@ impl Workspace {
         self.end_boot(cx);
         let Some(pane) = self.panes.get(&id) else { return };
         let (ended, label) = match pane.refusal.clone() {
-            Some(message) => {
-                (Ended::new(None, EndedState::Stopped { message, retry: true }), "Not started")
-            }
+            Some(why) => (Ended::refused(&why), "Not started"),
             None => (exited(pane.view.read(cx).exit_code()), "Ended"),
         };
         self.ssh_panes.entry(id).or_default().ended = Some(ended);
@@ -176,13 +183,12 @@ impl Workspace {
         entry.was_in |= was_in;
         entry.lost_talk |= lost_talk;
         // It never connected: it says why and waits for the button.
-        if let Some(message) = refusal {
+        if let Some(why) = refusal {
             let (never, label) = match entry.was_in {
                 true => (false, DISCONNECTED),
                 false => (true, NEVER_CONNECTED),
             };
-            let state = EndedState::Stopped { message, retry: true };
-            entry.ended = Some(Ended { never, edit, ..Ended::new(None, state) });
+            entry.ended = Some(Ended { never, edit, ..Ended::refused(&why) });
             self.mark_ended(id, label, cx);
             cx.notify();
             return;
@@ -754,8 +760,11 @@ pub(super) fn render_ssh_ended(
                 .items_center()
                 .gap(px(tokens::SPACE_LG))
                 .p(px(tokens::SPACE_XL))
+                // In a narrow pane the words wrap; they are not cut at both sides.
+                .min_w(px(0.0))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                 .bg(hsla(t.bg))
+                .debug_selector(|| "ended-card".into())
                 .child(said)
                 .children(buttons),
         );
@@ -1377,6 +1386,38 @@ mod tests {
             assert_eq!(look.message, "none");
             assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Try again"]);
         });
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
+        cx.run_until_parked();
+    }
+
+    /// Why a shell did not start: a short line on the pane, what the system said in its tooltip.
+    /// In a narrow pane the line stays in it.
+    #[gpui::test]
+    fn why_a_shell_did_not_start_is_one_short_line_that_fits_its_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let why = "This folder's path is too long for a terminal, and more\nos error 267";
+                ws.panes.get_mut(&1).unwrap().refusal = Some(why.into());
+                ws.shell_exited(1, cx);
+                let look = ws.ssh_ended_look(1).expect("no overlay");
+                assert_eq!(look.message, "This folder's path is too long for a terminal, and more");
+                assert_eq!(look.detail.as_deref(), Some("os error 267"));
+                cx.notify();
+            })
+        });
+        for width in [1000.0, 560.0] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(500.0)));
+            cx.run_until_parked();
+            let card = cx.debug_bounds("ended-card").expect("no card");
+            let pane = cx.debug_bounds("pane-terminal-1").expect("no pane");
+            assert!(
+                card.left() >= pane.left() && card.right() <= pane.right(),
+                "{card:?} {pane:?}"
+            );
+        }
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
         cx.run_until_parked();
     }
