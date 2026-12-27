@@ -2,7 +2,7 @@
 
 use crate::atomic::{sweep_orphan_tmps, write_atomic};
 use crate::format::{parse, to_pretty};
-use crate::repair::{Config, Platform, default_config, drops_a_part, repair};
+use crate::repair::{Config, Platform, default_config, drops_a_part, is_newer, repair};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::fs;
@@ -25,6 +25,9 @@ pub enum Fallback {
     /// It parsed, but a part of it had another shape and is the default now. A copy of the file is
     /// at `backup`; `None` if that could not be written, and then the file is left alone.
     Repaired { backup: Option<PathBuf> },
+    /// A newer version of the app wrote it, and this one may not know all of it. A copy, as with
+    /// [`Fallback::Repaired`].
+    Newer { backup: Option<PathBuf> },
     /// It is there but could not be read (a virus scanner holding it at startup). That says
     /// nothing about its content, so it is left alone and not written over this session.
     Unreadable,
@@ -33,8 +36,9 @@ pub enum Fallback {
 impl Fallback {
     /// The file is not written over this session: whatever is in it is still the user's.
     pub fn keeps_file(&self) -> bool {
-        use Fallback::{Corrupt, Repaired, Unreadable};
-        matches!(self, Unreadable | Corrupt { backup: None } | Repaired { backup: None })
+        use Fallback::{Corrupt, Newer, Repaired, Unreadable};
+        let alone = matches!(self, Corrupt { backup: None } | Repaired { backup: None });
+        alone || matches!(self, Unreadable | Newer { backup: None })
     }
 }
 
@@ -54,6 +58,9 @@ impl ConfigFile {
     pub fn open(path: &Path, p: Platform) -> ConfigFile {
         sweep_orphan_tmps(path);
         let (config, fallback) = match read(path) {
+            Read::Parsed(v) if is_newer(&v) => {
+                (repair(&v, p), Fallback::Newer { backup: copy_aside(path) })
+            }
             Read::Parsed(v) if drops_a_part(&v) => {
                 (repair(&v, p), Fallback::Repaired { backup: copy_aside(path) })
             }
@@ -373,6 +380,23 @@ mod tests {
         assert_eq!(fs::read_to_string(&bak).unwrap(), text);
         assert_eq!(ConfigFile::open(&path, WIN).fallback, Fallback::None);
         assert!(Fallback::Repaired { backup: None }.keeps_file(), "the only copy stays");
+    }
+
+    /// WHEN a newer version of the app wrote the file THEN it stays as it was beside the one this
+    /// version makes of it, and only that start says so.
+    #[test]
+    fn a_newer_versions_file_is_copied_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        let text = r#"{"version": 2, "settings": {"theme": "one of its own"}}"#;
+        fs::write(&path, text).unwrap();
+        let bak = dir.path().join(format!("{CONFIG_FILE}.bak"));
+        let file = ConfigFile::open(&path, WIN);
+        assert_eq!(file.fallback, Fallback::Newer { backup: Some(bak.clone()) });
+        assert!(!file.fallback.keeps_file() && Fallback::Newer { backup: None }.keeps_file());
+        assert!(file.save(&file.config).unwrap());
+        assert_eq!(fs::read_to_string(&bak).unwrap(), text);
+        assert_eq!(ConfigFile::open(&path, WIN).fallback, Fallback::None);
     }
 
     #[test]

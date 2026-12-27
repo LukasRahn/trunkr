@@ -285,7 +285,7 @@ impl<A> Card<A> {
 pub enum Room {
     /// In their column, so many at most.
     Column(usize),
-    /// As the one line in the title bar: the newest.
+    /// As the one line in the title bar: the newest, plain news after everything else.
     Line,
     /// Nowhere: the bell alone has them.
     None,
@@ -445,10 +445,11 @@ impl<A> Stack<A> {
     }
 
     /// Picks who is on screen: in the column the least one gives way first ([`Card::weight`]), the
-    /// oldest of those, so among three that failed plain news does not come up at all; as the one
-    /// line the newest. The newest with a button has a place even among what holds (questions),
-    /// which comes back after its time: nothing else says that there is an Undo. One under the
-    /// pointer is the last to go. The others go, or wait.
+    /// oldest of those, so among three that failed plain news does not come up at all. As the one
+    /// line it is the newest of what failed, holds, needs the user or has a button, and plain news
+    /// only without any of those: it would take a warning away unread. The newest with a button has
+    /// a place even among what holds (questions), which comes back after its time: nothing else
+    /// says that there is an Undo. One under the pointer is the last to go. The others go, or wait.
     fn settle(&mut self, now: u64) {
         let (most, line) = match self.room {
             Room::Column(most) => (most, false),
@@ -459,7 +460,7 @@ impl<A> Stack<A> {
         let mut by_rank: Vec<_> = self.cards.iter().enumerate().collect();
         by_rank.sort_by_key(|&(i, c)| {
             let weight = match c.weight() {
-                _ if line => 0,
+                weight if line => u8::from(weight > 0 || c.kind == Kind::NeedsYou),
                 _ if Some(i) == button => 4,
                 weight => weight,
             };
@@ -767,7 +768,7 @@ mod tests {
         let mut stack = Stack::default();
         stack.show(card(Kind::Failed, "a"), 0);
         stack.show(undo(), 0);
-        stack.show(card(Kind::Done, "b"), 1);
+        stack.show(card(Kind::Failed, "b"), 1);
         stack.set_room(Room::Line, 2);
         assert_eq!(shown(&stack), ["b"]);
         assert_eq!(expired(&mut stack, 50_000), ["b"]);
@@ -784,6 +785,32 @@ mod tests {
         assert!(shown(&stack).is_empty() && expired(&mut stack, 900_000).is_empty());
         stack.set_room(Room::Column(3), 900_000);
         assert_eq!((shown(&stack), stack.next_deadline()), (vec!["undo"], Some(912_000)));
+    }
+
+    /// WHEN a warning stands as the one line and plain news follows THEN the warning stays: the
+    /// start's news (terminals that are back) took it away unread. What needs the user still comes
+    /// up over it, and what holds is there again afterwards.
+    #[test]
+    fn as_a_line_plain_news_takes_no_warning_away() {
+        let mut stack = Stack::default();
+        stack.set_room(Room::Line, 0);
+        stack.show(card(Kind::Failed, "damaged"), 0);
+        stack.show(card(Kind::News, "back"), 1);
+        assert_eq!(shown(&stack), ["damaged"]);
+        assert_eq!(expired(&mut stack, 10_000), ["damaged"], "after all of its time");
+        assert!(shown(&stack).is_empty(), "the news is in the bell");
+        stack.show(card(Kind::News, "one"), 10_001);
+        stack.show(card(Kind::Done, "two"), 10_002);
+        assert_eq!(shown(&stack), ["two"], "among plain news the newest");
+
+        let holds = Card { key: Some("config".into()), ..card(Kind::Failed, "not saving") };
+        stack.show(holds, 20_000);
+        stack.show(card(Kind::Done, "three"), 20_001);
+        assert_eq!(shown(&stack), ["not saving"]);
+        stack.show(card(Kind::NeedsYou, "asks"), 20_002);
+        assert_eq!(shown(&stack), ["asks"]);
+        assert_eq!(expired(&mut stack, 26_002), ["asks"]);
+        assert_eq!(shown(&stack), ["not saving"]);
     }
 
     #[test]

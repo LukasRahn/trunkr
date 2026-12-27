@@ -999,8 +999,9 @@ impl Workspace {
             this.start_autosave(cx);
             this.tell_whats_new(cx);
             this.tell_update(cx);
-            if let Some(warning) = crate::config::load_warning(cx) {
-                this.say(Message::failed("Settings", warning), cx);
+            if let Some((warning, holds)) = crate::config::load_warning(cx) {
+                let warning = Message::failed("Settings", warning);
+                this.say(if holds { warning.stays("config") } else { warning }, cx);
             }
             this.look_at_claudes_rules(cx);
             this.tell_kept_running(window, cx);
