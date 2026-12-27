@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, StyleRefinement,
-    Task, WeakEntity, Window, div, prelude::*, px,
+    Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -92,7 +92,15 @@ pub(super) struct SshPaneState {
     known: Option<PanePulse>,
     /// The pane's last screen from before the connection was lost: it lies over the attempts to
     /// connect again until one of them has painted its own.
-    before: Option<(Entity<TerminalView>, Task<()>)>,
+    before: Option<Before>,
+}
+
+struct Before {
+    view: Entity<TerminalView>,
+    /// What gives the keyboard back to this screen (a closed dialog, the picker) means its pane.
+    _keys: Subscription,
+    /// Takes the screen away ([`Workspace::until_connected`]).
+    gone: Task<()>,
 }
 
 impl Workspace {
@@ -351,11 +359,12 @@ impl Workspace {
     ) {
         let Some(pane) = self.panes.get(&id) else { return };
         let (launch, last) = (pane.launch.clone(), pane.view.clone());
+        let had_keys = last.read(cx).focus_handle().contains_focused(window, cx);
         // One that never connected has nothing to show.
         let last = (launch.ssh.is_some() && pane.refusal.is_none()).then_some(last);
         let entry = self.ssh_panes.entry(id).or_default();
-        let last = entry.before.take().map(|(view, _)| view).or(last);
-        entry.before = last.map(|view| (view, Self::until_connected(id, cx)));
+        let last = entry.before.take().map(|before| before.view).or(last);
+        entry.before = last.map(|view| Self::keep_screen(id, view, window, cx));
         if !auto {
             entry.ladder = Reconnect::default();
         }
@@ -363,8 +372,9 @@ impl Workspace {
         entry.ended = None;
         entry.over = false;
         let known = entry.known.take();
-        // A click focuses the pane it brought back; the ladder's own attempt only the active one.
-        let focused = !auto || self.active == id;
+        // A click focuses the pane it brought back. The ladder's own attempt leaves the keyboard
+        // where the user types: only the pane that has it keeps it.
+        let focused = !auto || (self.active == id && had_keys);
         // A pane always starts, if only to say why it did not start or connect.
         self.start_pane(id, launch, window, cx);
         if let Some((known, pane)) = known.zip(self.panes.get_mut(&id)) {
@@ -374,6 +384,22 @@ impl Workspace {
             self.activate_unless_detached(id, window, cx);
         }
         cx.notify();
+    }
+
+    /// `view`, the last screen of pane `id`, for as long as a new connection is being made.
+    fn keep_screen(
+        id: PaneId,
+        view: Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Before {
+        let keys = view.read(cx).focus_handle().clone();
+        let _keys = cx.on_focus(&keys, window, move |ws, window, cx| {
+            if let Some(pane) = ws.panes.get(&id) {
+                window.focus(&pane.view.read(cx).focus_handle().clone(), cx);
+            }
+        });
+        Before { view, _keys, gone: Self::until_connected(id, cx) }
     }
 
     /// Takes pane `id`'s old screen away once the connection being made has lines of its own that
@@ -400,8 +426,8 @@ impl Workspace {
             }
             let _ = this.update(cx, |ws, cx| {
                 // Its task is this one, which is over.
-                if let Some((_, task)) = ws.ssh_panes.get_mut(&id).and_then(|s| s.before.take()) {
-                    task.detach();
+                if let Some(before) = ws.ssh_panes.get_mut(&id).and_then(|s| s.before.take()) {
+                    before.gone.detach();
                 }
                 cx.notify();
             });
@@ -436,7 +462,7 @@ impl Workspace {
             return Some(EndedLook { message, ..EndedLook::default() });
         }
         let state = self.ssh_panes.get(&id)?;
-        let before = state.before.as_ref().map(|(view, _)| view.clone());
+        let before = state.before.as_ref().map(|before| before.view.clone());
         let look = match &state.ended {
             Some(ended) => look_of(ended),
             None => {
@@ -1167,16 +1193,72 @@ mod tests {
         });
     }
 
+    /// A connection that comes back by itself leaves the keyboard where the user types: a commit
+    /// message, Settings or an open file went on in the agent's prompt.
+    #[gpui::test]
+    fn a_pane_that_reconnects_by_itself_never_takes_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = setup(cx);
+        let typed_in_pane = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let pane = view.read(cx).panes[&1].view.read(cx);
+                pane.focus_handle().is_focused(window)
+            })
+        };
+        let reconnects = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let pane = ws.panes.get_mut(&1).unwrap();
+                    pane.refusal = None;
+                    pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
+                    ws.ssh_ended_with(1, Some(255), String::new(), cx);
+                    ws.restart_ended(1, true, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |ws, cx| ws.activate(1, window, cx));
+        });
+        cx.run_until_parked();
+        // The picker gives the keyboard back to the screen it came from: that one still shows while
+        // the first try connects, and is gone at the next one.
+        for lost in ["the old screen", "a try that failed"] {
+            cx.dispatch_action(crate::workspace::OpenPicker::default());
+            cx.run_until_parked();
+            assert!(!typed_in_pane(cx));
+            reconnects(cx);
+            cx.update(|window, cx| {
+                let ws = view.read(cx);
+                assert_eq!(ws.active, 1);
+                let (picker, _) = ws.open.picker.as_ref().expect("it stays open");
+                assert!(picker.read(cx).has_focus(window, cx), "the pane took the keyboard");
+                assert!(ws.ssh_panes[&1].before.is_some());
+            });
+            cx.dispatch_action(crate::picker::Dismiss);
+            cx.run_until_parked();
+            assert!(typed_in_pane(cx), "what is typed goes to {lost}");
+        }
+        reconnects(cx);
+        assert!(typed_in_pane(cx), "the pane that had the keyboard keeps it");
+
+        // A page or an open file in front stays there.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        cx.run_until_parked();
+        reconnects(cx);
+        assert!(cx.update(|_, cx| view.read(cx).on_home()) && !typed_in_pane(cx));
+    }
+
     /// What the pane showed before stays over the new, empty one while it connects, for a minute
     /// at most.
     #[gpui::test]
     fn the_old_screen_stays_while_a_pane_connects_again(cx: &mut gpui::TestAppContext) {
         use super::{LOOK_EVERY, LOOKS, SshPaneState, Workspace};
         let (view, cx) = setup(cx);
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let old = ws.panes[&1].view.clone();
-                let before = Some((old, Workspace::until_connected(1, cx)));
+                let before = Some(Workspace::keep_screen(1, old, window, cx));
                 let was_in = true;
                 ws.ssh_panes.insert(1, SshPaneState { before, was_in, ..SshPaneState::default() });
             })
