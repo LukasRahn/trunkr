@@ -10,6 +10,8 @@ use security_framework::passwords::get_generic_password;
 
 const NOT_FOUND: i32 = -25300; // errSecItemNotFound
 const DUPLICATE: i32 = -25299; // errSecDuplicateItem
+const CANCELED: i32 = -128; // errSecUserCanceled
+const DENIED: i32 = -25293; // errSecAuthFailed
 
 fn names(app: &str) -> (String, String) {
     (format!("{app} Safe Storage"), format!("{app} Key"))
@@ -64,8 +66,11 @@ fn unavailable(e: Error) -> SecretsError {
     SecretsError::NoKeystore
 }
 
-/// A password that is there but cannot be had: access denied, or the keychain locked.
+/// A password that is there but cannot be had: the user said no, or the keychain is locked.
 fn unreadable(e: Error) -> SecretsError {
     log::debug!("keychain item: {e}");
-    SecretsError::KeyUnreadable
+    match e.code() {
+        CANCELED | DENIED => SecretsError::Refused,
+        _ => SecretsError::KeyUnreadable,
+    }
 }

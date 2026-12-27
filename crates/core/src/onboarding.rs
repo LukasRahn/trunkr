@@ -360,10 +360,12 @@ pub fn secure_storage_notice(available: bool, os: &str) -> Option<SecureStorageN
         "linux" => {
             "Linux needs a keyring service: install and run GNOME Keyring (gnome-keyring) or \
              KWallet (kwalletmanager), then start Trunkr from a desktop session. Most desktop \
-             installs already have one; a minimal, headless or SSH session usually does not."
+             installs already have one; a minimal, headless or SSH session usually does not. If \
+             you closed the keyring's question, start Trunkr again: it asks once per start."
         }
         "macos" => {
-            "macOS provides this through the Keychain. Check that the login keychain is unlocked."
+            "macOS provides this through the Keychain. Check that the login keychain is unlocked. \
+             If you refused its question, start Trunkr again: it asks once per start."
         }
         "windows" => {
             "Windows provides this through DPAPI, which normally needs no setup. A sign-out and \
@@ -527,6 +529,10 @@ mod tests {
         let win = secure_storage_notice(false, "windows").unwrap().action;
         assert!(mac.contains("Keychain") && !mac.contains("gnome-keyring"));
         assert!(win.contains("DPAPI") && !win.contains("gnome-keyring"));
+        // A question refused once is not asked again in the same run.
+        for (action, asks) in [(linux, true), (mac, true), (win, false)] {
+            assert_eq!(action.contains("start Trunkr again"), asks);
+        }
         assert_eq!(secure_storage_notice(false, "freebsd").unwrap().action, "");
     }
 }

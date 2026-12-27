@@ -144,6 +144,19 @@ mod os_keystore {
 
     const SCHEME: cbc::Scheme = if cfg!(target_os = "macos") { cbc::MAC } else { cbc::LINUX };
 
+    /// What the keystore said in this process.
+    struct Asked {
+        opened: Vec<Opened>,
+        /// The user closed its question ([`SecretsError::Refused`]): not asked again.
+        refused: bool,
+    }
+
+    impl Asked {
+        const fn nothing() -> Asked {
+            Asked { opened: Vec::new(), refused: false }
+        }
+    }
+
     /// A data folder's key, once the keystore gave it.
     struct Opened {
         dir: PathBuf,
@@ -152,14 +165,14 @@ mod os_keystore {
         created: bool,
     }
 
-    /// The keys for the rest of the process: every read is a new D-Bus connection or Keychain
+    /// The answers for the rest of the process: every read is a new D-Bus connection or Keychain
     /// call, and a locked keyring prompts on the UI thread.
-    static OPENED: Mutex<Vec<Opened>> = Mutex::new(Vec::new());
+    static ASKED: Mutex<Asked> = Mutex::new(Asked::nothing());
 
     /// The key of data folder `dir`. `create`: store a fresh password when there is none (else
     /// that is `NoKey`), and write the check.
     pub(super) fn open(dir: &Path, create: bool) -> Result<SafeStorage, SecretsError> {
-        let key = cached(&OPENED, dir, create, || key_of(&Os, dir, create))?;
+        let key = cached(&ASKED, dir, create, || key_of(&Os, dir, create))?;
         Ok(SafeStorage::with_key(Key::Cbc(key)))
     }
 
@@ -185,24 +198,28 @@ mod os_keystore {
     }
 
     /// `dir`'s key in `slot`, else `read`'s, kept. A failure is not kept: the keyring may be
-    /// running or unlocked at the next open. One read without `create` is read again to create.
+    /// running or unlocked at the next open. A refusal is, for every folder: it is one keystore,
+    /// and each open would ask the user again. One read without `create` is read again to create.
     /// The lock spans `read`, so two opens at once prompt only once.
     fn cached(
-        slot: &Mutex<Vec<Opened>>,
+        slot: &Mutex<Asked>,
         dir: &Path,
         create: bool,
         read: impl FnOnce() -> Result<cbc::Key, SecretsError>,
     ) -> Result<cbc::Key, SecretsError> {
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = slot.iter().position(|o| o.dir == dir);
-        if let Some(opened) = found.map(|at| &slot[at]).filter(|o| o.created || !create) {
+        let found = slot.opened.iter().position(|o| o.dir == dir);
+        if let Some(opened) = found.map(|at| &slot.opened[at]).filter(|o| o.created || !create) {
             return Ok(opened.key.clone());
         }
-        let key = read()?;
-        if let Some(at) = found {
-            slot.remove(at);
+        if slot.refused {
+            return Err(SecretsError::Refused);
         }
-        slot.push(Opened { dir: dir.to_owned(), key: key.clone(), created: create });
+        let key = read().inspect_err(|e| slot.refused = matches!(e, SecretsError::Refused))?;
+        if let Some(at) = found {
+            slot.opened.remove(at);
+        }
+        slot.opened.push(Opened { dir: dir.to_owned(), key: key.clone(), created: create });
         Ok(key)
     }
 
@@ -273,7 +290,7 @@ mod os_keystore {
 
         #[test]
         fn the_keystore_is_read_once_and_a_failure_is_not_kept() {
-            let slot = Mutex::new(Vec::new());
+            let slot = Mutex::new(Asked::nothing());
             let key = |of: &str| cbc::Key::derive(of.as_bytes(), SCHEME);
             let (dir, other) = (Path::new("/data"), Path::new("/other"));
             let failed = cached(&slot, dir, true, || Err(SecretsError::NoKeystore));
@@ -286,6 +303,24 @@ mod os_keystore {
                 assert!(cached(&slot, dir, create, || panic!("again")).unwrap() == key("b"));
             }
             assert!(cached(&slot, other, false, || Ok(key("c"))).unwrap() == key("c"));
+        }
+
+        /// One Cancel is enough: no later open of the run asks, for whichever folder. A key read
+        /// before stays.
+        #[test]
+        fn a_refused_keystore_is_not_asked_again() {
+            let slot = Mutex::new(Asked::nothing());
+            let key = || cbc::Key::derive(b"a", SCHEME);
+            let (dir, other) = (Path::new("/data"), Path::new("/other"));
+            assert!(cached(&slot, dir, true, || Ok(key())).is_ok());
+            let refused = |dir, create, read: fn() -> Result<cbc::Key, SecretsError>| {
+                matches!(cached(&slot, dir, create, read), Err(SecretsError::Refused))
+            };
+            assert!(refused(other, false, || Err(SecretsError::Refused)));
+            for create in [true, false] {
+                assert!(refused(other, create, || panic!("asked again")));
+            }
+            assert!(cached(&slot, dir, true, || panic!("read again")).unwrap() == key());
         }
 
         /// Two items that differ, as a copy to the new name that another program came before.
@@ -340,6 +375,8 @@ pub enum SecretsError {
     /// The key is there, but cannot be read: a broken `Local State`, a keystore entry access to
     /// which was denied.
     KeyUnreadable,
+    /// The user closed the question the OS keystore asks before it opens, or denied the access.
+    Refused,
     Io(io::Error),
 }
 
@@ -366,6 +403,7 @@ impl fmt::Display for SecretsError {
             SecretsError::Decrypt => f.write_str("Stored secret could not be decrypted"),
             SecretsError::NoKey => write!(f, "No encryption key in {KEY_HOME}"),
             SecretsError::KeyUnreadable => write!(f, "Encryption key in {KEY_HOME} is unreadable"),
+            SecretsError::Refused => write!(f, "Access to {KEY_HOME} was refused"),
             SecretsError::Io(e) => write!(f, "{KEY_HOME}: {e}"),
         }
     }
