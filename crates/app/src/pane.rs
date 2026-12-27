@@ -495,6 +495,9 @@ pub fn lately(ago: Duration) -> Instant {
 /// each look waits as long as all before it.
 const START_LOOK: Duration = Duration::from_secs(1);
 const START_LOOKS: u32 = 64;
+/// How far back a pane that ran on while the app was closed is read for a login: the line that says
+/// that a server has no tmux stands over all an agent wrote since.
+const KEPT_LINES: usize = 1000;
 
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
@@ -1228,10 +1231,11 @@ impl TerminalView {
         Some(Bounds::new(at, size(grid.width, cell.size.height)))
     }
 
-    /// Whether its ssh is through the login: tmux has the whole screen, or a session speaks.
+    /// Whether its ssh is through the login: tmux has the whole screen, or a session speaks. A pane
+    /// that ran on while the app was closed says so in what it still shows.
     pub fn logged_in(&self) -> bool {
-        let said = || self.output_tail().is_some_and(|tail| logged_in(&tail));
-        self.terminal.alt_screen() || said()
+        let said = || self.output_tail().unwrap_or_else(|| self.tail_text(KEPT_LINES));
+        self.terminal.alt_screen() || logged_in(&said())
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
