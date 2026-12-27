@@ -388,17 +388,59 @@ fn signed_in(dir: &Path) -> bool {
 }
 
 /// The prompt queues of the instance with the old data folder's key go to the new one's: whole, or
-/// pane by pane where a start that could not move them made the new folder already.
+/// pane by pane where a start that could not move them made the new folder already, or prompt by
+/// prompt where the pane has a folder there too.
 fn move_queues(from: &Path, to: &Path, said: &mut dyn FnMut(String)) {
     if !move_if_free(from, to, said) {
         return;
     }
     let left = fs::read_dir(from).into_iter().flatten().flatten();
     for pane in left {
-        move_if_free(&pane.path(), &to.join(pane.file_name()), said);
+        let (old, new) = (pane.path(), to.join(pane.file_name()));
+        if move_if_free(&old, &new, said) {
+            move_prompts(&old, &new, said);
+            let _ = fs::remove_dir(&old);
+        }
     }
     // Only once it is empty.
     let _ = fs::remove_dir(from);
+}
+
+/// The prompts in the pane's folder `from` go to the one at `to`, ahead of those queued there since:
+/// these get higher numbers first. Both from the last one down, so a start that ends in between
+/// leaves an order the next one goes on from. What else is in `from` is about an agent that is gone,
+/// and stays there.
+fn move_prompts(from: &Path, to: &Path, said: &mut dyn FnMut(String)) {
+    let before = prompts(from);
+    let Some(&(last, _)) = before.last() else { return };
+    let since = prompts(to);
+    if since.first().is_some_and(|&(first, _)| first <= last) {
+        for (number, name) in since.iter().rev() {
+            let later = format!("{:010}{}", number + last, &name[10..]);
+            if !move_if_free(&to.join(name), &to.join(later), said) {
+                break;
+            }
+        }
+    }
+    for (_, name) in before.iter().rev() {
+        move_if_free(&from.join(name), &to.join(name), said);
+    }
+}
+
+/// The prompts in a pane's queue folder in the order they are delivered in, each by its number and
+/// its file name, `<10 digits>-<6 letters or digits>.txt` (`trunkr_pulse::queue`).
+fn prompts(dir: &Path) -> Vec<(u64, String)> {
+    let numbered = |name: String| {
+        let (number, _) = name.strip_suffix(".txt")?.split_once('-')?;
+        let digits = number.len() == 10 && number.bytes().all(|b| b.is_ascii_digit());
+        let number = number.parse::<u64>().ok().filter(|_| digits && name.len() == 21)?;
+        Some((number, name))
+    };
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+    let mut found: Vec<(u64, String)> = names.filter_map(numbered).collect();
+    found.sort();
+    found
 }
 
 /// The absolute paths Claude Code keeps of a login account's plugins, from under `from` (the

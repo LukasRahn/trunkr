@@ -438,6 +438,44 @@ fn queues_join_pane_by_pane() {
     assert_eq!((text("old/pane-2/1.json"), text("new/pane-2/1.json")), (Some("b"), Some("c")));
 }
 
+/// A start that stays in the old data folder works in the new folder in the home, where an agent
+/// that starts in a pane makes the pane's. What was queued for the pane before comes over all the
+/// same, ahead of what was queued since, and wherever a start ends none is lost or there twice.
+#[test]
+fn prompts_join_those_queued_for_the_pane_since() {
+    let mut stops = 0;
+    loop {
+        let user = User::with_older_install();
+        user.with_new_accounts();
+        let pane =
+            |home: &Path, data: &Path| home.join(QUEUES).join(instance_key(data)).join("pane-1");
+        let before = pane(&user.places.old_home, &user.places.old_data);
+        put(&before.join("0000000001-ffffff.txt"), "one");
+        put(&before.join("0000000002-000000.txt"), "two");
+        put(&before.join("session-id"), "the session before");
+        let since = pane(&user.places.home, &user.places.old_data);
+        put(&since.join("0000000001-000000.txt"), "three");
+        put(&since.join("0000000002-ffffff.txt"), "four");
+        put(&since.join("session-id"), "the session since");
+        let finished = user.start_that_ends_after(stops);
+        assert_eq!(user.start().data_dir, user.places.data, "after {stops}");
+        let now = files(&pane(&user.places.home, &user.places.data));
+        let prompts: Vec<&str> = now
+            .iter()
+            .filter(|(name, _)| name.ends_with(".txt"))
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert_eq!(prompts, ["one", "two", "three", "four"], "after {stops}");
+        assert_eq!(now["session-id"], "the session since");
+        assert!(files(&before).keys().all(|name| !name.ends_with(".txt")), "after {stops}");
+        if finished {
+            break;
+        }
+        stops += 1;
+    }
+    assert!(stops >= 5, "only {stops} changes");
+}
+
 /// macOS' stores of the browser panes' pages, by the ids the data folder keeps.
 #[test]
 fn a_pages_store_moves_to_the_new_bundles_folder() {
