@@ -1971,6 +1971,63 @@ mod tests {
         assert_eq!(last, "Ada L <ada@example.org> Fix the cart\n\na.txt");
     }
 
+    /// A sync that joins the commits of both sides makes one, so it asks who that is too: before
+    /// anything is merged or pushed, and goes on once it is said.
+    #[gpui::test]
+    fn a_sync_asks_who_commits_where_git_does_not_know(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, other] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        git(other, &["pull", "-q", "origin", "main"]);
+        commit(other, "b.txt", "theirs\n", "Theirs");
+        git(other, &["push", "-q", "origin", "HEAD:main"]);
+        commit(shop, "a.txt", "mine\n", "Mine");
+        git(shop, &["fetch", "-q"]);
+        for key in ["user.name", "user.email"] {
+            git(shop, &["config", "--unset", key]);
+        }
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(shop);
+        let theirs = dir.path().join("gitconfig");
+        cx.update(|cx| use_git(Git::new(with_global(&theirs), store), cx));
+        let (mine, there) = (head(shop), git(far, &["rev-parse", "main"]));
+        let (view, cx) = tabs_in(&[shop], cx);
+        let sync = |cx: &mut VisualTestContext| {
+            assert_eq!(button(&view, cx), "Sync");
+            click("git-next", cx);
+            assert_eq!(question(cx).as_deref(), Some("Who commits?"));
+            assert_eq!(
+                (head(shop), git(far, &["rev-parse", "main"])),
+                (mine.clone(), there.clone())
+            );
+        };
+        sync(cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!((question(cx), head(shop)), (None, mine.clone()));
+
+        sync(cx);
+        cx.simulate_input("Ada L");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("ada@example.org");
+        cx.update(|window, _| window.record_painted_text(true));
+        draw(cx);
+        let go_on = cx.debug_bounds("button:dialog-choice-1").unwrap();
+        let says = cx.update(|window, _| {
+            let on = |line: &&gpui::PaintedText| go_on.contains(&line.bounds.center());
+            window.painted_text().iter().find(on).map(|line| line.text.to_string())
+        });
+        assert_eq!(says.as_deref(), Some("Sync"), "as the button that was pressed");
+        click("button:dialog-choice-1", cx);
+        assert_eq!(question(cx), None);
+        assert_eq!(git(shop, &["log", "-1", "--format=%an <%ae>"]), "Ada L <ada@example.org>");
+        assert_eq!(git(shop, &["rev-parse", "HEAD^1", "HEAD^2"]), format!("{mine}\n{there}"));
+        assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
+        assert_eq!(said(&view, cx).as_deref(), Some("Pulled 1, pushed 1 to main"));
+    }
+
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.
     #[gpui::test]
     fn a_branch_is_made_at_a_commit(cx: &mut TestAppContext) {

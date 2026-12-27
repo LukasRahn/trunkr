@@ -616,14 +616,21 @@ impl Git {
             return Err("Resolve the conflicts first".into());
         }
         same_head(&now, shown)?;
-        // Before anything is staged for it: git itself would say so only then. And it would not where
-        // the computer's name has a domain, but commit as somebody it made up: root@srv1.example.net.
+        // Before anything is staged for it: git itself would say so only then.
+        self.who_commits(at)?;
+        Ok(now)
+    }
+
+    /// [`NO_IDENTITY`] where git was told no name and address. Asked before anything that makes a
+    /// commit: where the computer's name has a domain git would not refuse, but commit as somebody it
+    /// made up, root@srv1.example.net.
+    pub(crate) fn who_commits(&self, at: &RepoAt) -> Result<(), String> {
         let who = ["-c", "user.useConfigOnly=true", "var", "GIT_COMMITTER_IDENT"];
         let who = Call::new(&who, &at.root, &LOCAL);
-        if self.run(&who).is_ok_and(|out| is_nobody(&out)) {
-            return Err(NO_IDENTITY.into());
+        match self.run(&who).is_ok_and(|out| is_nobody(&out)) {
+            true => Err(NO_IDENTITY.into()),
+            false => Ok(()),
         }
-        Ok(now)
     }
 
     /// Whose name and email the commits of this user carry from now on, in every repository on the

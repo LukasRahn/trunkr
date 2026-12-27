@@ -477,6 +477,8 @@ impl Git {
             Pulled::New(n) => return Ok(n),
             Pulled::Apart(apart) => apart,
         };
+        // Both ways make commits, and a rebase that git refuses halfway stays open.
+        self.who_commits(at).map_err(stop)?;
         let rebase = match join {
             Join::Merge => false,
             Join::Rebase => true,
