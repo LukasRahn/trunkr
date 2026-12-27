@@ -35,12 +35,15 @@ const BAD_CERTIFICATE: &str = "The server's certificate is not trusted";
 pub(crate) const REFUSES: [&str; 3] =
     ["error: 403", "ERROR: Permission to ", "has been marked as read only"];
 /// What the libraries git reaches a server with say of its certificate, Windows' own by a number.
-pub(crate) const NOT_TRUSTED: [&str; 5] = [
+pub(crate) const NOT_TRUSTED: [&str; 7] = [
     "SSL certificate problem",
     "SSL certificate OpenSSL verify result",
     "certificate verification failed",
+    // It is another server's.
+    "certificate subject name",
     "SEC_E_UNTRUSTED_ROOT",
     "SEC_E_WRONG_PRINCIPAL",
+    "SEC_E_CERT_EXPIRED",
 ];
 
 /// What git and the programs it asks say for each cause, the first that fits. All but the last say
@@ -712,8 +715,13 @@ fn answer(out: &Output) -> Result<Pushed, String> {
 }
 
 /// What servers say of a branch nobody pushes to: each has words of its own.
-const PROTECTED: [&str; 4] =
-    ["protected branch", "through a pull request", "through pull requests", "use a pull request"];
+const PROTECTED: [&str; 5] = [
+    "protected branch",
+    "protected ref",
+    "through a pull request",
+    "through pull requests",
+    "use a pull request",
+];
 
 fn refused(refs: &str, summary: &str, stderr: &str) -> String {
     let reason = summary.rsplit_once(" (").map_or(summary, |(_, reason)| reason);
@@ -899,6 +907,9 @@ mod tests {
         let other = "remote: GitLab: You are not allowed to push code to protected branches on this \
                      project.\n";
         assert_eq!(no(declined, other), "x is protected");
+        let locked = "remote: error: GH013: Repository rule violations found for refs/heads/x.\n\
+                      remote: - Cannot update this protected ref.\n";
+        assert_eq!(no(by_rules, locked), "x is protected");
         // A rule about something else.
         let secret = "remote: error: GH013: Repository rule violations found for refs/heads/x.\n\
                       remote: - Push cannot contain secrets\n";
@@ -927,6 +938,10 @@ mod tests {
             "SSL certificate problem: self-signed certificate",
             "SSL certificate OpenSSL verify result: self-signed certificate (18)",
             "schannel: next InitializeSecurityContext failed: SEC_E_UNTRUSTED_ROOT (0x80090325)",
+            "schannel: next InitializeSecurityContext failed: SEC_E_CERT_EXPIRED (0x80090328)",
+            // Another server's.
+            "SSL: no alternative certificate subject name matches target hostname 'example.com'",
+            "SSL: certificate subject name (a.test) does not match target hostname 'example.com'",
         ] {
             assert_eq!(why(&reach(library), "x"), BAD_CERTIFICATE);
         }
