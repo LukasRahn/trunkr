@@ -432,10 +432,7 @@ impl ChromeTheme {
     pub fn tile(&self, name: &str) -> (Rgba, Rgba) {
         const HUES: [u32; 8] =
             [0x5b8def, 0x3fa7a0, 0x6aa84f, 0xb58b2e, 0xd0743c, 0xc8607e, 0x9a6fd0, 0x5f87a8];
-        let sum = name
-            .bytes()
-            .fold(0x811c_9dc5_u32, |sum, byte| (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193));
-        let hue = Rgba::hex(HUES[(sum >> 16) as usize % HUES.len()]);
+        let hue = Rgba::hex(HUES[pick(name, HUES.len())]);
         let ground = hue.mix(self.bg_elev, 0.2);
         (ground, hue.readable_on(ground))
     }
@@ -461,14 +458,20 @@ impl ChromeTheme {
         self.border_active.over(self.bg_elev).visible_on(self.bg_elev)
     }
 
-    /// The line that joins a project's worktrees in the sidebar: there, but quieter than any word.
-    pub fn trunk(&self) -> Rgba {
-        self.text.with_alpha(0.17)
+    /// The surface of a project in the sidebar: seen as one on the sidebar's ground, and quieter than
+    /// a chosen row on it.
+    pub fn box_ground(&self) -> Rgba {
+        self.bg_elev.mix(self.bg, 0.5)
     }
 
-    /// A worktree's place on that line, a mark to be found.
-    pub fn trunk_node(&self) -> Rgba {
-        self.text.with_alpha(0.5)
+    /// The line round it; that round the one the user is in is a little clearer.
+    pub fn box_line(&self, here: bool) -> Rgba {
+        self.text.with_alpha(if here { 0.16 } else { 0.06 })
+    }
+
+    /// This on a surface `ground` of its own: the hover colour is a step from that then.
+    pub fn on(&self, ground: Rgba) -> ChromeTheme {
+        ChromeTheme { bg: ground, hover: self.hover_step().over(ground), ..*self }
     }
 
     /// The faint lines inside a card (the sidebar's tree lines): the text at 6 %.
@@ -518,6 +521,17 @@ impl ChromeTheme {
     pub fn logo_ground(&self) -> Rgba {
         self.bg
     }
+}
+
+/// Which of `n` colours the name `name` has: always the same one. Names that begin or end alike are
+/// not to have the same.
+pub(crate) fn pick(name: &str, n: usize) -> usize {
+    let sum = name
+        .bytes()
+        .fold(0x811c_9dc5_u32, |sum, byte| (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    let sum = (sum ^ sum >> 16).wrapping_mul(0x85eb_ca6b);
+    let sum = (sum ^ sum >> 13).wrapping_mul(0xc2b2_ae35);
+    (sum ^ sum >> 16) as usize % n
 }
 
 impl ThemeId {
@@ -732,6 +746,14 @@ mod tests {
             }
             assert!(ratio(t.text_dim, t.hover) >= 4.5, "{name}: dim text under the pointer");
             assert_eq!(t.hover_on(t.bg), t.hover);
+            // A project's box in the sidebar is one step between the two, with a hover of its own.
+            let own = t.on(t.box_ground());
+            assert!(step(t.bg, own.bg) >= 2.0, "{name}: {:.1}, the box", step(t.bg, own.bg));
+            let hover = own.hover_on(own.bg);
+            assert!(step(own.bg, hover) >= 2.5, "{name}: {:.1} in it", step(own.bg, hover));
+            assert!(step(hover, t.bg_active) >= 2.0, "{name}: {:.1}", step(hover, t.bg_active));
+            assert!(ratio(t.text_faint, own.bg) >= 4.0, "{name}: faint text in it");
+            assert!(ratio(t.text_dim, hover) >= 4.5, "{name}: dim text in it under the pointer");
         }
         // A theme's own: on every ground as it says, but never hiding that a row is chosen.
         let veil = ChromeTheme { hover: Rgba::hexa(0xffffff, 0.1), ..G };

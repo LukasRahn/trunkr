@@ -58,6 +58,12 @@ impl Watch {
         self.adopting.contains(&listing_key(folder, WINDOWS))
     }
 
+    /// Whether git said that the folder `key` is in no repository.
+    pub(super) fn is_in_none(&self, key: &str) -> bool {
+        let last = self.by.get(key).and_then(|watched| watched.last.as_ref());
+        last.is_some_and(|last| last.root.is_none())
+    }
+
     /// Whether a look at project `key` is under way or waits for its turn.
     fn is_busy(&self, key: &str) -> bool {
         self.by.get(key).is_some_and(|watched| watched.running)
@@ -271,6 +277,7 @@ impl Workspace {
         for folder in folders {
             self.look_at_project(&folder, false, cx);
         }
+        self.look_for_pictures(cx);
     }
 
     /// Looks at the project on `folder`; with `list` git lists its worktrees whatever the look says.
@@ -417,6 +424,7 @@ impl Workspace {
                 }
             }
         }
+        self.look_for_pictures(cx);
         self.start_looks(cx);
         let watch = &mut self.projects.watch;
         let mut waiting = std::mem::take(&mut watch.waiting);

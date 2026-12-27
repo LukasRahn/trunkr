@@ -121,6 +121,19 @@ pub fn agent_mark(id: &str, size: f32, colour: Rgba) -> AnyElement {
         .into_any_element()
 }
 
+/// The colour of the agent `id`'s mark, where that has one, as it reads on the raised ground of `t`
+/// (a menu, a picker, a row): Claude Code's orange, Gemini's blue. A mark in black and white, and
+/// the letters of an agent without one, take the text's.
+pub fn agent_colour(id: &str, t: &ChromeTheme) -> Rgba {
+    let own = match id {
+        "claude" => Rgba::hex(0xd97757),
+        "gemini" => Rgba::hex(0x7aa7f0),
+        "qwen-code" => Rgba::hex(0x8f7bf0),
+        _ => return t.text,
+    };
+    own.visible_on(t.bg_elev)
+}
+
 /// What the rows and headers show a pane as: one of the icons here, or its agent by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneMark {
@@ -133,6 +146,14 @@ impl PaneMark {
         match self {
             PaneMark::Icon(data) => icon(data, size).text_color(hsla(colour)).into_any_element(),
             PaneMark::Agent(id) => agent_mark(id, size, colour),
+        }
+    }
+
+    /// [`Self::draw`] with an agent in its own colour, and an icon in `colour`.
+    pub fn draw_own(self, size: f32, colour: Rgba, t: &ChromeTheme) -> AnyElement {
+        match self {
+            PaneMark::Icon(_) => self.draw(size, colour),
+            PaneMark::Agent(id) => self.draw(size, agent_colour(id, t)),
         }
     }
 }
@@ -500,6 +521,13 @@ pub fn provider_logo(provider: &str, t: &ChromeTheme) -> AnyElement {
         None => div().into_any_element(),
     }
 }
+
+// The sidebar: what stands for a project.
+/// A picture with a hill and a sun.
+pub const PICTURE: &[u8] = line_icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.4"/>"#,
+    r#"<path d="m4 18 5.5-5 3.5 3 3-2.5 4.5 4"/>"#
+);
 
 /// Whether the window asked gpui's image store for this provider's logo: a picture in its own
 /// colours, not a one-colour mask. That it decodes is `every_provider_has_a_logo_that_draws`.

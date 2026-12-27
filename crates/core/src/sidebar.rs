@@ -1,4 +1,6 @@
-//! The two side columns' widths: the sidebar on the left and the right panel (Memory, Files).
+//! The two side columns' widths, the sidebar on the left and the right panel (Memory, Files), and
+//! what the sidebar's rows show: which list what is in them ([`Folds`]), and which open panes stand
+//! in the others as chips ([`chips`]).
 
 /// The stored widths' bounds: what a drag records and what the config carries.
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
@@ -189,9 +191,112 @@ impl PanelDrag {
     }
 }
 
+/// Which rows list what is in them against the rule: that is the one the user is in, and no other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folds<K> {
+    /// Those the user unfolded without being in them.
+    pub open: Vec<K>,
+    /// Those they folded while in them.
+    pub shut: Vec<K>,
+}
+
+impl<K> Default for Folds<K> {
+    fn default() -> Self {
+        Folds { open: Vec::new(), shut: Vec::new() }
+    }
+}
+
+impl<K: PartialEq> Folds<K> {
+    /// Whether the row `key` lists what is in it; `here`: the user is in it.
+    pub fn lists(&self, key: &K, here: bool) -> bool {
+        self.open.contains(key) || here && !self.shut.contains(key)
+    }
+
+    /// The user unfolded the row `key` (`list`) or folded it. What the rule says anyway is not kept,
+    /// so a row unfolded where the user is folds up again once they leave.
+    pub fn set(&mut self, key: K, list: bool, here: bool) {
+        self.open.retain(|k| *k != key);
+        self.shut.retain(|k| *k != key);
+        match (list, here) {
+            (true, false) => self.open.push(key),
+            (false, true) => self.shut.push(key),
+            _ => {}
+        }
+    }
+
+    pub fn turn(&mut self, key: K, here: bool) {
+        let list = !self.lists(&key, here);
+        self.set(key, list, here);
+    }
+}
+
+/// An open pane in the row of the worktree it is in: how large, how far from the next, and how many
+/// there are at most before the one that says how many more.
+pub const CHIP_W: f32 = 26.0;
+pub const CHIP_H: f32 = 24.0;
+pub const CHIP_GAP: f32 = 5.0;
+pub const CHIPS: usize = 4;
+/// What a row's name keeps of the room its chips would take.
+pub const NAME_MIN: f32 = 90.0;
+
+/// How wide `n` chips stand side by side.
+pub fn chips_width(n: usize) -> f32 {
+    (n as f32 * (CHIP_W + CHIP_GAP) - CHIP_GAP).max(0.0)
+}
+
+/// Which of the panes in a row stand in it as chips, in the row's order, in a place `room` wide: one
+/// more chip counts the rest. `wants`: how much each pane is in need of the user; those most in need
+/// keep their place longest. A pane by itself always has its chip, as its count would be as wide.
+pub fn chips<W: Ord>(wants: &[W], room: f32) -> Vec<usize> {
+    let all = wants.len();
+    if all <= 1 || all <= CHIPS && chips_width(all) <= room {
+        return (0..all).collect();
+    }
+    let fit = (0..=CHIPS.min(all)).rev().find(|n| chips_width(n + 1) <= room).unwrap_or(0);
+    let mut order: Vec<usize> = (0..all).collect();
+    order.sort_by(|a, b| wants[*b].cmp(&wants[*a]));
+    order.truncate(fit.min(all - 1));
+    order.sort_unstable();
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the one the user is in lists its panes; what they unfolded elsewhere stays, and so does
+    /// what they folded where they were.
+    #[test]
+    fn the_row_the_user_is_in_lists_its_panes() {
+        let mut folds = Folds::default();
+        assert_eq!([folds.lists(&"main", true), folds.lists(&"fix", false)], [true, false]);
+        folds.turn("fix", false);
+        assert_eq!([true, false].map(|here| folds.lists(&"fix", here)), [true; 2]);
+        // Folded in it, it is folded wherever the user is.
+        folds.turn("fix", true);
+        assert_eq!([true, false].map(|here| folds.lists(&"fix", here)), [false; 2]);
+        // Unfolded in it, it is as if nobody had touched it.
+        folds.turn("fix", true);
+        assert_eq!(folds, Folds::default());
+        folds.turn("fix", false);
+        folds.turn("fix", false);
+        assert_eq!(folds, Folds::default());
+    }
+
+    #[test]
+    fn chips_leave_the_name_its_room() {
+        assert_eq!([0, 1, 4].map(chips_width), [0.0, 26.0, 119.0]);
+        assert_eq!(chips(&[0, 0, 0, 0], 119.0), [0, 1, 2, 3]);
+        assert_eq!(chips(&[0, 0, 0, 0], 118.0), [0, 1], "and one that says +2");
+        assert_eq!(chips(&[0; 7], 400.0), [0, 1, 2, 3], "and +3, however much room there is");
+        assert_eq!(chips(&[0; 7], 119.0), [0, 1, 2]);
+        // The one that waits for the user stays in sight, at its own place.
+        assert_eq!(chips(&[0, 1, 0, 2, 0], 88.0), [1, 3]);
+        assert_eq!(chips(&[0, 1, 0, 2, 0], 57.0), [3]);
+        assert_eq!(chips(&[0, 0], 30.0), [0; 0], "only +2");
+        assert_eq!(chips(&[0], 0.0), [0]);
+        assert_eq!(chips::<u8>(&[], 90.0), [0; 0]);
+    }
 
     #[test]
     fn the_stored_widths_are_bounded() {

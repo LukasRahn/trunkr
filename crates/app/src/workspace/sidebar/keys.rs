@@ -20,6 +20,8 @@ pub(super) enum RowIs {
     Pane(PaneId),
     /// A tab of no project, by its first pane.
     Tab(PaneId),
+    /// What heads the tabs of no project.
+    Others,
     /// A closed saved tab.
     Saved(String),
     /// What git is making.
@@ -36,7 +38,7 @@ struct Listed {
     is: RowIs,
     /// It has something under it, and whether that is folded.
     folds: Option<bool>,
-    /// How far in it begins.
+    /// How far in it its icon is.
     left: f32,
     at: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -182,7 +184,8 @@ impl Workspace {
             (RowKey::In, Some(true)) | (RowKey::Out, Some(false)) => self.fold_row(&row.is, cx),
             (RowKey::In, Some(false)) => self.mark_row(&rows, (at + 1).min(last), cx),
             (RowKey::Out, _) => {
-                let outer = rows[..at].iter().rposition(|above| above.left < row.left);
+                let begins = |row: &Listed| row.at.get().left() + px(row.left);
+                let outer = rows[..at].iter().rposition(|above| begins(above) < begins(&row));
                 if let Some(outer) = outer {
                     self.mark_row(&rows, outer, cx);
                 }
@@ -212,26 +215,44 @@ impl Workspace {
         cx.notify();
     }
 
-    fn fold_row(&mut self, row: &RowIs, cx: &mut Context<Self>) {
+    pub(super) fn fold_row(&mut self, row: &RowIs, cx: &mut Context<Self>) {
         match row {
             RowIs::Place(RowMenu::Project(id)) => self.fold_project(id, cx),
             RowIs::Place(RowMenu::Checkout(_, folder)) => self.fold_checkout(folder, cx),
             RowIs::Tab(first) => self.fold_tab(*first, cx),
+            RowIs::Others => self.fold_other_tabs(cx),
             RowIs::Hidden => {
                 self.sidebar.hidden_open = !self.sidebar.hidden_open;
+                if self.sidebar.hidden_open {
+                    self.show_hidden();
+                }
                 cx.notify();
             }
             _ => {}
         }
     }
 
+    /// The heading of the hidden projects is the last row: the list goes up until what is under it now
+    /// is seen, or the heading is at the top.
+    fn show_hidden(&self) {
+        let rows = self.sidebar.keys.rows.borrow();
+        let Some(heading) = rows.iter().find(|row| row.is == RowIs::Hidden) else { return };
+        let (heading, scroll) = (heading.at.get(), &self.sidebar.scroll);
+        let hidden = self.projects.built.iter().filter(|project| project.hidden).count();
+        let under = hidden as f32 * (BETWEEN + HEAD_H + 2.0 * (BOX_PAD + 1.0)) + FADE_OUT;
+        let unseen = heading.bottom() + px(under) - scroll.bounds().bottom();
+        let up = unseen.min(heading.top() - scroll.bounds().top() - px(FADE_OUT));
+        if up > px(0.0) {
+            scroll.set_offset(point(scroll.offset().x, scroll.offset().y - up));
+        }
+    }
+
     /// The panes of the tab that holds `pane` listed under its row or not.
     pub(super) fn fold_tab(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        let key = self.tab_index_of_pane(pane).and_then(|index| self.tabs.tab_key(index));
-        if let Some(key) = key
-            && !self.sidebar.folded.remove(&key)
-        {
-            self.sidebar.folded.insert(key);
+        let Some(index) = self.tab_index_of_pane(pane) else { return };
+        let here = index == self.tabs.active_index() && self.in_other_tabs();
+        if let Some(key) = self.tabs.tab_key(index) {
+            self.sidebar.tabs.turn(key, here);
         }
         cx.notify();
     }
@@ -262,7 +283,7 @@ impl Workspace {
                     self.retry_pending(*key, window, cx);
                 }
             }
-            RowIs::Hidden => self.fold_row(row, cx),
+            RowIs::Hidden | RowIs::Others => self.fold_row(row, cx),
             RowIs::More(project) => {
                 self.projects.all_shown.insert(project.clone());
                 cx.notify();
@@ -279,7 +300,7 @@ impl Workspace {
             }
             RowIs::Pane(id) => self.rename_in_row(*id, window, cx),
             RowIs::Tab(first) => self.begin_rename_tab(*first, window, cx),
-            RowIs::Pending(_) | RowIs::Hidden | RowIs::More(_) => {}
+            RowIs::Pending(_) | RowIs::Hidden | RowIs::Others | RowIs::More(_) => {}
         }
     }
 
@@ -297,7 +318,7 @@ impl Workspace {
             RowIs::Pending(key) => self.pending_menu(*key, cx),
             RowIs::Pane(id) => self.row_menu_items(*id, at.bottom_left(), cx),
             RowIs::Tab(first) => self.tab_menu(*first, cx),
-            RowIs::Hidden | RowIs::More(_) => return,
+            RowIs::Hidden | RowIs::Others | RowIs::More(_) => return,
         };
         open_menu(window, cx, MenuFamily::Context, at, items);
     }

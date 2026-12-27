@@ -2088,24 +2088,21 @@ mod tests {
         assert_eq!(marks(cx), (false, false, false));
         hover(card.center(), cx);
         assert_eq!(marks(cx), (true, false, true), "over it: pane 1 dims, 2's row lights");
-        // A tab that lists no pane rows (folded here) lights its own row instead.
+        // A tab that lists no pane rows (folded here) lights the pane's chip instead.
         let fold = |folded: bool, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
                     let key = ws.tabs.tab_key(0).unwrap();
-                    match folded {
-                        true => ws.sidebar.folded.insert(key),
-                        false => ws.sidebar.folded.remove(&key),
-                    };
+                    ws.sidebar.tabs.set(key, !folded, true);
                     cx.notify();
                 })
             });
             draw(cx);
         };
         fold(true, cx);
-        assert!(cx.debug_bounds("tab-row-lit-0").is_some(), "the folded tab's row is not lit");
+        assert!(cx.debug_bounds("pane-chip-lit-2").is_some(), "the pane's chip is not lit");
         fold(false, cx);
-        assert!(cx.debug_bounds("tab-row-lit-0").is_none(), "a listing tab's row lit");
+        assert!(cx.debug_bounds("pane-chip-2").is_none(), "a listing tab has a chip");
         let beside = point(px(4.0), card.center().y);
         hover(beside, cx);
         assert_eq!(marks(cx), (false, false, false), "the pointer left");

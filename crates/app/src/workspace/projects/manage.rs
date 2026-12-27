@@ -198,12 +198,7 @@ impl Workspace {
             if let Some(place) = self.projects.chosen.as_ref().and_then(moved) {
                 self.projects.chosen = Some(place);
             }
-            let kept = &mut self.projects.kept;
-            let names = kept.names.iter_mut().map(|(folder, _)| folder);
-            let topics = kept.topics.iter_mut().map(|(folder, _)| folder);
-            for folder in names.chain(topics).chain(&mut kept.folded_checkouts) {
-                *folder = remap_path(folder, from, path);
-            }
+            self.projects.kept.move_folders(|folder| remap_path(folder, from, path), WINDOWS);
         }
         self.refresh_projects(cx);
         self.refresh_missing(cx);
@@ -581,16 +576,32 @@ impl Workspace {
         self.keep(|kept, projects| kept.move_project(projects, id, onto), cx);
     }
 
+    /// Folds the project of saved entry `id`, or unfolds it. One with a single checkout is folded as
+    /// that is: their row is the same.
     pub(in crate::workspace) fn fold_project(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(project) = self.project_of_entry(id).cloned() else { return };
+        if project.checkouts.len() == 1 {
+            return self.fold_checkout(&project.folder, cx);
+        }
         // Folded, it lists the first few again.
         self.projects.all_shown.remove(&project.id);
         self.keep(|kept, _| kept.fold(&project, !kept.is_folded(&project)), cx);
     }
 
     pub(in crate::workspace) fn fold_checkout(&mut self, folder: &str, cx: &mut Context<Self>) {
-        let fold = !self.projects.kept.is_checkout_folded(folder, WINDOWS);
-        self.keep(|kept, _| kept.fold_checkout(folder, fold, WINDOWS), cx);
+        let here = self.chosen_place().is_some_and(|at| same_path(&at.folder, folder, WINDOWS));
+        self.keep(|kept, _| kept.turn_checkout(folder, here, WINDOWS), cx);
+    }
+
+    /// Lists the tabs of no project, or folds them.
+    pub(in crate::workspace) fn fold_other_tabs(&mut self, cx: &mut Context<Self>) {
+        let here = self.in_other_tabs();
+        self.keep(|kept, _| kept.lists.turn(projects::OTHER_TABS.to_owned(), here), cx);
+    }
+
+    /// The user is in a tab that belongs to no project.
+    pub(in crate::workspace) fn in_other_tabs(&self) -> bool {
+        self.projects.chosen.is_none() && self.tabs.count() > 0 && self.chosen_spot().is_none()
     }
 
     /// The folder the loose tab holding `pane` can be added as a project with: its first local
