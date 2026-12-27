@@ -162,7 +162,12 @@ impl Asking {
             Status::Working => return None,
             _ => {}
         }
-        self.answered(current)
+        // Refused before the user heard of it: no hook says that the turn is over.
+        let refused = was == Some(Status::Waiting) && self.said != Some(Status::Working);
+        let works = |info: &&PulseInfo| {
+            refused && info.agent == Agent::Claude && info.status == Status::Working
+        };
+        current.filter(works).map(at_rest).or_else(|| self.answered(current))
     }
 
     /// The terminal's title is `title` now, while the pane shows `current`.
@@ -417,6 +422,20 @@ mod tests {
         pane.draws(true);
         pane.passes(HOLD);
         assert_eq!((pane.state(), pane.asked), (WORKING, 0));
+        assert!(!pane.asking.holds());
+    }
+
+    /// A "No" or an Esc in the first moment, before the user heard of the question.
+    #[test]
+    fn one_refused_at_once_does_not_work_on() {
+        let mut pane = pane(true);
+        pane.hears(APPROVE);
+        pane.says("blocked:kind=permission");
+        pane.passes(Duration::from_millis(200));
+        pane.says("idle");
+        pane.passes(HOLD);
+        assert_eq!((pane.state(), pane.asked), (None, 0));
+        assert_eq!(pane.shows.unwrap().label, "Ready");
         assert!(!pane.asking.holds());
     }
 
