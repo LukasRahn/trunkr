@@ -17,6 +17,7 @@ of the work and the testing happens on Windows.
 
 - **Projects.** A project is a folder, on your computer or on a server. Trunkr finds its git
   worktrees by itself and makes new ones, each with an agent or a terminal in it if you like.
+  What is open in each shows as an icon in its row. Point at one for a look at its screen.
 - **Agents.** Trunkr finds the coding agents you have installed and starts them in terminals, as
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
   who works, who needs you and who is done.
