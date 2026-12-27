@@ -1000,6 +1000,9 @@ mod tests {
         assert_eq!(why("", &fatal), "fatal: cannot lock ref 'HEAD'");
         let who = "Author identity unknown\n\n*** Please tell me who you are.\n\nfatal: empty\n";
         assert_eq!(why("", who), "Set your git name and email first");
+        let sign = "error: cannot run gpg: No such file or directory\nerror: gpg failed to sign the \
+                    data\nfatal: failed to write commit object\n";
+        assert_eq!(why("", sign), "gpg was not found");
         let nothing = "On branch main\nnothing to commit, working tree clean\n";
         assert_eq!(why(nothing, ""), "On branch main \u{b7} nothing to commit, working tree clean");
         assert_eq!(why("", line_ends), "git commit failed");
