@@ -1,9 +1,9 @@
 ; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customHeader once
 ; its own macros are there, customInit into the installer's .onInit (after initMultiUser),
 ; customPageAfterChangeDir before the page that installs, customCheckAppRunning at the start of the
-; install and of the uninstall, the customUnInstallCheck* hooks into handleUninstallResult,
-; customInstall at the end of the install section (after files, registry and shortcuts, right before the
-; app is started), and customUnInstall and then customRemoveFiles into the uninstall section.
+; install and of the uninstall, customUnInstallCheck into handleUninstallResult, customInstall at the end
+; of the install section (after files, registry and shortcuts, right before the app is started), and
+; customUnInstall and then customRemoveFiles into the uninstall section.
 
 ; #1043 - a banner while an UPDATE installs silently.
 ;
@@ -33,6 +33,8 @@
 !define UPDATE_BANNER_TEXT "Updating Trunkr..."
 
 !include "${__FILEDIR__}\folder.nsh"
+; By a file of its own, as a macro cannot define another one.
+!define ALL_USERS_NSH "${__FILEDIR__}\all-users.nsh"
 
 !macro customHeader
   !ifdef BUILD_UNINSTALLER
@@ -46,6 +48,9 @@
 ; Whether the app is open: in the installer before the last version is removed, in the uninstaller
 ; before anything else.
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    !include "${ALL_USERS_NSH}"
+  !endif
   !insertmacro endOwnPrograms
 !macroend
 
@@ -94,10 +99,9 @@
 ; NO /SD when the old version's uninstaller keeps failing (e.g. customRemoveFiles cannot move a busy
 ; file), so it appears even under /S - NOT topmost, i.e. underneath our topmost banner - and the
 ; installer then waits on it forever, with "Updating Trunkr..." on screen for good. The only hook
-; is customUnInstallCheck / customUnInstallCheckCurrentUser, and defining one REPLACES the default
-; check (the template inserts it and then Returns). So this macro is that default check VERBATIM
-; plus one hideUpdateBanner before the box: compare it with the installed template when
-; electron-builder's version changes.
+; is customUnInstallCheck, and defining it REPLACES the default check (the template inserts it and
+; then Returns). So this macro is that default check VERBATIM plus one hideUpdateBanner before the
+; box: compare it with the installed template when electron-builder's version changes.
 !macro updateBannerUninstallCheck
   IfErrors 0 +3
   DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
@@ -114,12 +118,7 @@
 
 !macro customUnInstallCheck
   !insertmacro updateBannerUninstallCheck
-  !insertmacro uninstallOlderApp SHELL_CONTEXT
-!macroend
-
-!macro customUnInstallCheckCurrentUser
-  !insertmacro updateBannerUninstallCheck
-  !insertmacro uninstallOlderApp HKCU
+  !insertmacro uninstallOlderApp
 !macroend
 
 ; The app had another name before, and with it another appId: to the template an install of it is a
@@ -143,9 +142,9 @@
 ; Its name and its program's.
 !define OLDER_APP_NAME "Manifold"
 
-; The older app in ROOT: its uninstaller in $R1, "" where there is none, and its folder in $R2.
-!macro findOlderApp ROOT
-  ReadRegStr $R1 ${ROOT} "${OLDER_APP_UNINSTALL}" "UninstallString"
+; The app with the uninstall entry KEY in ROOT: its uninstaller in $R1, "" where there is none.
+!macro findUninstaller ROOT KEY
+  ReadRegStr $R1 ${ROOT} "${KEY}" "UninstallString"
   ${If} $R1 != ""
     ; `"<folder>\Uninstall <name>.exe" /currentuser`
     Push $R1
@@ -156,8 +155,13 @@
   ${AndIfNot} ${FileExists} "$R1"
     StrCpy $R1 ""
   ${EndIf}
+!macroend
+
+; The older app that is installed as this one will be: its uninstaller in $R1, and its folder in $R2.
+!macro findOlderApp
+  !insertmacro findUninstaller SHELL_CONTEXT "${OLDER_APP_UNINSTALL}"
   ${If} $R1 != ""
-    ReadRegStr $R2 ${ROOT} "Software\${OLDER_APP_KEY}" "InstallLocation"
+    ReadRegStr $R2 SHELL_CONTEXT "Software\${OLDER_APP_KEY}" "InstallLocation"
     ${If} $R2 == ""
       Push $R1
       Call GetFileParent
@@ -192,8 +196,8 @@
 ; misses it, takes the files away under it. Asked right before the page that installs, so a Cancel
 ; leaves everything as it was, and in a page of its own, as the template skips its own check in the
 ; elevated instance. That the app runs shows in its program: it cannot be opened for writing then.
-!macro waitForOlderApp ROOT
-  !insertmacro findOlderApp ${ROOT}
+!macro waitForOlderApp
+  !insertmacro findOlderApp
   ${If} $R1 != ""
     ${DoWhile} ${FileExists} "$R2\${OLDER_APP_NAME}.exe"
       ClearErrors
@@ -208,6 +212,22 @@
     ${Loop}
     ClearErrors
   ${EndIf}
+!macroend
+
+; An install for all users beside NAME, this app or the older one, that is installed for this user alone
+; (entry KEY): there would be two of them, and an update of the one goes into the other. The user
+; uninstalls it. The setup does not: it has an administrator's rights now, and any program of the user
+; can have written there which uninstaller to start (all-users.nsh). A silent setup leaves it.
+!macro waitForUninstall KEY NAME
+  ${Do}
+    !insertmacro findUninstaller HKCU "${KEY}"
+    ${If} $R1 == ""
+      ${ExitDo}
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+      "${NAME} is installed for you alone. Uninstall it in Windows' settings, then try again." /SD IDCANCEL IDRETRY +2
+    Quit
+  ${Loop}
 !macroend
 
 ; Not into a folder that holds something else (strangerInFolder).
@@ -227,10 +247,11 @@
       SendMessage $HWNDPARENT 0x408 -1 0
       Abort
     ${EndIf}
-    !insertmacro waitForOlderApp SHELL_CONTEXT
     ${If} $installMode == "all"
-      !insertmacro waitForOlderApp HKCU
+      !insertmacro waitForUninstall "${OLDER_APP_UNINSTALL}" "${OLDER_APP_NAME}"
+      !insertmacro waitForUninstall "${UNINSTALL_REGISTRY_KEY}" "${PRODUCT_NAME}"
     ${EndIf}
+    !insertmacro waitForOlderApp
     ; Only the questions, no page.
     Abort
   FunctionEnd
@@ -262,11 +283,10 @@
   ${EndIf}
 !macroend
 
-!macro uninstallOlderApp ROOT
-  !insertmacro findOlderApp ${ROOT}
+!macro uninstallOlderApp
+  !insertmacro findOlderApp
   ${If} $R1 != ""
-    ${If} "${ROOT}" == "HKCU"
-    ${OrIf} $installMode == "CurrentUser"
+    ${If} $installMode == "CurrentUser"
       StrCpy $R3 "/currentuser"
     ${Else}
       StrCpy $R3 "/allusers"
@@ -340,13 +360,15 @@
     ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --end-kept-terminals'
     ClearErrors
   ${EndIf}
-  ; The setups an install and the updater keep are nobody's data.
+  ; The setups an install and the updater keep are nobody's data. Not with an administrator's rights,
+  ; which an install for all users has here: any program of the user can have made a link of the folder.
   ${IfNot} ${isUpdated}
-    SetShellVarContext current
-    RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
-    ${If} $installMode == "all"
-      SetShellVarContext all
-    ${EndIf}
+  ${AndIf} $installMode == "CurrentUser"
+    Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\installer.exe"
+    Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending\*.exe"
+    Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending\*.part"
+    RMDir "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending"
+    RMDir "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
     ClearErrors
   ${EndIf}
 !macroend

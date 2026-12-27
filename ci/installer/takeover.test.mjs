@@ -1,8 +1,10 @@
 // Parts of the installer and the uninstaller (build/installer.nsh), each compiled into a small program
 // with electron-builder's own functions around it: the setup over an install under the app's former
-// name (`waitForOlderApp`, `uninstallOlderApp` and `followOlderAppsMode`). They work against uninstall
-// entries of their own under HKCU and stand-ins for the older app and its uninstaller, which writes
-// down how it was called. No real installer or uninstaller runs: whole ones are in setup.test.mjs.
+// name (`waitForOlderApp`, `uninstallOlderApp` and `followOlderAppsMode`), and what a setup or an
+// uninstaller for all users leaves alone. That one has an administrator's rights, which no test asks
+// for. They work against uninstall entries of their own under HKCU and stand-ins for the older app and
+// its uninstaller, which writes down how it was called. No real installer or uninstaller runs: whole
+// ones are in setup.test.mjs.
 //
 //   npm ci --prefix ci/installer && node --test ci/installer/takeover.test.mjs
 //
@@ -11,7 +13,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,7 +39,7 @@ const DEFINES = `
 `
 
 /// The setup: the questions before the page that installs, then what electron-builder's
-/// installSection.nsh runs before it unpacks the new files.
+/// installSection.nsh runs before it unpacks the new files, and its copy of the setup.
 const SETUP = (dir, mode = 'CurrentUser') => `
 Unicode true
 Name "test"
@@ -65,10 +67,24 @@ LangString appClosing 1033 "closing"
 Section
   InitPluginsDir
   StrCpy $installMode "${mode}"
-  !insertmacro waitForOlderApp SHELL_CONTEXT
+  \${If} $installMode == "all"
+    SetShellVarContext all
+    \${GetParameters} $0
+    \${If} $0 == "/ask"
+      !insertmacro waitForUninstall "\${OLDER_APP_UNINSTALL}" "\${OLDER_APP_NAME}"
+      !insertmacro waitForUninstall "\${UNINSTALL_REGISTRY_KEY}" "\${PRODUCT_NAME}"
+    \${EndIf}
+  \${EndIf}
+  !insertmacro waitForOlderApp
   !insertmacro customCheckAppRunning
   !insertmacro uninstallOldVersion SHELL_CONTEXT
   !insertmacro handleUninstallResult SHELL_CONTEXT
+  \${If} $installMode == "all"
+    !insertmacro uninstallOldVersion HKEY_CURRENT_USER
+    !insertmacro handleUninstallResult HKEY_CURRENT_USER
+    SetShellVarContext current
+  \${EndIf}
+  !insertmacro copyFile "$EXEPATH" "$LOCALAPPDATA\\\${APP_PACKAGE_NAME}-updater\\installer.exe"
   FileOpen $0 "${dir}\\went-on" w
   FileClose $0
 SectionEnd
@@ -168,6 +184,25 @@ Section
 SectionEnd
 `
 
+/// The uninstaller's part before the files go (`customUnInstall`), for an install in `mode`.
+const UNINSTALL_PART = (dir, mode) => `
+Unicode true
+Name "part"
+OutFile "${dir}\\part-${mode}.exe"
+RequestExecutionLevel user
+SilentInstall silent
+InstallDir "${dir}\\new"
+!include "LogicLib.nsh"
+!include "FileFunc.nsh"
+Var installMode
+${DEFINES}
+!include "${join(here, 'build', 'installer.nsh')}"
+Section
+  StrCpy $installMode "${mode}"
+  !insertmacro customUnInstall
+SectionEnd
+`
+
 /// The environment with a home of its own in `dir`: Windows takes a program's folders from there.
 function homeIn(dir) {
   const local = join(dir, 'home', 'AppData', 'Local')
@@ -261,6 +296,55 @@ test('the app is found open by its short path too, and a setup never finds itsel
   } finally {
     open?.kill()
     rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+test('for all users, nothing that this user\'s programs can write is started or deleted', { skip: missing }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trunkr-all-users-'))
+  const env = homeIn(dir)
+  const run = (program, ...args) => spawnSync(join(dir, program), args, { env, timeout: 60_000 }).status
+  const entry = (key) => `HKCU\\${UNINSTALL_KEYS}\\${key}`
+  const keys = [KEY, `${KEY}-own`]
+  try {
+    mkdirSync(join(dir, 'old'))
+    compile(dir, 'older', OLDER(dir))
+    for (const mode of ['all', 'CurrentUser']) {
+      compile(dir, `setup-${mode}`, SETUP(dir, mode))
+      compile(dir, `part-${mode}`, UNINSTALL_PART(dir, mode))
+    }
+    // A link where the setups of the updates are kept.
+    const precious = join(dir, 'precious')
+    const files = ['installer.exe', 'letters', 'letters\\mine.txt', 'mine.txt']
+    mkdirSync(join(precious, 'letters'), { recursive: true })
+    for (const name of files.filter((name) => name.includes('.'))) writeFileSync(join(precious, name), 'mine')
+    const there = () => files.filter((name) => existsSync(join(precious, name)))
+    const untouched = () => readFileSync(join(precious, 'installer.exe'), 'utf8') === 'mine'
+    symlinkSync(precious, join(env.LOCALAPPDATA, 'trunkr-takeover-test-updater'), 'junction')
+
+    // An uninstaller under each name in this user's registry: started for this user alone, not for all.
+    for (const key of keys) {
+      reg('add', entry(key), '/v', 'UninstallString', '/d', `"${dir}\\old\\Uninstall Older.exe" /currentuser`, '/f')
+      assert.equal(run('setup-all.exe', '/ask'), 2, 'it asks the user to uninstall that one first')
+      assert.equal(run('setup-all.exe'), 0)
+      assert.ok(existsSync(join(dir, 'went-on')))
+      assert.ok(!existsSync(join(dir, 'calls.txt')))
+      assert.equal(reg('query', entry(key)).status, 0)
+      reg('delete', entry(key), '/f')
+      rmSync(join(dir, 'went-on'))
+    }
+    assert.equal(run('setup-all.exe', '/ask'), 0)
+    assert.equal(run('part-all.exe'), 0)
+    assert.ok(untouched())
+    assert.deepEqual(there(), files)
+
+    // For this user alone, only what the app and its setup keep there goes.
+    assert.equal(run('setup-CurrentUser.exe'), 0)
+    assert.ok(!untouched())
+    assert.equal(run('part-CurrentUser.exe'), 0)
+    assert.deepEqual(there(), files.slice(1))
+  } finally {
+    for (const key of keys) reg('delete', entry(key), '/f')
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
