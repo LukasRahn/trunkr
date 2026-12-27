@@ -1,4 +1,5 @@
-//! The commits that are only here: which they are, and the newest of them taken back.
+//! The commits that are only here: which they are, and the newest of them taken back. Without a
+//! remote every commit is, and the last one stands for them.
 
 use crate::changes::BRANCH_MOVED;
 use crate::graph::Oid;
@@ -26,7 +27,8 @@ impl Unpushed {
 }
 
 impl Git {
-    /// What the branch checked out has that its remote does not. Without a remote nothing waits.
+    /// What the branch checked out has that its remote does not. Without a remote nothing waits to be
+    /// pushed: then it is the last commit alone.
     pub fn unpushed(&self, at: &RepoAt, standing: &Standing) -> Result<Unpushed, String> {
         self.gate(&at.root)?;
         let count = match &standing.target {
@@ -35,7 +37,11 @@ impl Git {
             _ => standing.unpublished,
         };
         let there = standing.target.as_ref().filter(|there| there.apart.is_some());
-        if count == 0 || there.is_none() && !standing.has_remote() {
+        if standing.branch.is_some() && !standing.has_remote() {
+            let commits = log_of(self, at, &["--max-count=1", "HEAD", "--"])?;
+            return Ok(Unpushed { count: commits.len(), commits });
+        }
+        if count == 0 {
             return Ok(Unpushed::default());
         }
         let max = format!("--max-count={LISTED}");

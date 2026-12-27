@@ -183,7 +183,7 @@ fn a_commit_takes_the_ticked_files_and_nothing_else() {
     fs::remove_file(open.dir.join("gone.txt")).unwrap();
     let shown = ticked(&open, &[("a.txt", 'x'), ("gone.txt", 'x'), ("src/new.txt", 'x')]);
     let index = plain(&open.dir, &["ls-files", "-s", "staged.txt", "both.txt"]);
-    let id = commit("# 1 is no comment\n\nWhy.  \n", &shown, false).unwrap();
+    let id = commit("# 1 is no comment\n\nWhy.  \n", &shown, false).unwrap().id;
     assert_eq!(id, plain(&open.dir, &["rev-parse", "HEAD"]));
     assert_eq!(last_commit(&open), ["M a.txt", "D gone.txt", "A src/new.txt"]);
     assert_eq!(open.git.last_message(&open.at).unwrap(), "# 1 is no comment\n\nWhy.");
@@ -257,6 +257,46 @@ fn a_commit_that_is_not_made_leaves_everything_as_it_was() {
     assert_eq!(open.states(), ["M. a.txt", "?? b.txt"]);
     assert_eq!(plain(&open.dir, &["ls-files", "-s"]), index);
     assert_eq!(plain(&open.dir, &["log", "--format=%s"]), "first");
+}
+
+/// What was staged and left out cannot be staged again: the commit stands and says so, and one that
+/// was not made says that behind its own reason.
+#[test]
+fn a_commit_says_when_the_index_is_not_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let past = Arc::new(AtomicBool::new(false));
+    let fails = past.clone();
+    let open = around(tmp.path(), move |verb, _, real| {
+        if verb == "reset" && fails.load(Ordering::SeqCst) {
+            return Ok(Output { code: 128, stderr: "fatal: no\n".into(), ..Output::default() });
+        }
+        fails.fetch_or(verb == "commit", Ordering::SeqCst);
+        real()
+    });
+    open.write("staged.txt", "s\n");
+    plain(&open.dir, &["add", "staged.txt"]);
+    open.write("a.txt", "mine\n");
+    let shown = ticked(&open, &[("a.txt", 'x')]);
+    let commit = || open.git.commit(&open.at, "x", &shown, false, &watch());
+    let made = commit().unwrap();
+    assert_eq!(made.id, plain(&open.dir, &["rev-parse", "HEAD"]));
+    assert!(made.index_moved);
+    assert_eq!(last_commit(&open), ["M a.txt"]);
+    assert_eq!(open.states(), ["?? staged.txt"]);
+
+    past.store(false, Ordering::SeqCst);
+    let hook = open.dir.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho 'no newline'\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    open.write("a.txt", "again\n");
+    let shown = ticked(&open, &[("a.txt", 'x')]);
+    let refused = open.git.commit(&open.at, "x", &shown, false, &watch());
+    assert_eq!(refused, Err("no newline. What is staged is not as it was".into()));
 }
 
 #[test]
@@ -404,7 +444,7 @@ fn all_that_is_shown_goes_into_one_commit_and_no_file_made_since() {
     let shown = at_start(&open);
     assert_eq!(shown.count(), 3, "a repository inside has no tick");
     open.write("src/late.txt", "l\n");
-    let id = all(&shown).unwrap();
+    let id = all(&shown).unwrap().id;
     assert_eq!(id, plain(&open.dir, &["rev-parse", "HEAD"]));
     assert_eq!(last_commit(&open), ["M a.txt", "D gone.txt", "A src/new.txt"]);
     assert_eq!(open.states(), ["?? nested/", "?? src/late.txt"]);

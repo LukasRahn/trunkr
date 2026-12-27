@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use gpui::{App, Context, Div, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::git_names::topic_branch;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
-use trunkr_git::changes::NO_IDENTITY;
+use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
 use trunkr_git::operation::Kind;
 use trunkr_git::remote::{Standing, Step, There};
 use trunkr_git::run::Watch;
@@ -18,25 +19,29 @@ use trunkr_git::steps::{
     After, Join, Next, Order, Plan, Pull, Report, Scene, Stage, Stopped, ToCommit, next,
 };
 use trunkr_ui::{
-    Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, Size, Tip, cut_text, flash_by,
-    hsla, menu_anchor, motion, open_dropdown, open_dropdown_off, pressable, rpx,
+    Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, PromptOptions, Size, Tip,
+    cut_text, flash_by, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off, pressable,
+    prompt, rpx,
 };
 
 use super::remote::{both_sides, why_not_force};
 use super::{CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys};
 use crate::icons::{self, icon};
+use crate::workspace::branch_check;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{Message, say};
 
 const HEIGHT: f32 = 36.0;
 /// How wide the arrow at its end is.
 const ARROW: f32 = 36.0;
-/// The line under it has its room from the start: the list does not move under the pointer.
-const LINE: f32 = 22.0;
+/// The line under it has its room from the start: the list does not move under the pointer. As much
+/// is above its words as below them.
+const LINE: f32 = 32.0;
 /// How long what was done is said where something can be pressed for it.
 const OFFER_FOR: Duration = Duration::from_secs(12);
 
 const NO_MESSAGE: &str = "Write a message first";
+const NEW_BRANCH: &str = "On a new branch, whose name you give it";
 
 /// What was pressed, to go on with after a question.
 #[derive(Clone)]
@@ -89,6 +94,7 @@ fn where_to(order: Order, standing: &Standing) -> Option<String> {
     let target = standing.target.as_ref();
     let apart = target.and_then(|target| target.apart);
     match (order.pull, order.push) {
+        _ if order.branch => Some(NEW_BRANCH.into()),
         (true, true) if !order.commit => {
             let there = visible_name(target?.shown());
             Some(both_sides(apart?, &there))
@@ -192,6 +198,9 @@ impl GitPanel {
         }
         let plan = Plan { join, ..Plan::new(order, &standing, commit) };
         let press = Press { plan, pull_request: order.pull_request };
+        if order.branch {
+            return self.ask_branch_for(at, press, window, cx);
+        }
         // Its own commits and theirs come together: the files change under whoever works here.
         let ahead = standing.target.and_then(|there| there.apart).is_some_and(|it| it.ahead > 0);
         if order.pull && (order.commit || ahead) {
@@ -205,6 +214,36 @@ impl GitPanel {
         self.run_plan(at, press, window, cx);
     }
 
+    /// Asks for the branch that `press` is done on, instead of the one everybody's work goes to.
+    fn ask_branch_for(
+        &mut self,
+        at: RepoAt,
+        press: Press,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = press.plan.commit.as_ref().map(|commit| commit.message.trim());
+        let subject = message.and_then(|text| text.lines().next()).unwrap_or_default();
+        let opts = PromptOptions {
+            title: "New branch for the pull request".into(),
+            initial: topic_branch(subject).unwrap_or_default().into(),
+            placeholder: "Branch name".into(),
+            ok_label: "Commit and push".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(branch_check()),
+        };
+        let this = cx.weak_entity();
+        prompt(window, cx, opts, move |name, window, cx| {
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.still_at(&at, window, cx) && this.may_start(&at, window, cx) {
+                    let plan = press.plan.on_new_branch(&name);
+                    this.run_plan(at, Press { plan, ..press }, window, cx);
+                }
+            });
+        });
+    }
+
     /// Does what was pressed, step by step, and says which one runs. The caller has seen that nothing
     /// else does.
     pub(super) fn run_plan(
@@ -214,6 +253,10 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if press.plan.commit.is_some() {
+            // What Claude still writes would be the next one's.
+            self.stop_writing(&at.key());
+        }
         let watch = Watch::default();
         let job = Job::watched(Shows::Button, press.plan.first().says(), &watch);
         let (tell, hear) = async_channel::unbounded::<Stage>();
@@ -244,12 +287,15 @@ impl GitPanel {
     fn reported(
         &mut self,
         at: RepoAt,
-        press: Press,
+        mut press: Press,
         report: Report,
         here: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if report.branch.is_some() {
+            press.plan = press.plan.branch_made();
+        }
         if let (Some(_), Some(commit)) = (report.committed, &press.plan.commit) {
             self.after_commit(&at, &commit.message, here, cx);
         }
@@ -257,7 +303,7 @@ impl GitPanel {
             self.heard_from(&at);
         }
         let what = match press.plan.first() {
-            Stage::Commit => "Commit",
+            Stage::Branch | Stage::Commit => "Commit",
             Stage::Pull => "Pull",
             Stage::Push | Stage::Publish => "Push",
         };
@@ -393,7 +439,7 @@ impl GitPanel {
         let line = div()
             .flex_1()
             .min_w(px(0.0))
-            .py(px(3.0))
+            .py(px(7.0))
             .line_clamp(4)
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.danger))
@@ -401,7 +447,7 @@ impl GitPanel {
         let line = div()
             .debug_selector(|| "git-problem".into())
             .flex()
-            .items_start()
+            .items_center()
             .gap(px(tokens::SPACE_XS))
             // The × stands where the list's buttons do.
             .mr(px(-tokens::SPACE_XS))
@@ -409,7 +455,7 @@ impl GitPanel {
             .child(close);
         Some(side.flex_col().child(line).children(offer.map(|(label, press)| {
             let offer = Button::new("git-offer", label).size(Size::Compact).on_press(press);
-            div().flex().pt(px(tokens::SPACE_XS)).pb(px(tokens::SPACE_XS)).child(offer)
+            div().flex().pb(px(tokens::SPACE_SM)).child(offer)
         })))
     }
 
@@ -427,10 +473,7 @@ impl GitPanel {
             && matches!(next(&self.scene(open, cx)), Next::Say(_));
         match done && rests {
             true => [word.map(|word| word.h(px(HEIGHT))), Some(quiet_line())],
-            false => {
-                let word = word.map(|word| word.pt(px(3.0)));
-                [self.render_next(open, t, cx), word.or_else(|| Some(quiet_line()))]
-            }
+            false => [self.render_next(open, t, cx), word.or_else(|| Some(quiet_line()))],
         }
     }
 
@@ -542,12 +585,16 @@ impl GitPanel {
                 let _ = this.update(cx, |this, cx| {
                     if this.still_at(&at, window, cx) {
                         this.ways.insert(repository.clone(), after);
-                        this.press_next(window, cx);
+                        this.commit_with(after, window, cx);
                         cx.notify();
                     }
                 });
             });
             let item = item.icon(glyph);
+            let item = match after == After::PullRequest && scene.on_default() {
+                true => item.tip(NEW_BRANCH),
+                false => item,
+            };
             match why_not {
                 Some(why) => item.disabled().tip(why),
                 None if after == now => item.right(with_key(None)),
@@ -565,10 +612,10 @@ impl GitPanel {
         let no_push = no_push.map(str::to_owned);
         let no_pull = match scene.pull {
             _ if no_push.is_some() => no_push.clone(),
-            Pull::Never => Some("For a branch of its own at GitHub".into()),
+            Pull::Never => Some("This repository is not at GitHub".into()),
             Pull::Open(number) => Some(format!("It has #{number} already")),
             Pull::Merged(number) => Some(format!("#{number} is merged")),
-            Pull::Possible | Pull::Unknown => None,
+            Pull::Possible | Pull::Unknown | Pull::Default => None,
         };
         let push = match (&standing.target, standing.branch.is_some() && standing.has_remote()) {
             // Several remotes, and nothing says which.
@@ -584,6 +631,21 @@ impl GitPanel {
             push,
             way(After::PullRequest, "Commit, push, pull request", icons::GIT_PULL, no_pull),
         ]
+    }
+
+    /// Commits with `after` behind it, as the row said it. The files may have changed since it was
+    /// there to be picked: whatever the button does by now is not what was asked for.
+    fn commit_with(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open() else { return };
+        let scene = Scene { after, ..self.scene(open, cx) };
+        match next(&scene) {
+            Next::Do { order, .. } if order == scene.commit_and(after) => {
+                self.begin(order, Join::AsSet, None, window, cx)
+            }
+            Next::Say(why) => self.refuse(why, window, cx),
+            _ if scene.ticked == 0 => self.refuse("No file is ticked", window, cx),
+            _ => self.refuse(BRANCH_MOVED, window, cx),
+        }
     }
 
     /// How the commits of both sides can come together.

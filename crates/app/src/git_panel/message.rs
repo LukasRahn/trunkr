@@ -96,6 +96,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_writing(&at.key());
         let (git, on) = (git_on(&at.disk, cx), at.clone());
         let message = cx.background_executor().spawn(async move { git.last_message(&on) });
         cx.spawn_in(window, async move |this, cx| {
@@ -111,6 +112,7 @@ impl GitPanel {
                     Ok(message) => message,
                     Err(why) => return this.failed("Change last commit", why, true, window, cx),
                 };
+                this.stop_writing(&at.key());
                 let draft = this.drafts.entry(at.key()).or_default();
                 draft.amend = Some(head);
                 if draft.text.trim().is_empty() {
@@ -144,6 +146,7 @@ impl GitPanel {
         self.past_agent(&at, what, yes, window, cx, move |this, window, cx| {
             let Some(at) = this.may_change(window, cx) else { return };
             let key = at.key();
+            this.stop_writing(&key);
             let work = move |git: &Git, at: &RepoAt| git.undo_commit(at, id);
             let job = Job::new(Shows::Late, "Undoing\u{2026}");
             this.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {

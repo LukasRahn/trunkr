@@ -92,7 +92,7 @@ impl There {
     }
 }
 
-/// What the branch everybody's work goes to is called where the remote does not say.
+/// What the branch everybody's work goes to is called where nothing says so.
 const DEFAULTS: [&str; 2] = ["main", "master"];
 
 /// Where a checkout stands to its remotes.
@@ -102,6 +102,8 @@ pub struct Standing {
     pub remotes: Vec<String>,
     /// The branch checked out. `None`: a detached HEAD, or one without a commit yet.
     pub branch: Option<String>,
+    /// It is the one everybody's work goes to: a pull request starts on another one.
+    pub default: bool,
     pub upstream: Option<There>,
     /// Where a push goes. `None`: there is no remote, or nothing says which of several.
     pub target: Option<There>,
@@ -332,7 +334,12 @@ impl Git {
         let mut upstream = own.upstream;
         self.count_merged(at, &full, [&mut target, &mut upstream]);
         let missing = target.as_ref().is_none_or(|to| to.apart.is_none());
-        let fresh = missing && self.holds_nothing_new(at, branch, target.as_ref());
+        let default = match &target {
+            Some(target) => self.is_default(at, target),
+            None => DEFAULTS.contains(&branch),
+        };
+        // The others are made from the default one, which is never just made itself.
+        let fresh = missing && !default && self.holds_nothing_new(at, branch);
         let unpublished = if missing && !fresh { self.unpublished(at, &full) } else { 0 };
         let both = |to: &&There| to.apart.is_some_and(|it| it.ahead > 0 && it.behind > 0);
         let replaced = target.as_ref().filter(both).is_some_and(|to| self.had(at, &full, &to.full));
@@ -340,6 +347,7 @@ impl Git {
         Ok(Standing {
             remotes,
             branch,
+            default,
             upstream,
             target,
             set_upstream,
@@ -388,16 +396,8 @@ impl Git {
         out.and_then(|out| out.stdout.trim().parse().ok()).unwrap_or_default()
     }
 
-    /// Whether every commit of `branch` is on another branch, here or at a remote. Never of the one
-    /// everybody's work goes to: the others are made from that.
-    fn holds_nothing_new(&self, at: &RepoAt, branch: &str, target: Option<&There>) -> bool {
-        let default = match target {
-            Some(target) => self.is_default(at, target),
-            None => DEFAULTS.contains(&branch),
-        };
-        if default {
-            return false;
-        }
+    /// Whether every commit of `branch` is on another branch, here or at a remote.
+    fn holds_nothing_new(&self, at: &RepoAt, branch: &str) -> bool {
         let (own, but) = (format!("refs/heads/{branch}"), format!("--exclude={branch}"));
         let others = ["--not", &but, "--branches", "--remotes", "--"];
         let args = [&["rev-list", "--max-count=1", &own], &others[..]].concat();

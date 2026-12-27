@@ -79,6 +79,14 @@ impl GitPanel {
         self.writing.as_ref().is_some_and(|writing| Some(&writing.key) == key.as_ref())
     }
 
+    /// What is being written for the checkout `key` is no use any more: its message was committed, or
+    /// another one takes its place.
+    pub(super) fn stop_writing(&mut self, key: &str) {
+        if let Some(writing) = self.writing.take_if(|writing| writing.key == key) {
+            writing.watch.cancel();
+        }
+    }
+
     /// The button: it begins, or ends what it began.
     fn press_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.writing.take();

@@ -1,5 +1,5 @@
 //! "To push": the commits that go with the next push, under the files. The newest one can be taken
-//! back.
+//! back. Without a remote it is "Last commit".
 
 use gpui::{Context, Div, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -44,9 +44,12 @@ impl GitPanel {
             .h(px(tokens::SIDE_ROW_H))
             .px(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .child("To push")
-            .child(div().text_color(hsla(t.text_faint)).child(grouped(unpushed.count)));
+            .text_color(hsla(t.text_dim));
+        let count = || div().text_color(hsla(t.text_faint)).child(grouped(unpushed.count));
+        let head = match open.standing.has_remote() {
+            true => head.child("To push").child(count()),
+            false => head.child("Last commit"),
+        };
         let undo = unpushed.can_undo() && open.operation.is_none() && !self.is_amending();
         let rows = unpushed.commits.iter().take(show).enumerate();
         let rows = rows.map(|(at, commit)| self.render_commit(at, commit, at == 0 && undo, t, cx));

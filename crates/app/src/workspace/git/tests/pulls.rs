@@ -129,6 +129,42 @@ fn log(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<Strin
     cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).1)
 }
 
+/// "Commit, push, pull request" on the branch everybody's work goes to asks for one of its own. That
+/// goes to GitHub, and the form of the pull request is there; nothing is pushed to the other.
+#[gpui::test]
+fn a_pull_request_from_main_gets_a_branch_of_its_own(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    at_github(all, cx);
+    let [shop, far, _] = all;
+    git(shop, &["checkout", "-q", "main"]);
+    git(shop, &["branch", "-q", "-u", "origin/main"]);
+    let first = head(shop);
+    std::fs::write(PathBuf::from(shop).join("a.txt"), "mine\n").unwrap();
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    click("git-message", cx);
+    cx.simulate_input("Fix the header");
+    let branch = || git(shop, &["branch", "--show-current"]);
+    for sure in [false, true] {
+        click("git-ways", cx);
+        click("menu-row-2", cx);
+        assert_eq!(question(cx).as_deref(), Some("New branch for the pull request"));
+        assert_eq!(branch(), "main");
+        cx.simulate_keystrokes(if sure { "enter" } else { "escape" });
+        draw(cx);
+        assert_eq!((branch() == "main", head(shop) == first), (!sure, !sure));
+    }
+    assert_eq!(branch(), "fix-the-header");
+    let at_far = |name: &str| git(far, &["log", "-1", "--format=%s", name]);
+    assert_eq!(
+        (at_far("main").as_str(), at_far("fix-the-header").as_str()),
+        ("first", "Fix the header")
+    );
+    assert_eq!(git(shop, &["rev-parse", "main"]), first);
+    assert_eq!(seen(&view, cx)[..2], ["New", "Fix the header"]);
+}
+
 /// From a branch nobody has to one that is taken in: published, proposed with what its commit says,
 /// pushed again before it is made, and merged as it was shown, after a question. The one button of
 /// the changes leads on to it.

@@ -4,10 +4,11 @@
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use trunkr_git::changes::{EntryKind, Left};
 use trunkr_git::discard::Undone;
-use trunkr_git::run::{Failed, Watch, run_git};
+use trunkr_git::run::{Failed, Output, Watch, run_git};
 
 mod common;
 use common::{Checkout, around, plain, real, repo, spelled};
@@ -222,6 +223,33 @@ fn what_is_not_as_it_was_shown_stays() {
     assert_eq!(one, "b.txt: its folder is none any more");
     assert_eq!(open.read("d.txt/work.txt"), "hours of it\n");
     assert_eq!(open.read("dir"), "a file now\n");
+}
+
+/// What stays cannot be staged again: what went is gone all the same, and comes back.
+#[test]
+fn a_discard_stands_when_what_stays_cannot_be_staged_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let resets = AtomicUsize::new(0);
+    let open = around(tmp.path(), move |verb, _, real| {
+        // The first one unstages them.
+        if verb == "reset" && resets.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Ok(Output { code: 128, stderr: "fatal: no\n".into(), ..Output::default() });
+        }
+        real()
+    });
+    open.write("b.txt", "old\n");
+    open.commit("files");
+    open.write("a.txt", "mine\n");
+    open.write("b.txt", "mine\n");
+    plain(&open.dir, &["add", "a.txt", "b.txt"]);
+    fs::remove_file(open.dir.join("b.txt")).unwrap();
+    open.write("b.txt/work.txt", "hours of it\n");
+    let shown = open.rows(&["a.txt", "b.txt"]);
+    let done = open.git.discard(&open.at, &shown).unwrap();
+    assert_eq!((done.files, done.index_moved), (1, true));
+    assert_eq!(done.left, [left("b.txt", "a folder stands in its place")]);
+    assert_eq!(open.read("a.txt"), "a\n");
+    assert_eq!(stored(&open, &done.id, "files"), [("a.txt".to_owned(), "mine\n".to_owned())]);
 }
 
 #[test]

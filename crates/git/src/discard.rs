@@ -24,7 +24,7 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::home::same_path;
 
 use crate::changes::{
-    BAD_NAME, CONFLICT, Entry, EntryKind, Left, OWN_REPOSITORY, nul_ended, say_left,
+    BAD_NAME, CONFLICT, Entry, EntryKind, Left, OWN_REPOSITORY, and_index, nul_ended, say_left,
 };
 use crate::preflight;
 use crate::run::{Call, HOOKS, Watch};
@@ -63,6 +63,8 @@ pub struct Discarded {
     pub id: String,
     pub files: usize,
     pub left: Vec<Left>,
+    /// What was staged and stays could not be staged again ([`crate::changes::INDEX_MOVED`]).
+    pub index_moved: bool,
 }
 
 /// A discard that can still be taken back.
@@ -198,16 +200,19 @@ impl Git {
         let unstaged = self.unstage_first(at, &now.status, staged, &mut left)?;
         let (before, was) = (unstaged.before.clone(), unstaged.shown.clone());
         let done = self.discard_rows(at, now.status.branch, rows, unstaged, left);
+        let Some(before) = before else { return done };
         // What stays is staged as it was.
-        if let Some(before) = before {
-            let stays = |row: &&Entry| match &done {
-                Ok(done) => done.left.iter().any(|left| left.path == row.path),
-                Err(_) => true,
-            };
-            let stays: Vec<Entry> = was.iter().filter(stays).cloned().collect();
-            self.put_back(at, &before.tree, &stays)?;
+        let stays = |row: &&Entry| match &done {
+            Ok(done) => done.left.iter().any(|left| left.path == row.path),
+            Err(_) => true,
+        };
+        let stays: Vec<Entry> = was.iter().filter(stays).cloned().collect();
+        let back = self.put_back(at, &before.tree, &stays);
+        match done {
+            // What is gone can be brought back all the same.
+            Ok(done) => Ok(Discarded { index_moved: back.is_err(), ..done }),
+            Err(why) => Err(and_index(why, &back)),
         }
-        done
     }
 
     /// Unstages the rows `staged`, and says what is left to discard of them then.
@@ -230,10 +235,7 @@ impl Git {
         let tree = self.ask_tree(at, &watch)?;
         let before = Before { tree, head: status.oid.clone() };
         let then = self.unstage(at, &staged, &watch).and_then(|_| self.changes(at, &watch));
-        let then = then.or_else(|why| {
-            self.put_back(at, &before.tree, &staged)?;
-            Err(why)
-        })?;
+        let then = then.map_err(|why| and_index(why, &self.put_back(at, &before.tree, &staged)))?;
         let row_of = |path: &str| then.entries.iter().find(|row| row.path == path).cloned();
         let (mut rows, mut alone) = (Vec::new(), Vec::new());
         for row in &staged {
@@ -300,7 +302,7 @@ impl Git {
         clean(&at.common_dir.join(STORE), epoch_now_ms());
         match shelf.items.iter().filter(|item| !item.back).count() {
             0 => nothing(&left),
-            files => Ok(Discarded { id: shelf.id, files, left }),
+            files => Ok(Discarded { id: shelf.id, files, left, index_moved: false }),
         }
     }
 

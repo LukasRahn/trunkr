@@ -7,6 +7,7 @@
 
 use trunkr_core::sftp::visible_name;
 
+use crate::changes::{BRANCH_MOVED, INDEX_MOVED};
 use crate::operation::Kind;
 use crate::remote::{Apart, Ended, PULL_FIRST, Pulled, Pushed, Standing, Step, There};
 use crate::run::{Call, LOCAL, Watch};
@@ -41,8 +42,10 @@ pub enum Pull {
     /// Nobody asked yet, or there was no answer.
     #[default]
     Unknown,
-    /// It can have none: it is the default branch, or not at GitHub.
+    /// It can have none: it is not at GitHub.
     Never,
+    /// It is the branch the others are taken into.
+    Default,
     /// It has none.
     Possible,
     Open(u64),
@@ -68,6 +71,8 @@ pub struct Scene<'a> {
 /// The steps of one press, in this order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Order {
+    /// A new branch for it, whose name the user is asked for.
+    pub branch: bool,
     pub commit: bool,
     pub pull: bool,
     pub push: bool,
@@ -109,9 +114,15 @@ impl Scene<'_> {
         standing.branch.is_some() && there
     }
 
+    /// Whether this is the branch everybody's work goes to. A pull request takes a branch of its own
+    /// there, and nothing of it is pushed to this one.
+    pub fn on_default(&self) -> bool {
+        self.standing.default || self.pull == Pull::Default
+    }
+
     /// Whether a pull request can come of it, as far as is known.
     pub fn can_open_pull(&self) -> bool {
-        self.can_push() && matches!(self.pull, Pull::Possible | Pull::Unknown)
+        self.can_push() && matches!(self.pull, Pull::Possible | Pull::Unknown | Pull::Default)
     }
 
     /// What was chosen last, as far as it can be done here.
@@ -126,8 +137,10 @@ impl Scene<'_> {
     /// The steps behind a commit when `after` is what comes then.
     pub fn commit_and(&self, after: After) -> Order {
         let push = after != After::Nothing;
-        let pull = push && self.apart().is_some_and(|apart| apart.behind > 0);
-        Order { commit: true, pull, push, pull_request: after == After::PullRequest }
+        let pull_request = after == After::PullRequest;
+        let branch = pull_request && self.on_default();
+        let pull = push && !branch && self.apart().is_some_and(|apart| apart.behind > 0);
+        Order { branch, commit: true, pull, push, pull_request }
     }
 
     /// What the button says of a commit with `after` behind it.
@@ -138,6 +151,7 @@ impl Scene<'_> {
         match after {
             After::Nothing if merge => what,
             After::Nothing => format!("Commit {}", of(self.ticked, "file")),
+            After::PullRequest if self.on_default() => format!("{what} to a new branch"),
             After::PullRequest => format!("{what}, push, pull request"),
             After::Push if behind => format!("{what} and sync"),
             After::Push if there => format!("{what} and push"),
@@ -214,6 +228,8 @@ pub struct ToCommit {
 /// What was pressed, worked out: the steps with all they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
+    /// The branch is made first, from what is checked out.
+    pub makes_branch: bool,
     /// The branch checked out then. The steps behind the commit need one.
     pub branch: Option<String>,
     pub commit: Option<ToCommit>,
@@ -230,6 +246,7 @@ impl Plan {
     pub fn new(order: Order, standing: &Standing, commit: Option<ToCommit>) -> Plan {
         let target = standing.target.clone().filter(|_| order.push);
         Plan {
+            makes_branch: false,
             branch: standing.branch.clone(),
             commit,
             pull: standing.pull_from().filter(|_| order.pull).cloned(),
@@ -238,9 +255,27 @@ impl Plan {
         }
     }
 
+    /// The same on a branch `name` that is made for it, and goes to the remote under that name.
+    pub fn on_new_branch(self, name: &str) -> Plan {
+        let to = self.push.as_ref().and_then(|(to, _)| to.remote.as_deref());
+        let push = to.map(|remote| (There::new(remote, name), true));
+        Plan { makes_branch: true, branch: Some(name.to_owned()), pull: None, push, ..self }
+    }
+
+    /// What is left of it once its branch is there.
+    pub fn branch_made(mut self) -> Plan {
+        self.makes_branch = false;
+        if let Some(commit) = &mut self.commit {
+            // The files are as they were shown, on another branch.
+            commit.shown.changes.status.branch = self.branch.clone();
+        }
+        self
+    }
+
     /// The step it begins with.
     pub fn first(&self) -> Stage {
         match (&self.commit, &self.pull, &self.push) {
+            _ if self.makes_branch => Stage::Branch,
             (Some(_), ..) => Stage::Commit,
             (None, Some(_), _) => Stage::Pull,
             (None, None, Some((to, _))) => Stage::of_push(to),
@@ -252,6 +287,7 @@ impl Plan {
 /// Which step runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    Branch,
     Commit,
     Pull,
     Push,
@@ -266,6 +302,7 @@ impl Stage {
 
     pub fn says(self) -> &'static str {
         match self {
+            Stage::Branch => "Making the branch\u{2026}",
             Stage::Commit => "Committing\u{2026}",
             Stage::Pull => "Pulling\u{2026}",
             Stage::Push => "Pushing\u{2026}",
@@ -288,13 +325,17 @@ pub struct Stopped {
 /// What came of a [`Plan`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// The branch that was made for it, and is checked out now.
+    pub branch: Option<String>,
     /// How many files, when a commit was made.
     pub committed: Option<usize>,
     amended: bool,
     merged: bool,
+    /// [`INDEX_MOVED`], once the commit was made.
+    index_moved: bool,
     /// How many commits came in.
     pub pulled: Option<u32>,
-    /// How many went out, and what the branch is called there.
+    /// How many of the user's own went out, and what the branch is called there.
     pub pushed: Option<(u32, String)>,
     published: bool,
     pub stopped: Option<Stopped>,
@@ -303,6 +344,12 @@ pub struct Report {
 impl Report {
     /// What was done, in one line. `None`: nothing.
     pub fn done(&self) -> Option<String> {
+        let done = self.steps_done();
+        let done = done.or_else(|| Some(format!("{} is a new branch", self.branch.as_ref()?)));
+        done.map(|done| if self.index_moved { format!("{done}. {INDEX_MOVED}") } else { done })
+    }
+
+    fn steps_done(&self) -> Option<String> {
         let committed = self.committed.map(|files| match () {
             _ if self.amended => "Changed the last commit".to_owned(),
             _ if self.merged => "Committed the merge".into(),
@@ -348,16 +395,40 @@ impl Git {
         if let Err(why) = self.gate(&at.root) {
             return Report { stopped: Some(stop(plan.first(), why)), ..report };
         }
+        let made;
+        let plan = match plan.branch.as_ref().filter(|_| plan.makes_branch) {
+            None => plan,
+            Some(name) => {
+                on(Stage::Branch);
+                let shown = plan.commit.as_ref().map(|commit| &commit.shown.changes.status.oid);
+                let done = match shown.is_some_and(|oid| self.head(at).unwrap_or_default() != *oid)
+                {
+                    true => Err(BRANCH_MOVED.to_owned()),
+                    false => self.new_branch(at, name),
+                };
+                if let Err(why) = done {
+                    return Report { stopped: Some(stop(Stage::Branch, why)), ..report };
+                }
+                report.branch = Some(visible_name(name));
+                made = plan.clone().branch_made();
+                &made
+            }
+        };
         if let Some(ToCommit { message, shown, amend }) = &plan.commit {
             on(Stage::Commit);
             report.merged =
                 matches!(self.operation(at), Ok(Some(open)) if open.kind == Kind::Merge);
             match self.commit(at, message, shown, *amend, watch) {
-                Ok(_) => (report.committed, report.amended) = (Some(shown.count()), *amend),
+                Ok(made) => {
+                    (report.committed, report.amended) = (Some(shown.count()), *amend);
+                    report.index_moved = made.index_moved;
+                }
                 Err(why) => return Report { stopped: Some(stop(Stage::Commit, why)), ..report },
             }
         }
         let Some(branch) = &plan.branch else { return report };
+        // Counted before a pull: the commit that joins both sides is none of the user's.
+        let n = plan.push.as_ref().map_or(0, |(to, _)| self.to_send(at, branch, to));
         if let Some(from) = &plan.pull {
             on(Stage::Pull);
             match self.take_in(at, branch, from, plan.join, watch) {
@@ -368,7 +439,6 @@ impl Git {
         if let Some((to, set_upstream)) = &plan.push {
             let stage = Stage::of_push(to);
             on(stage);
-            let n = self.to_send(at, branch, to);
             match self.push(at, branch, to, *set_upstream, watch) {
                 Ok(sent) => {
                     let n = if sent == Pushed::Sent { n } else { 0 };
@@ -474,6 +544,7 @@ mod tests {
         match next(scene) {
             Next::Do { label, order } => {
                 let steps = [
+                    (order.branch, 'b'),
                     (order.commit, 'c'),
                     (order.pull, 'l'),
                     (order.push, 'p'),
@@ -501,6 +572,13 @@ mod tests {
         // It has one already, or can have none.
         assert_eq!(said(After::PullRequest, Pull::Open(7), &level), "[Commit 3 and push] cp");
         assert_eq!(said(After::PullRequest, Pull::Never, &level), "[Commit 3 and push] cp");
+        // On the branch everybody's work goes to it takes one of its own, whoever says which it is.
+        let main = Standing { default: true, ..branch("main", Some((0, 2))) };
+        let own = "[Commit 3 to a new branch] bcpr";
+        assert_eq!(said(After::PullRequest, Pull::Unknown, &main), own);
+        assert_eq!(said(After::PullRequest, Pull::Default, &level), own);
+        assert_eq!(said(After::PullRequest, Pull::Never, &main), "[Commit 3 and sync] clp");
+        assert_eq!(said(After::Push, Pull::Default, &main), "[Commit 3 and sync] clp");
         let new = branch("fix/x", None);
         assert_eq!(said(After::Push, Pull::Unknown, &new), "[Commit 3 and publish] cp");
         // The other side went on: a push alone would be refused.
@@ -577,6 +655,11 @@ mod tests {
         assert_eq!(half.trouble().unwrap(), "Committed 3 files. Not pushed: no way");
         let first = Report { stopped: at(Stage::Commit, "no name"), ..none() };
         assert_eq!((first.done(), first.trouble().unwrap()), (None, "no name".into()));
+        let kept = Report { committed: Some(3), index_moved: true, ..none() };
+        assert_eq!(done(kept), "Committed 3 files. What is staged is not as it was");
+        let hook = at(Stage::Commit, "no newline");
+        let hook = Report { branch: Some("fix/x".into()), stopped: hook, ..none() };
+        assert_eq!(hook.trouble().unwrap(), "fix/x is a new branch. no newline");
         let merge = at(Stage::Pull, "Both sides changed the same lines");
         let merge = Report { committed: Some(3), stopped: merge, ..none() };
         let line = "Committed 3 files. Both sides changed the same lines";

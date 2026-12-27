@@ -392,7 +392,8 @@ impl PullRequests {
     pub(super) fn known(&self) -> steps::Pull {
         match self.now().and_then(|kept| kept.found.as_ref()) {
             None => steps::Pull::Unknown,
-            Some(Found::NoGitHub | Found::Default) => steps::Pull::Never,
+            Some(Found::NoGitHub) => steps::Pull::Never,
+            Some(Found::Default) => steps::Pull::Default,
             Some(Found::None(_) | Found::Unpublished) => steps::Pull::Possible,
             Some(Found::Pull(shown)) => match shown.pull.stage {
                 Stage::Open => steps::Pull::Open(shown.pull.number),

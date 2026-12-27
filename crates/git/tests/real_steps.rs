@@ -135,6 +135,46 @@ fn one_press_commits_and_pushes() {
     assert_eq!(stands(here).next_step(), None);
 }
 
+/// "Commit, push, pull request" on the branch everybody's work goes to: a branch is made first, and
+/// the default one stays as it is, here and there.
+#[test]
+fn a_pull_request_from_main_goes_by_a_branch_of_its_own() {
+    let pair = Pair::new();
+    let here = &pair.here;
+    pair.somebody_pushes("their.txt", "t\n");
+    here.write("a.txt", "mine\n");
+    assert!(stands(here).default);
+    let plan = |message: &str| {
+        let standing = stands(here);
+        let shown = Ticks::default().of(&here.changes(), false);
+        let order = Order {
+            branch: true,
+            commit: true,
+            push: true,
+            pull_request: true,
+            ..Order::default()
+        };
+        let commit = ToCommit { message: message.into(), shown, amend: false };
+        Plan::new(order, &standing, Some(commit))
+    };
+    let (report, ran) = run(here, &plan("Mine").on_new_branch("main"));
+    assert_eq!((ran, report.committed), (vec![Stage::Branch], None));
+    assert_eq!((report.branch.clone(), here.states()), (None, vec![".M a.txt".to_owned()]));
+
+    let (report, ran) = run(here, &plan("Mine").on_new_branch("fix/x"));
+    assert_eq!(ran, [Stage::Branch, Stage::Commit, Stage::Publish]);
+    assert_eq!(line(&report), "Published fix/x");
+    let of = |branch: &str| plain(&here.dir, &["log", "-1", "--format=%s", branch]);
+    assert_eq!((of("main").as_str(), of("fix/x").as_str()), ("first", "Mine"));
+    assert_eq!(
+        (pair.at_server("main").as_str(), pair.at_server("fix/x").as_str()),
+        ("Their their.txt", "Mine")
+    );
+    let standing = stands(here);
+    assert_eq!((standing.branch.as_deref(), standing.default), (Some("fix/x"), false));
+    assert_eq!(standing.upstream.unwrap().shown(), "origin/fix/x");
+}
+
 #[test]
 fn a_push_the_other_side_was_faster_than_offers_a_pull_first() {
     let pair = Pair::new();
@@ -151,8 +191,8 @@ fn a_push_the_other_side_was_faster_than_offers_a_pull_first() {
     let order = Order { pull: true, push: true, ..Order::default() };
     let (report, ran) = run(here, &Plan::new(order, &stands(here), None));
     assert_eq!(ran, [Stage::Pull, Stage::Push]);
-    // The merge goes along.
-    assert_eq!(line(&report), "Pulled 1, pushed 2 to main");
+    // The merge goes along, and is none of the commits the user made.
+    assert_eq!(line(&report), "Pulled 1, pushed 1 to main");
     assert!(pair.at_server("main").starts_with("Merge "));
     assert!(here.has("their.txt") && here.has("mine.txt"));
 
@@ -280,9 +320,14 @@ fn the_last_commit_comes_back_until_it_is_pushed() {
     let first = Oid::parse(&plain(&open.dir, &["rev-parse", "HEAD"])).unwrap();
     assert_eq!(open.git.undo_commit(&open.at, first), Ok("first".into()));
     assert_eq!(open.states(), ["A. a.txt"]);
-    // Without a remote nothing waits to be pushed.
-    open.commit("again");
     assert_eq!(open.git.unpushed(&open.at, &stands(&open)).unwrap().count, 0);
+    // Without a remote it is the last commit that can come back, whatever is before it.
+    open.commit("again");
+    open.write("a.txt", "once more\n");
+    open.commit("once more");
+    let last = open.git.unpushed(&open.at, &stands(&open)).unwrap();
+    assert_eq!((last.count, last.commits[0].subject.as_str()), (1, "once more"));
+    assert_eq!(open.git.undo_commit(&open.at, last.commits[0].id), Ok("once more".into()));
 }
 
 #[test]

@@ -1255,6 +1255,39 @@ mod tests {
             let ws = view.read(cx);
             assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));
         });
+        // Without a remote it is the last commit that can come back.
+        assert_eq!(to_push(&view, cx), ["The rest"]);
+        click("git-undo-commit", cx);
+        assert_eq!(says(&view, cx), ["Files", "b.txt", "d.txt"]);
+        assert_eq!(
+            (message(&view, cx).as_str(), to_push(&view, cx)),
+            ("The rest", vec!["Fix the login".into()])
+        );
+    }
+
+    /// A row of the arrow's menu does what it says or nothing: an agent committed while the menu was
+    /// up, and the button's next step is a push by now.
+    #[gpui::test]
+    fn commit_in_the_menu_never_pushes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, _] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        let first = head(shop);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-message", cx);
+        cx.simulate_input("Mine");
+        click("git-ways", cx);
+        git(shop, &["commit", "-qam", "The agent's"]);
+        look_again(&view, cx);
+        assert_eq!(button(&view, cx), "Push 1");
+        click("menu-row-0", cx);
+        assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "No file is ticked");
+        assert_eq!(git(far, &["rev-parse", "main"]), first, "it was pushed");
+        assert_eq!(message(&view, cx), "Mine");
     }
 
     /// The arrow has the other ways, and the one that was picked is the button's from then on. What is
@@ -1324,7 +1357,7 @@ mod tests {
         assert_eq!(said(&view, cx).as_deref(), Some(why));
         assert_eq!(message(&view, cx), "", "its commit is made");
         click("button:git-offer", cx);
-        assert_eq!(said(&view, cx).as_deref(), Some("Pulled 1, pushed 2 to main"));
+        assert_eq!(said(&view, cx).as_deref(), Some("Pulled 1, pushed 1 to main"));
         assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
         assert_eq!(git(shop, &["log", "-1", "--format=%s", "HEAD^2"]), "Theirs");
     }
@@ -1414,6 +1447,51 @@ mod tests {
         assert_eq!(git(shop, &["status", "--porcelain"]), "M a.txt\n M b.txt", "it was staged");
     }
 
+    /// A press without letting anything else run.
+    fn press_now(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center();
+        let (down, up) = press(at, 1);
+        cx.update(|window, cx| {
+            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        });
+        cx.update(|window, cx| {
+            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        });
+    }
+
+    /// What Claude still writes is no use once the message is committed, or the last commit's takes
+    /// its place: it comes into neither.
+    #[gpui::test]
+    fn what_claude_writes_too_late_is_dropped(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        cx.update(|_, cx| use_writer(|_: &_, _: &_| Ok("Too late".to_owned()), cx));
+        draw(cx);
+        click("git-message", cx);
+        cx.simulate_input("Mine");
+        press_now("git-write", cx);
+        cx.simulate_keystrokes(ENTER);
+        draw(cx);
+        assert_eq!(git(shop, &["log", "-1", "--format=%s"]), "Mine");
+        assert_eq!(message(&view, cx), "");
+
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "c\n").unwrap();
+        look_again(&view, cx);
+        press_now("git-write", cx);
+        press_now("git-ways", cx);
+        press_now("menu-row-4", cx);
+        draw(cx);
+        assert_eq!(button(&view, cx), "Add 1 file to last commit");
+        assert_eq!(message(&view, cx), "Mine");
+    }
+
     /// "Change last commit" puts its message into the field and the ticked files into it; the × at the
     /// button leaves it as it is.
     #[gpui::test]
@@ -1477,6 +1555,7 @@ mod tests {
             doc.read(cx).path().map(str::to_owned)
         });
         assert_eq!(open.as_deref(), Some("a.txt"));
+        assert_eq!(diff(&view, cx), None, "the first click's diff stands beside it");
     }
 
     /// What git says in `folder`.

@@ -9,7 +9,7 @@ use trunkr_core::chrome::tokens;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::home::age;
 use trunkr_core::sftp::visible_name;
-use trunkr_git::changes::{Entry, EntryKind, say_left};
+use trunkr_git::changes::{Entry, EntryKind, INDEX_MOVED, say_left};
 use trunkr_git::discard::{Discarded, Kept, Undone};
 use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
@@ -211,7 +211,10 @@ impl GitPanel {
                 Ok(done) => done,
                 Err(why) => return this.failed("Discard", why, here, window, cx),
             };
-            let (title, left) = (done_title(&rows, &done), say_left(&done.left));
+            let title = done_title(&rows, &done);
+            let left = [say_left(&done.left), done.index_moved.then(|| INDEX_MOVED.to_owned())];
+            let left: Vec<String> = left.into_iter().flatten().collect();
+            let left = (!left.is_empty()).then(|| left.join(". "));
             let first = rows.first().map(|row| row.path.clone()).unwrap_or_default();
             let undo = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let undo = Later::Undo { id: done.id.clone(), first: first.clone() };
@@ -410,7 +413,7 @@ mod tests {
     fn a_message_says_what_went_and_what_came_back() {
         let left = |path: &str, why: &str| Left { path: path.into(), why: why.into() };
         let rows = entries(&[&changed(".M", "src/a.rs"), "? b.md"]);
-        let done = |left| Discarded { id: "1".into(), files: 1, left };
+        let done = |left| Discarded { id: "1".into(), files: 1, left, index_moved: false };
         assert_eq!(done_title(&rows, &done(vec![])), "Discarded 2 files");
         let one = done(vec![left("b.md", "changed meanwhile")]);
         assert_eq!(done_title(&rows, &one), "Discarded changes in a.rs");

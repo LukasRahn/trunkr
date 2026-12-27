@@ -463,8 +463,12 @@ impl GitPanel {
             .child(end)
             .children(ring)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                // The first press of two has opened the diff.
-                if e.modifiers().secondary() || e.click_count() > 1 {
+                let twice = e.click_count() > 1;
+                if twice && why_not_open(&click).is_none() {
+                    // The first press of two has opened the diff: the file stands in its place.
+                    this.close_diff(cx);
+                }
+                if twice || e.modifiers().secondary() {
                     this.open_file(&click, window, cx)
                 } else {
                     this.open_diff(&click, window, cx)

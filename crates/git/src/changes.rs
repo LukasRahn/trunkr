@@ -53,6 +53,8 @@ const STAGED_MOVED: &str = "The files changed. Look again";
 /// Nothing is ticked, and the commit is no merge and changes no message either.
 pub const NONE_TICKED: &str = "Tick the files to commit";
 pub const BRANCH_MOVED: &str = "The branch moved on. Look again";
+/// Said behind the rest where something could not be staged again as it was.
+pub const INDEX_MOVED: &str = "What is staged is not as it was";
 /// git knows nobody to write down as the one who commits ([`Git::set_identity`]).
 pub const NO_IDENTITY: &str = "Set your git name and email first";
 
@@ -153,6 +155,20 @@ impl Left {
     pub(crate) fn new(path: &str, why: impl Into<String>) -> Left {
         Left { path: path.to_owned(), why: why.into() }
     }
+}
+
+/// A commit that was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// Empty where git did not say.
+    pub id: String,
+    /// What was staged and stayed out of it could not be staged again ([`INDEX_MOVED`]).
+    pub index_moved: bool,
+}
+
+/// `why`, and what came of making the index what it was.
+pub(crate) fn and_index(why: String, back: &Result<(), String>) -> String {
+    if back.is_ok() { why } else { format!("{why}. {INDEX_MOVED}") }
 }
 
 /// One line about the files that were left. `None` for none.
@@ -466,8 +482,8 @@ impl Git {
 
     /// Commits what is ticked in `shown`: the files with a whole tick as they are now, those with a
     /// half one as they are staged, and nothing else, whatever an agent staged or made since. With
-    /// `amend` it replaces the last commit; without a tick only its message then. Answers the new
-    /// commit's id, empty where git did not say. Hooks and signing run as git runs them.
+    /// `amend` it replaces the last commit; without a tick only its message then. Hooks and signing
+    /// run as git runs them.
     ///
     /// What was staged and is not ticked is staged again behind it. When no commit is made the index
     /// becomes what it was.
@@ -478,7 +494,7 @@ impl Git {
         shown: &Ticked,
         amend: bool,
         watch: &Watch,
-    ) -> Result<String, String> {
+    ) -> Result<Made, String> {
         let list = &shown.changes;
         let now = self.ready_to_commit(at, message, list, watch)?;
         if !same_staged(&now, list) {
@@ -503,7 +519,8 @@ impl Git {
             return Err("Too many files for one commit. Untick some".into());
         }
         if goes_in.is_empty() && goes_out.is_empty() {
-            return self.record(at, message, amend, &now, watch);
+            let id = self.record(at, message, amend, &now, watch)?;
+            return Ok(Made { id, index_moved: false });
         }
 
         let before = self.ask_tree(at, watch)?;
@@ -514,9 +531,11 @@ impl Git {
             self.record(at, message, amend, &staged, watch)
         });
         let again = if done.is_ok() { &goes_out[..] } else { &[&goes_in[..], &goes_out].concat() };
-        // A commit that was made stands, and one that was not says why.
-        let _ = self.put_back(at, &before, again);
-        done
+        let back = self.put_back(at, &before, again);
+        match done {
+            Ok(id) => Ok(Made { id, index_moved: back.is_err() }),
+            Err(why) => Err(and_index(why, &back)),
+        }
     }
 
     /// The index as a tree, to have it back later.
@@ -661,7 +680,7 @@ impl Git {
     }
 
     /// The commit checked out in `at`. `None` before the first one.
-    fn head(&self, at: &RepoAt) -> Option<String> {
+    pub(crate) fn head(&self, at: &RepoAt) -> Option<String> {
         let args = ["rev-parse", "--verify", "-q", "HEAD"];
         let out = self.run(&Call::new(&args, &at.root, &LOCAL)).ok()?;
         (out.code == 0).then(|| out.stdout.trim().to_owned())
@@ -991,7 +1010,7 @@ mod tests {
                 "rev-parse" => ok(head),
                 _ => ok(&status),
             });
-            git.commit(&at, "x", &shown, false, &Watch::default())
+            git.commit(&at, "x", &shown, false, &Watch::default()).map(|made| made.id)
         };
         assert_eq!(try_with("bbb\n"), Ok("bbb".into()));
         assert_eq!(try_with("aaa\n"), Err("git did not finish".into()));
