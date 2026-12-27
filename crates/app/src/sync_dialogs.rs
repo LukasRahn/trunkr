@@ -115,7 +115,7 @@ fn passphrase_dialog(
     cx: &mut App,
     work: impl Fn(Zeroizing<String>, CardHandle, &mut Window, &mut App) + 'static,
     on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
+) -> Option<CardHandle> {
     let (pass, again) = (masked("Passphrase", cx), masked("Confirm passphrase", cx));
     let content = cx.new(|_| PassphraseContent { pass: pass.clone(), confirm: again.clone() });
     let mut opts = DialogOptions::new(
@@ -147,7 +147,7 @@ fn passphrase_dialog(
         card.starts_in(field, cx);
         card.fail(problem, window, cx);
     };
-    open_work(window, cx, opts, take, on_dismiss);
+    open_work(window, cx, opts, take, on_dismiss)
 }
 
 // The recovery key, shown once.
@@ -487,15 +487,22 @@ pub fn reset(window: &mut Window, cx: &mut App) {
         if !ok {
             return end(flow, cx);
         }
-        let flow = Once::new(flow);
-        let gave_up = flow.clone();
-        let chosen =
-            move |pass: Zeroizing<String>, card: CardHandle, window: &mut Window, cx: &mut App| {
-                card.close(window, cx);
-                prove_and_reset(flow.clone(), pass, window, cx);
-            };
-        passphrase_dialog(window, cx, chosen, move |_, cx| over(&gave_up, cx));
+        choose_passphrase(Once::new(flow), None, window, cx);
     });
+}
+
+/// The reset's new passphrase; `refused`: why the last one was not taken.
+fn choose_passphrase(flow: FlowLock, refused: Option<String>, window: &mut Window, cx: &mut App) {
+    let gave_up = flow.clone();
+    let chosen =
+        move |pass: Zeroizing<String>, card: CardHandle, window: &mut Window, cx: &mut App| {
+            card.close(window, cx);
+            prove_and_reset(flow.clone(), pass, window, cx);
+        };
+    let card = passphrase_dialog(window, cx, chosen, move |_, cx| over(&gave_up, cx));
+    if let (Some(card), Some(why)) = (card, refused) {
+        card.fail(why, window, cx);
+    }
 }
 
 /// The proof comes last: the dialog that takes the password stays until the reset went through. An
@@ -552,6 +559,18 @@ fn run_reset(
                             false => over(&flow, cx),
                         };
                         crate::account_dialogs::finish_totp_sign_in(window, cx, then)
+                    });
+                }
+                // Another passphrase is what is asked for, so it is asked for again: the
+                // password's dialog has no field for it.
+                card if matches!(r, Some(Err(SetupError::PassphraseIsPassword))) => {
+                    doing(cx, None);
+                    let why = setup_error_text(Flow::Reset, SetupError::PassphraseIsPassword);
+                    return in_a_window(window, cx, move |window, cx| {
+                        if let Some(card) = card {
+                            card.close(window, cx);
+                        }
+                        choose_passphrase(flow, Some(why), window, cx);
                     });
                 }
                 card => card,
@@ -988,6 +1007,35 @@ mod tests {
         let ran = setup_error_text(Flow::Reset, SetupError::Network);
         assert_eq!(problem(cx), Some(ran));
         assert!(sync(cx, |s| s.busy()), "the flow waits for another try");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(dialogs(cx), 0);
+        assert!(!sync(cx, |s| s.busy()));
+    }
+
+    /// A new passphrase that is the account password is refused where another can be typed: the
+    /// passphrase dialog comes back, and the reset goes on from there.
+    #[gpui::test]
+    fn a_reset_with_the_account_password_asks_for_another_passphrase(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(reset);
+        cx.simulate_keystrokes("tab enter");
+        for typed in ["one long password", "one long password", "one long password"] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        assert_eq!(dialogs(cx), 1);
+        let why = setup_error_text(Flow::Reset, SetupError::PassphraseIsPassword);
+        assert_eq!(problem(cx), Some(why));
+        assert!(sync(cx, |s| s.busy()), "the reset goes on");
+        // Typed there twice, another one gets to the account password again.
+        for typed in ["another passphrase", "another passphrase", "one long password"] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        // The fake server has no reset route: the reset itself was tried.
+        assert_eq!(problem(cx), Some(setup_error_text(Flow::Reset, SetupError::Network)));
         cx.simulate_keystrokes("escape");
         assert_eq!(dialogs(cx), 0);
         assert!(!sync(cx, |s| s.busy()));
