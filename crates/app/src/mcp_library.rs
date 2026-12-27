@@ -47,8 +47,8 @@ pub enum Source {
     Fetched,
 }
 
-/// How the name of a server's own folder begins ([`folders`]); its id comes behind it.
-const OWN: &str = "server-";
+/// The file that marks the folder of a removed server which Windows kept then: it goes at a next start.
+const REMOVED: &str = ".removed";
 
 /// The catalog the Library shows, and what it knows about this computer.
 pub struct McpCatalog {
@@ -274,7 +274,7 @@ pub fn folder_of(cx: &App, id: &str) -> Option<PathBuf> {
 
 fn own_folder(data: &Path, id: &str) -> PathBuf {
     // An id is letters, digits and dashes; the word before it keeps it from being a device's name.
-    data.join("mcp").join(format!("{OWN}{id}"))
+    data.join("mcp").join(format!("server-{id}"))
 }
 
 /// Takes the folder of a server that is gone away, or as much of it as can go: Windows keeps it
@@ -282,23 +282,15 @@ fn own_folder(data: &Path, id: &str) -> PathBuf {
 fn take_away(folder: &Path) {
     if let Err(e) = empty_folder(folder).and_then(|()| fs::remove_dir(folder)) {
         log::warn!("mcp library: {} was not removed: {e}", folder.display());
+        let _ = fs::write(folder.join(REMOVED), "");
     }
 }
 
-/// Every id the config has a server under, one that this build does not read too.
-pub fn known_ids(cx: &App) -> HashSet<String> {
-    let stored = crate::config::settings(cx).and_then(|s| s.get(library::KEY)?.as_array());
-    let ids = stored.into_iter().flatten().filter_map(|s| s.get("id")?.as_str());
-    ids.map(str::to_owned).chain(servers(cx).into_iter().map(|s| s.id)).collect()
-}
-
-/// The folders in the data folder `data` of servers that are none of `known` go. Only at the start,
-/// before an install can be under way.
-pub fn sweep(data: &Path, known: &HashSet<String>) {
+/// What the user's removals left in the data folder `data` goes, and only that: a config whose file
+/// was damaged names no server either, and what those saved is still wanted once its copy is back.
+pub fn sweep(data: &Path) {
     for entry in fs::read_dir(data.join("mcp")).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let id = name.to_str().and_then(|name| name.strip_prefix(OWN));
-        if id.is_some_and(|id| !known.contains(id)) {
+        if entry.path().join(REMOVED).is_file() {
             take_away(&entry.path());
         }
     }
@@ -422,6 +414,8 @@ pub fn folders(data: &Path, server: &Server) -> Result<Folders, String> {
     ready.map_err(|e| {
         format!("Trunkr could not get its folders ready to start {}: {e}", server.name)
     })?;
+    // Installed again since: what it saves from now on stays.
+    let _ = fs::remove_file(folders.own.join(REMOVED));
     Ok(folders)
 }
 
@@ -769,14 +763,15 @@ mod tests {
     }
 
     /// What a server saved in its folder, a token perhaps, stayed after its removal. What Windows
-    /// keeps then, as an agent runs the server on, goes at a next start, and nothing of the others.
+    /// keeps then, as an agent runs the server on, goes at a next start. Nothing of a server nobody
+    /// removed does, whatever the config names, nor of one that was installed again.
     #[test]
     fn a_start_takes_away_what_a_removed_server_saved() {
         let data = tempfile::tempdir().unwrap();
         let data = data.path();
-        let own = ["old", "notes"].map(|id| {
-            let server = Server { id: id.into(), ..scripted("exit 0", true) };
-            let own = folders(data, &server).unwrap().own;
+        let server = |id: &str| Server { id: id.into(), ..scripted("exit 0", true) };
+        let own = ["old", "notes", "again"].map(|id| {
+            let own = folders(data, &server(id)).unwrap().own;
             fs::create_dir(own.join("cache")).unwrap();
             fs::write(own.join("cache").join("token.json"), "secret").unwrap();
             fs::write(own.join("log.txt"), "").unwrap();
@@ -791,8 +786,13 @@ mod tests {
             assert!(!own[0].join("cache").exists(), "the rest stays with it");
             drop(held);
         }
-        sweep(data, &["notes".to_owned()].into());
-        assert!(!own[0].exists() && own[1].join("cache").join("token.json").is_file());
+        #[cfg(unix)]
+        take_away(&own[0]);
+        fs::write(own[2].join(REMOVED), "").unwrap();
+        folders(data, &server("again")).unwrap();
+        sweep(data);
+        assert!(!own[0].exists());
+        assert!(own[1..].iter().all(|own| own.join("cache").join("token.json").is_file()));
         assert!(data.join("npx-empty").is_dir());
     }
 

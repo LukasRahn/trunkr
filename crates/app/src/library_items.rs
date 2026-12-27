@@ -261,7 +261,6 @@ fn put_sets_aside(data: &Path) {
 pub fn sweep_at_start(cx: &App) {
     let Some((data, skills)) = sweep_plan(cx) else { return };
     put_sets_aside(&data);
-    let known = crate::mcp_library::known_ids(cx);
     let mut left = leftovers(&data);
     // What a copy for the other agents left beside their folder.
     left.extend(home_dir().map(|home| leftovers(&home.join(".agents"))).unwrap_or_default());
@@ -272,7 +271,7 @@ pub fn sweep_at_start(cx: &App) {
             }
         }
         sweep(&data, &skills);
-        crate::mcp_library::sweep(&data, &known);
+        crate::mcp_library::sweep(&data);
         if !skills.is_empty()
             && let Err(e) = skills_plugin(&data)
         {
