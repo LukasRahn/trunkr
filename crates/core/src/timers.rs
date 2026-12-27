@@ -1,6 +1,7 @@
 //! When what the app says shows: a message or a flash hides its reading time after its
 //! last text (#394) but not while the pointer is on it or its time is held; a tooltip comes 300 ms
-//! after the pointer, or at once for keyboard focus. Esc twice in quick succession leaves a
+//! after the pointer, or at once for keyboard focus; a look into a pane a little later, and at once
+//! after another one. Esc twice in quick succession leaves a
 //! maximized pane (`ESC_EXIT_WINDOW_MS`). Times are milliseconds on any monotonic clock.
 
 /// How long something said shows. Its time stands while the pointer is on it ([`Self::hover`]) or
@@ -113,9 +114,38 @@ impl TooltipClock {
     }
 
     pub fn visible(&self, now_ms: u64) -> bool {
+        self.visible_after(Self::DELAY_MS, now_ms)
+    }
+
+    /// [`Self::visible`] of one that comes `delay_ms` after the pointer.
+    pub fn visible_after(&self, delay_ms: u64, now_ms: u64) -> bool {
         !self.escaped
             && (self.focused
-                || self.hover_since.is_some_and(|s| now_ms.saturating_sub(s) >= Self::DELAY_MS))
+                || self.hover_since.is_some_and(|s| now_ms.saturating_sub(s) >= delay_ms))
+    }
+}
+
+/// When a look inside something comes up: once the pointer rests on it, and at once while another
+/// one was up just now, so a hand that goes along a row sees one after the other.
+#[derive(Default, Debug)]
+pub struct LookClock {
+    up_at: Option<u64>,
+}
+
+impl LookClock {
+    pub const DELAY_MS: u64 = 350;
+    /// How long after one was up the next still comes at once: the way over a gap.
+    const JUST_NOW_MS: u64 = 250;
+
+    /// One is up.
+    pub fn up(&mut self, now_ms: u64) {
+        self.up_at = Some(now_ms);
+    }
+
+    /// How long the pointer rests before the next one comes.
+    pub fn delay(&self, now_ms: u64) -> u64 {
+        let just_now = self.up_at.is_some_and(|at| now_ms.saturating_sub(at) <= Self::JUST_NOW_MS);
+        if just_now { 0 } else { Self::DELAY_MS }
     }
 }
 
@@ -174,7 +204,21 @@ impl EscPair {
 
 #[cfg(test)]
 mod tests {
-    use super::{CursorBlink, EscPair, EscPress, HoldClock, TooltipClock};
+    use super::{CursorBlink, EscPair, EscPress, HoldClock, LookClock, TooltipClock};
+
+    /// The first look waits for a hand that rests; along a row the next ones come at once.
+    #[test]
+    fn a_look_comes_at_once_after_another() {
+        let (mut looks, mut chip) = (LookClock::default(), TooltipClock::default());
+        chip.hover(true, 1000);
+        assert_eq!(looks.delay(1000), 350);
+        assert!(!chip.visible_after(looks.delay(1349), 1349));
+        assert!(chip.visible_after(looks.delay(1350), 1350));
+        looks.up(1350);
+        chip.hover(true, 1500);
+        assert!(chip.visible_after(looks.delay(1500), 1500), "the next one");
+        assert_eq!(looks.delay(1601), 350, "long after the last");
+    }
 
     #[test]
     fn the_cursor_blinks_600_on_600_off_from_its_last_restart() {

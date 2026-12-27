@@ -344,6 +344,11 @@ pub struct BrowserPane {
 
 impl EventEmitter<BrowserEvent> for BrowserPane {}
 
+/// What a page at `url` is called while it says no title of its own.
+pub fn place_of(url: &str) -> SharedString {
+    if url.is_empty() { "Browser".into() } else { popup::name_of(url).into() }
+}
+
 impl BrowserPane {
     /// The pane of a leaf whose `browser` is `raw` (untrusted: from disk or another device), in
     /// the window's free `slot`. It sleeps until [`Self::wake`].
@@ -938,7 +943,7 @@ impl BrowserPane {
     }
 
     /// What the address field says while nobody types.
-    fn bar_url(&self) -> &str {
+    pub fn bar_url(&self) -> &str {
         self.ahead().unwrap_or(self.page_url())
     }
 
@@ -1558,14 +1563,6 @@ impl BrowserPane {
             // A file's page without a title (#691): WebView2 names it by its server's address.
             title if self.files.is_some() && served_by_address(title) => None,
             title => Some(title.to_owned().into()),
-        }
-    }
-
-    /// Where it is, for a pane with neither a title nor a name of its own.
-    pub fn place(&self) -> SharedString {
-        match self.bar_url() {
-            "" => "Browser".into(),
-            url => popup::name_of(url).into(),
         }
     }
 

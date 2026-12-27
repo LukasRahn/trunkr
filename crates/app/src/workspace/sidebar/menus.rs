@@ -7,7 +7,7 @@ use trunkr_core::agents::AgentDef;
 use trunkr_core::layout::panes;
 use trunkr_core::own_login;
 use trunkr_core::path_links::is_network_path;
-use trunkr_core::projects::{Place, Saved, Trouble, branch_name};
+use trunkr_core::projects::{Place, Project, Saved, Trouble, branch_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::SshRef;
 use trunkr_git::service::Disk;
@@ -21,7 +21,7 @@ use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
 use crate::workspace::accounts::room_label;
 use crate::workspace::pane_agent::NewAgent;
-use crate::workspace::projects::{agents_there, on_disk};
+use crate::workspace::projects::{Picture, agents_there, on_disk};
 use crate::workspace::{ConnectServer, EditWorkspace, ReopenTab};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
@@ -436,6 +436,7 @@ impl Workspace {
         }
         items.extend([
             item("Rename\u{2026}", on(Workspace::ask_rename_project), cx).icon(icons::PENCIL),
+            self.picture_item(project, cx),
             item(
                 hide,
                 Box::new(move |ws, window, cx| ws.hide_project(&hide_id, !hidden, window, cx)),
@@ -464,6 +465,25 @@ impl Workspace {
         let remove = item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx);
         items.push(remove.icon(icons::CLOSE));
         items
+    }
+
+    /// The picture `project` goes by: choosing one, and taking away the one it has.
+    fn picture_item(&self, project: &Project, cx: &Context<Self>) -> MenuItem {
+        let act = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
+            let id = project.id.clone();
+            Box::new(move |ws, window, cx| f(ws, &id, window, cx))
+        };
+        let pick = |label| item(label, act(Workspace::pick_project_picture), cx);
+        let other = match self.picture_of(project) {
+            Picture::Letter { hides: false } => {
+                return pick("Picture\u{2026}").icon(icons::IMAGE);
+            }
+            Picture::Letter { hides: true } => ("Use its own logo", icons::IMAGE),
+            Picture::Chosen(_) | Picture::Found(_) => ("Remove", icons::CLOSE),
+        };
+        let other = item(other.0, act(Workspace::drop_project_picture), cx).icon(other.1);
+        let choose = pick("Choose a file\u{2026}").icon(icons::FOLDER);
+        MenuItem::submenu("Picture", vec![choose, other]).icon(icons::IMAGE)
     }
 
     /// The menu of the checkout in `folder` of project `id`.

@@ -183,7 +183,7 @@ fn look(path: &Path) -> Result<Kind, Unsafe> {
 }
 
 /// A file [`look`] found, opened again and read ([`open`]). One longer than `max` is refused.
-pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
+pub fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
     let mut bytes = Vec::new();
     match open(path)?.take(max + 1).read_to_end(&mut bytes) {
         Ok(n) if n as u64 <= max => Ok(bytes),

@@ -18,6 +18,7 @@ use crate::server_place::ServerPlace;
 use crate::session::Conversation;
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
+use crate::sidebar::Folds;
 use crate::tree::{Node, all_leaves, normalize_tree};
 use crate::workspace_about;
 use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
@@ -91,8 +92,6 @@ pub struct Checkout {
     /// What it goes by on this device in place of its branch: the name the user gave it
     /// ([`Kept::names`]), else what its agent works on ([`Kept::topics`]).
     pub name: Option<String>,
-    /// Its agent has yet to say what it works on; `name` says that it is new.
-    pub waits: bool,
     /// `None`: detached, or no git.
     pub branch: Option<String>,
     /// The commit checked out.
@@ -205,16 +204,19 @@ pub fn listing_key(folder: &str, windows: bool) -> String {
     path_key(folder, windows)
 }
 
+/// What stands in [`Kept::lists`] for the tabs of no project: no folder has such a name.
+pub const OTHER_TABS: &str = ":other";
+
 /// How this device shows the projects, kept in `ui.projects`, which never syncs. A part that does
 /// not read is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kept {
     /// Project ids, as the user dragged them.
     pub order: Vec<String>,
-    /// The ids of the folded projects.
+    /// The ids of the folded projects, of those with more than one checkout.
     pub folded: Vec<String>,
-    /// The folders of the folded checkouts.
-    pub folded_checkouts: Vec<String>,
+    /// Which checkouts list their panes against the rule, by the [`listing_key`] of their folder.
+    pub lists: Folds<String>,
     /// The names the user gave checkouts, by their folder.
     pub names: Vec<(String, String)>,
     /// What the agents in the worktrees work on, by the worktree's folder.
@@ -222,6 +224,9 @@ pub struct Kept {
     /// The worktrees with saved tabs, each with the folder of the project that git last listed it
     /// for: until git says so again, its tabs are that project's.
     pub hosts: Vec<(String, String)>,
+    /// The pictures the user chose for projects, by their id: a file's name in the data folder, or
+    /// [`JUST_A_LETTER`](crate::project_picture::JUST_A_LETTER).
+    pub pictures: Vec<(String, String)>,
 }
 
 /// What a worktree gets its name from while the user gives it none: the work of the first agent
@@ -300,13 +305,17 @@ impl Kept {
         let topics = kept.and_then(|kept| kept.get("topics")?.as_object()).into_iter().flatten();
         let topics = topics.map(|(folder, topic)| (folder.clone(), Topic::from_json(topic)));
         let hosts = kept.and_then(|kept| kept.get("hosts")?.as_object()).into_iter().flatten();
+        let pictures = kept.and_then(|kept| kept.get("pictures")?.as_object());
+        let pictures = pictures.into_iter().flatten();
         Kept {
             order: list("order"),
             folded: list("folded"),
-            folded_checkouts: list("foldedCheckouts"),
+            // An older version's `foldedCheckouts` is not read: every checkout listed its panes then.
+            lists: Folds { open: list("unfolded"), shut: list("foldedHere") },
             names: names.filter_map(name).collect(),
             topics: topics.collect(),
             hosts: hosts.filter_map(name).collect(),
+            pictures: pictures.filter_map(name).collect(),
         }
     }
 
@@ -319,7 +328,8 @@ impl Kept {
         let mut json = json!({
             "order": self.order,
             "folded": self.folded,
-            "foldedCheckouts": self.folded_checkouts,
+            "unfolded": self.lists.open,
+            "foldedHere": self.lists.shut,
             "names": names,
         });
         if !self.topics.is_empty() {
@@ -329,6 +339,10 @@ impl Kept {
         if !self.hosts.is_empty() {
             let hosts = self.hosts.iter().map(|(at, host)| (at.clone(), host.as_str().into()));
             json["hosts"] = hosts.collect::<Map<String, Value>>().into();
+        }
+        if !self.pictures.is_empty() {
+            let all = self.pictures.iter().map(|(id, file)| (id.clone(), file.as_str().into()));
+            json["pictures"] = all.collect::<Map<String, Value>>().into();
         }
         json
     }
@@ -371,15 +385,37 @@ impl Kept {
         }
     }
 
-    pub fn is_checkout_folded(&self, folder: &str, windows: bool) -> bool {
-        self.folded_checkouts.iter().any(|f| same_path(f, folder, windows))
+    /// Whether the checkout in `folder` lists its panes; `here`: the user is in it.
+    pub fn lists_panes(&self, folder: &str, here: bool, windows: bool) -> bool {
+        self.lists.lists(&listing_key(folder, windows), here)
     }
 
-    pub fn fold_checkout(&mut self, folder: &str, fold: bool, windows: bool) {
-        self.folded_checkouts.retain(|f| !same_path(f, folder, windows));
-        if fold {
-            self.folded_checkouts.push(folder.to_owned());
+    /// Folds the checkout in `folder`, or unfolds it.
+    pub fn turn_checkout(&mut self, folder: &str, here: bool, windows: bool) {
+        self.lists.turn(listing_key(folder, windows), here);
+    }
+
+    /// The folders went elsewhere, to where `moved` says: what is kept by them goes along.
+    pub fn move_folders(&mut self, moved: impl Fn(&str) -> String, windows: bool) {
+        let names = self.names.iter_mut().map(|(folder, _)| folder);
+        for folder in names.chain(self.topics.iter_mut().map(|(folder, _)| folder)) {
+            *folder = moved(folder);
         }
+        for folder in self.lists.open.iter_mut().chain(&mut self.lists.shut) {
+            *folder = listing_key(&moved(folder), windows);
+        }
+    }
+
+    /// The picture the user chose for `project`: under any of its ids, as with [`Self::is_folded`].
+    pub fn picture_of(&self, project: &Project) -> Option<&str> {
+        let its = |(id, _): &&(String, String)| project.entries.contains(id);
+        self.pictures.iter().find(its).map(|(_, file)| &**file)
+    }
+
+    /// `project` has the picture `file`; `None`: the one found in its folder again, or its letter.
+    pub fn set_picture(&mut self, project: &Project, file: Option<String>) {
+        self.pictures.retain(|(id, _)| !project.entries.contains(id));
+        self.pictures.extend(file.map(|file| (project.id.clone(), file)));
     }
 
     pub fn name_of(&self, folder: &str, windows: bool) -> Option<&str> {
@@ -455,8 +491,9 @@ impl Kept {
         self.order = order;
     }
 
-    /// The worktree in `folder` was removed: what it was called goes.
+    /// The worktree in `folder` was removed: what it was called goes, and its fold.
     pub fn forget(&mut self, folder: &str, windows: bool) {
+        self.lists.set(listing_key(folder, windows), false, false);
         self.names.retain(|(f, _)| !same_path(f, folder, windows));
         self.topics.retain(|(f, _)| !same_path(f, folder, windows));
     }
@@ -474,13 +511,22 @@ impl Kept {
                 self.folded.push(id.clone());
             }
         }
+        for (id, file) in was.pictures.iter().filter(|(id, _)| entries.contains(id)) {
+            if !self.pictures.iter().any(|(other, _)| other == id) {
+                self.pictures.push((id.clone(), file.clone()));
+            }
+        }
         let new = |folder: &str, there: Vec<&String>| {
             folders.iter().any(|own| same_path(own, folder, windows))
                 && !there.iter().any(|other| same_path(other, folder, windows))
         };
-        for folder in &was.folded_checkouts {
-            if new(folder, self.folded_checkouts.iter().collect()) {
-                self.folded_checkouts.push(folder.clone());
+        for (to, was) in
+            [(&mut self.lists.open, &was.lists.open), (&mut self.lists.shut, &was.lists.shut)]
+        {
+            for folder in was {
+                if new(folder, to.iter().collect()) {
+                    to.push(folder.clone());
+                }
             }
         }
         for (to, was) in [(&mut self.names, &was.names), (&mut self.hosts, &was.hosts)] {
@@ -504,6 +550,7 @@ impl Kept {
         let there = |id: &String| projects.iter().any(|p| p.entries.contains(id));
         self.order.retain(there);
         self.folded.retain(there);
+        self.pictures.retain(|(id, _)| there(id));
         if answered {
             let away: Vec<ServerPlace> = projects.iter().filter_map(Project::may_be_away).collect();
             let there = |folder: &str| {
@@ -512,7 +559,9 @@ impl Kept {
                 all.any(|c| same_path(&c.folder, folder, windows))
                     || on.is_some_and(|on| away.iter().any(|p| p.profile == on.profile))
             };
-            self.folded_checkouts.retain(|folder| there(folder));
+            let listed = |folder: &String| folder == OTHER_TABS || there(folder);
+            self.lists.open.retain(listed);
+            self.lists.shut.retain(listed);
             self.names.retain(|(folder, _)| there(folder));
             self.topics.retain(|(folder, _)| there(folder));
         }
@@ -702,7 +751,6 @@ pub fn build(look: &Look) -> Vec<Project> {
         let made = topic.branch.is_some() && topic.branch == checkout.branch;
         if checkout.name.is_none() && made && used(&checkout.folder) {
             checkout.name = Some(NEW_WORK.to_owned());
-            checkout.waits = true;
         }
     }
 
@@ -1192,7 +1240,7 @@ mod tests {
         assert!(kept.note_hosts(&all, false));
         kept.set_name(fix, "Header", false);
         kept.topic_mut(fix, false).branch = Some("fix".into());
-        kept.fold_checkout(fix, true, false);
+        kept.turn_checkout(fix, false, false);
         kept.set_name("ssh:p2:/srv/old", "Old", false);
         let before = kept.clone();
         let away = with(&c, &kept, Listing { state: GitState::Folder, ..repo(Vec::new()) });
@@ -1201,11 +1249,27 @@ mod tests {
         // Another server's is gone.
         assert_eq!(kept.names.len(), 1);
         assert_eq!((&kept.topics, &kept.hosts), (&before.topics, &before.hosts));
-        assert!(kept.is_checkout_folded(fix, false));
+        assert!(kept.lists_panes(fix, false, false));
         // A listing without it says that it is gone.
         let gone = with(&workspaces(vec![api]), &kept, repo(rows[..1].to_vec()));
         kept.prune(&gone, true, false);
         assert!(kept.names.is_empty() && kept.topics.is_empty());
+        assert_eq!(kept.lists, Folds::default());
+    }
+
+    /// A project on another folder takes along what is kept by the folders in it.
+    #[test]
+    fn what_is_kept_by_a_folder_goes_along_with_it() {
+        let mut kept = Kept::default();
+        kept.set_name("C:/Code/Shop/fix", "Header", true);
+        kept.topic_mut("D:\\docs", true).fixed = true;
+        kept.turn_checkout("C:\\Code\\Shop\\fix", false, true);
+        kept.turn_checkout("C:\\Code\\Shop", true, true);
+        kept.move_folders(|f| crate::path_links::remap_path(f, "C:\\code\\shop", "D:\\Shop"), true);
+        assert_eq!(kept.name_of("D:\\Shop\\fix", true), Some("Header"));
+        assert!(kept.topic_of("D:\\docs", true).is_some());
+        assert!(kept.lists_panes("D:\\Shop\\Fix", false, true));
+        assert!(!kept.lists_panes("D:/Shop", true, true));
     }
 
     /// Only a trusted repository's own root shows its worktrees.
@@ -1361,7 +1425,11 @@ mod tests {
         let all = built(&c, &listed(vec![("/code/shop", shop())]));
         let mut kept = Kept { order: vec!["shop".into(), "gone".into()], ..Kept::default() };
         kept.fold(&all[0], true);
-        kept.fold_checkout("/code/shop.worktrees/fix", true, false);
+        kept.turn_checkout("/code/shop.worktrees/fix/", false, false);
+        kept.turn_checkout("/code/old", true, false);
+        kept.lists.set(OTHER_TABS.into(), false, true);
+        kept.set_picture(&all[0], Some("shop.png".into()));
+        kept.pictures.push(("gone".into(), "gone.png".into()));
         kept.set_name("/code/shop.worktrees/fix/", " Header ", false);
         kept.set_name("/code/old", "Old", false);
         let ui = |kept: &Kept| config(json!({"ui": {"projects": kept.to_json()}}));
@@ -1369,6 +1437,7 @@ mod tests {
         // The lead went: the fold is the project's still.
         let rest = built(&workspaces(vec![entry("api", "/code/shop")]), &HashMap::new());
         assert!(kept.is_folded(&all[0]) && !kept.is_folded(&rest[0]));
+        assert_eq!([&all[0], &rest[0]].map(|p| kept.picture_of(p)), [Some("shop.png"), None]);
         kept.fold(&all[0], false);
         assert!(kept.folded.is_empty());
         // A folder goes only once git said what there is.
@@ -1376,7 +1445,12 @@ mod tests {
         assert_eq!((kept.order.len(), kept.names.len()), (1, 2));
         kept.prune(&all, true, false);
         assert_eq!(kept.names, [("/code/shop.worktrees/fix/".to_owned(), "Header".to_owned())]);
-        assert!(kept.is_checkout_folded("/code/shop.worktrees/fix", false));
+        let unfolded = vec!["/code/shop.worktrees/fix".to_owned()];
+        assert!(kept.lists_panes("/code/shop.worktrees/fix/", false, false));
+        assert_eq!(kept.lists, Folds { open: unfolded, shut: vec![OTHER_TABS.into()] });
+        assert_eq!(kept.pictures, [("shop".to_owned(), "shop.png".to_owned())]);
+        kept.set_picture(&all[0], None);
+        assert_eq!(kept.picture_of(&all[0]), None);
         let listings = listed(vec![("/code/shop", shop())]);
         let look = Look {
             config: &c,
@@ -1396,6 +1470,9 @@ mod tests {
             Kept { order: vec!["b".into(), "a".into()], ..Kept::default() }
         );
         assert_eq!(Kept::load(&config(json!({"ui": {"projects": "x"}}))), Kept::default());
+        // The folds of a version whose checkouts all listed their panes say nothing now.
+        let old = json!({"ui": {"projects": {"foldedCheckouts": ["/code/shop"]}}});
+        assert_eq!(Kept::load(&config(old)), Kept::default());
     }
 
     #[test]
@@ -1553,10 +1630,11 @@ mod tests {
         let was = Kept {
             order: ["docs", "shop", "api"].map(String::from).into(),
             folded: vec!["shop".into(), "docs".into()],
-            folded_checkouts: vec!["/w/cart".into(), "/w/other".into()],
+            lists: Folds { open: vec!["/w/cart".into(), "/w/other".into()], shut: vec![] },
             names: vec![named("/w/cart", "Cart"), named("/w/other", "Other")],
             topics: vec![("/w/cart".into(), topic("The cart"))],
             hosts: vec![named("/w/cart", "/code/shop")],
+            pictures: vec![named("shop", "shop.png"), named("docs", "docs.png")],
         };
         let mut now = Kept {
             order: ["docs", "api"].map(String::from).into(),
@@ -1566,8 +1644,9 @@ mod tests {
         now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
         let want = Kept {
             folded: vec!["shop".into()],
-            folded_checkouts: vec!["/w/cart".into()],
+            lists: Folds { open: vec!["/w/cart".into()], shut: vec![] },
             names: vec![named("/w/other", "New name"), named("/w/cart", "Cart")],
+            pictures: vec![named("shop", "shop.png")],
             ..was.clone()
         };
         assert_eq!(now, want);

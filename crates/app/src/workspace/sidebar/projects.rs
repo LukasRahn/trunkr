@@ -1,19 +1,22 @@
-//! The projects' rows. One with a single checkout is that checkout's row too, its panes right below
-//! it; with more, it is a heading and every checkout has a row, the project's own folder first. A
-//! line runs from such a project down to its last checkout, each a node on it, as branches on their
-//! trunk; the node of the one the user is in is the list's only accent colour.
+//! The projects, a box for each: its row with its picture, and below that, moved in, its checkouts, the
+//! project's own folder first. One with a single checkout is that checkout's row too. A checkout lists
+//! its panes and its closed saved tabs while the user is in it or has unfolded it; else its panes are
+//! the chips at the end of its row.
 
 use std::collections::HashMap;
 
 use gpui::Div;
+use trunkr_core::project_picture;
 use trunkr_core::projects::{
     Checkout, Project, Saved, Trouble, branch_name, checkout_name, shown_checkouts,
 };
 use trunkr_core::sftp::visible_name;
+use trunkr_core::sidebar::NAME_MIN;
 use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
+use super::chips::{BEFORE, Chips, text_width};
 use super::*;
-use crate::workspace::projects::{Pending, There, on_disk};
+use crate::workspace::projects::{Pending, Picture, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
 /// What a row says while another step on the same server holds up its own; its tooltip says which.
@@ -63,34 +66,31 @@ impl Workspace {
         div().flex_none().px(px(LIST_PAD)).child(heading)
     }
 
-    /// The projects, without the hidden ones.
+    /// The projects, without the hidden ones, in a box each.
     pub(super) fn project_rows(
         &self,
         tabs: &[Vec<PaneId>],
         rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
+        let mut boxes = Vec::new();
         if self.projects.built.is_empty() && self.projects.pending.is_empty() {
-            rows.push(self.no_projects(&rail.t, cx).into_any_element());
+            boxes.push(self.no_projects(&rail.t, cx).into_any_element());
         }
         let open = self.open_panes_by_checkout(tabs);
-        for (at, _) in self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden) {
-            let gap = if rows.is_empty() { 0.0 } else { BETWEEN };
-            self.push_project(at, gap, &open, &mut rows, rail, cx);
-        }
+        let shown = self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden);
+        boxes.extend(shown.map(|(at, _)| self.project_box(at, &open, rail, cx)));
         // Those of a project are among its rows, as long as it has some.
         let listed = |pending: &&Pending| {
             let mut shown = self.projects.built.iter().filter(|p| !p.hidden);
             shown.any(|p| pending.is_of(p))
         };
-        let pending = self.projects.pending.iter().filter(|pending| !listed(pending));
-        for pending in pending {
-            let gap = if rows.is_empty() { 0.0 } else { BETWEEN };
-            let row = self.pending_row(pending, Place::Project, rail, cx);
-            rows.push(div().flex_none().mt(px(gap)).child(row).into_any_element());
+        let of_box = rail.in_a_box();
+        for pending in self.projects.pending.iter().filter(|pending| !listed(pending)) {
+            let row = self.pending_row(pending, Place::Project, &of_box, cx);
+            boxes.push(boxed(&of_box, false, vec![row]).into_any_element());
         }
-        rows
+        boxes
     }
 
     /// What git makes, until it is there; failed, a click opens its dialog again.
@@ -130,9 +130,8 @@ impl Workspace {
         tip.extend(waits.map(Said::always));
         let glyph = |glyph| icon(glyph, tokens::ICON).text_color(hsla(t.text_faint));
         let mark = match place {
-            Place::Project => glyph(icons::FOLDER).into_any_element(),
-            Place::Beside => glyph(icons::BRANCH).into_any_element(),
-            Place::Node { .. } => node(false, t).into_any_element(),
+            Place::Project => tile(glyph(icons::FOLDER)).into_any_element(),
+            Place::Worktree => glyph(icons::BRANCH).into_any_element(),
         };
         let label = |_| {
             let label = name(title.clone(), &cut, false, t).text_color(hsla(t.text_dim));
@@ -142,7 +141,8 @@ impl Workspace {
         let body = body(label, false, Some(says.into_any_element()), Some(more), None);
         let row_key = id("pending");
         let lit = self.has_row_menu(&row_key, cx);
-        let row = place_ground(row(id("pending"), place.inset(rail), None, t), place, None, t)
+        let row = row_in(id("pending"), place.inset(), None, rail)
+            .h(px(place.height()))
             .when(lit, |d| d.bg(hsla(hover_on(None, t))))
             .debug_selector(move || format!("pending-{key}"))
             .when(failed, |d| {
@@ -158,7 +158,7 @@ impl Workspace {
                     this.open_row_menu(row_key.clone(), e.position, items, window, cx);
                 }),
             )
-            .children(self.keyed(RowIs::Pending(key), None, place.inset(rail), rail))
+            .children(self.keyed(RowIs::Pending(key), None, place.inset(), rail))
             .child(mark)
             .child(body);
         rail.tip(id("pending-tip"), tip, row).into_any_element()
@@ -208,19 +208,16 @@ impl Workspace {
         // No icon to turn into the chevron: it is there without the pointer.
         let chevron = icon(if folded { icons::RIGHT } else { icons::CHEVRON }, 14.0)
             .text_color(hsla(t.text_faint));
-        let heading = row("hidden-projects", Inset::TOP, None, t)
+        let heading = row("hidden-projects", None, t)
             .debug_selector(|| "hidden-projects".into())
-            .h(px(tokens::SIDE_HEAD_H))
-            .mt(px(BETWEEN))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
             .cursor_pointer()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.sidebar.hidden_open = !this.sidebar.hidden_open;
-                cx.notify();
+                this.fold_row(&RowIs::Hidden, cx);
             }))
             .children(self.keyed(RowIs::Hidden, Some(folded), Inset::TOP, rail))
-            .child(twisty("hidden-fold".into(), folded, chevron, t))
+            .child(twisty("hidden-fold".into(), tokens::ICON, folded, chevron, t))
             .child(body(
                 |_| name(title.clone(), &Cut::default(), false, t),
                 false,
@@ -230,10 +227,7 @@ impl Workspace {
             ));
         let mut rows = vec![heading.into_any_element()];
         if !folded {
-            for at in hidden {
-                let gap = if rows.len() > 1 { BETWEEN } else { 0.0 };
-                self.push_project(at, gap, &open, &mut rows, rail, cx);
-            }
+            rows.extend(hidden.into_iter().map(|at| self.project_box(at, &open, rail, cx)));
         }
         rows
     }
@@ -262,44 +256,83 @@ impl Workspace {
         shown.chain(hidden).flat_map(rows).collect()
     }
 
-    /// Project `at`'s row, `gap` px below what is above it, and, unfolded, what is in it.
-    fn push_project(
+    /// Whether the checkout in `folder` lists what is in it; `here`: the user is in it.
+    fn lists_panes(&self, folder: &str, here: bool, panes: &[PaneId]) -> bool {
+        self.projects.kept.lists_panes(folder, here, cfg!(windows)) || self.names_one_of(panes)
+    }
+
+    /// Project `at`: its row and, unfolded, what is in it. A project let go on it goes to its place.
+    fn project_box(
         &self,
         at: usize,
-        gap: f32,
         open: &Open,
-        rows: &mut Vec<AnyElement>,
         rail: &Rail,
         cx: &mut Context<Self>,
-    ) {
+    ) -> AnyElement {
+        let project = &self.projects.built[at];
+        let here = self.chosen_spot().is_some_and(|spot| spot.0 == at);
+        let rail = &rail.in_a_box();
+        let rows = if project.checkouts.len() == 1 {
+            self.project_alone(at, open, rail, cx)
+        } else {
+            self.project_with_worktrees(at, open, rail, cx)
+        };
+        let (id, onto) = (project.id.clone(), project.id.clone());
+        let ring = hsla(rail.t.ring());
+        boxed(rail, here, rows)
+            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
+                this.move_project(&dragged.id, &onto, cx)
+            }))
+            .drag_over::<DraggedProject>(
+                move |s, drag, _, _| {
+                    if drag.id == id { s } else { s.border_color(ring) }
+                },
+            )
+            .into_any_element()
+    }
+
+    /// The rows of project `at`, which has a single checkout: they share the first.
+    fn project_alone(
+        &self,
+        at: usize,
+        open: &Open,
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let project = &self.projects.built[at];
+        let chosen = self.chosen_spot() == Some((at, 0));
+        let panes = panes_in(open, (at, 0));
+        let lists = self.lists_panes(&project.checkouts[0].folder, chosen, panes);
+        let saved = !self.closed_tabs(project, 0, !panes.is_empty()).is_empty();
+        let line = Line {
+            place: Place::Project,
+            folds: (saved || !panes.is_empty()).then_some(!lists),
+            chosen,
+            // The row of the active pane is the one to bring into view, while it is listed.
+            probed: chosen && !(lists && self.lists_active(panes)),
+            panes: if lists { &[] } else { panes },
+        };
+        let mut rows = vec![self.project_row(at, line, rail, cx)];
+        if lists {
+            self.push_checkout(project, 0, panes, &mut rows, rail, cx);
+        }
+        self.push_pending(project, &mut rows, rail, cx);
+        rows
+    }
+
+    /// The rows of project `at` and of its checkouts.
+    fn project_with_worktrees(
+        &self,
+        at: usize,
+        open: &Open,
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let project = &self.projects.built[at];
         let chosen = self.chosen_spot().filter(|spot| spot.0 == at).map(|spot| spot.1);
-        let folded = self.projects.kept.is_folded(project);
-        let panes_in = |c: usize| open.get(&(at, c)).map(Vec::as_slice).unwrap_or_default();
-        let pending = self.projects.pending.iter().filter(|p| !project.hidden && p.is_of(project));
-        let pending: Vec<&Pending> = pending.collect();
-        let mut push = |row: Tip| rows.push(row.mt(px(gap)).into_any_element());
-        if project.checkouts.len() == 1 {
-            let mut below = Vec::new();
-            self.push_checkout(project, 0, panes_in(0), rail.in_by(1), &mut below, rail, cx);
-            let pending = pending.into_iter();
-            below.extend(pending.map(|p| self.pending_row(p, Place::Beside, rail, cx)));
-            // The row of the active pane is the one to bring into view, while it is listed.
-            let probed = chosen.is_some() && (folded || !self.lists_active(panes_in(0)));
-            let line = Line {
-                place: Place::Project,
-                folds: (!below.is_empty()).then_some(folded),
-                chosen: chosen.is_some(),
-                probed,
-                panes: if folded { panes_in(0) } else { &[] },
-            };
-            push(self.project_row(at, false, line, rail, cx));
-            if !folded {
-                rows.append(&mut below);
-            }
-            return;
-        }
-        let all: Vec<PaneId> = (0..project.checkouts.len()).flat_map(panes_in).copied().collect();
+        let all: Vec<PaneId> =
+            (0..project.checkouts.len()).flat_map(|c| panes_in(open, (at, c))).copied().collect();
+        let folded = self.projects.kept.is_folded(project) && !self.names_one_of(&all);
         let line = Line {
             place: Place::Project,
             folds: Some(folded),
@@ -307,51 +340,61 @@ impl Workspace {
             probed: folded && chosen.is_some(),
             panes: if folded { &all } else { &[] },
         };
-        push(self.project_row(at, !folded, line, rail, cx));
+        let mut rows = vec![self.project_row(at, line, rail, cx)];
         if folded {
-            return;
+            return rows;
         }
         let (shown, more) = self.shown_in(at, open);
-        let nodes = shown.len() + pending.len();
-        for (n, c) in shown.into_iter().enumerate() {
-            let checkout = &project.checkouts[c];
-            let folded = self.projects.kept.is_checkout_folded(&checkout.folder, cfg!(windows));
-            let last = n + 1 == nodes;
-            let mut below = Vec::new();
-            let inset = rail.in_by(2).by_trunk(!last);
-            self.push_checkout(project, c, panes_in(c), inset, &mut below, rail, cx);
+        for c in shown {
+            let panes = panes_in(open, (at, c));
+            let lists = self.lists_panes(&project.checkouts[c].folder, chosen == Some(c), panes);
+            let saved = !self.closed_tabs(project, c, !panes.is_empty()).is_empty();
             let line = Line {
-                place: Place::Node { last },
-                folds: (!below.is_empty()).then_some(folded),
+                place: Place::Worktree,
+                folds: (saved || !panes.is_empty()).then_some(!lists),
                 chosen: chosen == Some(c),
-                probed: chosen == Some(c) && (folded || !self.lists_active(panes_in(c))),
-                // One whose agent has yet to say what it does shows that it is at work.
-                panes: if folded || checkout.waits { panes_in(c) } else { &[] },
+                probed: chosen == Some(c) && !(lists && self.lists_active(panes)),
+                panes: if lists { &[] } else { panes },
             };
             rows.push(self.checkout_row((at, c), line, rail, cx));
-            if !folded {
-                rows.append(&mut below);
+            if lists {
+                self.push_checkout(project, c, panes, &mut rows, rail, cx);
             }
         }
-        let count = pending.len();
-        for (n, pending) in pending.into_iter().enumerate() {
-            let place = Place::Node { last: n + 1 == count };
-            rows.push(self.pending_row(pending, place, rail, cx));
-        }
+        self.push_pending(project, &mut rows, rail, cx);
         if more > 0 {
             let t = &rail.t;
             let id = project.id.clone();
-            let more = row(SharedString::from(format!("more-{id}")), rail.in_by(1), None, t)
+            // Under the names, without an icon.
+            let inset = Inset { left: NAME_AT, ..Inset::WORKTREE };
+            let more = row_in(SharedString::from(format!("more-{id}")), inset, None, rail)
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("more-{id}")
+                })
                 .cursor_pointer()
                 .text_color(hsla(t.text_faint))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.projects.all_shown.insert(id.clone());
                     cx.notify();
                 }))
-                .children(self.keyed(RowIs::More(project.id.clone()), None, rail.in_by(1), rail))
+                .children(self.keyed(RowIs::More(project.id.clone()), None, inset, rail))
                 .child(name(format!("{more} more").into(), &Cut::default(), false, t));
             rows.push(more.into_any_element());
         }
+        rows
+    }
+
+    /// What git is making for `project`.
+    fn push_pending(
+        &self,
+        project: &Project,
+        rows: &mut Vec<AnyElement>,
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) {
+        let its = self.projects.pending.iter().filter(|p| !project.hidden && p.is_of(project));
+        rows.extend(its.map(|pending| self.pending_row(pending, Place::Worktree, rail, cx)));
     }
 
     /// Whether the row of the active pane is among those of `panes`.
@@ -360,23 +403,18 @@ impl Workspace {
     }
 
     /// What is in checkout `c`: the rows of its open panes, then its closed saved tabs.
-    #[allow(clippy::too_many_arguments)]
     fn push_checkout(
         &self,
         project: &Project,
         c: usize,
         panes: &[PaneId],
-        inset: Inset,
         rows: &mut Vec<AnyElement>,
         rail: &Rail,
         cx: &mut Context<Self>,
     ) {
-        for &id in panes {
-            rows.push(self.pane_row(id, inset, rail, cx));
-        }
-        for saved in self.closed_tabs(project, c, !panes.is_empty()) {
-            rows.push(self.saved_row(saved, inset, rail, cx));
-        }
+        rows.extend(panes.iter().map(|&id| self.pane_row(id, Inset::PANE, rail, cx)));
+        let saved = self.closed_tabs(project, c, !panes.is_empty());
+        rows.extend(saved.into_iter().map(|saved| self.saved_row(saved, rail, cx)));
     }
 
     /// The saved tabs of checkout `c` that have a row: the closed ones. Not the plain terminal a
@@ -398,40 +436,20 @@ impl Workspace {
         }
     }
 
-    /// Project `at`'s row; `stem`: its trunk begins below its icon.
+    /// Project `at`'s row.
     fn project_row(
         &self,
         at: usize,
-        stem: bool,
         line: Line,
         rail: &Rail,
         cx: &mut Context<Self>,
-    ) -> Tip {
+    ) -> AnyElement {
         let t = &rail.t;
         let project = &self.projects.built[at];
         let alone = project.checkouts.len() == 1;
         let own = &project.checkouts[0];
         let title = SharedString::from(visible_name(&project.name));
         let id = project.id.clone();
-        let here = line.chosen && self.page.is_none();
-        let glyph = icon(icons::FOLDER, tokens::ICON).text_color(hsla(if here {
-            t.accent
-        } else {
-            t.text_dim
-        }));
-        let slot = match line.folds {
-            Some(folded) => {
-                let id = id.clone();
-                twisty(format!("fold-{id}"), folded, glyph, t)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        // Folding must not also choose the row.
-                        cx.stop_propagation();
-                        this.fold_project(&id, cx);
-                    }))
-                    .into_any_element()
-            }
-            None => glyph.into_any_element(),
-        };
         // A heading's checkouts say it themselves, but not that their server is unknown.
         let trouble = self.trouble((at, 0));
         let trouble = trouble.filter(|trouble| alone || *trouble == Trouble::NoServer);
@@ -443,7 +461,7 @@ impl Workspace {
         let text =
             there.map(|there| there.says(live)).or(branch.map(|branch| visible_name(&branch)));
         let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
-        let end = End { trouble, text, cut: Cut::default() };
+        let end = End { trouble, text, server: there.is_some(), cut: Cut::default() };
         let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
@@ -457,24 +475,40 @@ impl Workspace {
         }
         tip.extend(self.listing_error(project).map(visible_name).map(Said::always));
         let menu = RowMenu::Project(id.clone());
-        let (drag, onto) = (DraggedProject { id: id.clone(), title: title.clone() }, id.clone());
-        let hover = hover_on(self.place_fill(&line, t, cx), t);
-        let label = |folded| heads(name(title.clone(), &cut, folded, t));
-        let row = self
-            .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), rail, cx)
-            .when(stem, |d| d.child(trunk(STEM, tokens::SIDE_HEAD_H, None, t)))
+        let drag = DraggedProject { id: id.clone(), title: title.clone() };
+        // Its chips say that something is folded; a heading's worktrees are gone without a word.
+        let hides = !alone && line.folds == Some(true);
+        let label = Label {
+            icon: self.project_picture(project).into_any_element(),
+            width: text_width(&title, HEAD_FONT, FontWeight::SEMIBOLD, cx)
+                + if hides { BEHIND_NAME + CHEVRON } else { 0.0 },
+            draw: Box::new({
+                let t = *t;
+                move |rest| heads(name(title.clone(), &cut, hides && rest, &t))
+            }),
+        };
+        self.place_row((at, 0), label, menu, tip, end, &line, rail, cx)
             .on_drag(drag, |project, grab, _, cx| trunkr_ui::drag_chip(project.clone(), grab, cx))
-            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
-                this.move_project(&dragged.id, &onto, cx)
-            }))
-            .drag_over::<DraggedProject>(
-                move |s, drag, _, _| {
-                    if drag.id == id { s } else { s.bg(hsla(hover)) }
-                },
-            )
-            .child(slot)
-            .children(self.row_body((at, 0), label, menu, end, &line, rail, cx));
-        rail.tip(SharedString::from(format!("project-tip-{}", project.id)), tip, row)
+            .into_any_element()
+    }
+
+    /// What `project` goes by: the picture chosen for it, its logo, or the first letter of its name.
+    fn project_picture(&self, project: &Project) -> Div {
+        match self.picture_of(project) {
+            Picture::Chosen(picture) | Picture::Found(picture) => {
+                let picture = gpui::img(gpui::ImageSource::Render(picture));
+                let corner = trunkr_ui::rpx(tokens::RADIUS_XS);
+                tile(picture.size_full().rounded(corner)).debug_selector(|| "picture".into())
+            }
+            Picture::Letter { .. } => {
+                let (ground, letter) = project_picture::tile(&project.name);
+                tile(letter)
+                    .bg(hsla(ground))
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::white())
+            }
+        }
     }
 
     fn checkout_row(
@@ -487,24 +521,12 @@ impl Workspace {
         let t = &rail.t;
         let project = &self.projects.built[spot.0];
         let checkout = &project.checkouts[spot.1];
-        let key = format!("{}-{}", project.id, checkout.folder);
         // That its server is unknown the project's own row says.
         let trouble = self.trouble(spot).filter(|trouble| *trouble != Trouble::NoServer);
         // The own folder of an untrusted repository has no branch to go by.
         let title = checkout_name(checkout, false).unwrap_or_else(|| project.name.clone());
         let title = SharedString::from(visible_name(&title));
-        let folder = checkout.folder.clone();
         let here = line.chosen && self.page.is_none();
-        let node = node(here, t);
-        let slot = match line.folds {
-            Some(folded) => twisty(format!("fold-{key}"), folded, node, t)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.fold_checkout(&folder, cx);
-                }))
-                .into_any_element(),
-            None => node.into_any_element(),
-        };
         let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&checkout.folder, trouble, spot));
@@ -518,51 +540,104 @@ impl Workspace {
             Some(says) => (None, Some(says.into())),
             None => (trouble, self.distance(spot)),
         };
-        let end = End { trouble, text, cut: Cut::default() };
+        let end = End { trouble, text, server: false, cut: Cut::default() };
         let live = project.server().is_some_and(|at| self.is_live_on(&at.profile));
         let old = !live && self.projects.is_old(project);
         let faint = self.trouble(spot) == Some(Trouble::Gone) || old;
-        let label = |folded| {
-            let label = name(title.clone(), &cut, folded, t);
-            if here { label.font_weight(FontWeight::SEMIBOLD) } else { label }
+        let weight = if here { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+        let glyph = if here { t.text_dim } else { t.text_faint };
+        let label = Label {
+            icon: icon(icons::BRANCH, tokens::ICON).text_color(hsla(glyph)).into_any_element(),
+            width: text_width(&title, tokens::UI_FONT_MD, weight, cx),
+            draw: Box::new({
+                let t = *t;
+                move |_| name(title.clone(), &cut, false, &t).font_weight(weight)
+            }),
         };
-        let row = self
-            .place_row(format!("checkout-{key}"), spot, &line, menu.clone(), rail, cx)
+        self.place_row(spot, label, menu, tip, end, &line, rail, cx)
             .when(faint, |d| d.text_color(hsla(t.text_faint)))
-            .child(slot)
-            .children(self.row_body(spot, label, menu, end, &line, rail, cx));
-        rail.tip(SharedString::from(format!("checkout-tip-{key}")), tip, row).into_any_element()
+            .into_any_element()
     }
 
-    /// The row of a checkout before what stands in it: a click chooses it. While it is the chosen
-    /// one, with no page over it, and the active pane has no row of its own, it is the one that is
-    /// filled.
+    /// The row of a project or a checkout: a click chooses it. While it is the chosen one, with no page
+    /// over it, and the active pane has no row of its own, it is the one that is filled.
+    ///
+    /// Its icon folds what is under it; what `tip` says is for all of it but its end, where the
+    /// chips of its panes are, and a word that can be clicked: that stays while the pointer is on its
+    /// way there.
+    #[allow(clippy::too_many_arguments)]
     fn place_row(
         &self,
-        key: String,
         spot: (usize, usize),
-        line: &Line,
+        label: Label,
         menu: RowMenu,
+        tip: Vec<Said>,
+        end: End,
+        line: &Line,
         rail: &Rail,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = &rail.t;
-        let fill = self.place_fill(line, t, cx);
+        let key = match &menu {
+            RowMenu::Project(id) => id.clone(),
+            RowMenu::Checkout(id, folder) => format!("{id}-{folder}"),
+        };
+        let is = RowIs::Place(menu.clone());
+        let (inset, wide) = (line.place.inset(), line.place.icon());
+        let filled = line.probed && self.page.is_none();
+        let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
+        let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
+        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
+        let word = act.map(|act| self.trouble_word(spot, act, &key, t, cx));
+        let taken = act.map_or(0.0, |act| {
+            let word = text_width(act.text(), tokens::UI_FONT_SM, FontWeight::NORMAL, cx);
+            word + 2.0 * AROUND_WORD
+        });
+        // What is behind the icon, less what the name keeps of it.
+        let room = rail.room(inset) - wide - GAP - AROUND_WORD - taken;
+        let keeps = label.width.min(NAME_MIN);
+        let chips = self.row_chips(&is, line.panes, room - keeps, ground, rail, cx);
+        let (chips, width) = chips.map_or((None, 0.0), |Chips { row, width }| (Some(row), width));
+        let slot = match line.folds {
+            Some(folded) => twisty(format!("fold-{key}"), wide, folded, label.icon, t)
+                .on_click(cx.listener({
+                    let is = is.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        // Folding must not also choose the row.
+                        cx.stop_propagation();
+                        this.fold_row(&is, cx);
+                    }
+                }))
+                .into_any_element(),
+            None => label.icon,
+        };
+        let buttons = self.place_buttons(spot, &menu, &key, room - width, act.is_some(), rail, cx);
+        let left = room - width;
+        let most = (left - label.width).min(left * MOST_SAID);
+        let says = self.end_says(&end, act.is_some(), most, t, cx);
+        let left = div().flex().items_center().gap(px(GAP)).size_full().child(slot).child(body(
+            label.draw,
+            true,
+            says,
+            Some(buttons),
+            None,
+        ));
+        let selector = SharedString::from(match line.place {
+            Place::Project => format!("project-{key}"),
+            Place::Worktree => format!("checkout-{key}"),
+        });
+        let left = rail.tip(SharedString::from(format!("{selector}-tip")), tip, left);
         let place = self.place_at(spot);
-        let key = SharedString::from(key);
-        let lit = self.has_row_menu(&key, cx);
-        let of_menu = key.clone();
-        place_ground(row(key.clone(), line.place.inset(rail), fill, t), line.place, fill, t)
-            .debug_selector(move || key.to_string())
+        let lit = self.has_row_menu(&selector, cx);
+        let of_menu = selector.clone();
+        row_in(selector.clone(), inset, fill, rail)
+            .debug_selector(move || selector.to_string())
+            .h(px(line.place.height()))
+            .gap(px(0.0))
             .when(lit, |d| d.bg(hsla(hover_on(fill, t))))
             .cursor_pointer()
             .when(line.probed, |d| d.child(onboarding::probe(&self.sidebar.active_row)))
-            .children(self.keyed(
-                RowIs::Place(menu.clone()),
-                line.folds,
-                line.place.depth(rail),
-                rail,
-            ))
+            .children(self.keyed(is, line.folds, inset, rail))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(place) = place.clone() {
                     this.choose(place, window, cx);
@@ -576,86 +651,107 @@ impl Workspace {
                     this.open_row_menu(of_menu.clone(), e.position, items, window, cx);
                 }),
             )
+            .child(left.flex_1().min_w(px(0.0)).h_full())
+            .children(word)
+            .children(chips)
     }
 
-    fn place_fill(&self, line: &Line, t: &ChromeTheme, cx: &App) -> Option<Rgba> {
-        (line.probed && self.page.is_none()).then(|| tab_fill(true, t, cx)).flatten()
-    }
-
-    /// What stands behind the icon of a checkout's row ([`body`]): its name by `label`, the state of
-    /// the panes folded in it, and its branch, how far it is from its upstream, or what is up with
-    /// it. A word that can be clicked stands apart: it stays while the pointer is on its way there.
+    /// What a place's row has under the pointer: ＋ where there is `room` for it beside the name, and
+    /// "…", which has it too.
     #[allow(clippy::too_many_arguments)]
-    fn row_body(
+    fn place_buttons(
         &self,
         spot: (usize, usize),
-        label: impl Fn(bool) -> Div,
-        menu: RowMenu,
-        end: End,
-        line: &Line,
+        menu: &RowMenu,
+        key: &str,
+        room: f32,
+        has_word: bool,
         rail: &Rail,
         cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    ) -> Div {
         let t = &rail.t;
-        let key = match &menu {
-            RowMenu::Project(id) => id.clone(),
-            RowMenu::Checkout(id, folder) => format!("{id}-{folder}"),
-        };
         let id = |what: &str| SharedString::from(format!("{what}-{key}"));
         let place = self.place_at(spot);
-        let plus = row_button(id("new-tab"), icons::PLUS, t)
-            .debug_selector({
-                let id = id("new-tab");
-                move || id.to_string()
-            })
-            .child(menu_anchor(Align::Left))
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                if let Some(place) = place.clone() {
-                    let items = this.new_tab_items(Some(place), cx);
-                    open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
-                }
-            }));
+        // Nothing can start in a folder that is not there; and a name needs its room beside a word.
+        let away = self.trouble(spot).is_some_and(Trouble::has_no_folder);
+        let plus = !away && !has_word && room - 2.0 * BUTTON >= NAME_MIN / 2.0;
+        let plus = plus.then(|| {
+            let selector = id("new-tab");
+            let plus = row_button(id("new-tab"), icons::PLUS, t)
+                .debug_selector(move || selector.to_string())
+                .child(menu_anchor(Align::Left))
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(place) = place.clone() {
+                        let items = this.new_tab_items(Some(place), cx);
+                        open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
+                    }
+                }));
+            rail.hint(id("new-tab-tip"), "New tab", plus)
+        });
+        let (selector, menu) = (id("row-menu"), menu.clone());
         let more = row_button(id("row-menu"), icons::MORE, t)
-            .debug_selector({
-                let id = id("row-menu");
-                move || id.to_string()
-            })
+            .debug_selector(move || selector.to_string())
             .child(menu_anchor(Align::Left))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let items = this.place_menu(&menu, cx);
                 open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
-        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
-        // Nothing can start in a folder that is not there; and a name needs its room beside a word.
-        let away = self.trouble(spot).is_some_and(Trouble::has_no_folder);
-        let plus = (!away && act.is_none()).then(|| rail.hint(id("new-tab-tip"), "New tab", plus));
         let more = rail.hint(id("row-menu-tip"), "More", more);
-        let buttons = div().flex().gap(px(2.0)).children(plus).child(more);
-        let fill = self.place_fill(line, t, cx);
-        let mark = self.rolled_up(line.panes, fill.unwrap_or(t.bg), t, cx);
-        let mark = mark
-            .map(|mark| div().debug_selector(|| "row-mark".into()).child(mark).into_any_element());
-        let folded = line.folds == Some(true);
-        let says = |text: SharedString| {
-            end.cut.text(text).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_faint))
-        };
-        let Some(act) = act else {
-            let trouble = end.trouble.map(|trouble| trouble.text().into());
-            let text = trouble.or_else(|| end.text.clone());
-            let text = text.map(|text| says(text).into_any_element());
-            return vec![body(label, folded, text, Some(buttons), mark)];
-        };
+        div().flex().gap(px(2.0)).children(plus).child(more)
+    }
+
+    /// What a place's row says at its end in `room` px beside its name: what is up with it, its
+    /// branch, how far that is from its upstream, or its server, whose icon says it where the name of
+    /// that has no room. What is longer than its room is cut, or left to the tooltip.
+    fn end_says(
+        &self,
+        end: &End,
+        has_word: bool,
+        room: f32,
+        t: &ChromeTheme,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let trouble = end.trouble.filter(|_| !has_word).map(|trouble| trouble.text().into());
+        let text: SharedString = trouble.or_else(|| end.text.clone())?;
+        let small = tokens::UI_FONT_SM;
+        let width = text_width(&text, small, FontWeight::NORMAL, cx);
+        let says = end.cut.text(text).text_size(px(small)).text_color(hsla(t.text_faint));
+        if !end.server {
+            // Any wider, it would go to a line of its own, which nobody sees. The buttons of a row
+            // under the pointer stand in its place, so it is noted here that the tooltip says it.
+            let room = room - tokens::SPACE_MD;
+            end.cut.note(room < width);
+            let shows = room >= width.min(LEAST_WORD);
+            return shows.then(|| says.max_w(px(room)).into_any_element());
+        }
+        let glyph = icon(icons::SERVER, 13.0).flex_none().text_color(hsla(t.text_faint));
+        let fits = room >= width.min(NAME_MIN) + 13.0 + BEFORE + tokens::SPACE_SM;
+        if !fits {
+            // Its name is in the tooltip then.
+            end.cut.note(true);
+        }
+        let row = div().flex().items_center().min_w(px(0.0)).gap(px(BEFORE)).child(glyph);
+        Some(row.children(fits.then_some(says)).into_any_element())
+    }
+
+    /// The word at the end of a row that says what is up there and does something about it.
+    fn trouble_word(
+        &self,
+        spot: (usize, usize),
+        act: Trouble,
+        key: &str,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let project = self.projects.built[spot.0].id.clone();
+        let id = SharedString::from(format!("trouble-{key}"));
         let word = div()
-            .id(id("trouble"))
-            .debug_selector({
-                let id = id("trouble");
-                move || id.to_string()
-            })
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
             .flex_none()
-            .px(px(PAD - END))
+            .px(px(AROUND_WORD))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
@@ -669,8 +765,7 @@ impl Workspace {
                 }
             }))
             .child(act.text());
-        let word = div().flex_none().h_full().flex().items_center().child(word);
-        vec![body(label, folded, None, Some(buttons), mark), word]
+        div().flex_none().h_full().flex().items_center().child(word)
     }
 
     /// How far checkout `spot` is ahead of its upstream and behind it, while a pane is open there:
@@ -707,13 +802,7 @@ impl Workspace {
     }
 
     /// A closed saved tab: a click opens it.
-    fn saved_row(
-        &self,
-        saved: &Saved,
-        inset: Inset,
-        rail: &Rail,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn saved_row(&self, saved: &Saved, rail: &Rail, cx: &mut Context<Self>) -> AnyElement {
         let t = &rail.t;
         let cut = Cut::default();
         let title = SharedString::from(visible_name(&saved.name));
@@ -724,7 +813,8 @@ impl Workspace {
         let key = SharedString::from(format!("saved-{}", saved.id));
         let (lit, of_menu) = (self.has_row_menu(&key, cx), key.clone());
         let (open, menu) = (saved.id.clone(), saved.id.clone());
-        let row = row(key.clone(), inset, None, t)
+        let row = row_in(key.clone(), Inset::PANE, None, rail)
+            .h(px(PANE_H))
             .debug_selector({
                 let key = key.clone();
                 move || key.to_string()
@@ -743,7 +833,7 @@ impl Workspace {
                     this.open_row_menu(of_menu.clone(), e.position, items, window, cx);
                 }),
             )
-            .children(self.keyed(RowIs::Saved(saved.id.clone()), None, inset, rail))
+            .children(self.keyed(RowIs::Saved(saved.id.clone()), None, Inset::PANE, rail))
             .child(icon(icons::SAVED, tokens::ICON).text_color(hsla(t.text_faint)))
             .child(name(title.clone(), &cut, false, t));
         let tip = vec![Said::cut(title, &cut), Said::always(format!("Saved tab \u{b7} {panes}"))];
@@ -751,32 +841,38 @@ impl Workspace {
     }
 }
 
-/// Where the row of a project, a checkout or one git is making stands.
+/// The panes open in the checkout at `spot`.
+fn panes_in(open: &Open, spot: (usize, usize)) -> &[PaneId] {
+    open.get(&spot).map(Vec::as_slice).unwrap_or_default()
+}
+
+/// Whether a row is that of a project or of a checkout.
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
     Project,
-    /// Among the panes of a project that has no other checkout yet.
-    Beside,
-    /// On its project's trunk, which ends at the `last` one.
-    Node {
-        last: bool,
-    },
+    Worktree,
 }
 
 impl Place {
-    fn inset(self, rail: &Rail) -> Inset {
+    fn inset(self) -> Inset {
         match self {
-            Place::Beside => rail.in_by(1),
-            Place::Project | Place::Node { .. } => Inset::TOP,
+            Place::Project => Inset::PROJECT,
+            Place::Worktree => Inset::WORKTREE,
         }
     }
 
-    /// How far in it is for the keys: a worktree's row is in its project, though it begins where
-    /// that one does.
-    fn depth(self, rail: &Rail) -> Inset {
+    fn height(self) -> f32 {
         match self {
-            Place::Node { .. } => rail.in_by(1),
-            place => place.inset(rail),
+            Place::Project => HEAD_H,
+            Place::Worktree => tokens::SIDE_ROW_H,
+        }
+    }
+
+    /// How wide its icon is.
+    fn icon(self) -> f32 {
+        match self {
+            Place::Project => TILE,
+            Place::Worktree => tokens::ICON,
         }
     }
 }
@@ -793,58 +889,31 @@ struct Line<'a> {
     panes: &'a [PaneId],
 }
 
-/// What a row's end says, and whether that was cut.
+/// What stands for a project or a checkout.
+struct Label {
+    icon: AnyElement,
+    /// How wide its name is.
+    width: f32,
+    /// The name; whether at rest, or beside the buttons under the pointer.
+    draw: Box<dyn Fn(bool) -> Div>,
+}
+
+/// What a row's end says, whether that is a server, and whether it was cut.
 struct End {
     trouble: Option<Trouble>,
     text: Option<SharedString>,
+    server: bool,
     cut: Cut,
 }
 
-/// How far across a worktree's node is, how wide its ring, and how far below its row's top it is:
-/// in whole pixels, so the trunk ends right at it, and even as the trunk's, so that meets its middle.
-const NODE: f32 = 12.0;
-const RING: f32 = 2.0;
-const NODE_TOP: f32 = 10.0;
-const _: () = assert!((NODE - TRUNK) % 2.0 == 0.0 && 2.0 * NODE_TOP + NODE == tokens::SIDE_ROW_H);
+/// Of a word at the end of a row that is longer: less than this says nothing.
+const LEAST_WORD: f32 = 40.0;
 
-/// How far below the top of a project's row its trunk begins: under its icon.
-const STEM: f32 = (tokens::SIDE_HEAD_H + tokens::ICON) / 2.0 + 4.0;
+/// On both sides of a word that can be clicked, and between a row's name and its chips.
+const AROUND_WORD: f32 = PAD - END;
 
-/// `row`, filled with `fill`, as tall as its `place` asks, with the pieces of the trunk that run
-/// through it.
-fn place_ground(
-    row: Stateful<Div>,
-    place: Place,
-    fill: Option<Rgba>,
-    t: &ChromeTheme,
-) -> Stateful<Div> {
-    match place {
-        Place::Project => row.h(px(tokens::SIDE_HEAD_H)),
-        Place::Beside => row,
-        Place::Node { last } => row
-            .child(trunk(0.0, NODE_TOP, fill, t))
-            .when(!last, |d| d.child(trunk(NODE_TOP + NODE, tokens::SIDE_ROW_H, fill, t))),
-    }
-}
-
-/// A worktree's place on its project's trunk, in an icon's room: a ring, and filled in the accent for
-/// the one the user is in.
-fn node(chosen: bool, t: &ChromeTheme) -> Div {
-    let top = NODE_TOP - (tokens::SIDE_ROW_H - tokens::ICON) / 2.0;
-    let left = (tokens::ICON - NODE) / 2.0;
-    let ring = div().absolute().top(px(top)).left(px(left)).size(px(NODE)).rounded_full();
-    let ring = if chosen {
-        ring.bg(hsla(t.accent)).debug_selector(|| "node-chosen".into())
-    } else {
-        ring.border(px(RING)).border_color(hsla(t.trunk_node()))
-    };
-    div().relative().flex_none().size(px(tokens::ICON)).child(ring)
-}
-
-/// A project's name, which heads what is under it.
-fn heads(name: Div) -> Div {
-    name.text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD)
-}
+/// Where the names of a project and of its worktrees begin in their box.
+const NAME_AT: f32 = 6.0 + TILE + GAP;
 
 /// Whose menu a row opens.
 #[derive(Clone, Debug, PartialEq)]
@@ -910,41 +979,161 @@ mod tests {
         cx.update(|_, cx| view.read(cx).active)
     }
 
-    /// A click on a checkout shows its panes. One with nothing open shows that it has none and
-    /// starts nothing, and a new tab there opens in its folder.
-    #[gpui::test]
-    fn a_click_on_a_checkout_switches_to_it(cx: &mut TestAppContext) {
+    /// The rows and the chips of the panes 1 to `N`, as the list has them now.
+    fn listed<const N: usize>(cx: &mut VisualTestContext) -> [&'static str; N] {
+        cx.simulate_mouse_move(gpui::point(px(900.0), px(500.0)), None, Modifiers::none());
+        draw(cx);
+        std::array::from_fn(|n| {
+            let there = |what: &str, cx: &mut VisualTestContext| {
+                row_of(&format!("pane-{what}-{}", n + 1), cx).is_some()
+            };
+            match (there("row", cx), there("chip", cx)) {
+                (true, false) => "row",
+                (false, true) => "chip",
+                (false, false) => "",
+                (true, true) => "both",
+            }
+        })
+    }
+
+    /// Two checkouts of a project with a pane each, and one with none.
+    fn shop(cx: &mut TestAppContext) -> (Entity<Workspace>, [String; 3], &mut VisualTestContext) {
         let root = tempfile::tempdir().unwrap();
         let all = folders(&root, ["shop", "fix", "idle"]);
         repository(&all, true, cx);
-        let [shop, fix, idle] = &all;
-        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": all[0],
             "grid": {"rows": 1, "cols": 1}}]);
-        let (view, cx) = window(entries, vec![tab(1, "1", shop, None), tab(2, "2", fix, None)], cx);
-        let of = |folder: &str| format!("checkout-shop-{folder}");
-        click(&of(fix), cx);
-        assert_eq!(active(&view, cx), 2);
-        click(&of(shop), cx);
-        assert_eq!(active(&view, cx), 1);
-        // Its panes are listed below their checkout, in git's order.
-        let top = |selector: &str, cx: &mut VisualTestContext| row_of(selector, cx).unwrap().top();
-        let rows = [of(shop), "pane-row-1".into(), of(fix), "pane-row-2".into(), of(idle)];
-        let tops = rows.map(|row| top(&row, cx));
-        assert!(tops.is_sorted(), "{tops:?}");
+        let tabs = vec![tab(1, "1", &all[0], None), tab(2, "2", &all[1], None)];
+        let (view, cx) = window(entries, tabs, cx);
+        (view, all.map(|folder| format!("checkout-shop-{folder}")), cx)
+    }
 
-        click(&of(idle), cx);
+    /// A click on a checkout shows its panes, and their rows go there with the user. One with nothing
+    /// open shows that it has none and starts nothing, and a new tab there opens in its folder.
+    #[gpui::test]
+    fn a_click_on_a_checkout_switches_to_it(cx: &mut TestAppContext) {
+        let (view, [shop, fix, idle], cx) = shop(cx);
+        click(&fix, cx);
+        assert_eq!((active(&view, cx), listed(cx)), (2, ["chip", "row"]));
+        click(&shop, cx);
+        assert_eq!((active(&view, cx), listed(cx)), (1, ["row", "chip"]));
+        // In git's order, each pane under its checkout or in its row.
+        let at = |selector: &str, cx: &mut VisualTestContext| row_of(selector, cx).unwrap();
+        let tops = [&shop, "pane-row-1", &fix, &idle].map(|row| at(row, cx).top());
+        assert!(tops.is_sorted(), "{tops:?}");
+        let (row, chip) = (at(&fix, cx), at("pane-chip-2", cx));
+        assert!(row.contains(&chip.origin) && row.contains(&chip.bottom_right()));
+
+        click(&idle, cx);
+        assert_eq!(listed(cx), ["chip"; 2]);
         assert!(row_of("empty-checkout", cx).is_some(), "nothing says it is empty");
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 2, "the click opened a tab"));
-        click("pane-row-1", cx);
+        click("pane-chip-1", cx);
+        assert_eq!((active(&view, cx), listed(cx)), (1, ["row", "chip"]));
         assert!(row_of("empty-checkout", cx).is_none(), "the empty view stayed over the pane");
-        click(&of(idle), cx);
+        click(&idle, cx);
         change(&view, cx, |ws, window, cx| ws.new_tab(&crate::workspace::NewTab, window, cx));
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert!(!ws.on_empty_place());
-            assert_eq!(ws.chosen_place().unwrap().folder, *idle);
-            assert_eq!(ws.panes[&ws.active].launch.cwd, Some(idle.into()));
+            let folder = ws.chosen_place().unwrap().folder.clone();
+            assert!(idle.ends_with(&folder), "{folder}");
+            assert_eq!(ws.panes[&ws.active].launch.cwd, Some((&folder).into()));
         });
+    }
+
+    /// A checkout the user unfolded lists its panes wherever they are, one they folded does not.
+    #[gpui::test]
+    fn a_fold_by_hand_stays(cx: &mut TestAppContext) {
+        let (_, [shop, fix, _], cx) = shop(cx);
+        click(&shop, cx);
+        let fold = |row: &str| row.replace("checkout-", "fold-");
+        click(&fold(&fix), cx);
+        assert_eq!(listed(cx), ["row"; 2]);
+        click(&fold(&shop), cx);
+        assert_eq!(listed(cx), ["chip", "row"], "folded where the user is");
+        click(&fix, cx);
+        assert_eq!(listed(cx), ["chip", "row"]);
+        click(&fold(&fix), cx);
+        click(&shop, cx);
+        assert_eq!(listed(cx), ["chip"; 2]);
+        click(&fold(&shop), cx);
+        assert_eq!(listed(cx), ["row", "chip"]);
+    }
+
+    /// A chip has its pane's menu, whose Rename types over the pane's row: that is there meanwhile.
+    /// Where a row has more panes than room, the last chip lists them all.
+    #[gpui::test]
+    fn a_chip_stands_for_its_pane(cx: &mut TestAppContext) {
+        let (view, [shop, _, _], cx) = shop(cx);
+        click(&shop, cx);
+        let chip = row_of("pane-chip-2", cx).unwrap().center();
+        cx.simulate_mouse_down(chip, MouseButton::Right, Modifiers::none());
+        draw(cx);
+        cx.update(|_, cx| assert!(view.read(cx).overlay.read(cx).menu_open()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!((active(&view, cx), listed(cx)), (1, ["row", "chip"]), "a look changes nothing");
+        change(&view, cx, |ws, window, cx| ws.rename_in_row(2, window, cx));
+        assert_eq!(listed(cx), ["row"; 2]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(listed(cx), ["row", "chip"]);
+
+        change(&view, cx, |ws, _, _| {
+            for pane in 3..=6 {
+                let beside = trunkr_core::shell::PaneLaunch::default();
+                assert!(ws.tabs.split_beside(2, Dir::Row, pane, &beside));
+            }
+        });
+        assert_eq!(
+            listed(cx),
+            ["row", "chip", "", "chip", "chip", "chip"],
+            "the last of its tab is not"
+        );
+        click("more-panes-3", cx);
+        assert_eq!(listed(cx), ["row"; 6]);
+    }
+
+    /// A header let go on a chip takes its pane into that one's tab.
+    #[gpui::test]
+    fn a_header_let_go_on_a_chip_moves_its_pane(cx: &mut TestAppContext) {
+        let (view, [shop, _, _], cx) = shop(cx);
+        click(&shop, cx);
+        let at =
+            |selector: &str, cx: &mut VisualTestContext| row_of(selector, cx).unwrap().center();
+        let (header, chip) = (at("pane-title-1", cx), at("pane-chip-2", cx));
+        cx.simulate_mouse_down(header, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            header + gpui::point(px(9.0), px(9.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(chip, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(chip, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tab_index_of_pane(1), ws.tab_index_of_pane(2));
+        });
+    }
+
+    /// Resting on a pane's chip or its row shows a look into it, right of the list, until the pointer
+    /// goes; nobody finds a tooltip there too.
+    #[gpui::test]
+    fn a_look_into_a_pane_stands_beside_the_list(cx: &mut TestAppContext) {
+        let (view, [shop, _, _], cx) = shop(cx);
+        click(&shop, cx);
+        let right = px(cx.update(|_, cx| view.read(cx).sidebar.width()));
+        for over in ["pane-chip-2", "pane-row-1"] {
+            let row = row_of(over, cx).unwrap();
+            cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+            crate::workspace::pulse::tests::rest(trunkr_core::timers::LookClock::DELAY_MS, cx);
+            draw(cx);
+            let look = row_of("look", cx).unwrap_or_else(|| panic!("no look from {over}"));
+            assert!(look.left() >= right, "{look:?} lies over the list");
+            assert!(look.top() < row.center().y && row.center().y < look.bottom());
+            assert!(row_of("tooltip", cx).is_none());
+            assert!(listed::<2>(cx) == ["row", "chip"] && row_of("look", cx).is_none());
+        }
     }
 
     /// The saved workspaces of an older version are three projects, each a row that opens with the
@@ -973,7 +1162,7 @@ mod tests {
             assert_eq!([panes("shop"), panes("docs"), panes("api")], [Some(2), Some(1), None]);
             assert_eq!(ws.chosen_place().unwrap().folder, *api);
         });
-        assert!(row_of("tab-row-0", cx).is_some(), "the other tab is gone from the list");
+        assert!(row_of("other-tabs", cx).is_some(), "the other tab is gone from the list");
     }
 
     /// An untrusted repository lists no worktree and offers the trust in its row; trusted, its
@@ -1005,71 +1194,85 @@ mod tests {
         cx.update(|_, cx| assert!(view.read(cx).trusted_root("shop").is_some()));
     }
 
-    /// Folded, a project lists nothing and its row has the state of the panes in it.
+    /// Folded, a project is its row alone, with the chips of all its panes and their states.
     #[gpui::test]
-    fn a_folded_project_lists_nothing(cx: &mut TestAppContext) {
+    fn a_folded_project_is_one_row(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
-        let [shop] = &folders(&root, ["shop"]);
-        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+        let [notes] = &folders(&root, ["notes"]);
+        let entries = json!([{"id": "notes", "name": "Notes", "rootCwd": notes,
             "grid": {"rows": 1, "cols": 1}}]);
-        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        let (view, cx) = window(entries, vec![tab(1, "1", notes, None)], cx);
         crate::workspace::ssh_exit::wait_until_ended(&view, cx);
         crate::workspace::pulse::tests::set_status(&view, 1, trunkr_pulse::Status::Working, cx);
-        draw(cx);
-        // The pane's row, and the project's own mark, which gives way to the buttons under the mouse.
         let shown = |cx: &mut VisualTestContext| {
-            cx.simulate_mouse_move(gpui::point(px(900.0), px(500.0)), None, Modifiers::none());
-            draw(cx);
-            ["pane-row-1", "row-mark"].map(|what| row_of(what, cx).is_some())
+            (listed::<1>(cx)[0], row_of("pane-chip-mark-1", cx).is_some())
         };
-        assert_eq!(shown(cx), [true, false]);
-        click("fold-shop", cx);
-        assert_eq!(shown(cx), [false, true]);
-        click("fold-shop", cx);
-        assert_eq!(shown(cx), [true, false]);
+        assert_eq!(shown(cx), ("row", false));
+        click("fold-notes", cx);
+        assert_eq!(shown(cx), ("chip", true));
+        click("fold-notes", cx);
+        assert_eq!(shown(cx), ("row", false));
     }
 
-    /// One row is filled: the active pane's, or while that is not listed the one that holds it. The
-    /// accent is on the node of the checkout the user is in alone, and what is folded says so without
-    /// the pointer.
     #[gpui::test]
-    fn one_row_is_filled_and_one_node_has_the_accent(cx: &mut TestAppContext) {
-        let root = tempfile::tempdir().unwrap();
-        let all = folders(&root, ["shop", "fix"]);
-        repository(&all, true, cx);
-        let [shop, fix] = &all;
-        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
-            "grid": {"rows": 1, "cols": 1}}]);
-        let (view, cx) = window(entries, vec![tab(1, "1", shop, None), tab(2, "2", fix, None)], cx);
-        let of = |folder: &str| format!("checkout-shop-{folder}");
+    fn a_folded_project_has_the_chips_of_its_worktrees(cx: &mut TestAppContext) {
+        let (view, [_, fix, idle], cx) = shop(cx);
+        click(&fix, cx);
+        assert!(row_of("folded", cx).is_none());
+        click("fold-shop", cx);
+        assert_eq!(listed(cx), ["chip"; 2]);
+        assert!(row_of(&fix, cx).is_none() && row_of(&idle, cx).is_none());
+        // That it has worktrees is said without the pointer.
+        assert!(row_of("folded", cx).is_some());
+        click("pane-chip-1", cx);
+        assert_eq!((active(&view, cx), listed(cx)), (1, ["chip"; 2]), "it stays folded");
+    }
+
+    /// One row is filled: the active pane's, or while that is not listed the one that holds it.
+    #[gpui::test]
+    fn one_row_is_filled(cx: &mut TestAppContext) {
+        let (view, [shop, fix, idle], cx) = shop(cx);
         let filled = |cx: &mut VisualTestContext| {
-            cx.simulate_mouse_move(gpui::point(px(900.0), px(500.0)), None, Modifiers::none());
-            draw(cx);
+            listed::<2>(cx);
             let at = cx.update(|_, cx| view.read(cx).sidebar.active_row.get());
-            let panes = ["pane-row-1", "pane-row-2"].map(str::to_owned);
-            let mut rows = ["project-shop".to_owned(), of(shop), of(fix)].into_iter().chain(panes);
+            let panes = ["project-shop", "pane-row-1", "pane-row-2"].map(str::to_owned);
+            let mut rows = panes.into_iter().chain([&shop, &fix, &idle].map(String::clone));
             rows.find(|row| row_of(row, cx) == Some(at)).expect("no row is filled")
         };
-        let node = |cx: &mut VisualTestContext| row_of("node-chosen", cx);
-        let row = |name: &str, cx: &mut VisualTestContext| row_of(name, cx).unwrap();
-        click("pane-row-1", cx);
+        click(&shop, cx);
         assert_eq!(filled(cx), "pane-row-1");
-        let (shop_row, fix_row) = (row(&of(shop), cx), row(&of(fix), cx));
-        assert!(shop_row.contains(&node(cx).unwrap().center()));
-        assert!(row_of("folded", cx).is_none());
-
-        click(&format!("fold-shop-{shop}"), cx);
-        assert_eq!(filled(cx), of(shop), "its panes are folded");
-        assert!(shop_row.contains(&row_of("folded", cx).unwrap().center()));
-        click(&of(fix), cx);
+        click(&shop.replace("checkout-", "fold-"), cx);
+        assert_eq!(filled(cx), shop, "its panes are folded");
+        click(&fix, cx);
         assert_eq!(filled(cx), "pane-row-2");
-        let moved = row(&of(fix), cx);
-        assert_eq!(fix_row.top() - moved.top(), px(tokens::SIDE_ROW_H), "one row is folded");
-        assert!(moved.contains(&node(cx).unwrap().center()));
-
+        click(&idle, cx);
+        assert_eq!(filled(cx), idle, "nothing is open there");
         click("fold-shop", cx);
         assert_eq!(filled(cx), "project-shop");
-        assert!(node(cx).is_none(), "a folded project has no node");
+    }
+
+    /// The tabs of no project have a box, which lists them while the user is in one.
+    #[gpui::test]
+    fn the_other_tabs_have_a_box(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [notes] = &folders(&root, ["notes"]);
+        let entries = json!([{"id": "notes", "name": "Notes", "rootCwd": notes,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let loose = root.path().to_string_lossy().into_owned();
+        let tabs = vec![tab(1, "1", notes, None), tab(2, "2", &loose, None)];
+        let (_, cx) = window(entries, tabs, cx);
+        let tab_row = |cx: &mut VisualTestContext| {
+            listed::<2>(cx);
+            (row_of("tab-row-1", cx).is_some(), row_of("pane-chip-2", cx).is_some())
+        };
+        assert_eq!(tab_row(cx), (false, true));
+        click("pane-chip-2", cx);
+        assert_eq!(tab_row(cx), (true, false));
+        click("other-tabs", cx);
+        assert_eq!(tab_row(cx), (false, true));
+        click("project-notes", cx);
+        click("other-tabs", cx);
+        assert_eq!(tab_row(cx), (true, false));
     }
 
     /// A row's tooltip stands right of the sidebar, level with its row, and says only what the row
@@ -1102,10 +1305,41 @@ mod tests {
         assert!(at.top() < row.center().y && row.center().y < at.bottom(), "{at:?} {row:?}");
         let (tip, _, _) = says("project-long", cx);
         assert_eq!(tip.unwrap(), format!("{name}\n{}", shown_folder(long)));
-        // Its name is in the row.
-        assert_eq!(says("pane-row-1", cx).0.unwrap(), "Ended");
-        // The row of a tab of one pane is that pane's row too.
-        assert_eq!(says("tab-row-1", cx).0.unwrap(), "Ended");
+        let (tip, _, _) = says("other-tabs", cx);
+        assert!(tip.is_none(), "{tip:?}");
+    }
+
+    /// A branch too long for the end of its project's row is cut there, or left out beside a long
+    /// name; the tooltip has all of it then, though the row's buttons stand in its place.
+    #[gpui::test]
+    fn a_long_branch_is_in_the_tooltip(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::{plain, real_repository};
+        use crate::workspace::pulse::tests::tip_at;
+        let long = "feat/season-cards-for-every-theatre";
+        let of = |name: &str, branch: &str, cx: &mut TestAppContext| {
+            let root = tempfile::tempdir().unwrap();
+            let [folder] = &folders(&root, ["season"]);
+            real_repository(folder, true, cx);
+            plain(folder, &["checkout", "-qB", branch]);
+            let entries = json!([{"id": "season", "name": name, "rootCwd": folder,
+                "grid": {"rows": 1, "cols": 1}}]);
+            let loose = root.path().to_string_lossy().into_owned();
+            let (view, cx) = window(entries, vec![tab(1, "1", &loose, None)], cx);
+            cx.update(|window, _| window.record_painted_text(true));
+            draw(cx);
+            let lines = cx.update(|window, _| {
+                window.painted_text().iter().map(|line| line.text.to_string()).collect::<Vec<_>>()
+            });
+            let row = row_of("project-season", cx).unwrap();
+            let tip = tip_at(&view, gpui::point(row.left() + px(90.0), row.center().y), cx);
+            let tip = tip.unwrap().replace(&shown_folder(folder), "~");
+            (lines.iter().any(|line| line.starts_with(&branch[..4])), tip)
+        };
+        assert_eq!(of("Season", "main", cx), (true, "~".into()));
+        assert_eq!(of("Season", long, cx), (true, format!("~\n{long}")));
+        // The buttons cut the name as well.
+        let name = "The season's cards, all";
+        assert_eq!(of(name, long, cx), (false, format!("{name}\n~\n{long}")));
     }
 
     /// A list longer than the sidebar fades out above the Library, until its end is there; the row of

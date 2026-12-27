@@ -317,12 +317,7 @@ impl Workspace {
         if let Some(chosen) = self.projects.chosen.as_mut().filter(|at| at.project == own) {
             *chosen = Place::here(&new, &new);
         }
-        let kept = &mut self.projects.kept;
-        let names = kept.names.iter_mut().map(|(folder, _)| folder);
-        let topics = kept.topics.iter_mut().map(|(folder, _)| folder);
-        for folder in names.chain(topics).chain(&mut kept.folded_checkouts) {
-            *folder = moved(folder);
-        }
+        self.projects.kept.move_folders(moved, WINDOWS);
         self.projects.listings.remove(&listing_key(own, WINDOWS));
         self.refresh_projects(cx);
         self.projects_follow_servers(cx);

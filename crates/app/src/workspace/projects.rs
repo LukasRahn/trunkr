@@ -41,6 +41,7 @@ mod empty;
 mod manage;
 mod new_worktree;
 mod pending;
+mod picture;
 mod remove;
 mod there;
 mod topics;
@@ -49,6 +50,7 @@ mod watch;
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
+pub(super) use picture::Picture;
 pub(super) use there::{There, agents_there, from_disk, on_disk};
 
 const WINDOWS: bool = cfg!(windows);
@@ -88,6 +90,7 @@ pub(super) struct Projects {
     choosing: Option<String>,
     /// The config has the worktrees of projects on servers from the last run.
     keeps_worktrees: bool,
+    pictures: picture::Pictures,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -996,9 +999,11 @@ pub(super) mod tests {
             let kept = Kept::load(&config);
             let ws = view.read(cx);
             assert_eq!(kept.to_json(), saved);
-            assert!(
-                kept.is_folded(&ws.projects.built[1]) && !kept.is_folded(&ws.projects.built[0])
-            );
+            let lists = |at: usize| {
+                let folder = &ws.projects.built[at].folder;
+                kept.lists_panes(folder, true, WINDOWS)
+            };
+            assert!(lists(0) && !lists(1), "the folded one lists its panes");
         });
     }
 

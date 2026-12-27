@@ -17,7 +17,7 @@ use gpui::{
 };
 use serde_json::json;
 use trunkr_core::browser_pane::{
-    LivePage, Store, is_browser_leaf, printed_ports, sleeps, stored_url,
+    LeafState, LivePage, Store, is_browser_leaf, printed_ports, sleeps, stored_url,
 };
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
@@ -92,8 +92,18 @@ impl Workspace {
     /// What the page of browser pane `pane` is called: its title, which can be its address, else
     /// where it is.
     pub(super) fn page_name(&self, pane: PaneId, cx: &App) -> SharedString {
-        let page = self.browsers.panes.get(&pane).map(|b| b.view.read(cx));
-        page.map_or_else(|| "Browser".into(), |page| page.title().unwrap_or_else(|| page.place()))
+        let title = self.browsers.panes.get(&pane).and_then(|b| b.view.read(cx).title());
+        title.unwrap_or_else(|| browser_pane::place_of(&self.page_address(pane, cx)))
+    }
+
+    /// The address of the page in browser pane `pane`, also while that has not been on screen since
+    /// the start; empty without one.
+    pub(super) fn page_address(&self, pane: PaneId, cx: &App) -> String {
+        if let Some(page) = self.browsers.panes.get(&pane) {
+            return page.view.read(cx).bar_url().to_owned();
+        }
+        let saved = self.leaf(pane).and_then(|leaf| LeafState::parse(leaf.get("browser")?));
+        saved.map(|page| page.url).unwrap_or_default()
     }
 
     /// What its card shows under the header.

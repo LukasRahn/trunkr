@@ -918,7 +918,12 @@ pub(super) mod tests {
     }
 
     /// Pane `id` waits on the user since `ms` before now.
-    fn waited(view: &Entity<Workspace>, id: PaneId, ms: i64, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn waited(
+        view: &Entity<Workspace>,
+        id: PaneId,
+        ms: i64,
+        cx: &mut VisualTestContext,
+    ) {
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 let wait = ws.panes.get_mut(&id).unwrap().pulse.wait.as_mut().expect("no wait");
@@ -966,6 +971,18 @@ pub(super) mod tests {
         assert_eq!((look(narrowest, cx), look(400.0, cx)), (false, true), "in its own window");
     }
 
+    /// The pointer rests where it is for `ms`.
+    pub(in crate::workspace) fn rest(ms: u64, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
+        let delay = Duration::from_millis(ms + 20);
+        std::thread::sleep(delay);
+        cx.executor().advance_clock(delay);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+
     /// What the tooltip says once the pointer has rested at `at`; `None`: there is none.
     pub(in crate::workspace) fn tip_at(
         view: &Entity<Workspace>,
@@ -973,29 +990,9 @@ pub(super) mod tests {
         cx: &mut VisualTestContext,
     ) -> Option<gpui::SharedString> {
         cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
-        let delay = Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
-        std::thread::sleep(delay);
-        cx.executor().advance_clock(delay);
-        cx.run_until_parked();
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
+        rest(trunkr_core::timers::TooltipClock::DELAY_MS, cx);
         let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
         cx.update(|_, cx| overlay.read(cx).tip_text().cloned())
-    }
-
-    /// The mark hides while the mouse is on its row, so the row's tooltip says the state, and nothing
-    /// that the row says itself.
-    #[gpui::test]
-    fn a_rows_name_says_its_state_on_hover(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        ask_approval(&view, 2, cx);
-        draw(cx);
-        let row = cx.debug_bounds("pane-row-2").expect("its row");
-        let on_name = gpui::point(row.left() + px(100.0), row.center().y);
-        let tip = tip_at(&view, on_name, cx);
-        assert_eq!(tip.as_deref(), Some("Needs you: wants your approval"));
     }
 
     /// #513: a browser pane's feed stops when the last agent in its tab finishes, plays on when

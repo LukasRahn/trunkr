@@ -21,11 +21,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Entity, EntityId, InteractiveText, KeyContext, Pixels,
-    SharedString, StyleRefinement, StyledText, Window, canvas, div, prelude::*, px, svg,
+    AnyElement, AnyView, App, Bounds, ElementId, Entity, EntityId, InteractiveText, KeyContext,
+    Pixels, SharedString, StyleRefinement, StyledText, Window, canvas, div, prelude::*, px, svg,
 };
 use trunkr_core::chrome::ChromeTheme;
-use trunkr_core::timers::TooltipClock;
+use trunkr_core::timers::{LookClock, TooltipClock};
 
 use crate::button::own_focus;
 use crate::overlay::{OverlayHost, TipText, mono_ms};
@@ -45,9 +45,9 @@ fn state_id(id: &ElementId) -> ElementId {
 
 /// Draw `view` (the one the element is in) again once the hover delay is over, so the tooltip
 /// appears.
-fn repaint_after_delay(view: EntityId, cx: &mut App) {
+fn repaint_after_delay(delay_ms: u64, view: EntityId, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let delay = Duration::from_millis(TooltipClock::DELAY_MS + 10);
+        let delay = Duration::from_millis(delay_ms + 10);
         cx.background_executor().timer(delay).await;
         cx.update(|cx| cx.notify(view));
     })
@@ -62,6 +62,9 @@ const COLUMN_WIDTH: f32 = 520.0;
 
 /// Makes a tooltip's text from the box its element has.
 type MakeText = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString>;
+
+/// The view a tooltip shows instead of a text, the same one while it is up.
+type MakeLook = Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyView>>;
 
 /// Where a column of rows was drawn last.
 pub(crate) type Column = Rc<Cell<Bounds<Pixels>>>;
@@ -80,6 +83,18 @@ struct How {
 enum Said {
     Text(SharedString),
     Made(MakeText),
+    Look(MakeLook),
+}
+
+impl Said {
+    /// How long the pointer rests before it shows.
+    fn delay(&self, now: u64, window: &Window, cx: &App) -> u64 {
+        match self {
+            Said::Look(_) => OverlayHost::for_window(window, cx)
+                .map_or(LookClock::DELAY_MS, |host| host.read(cx).look_delay(now)),
+            _ => TooltipClock::DELAY_MS,
+        }
+    }
 }
 
 /// Whether `text`'s first line is wider than `bounds` in the text style drawn there: a box that
@@ -108,25 +123,33 @@ fn reporter(
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, cx| {
+            let now = mono_ms();
+            let delay = said.delay(now, window, cx);
             let visible = state.update(cx, |s, _| {
                 if s.focused != keyboard_focus {
                     s.focused = keyboard_focus;
                     s.clock.focus(keyboard_focus);
                 }
-                s.clock.visible(mono_ms())
+                s.clock.visible_after(delay, now)
             });
             // Nobody pointed at what came under a pointer that rests.
             let visible = visible && (keyboard_focus || !crate::pointer_rests(window, cx));
             let (text, width) = match &said {
                 Said::Text(text) => (text.clone(), TIP_WIDTH),
                 Said::Made(make) if visible => (make(bounds, window, cx), FACTS_WIDTH),
-                Said::Made(_) => (SharedString::default(), FACTS_WIDTH),
+                Said::Made(_) | Said::Look(_) => (SharedString::default(), FACTS_WIDTH),
             };
-            let visible = visible && !text.is_empty() && (!cut || overflows(&text, bounds, window));
+            let look = match &said {
+                Said::Look(make) if visible && !cx.has_active_drag() => make(window, cx),
+                _ => None,
+            };
+            let visible = visible
+                && (look.is_some()
+                    || !text.is_empty() && (!cut || overflows(&text, bounds, window)));
             let view = window.current_view();
             let column = column.as_ref().map(|column| column.get());
             let width = if column.is_some() { COLUMN_WIDTH } else { width };
-            let tip = visible.then_some(TipText { text, width, column, above });
+            let tip = visible.then_some(TipText { text, look, width, column, above });
             if let Some(host) = OverlayHost::for_window(window, cx)
                 && host.update(cx, |h, cx| h.report_tip(&owner, tip, bounds, view, chrome, cx))
             {
@@ -230,7 +253,7 @@ impl RenderOnce for InfoTip {
                 hover_state.update(cx, |s, _| s.clock.hover(*inside, mono_ms()));
                 cx.notify(view);
                 if *inside {
-                    repaint_after_delay(view, cx);
+                    repaint_after_delay(TooltipClock::DELAY_MS, view, cx);
                 }
             })
             .child(icon)
@@ -294,6 +317,17 @@ impl Tip {
         Tip::says(id.into(), Said::Made(Rc::new(text)), child.into_any_element())
     }
 
+    /// A look inside what the element stands for: the view `look` makes, which has to be the same
+    /// one while it is up. It comes a little later than a text does, and at once after another one;
+    /// it goes when something is dragged.
+    pub fn look(
+        id: impl Into<ElementId>,
+        child: impl IntoElement,
+        look: impl Fn(&mut Window, &mut App) -> Option<AnyView> + 'static,
+    ) -> Self {
+        Tip::says(id.into(), Said::Look(Rc::new(look)), child.into_any_element())
+    }
+
     fn says(id: ElementId, said: Said, child: AnyElement) -> Self {
         let style = StyleRefinement::default();
         Tip { id, said, child, style, how: How::default(), chrome: None }
@@ -338,6 +372,7 @@ impl RenderOnce for Tip {
         let hover_state = state.clone();
         let click_state = state.clone();
         let view = window.current_view();
+        let said = self.said.clone();
         // Over the child, not around it: behind one that `occlude()`s (every button in the title
         // bar's drag area) it would never count as hovered (#1183). It blocks nothing itself.
         let over = div()
@@ -346,11 +381,12 @@ impl RenderOnce for Tip {
             .top_0()
             .left_0()
             .size_full()
-            .on_hover(move |inside: &bool, _, cx| {
-                hover_state.update(cx, |s, _| s.clock.hover(*inside, mono_ms()));
+            .on_hover(move |inside: &bool, window, cx| {
+                let now = mono_ms();
+                hover_state.update(cx, |s, _| s.clock.hover(*inside, now));
                 cx.notify(view);
                 if *inside {
-                    repaint_after_delay(view, cx);
+                    repaint_after_delay(said.delay(now, window, cx), view, cx);
                 }
             })
             // A click hides it, so it does not cover the menu the click opens (the account menu).

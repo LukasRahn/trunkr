@@ -3666,7 +3666,12 @@ mod close_tests {
     #[gpui::test]
     fn a_fold_stays_with_its_tab_when_another_closes(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window_of(cx, true);
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.visible = true));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.sidebar.visible = true;
+                ws.select_tab_of(2, window, cx);
+            })
+        });
         draw(cx);
         assert!(cx.debug_bounds("pane-row-2").is_some(), "the second tab lists no panes");
         let twisty = cx.debug_bounds("twisty-1").expect("the second tab's twisty is drawn");

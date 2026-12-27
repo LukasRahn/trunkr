@@ -781,7 +781,7 @@ impl Workspace {
         }
         // Its row is to be seen.
         if self.projects.kept.is_folded(&project) {
-            self.fold_project(&id, cx);
+            self.keep(|kept, _| kept.fold(&project, false), cx);
         }
         let again = form.clone();
         let unnamed = is_named_later(&form, &project.folder);

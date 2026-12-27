@@ -1,20 +1,20 @@
-//! The sidebar: the projects with their checkouts, the panes in each and the saved tabs that are
-//! closed ([`projects`]), then the tabs that belong to none, the hidden projects, and the Library and
-//! the account at its foot. Nothing moves when the mouse crosses a row: its buttons come where what
-//! else it says was, and its name ends before them ([`body`]). A row's mark is the most urgent state
-//! of what it stands for, always in the same place, which no button ever takes; a pane that needs
-//! the user says how long, too. One row at most is filled: that of the active pane, or
-//! of what holds it while it is not listed. What a row cannot say stands beside the list
-//! ([`Rail::tip`]), never over it.
+//! The sidebar: a box for each project with its checkouts ([`projects`]), one for the tabs that belong
+//! to none, the hidden projects, and the Library and the account at its foot. Only the checkout the
+//! user is in lists its panes by their names, and what they unfolded besides; every other one is one
+//! row with a chip for each of its panes ([`chips`]). Resting on a pane shows a look into it
+//! ([`look`]). Nothing moves when the mouse crosses a row: its buttons come where what else it says
+//! was, and its name ends before them ([`body`]). A pane's mark is always in the same place, which no
+//! button ever takes; one that needs the user says how long, too. One row at most is filled: that of
+//! the active pane, or of what holds it while it is not listed. What a row cannot say stands beside
+//! the list ([`Rail::tip`]), never over it.
 
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
     Action, AnyElement, App, Bounds, ClickEvent, Context, Div, ExternalPaths, FontWeight,
-    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, div, prelude::*,
-    px,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::SyncShown;
@@ -23,7 +23,8 @@ use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{Dir, PaneId, TabKey};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
-use trunkr_core::sidebar::{SidebarDrag, chosen_sidebar_width, sidebar_width_in};
+use trunkr_core::projects::OTHER_TABS;
+use trunkr_core::sidebar::{Folds, NAME_MIN, SidebarDrag, chosen_sidebar_width, sidebar_width_in};
 use trunkr_pulse::Key;
 use trunkr_pulse::state::{AgentState, roll_up};
 use trunkr_ui::{
@@ -36,7 +37,9 @@ use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, RenameAt, Renamed, Work
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
 
+mod chips;
 mod keys;
+mod look;
 mod menus;
 mod projects;
 
@@ -72,14 +75,16 @@ pub(super) struct SidebarState {
     left_at: Cell<Pixels>,
     /// The user has had their hand on the list since: scrolled it, or folded something in it.
     by_hand: Cell<bool>,
-    /// The tabs of no project whose pane list the user folded, by key, so a fold stays with its tab through
-    /// a reorder or a close (#891). Session-only.
-    pub(super) folded: HashSet<TabKey>,
+    /// Which tabs of no project list their panes against the rule, by key, so a fold stays with its tab
+    /// through a reorder or a close (#891). Session-only.
+    pub(super) tabs: Folds<TabKey>,
     /// The hidden projects are unfolded. Session-only, folded at start (#1228).
     pub(super) hidden_open: bool,
     keys: Keys,
     /// The row a menu was opened on, by its key, and which menu that is.
     menu_of: Option<(SharedString, usize)>,
+    /// The look into a pane that came up last.
+    look: RefCell<WeakEntity<look::PaneLook>>,
 }
 
 impl SidebarState {
@@ -101,10 +106,11 @@ impl SidebarState {
             looked: Cell::default(),
             left_at: Cell::default(),
             by_hand: Cell::default(),
-            folded: HashSet::new(),
+            tabs: Folds::default(),
             hidden_open: false,
             keys: Keys::new(cx),
             menu_of: None,
+            look: RefCell::new(WeakEntity::new_invalid()),
         }
     }
 
@@ -243,9 +249,9 @@ impl Workspace {
     /// The sidebar: the projects and the other tabs in one list that scrolls, the Library and the
     /// account at its foot.
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
-        let rail = Rail { keys: true, ..Rail::new(t, &self.sidebar.at) };
+        let rail = Rail { keys: true, ..Rail::new(&self.sidebar.at, cx) };
+        let t = rail.t;
         self.sidebar.keys.begin();
         let rows = rail_list()
             .children(self.project_rows(&tabs, &rail, cx))
@@ -277,9 +283,9 @@ impl Workspace {
 
     /// The projects as a pane shows them (#940), in a list of their own that scrolls.
     pub(super) fn render_workspaces_pane(&self, cx: &mut Context<Self>) -> Div {
-        let t = crate::theme::over_fill(chrome(cx), crate::theme::style(cx).sidebar.is_some());
         let tabs = self.panes_by_tab();
-        let rail = Rail::new(t, &self.block_panes.projects_at);
+        let rail = Rail::new(&self.block_panes.projects_at, cx);
+        let t = rail.t;
         let rows = rail_list()
             .children(self.project_rows(&tabs, &rail, cx))
             .children(self.hidden_rows(&tabs, &rail, cx));
@@ -321,24 +327,65 @@ impl Workspace {
         (0..self.tabs.count()).map(|index| self.panes_in_tab(index)).collect()
     }
 
-    /// The tabs that belong to no project.
+    /// The tabs that belong to no project, in a box of their own.
     fn other_tabs(
         &self,
         tabs: &[Vec<PaneId>],
         rail: &Rail,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let loose = (0..tabs.len())
-            .filter(|&index| !tabs[index].is_empty() && self.spot_of_tab(index).is_none());
-        let mut rows = Vec::new();
-        for index in loose {
+    ) -> Option<AnyElement> {
+        let loose: Vec<usize> = (0..tabs.len())
+            .filter(|&index| !tabs[index].is_empty() && self.spot_of_tab(index).is_none())
+            .collect();
+        let all: Vec<PaneId> = loose.iter().flat_map(|&index| tabs[index].clone()).collect();
+        if all.is_empty() {
+            return None;
+        }
+        let rail = &rail.in_a_box();
+        let t = &rail.t;
+        let here = self.in_other_tabs();
+        let lists = self.projects.kept.lists.lists(&OTHER_TABS.to_owned(), here);
+        let lists = lists || self.names_one_of(&all);
+        let filled = here && !lists && self.page.is_none();
+        let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
+        let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
+        let tile = tile(icon(icons::LAYOUT, 14.0).text_color(hsla(t.text_dim)))
+            .bg(hsla(t.text.with_alpha(0.08)));
+        let title = SharedString::from("Other tabs");
+        let label = |_| heads(name(title.clone(), &Cut::default(), false, t));
+        let left = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(px(GAP))
+            .min_w(px(0.0))
+            .h_full()
+            .child(twisty("other-tabs-fold".into(), TILE, !lists, tile, t))
+            .child(body(label, false, None, None::<Div>, None));
+        let room = rail.room(Inset::PROJECT) - TILE - GAP - NAME_MIN;
+        let folded: &[PaneId] = if lists { &[] } else { &all };
+        let chips = self.row_chips(&RowIs::Others, folded, room, ground, rail, cx);
+        let head = row_in("other-tabs", Inset::PROJECT, fill, rail)
+            .debug_selector(|| "other-tabs".into())
+            .h(px(HEAD_H))
+            .gap(px(0.0))
+            .cursor_pointer()
+            .when(filled, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
+            .children(self.keyed(RowIs::Others, Some(!lists), Inset::PROJECT, rail))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold_other_tabs(cx)))
+            .child(left)
+            .children(chips.map(|chips| chips.row));
+        let mut rows = vec![head.into_any_element()];
+        for index in loose.into_iter().filter(|_| lists) {
             rows.extend(self.tab_rows(index, &tabs[index], rail, cx));
         }
-        if !rows.is_empty() {
-            let heading = section("Other tabs", &rail.t).mt(px(BETWEEN));
-            rows.insert(0, heading.into_any_element());
-        }
-        rows
+        Some(boxed(rail, here, rows).into_any_element())
+    }
+
+    /// Whether a name is being typed over the row of one of `panes`: that is listed meanwhile.
+    fn names_one_of(&self, panes: &[PaneId]) -> bool {
+        let named = self.renaming.as_ref().filter(|r| r.at == RenameAt::Row).map(|r| r.what);
+        named.is_some_and(|(Renamed::Pane(id) | Renamed::Tab(id))| panes.contains(&id))
     }
 
     /// The gap beside the sidebar: its resize grip, with the dividers' pill.
@@ -375,31 +422,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = &rail.t;
+        // Clicks name the tab by a pane in it (see `select_tab_of`).
+        let first = panes[0];
         // Under a page, a document or an empty view no tab row is the active one.
         let active_tab = self.is_front_tab(index);
-        let lists = panes.len() > 1;
+        let several = panes.len() > 1;
         let key = self.tabs.tab_key(index);
-        let folded = key.is_some_and(|key| self.sidebar.folded.contains(&key));
-        let listing = lists && !folded;
+        let here = index == self.tabs.active_index() && self.in_other_tabs();
+        let unfolded = key.is_some_and(|key| self.sidebar.tabs.lists(&key, here));
+        let listing = several && (unfolded || self.names_one_of(panes));
         // The active row is filled only while it does not list its panes; while it does, its
         // active pane's row carries the fill.
         let filled = active_tab && !listing;
         let fill = tab_fill(filled, t, cx);
-        // A card points at a pane of this tab, which lists no rows of its own (#688).
-        let pointed = self.pointed_pane();
-        let lit = !listing && pointed.is_some_and(|p| panes.contains(&p));
+        let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
         let title = self.tab_label(index, cx);
         let hover = hover_on(fill, t);
         let own = panes.to_vec();
         // Of one pane, it is told apart as that pane's row would be.
-        let waits = panes.iter().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou));
-        let colour = if lists || active_tab || waits { t.text } else { t.text_dim };
-        // Clicks name the tab by a pane in it (see `select_tab_of`).
-        let first = panes[0];
-        let mark = self.pane_mark(first, cx).draw(tokens::ICON, t.text_faint);
-        let slot = if lists {
+        let waits = self.pane_state(first, cx) == Some(AgentState::NeedsYou);
+        let colour = if several || active_tab || waits { t.text } else { t.text_dim };
+        let slot = if several {
             let tabs = icon(icons::LAYOUT, tokens::ICON).text_color(hsla(t.text_faint));
-            twisty(format!("twisty-{index}"), folded, tabs, t)
+            twisty(format!("twisty-{index}"), tokens::ICON, !listing, tabs, t)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     // Folding must not also select the row.
                     cx.stop_propagation();
@@ -407,7 +452,7 @@ impl Workspace {
                 }))
                 .into_any_element()
         } else {
-            mark
+            self.pane_mark(first, cx).draw_own(tokens::ICON, t.text_dim, t)
         };
         let close_tab = cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -416,17 +461,18 @@ impl Workspace {
             }
         });
         let close = row_button(("close-tab", index), icons::CLOSE, t).on_click(close_tab);
-        // Its panes' most urgent state, while they are not listed with their own.
-        let ground = fill.unwrap_or(t.bg);
-        let mark = self.rolled_up(panes, ground, t, cx).filter(|_| !listing);
-        let age = (!lists).then(|| self.waiting_for(first, ground, t, cx)).flatten();
-        let words = if lists { Vec::new() } else { self.row_says(first, cx) };
+        // One of several panes has a chip for each while it does not list them.
+        let mark = (!several).then(|| self.rolled_up(panes, ground, t, cx)).flatten();
+        let age = (!several).then(|| self.waiting_for(first, ground, t, cx)).flatten();
+        let room = rail.room(Inset::PANE) - tokens::ICON - GAP - NAME_MIN;
+        let folded: &[PaneId] = if several && !listing { panes } else { &[] };
+        let chips = self.row_chips(&RowIs::Tab(first), folded, room, ground, rail, cx);
         let cut = Cut::default();
         let body = match self.renamed_in_row(Renamed::Tab(first)) {
             Some(field) => field,
             None => {
-                let label = |folded| name(title.clone(), &cut, folded, t);
-                body(label, folded, age.map(|age| age.into_any_element()), Some(close), mark)
+                let label = |_| name(title.clone(), &cut, false, t);
+                body(label, false, age.map(|(age, _)| age.into_any_element()), Some(close), mark)
                     .id(("tab-title", index))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.click_count() == 2 {
@@ -437,14 +483,20 @@ impl Workspace {
                     .into_any_element()
             }
         };
+        let left = div().flex().items_center().gap(px(GAP)).size_full().child(slot).child(body);
+        let tip = ("tab-row-tip", index);
+        let left = match several {
+            true => rail.tip(tip, vec![Said::cut(title.clone(), &cut)], left),
+            false => rail.look(tip, first, left, cx),
+        };
         let key_of = SharedString::from(format!("tab-row-{index}"));
-        let words = words.into_iter().map(Said::always);
-        let says = [Said::cut(title.clone(), &cut)].into_iter().chain(words).collect();
-        let row = row(("tab-row", index), Inset::TOP, fill, t)
+        let row = row_in(("tab-row", index), Inset::PANE, fill, rail)
             .when(self.has_row_menu(&key_of, cx), |d| d.bg(hsla(hover)))
             .debug_selector(move || format!("tab-row-{index}"))
+            .h(px(PANE_H))
+            .gap(px(0.0))
             .when(filled, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
-            .children(self.keyed(RowIs::Tab(first), lists.then_some(folded), Inset::TOP, rail))
+            .children(self.keyed(RowIs::Tab(first), several.then_some(!listing), Inset::PANE, rail))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.show_tab_of(first, window, cx)
             }))
@@ -477,14 +529,17 @@ impl Workspace {
                     if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
                 },
             )
-            .when(lit, |d| d.child(pointed_ring(("tab-row-lit", index), t)))
-            .child(slot)
+            // A card points at its pane (#688).
+            .when(!several && self.pointed_pane() == Some(first), |d| {
+                d.child(pointed_ring(("tab-row-lit", index), t))
+            })
             .text_color(hsla(colour))
-            .child(body);
-        let mut rows = vec![rail.tip(("tab-row-tip", index), says, row).into_any_element()];
+            .child(left.flex_1().min_w(px(0.0)).h_full())
+            .children(chips.map(|chips| chips.row));
+        let mut rows = vec![row.into_any_element()];
         if listing {
             for &id in panes {
-                rows.push(self.pane_row(id, rail.in_by(1), rail, cx));
+                rows.push(self.pane_row(id, Inset::IN_TAB, rail, cx));
             }
         }
         rows
@@ -536,9 +591,8 @@ impl Workspace {
         let detached = self.detached.panes.contains_key(&id);
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
-        let ground = fill.unwrap_or(t.bg);
+        let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
         let label = self.pane_label(id, cx);
-        let words = self.row_says(id, cx);
         let own_window = detached.then(|| {
             icon(icons::WINDOW, 14.0)
                 .flex_none()
@@ -554,23 +608,25 @@ impl Workspace {
         });
         let hover = hover_on(fill, t);
         // One that needs the user stands out among its neighbours, as the active one does.
-        let (colour, glyph) = match (active || waits, ended) {
-            (true, false) => (t.text, t.text_dim),
-            (false, false) => (t.text_dim, t.text_faint),
-            (_, true) => (t.text_faint, t.text_faint),
+        let colour = match (active || waits, ended) {
+            (true, false) => t.text,
+            (false, false) => t.text_dim,
+            (_, true) => t.text_faint,
         };
-        let own = self.tab_index_of_pane(id).map(|tab| self.panes_in_tab(tab)).unwrap_or_default();
+        let glyph = if ended { t.text_faint } else { t.text_dim };
+        let own = self.panes_beside(id);
         let cut = Cut::default();
         let body = self.renamed_in_row(Renamed::Pane(id)).unwrap_or_else(|| {
             let label = |_| name(label.clone(), &cut, false, t);
             let close = (!detached).then_some(close);
-            body(label, false, age.map(|age| age.into_any_element()), close, mark)
-                .into_any_element()
+            let age = age.map(|(age, _)| age.into_any_element());
+            body(label, false, age, close, mark).into_any_element()
         });
         let key = SharedString::from(format!("pane-row-{id}"));
-        let row = row(("pane-row", id), inset, fill, t)
+        let row = row_in(("pane-row", id), inset, fill, rail)
             .when(self.has_row_menu(&key, cx), |d| d.bg(hsla(hover)))
             .debug_selector(move || format!("pane-row-{id}"))
+            .h(px(PANE_H))
             .when(active, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
             .children(self.keyed(RowIs::Pane(id), None, inset, rail))
             // The pane's own menu (#578). What the user is in stays in front: a right-click looks.
@@ -598,47 +654,10 @@ impl Workspace {
             .when(self.pointed_pane() == Some(id), |d| {
                 d.child(pointed_ring(("pane-row-lit", id as usize), t))
             })
-            .child(self.pane_mark(id, cx).draw(tokens::ICON, glyph))
+            .child(self.mark_in_list(id, cx).draw_own(tokens::ICON, glyph, t))
             .child(body)
             .children(own_window);
-        let says = [Said::cut(label, &cut)].into_iter().chain(words.into_iter().map(Said::always));
-        rail.tip(("pane-row-tip", id), says.collect(), row).into_any_element()
-    }
-
-    /// Pane `id`'s state in words, for its row's tooltip: the mark is a shape and a colour.
-    fn state_in_words(&self, id: PaneId, cx: &App) -> Option<String> {
-        match self.pane_state(id, cx) {
-            Some(state) => Some(self.state_tip(id, state, cx)),
-            None => (!self.no_shell(id) && !self.is_live(id)).then(|| "Ended".to_owned()),
-        }
-    }
-
-    /// What the tooltip of pane `id`'s row says after its name: its state.
-    fn row_says(&self, id: PaneId, cx: &App) -> Vec<String> {
-        self.state_in_words(id, cx).into_iter().collect()
-    }
-
-    /// How long pane `id` has waited, only while it needs the user (#753), and from the first minute
-    /// on: before that the mark says all there is to say.
-    fn waiting_for(
-        &self,
-        id: PaneId,
-        on: Rgba,
-        t: &ChromeTheme,
-        cx: &App,
-    ) -> Option<Stateful<Div>> {
-        let state = self.pane_state(id, cx).filter(|state| *state == AgentState::NeedsYou)?;
-        let now = trunkr_ui::mono_ms();
-        self.held_ms(id, now).filter(|held| *held >= 60_000)?;
-        let age = self.state_age(id, now)?;
-        let age = div()
-            .id(("pane-row-age", id))
-            .debug_selector(move || format!("pane-row-age-{id}"))
-            .whitespace_nowrap()
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.state(state.color()).readable_on(on)))
-            .child(age);
-        Some(age)
+        rail.look(("pane-row-tip", id), id, row, cx).into_any_element()
     }
 
     pub(super) fn pick_pane_row(
@@ -679,6 +698,17 @@ impl Workspace {
             icons::SHELL
         };
         PaneMark::Icon(glyph)
+    }
+
+    /// The same in the list of projects: what is on a server there says its project's row, so a shell
+    /// is a shell.
+    fn mark_in_list(&self, id: PaneId, cx: &App) -> PaneMark {
+        let spot = self.tab_index_of_pane(id).and_then(|tab| self.spot_of_tab(tab));
+        let there = spot.is_some_and(|at| self.projects.built[at.0].server().is_some());
+        match self.pane_mark(id, cx) {
+            PaneMark::Icon(icons::SERVER) if there => PaneMark::Icon(icons::SHELL),
+            mark => mark,
+        }
     }
 
     /// Pane `id`'s agent by its mark ([`Workspace::agent_of`]); the spark for a program that
@@ -732,32 +762,46 @@ fn section(label: &'static str, t: &ChromeTheme) -> Div {
 
 /// What the rows of one list are drawn with: the colours, and where the list is.
 struct Rail {
+    /// Of what the rows stand on: the sidebar, or a box in it.
     t: ChromeTheme,
     column: Rc<Cell<Bounds<Pixels>>>,
     /// The keys can go to its rows ([`keys`]): the sidebar's.
     keys: bool,
-    /// Its rows move in less: the names need the room.
+    /// How wide the rows in a box are, and whether that is so little that the names need all of it.
+    width: f32,
     narrow: bool,
+    /// A theme fills the sidebar with something of its own, on which nothing has a ground to go by.
+    filled: bool,
 }
 
 /// Below this width of the list its rows move in less.
 const NARROW_LIST: f32 = 230.0;
 
+/// What a folded row has behind its name, and how far from that.
+const CHEVRON: f32 = 12.0;
+const BEHIND_NAME: f32 = 6.0;
+
 impl Rail {
-    fn new(t: ChromeTheme, column: &Rc<Cell<Bounds<Pixels>>>) -> Rail {
-        let width = f32::from(column.get().size.width);
-        let narrow = width > 0.0 && width < NARROW_LIST;
-        Rail { t, column: column.clone(), keys: false, narrow }
+    /// For the list drawn at `column` last.
+    fn new(column: &Rc<Cell<Bounds<Pixels>>>, cx: &App) -> Rail {
+        let filled = crate::theme::style(cx).sidebar.is_some();
+        let t = crate::theme::over_fill(chrome(cx), filled);
+        let drawn = f32::from(column.get().size.width);
+        let width = if drawn > 0.0 { drawn } else { trunkr_core::sidebar::SIDEBAR_WIDTH };
+        let narrow = width < NARROW_LIST;
+        let width = width - 2.0 * (LIST_PAD + BOX_PAD + 1.0);
+        Rail { t, column: column.clone(), keys: false, width, narrow, filled }
     }
 
-    /// `steps` below a row at the top: the first is where that one's name begins.
-    fn in_by(&self, steps: usize) -> Inset {
-        let left = match steps {
-            0 => PAD,
-            n if self.narrow => PAD + tokens::ICON + (n as f32 - 1.0) * GAP,
-            n => PAD + tokens::ICON + GAP + (n - 1) as f32 * STEP,
-        };
-        Inset { left, trunk: false }
+    /// For the rows in a box of the list.
+    fn in_a_box(&self) -> Rail {
+        let t = if self.filled { self.t } else { self.t.on(self.t.box_ground()) };
+        Rail { t, column: self.column.clone(), ..*self }
+    }
+
+    /// How much of a row is left behind its `inset`.
+    fn room(&self, inset: Inset) -> f32 {
+        self.width - inset.out(self) - inset.left - BEHIND
     }
 
     /// `row` with a tooltip right of the list, level with it, of what the row itself does not say; none
@@ -811,6 +855,11 @@ pub(super) struct Cut {
 }
 
 impl Cut {
+    /// It is cut, or not, without being drawn.
+    fn note(&self, cut: bool) {
+        self.cut.set(cut);
+    }
+
     /// `text` on one line that ends in "…" when its box is too narrow, noted here.
     fn text(&self, text: SharedString) -> Div {
         let (cut, whole) = (self.cut.clone(), text.clone());
@@ -829,30 +878,33 @@ impl Cut {
     }
 }
 
-/// Where a row stands: how far in it begins, and whether its project's trunk runs by it to a worktree
-/// further down.
+/// Where a row stands: how far in its box it begins, and where in it its icon does.
 #[derive(Clone, Copy)]
 struct Inset {
+    steps: u8,
     left: f32,
-    trunk: bool,
 }
 
 impl Inset {
-    const TOP: Inset = Inset { left: PAD, trunk: false };
+    /// On the sidebar itself.
+    const TOP: Inset = Inset { steps: 0, left: PAD };
+    const PROJECT: Inset = Inset { steps: 0, left: 6.0 };
+    /// A worktree, whose name begins where its project's does.
+    const WORKTREE: Inset = Inset { steps: 0, left: 12.0 };
+    /// A pane, or a tab.
+    const PANE: Inset = Inset { steps: 1, left: 8.0 };
+    /// A pane of a tab that has a row itself.
+    const IN_TAB: Inset = Inset { steps: 2, left: 8.0 };
 
-    fn by_trunk(self, trunk: bool) -> Inset {
-        Inset { trunk, ..self }
+    /// How far from the left of its box the row is.
+    fn out(self, rail: &Rail) -> f32 {
+        f32::from(self.steps) * if rail.narrow { 12.0 } else { 24.0 }
     }
 }
 
 /// A row of the list before what stands in it. `fill` is its ground; the pointer takes it one step
 /// further, a filled one too.
-fn row(
-    id: impl Into<gpui::ElementId>,
-    inset: Inset,
-    fill: Option<Rgba>,
-    t: &ChromeTheme,
-) -> Stateful<Div> {
+fn row(id: impl Into<gpui::ElementId>, fill: Option<Rgba>, t: &ChromeTheme) -> Stateful<Div> {
     let tint = hover_on(fill, t);
     div()
         .id(id)
@@ -863,33 +915,56 @@ fn row(
         .items_center()
         .gap(px(GAP))
         .h(px(tokens::SIDE_ROW_H))
-        .pl(px(inset.left))
+        .pl(px(PAD))
         .pr(px(END))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text))
         .when_some(fill, |d, fill| d.bg(hsla(fill)))
         .hover(|s| s.bg(hsla(tint)))
-        .when(inset.trunk, |d| d.child(trunk(0.0, tokens::SIDE_ROW_H, fill, t)))
 }
 
-/// A piece of a project's trunk in a row filled with `fill`, from `top` to `bottom` px below the
-/// row's top. It runs down the middle of the icons, and stays as quiet on a filled row.
-fn trunk(top: f32, bottom: f32, fill: Option<Rgba>, t: &ChromeTheme) -> Div {
-    let line = t.trunk();
-    let line = if fill.is_some() { line.with_alpha(line.a / 2.0) } else { line };
+/// One that stands at `inset` in a box.
+fn row_in(
+    id: impl Into<gpui::ElementId>,
+    inset: Inset,
+    fill: Option<Rgba>,
+    rail: &Rail,
+) -> Stateful<Div> {
+    let left = px(inset.out(rail));
+    row(id, fill, &rail.t).ml(left).pl(px(inset.left)).pr(px(BEHIND))
+}
+
+/// A surface of its own in the list, for what belongs together; `here`: the user is in it.
+fn boxed(rail: &Rail, here: bool, rows: Vec<AnyElement>) -> Div {
+    let t = &rail.t;
+    let ground = if rail.filled { t.text.with_alpha(0.05) } else { t.bg };
     div()
-        .absolute()
-        .left(px(PAD + (tokens::ICON - TRUNK) / 2.0))
-        .top(px(top))
-        .w(px(TRUNK))
-        .h(px(bottom - top))
-        .bg(hsla(line))
+        .flex()
+        .flex_none()
+        .flex_col()
+        .p(px(BOX_PAD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+        .border_1()
+        .border_color(hsla(t.box_line(here)))
+        .bg(hsla(ground))
+        .children(rows)
+}
+
+/// The picture a box goes by, before what is on it.
+fn tile(on: impl IntoElement) -> Div {
+    let tile = div().flex().flex_none().items_center().justify_center().size(px(TILE));
+    tile.rounded(trunkr_ui::rpx(tokens::RADIUS_XS)).child(on)
+}
+
+/// The name of a box, which heads what is under it.
+fn heads(name: Div) -> Div {
+    name.text_size(px(HEAD_FONT)).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// The way to the Library, at the foot.
 fn library_row(shows: bool, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    row("library-row", Inset::TOP, shows.then_some(t.bg_active), t)
+    row("library-row", shows.then_some(t.bg_active), t)
         .debug_selector(|| "library-row".into())
         .cursor_pointer()
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -903,7 +978,7 @@ fn library_row(shows: bool, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Sta
 /// `folded` row has a small chevron behind it.
 pub(super) fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme) -> Div {
     let more = folded.then(|| {
-        icon(icons::RIGHT, 12.0)
+        icon(icons::RIGHT, CHEVRON)
             .debug_selector(|| "folded".into())
             .flex_none()
             .text_color(hsla(t.text_faint))
@@ -913,7 +988,7 @@ pub(super) fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme)
         .min_w(px(0.0))
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(BEHIND_NAME))
         .child(cut.text(text))
         .children(more)
 }
@@ -935,7 +1010,7 @@ pub(super) fn body<E: IntoElement>(
     let marked = mark.is_some();
     let says = says.map(|says| {
         let says = div().flex().flex_none().items_center().h_full().child(says);
-        says.max_w(gpui::relative(0.72))
+        says.max_w(gpui::relative(MOST_SAID))
     });
     let rest = div()
         .size_full()
@@ -992,6 +1067,9 @@ pub(super) const MARK: f32 = 9.0;
 /// What a mark takes at the end of a row, with the gap before it.
 pub(super) const MARK_ROOM: f32 = tokens::SPACE_SM + MARK + PAD - END;
 
+/// How much of the room of its name what a row says at its end takes at most.
+const MOST_SAID: f32 = 0.72;
+
 /// Before a row's icon, and behind what stands at its end.
 const PAD: f32 = 12.0;
 
@@ -1001,14 +1079,19 @@ pub(super) const END: f32 = 8.0;
 /// Between a row's icon, its name and what stands at its end.
 const GAP: f32 = 10.0;
 
-/// How far a worktree's rows move in from its name.
-const STEP: f32 = 20.0;
+/// Between what a project's box is and its line, and between two boxes.
+const BOX_PAD: f32 = 5.0;
+const BETWEEN: f32 = 8.0;
 
-/// Above each project but the first, and above each further section of the list.
-const BETWEEN: f32 = 12.0;
+/// How tall the row that heads a box is, with its picture and the letters of its name, and how tall
+/// that of a pane.
+const HEAD_H: f32 = 34.0;
+const TILE: f32 = trunkr_core::project_picture::SIDE;
+const HEAD_FONT: f32 = 15.0;
+const PANE_H: f32 = 30.0;
 
-/// How wide a project's trunk is.
-const TRUNK: f32 = 2.0;
+/// Behind what stands at the end of a row in a box.
+const BEHIND: f32 = 6.0;
 
 /// The side of a row's button.
 pub(crate) const BUTTON: f32 = 24.0;
@@ -1126,10 +1209,16 @@ fn glyph_button(
 /// How far the place that folds a row reaches over its icon on both sides.
 const REACH: f32 = 6.0;
 
-/// The place of a row's icon, `rest`, which turns into the chevron that folds what is under the row
+/// The place of a row's icon, `rest`, `wide` px of it, which turns into the chevron that folds what is under the row
 /// while the pointer is on it: down while that shows, turned while `folded`. It takes the click
 /// whatever it shows.
-fn twisty(id: String, folded: bool, rest: impl IntoElement, t: &ChromeTheme) -> Stateful<Div> {
+fn twisty(
+    id: String,
+    wide: f32,
+    folded: bool,
+    rest: impl IntoElement,
+    t: &ChromeTheme,
+) -> Stateful<Div> {
     let id = SharedString::from(id);
     let chevron = fold_chevron(&id, folded, t);
     let over =
@@ -1140,7 +1229,7 @@ fn twisty(id: String, folded: bool, rest: impl IntoElement, t: &ChromeTheme) -> 
         .group("twisty")
         .relative()
         .flex_none()
-        .w(px(tokens::ICON + 2.0 * REACH))
+        .w(px(wide + 2.0 * REACH))
         .h_full()
         .mx(px(-REACH))
         .cursor_pointer()
@@ -1157,9 +1246,9 @@ fn fold_chevron(id: &SharedString, folded: bool, t: &ChromeTheme) -> impl IntoEl
     turn(turned, chevron, folded, -std::f32::consts::FRAC_PI_2)
 }
 
-/// The room the sidebar's rows lie in.
+/// The room the sidebar's boxes lie in.
 fn rail_list() -> Div {
-    div().flex().flex_col().px(px(LIST_PAD)).pb(px(tokens::SPACE_SM))
+    div().flex().flex_col().gap(px(BETWEEN)).px(px(LIST_PAD)).pb(px(tokens::SPACE_SM))
 }
 
 /// The sidebar's card, a theme's fill (#997) under what goes in it: no line, its ground sets it

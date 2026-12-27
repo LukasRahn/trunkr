@@ -60,7 +60,9 @@ use crate::paste_confirm::{Answer, confirm_multiline_paste};
 use crate::timing;
 
 pub(crate) mod file_paste;
+mod glance;
 pub(crate) use file_paste::clipboard_text;
+pub(crate) use glance::Glance;
 
 actions!(terminal, [Copy, Paste, Find]);
 
