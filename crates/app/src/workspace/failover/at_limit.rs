@@ -555,7 +555,7 @@ fn agent_name(agent: Agent) -> String {
 }
 
 /// The line under a terminal, without what it says.
-fn bar(t: &ChromeTheme) -> Div {
+pub(in crate::workspace) fn bar(t: &ChromeTheme) -> Div {
     div()
         .flex()
         .flex_none()

@@ -34,6 +34,7 @@ use crate::pane::Shell;
 
 mod at_limit;
 
+pub(super) use at_limit::bar;
 use at_limit::{Count, Stop};
 
 /// A pane's way to another account.
