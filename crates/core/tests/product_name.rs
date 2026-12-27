@@ -17,10 +17,8 @@ const FOLDERS: &[&str] =
 /// The words a file may still say, `~` for the former name, in any case. Keep it short: a word
 /// that is no longer there fails too.
 const ALLOWED: &[(&str, &[&str])] = &[
-    // The releases' repository, which the installed app's updates come from.
-    ("README.md", &["~-releases"]),
-    ("ci/installer/electron-builder.yml", &["~-releases"]),
-    ("crates/update/src/feed.rs", &["~-releases"]),
+    // The news of the first version under this name.
+    ("crates/core/src/onboarding.rs", &["~ is now called trunkr"]),
     // The older app's program, which the setup asks to close; `takeover.test.mjs` holds it to
     // `names.rs`.
     ("ci/installer/build/installer.nsh", &["\"~\""]),

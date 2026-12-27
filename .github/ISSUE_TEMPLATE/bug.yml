@@ -24,7 +24,7 @@ body:
     attributes:
       label: Trunkr version
       description: Settings → Updates & help.
-      placeholder: "0.63.0"
+      placeholder: "0.70.0"
     validations:
       required: true
   - type: dropdown

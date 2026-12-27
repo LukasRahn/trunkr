@@ -72,23 +72,29 @@ pub struct ReleaseNote {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Release {
-    /// Plain `X.Y.Z`, the version of that release; `""` while the coming one has no number yet.
+    /// Plain `X.Y.Z`, the version of that release.
     pub version: &'static str,
     /// Empty for a maintenance release, which shows no card.
     pub notes: &'static [ReleaseNote],
 }
 
 /// The bundled release notes, newest first; the release bump adds the new entry here. Notes are
-/// about what the app does for the user, 2-5 per release, English like the rest of the UI.
+/// about what the app does for the user, 2-5 per release (0.70.0 has more, as the first one under
+/// the app's name), English like the rest of the UI.
 ///
 /// The versions go on from the app before this one, whose own notes are not carried over: the list
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
-    // BEFORE A RELEASE: read these words once more; the release bump writes the version's number.
-    // Until then the entry has none and is no news of any build.
     Release {
-        version: "",
+        version: "0.70.0",
         notes: &[
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Manifold is now called Trunkr",
+                body: Some(
+                    "Your settings, workspaces and logins came along. A workspace is a project now.",
+                ),
+            },
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Projects and their worktrees",
@@ -117,6 +123,20 @@ pub const CHANGELOG: &[Release] = &[
                 kind: NoteKind::Feature,
                 title: "One Library for your agents",
                 body: Some("MCP servers, skills and plugins, and which project gets them."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Agents on servers",
+                body: Some(
+                    "A project can be a folder on a server. Its agents run there, over SSH.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Project notes",
+                body: Some(
+                    "Write once what a project is about. Every agent you start there knows it.",
+                ),
             },
         ],
     },
@@ -471,10 +491,7 @@ mod tests {
 
     #[test]
     fn the_changelog_keeps_its_shape() {
-        // Only the coming one may be without its number, and no start tells of it then.
-        let coming = CHANGELOG.iter().take_while(|r| r.version.is_empty()).count();
-        assert!(coming <= 1);
-        let versions: Vec<Version> = CHANGELOG[coming..].iter().map(|r| v(r.version)).collect();
+        let versions: Vec<Version> = CHANGELOG.iter().map(|r| v(r.version)).collect();
         assert!(versions.windows(2).all(|w| w[0] > w[1]), "newest first, no version twice");
         for note in CHANGELOG.iter().flat_map(|r| r.notes) {
             assert!(!note.title.trim().is_empty());

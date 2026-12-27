@@ -22,7 +22,7 @@ use crate::manifest::{decode_release_manifest, is_strictly_newer};
 /// is one changed line here.
 macro_rules! releases {
     ($rest:literal) => {
-        concat!("https://github.com/LukasRahn/manifold-releases/releases/", $rest)
+        concat!("https://github.com/LukasRahn/trunkr-releases/releases/", $rest)
     };
 }
 

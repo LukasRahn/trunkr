@@ -152,18 +152,16 @@ impl Render for WhatsNew {
         let t = *chrome(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, release) in self.releases.iter().enumerate() {
-            // The coming one stands under the title alone until it has its number.
-            let number = Some(release.version).filter(|number| !number.is_empty());
-            rows.extend(number.map(|number| {
+            rows.push(
                 div()
                     .mt(px(if i == 0 { 0.0 } else { tokens::SPACE_LG }))
                     .mb(px(tokens::SPACE_SM))
                     .text_size(px(tokens::UI_FONT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text_faint))
-                    .child(number)
-                    .into_any_element()
-            }));
+                    .child(release.version)
+                    .into_any_element(),
+            );
             for note in release.notes {
                 let glyph = match note.kind {
                     NoteKind::Feature => icons::AGENT,

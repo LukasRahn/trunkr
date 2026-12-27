@@ -13,7 +13,7 @@ npmRebuild: false
 publish:
   provider: github
   owner: LukasRahn
-  repo: manifold-releases
+  repo: trunkr-releases
 directories:
   output: dist
   buildResources: build
