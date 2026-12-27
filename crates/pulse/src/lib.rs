@@ -4,20 +4,19 @@
 //! raw output.
 //!
 //! Beside it, what else ties a pane to its agent: the hook ([`hook`]) and its registration
-//! ([`hooks`]), the
-//! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]) and a
-//! conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
+//! ([`hooks`]), the accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`])
+//! and a conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
 //! ([`queue`]), how long a question of Claude Code's stands ([`asking`]), and its own memory notes
 //! across those accounts ([`memory`], on [`notes`]). When an account's plan is used up: the proof
 //! of it ([`limits`]), and the mark the account keeps until its limit resets ([`failover`]). For
-//! the user:
-//! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
-//! notices a status gives ([`display`]), the bell and the messages they go to ([`bell`]), and the
-//! agent start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts:
-//! the tokens used in the last 30 days ([`usage`]), and how full a session's context window is
-//! ([`context`]). Other agents than Claude Code (#283): OpenCode reports through a bundled plugin
-//! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), as a few
-//! others show theirs there, and any program that speaks OSC 7501 itself ([`program`], #759).
+//! the user: the three states they read ([`state`]), who is blocked on them and for how long
+//! ([`wait`]), the notices a status gives ([`display`]), the bell and the messages they go to
+//! ([`bell`]), and the agent start a pane hears from a file instead ([`start`]). From Claude Code's
+//! own transcripts: the tokens used in the last 30 days ([`usage`]), and how full a session's
+//! context window is ([`context`]). Other agents than Claude Code (#283): OpenCode reports through
+//! a bundled plugin ([`opencode`]), Codex only working or not, read off its window title
+//! ([`title`]), as a few others show theirs there, and any program that speaks OSC 7501 itself
+//! ([`program`], #759).
 
 pub mod account_card;
 pub mod accounts;
