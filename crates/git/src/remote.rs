@@ -509,7 +509,19 @@ impl Git {
 
     /// Merges `from` into `branch`, the one checked out.
     pub fn merge(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Ended, String> {
-        self.join(at, branch, &["merge", "--no-edit", from])
+        self.gate(&at.root)?;
+        let short = self.short_name(at, from);
+        self.join(at, branch, &["merge", "--no-edit", short.unwrap_or(from)])
+    }
+
+    /// `origin/main` for the ref `full`, where git takes that for this ref and no other. A merge
+    /// writes the name it is given into its message, which goes into everybody's history, and into the
+    /// marks of a conflict.
+    fn short_name<'a>(&self, at: &RepoAt, full: &'a str) -> Option<&'a str> {
+        let short = |start| full.strip_prefix(start);
+        let short = short("refs/remotes/").or_else(|| short("refs/heads/"))?;
+        let means = self.ask(at, &["rev-parse", "--symbolic-full-name", short]).ok()?;
+        (means.trim() == full).then_some(short)
     }
 
     /// Puts the commits of `branch`, the one checked out, on top of `onto`.

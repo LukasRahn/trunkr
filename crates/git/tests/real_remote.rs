@@ -203,6 +203,9 @@ fn both_sides_with_commits_are_told_apart_merged_and_pushed() {
     assert_eq!(stands(here).next_step(), Some(Step::Sync(apart)));
     assert_eq!(here.git.merge(&here.at, "main", "refs/remotes/origin/main"), Ok(Ended::Done));
     assert!(here.has("theirs.txt") && here.has("mine.txt"));
+    // As after `git merge origin/main`: everybody reads that.
+    let message = plain(&here.dir, &["log", "-1", "--format=%B"]);
+    assert_eq!(message.trim(), "Merge remote-tracking branch 'origin/main'");
     assert_eq!(push(here), Ok(Pushed::Sent));
     // The other one has nothing of its own: that comes in as it is.
     assert_eq!(pull(&other), Ok(Pulled::New(2)));
@@ -343,6 +346,7 @@ fn a_merge_is_resolved_side_by_side_and_committed() {
     assert_eq!(here.states(), ["UU a.txt", "UD gone.txt"]);
     // The marks are still there: that needs a second word.
     assert_eq!(operation::first_mark(&here.at.root, "a.txt"), Some(1));
+    assert!(here.read("a.txt").ends_with(">>>>>>> main\n"), "{}", here.read("a.txt"));
     assert_eq!(resolve(here, "a.txt", Choice::AsItIs), Ok(Resolved::MarksLeft));
     assert_eq!(here.states(), ["UU a.txt", "UD gone.txt"]);
     let shown = row(here, "a.txt");
@@ -366,6 +370,22 @@ fn a_merge_is_resolved_side_by_side_and_committed() {
     commit(here).unwrap();
     assert_eq!(open(here), None);
     assert_eq!(plain(&here.dir, &["rev-list", "--parents", "-n1", "HEAD"]).split(' ').count(), 3);
+}
+
+/// A branch of one's own called `origin/main` is what git takes that name for.
+#[test]
+fn a_merge_takes_the_remote_s_branch_whatever_else_has_its_name() {
+    let pair = Pair::new();
+    let (here, other) = (&pair.here, pair.other());
+    other.write("theirs.txt", "t\n");
+    other.commit("theirs");
+    push(&other).unwrap();
+    here.write("mine.txt", "m\n");
+    here.commit("mine");
+    fetch(here);
+    plain(&here.dir, &["branch", "origin/main"]);
+    assert_eq!(here.git.merge(&here.at, "main", "refs/remotes/origin/main"), Ok(Ended::Done));
+    assert!(here.has("theirs.txt"));
 }
 
 #[test]
