@@ -498,6 +498,8 @@ const START_LOOKS: u32 = 64;
 /// How far back a pane that ran on while the app was closed is read for a login: the line that says
 /// that a server has no tmux stands over all an agent wrote since.
 const KEPT_LINES: usize = 1000;
+/// How long until it is read again: that takes some milliseconds, and it may never show a login.
+pub const KEPT_LOOK: Duration = Duration::from_secs(2);
 
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
@@ -720,6 +722,8 @@ pub struct TerminalView {
     command_look: CommandLook,
     /// Text the user typed that no Enter took yet ([`Self::has_draft`]).
     draft: Cell<bool>,
+    /// When it was read last as far back as [`KEPT_LINES`].
+    read_back: Cell<Option<Instant>>,
     /// Whether the pane's shell ran a program when it was last looked at ([`Self::ran_program`]).
     busy: Cell<bool>,
     /// The look whether a program that rests is still there ([`Self::look_rested`]).
@@ -927,6 +931,7 @@ impl TerminalView {
             command: None,
             command_look: CommandLook { ran_on: attached, ..CommandLook::default() },
             draft: Cell::new(false),
+            read_back: Cell::default(),
             busy: Cell::new(true),
             rest_look: Look::default(),
             start_look: Look::default(),
@@ -1232,10 +1237,19 @@ impl TerminalView {
     }
 
     /// Whether its ssh is through the login: tmux has the whole screen, or a session speaks. A pane
-    /// that ran on while the app was closed says so in what it still shows.
-    pub fn logged_in(&self) -> bool {
-        let said = || self.output_tail().unwrap_or_else(|| self.tail_text(KEPT_LINES));
-        self.terminal.alt_screen() || logged_in(&said())
+    /// that ran on while the app was closed says so in what it still shows, read every [`KEPT_LOOK`].
+    pub fn logged_in(&self, now: Instant) -> bool {
+        if self.terminal.alt_screen() {
+            return true;
+        }
+        if let Some(tail) = self.output_tail() {
+            return logged_in(&tail);
+        }
+        if self.read_back.get().is_some_and(|last| now.duration_since(last) < KEPT_LOOK) {
+            return false;
+        }
+        self.read_back.set(Some(now));
+        logged_in(&self.tail_text(KEPT_LINES))
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {

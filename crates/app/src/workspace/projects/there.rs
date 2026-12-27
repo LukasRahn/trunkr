@@ -579,6 +579,12 @@ mod tests {
                 assert!(ws.servers_logged_in().is_empty(), "ssh still asks");
                 pane.read(cx).feed_output(then.as_bytes());
                 ws.look_for_logins(cx);
+                // All it still shows is read now and then only: that takes a while.
+                assert_eq!(ws.servers_logged_in().len(), usize::from(then == TMUX));
+            });
+            cx.executor().advance_clock(crate::pane::KEPT_LOOK);
+            change(&view, cx, |ws, _, cx| {
+                ws.look_for_logins(cx);
                 assert_eq!(ws.servers_logged_in().len(), 1);
             });
             cx.run_until_parked();
