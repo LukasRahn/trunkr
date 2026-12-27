@@ -2357,6 +2357,7 @@ mod tests {
         assert_eq!(said(&view, cx).as_deref(), Some("Both sides changed the same lines"));
         assert_eq!(says(&view, cx), ["Problem", "Conflicts 1", "a.txt"]);
         assert_eq!(button(&view, cx), "Resolve the conflicts first");
+        assert!(cx.debug_bounds("git-all-done").is_none(), "it looks done");
         pull(cx);
         assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Finish the merge first");
         hover("git-row-a.txt", cx);
@@ -2370,6 +2371,37 @@ mod tests {
         assert_eq!(git(shop, &["rev-parse", "HEAD^2"]), head(other));
         assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
         assert_eq!(says(&view, cx), Vec::<String>::new());
+    }
+
+    /// WHEN a press on the button fails and the pointer rests on it THEN no tooltip comes up by itself,
+    /// and the one for a pointer that moves stands clear of the line that says why.
+    #[gpui::test]
+    fn the_buttons_tooltip_never_covers_what_went_wrong(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, _] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        commit(shop, "a.txt", "mine\n", "Mine");
+        std::fs::rename(far, dir.path().join("away")).unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(button(&view, cx), "Push 1");
+        let at = cx.debug_bounds("git-next").unwrap().center();
+        let over = gpui::point(at.x + gpui::px(20.0), at.y);
+        let tip = |to, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(to, None, Modifiers::none());
+            draw(cx);
+            // The tooltip's delay is on the real clock.
+            std::thread::sleep(Duration::from_millis(400));
+            draw(cx);
+            cx.debug_bounds("tooltip")
+        };
+        assert!(tip(at, cx).is_some(), "it has none");
+        click("git-next", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("The remote was not found"));
+        assert_eq!(tip(at, cx), None, "it came up by itself");
+        let (tip, line) = (tip(over, cx).unwrap(), cx.debug_bounds("git-problem").unwrap());
+        assert!(!tip.intersects(&line), "{tip:?} over {line:?}");
     }
 
     /// A rebase that stops can be aborted, after a question, or taken to its end.

@@ -1145,6 +1145,9 @@ impl GitPanel {
     /// A job is over: the next one that waits, else the rows are read again.
     fn ran(&mut self, at: RepoAt, here: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.writes += u64::from(here);
+        if here && self.job().is_some_and(|job| job.shows == Shows::Button) {
+            self.button_is_back(window, cx);
+        }
         let next = self.busy.get_mut(&at.key()).and_then(|busy| busy.waits.pop_front());
         if let Some(press) = next {
             return self.run_press(at, press, window, cx);

@@ -16,12 +16,12 @@ use trunkr_git::remote::{Standing, Step, There};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::steps::{
-    After, Join, Next, Order, Plan, Pull, Report, Scene, Stage, Stopped, ToCommit, next,
+    After, Join, Next, Order, Plan, Pull, Report, Scene, Stage, Stopped, ToCommit, is_done, next,
 };
 use trunkr_ui::{
     Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, PromptOptions, Size, Tip,
     cut_text, flash_by, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off, pressable,
-    prompt, rpx,
+    prompt, rest_pointer, rpx,
 };
 
 use super::remote::{both_sides, why_not_force};
@@ -399,6 +399,18 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// The button is back where a pointer may still rest that pressed it: nobody asks what it does.
+    pub(super) fn button_is_back(&self, window: &Window, cx: &mut App) {
+        if self.button_at.get().contains(&window.mouse_position()) {
+            rest_pointer(window, cx);
+        }
+    }
+
+    /// `tip`, of the button, above it while the line under it says something: it would lie on that.
+    fn clear_of_word(&self, tip: Tip) -> Tip {
+        if self.word.is_some() { tip.above() } else { tip }
+    }
+
     /// Something to press beside what went wrong.
     pub(super) fn offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
         if let Some(word) = self.word.as_mut().filter(|word| word.bad) {
@@ -518,8 +530,9 @@ impl GitPanel {
                 };
                 let face =
                     pressable("git-next", face(accent, Some((glyph(order), label))), 8.0, press);
-                let face = Tip::new("git-next-tip", tip, face).flex_1().min_w(px(0.0));
-                joined(accent, face, Some(end.flex_none()))
+                let face = self.clear_of_word(Tip::new("git-next-tip", tip, face));
+                let face = face.flex_1().min_w(px(0.0));
+                joined(accent, face, Some(self.clear_of_word(end).flex_none()))
             }
             (None, Next::Overwrite) => {
                 let label = "Push and overwrite\u{2026}".to_owned();
@@ -527,20 +540,26 @@ impl GitPanel {
                     pressable("git-next", face(accent, Some((icons::UP, label))), 8.0, press);
                 let tip =
                     "You changed commits that are pushed already. Shows first what is replaced";
-                let face = Tip::new("git-next-tip", tip, face).flex_1().min_w(px(0.0));
-                joined(accent, face, Some(self.render_ways(accent, cx).flex_none()))
+                let face = self.clear_of_word(Tip::new("git-next-tip", tip, face));
+                let face = face.flex_1().min_w(px(0.0));
+                let end = self.clear_of_word(self.render_ways(accent, cx));
+                joined(accent, face, Some(end.flex_none()))
             }
             (None, Next::Pull(number, word)) => {
                 let label = format!("{word} #{number}");
                 let face =
                     pressable("git-next", face(quiet, Some((icons::GIT_PULL, label))), 8.0, press);
                 let tip = with_key(Some("Shows the pull request".into()));
-                let face = Tip::new("git-next-tip", tip, face).flex_1().min_w(px(0.0));
-                joined(quiet, face, Some(self.render_ways(quiet, cx).flex_none()))
+                let face = self.clear_of_word(Tip::new("git-next-tip", tip, face));
+                let face = face.flex_1().min_w(px(0.0));
+                let end = self.clear_of_word(self.render_ways(quiet, cx));
+                joined(quiet, face, Some(end.flex_none()))
             }
             (None, Next::Say(line)) => {
-                let done = scene.files == 0 && scene.begun;
-                let mark = done.then(|| icon(icons::CHECK, 14.0).text_color(hsla(t.text_faint)));
+                let mark = is_done(line).then(|| {
+                    let mark = icon(icons::CHECK, 14.0).text_color(hsla(t.text_faint));
+                    div().debug_selector(|| "git-all-done".into()).flex_none().child(mark)
+                });
                 div()
                     .debug_selector(|| "git-nothing".into())
                     .flex()
