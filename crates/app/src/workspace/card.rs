@@ -843,14 +843,13 @@ impl Workspace {
             if agent.id == trunkr_pulse::Agent::Claude.name() {
                 said.extend(p.agent.model.clone());
             }
-            said.extend(self.account_value(pane, cx));
+            said.extend(self.account_value(pane, cx).or_else(|| p.ssh_label.clone()));
         }
-        said.retain(|part| part.as_str() != name.as_ref());
+        let says = |part: &String| !part.is_empty() && part.as_str() != name.as_ref();
+        said.retain(says);
         if said.is_empty() {
             let page = self.browser_view_of(pane).map(|page| page.read(cx).url().to_owned());
-            said.extend(
-                page.or_else(|| self.place_in(pane)).filter(|at| at.as_str() != name.as_ref()),
-            );
+            said.extend(page.or_else(|| self.place_in(pane)).filter(says));
         }
         let title = MenuItem::title(name, move || mark.draw_own(TITLE_MARK, t.text, &t));
         match said.is_empty() {
@@ -1458,7 +1457,7 @@ mod tests {
     /// The names under the pictures.
     fn tiles(items: &[MenuItem]) -> Vec<String> {
         let names = |i: &MenuItem| match i {
-            MenuItem::Tiles(tiles) => tiles.iter().map(|tile| tile.label().to_string()).collect(),
+            MenuItem::Tiles(tiles) => tiles.iter().map(|tile| tile.label.to_string()).collect(),
             _ => Vec::new(),
         };
         items.iter().flat_map(names).collect()

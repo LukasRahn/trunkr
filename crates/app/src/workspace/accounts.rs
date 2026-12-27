@@ -205,10 +205,8 @@ impl Workspace {
                     let _ = this.update(cx, |ws, cx| ws.ask_account(pane, id, window, cx));
                 }
             };
-            // A name too long for the menu ends in "\u{2026}": the tip carries it whole.
-            let tip = if own { own_login::which(name_of) } else { label.clone() };
-            let item = MenuItem::item(label, pick).lead(icons::agent_lead(agent, cx));
-            let item = item.current(is).tip(tip);
+            let item = MenuItem::item(label, pick).lead(icons::agent_lead(agent, cx)).current(is);
+            let item = if own { item.tip(own_login::which(name_of)) } else { item };
             // A full one can be picked all the same.
             items.push(match left {
                 Some(left) => item.right(left),
