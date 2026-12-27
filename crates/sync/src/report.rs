@@ -472,7 +472,7 @@ pub fn note_label(note: &str) -> &str {
 
 const OFFLINE: &str =
     "The server could not be reached. Nothing was lost. This device retries on its own.";
-const RESET: &str = "Unlock with the new passphrase. The settings synced before the reset are \
+pub(crate) const RESET: &str = "Unlock with the new passphrase. The settings synced before the reset are \
                      gone. This device keeps its own.";
 
 /// The row every area shows when the whole sync has one state and no area a result.

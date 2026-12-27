@@ -17,9 +17,9 @@ use trunkr_core::dialog::ChoiceKind;
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
 use trunkr_sync::copy::{
     FOREIGN_NOT_REMOVED, FOREIGN_TIP, Flow, MemoryAction, MovedQuestion, REPLACE_BODY,
-    foreign_label, moved_question, passphrase_problem, setup_error_text,
+    foreign_label, moved_question, passphrase_problem, setup_error_text, unlock_error_text,
 };
-use trunkr_sync::manager::{Moved, Note, Secret, SetupError, SyncManager};
+use trunkr_sync::manager::{Moved, Note, Secret, SetupError, SyncManager, UnlockError};
 use trunkr_sync::report;
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
@@ -440,22 +440,22 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
                        cx: &mut App| {
         doing(cx, Some("Unlocking\u{2026}"));
         card.working("Unlocking\u{2026}", cx);
-        // Signed out (or only on the ticket), the server cannot be asked: a plain no.
-        let task = signed_in(cx).then(|| sync::run(cx, move |m| m.unlock(&secret, kind)));
+        // Signed out (or only on the ticket), the server cannot be asked: nothing is tried.
+        let task = signed_in(cx).then(|| sync::run(cx, move |m| m.try_unlock(&secret, kind)));
         let asked = task.is_some();
         let (window, flow) = (window.window_handle(), flow.clone());
         cx.spawn(async move |cx| {
-            let ok = match task {
-                Some(task) => task.await.unwrap_or(false),
-                None => false,
+            let r = match task {
+                Some(task) => task.await.unwrap_or(Err(UnlockError::Refused)),
+                None => Err(UnlockError::Unreachable),
             };
             cx.update(|cx| {
                 doing(cx, None);
-                if ok {
+                let Err(why) = r else {
                     over(&flow, cx);
                     in_a_window(window, cx, move |window, cx| card.close(window, cx));
                     return sync::run(cx, |m| m.sync_now()).detach();
-                }
+                };
                 // A wrong secret while off leaves the state off: this is what brings the reset
                 // link up on a fresh device. Any other state has a reason of its own (offline, a
                 // newer vault), and the secret may well be right, as it may when nobody could be
@@ -463,8 +463,7 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
                 cx.update_global::<SettingsSync, _>(|s, _| {
                     s.unlock_failed = asked && s.state.status == report::Status::Off;
                 });
-                let why = "Could not unlock. Check your passphrase or recovery key";
-                not_done(why.into(), &flow, Some(card), window, cx);
+                not_done(unlock_error_text(why).into(), &flow, Some(card), window, cx);
             });
         })
         .detach();
@@ -939,6 +938,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(sync(cx, |s| s.state.status), Status::Offline);
         assert!(!sync(cx, |s| s.unlock_failed), "the secret may well be right");
+        assert_eq!(problem(cx).as_deref(), Some("Server unreachable. Check your connection"));
         cx.simulate_keystrokes("escape");
         vault.lock().unwrap().down = false;
         cx.update(sync_now);
@@ -957,6 +957,7 @@ mod tests {
         cx.simulate_input("some passphrase");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        assert_eq!(problem(cx).as_deref(), Some("Server unreachable. Check your connection"));
         cx.simulate_keystrokes("escape");
         assert!(!sync(cx, |s| s.unlock_failed || s.busy()));
     }

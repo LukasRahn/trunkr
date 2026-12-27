@@ -3,7 +3,7 @@
 //! setup or reset is told through.
 
 use crate::manager::{
-    Held, MemoryProblem, MemoryState, Moved, Note, SetupError, SyncState, key_label,
+    Held, MemoryProblem, MemoryState, Moved, Note, SetupError, SyncState, UnlockError, key_label,
 };
 use crate::recovery::{PASSPHRASE_MIN, PassphraseError, passphrase_error};
 use crate::report::{self, Area, Level, Status};
@@ -63,6 +63,14 @@ pub fn setup_error_text(flow: Flow, error: SetupError) -> String {
     shared.or(own.map(Into::into)).unwrap_or_else(|| fallback.into())
 }
 
+/// Why the unlock dialog did not unlock.
+pub fn unlock_error_text(error: UnlockError) -> &'static str {
+    match error {
+        UnlockError::Refused => "Could not unlock. Check your passphrase or recovery key",
+        UnlockError::Unreachable => "Server unreachable. Check your connection",
+    }
+}
+
 /// The section's status line. `when` renders the last sync's time.
 pub fn status_label(state: &SyncState, signed_out: bool, when: impl Fn(u64) -> String) -> String {
     if signed_out {
@@ -70,6 +78,9 @@ pub fn status_label(state: &SyncState, signed_out: bool, when: impl Fn(u64) -> S
     }
     match state.status {
         Status::Off => "Sync off".into(),
+        Status::Locked if state.note == Some(Note::VaultReset) => {
+            "Sync was reset: unlock again".into()
+        }
         Status::Locked => "Locked: unlock to sync".into(),
         Status::Synced => {
             state.last_synced_at.map_or("Synced".into(), |at| format!("Synced \u{b7} {}", when(at)))
@@ -104,6 +115,7 @@ pub fn status_tip(state: &SyncState, signed_out: bool) -> Option<String> {
         (Status::Offline, _) => {
             Some("The server could not be reached. Nothing was lost. It retries on its own.".into())
         }
+        (Status::Locked, Some(Note::VaultReset)) => Some(report::RESET.into()),
         _ => None,
     }
 }
@@ -123,6 +135,7 @@ pub fn status_level(state: &SyncState, signed_out: bool) -> Level {
     match state.status {
         Status::Error => Level::Error,
         Status::Offline | Status::Conflict => Level::Warn,
+        Status::Locked if state.note == Some(Note::VaultReset) => Level::Warn,
         Status::Synced => Level::Ok,
         Status::Off | Status::Locked => Level::Idle,
     }
@@ -675,6 +688,18 @@ mod tests {
         );
         let unconfirmed = SyncState { note: Some(Note::EmailUnconfirmed), ..state(Status::Error) };
         assert_eq!(status_label(&unconfirmed, false, when), "Confirm your address first");
+    }
+
+    /// A device locked by a reset on another one says so and which passphrase opens it now.
+    #[test]
+    fn a_reset_on_another_device_is_said_where_unlock_is() {
+        let reset = SyncState::of(Status::Locked);
+        let reset = SyncState { note: Some(Note::VaultReset), ..reset };
+        assert_eq!(status_label(&reset, false, |_| String::new()), "Sync was reset: unlock again");
+        let tip = status_tip(&reset, false).expect("a reason");
+        assert!(tip.starts_with("Unlock with the new passphrase."), "{tip}");
+        assert_eq!(status_level(&reset, false), Level::Warn);
+        assert_eq!(status_tip(&state(Status::Locked), false), None);
     }
 
     /// #1038: a failed sync is a few words with a red mark, its reason in the tooltip.
