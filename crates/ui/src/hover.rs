@@ -172,7 +172,7 @@ impl RenderOnce for Hovering {
         let el = match self.press {
             Some((radius, press)) => {
                 let focus = own_focus(&self.id, window, cx);
-                as_button(self.el, focus, radius, press, window, cx)
+                as_button(self.el, focus, (radius, 0.0), press, window, cx)
             }
             None => self.el,
         };
