@@ -17,7 +17,7 @@ use trunkr_core::agents::{AGENTS, of_line};
 use trunkr_core::browser_pane::is_browser_leaf;
 use trunkr_core::layout::{self, PaneId, given_name, number_of};
 use trunkr_core::pane_names::{clamp_pane_name, free_pane_name, handle};
-use trunkr_core::shell::ShellKind;
+use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::tree::{Node, all_leaves, id_of};
 use trunkr_core::window_layout::{Block, is_block_leaf, pane_block};
 
@@ -162,12 +162,21 @@ impl Workspace {
         if let Some(agent) = self.agent_of(pane, cx) {
             return agent.name.into();
         }
-        let Some(p) = self.panes.get(&pane) else { return "Terminal".into() };
+        let Some(p) = self.panes.get(&pane) else { return self.shell_to_come(pane, leaf, cx) };
         match p.view.read(cx).command() {
             // Typed at the prompt: it says so itself in a moment.
             Some(command) => of_line(&command).map_or(command, |agent| agent.name.into()),
             None => p.shell.clone(),
         }
+    }
+
+    /// What pane `pane` will be at rest, while its program is not there yet: at a start the panes
+    /// come up one by one, and are counted in the sidebar's order only by the name they will have.
+    fn shell_to_come(&self, pane: PaneId, leaf: Option<&Node>, cx: &App) -> SharedString {
+        let launch = leaf.map(PaneLaunch::of_leaf).filter(|launch| launch.ssh.is_none());
+        let Some(launch) = launch else { return "Terminal".into() };
+        let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(pane, cx));
+        shell_name(kind, || self.launcher.shell_spec(kind).file)
     }
 
     /// The name pane `pane` goes by where somebody gave it one: the title of the tab it is alone in,
@@ -480,7 +489,6 @@ impl Workspace {
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use trunkr_core::layout::Dir;
-    use trunkr_core::shell::PaneLaunch;
     use trunkr_pulse::{Agent, PulseInfo, Status};
 
     use super::*;
@@ -614,6 +622,23 @@ mod tests {
                 ws.name_taken(1, "claude code 2", cx) && !ws.name_taken(2, "claude code 2", cx)
             );
         });
+    }
+
+    /// The numbers followed the order the panes came up in, another one at each start.
+    #[gpui::test]
+    fn panes_are_counted_in_their_order_whichever_comes_up_first(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        change(&view, cx, |ws, _, _| {
+            (1..=3).for_each(|pane| ws.tabs.set_shell(pane, Some(SHELL.0)));
+            ws.panes.clear();
+            ws.numbers.take();
+        });
+        let in_order = [SHELL.1.into(), format!("{} (2)", SHELL.1), format!("{} (3)", SHELL.1)];
+        assert_eq!(labels(&view, cx), in_order);
+        for pane in [3, 1, 2] {
+            change(&view, cx, |ws, window, cx| start(ws, pane, None, window, cx));
+            assert_eq!(labels(&view, cx), in_order, "{pane} came up");
+        }
     }
 
     /// Two tabs of one checkout stand under each other in the sidebar and beside each other in the
