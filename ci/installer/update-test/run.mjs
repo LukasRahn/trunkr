@@ -255,11 +255,11 @@ async function app(env, name, steps) {
   say(`  played: ${name}`)
 }
 
-const NOTES = 'TRUNKR'
+const MARK = 'here'
 /// Everything the user has: the marker files, and the setting and the project of the config.
 function dataIsThere() {
   for (const file of [join(data, 'marker.txt'), join(home, stored('HOME_DIR'), 'marker.txt')]) {
-    assert.equal(readFileSync(file, 'utf8'), NOTES)
+    assert.equal(readFileSync(file, 'utf8'), MARK)
   }
   const config = JSON.parse(readFileSync(join(data, stored('CONFIG_FILE')), 'utf8'))
   assert.equal(config.settings.titleBarCat, false)
@@ -290,7 +290,7 @@ async function play() {
     settings: { sounds: false, discordPresence: false, titleBarCat: false },
     workspaces: [{ id: 'notes', name: 'Notes', rootCwd: join(home, 'notes'), shell: 'cmd' }],
   }))
-  for (const dir of [data, join(home, stored('HOME_DIR')), join(home, 'notes')]) writeFileSync(join(dir, 'marker.txt'), NOTES)
+  for (const dir of [data, join(home, stored('HOME_DIR')), join(home, 'notes')]) writeFileSync(join(dir, 'marker.txt'), MARK)
 
   const [ours, stranger] = [keyPair(), keyPair()]
   const port = await freePort()
@@ -383,7 +383,7 @@ async function play() {
     installedIs('0.0.2')
     await app(env, '4-again', [
       // The terminal of before, started anew.
-      'wait "notes>" 60s', 'picture again', `type "${PING}"`, 'keys enter', 'wait "TTL=" 10s',
+      'wait "notes>" 60s', 'wait "Command Prompt"', 'picture again', `type "${PING}"`, 'keys enter', 'wait "TTL=" 10s',
       ...HELP, 'wait "Up to date" 30s', ...QUIT,
     ])
     pingRunsOn()
@@ -391,7 +391,7 @@ async function play() {
     await uninstall('--delete-user-data')
     for (const dir of [data, dirname(pending), join(home, stored('HOME_DIR'))]) assert.ok(!existsSync(dir), `${dir} is still there`)
     assert.equal(pings().length, 0)
-    assert.equal(readFileSync(join(home, 'notes', 'marker.txt'), 'utf8'), NOTES, "the user's own folder was touched")
+    assert.equal(readFileSync(join(home, 'notes', 'marker.txt'), 'utf8'), MARK, "the user's own folder was touched")
   } finally {
     server.kill()
     for (const p of programs().filter(below(work))) spawnSync('taskkill', ['/F', '/PID', String(p.pid)], { stdio: 'ignore' })
