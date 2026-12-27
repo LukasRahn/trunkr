@@ -272,24 +272,29 @@ test('an older install is removed by its own uninstaller, and no data with it', 
   }
 })
 
-test('the app is found open by its short path too, and a setup never finds itself', { skip: missing }, async () => {
+test('the app is found open whichever way its folder is spelled, and neither a setup nor an uninstaller is', { skip: missing }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'trunkr-running-'))
   const short = (path) => spawnSync('cmd', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim()
   const found = (folder) => spawnSync(join(dir, 'Trunkr.exe'), ['/S', `/D=${folder}`], { windowsVerbatimArguments: true, timeout: 60_000 }).status
   let open
   try {
     const app = join(dir, 'a longer name')
+    const link = join(dir, 'link')
     mkdirSync(app)
+    symlinkSync(app, link, 'junction')
     mkdirSync(join(dir, 'old'))
     compile(dir, 'running', RUNNING(dir))
     assert.equal(found(dir), 0)
     assert.equal(found(app), 0)
     compile(dir, 'open', OPEN(dir))
     copyFileSync(join(dir, 'old', OLDER_EXE), join(app, 'Trunkr.exe'))
-    for (const program of [join(app, 'Trunkr.exe'), join(short(app), 'Trunkr.exe')]) {
+    // Windows starts an uninstaller where it is installed, and it goes on from a copy of itself.
+    copyFileSync(join(dir, 'old', OLDER_EXE), join(app, 'Uninstall Trunkr.exe'))
+    const programs = [app, short(app), link].map((folder) => [join(folder, 'Trunkr.exe'), 1])
+    for (const [program, count] of [...programs, [join(app, 'Uninstall Trunkr.exe'), 0]]) {
       open = spawn(program, { stdio: 'ignore' })
       await once(open, 'spawn')
-      for (const folder of [app, short(app), app.toUpperCase()]) assert.equal(found(folder), 1, `${program} from ${folder}`)
+      for (const folder of [app, short(app), link, app.toUpperCase()]) assert.equal(found(folder), count, `${program} from ${folder}`)
       open.kill()
       await once(open, 'exit')
     }
