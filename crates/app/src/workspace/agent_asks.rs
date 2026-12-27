@@ -5041,6 +5041,76 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
+    /// Since when pane `pane`'s card waits before it takes a press ([`Workspace::ask_settling`]): it
+    /// came up or moved then, or its pane with it.
+    pub(in crate::workspace) fn waits_since(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        cx: &mut VisualTestContext,
+    ) -> Instant {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let ask = ws.asks.iter().find(|a| a.pane == pane).expect("its card is up");
+            let moved = ws.drags.pane_bounds.get(&pane).and_then(|spot| spot.moved.get());
+            let moved = moved.filter(|_| ask.at_pane == Some(true));
+            ask.sight.shown.get().max(moved.unwrap_or(ask.sight.shown.get()))
+        })
+    }
+
+    /// What `during` does within the moment that pane `pane`'s card waits. The card came up, moved
+    /// or came free since `from`, and nothing else ends that moment before `during` is over: no
+    /// slow frame does.
+    fn in_its_moment(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        from: Instant,
+        cx: &mut VisualTestContext,
+        during: impl FnOnce(&mut VisualTestContext),
+    ) {
+        // Where it is by now.
+        draw(cx);
+        let waits = waits_since(view, pane, cx) >= from;
+        let (sight, spot) = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let ask = ws.asks.iter().find(|a| a.pane == pane).unwrap();
+            (ask.sight.clone(), ws.drags.pane_bounds.get(&pane).cloned())
+        });
+        let new = |at: &Instant| *at >= from;
+        let (shown, free) = (sight.shown.get(), sight.free.get());
+        let moved = spot.as_ref().and_then(|spot| spot.moved.get());
+        assert!(waits || free.is_some_and(|at| new(&at)), "it takes any press");
+        let later = Instant::now() + Duration::from_secs(600);
+        if new(&shown) {
+            sight.shown.set(later);
+        }
+        sight.free.set(free.map(|at| if new(&at) { later } else { at }));
+        if let Some(spot) = &spot {
+            spot.moved.set(moved.map(|at| if new(&at) { later } else { at }));
+        }
+        during(cx);
+        // What began anew meanwhile stays.
+        if sight.shown.get() == later {
+            sight.shown.set(shown);
+        }
+        if sight.free.get() == Some(later) {
+            sight.free.set(free);
+        }
+        if let Some(spot) = spot.filter(|spot| spot.moved.get() == Some(later)) {
+            spot.moved.set(moved);
+        }
+    }
+
+    /// [`press_of`] in the moment that began since `from`, however slow the frames are.
+    fn hasty_press(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        label: &str,
+        from: Instant,
+        cx: &mut VisualTestContext,
+    ) {
+        in_its_moment(view, pane, from, cx, |cx| press_of(pane, label, cx));
+    }
+
     /// A reply nobody waits for.
     fn noreply() -> crate::agent_tools::Reply {
         std::sync::mpsc::sync_channel(1).0.into()
@@ -5691,8 +5761,9 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "Esc answered");
 
         // However long the card was up: its keys wait from when they came.
+        let from = Instant::now();
         cx.dispatch_action(crate::workspace::NextWaiting);
-        cx.simulate_keystrokes("tab enter");
+        in_its_moment(&view, 1, from, cx, |cx| cx.simulate_keystrokes("tab enter"));
         assert_eq!((on_card(cx), tabs(&view, cx)), (true, 1), "a yes in the first moment");
         std::thread::sleep(ASK_GUARD);
         cx.simulate_keystrokes("enter");
@@ -6268,8 +6339,9 @@ pub(super) mod tests {
         assert!(at_pane(&view, cx));
         std::thread::sleep(ASK_GUARD);
         // The window is resized, as a split opening beside it would move the pane.
+        let from = Instant::now();
         cx.simulate_resize(gpui::size(px(1500.0), px(900.0)));
-        press_of(1, "No", cx);
+        hasty_press(&view, 1, "No", from, cx);
         assert_eq!(cards(&view, cx), 1, "its pane moved: not for it");
         click_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 0, "its moment is over");
@@ -6290,8 +6362,9 @@ pub(super) mod tests {
             ws.maximized.insert(2);
         });
         assert!(told(&view, 1, cx).is_some());
+        let from = Instant::now();
         change(&view, cx, |ws, _, _| ws.maximized.clear());
-        press_of(1, "No", cx);
+        hasty_press(&view, 1, "No", from, cx);
         assert_eq!(cards(&view, cx), 1, "back on screen just now: not for it");
         click_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 0);
@@ -6316,22 +6389,29 @@ pub(super) mod tests {
             draw(cx);
             cx.update(|_, cx| [1, 9].map(|pane| view.read(cx).ask_settling(pane)))
         };
+        let wait = |from: Instant, cx: &mut VisualTestContext| {
+            draw(cx);
+            [1, 9].map(|pane| waits_since(&view, pane, cx) >= from)
+        };
         assert_eq!(settling(cx), [false, false], "up long enough, and nothing moves");
+        let from = Instant::now();
         change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
-        assert_eq!(settling(cx), [true, true], "it comes up over the other one");
+        assert_eq!(wait(from, cx), [true, true], "it comes up over the other one");
         assert_eq!(placed(&view, 1, cx), Some(false), "it is at its pane");
-        press_of(1, "Open", cx);
+        hasty_press(&view, 1, "Open", from, cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (2, 2), "meant for what was there before");
         std::thread::sleep(ASK_GUARD);
         assert_eq!(settling(cx), [false, false]);
         // All of its text has been on screen now: that alone lets no press through later.
         assert!(!cx.update(|_, cx| view.read(cx).ask_unread(1)));
+        let from = Instant::now();
         change(&view, cx, |ws, _, _| ws.tabs.select(1));
         assert!(told(&view, 1, cx).is_some());
-        assert_eq!(settling(cx), [true, true], "the other one moves up");
+        assert_eq!(wait(from, cx), [true, true], "the other one moves up");
         std::thread::sleep(ASK_GUARD);
+        let from = Instant::now();
         change(&view, cx, |ws, _, _| ws.tabs.select(0));
-        press_of(1, "Open", cx);
+        hasty_press(&view, 1, "Open", from, cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (2, 2), "read before, and up just now");
         click_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 1, "its moment is over");
@@ -6357,10 +6437,11 @@ pub(super) mod tests {
         assert!(at_pane(&view, cx));
         std::thread::sleep(ASK_GUARD);
         // The other pane of this tab: no pane moves. The heading is the first row.
+        let from = Instant::now();
         super::super::pulse::tests::click_on("picker-row-1", cx);
         cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "not the row meant"));
         assert!(!searching(cx) && at_pane(&view, cx));
-        press_of(1, "Open", cx);
+        hasty_press(&view, 1, "Open", from, cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "agreed to unseen");
         click_of(1, "Open", cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2), "its moment is over");
@@ -6403,10 +6484,13 @@ pub(super) mod tests {
         std::thread::sleep(ASK_GUARD);
         let (before, settling) = no(cx);
         assert!(!settling, "up long enough, and nothing moves");
+        let from = Instant::now();
         change(&view, cx, |ws, _, _| (ws.page, ws.active) = (None, 1));
-        let (after, settling) = no(cx);
+        let (after, _) = no(cx);
         assert!(after < before - px(100.0), "no side panel: {after:?} {before:?}");
-        assert!(settling, "it moved under the pointer");
+        assert!(waits_since(&view, 9, cx) >= from, "it moved under the pointer");
+        hasty_press(&view, 9, "No", from, cx);
+        assert_eq!(cards(&view, cx), 1, "a press in that moment answered it");
         std::thread::sleep(ASK_GUARD);
         assert!(!no(cx).1);
     }
@@ -6426,12 +6510,13 @@ pub(super) mod tests {
         cx.simulate_mouse_move(before.center(), None, gpui::Modifiers::none());
         std::thread::sleep(ASK_GUARD);
         // Pane 2 reaches the window's top right, where the messages are.
+        let from = Instant::now();
         ask(&view, 2, here.path().to_path_buf(), cx);
         assert_eq!(placed(&view, 2, cx), Some(true));
         let text = cx.debug_bounds("agent-ask-text-probe-2").expect("the card is drawn");
         assert!(text.intersects(&before), "it came up elsewhere: {text:?} {before:?}");
-        press_of(2, "Open", cx);
-        press_of(2, "No", cx);
+        hasty_press(&view, 2, "Open", from, cx);
+        hasty_press(&view, 2, "No", from, cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "meant for the message");
         std::thread::sleep(ASK_GUARD);
         draw(cx);
@@ -6477,14 +6562,18 @@ pub(super) mod tests {
         let yes = cx.debug_bounds("agent-ask-1-Open").expect("the card is drawn").center();
         cx.simulate_mouse_move(yes, None, gpui::Modifiers::none());
         assert_eq!(asks_gap(cx), Some(false));
+        let from = Instant::now();
         cx.simulate_click(yes, gpui::Modifiers::none());
         assert_eq!(asks_gap(cx), Some(true), "no row of the list lies over the yes");
         // The hover the next frames find under the pointer.
         draw(cx);
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| view.read(cx).ask_hover), Some(1), "it is not free");
-        cx.simulate_click(yes, gpui::Modifiers::none());
+        // It comes free as the second press closes the list, with the pointer still down.
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_down(yes, left, none);
         assert_eq!(asks_gap(cx), None, "a press beside the list closes it");
+        in_its_moment(&view, 1, from, cx, |cx| cx.simulate_mouse_up(yes, left, none));
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "agreed to unseen");
         click_of(1, "Open", cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2), "its moment is over");
@@ -6545,16 +6634,18 @@ pub(super) mod tests {
         press_of(1, "Open", cx);
         assert_eq!(cards(&view, cx), 1, "agreed to unseen");
         cx.simulate_mouse_move(gpui::point(px(1.0), px(1.0)), None, gpui::Modifiers::none());
+        let from = Instant::now();
         cover(None, cx);
         assert!(!unread(&view, 1, cx));
-        press_of(1, "Open", cx);
-        press_of(1, "No", cx);
+        hasty_press(&view, 1, "Open", from, cx);
+        hasty_press(&view, 1, "No", from, cx);
         assert_eq!(cards(&view, cx), 1, "free a moment ago: not for it");
         // The pointer is on it now, and something beside it opens and closes.
         cover(Some(text), cx);
         std::thread::sleep(ASK_GUARD);
+        let from = Instant::now();
         cover(None, cx);
-        press_of(1, "Open", cx);
+        hasty_press(&view, 1, "Open", from, cx);
         assert_eq!(cards(&view, cx), 1, "a yes to what did not lie free");
         press_of(1, "No", cx);
         assert_eq!(cards(&view, cx), 0, "the click was lost");
@@ -6570,11 +6661,14 @@ pub(super) mod tests {
             notice_time(CLOSE_NOTICE * 2, cx);
             assert_eq!(notice_up(&view, cx), closes_in(&view, new, 10, cx), "line: {line}");
             assert!(heard.try_recv().is_err(), "it closed unseen");
+            let from = Instant::now();
             cover(None, cx);
             if line {
                 let id = line_of_1(&view, cx).expect("nothing says that it closes").0;
                 let cancel = format!("button:message-action-{id}").leak();
-                super::super::pulse::tests::click_on(cancel, cx);
+                in_its_moment(&view, 1, from, cx, |cx| {
+                    super::super::pulse::tests::click_on(cancel, cx);
+                });
                 assert!(heard.try_recv().is_err(), "free a moment ago: not for it");
             }
             notice_time(CLOSE_NOTICE, cx);
@@ -6627,9 +6721,10 @@ pub(super) mod tests {
         for _ in 0..2 {
             assert_eq!(panel(true, cx), [(2, Some(false))], "it lies under the panel");
             std::thread::sleep(ASK_GUARD);
+            let from = Instant::now();
             assert_eq!(panel(false, cx), [(2, Some(true))]);
-            press_of(2, "Open", cx);
-            press_of(2, "No", cx);
+            hasty_press(&view, 2, "Open", from, cx);
+            hasty_press(&view, 2, "No", from, cx);
             assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "meant for the panel");
         }
         click_of(2, "Open", cx);
@@ -6757,9 +6852,12 @@ pub(super) mod tests {
         cx.deactivate_window();
         change(&view, cx, |ws, window, cx| ws.press(2, true, window, cx));
         assert_eq!(cards(&view, cx), 1, "answered while the window was behind another");
+        let from = Instant::now();
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        change(&view, cx, |ws, window, cx| ws.press(2, true, window, cx));
+        in_its_moment(&view, 2, from, cx, |cx| {
+            change(&view, cx, |ws, window, cx| ws.press(2, true, window, cx));
+        });
         assert_eq!(cards(&view, cx), 1, "answered by the click that brought the window back");
         press_yes(&view, 2, cx);
         assert_eq!(cards(&view, cx), 0, "a click once in front answers it");
@@ -9364,8 +9462,9 @@ steps"
         // Once runs this command and allows nothing more: the next one asks again. A press right
         // after the card came up was meant for what was there before.
         let once = asked(&view, run("box"), cx);
+        let from = Instant::now();
         cx.update(|_, cx| view.update(cx, |ws, _| ws.asks_moved()));
-        press_of(1, "Once", cx);
+        hasty_press(&view, 1, "Once", from, cx);
         assert_eq!(cards(&view, cx), 1, "a press too soon answered");
         // Settings hears of what ran: the list changes on the UI thread.
         let told = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -10667,10 +10766,11 @@ steps"
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         let heard = asked(&view, close_of(1, &name), cx);
         let line = line_of_1(&view, cx).expect("nothing says that it closes");
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.asks[0].sight.shown.set(Instant::now()));
+        let from = Instant::now();
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.asks_moved()));
+        in_its_moment(&view, 1, from, cx, |cx| {
+            super::super::pulse::tests::click_on("message-close-0", cx);
         });
-        super::super::pulse::tests::click_on("message-close-0", cx);
         assert_eq!(line_of_1(&view, cx), Some(line), "up just now: not for it");
         assert!(heard.try_recv().is_err() && cards(&view, cx) == 1);
         std::thread::sleep(ASK_GUARD);
@@ -11305,10 +11405,9 @@ steps"
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
         let folder = here.path().to_path_buf();
+        let from = Instant::now();
         send(&view, ToolRequest::OpenFolder { pane: 1, path: folder, reply: noreply() }, cx);
-        // As if it came up just now, however slow the machine drew it.
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.asks_moved()));
-        press_of(1, "Open", cx);
+        hasty_press(&view, 1, "Open", from, cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "too soon: not for it");
         click("Open", cx);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
@@ -11348,11 +11447,15 @@ steps"
             ..Default::default()
         });
         cx.run_until_parked();
-        click_of(5, "No", cx);
+        draw(cx);
+        draw(cx);
+        std::thread::sleep(ASK_GUARD);
+        let from = Instant::now();
+        press_of(5, "No", cx);
         assert_eq!(cards(&view, cx), 3, "scrolled into reach");
         assert!(cx.update(|_, cx| view.read(cx).asks.iter().all(|a| a.pane != 5)));
         // The stack was at its end: it shrank, and the cards above slid down under the pointer.
-        press_of(4, "No", cx);
+        hasty_press(&view, 4, "No", from, cx);
         assert_eq!(cards(&view, cx), 3, "it moved under the pointer: it waits again");
         click_of(4, "No", cx);
         assert_eq!(cards(&view, cx), 2, "in reach, and its moment is over");
