@@ -1610,11 +1610,14 @@ impl Workspace {
         }
     }
 
-    /// The panes that started without `command` and still wait for it.
+    /// The panes that started without `command` and still wait for it, by their ids.
     fn held_by(&self, command: &str) -> Vec<PaneId> {
         let print = fingerprint(command);
         let holds = |p: &&super::Pane| p.held.as_deref().is_some_and(|c| fingerprint(c) == print);
-        self.panes.iter().filter(|(_, p)| holds(p)).map(|(&id, _)| id).collect()
+        let mut held: Vec<PaneId> =
+            self.panes.iter().filter(|(_, p)| holds(p)).map(|(&id, _)| id).collect();
+        held.sort_unstable();
+        held
     }
 
     /// Pane `id` again as it was, which now types its confirmed command. An SSH pane on a session
@@ -2179,9 +2182,11 @@ impl Workspace {
             // One answer for every pane that holds the same command now, its card up or not.
             let print = fingerprint(command);
             self.asks.retain(|a| !matches!(&a.card, Card::Held(c) if fingerprint(c) == print));
-            let panes = self.held_by(command);
+            let mut panes = self.held_by(command);
             if yes {
                 self.confirm_commands([command.as_str()], cx);
+                // The one whose card was clicked last: a pane that starts anew is the active one.
+                panes.sort_by_key(|&p| p == pane);
                 for p in panes {
                     self.run_held(p, window, cx);
                 }
@@ -4365,6 +4370,9 @@ impl Workspace {
                 .debug_selector(move || format!("agent-ask-{pane}-Once"))
                 .child(unread_tip("agent-ask-once-tip", once))
         });
+        // One that is wider than the card wraps, and leaves the ⓘ its room.
+        let title =
+            div().debug_selector(move || format!("agent-ask-title-{pane}")).min_w_0().child(title);
         let title = div()
             .mb(px(6.0))
             .text_size(px(tokens::UI_FONT_LG))
@@ -4372,7 +4380,10 @@ impl Workspace {
             .line_height(relative(1.35))
             .text_color(hsla(t.text))
             .child(title)
-            .when_some(tip, |row, tip| row.flex().items_center().child(tip));
+            .when_some(tip, |row, tip| {
+                let info = div().debug_selector(move || format!("agent-ask-info-{pane}"));
+                row.flex().items_center().child(info.flex_none().child(tip))
+            });
         // A row's label in a column of its own and another weight (#740): a value's wrap stays
         // under the value, and never reads as a row of its own.
         let line = |line: &Line| {
@@ -11616,6 +11627,8 @@ steps"
             let ws = view.read(cx);
             let after: Vec<_> = panes.iter().map(|p| ws.panes[p].view.entity_id()).collect();
             assert!(after.iter().zip(&before).all(|(a, b)| a != b), "both started again");
+            // Which one the user is in then is theirs to say, not the last start's.
+            assert_eq!(ws.active, card, "the one whose card was clicked");
         });
         // The next start: what was saved opens with this device's key, and its panes type it.
         let saved = cx.update(|_, cx| cx.global::<AppConfig>().0.config.clone());
@@ -11648,6 +11661,30 @@ steps"
             view.update(cx, |ws, cx| panes.iter().for_each(|&p| ws.close_pane(p, window, cx)))
         });
         cx.run_until_parked();
+    }
+
+    /// WHEN several panes hold a command, so that the card's title is wider than the card THEN the
+    /// title wraps and its info mark stays on the card.
+    #[gpui::test]
+    fn a_long_title_leaves_a_held_commands_card_its_info(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 12, None);
+        change(&view, cx, |ws, _, cx| ws.put_card(1, Card::Held("make".into()), None, cx));
+        let title = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let title = cx.debug_bounds("agent-ask-title-1").expect("its title is drawn");
+            let info = cx.debug_bounds("agent-ask-info-1").expect("its info mark is drawn");
+            let text = cx.debug_bounds("agent-ask-text-probe-1").expect("its text is drawn");
+            assert!(info.right() <= text.right(), "cut: {info:?} {text:?}");
+            assert!(title.right() <= info.left(), "over the info: {title:?} {info:?}");
+            title.size.height
+        };
+        let one_row = title(cx);
+        // "(12 panes)" more.
+        change(&view, cx, |ws, _, _| {
+            ws.panes.values_mut().for_each(|p| p.held = Some("make".into()));
+        });
+        assert!(title(cx) > one_row, "the title fits: nothing was shown here");
     }
 
     /// #500: the card shows a held command as it is: a bidi control cannot reorder it into
