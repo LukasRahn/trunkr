@@ -412,7 +412,7 @@ impl PullRequests {
         let name = Tip::new(SharedString::from(format!("{id}-name")), tip, name);
         // With a word of its own it is told, else only a name that is cut.
         let name = if check.note.is_some() { name } else { name.when_cut() };
-        let (own, menu) = (check.clone(), check.clone());
+        let (own, menu, by_key) = (check.clone(), check.clone(), check.clone());
         let row = row(id.clone(), t)
             .child(icon(glyph, SIGN).flex_none().text_color(hsla(colour)))
             .child(name.flex_1().min_w(px(0.0)))
@@ -427,6 +427,15 @@ impl PullRequests {
         if check.page.is_none() {
             return row.cursor_default().into_any_element();
         }
+        let drawn = Rc::default();
+        let row = row.child(probe(&drawn)).on_key_down(cx.listener(
+            move |this, e: &KeyDownEvent, window, cx| {
+                if asks_for_menu(e) {
+                    this.check_menu(by_key.clone(), off_row(&drawn), window, cx);
+                    cx.stop_propagation();
+                }
+            },
+        ));
         let open =
             cx.listener(move |this, _: &Pressed, window, cx| this.open_check(&own, window, cx));
         pressable(id, row, tokens::RADIUS_XS, open).into_any_element()

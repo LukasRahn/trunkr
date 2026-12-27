@@ -4,9 +4,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, Bounds, Div, FocusHandle, Pixels, Window, point, prelude::*, px};
+use gpui::{App, Bounds, Div, FocusHandle, KeyDownEvent, Pixels, Window, point, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_ui::{focus_visible, list_ring};
+use trunkr_ui::{RowKey, focus_visible, list_ring};
 
 use crate::workspace::onboarding::probe;
 
@@ -59,10 +59,20 @@ impl<K> ListKeys<K> {
 
     /// What that row's menu hangs off: the row, from where its text begins.
     pub(crate) fn menu_at(&self) -> Bounds<Pixels> {
-        let row = self.at.get();
-        let from = point(row.left() + px(tokens::SPACE_MD), row.top());
-        Bounds::from_corners(from, row.bottom_right())
+        off_row(&self.at)
     }
+}
+
+/// [`ListKeys::menu_at`] for a row that was drawn at `row`.
+pub(crate) fn off_row(row: &Cell<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let row = row.get();
+    let from = point(row.left() + px(tokens::SPACE_MD), row.top());
+    Bounds::from_corners(from, row.bottom_right())
+}
+
+/// Whether `key` asks for the menu of the row with the keyboard.
+pub(crate) fn asks_for_menu(key: &KeyDownEvent) -> bool {
+    RowKey::of(&key.keystroke) == Some(RowKey::Menu)
 }
 
 #[cfg(test)]

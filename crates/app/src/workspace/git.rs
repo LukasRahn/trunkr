@@ -1725,6 +1725,17 @@ mod tests {
         click("menu-row-5", cx);
     }
 
+    /// The open menu hangs off the row named `row`, wherever the pointer is.
+    fn menu_at(row: &'static str, cx: &mut VisualTestContext) {
+        draw(cx);
+        let row = cx.debug_bounds(row).expect("no such row");
+        let menu = cx.debug_bounds("menu").expect("no menu");
+        let below = (menu.top() - row.bottom()).abs() < gpui::px(20.0);
+        let above = (row.top() - menu.bottom()).abs() < gpui::px(20.0);
+        let beside = menu.left() < row.right() && menu.right() > row.left();
+        assert!((below || above) && beside, "{menu:?} is not at {row:?}");
+    }
+
     /// The history lists what the branches lead to with their names, the changes above it; a commit
     /// shows its message and files, a file its diff, and the keys lead on from there.
     #[gpui::test]
@@ -1772,6 +1783,14 @@ mod tests {
         // The commit's menu leads to the one before it, the first, whose file opens with Enter.
         go_before("login", shop, cx);
         let first = |cx: &mut VisualTestContext| history(&view, cx).1.map(|(said, _)| said);
+        assert_eq!(first(cx).as_deref(), Some("first"));
+        // The menu key opens the menu of the commit the arrows are at.
+        cx.simulate_keystrokes("up");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_ne!(first(cx).as_deref(), Some("first"));
+        cx.simulate_keystrokes("shift-f10");
+        menu_at(of_commit("git-commit", shop, "login"), cx);
+        click("menu-row-5", cx);
         assert_eq!(first(cx).as_deref(), Some("first"));
         cx.simulate_keystrokes("up up up");
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -2483,6 +2502,15 @@ mod tests {
         let row = cx.debug_bounds("git-branch-refs/heads/fix/login").unwrap().center();
         cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
         draw(cx);
+        click("menu-row-0", cx);
+        assert_eq!(git(shop, &["branch", "--format=%(refname:short)"]), "main");
+
+        // The menu key opens the menu of the row the arrows are at.
+        git(shop, &["branch", "old"]);
+        click("git-branch", cx);
+        cx.simulate_input("old");
+        cx.simulate_keystrokes("shift-f10");
+        menu_at("git-branch-refs/heads/old", cx);
         click("menu-row-0", cx);
         assert_eq!(git(shop, &["branch", "--format=%(refname:short)"]), "main");
     }

@@ -448,6 +448,13 @@ fn the_checks_are_read_with_the_keyboard_alone(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
         assert_eq!(log(&view, cx), None);
     }
+    // The menu key opens the menu of the row it is at: its log, then what failed run again.
+    cx.simulate_keystrokes("shift-f10");
+    menu_at("pull-check-1", cx);
+    asked(&hub);
+    click("menu-row-1", cx);
+    let calls = asked(&hub);
+    assert!(calls.contains(&"run rerun".to_owned()), "{calls:?}");
     assert!(cx.debug_bounds("pull-check-2").is_none());
     cx.simulate_keystrokes("tab enter");
     draw(cx);

@@ -15,9 +15,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Global, KeyBinding, MouseButton, MouseDownEvent, Pixels,
-    Point, ScrollHandle, SharedString, Subscription, WeakEntity, Window, actions, div, prelude::*,
-    px,
+    FocusHandle, Focusable, FontWeight, Global, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
@@ -45,6 +45,7 @@ use trunkr_ui::{
 use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
 use crate::account::clock_label;
 use crate::icons::{self, icon};
+use crate::list_keys::{asks_for_menu, off_row};
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
 use crate::workspace::side_panel::DocEvent;
@@ -840,7 +841,7 @@ impl PullRequests {
     fn check_menu(
         &mut self,
         check: Check,
-        at: Point<Pixels>,
+        at: impl Into<trunkr_ui::Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

@@ -2,9 +2,13 @@
 //! ([`crate::prompt_list`]) is. The local ones come first, the one last committed to at the top,
 //! then those of a remote nobody has here yet. A name no branch has makes a new one.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, Focusable, KeyBinding, MouseButton, MouseDownEvent,
-    Pixels, Point, ScrollHandle, Subscription, Window, div, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, EventEmitter, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, Subscription, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::clock::epoch_now_ms;
@@ -22,6 +26,9 @@ use crate::icons::{self, icon};
 use crate::picker::{
     Dismiss, PageDown, PageUp, SelectDown, SelectUp, field_box, heading, list_box,
 };
+
+use crate::list_keys::{asks_for_menu, off_row};
+use crate::workspace::onboarding::probe;
 
 const CONTEXT: &str = "GitBranches";
 /// PageUp/PageDown step, as the picker's.
@@ -77,6 +84,8 @@ pub(super) struct BranchList {
     /// More match than are listed.
     more: usize,
     selected: Option<usize>,
+    /// Where that row was drawn.
+    selected_at: Rc<Cell<Bounds<Pixels>>>,
     scroll: ScrollHandle,
     _events: Subscription,
 }
@@ -154,6 +163,7 @@ impl BranchList {
             clash: None,
             more: 0,
             selected: None,
+            selected_at: Rc::default(),
             scroll: ScrollHandle::new(),
             _events: events,
         };
@@ -244,7 +254,7 @@ impl BranchList {
     fn row_menu(
         &mut self,
         branch: &Branch,
-        at: Point<Pixels>,
+        at: impl Into<trunkr_ui::Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -266,6 +276,18 @@ impl BranchList {
             None => delete,
         };
         open_menu(window, cx, MenuFamily::Floating, at, vec![delete]);
+    }
+
+    /// The menu key: the menu of the row the arrows are at.
+    fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.selected.and_then(|at| self.lines.get(at));
+        if asks_for_menu(e)
+            && let Some(Line::Branch(at)) = line
+        {
+            let branch = self.all[*at].clone();
+            self.row_menu(&branch, off_row(&self.selected_at), window, cx);
+            cx.stop_propagation();
+        }
     }
 
     fn row(&self, at: usize, line: &Line, cx: &mut Context<Self>) -> AnyElement {
@@ -308,6 +330,8 @@ impl BranchList {
         };
         div()
             .debug_selector(move || selector)
+            .relative()
+            .children((self.selected == Some(at)).then(|| probe(&self.selected_at)))
             .cursor_pointer()
             .rounded(rpx(tokens::RADIUS_XS))
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
@@ -382,6 +406,7 @@ impl Render for BranchList {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::dismiss))
+            .on_key_down(cx.listener(Self::menu_key))
             .on_action(cx.listener(|_, _: &FocusNext, _, cx| cx.emit(Pick::Tab { back: false })))
             .on_action(cx.listener(|_, _: &FocusPrev, _, cx| cx.emit(Pick::Tab { back: true })))
             .on_mouse_down_out(cx.listener(|_, e: &MouseDownEvent, window, cx| {
