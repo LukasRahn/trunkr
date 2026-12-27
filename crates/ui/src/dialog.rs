@@ -282,7 +282,7 @@ impl DialogView {
         let id = self.id;
         let mut top = true;
         if let Some(host) = OverlayHost::for_window(window, cx) {
-            top = host.update(cx, |h, cx| h.remove_dialog(id, cx));
+            top = host.update(cx, |h, cx| h.remove_dialog(id, window, cx));
         }
         // Closed under another dialog (a card its work closed): that one keeps the focus.
         if !top && !self.card_focus.contains_focused(window, cx) {
@@ -646,7 +646,7 @@ fn open<T: Clone + 'static>(
     }
     keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());
-    host.update(cx, |h, cx| h.push_dialog(id, view, cx));
+    host.update(cx, |h, cx| h.push_dialog(id, view, window, cx));
     window.focus(&keys, cx);
     Some(handle)
 }
@@ -820,7 +820,7 @@ pub fn open_card(
     });
     keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());
-    host.update(cx, |h, cx| h.push_dialog(id, view, cx));
+    host.update(cx, |h, cx| h.push_dialog(id, view, window, cx));
     window.focus(&opts.focus, cx);
     Some(handle)
 }

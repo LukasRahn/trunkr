@@ -47,6 +47,9 @@ pub enum Source {
     Fetched,
 }
 
+/// The file that marks the folder of a removed server which Windows kept then: it goes at a next start.
+const REMOVED: &str = ".removed";
+
 /// The catalog the Library shows, and what it knows about this computer.
 pub struct McpCatalog {
     pub catalog: Catalog,
@@ -252,13 +255,45 @@ pub fn update(cx: &mut App, mut server: Server) {
     check(cx, &server);
 }
 
-/// Server `id` is gone, its stored keys and its sign-in with it.
+/// Server `id` is gone, its stored keys, its sign-in and what it saved in its folder with it.
 pub fn remove(cx: &mut App, id: &str) {
     mcp_sign_in::forget(cx, id);
     let mut list = servers(cx);
     list.retain(|s| s.id != id);
     forget_test(cx, id);
     save(cx, &list);
+    if let Some(folder) = folder_of(cx, id) {
+        cx.background_executor().spawn(async move { take_away(&folder) }).detach();
+    }
+}
+
+/// The folder in which server `id` saved something here ([`folders`]).
+pub fn folder_of(cx: &App, id: &str) -> Option<PathBuf> {
+    crate::config::data_dir(cx).map(|data| own_folder(&data, id)).filter(|folder| folder.is_dir())
+}
+
+fn own_folder(data: &Path, id: &str) -> PathBuf {
+    // An id is letters, digits and dashes; the word before it keeps it from being a device's name.
+    data.join("mcp").join(format!("server-{id}"))
+}
+
+/// Takes the folder of a server that is gone away, or as much of it as can go: Windows keeps it
+/// while an agent runs that server on. The rest goes at a next start ([`sweep`]).
+fn take_away(folder: &Path) {
+    if let Err(e) = empty_folder(folder).and_then(|()| fs::remove_dir(folder)) {
+        log::warn!("mcp library: {} was not removed: {e}", folder.display());
+        let _ = fs::write(folder.join(REMOVED), "");
+    }
+}
+
+/// What the user's removals left in the data folder `data` goes, and only that: a config whose file
+/// was damaged names no server either, and what those saved is still wanted once its copy is back.
+pub fn sweep(data: &Path) {
+    for entry in fs::read_dir(data.join("mcp")).into_iter().flatten().flatten() {
+        if entry.path().join(REMOVED).is_file() {
+            take_away(&entry.path());
+        }
+    }
 }
 
 /// Server `id` is switched on or off: off, it stays listed and no agent gets it.
@@ -374,13 +409,13 @@ pub fn locked(cx: &App) -> Task<HashSet<String>> {
 /// The folders a list's server `server` gets in the data folder `data` ([`library::spawn_reply`]),
 /// made ready for this start. `Err`: why it must not start.
 pub fn folders(data: &Path, server: &Server) -> Result<Folders, String> {
-    // An id is letters, digits and dashes; the word before it keeps it from being a device's name.
-    let own = data.join("mcp").join(format!("server-{}", server.id));
-    let folders = Folders { empty: data.join("npx-empty"), own };
+    let folders = Folders { empty: data.join("npx-empty"), own: own_folder(data, &server.id) };
     let ready = empty_folder(&folders.empty).and_then(|()| fs::create_dir_all(&folders.own));
     ready.map_err(|e| {
         format!("Trunkr could not get its folders ready to start {}: {e}", server.name)
     })?;
+    // Installed again since: what it saves from now on stays.
+    let _ = fs::remove_file(folders.own.join(REMOVED));
     Ok(folders)
 }
 
@@ -725,6 +760,40 @@ mod tests {
         assert!(fs::symlink_metadata(&again.empty).unwrap().is_dir());
         assert_eq!(fs::read_dir(&again.empty).unwrap().count(), 0);
         assert!(again.own.join(".env").is_file());
+    }
+
+    /// What a server saved in its folder, a token perhaps, stayed after its removal. What Windows
+    /// keeps then, as an agent runs the server on, goes at a next start. Nothing of a server nobody
+    /// removed does, whatever the config names, nor of one that was installed again.
+    #[test]
+    fn a_start_takes_away_what_a_removed_server_saved() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let server = |id: &str| Server { id: id.into(), ..scripted("exit 0", true) };
+        let own = ["old", "notes", "again"].map(|id| {
+            let own = folders(data, &server(id)).unwrap().own;
+            fs::create_dir(own.join("cache")).unwrap();
+            fs::write(own.join("cache").join("token.json"), "secret").unwrap();
+            fs::write(own.join("log.txt"), "").unwrap();
+            own
+        });
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let held = fs::OpenOptions::new().read(true).share_mode(1).open(own[0].join("log.txt"));
+            take_away(&own[0]);
+            assert!(own[0].join("log.txt").is_file(), "nothing held it: this checks nothing");
+            assert!(!own[0].join("cache").exists(), "the rest stays with it");
+            drop(held);
+        }
+        #[cfg(unix)]
+        take_away(&own[0]);
+        fs::write(own[2].join(REMOVED), "").unwrap();
+        folders(data, &server("again")).unwrap();
+        sweep(data);
+        assert!(!own[0].exists());
+        assert!(own[1..].iter().all(|own| own.join("cache").join("token.json").is_file()));
+        assert!(data.join("npx-empty").is_dir());
     }
 
     /// #629: without a network the list an earlier run kept shows, as long as it reads; else

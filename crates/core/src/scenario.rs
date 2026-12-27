@@ -8,7 +8,7 @@
 //! A step on a text waits up to 5 s for it to show, as a hand would.
 //!
 //! ```text
-//! action workspace::ToggleSidebar         # dispatched as --actions does
+//! action workspace::ToggleSidebar         # by its name, once something takes it (within 2 s)
 //! keys ctrl-shift-a, escape               # as --keys: wait:500 and mods:ctrl too
 //! type "max@example.test"                 # each character as its key, into what has the focus
 //! type "{reset-code}"                     # a value the run's driver wrote to <out>/values/reset-code
@@ -33,6 +33,9 @@ pub const DEFAULT_LIMIT: Duration = Duration::from_secs(10);
 pub const MAX_LIMIT: Duration = Duration::from_secs(300);
 /// How long a step on a text waits for it to show before it fails: a hand waits for it too.
 pub const FIND_LIMIT: Duration = Duration::from_secs(5);
+/// How long `action` waits for something in the window to take it: a dialog that is closing has the
+/// keys a moment longer.
+pub const ACTION_LIMIT: Duration = Duration::from_secs(2);
 /// How long `see` gives the window to paint what the step before it did.
 pub const SEE_LIMIT: Duration = Duration::from_secs(1);
 /// How long a picture may take.
@@ -483,7 +486,7 @@ pub fn run_limit(lines: &[Line]) -> Duration {
         Step::Click(_, target) | Step::Hover(target) => finds(&[target]),
         Step::Drag(from, to) => finds(&[from, to]) + Duration::from_secs(1),
         Step::Picture(_) => PICTURE_LIMIT,
-        Step::Action(_) => Duration::ZERO,
+        Step::Action(_) => ACTION_LIMIT,
     };
     let margin = Duration::from_secs(5);
     lines.iter().map(|l| step(&l.step) + margin).sum::<Duration>() + Duration::from_secs(60)
@@ -675,11 +678,11 @@ mod tests {
     fn a_run_is_bounded_by_what_its_steps_may_take() {
         let lines = parse(
             "wait \"a\" 20s\nclick 1,1\npause 1s\nkeys a, wait:30000\nhover \"b\"\ndrag \"c\" to 3,4\n\
-             picture p",
+             picture p\naction workspace::NewTab",
         )
         .unwrap();
-        let steps = 20.0 + 0.0 + 1.0 + (0.15 + 30.0) + 5.0 + (5.0 + 1.0) + 10.0;
-        let want = Duration::from_secs_f64(steps + 5.0 * 7.0 + 60.0);
+        let steps = 20.0 + 0.0 + 1.0 + (0.15 + 30.0) + 5.0 + (5.0 + 1.0) + 10.0 + 2.0;
+        let want = Duration::from_secs_f64(steps + 5.0 * 8.0 + 60.0);
         assert_eq!(run_limit(&lines), want);
     }
 }

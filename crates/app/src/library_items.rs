@@ -256,8 +256,8 @@ fn put_sets_aside(data: &Path) {
     }
 }
 
-/// [`sweep`] for this run's data folder, on a thread of its own, and the skills' plugin as this
-/// build names it: an older one's manifest has the app's former name.
+/// [`sweep`] for this run's data folder, on a thread of its own, the MCP servers' folders with it,
+/// and the skills' plugin as this build names it: an older one's manifest has the app's former name.
 pub fn sweep_at_start(cx: &App) {
     let Some((data, skills)) = sweep_plan(cx) else { return };
     put_sets_aside(&data);
@@ -271,6 +271,7 @@ pub fn sweep_at_start(cx: &App) {
             }
         }
         sweep(&data, &skills);
+        crate::mcp_library::sweep(&data);
         if !skills.is_empty()
             && let Err(e) = skills_plugin(&data)
         {

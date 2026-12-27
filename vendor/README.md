@@ -24,6 +24,9 @@ one.
   used by `wrap_line`, `truncate_wrapped_line` and the layout of wrapped text).
 - `KeystrokeEvent::is_held` tells a keystroke interceptor that a key is held down, as the key event
   itself does: a chord that closes something counts once per press.
+- `Window::set_focus_fallback` names what keys and actions go to while the focused element is not in
+  the drawn frame, or nothing has the focus: gpui gives them to the window's root node, which handles
+  none, so a shortcut or a menu entry right after a dialog was lost without a word.
 - `Window::is_covered` says, while a frame is painted, whether something that takes the mouse lies
   over a hitbox in it, or nothing of that shows: an agent's question counts only while it lies free.
 - Each change in the code is marked with a `Trunkr:` comment.

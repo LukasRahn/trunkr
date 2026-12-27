@@ -816,6 +816,44 @@ fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestApp
     assert_eq!(mine.line(), "uvx mine --fast");
 }
 
+/// What a server of a list saved in its folder goes with it, and the question before says so. A
+/// switch off leaves it, and so does the removal of another one, whose question has no such word.
+#[gpui::test]
+fn a_removed_server_takes_what_it_saved_along(cx: &mut gpui::TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let (view, _page, cx) = library(cx);
+    cx.update(|_, cx| {
+        cx.set_global(crate::config::AppConfig(crate::config::load_isolated(data.path())));
+    });
+    add_custom("Mine", "uvx mine", cx);
+    install("time", cx);
+    let time = installed(cx).into_iter().find(|s| s.id == "time").unwrap();
+    let own = app::folders(data.path(), &time).unwrap().own;
+    std::fs::write(own.join("token.json"), "secret").unwrap();
+    let ask = |id: &str, cx: Cx| {
+        let server = installed(cx).into_iter().find(|s| s.id == id).unwrap();
+        cx.update(|window, cx| dialogs::ask_remove(server, window, cx));
+        draw(cx);
+        cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_body(cx).unwrap().to_string())
+    };
+    cx.update(|_, cx| app::switch(cx, "time", false));
+    assert!(!ask("mine", cx).contains("data"));
+    agree(cx);
+    cx.run_until_parked();
+    assert!(own.join("token.json").is_file());
+    let body = ask("time", cx);
+    assert!(
+        body.ends_with("A key stored for it and the data it saved here are deleted."),
+        "{body}"
+    );
+    press(cx, "escape");
+    assert!(own.is_dir(), "a no deletes nothing");
+    ask("time", cx);
+    agree(cx);
+    cx.run_until_parked();
+    assert!(!own.exists() && installed(cx).is_empty());
+}
+
 fn other_app(app: OtherApp, servers: serde_json::Value) -> (OtherApp, Import) {
     (app, app.read(&json!({"mcpServers": servers}).to_string()))
 }

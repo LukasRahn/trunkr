@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollStrategy, SharedString, UniformListScrollHandle, Window, actions, canvas, div,
-    point, prelude::*, px, relative,
+    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, ScrollStrategy, SharedString, UniformListScrollHandle, Window, actions,
+    canvas, div, point, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -43,6 +43,7 @@ use super::graph::{Dot, Look, paint_row};
 use super::{PATIENCE, middle, running};
 use crate::account::{clock_label, date_label};
 use crate::icons::{self, icon};
+use crate::list_keys::{asks_for_menu, off_row};
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{git_on, nav_button};
@@ -391,6 +392,8 @@ pub(super) struct History {
     dragging: bool,
     /// Where the list and the details were painted last.
     body_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the picked commit's row was drawn.
+    pick_at: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl EventEmitter<HistoryOut> for History {}
@@ -415,6 +418,7 @@ impl History {
             share: 0.5,
             dragging: false,
             body_at: Rc::default(),
+            pick_at: Rc::default(),
         }
     }
 
@@ -855,7 +859,7 @@ impl History {
     fn commit_menu(
         &mut self,
         commit: &Commit,
-        at: Point<Pixels>,
+        at: impl Into<trunkr_ui::Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -900,6 +904,18 @@ impl History {
         }
         items.extend(self.ways_down(commit, read, cx));
         open_menu(window, cx, MenuFamily::Floating, at, items);
+    }
+
+    /// The menu key: the picked commit's menu, while the list has the keyboard.
+    fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !asks_for_menu(e) || !self.focus.is_focused(window) {
+            return;
+        }
+        let Some(commit) = self.listed.pick.as_ref().map(|pick| pick.commit.clone()) else {
+            return;
+        };
+        self.commit_menu(&commit, off_row(&self.pick_at), window, cx);
+        cx.stop_propagation();
     }
 
     /// From a commit to the one before it, and to what a merge brought in.
@@ -1102,6 +1118,7 @@ impl History {
                 .child(Self::lanes(row.clone(), dot, look, ground))
                 .child(tip.flex().flex_1().min_w(px(0.0)))
                 .child(end(short_age(commit.when, epoch_now_ms()), t))
+                .children(picked.then(|| probe(&self.pick_at)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -1350,6 +1367,7 @@ fn row_box(id: SharedString, on: bool, t: &ChromeTheme) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || selector.to_string())
+        .relative()
         .flex()
         .items_center()
         .h(px(tokens::ROW_H))
@@ -1393,6 +1411,7 @@ impl Render for History {
             .on_action(cx.listener(Self::last_row))
             .on_action(cx.listener(Self::open_first))
             .on_action(cx.listener(Self::leave))
+            .on_key_down(cx.listener(Self::menu_key))
             .relative()
             .size_full()
             .flex()

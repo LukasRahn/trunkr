@@ -70,8 +70,11 @@ impl GitPanel {
             (text(&fields.0), text(&fields.1))
         };
         let (said, check) = (typed.clone(), form.clone());
-        let mut commit = Choice::new("Commit", ChoiceKind::Primary, true);
-        commit.validate = Some(Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+        let what = press.name();
+        // As the button that was pressed: it pushes too.
+        let syncs = what == "Pull" && press.plan.push.is_some();
+        let mut go_on = Choice::new(if syncs { "Sync" } else { what }, ChoiceKind::Primary, true);
+        go_on.validate = Some(Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
             let (name, email) = said(cx);
             let Some(why) = identity_error(&name, &email) else { return true };
             // The name alone is wrong where any email would not help.
@@ -85,7 +88,7 @@ impl GitPanel {
             false
         }));
         let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
-        let mut opts = DialogOptions::new("Who commits?", vec![cancel, commit]);
+        let mut opts = DialogOptions::new("Who commits?", vec![cancel, go_on]);
         let place = match &at.disk {
             Disk::Here => trunkr_core::here!().to_owned(),
             Disk::Server(id) => servers::name(id, cx).unwrap_or_else(|| "the server".into()),
@@ -107,13 +110,13 @@ impl GitPanel {
                     let kept = kept.await;
                     let _ = this.update_in(cx, |this, window, cx| match kept {
                         Ok(()) => {
-                            let commit = Later::Do(Box::new(move |this, at, window, cx| {
+                            let press = Later::Do(Box::new(move |this, at, window, cx| {
                                 this.run_plan(at, press, window, cx)
                             }));
-                            this.start(at, commit, window, cx);
+                            this.start(at, press, window, cx);
                         }
                         Err(why) => {
-                            this.failed("Commit", why, this.is_at(&at), window, cx);
+                            this.failed(what, why, this.is_at(&at), window, cx);
                         }
                     });
                 })

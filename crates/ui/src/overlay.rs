@@ -509,6 +509,13 @@ impl OverlayHost {
         self.root_focus.clone()
     }
 
+    /// A key or a menu entry that comes while what had the focus is gone and nothing has it yet
+    /// goes to the window's root, not nowhere. Under a dialog the root takes none, from the moment it
+    /// opens: it has the focus then, and is drawn only in the next frame.
+    fn catch_lost_keys(&self, window: &mut Window) {
+        window.set_focus_fallback(self.root_focus.as_ref().filter(|_| self.dialogs.is_empty()));
+    }
+
     /// Where the keys go once every open dialog is gone: something brought forward under them
     /// (a notification's pane) gets them then, not now. False with no dialog open.
     pub fn focus_after_dialogs(&mut self, handle: &FocusHandle, cx: &mut Context<Self>) -> bool {
@@ -526,18 +533,26 @@ impl OverlayHost {
         &mut self,
         id: u64,
         dialog: Entity<DialogView>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A new dialog closes an open menu, as it covers it.
         self.menu = None;
         self.dialogs.push((id, dialog));
+        self.catch_lost_keys(window);
         cx.notify();
     }
 
     /// Whether it was the top one.
-    pub(crate) fn remove_dialog(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn remove_dialog(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let top = self.is_top_dialog(id);
         self.dialogs.retain(|(i, _)| *i != id);
+        self.catch_lost_keys(window);
         cx.notify();
         top
     }
@@ -878,6 +893,7 @@ impl OverlayHost {
 impl Render for OverlayHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame += 1;
+        self.catch_lost_keys(window);
         let menu = self.menu.as_ref().map(|m| menu::render(m, window, cx));
         // Every press in the window, whatever it lands on: it ends the last one's menu button.
         let presses = canvas(

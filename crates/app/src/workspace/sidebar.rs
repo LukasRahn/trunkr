@@ -1585,6 +1585,59 @@ mod account_button_tests {
         assert!(!click(cx), "the second click opened it again");
         assert!(click(cx), "the third click opened none");
     }
+
+    /// What had the keyboard went the moment before the press on an entry of the menu, and nothing
+    /// has it yet: the entry does what it says all the same. So does a shortcut.
+    #[gpui::test]
+    fn an_entry_pressed_right_after_the_keyboard_went_is_not_lost(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+        };
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.visible = true));
+        // Drawn nowhere, as what a closed card gave the keyboard back to can be.
+        let gone = cx.update(|_, cx| cx.focus_handle());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        let settings = |cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| view.read(cx).open.settings.is_some())
+        };
+        draw(cx);
+        let button = cx.debug_bounds("account-btn").expect("the account button is drawn");
+        cx.simulate_click(button.center(), Modifiers::none());
+        draw(cx);
+        let rows = cx.update(|_, cx| super::account_menu_items(cx));
+        let row = rows.iter().position(
+            |row| matches!(row, trunkr_ui::MenuItem::Item { label, .. } if label.as_ref() == "Settings"),
+        );
+        let row: &str = format!("menu-row-{}", row.unwrap()).leak();
+        let position = cx.debug_bounds(row).expect("no such row").center();
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.update(|window, cx| {
+            window.focus(&gone, cx);
+            let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+            let down =
+                MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+        assert!(settings(cx), "the entry did nothing");
+
+        cx.simulate_keystrokes("escape");
+        assert!(!settings(cx));
+        cx.update(|window, cx| {
+            window.focus(&gone, cx);
+            window.dispatch_keystroke(Keystroke::parse("secondary-,").unwrap(), cx);
+        });
+        assert!(settings(cx), "the shortcut did nothing");
+    }
 }
 
 #[cfg(test)]

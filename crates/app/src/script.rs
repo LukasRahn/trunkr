@@ -20,8 +20,8 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, point, px,
 };
 use trunkr_core::scenario::{
-    self, Click, FIND_LIMIT, Line, PICTURE_LIMIT, Painted, Rect, SEE_LIMIT, Step, TYPE_PAUSE,
-    Target, VALUE_LIMIT, VALUE_MAX,
+    self, ACTION_LIMIT, Click, FIND_LIMIT, Line, PICTURE_LIMIT, Painted, Rect, SEE_LIMIT, Step,
+    TYPE_PAUSE, Target, VALUE_LIMIT, VALUE_MAX,
 };
 
 /// How long the run waits for the window's first text before its first step.
@@ -146,12 +146,7 @@ async fn step(
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
     match step {
-        Step::Action(entry) => on_window(handle, cx, |window, cx| {
-            let (name, data) = crate::parse_action(entry).map_err(|e| e.to_string())?;
-            let action = cx.build_action(name, data).map_err(|e| e.to_string())?;
-            window.dispatch_action(action, cx);
-            Ok(())
-        }),
+        Step::Action(entry) => act(entry, handle, cx).await,
         Step::Keys(keys) => {
             for key in keys {
                 let wait = on_window(handle, cx, |window, cx| crate::press_key(key, window, cx))?;
@@ -312,6 +307,33 @@ async fn locate(
         }
         cx.background_executor().timer(POLL).await;
     }
+}
+
+/// Sends the action `entry` names once something in the window takes it. One that nothing takes is
+/// lost without a word, so the step fails then: a dialog may still have the keys.
+async fn act(entry: &str, handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String> {
+    for _ in 0..looks(ACTION_LIMIT) {
+        let sent = on_window(handle, cx, |window, cx| {
+            let (name, data) = crate::parse_action(entry).map_err(|e| e.to_string())?;
+            let action = cx.build_action(name, data).map_err(|e| e.to_string())?;
+            let taken =
+                window.is_action_available(&*action, cx) || cx.is_action_available(&*action);
+            if taken {
+                window.dispatch_action(action, cx);
+            }
+            Ok(taken)
+        })?;
+        if sent {
+            return Ok(());
+        }
+        cx.background_executor().timer(POLL).await;
+    }
+    Err(format!("nothing takes {entry} after {}", seconds(ACTION_LIMIT)))
+}
+
+/// How many looks, [`POLL`] apart, `limit` has room for.
+fn looks(limit: Duration) -> u128 {
+    limit.as_millis() / POLL.as_millis()
 }
 
 /// Until `text` shows (`shown`) or no longer does, within `limit`.
@@ -492,5 +514,47 @@ impl Shot {
             image::save_buffer(file, &pixels, w as u32, h as u32, image::ColorType::Rgba8)
                 .map_err(|e| e.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An action sent while a dialog still has the keys waits until the window takes it. One that
+    /// nothing takes fails its step, which names it.
+    #[gpui::test]
+    async fn an_action_waits_until_something_takes_it(cx: &mut gpui::TestAppContext) {
+        const OPEN: &str = "settings::OpenAccountSettings";
+        let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                trunkr_ui::confirm(window, cx, "Sure?", "It asks.", "Yes", "No", |_, _, _| {});
+            });
+            cx.run_until_parked();
+        };
+        let send = |cx: &mut gpui::VisualTestContext| {
+            cx.spawn(|mut cx| async move { act(OPEN, handle, &mut cx).await })
+        };
+        let settings = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("settings-close").is_some()
+        };
+        ask(cx);
+        let sent = send(cx);
+        assert!(!settings(cx), "behind the dialog");
+        cx.simulate_keystrokes("escape");
+        cx.executor().advance_clock(POLL);
+        assert_eq!(sent.await, Ok(()));
+        assert!(settings(cx), "lost");
+
+        ask(cx);
+        let sent = send(cx);
+        for _ in 0..=looks(ACTION_LIMIT) {
+            cx.executor().advance_clock(POLL);
+            cx.run_until_parked();
+        }
+        assert_eq!(sent.await, Err(format!("nothing takes {OPEN} after 2 s")));
     }
 }

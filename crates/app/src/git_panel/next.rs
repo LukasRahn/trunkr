@@ -51,6 +51,17 @@ pub(super) struct Press {
     pull_request: bool,
 }
 
+impl Press {
+    /// What it is called, after the step it begins with.
+    pub(super) fn name(&self) -> &'static str {
+        match self.plan.first() {
+            Stage::Branch | Stage::Commit => "Commit",
+            Stage::Pull => "Pull",
+            Stage::Push | Stage::Publish => "Push",
+        }
+    }
+}
+
 type Go = Rc<dyn Fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>)>;
 
 /// Something to press beside the line that says what happened.
@@ -302,11 +313,7 @@ impl GitPanel {
         if report.pushed.is_some() || report.pulled.is_some() {
             self.heard_from(&at);
         }
-        let what = match press.plan.first() {
-            Stage::Branch | Stage::Commit => "Commit",
-            Stage::Pull => "Pull",
-            Stage::Push | Stage::Publish => "Push",
-        };
+        let what = press.name();
         let (done, trouble) = (report.done(), report.trouble());
         let Some(Stopped { why, ahead, .. }) = report.stopped else {
             if let Some(done) = done {

@@ -35,6 +35,9 @@ use crate::pane_start::GUESS;
 
 /// The registry, in the data folder.
 const REGISTRY: &str = "holders.json";
+/// The same text once more: it is read where the registry is damaged, or the terminals it names
+/// would run on with nobody to show or end them.
+const COPY: &str = "holders.json.bak";
 /// The holders' folder in the data folder: their sockets (off Windows; [`socket_folders`]), and
 /// `bin/`.
 const FOLDER: &str = "holders";
@@ -706,7 +709,11 @@ impl Holders {
         edit(&mut all);
         let text = serde_json::to_vec_pretty(&all).map_err(io::Error::other)?;
         write_atomic(&self.dir.join(REGISTRY), &text)
-            .inspect_err(|e| log::error!("{REGISTRY} not written: {e}"))
+            .inspect_err(|e| log::error!("{REGISTRY} not written: {e}"))?;
+        if let Err(e) = write_atomic(&self.dir.join(COPY), &text) {
+            log::warn!("{COPY} not written: {e}");
+        }
+        Ok(())
     }
 
     /// Leaf `leaf`'s holder at `address` ends by its process, and only then its entry goes
@@ -816,22 +823,20 @@ impl Child for Unreached {
 }
 
 /// Data folder `dir`'s registry ([`Holders::read`]). An entry that does not read (a newer
-/// build's) goes, the others stay. `InvalidData`: it is no registry at all; any other error says
-/// nothing about it (a virus scanner has it open), so it is asked for a few times.
+/// build's) goes, the others stay. `InvalidData`: it is no registry at all, and neither is its
+/// [`COPY`]; any other error says nothing about it.
 fn read_registry(dir: &Path) -> io::Result<BTreeMap<String, Entry>> {
-    let file = dir.join(REGISTRY);
-    let mut tries = 0;
-    let text = loop {
-        match std::fs::read(&file) {
-            Ok(text) => break text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) if tries == 5 => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-        tries += 1;
+    let all = match read_entries(&dir.join(REGISTRY)) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => match read_entries(&dir.join(COPY)) {
+            Ok(Some(all)) => {
+                log::warn!("{REGISTRY} is damaged ({e}): {COPY} is read");
+                Some(all)
+            }
+            Err(copy) if copy.kind() != io::ErrorKind::InvalidData => return Err(copy),
+            _ => return Err(e),
+        },
+        read => read?,
     };
-    let all: BTreeMap<String, Value> = serde_json::from_slice(&text)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     let entry = |(leaf, entry): (String, Value)| match serde_json::from_value(entry) {
         Ok(entry) => Some((leaf, entry)),
         Err(e) => {
@@ -839,7 +844,24 @@ fn read_registry(dir: &Path) -> io::Result<BTreeMap<String, Entry>> {
             None
         }
     };
-    Ok(all.into_iter().filter_map(entry).collect())
+    Ok(all.unwrap_or_default().into_iter().filter_map(entry).collect())
+}
+
+/// What is in `file`, unread entry by entry; `None` without one. An error that says nothing about it
+/// (a virus scanner has it open) is asked again a few times.
+fn read_entries(file: &Path) -> io::Result<Option<BTreeMap<String, Value>>> {
+    let mut tries = 0;
+    let text = loop {
+        match std::fs::read(file) {
+            Ok(text) => break text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries == 5 => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+        tries += 1;
+    };
+    let read = serde_json::from_slice(&text).map(Some);
+    read.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 
 /// The session's terminals that run on from before, by leaf, as the registry names them at a
@@ -1302,9 +1324,9 @@ pub(crate) mod tests {
     use trunkr_term::{SpawnSpec, Terminal};
 
     use super::{
-        BINARY, Ender, Entry, FOLDER, GUESS, HELPER, Hold, Holders, OnHolder, REGISTRY, RunsOn,
-        SEAL_TAG, TOOLS_TAG, bin_name, copy_binary, end_for_uninstall, identity, sealed_text,
-        socket_folders, this_boot, tools_folder, tools_identity, yes_kept,
+        BINARY, COPY, Ender, Entry, FOLDER, GUESS, HELPER, Hold, Holders, OnHolder, REGISTRY,
+        RunsOn, SEAL_TAG, TOOLS_TAG, bin_name, copy_binary, end_for_uninstall, identity,
+        sealed_text, socket_folders, this_boot, tools_folder, tools_identity, yes_kept,
     };
 
     /// A line the shell answers with 37035, which neither the line nor a prompt shows.
@@ -2069,6 +2091,7 @@ pub(crate) mod tests {
         assert_eq!(holders.running(), 2, "the entries that read are still known");
 
         std::fs::write(&file, b"{ half").unwrap();
+        std::fs::write(dir.path().join(COPY), b"{ half").unwrap();
         assert!(of().is_none(), "any may run on");
         assert!(!file.exists(), "set aside");
         assert!(of().is_some_and(|runs_on| !runs_on.runs("runs")));
@@ -2097,6 +2120,7 @@ pub(crate) mod tests {
 
         let file = dir.path().join(REGISTRY);
         std::fs::write(&file, b"{ half").unwrap();
+        std::fs::remove_file(dir.path().join(COPY)).unwrap();
         assert!(super::any_runs(dir.path()), "it may name one");
         assert!(file.is_file());
         let long_ago = std::time::SystemTime::now() - super::since_boot() - Duration::from_secs(60);
@@ -2107,6 +2131,33 @@ pub(crate) mod tests {
         let aside = entries.map(|e| e.file_name().to_string_lossy().into_owned());
         let aside = aside.filter(|n| n.starts_with(REGISTRY)).collect::<Vec<_>>();
         assert!(aside.len() == 1 && aside[0].contains(".aside-"), "{aside:?}");
+    }
+
+    /// A registry that a disk fault or a hand edit damaged loses sight of no terminal: the next start
+    /// goes by its copy, shows the terminal in its pane, and the next change writes both anew.
+    #[test]
+    fn a_damaged_registry_is_read_from_its_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (holders, hold, reap) = shell_on_a_holder(dir.path());
+        holders.keep();
+        drop(hold);
+        let file = dir.path().join(REGISTRY);
+        for damaged in [&b"{ half"[..], b""] {
+            std::fs::write(&file, damaged).unwrap();
+            let runs_on = RunsOn::of(dir.path(), &["pane-1".into()]).expect("it reads");
+            assert!(runs_on.runs("pane-1") && super::any_runs(dir.path()));
+            assert_eq!(holders.running(), 1);
+        }
+        let kept = holders.attach("pane-1").expect("it runs");
+        assert_eq!(kept.program, shell());
+        holders.end_with_panes();
+        drop(kept);
+        holders.end_one("pane-1", &reap.0.address).unwrap();
+        holders.write_ended();
+        assert!(soon(|| !reap.0.runs()), "a close still ends it");
+        for file in [REGISTRY, COPY] {
+            assert_eq!(std::fs::read(dir.path().join(file)).unwrap(), b"{}", "{file}");
+        }
     }
 
     #[test]

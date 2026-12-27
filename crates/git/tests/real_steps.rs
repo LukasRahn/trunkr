@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use trunkr_git::changes::NO_IDENTITY;
 use trunkr_git::graph::Oid;
 use trunkr_git::ignore::Ignore;
 use trunkr_git::remote::{Apart, Standing, Step, There};
@@ -206,6 +207,45 @@ fn a_push_the_other_side_was_faster_than_offers_a_pull_first() {
     assert_eq!(line(&report), "Pulled 1, pushed 1 to main");
     assert!(pair.log().starts_with("More of mine\nTheir more.txt\nMerge "), "{}", pair.log());
     assert_eq!(stands(here).next_step(), None);
+}
+
+/// Where git was told no name it makes one up, or stops in the middle of a rebase: the commits of both
+/// sides come together only once the user has said who they are. What only comes in needs no name.
+#[test]
+fn both_sides_are_joined_only_once_git_knows_who_commits() {
+    for rebase in ["false", "true"] {
+        let pair = Pair::new();
+        let here = &pair.here;
+        let sync = Order { pull: true, push: true, ..Order::default() };
+        let press = || run(here, &Plan::new(sync, &stands(here), None)).0;
+        plain(&here.dir, &["config", "pull.rebase", rebase]);
+        let nobody = || {
+            for key in ["user.name", "user.email"] {
+                plain(&here.dir, &["config", "--unset", key]);
+            }
+        };
+        nobody();
+        pair.somebody_pushes("their.txt", "t\n");
+        let pull = Order { pull: true, ..Order::default() };
+        here.git.fetch(&here.at, Some("origin"), &Watch::default()).unwrap();
+        let (report, _) = run(here, &Plan::new(pull, &stands(here), None));
+        assert_eq!((line(&report).as_str(), report.stopped), ("Pulled 1 commit", None));
+
+        here.write("mine.txt", "m\n");
+        let mine = here.commit("Mine");
+        pair.somebody_pushes("more.txt", "t\n");
+        let report = press();
+        let stopped = report.stopped.unwrap();
+        assert_eq!((stopped.at, stopped.why.as_str()), (Stage::Pull, NO_IDENTITY));
+        assert_eq!(plain(&here.dir, &["rev-parse", "HEAD"]), mine);
+        assert_eq!(here.git.operation(&here.at), Ok(None), "it stays open");
+        assert_eq!(pair.at_server("main"), "Their more.txt");
+
+        here.git.set_identity(&here.at, "Ada L", "ada@example.org").unwrap();
+        assert_eq!(line(&press()), "Pulled 1, pushed 1 to main");
+        let by = plain(&pair.server, &["log", "-1", "--format=%cn <%ce>", "main"]);
+        assert_eq!(by, "Ada L <ada@example.org>", "rebase {rebase}");
+    }
 }
 
 #[test]

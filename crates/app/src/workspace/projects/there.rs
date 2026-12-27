@@ -564,23 +564,37 @@ mod tests {
         let says = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
         };
-        let logs_in = |cx: &mut VisualTestContext| {
+        // tmux takes the screen, or there is none and a shell is at its prompt.
+        const TMUX: &str = "\x1b[?1049h";
+        const NO_TMUX: &str = "\r\n[Trunkr] tmux not found on this server: this terminal is not \
+                               kept.\r\nme@build:~/work/api$ claude\r\n\r\nWhat next?";
+        let says_then = |then: &str, cx: &mut VisualTestContext| {
             change(&view, cx, |ws, _, cx| {
                 ws.ssh_panes.remove(&1);
                 ws.panes.get_mut(&1).unwrap().logged_in = false;
-                ws.panes[&1].view.read(cx).feed_output(b"\x1b[?1049l");
+                let pane = ws.panes[&1].view.clone();
+                assert_eq!(pane.read(cx).output_tail(), None, "a pane that ran on has none");
+                pane.read(cx).feed_output(b"\x1b[?1049l\x1b[2J\x1b[3J\x1b[Hme@build's password: ");
                 ws.look_for_logins(cx);
                 assert!(ws.servers_logged_in().is_empty(), "ssh still asks");
-                // tmux takes the screen.
-                ws.panes[&1].view.read(cx).feed_output(b"\x1b[?1049h");
+                pane.read(cx).feed_output(then.as_bytes());
+                ws.look_for_logins(cx);
+                // All it still shows is read now and then only: that takes a while.
+                assert_eq!(ws.servers_logged_in().len(), usize::from(then == TMUX));
+            });
+            cx.executor().advance_clock(crate::pane::KEPT_LOOK);
+            change(&view, cx, |ws, _, cx| {
                 ws.look_for_logins(cx);
                 assert_eq!(ws.servers_logged_in().len(), 1);
             });
             cx.run_until_parked();
             cx.update(|_, cx| servers::link("p1", cx))
         };
+        let logs_in = |cx: &mut VisualTestContext| says_then(TMUX, cx);
         // No ssh starts for the host in these tests: it was tried.
         assert_eq!(says(cx), ["Not connected to build-box"]);
+        assert!(matches!(says_then(NO_TMUX, cx), Link::Failed(_)), "nothing connects");
+        link(Link::Off, None, cx);
         assert!(matches!(logs_in(cx), Link::Failed(_)), "nothing connects");
         // What needs an answer waits for a click, and does not deny the terminal beside it.
         let needs = Link::Failed(servers::LOGIN_NEEDED.into());

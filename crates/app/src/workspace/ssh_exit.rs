@@ -262,12 +262,13 @@ impl Workspace {
     /// now.
     pub(crate) fn look_for_logins(&mut self, cx: &mut Context<Self>) {
         let mut through = Vec::new();
+        let now = cx.background_executor().now();
         for (&id, pane) in &mut self.panes {
             let ended = self.ssh_panes.get(&id).is_some_and(|state| state.ended.is_some());
             if pane.launch.ssh.is_none() || pane.logged_in || ended {
                 continue;
             }
-            pane.logged_in = pane.view.read(cx).logged_in();
+            pane.logged_in = pane.view.read(cx).logged_in(now);
             if pane.logged_in {
                 through.push((id, pane.server()));
             }
