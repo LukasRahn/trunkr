@@ -41,19 +41,21 @@ use trunkr_core::shell::{
     resolve_spawn_cwd, resolve_start_command, shell_label, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
-    InFolder, SshRef, folder_refusal, identity_file_on_disk, is_valid_session_id,
+    ForClaude, InFolder, SshRef, folder_refusal, identity_file_on_disk, is_valid_session_id,
     key_folder_problem, label, ref_refusal, resolve_spawn, spawn_refusal, target_list,
 };
 use trunkr_core::ssh_config::{PathEnv, Tokens, normalize_ssh_path};
 use trunkr_core::ssh_guard::{Route, SshGuards, init_steps};
 use trunkr_core::ssh_reconnect::ExitReason;
+use trunkr_core::workspace_about::There;
 use trunkr_pulse::accounts::{
     Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, candidates, default_of,
     home_has_project_settings, home_settings_win,
 };
 use trunkr_pulse::carry::Side;
 use trunkr_pulse::failover::Candidate;
-use trunkr_pulse::{Agent, codex, opencode, remote_hooks};
+use trunkr_pulse::remote_hooks::{self, Tells};
+use trunkr_pulse::{Agent, codex, opencode};
 use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
 use zeroize::Zeroizing;
@@ -741,7 +743,7 @@ impl Launcher {
         }
         let named = pane.cwd.as_deref().filter(|cwd| !cwd.as_os_str().is_empty());
         match &pane.ssh {
-            Some(ssh) => self.launch_ssh(id, pane, ssh, profiles),
+            Some(ssh) => self.launch_ssh(id, pane, ssh, workspace.note.as_ref(), profiles),
             None if named.is_some_and(|cwd| !cwd.is_dir()) => Err(NOT_HERE.into()),
             None => Ok(self.launch_in(id, pane, workspace)),
         }
@@ -752,6 +754,7 @@ impl Launcher {
         id: PaneId,
         pane: &PaneLaunch,
         ssh: &Value,
+        note: Option<&There>,
         profiles: &[Value],
     ) -> Result<Launch, String> {
         let reference = SshRef::from_json(ssh).ok_or_else(|| ref_refusal(ssh))?;
@@ -762,12 +765,21 @@ impl Launcher {
         }
         // The pane's own lines replace the profile's ([`init_steps`]).
         let own = pane.start_command.as_deref();
-        // In a server's folder Claude Code reports its state through a settings file there. It is
-        // no part of the pane's command: that one is what the user confirms and edits.
-        let reports = folder.filter(|_| self.pulse.enabled).and(own);
-        let reports = reports.and_then(remote_hooks::with_status);
-        let status = reports.is_some().then(remote_hooks::settings_json);
-        let place = folder.map(|folder| InFolder { folder, claude_status: status.as_deref() });
+        // In a server's folder Claude Code reports its state and hears the project note through a
+        // settings file there. It is no part of the pane's command: that one is what the user
+        // confirms and edits.
+        let tells = match self.pulse.enabled {
+            true => Some(Tells::StateAndNote),
+            false => note.filter(|note| note.is_some()).map(|_| Tells::Note),
+        };
+        let tells = folder.and(own).zip(tells).and_then(|(own, tells)| {
+            let typed = remote_hooks::with_settings(own, tells)?;
+            Some((typed, tells.file(), remote_hooks::settings_json(tells)))
+        });
+        let claude = tells
+            .as_ref()
+            .map(|(_, file, settings)| ForClaude { settings: (file, settings.as_str()), note });
+        let place = folder.map(|folder| InFolder { folder, claude });
         let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
         let session = pane.ssh_session.as_deref();
         let spawn = resolve_spawn(&reference, profiles, session, place.as_ref(), &key_exists)
@@ -827,11 +839,12 @@ impl Launcher {
         let used =
             if start_command_lines(own).is_empty() { spawn.init_command.as_deref() } else { own };
         let held = self.held(used);
-        let steps = if held.is_some() {
-            Vec::new()
-        } else {
-            init_steps(spawn.init_command.as_deref(), reports.as_deref().or(own))
+        let steps = |own| match held {
+            Some(_) => Vec::new(),
+            None => init_steps(spawn.init_command.as_deref(), own),
         };
+        let typed = tells.as_ref().map(|(typed, ..)| typed.as_str());
+        let guards = SshGuards::new(password, steps(typed.or(own)), 0).or_plain(steps(own));
         // Last, so askpass and the route saw the ssh itself: behind the relay, the pty runs the
         // helper, which runs this ssh.
         let wrapped = match (&self.relay, &helper) {
@@ -849,7 +862,7 @@ impl Launcher {
             lines: Vec::new(),
             account_error: None,
             ready: None,
-            guards: Some(SshGuards::new(password, steps, 0)),
+            guards: Some(guards),
             ssh_label: self.ssh_label(pane, profiles),
             held,
             keep: self.keep(id, None),
@@ -1282,6 +1295,9 @@ mod tests {
     use trunkr_core::own_login::OWN_LOGIN;
     use trunkr_core::server_place::ServerPlace;
     use trunkr_core::shell::PaneLaunch;
+    use trunkr_core::ssh::{ForClaude, InFolder};
+    use trunkr_core::workspace_about::There;
+    use trunkr_pulse::remote_hooks::Tells;
 
     fn launcher(config: serde_json::Value, run: Option<&str>) -> Launcher {
         launcher_on(config, run, false)
@@ -2171,33 +2187,51 @@ mod tests {
     }
 
     /// A pane in a server's folder: its agent starts there, reports its state where the status is
-    /// on, and the profile's own command, which could leave the folder, is not typed.
+    /// on and hears the project note where there is one, and the profile's own command, which could
+    /// leave the folder, is not typed.
     #[test]
     fn a_pane_in_a_servers_folder_starts_its_agent_there() {
         let at = ServerPlace::new("web", "/srv/api").unwrap();
-        let typed = |settings: serde_json::Value, agent: Option<&str>| {
+        let note = |text: Option<&str>| {
+            let note = text.map(|text| json!([{"id": "api", "text": text}]));
+            let config = repair(&json!({"workspaceAbout": note}), Platform::current());
+            There::of(&config, "api", "API", Some(true))
+        };
+        let typed_with = |settings: serde_json::Value, agent: Option<&str>, said: Option<&str>| {
             let l = launcher(json!({"settings": settings}), None);
+            let (said, tells) = (
+                note(said),
+                match l.pulse.enabled {
+                    true => Tells::StateAndNote,
+                    false => Tells::Note,
+                },
+            );
             let mut pane = agent.map_or_else(
                 || PaneLaunch::on_server(&at),
                 |id| l.server_agent_launch(find(id).unwrap(), None, &at),
             );
             assert_eq!(pane.server_place().as_ref(), Some(&at));
             assert!(super::give_ssh_session(&mut pane).is_some());
-            let launch = l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
-            let folder = "/srv/api";
-            let status = trunkr_pulse::remote_hooks::settings_json();
-            let command = |claude_status| {
-                let place = trunkr_core::ssh::InFolder { folder, claude_status };
+            let ws = PaneLaunch { note: Some(said.clone()), ..PaneLaunch::default() };
+            let launch = l.launch_pane(3, &pane, &ws, &profiles(&l)).unwrap();
+            let settings = trunkr_pulse::remote_hooks::settings_json(tells);
+            let command = |claude| {
+                let place = InFolder { folder: "/srv/api", claude };
                 trunkr_core::ssh::project_command(pane.ssh_session.as_deref()?, &place)
             };
             let ran = launch.spec.args.last().cloned();
-            let writes = ran == command(Some(&status));
+            let for_claude = ForClaude { settings: (tells.file(), &settings), note: Some(&said) };
+            let writes = ran == command(Some(for_claude));
             assert!(writes || ran == command(None), "{ran:?}");
+            // Windows takes no longer line of a program.
+            let length: usize = launch.spec.args.iter().map(|arg| arg.len() + 3).sum();
+            assert!(length < 30_000, "{length}");
             let mut g = launch.guards.expect("guards");
             g.on_output("root@web.lan's password: ", 10);
             let typed = g.on_output("\r\nroot@web:/srv/api# ", 20);
             (writes, typed.first().map(|line| line.as_str().to_owned()), launch.held)
         };
+        let typed = |settings, agent| typed_with(settings, agent, None);
         let line = |s: &str| Some(s.to_owned());
         let on = json!({"pulse": {"enabled": true}});
         let reports = line("claude --settings ~/.trunkr/claude-status.json\r");
@@ -2205,7 +2239,14 @@ mod tests {
         assert_eq!(typed(on.clone(), Some("codex")), (false, line("codex\r"), None));
         assert_eq!(typed(on, None), (false, None, None), "a terminal, no \"cd\" of the profile");
         let off = json!({"pulse": {"enabled": false}});
-        assert_eq!(typed(off, Some("claude")), (false, line("claude\r"), None));
+        assert_eq!(typed(off.clone(), Some("claude")), (false, line("claude\r"), None));
+        // The longest note there is, each sign of it three bytes.
+        let full = "\u{20ac}".repeat(trunkr_core::workspace_about::MAX_BYTES / 3);
+        let hears = line("claude --settings ~/.trunkr/claude-note.json\r");
+        assert_eq!(typed_with(off.clone(), Some("claude"), Some(&full)), (true, hears, None));
+        assert_eq!(typed_with(off, Some("codex"), Some(&full)), (false, line("codex\r"), None));
+        let with = |said| typed_with(json!({"pulse": {"enabled": true}}), Some("claude"), said);
+        assert_eq!(with(Some(&full)), with(None), "the typed line grew with the note");
         // A line with a mode waits for its yes as it does here, and is asked about without ours.
         let mode = json!({"pulse": {"enabled": true}, "agentModes": {"claude": "plan"}});
         let held = line("claude --permission-mode plan");

@@ -113,7 +113,8 @@ pub const GALLERY: FlagState = FlagState::Dev;
 ///
 /// `On` since 0.64.0 (#1140). Gated
 /// at the ways in: without it no agent is told an About nor offered `update_workspace_about`, and
-/// no workspace menu shows "About…". What a sync brings passes through as any list does.
+/// neither the Memory tab nor a project's menu has "Project note". What a sync brings passes
+/// through as any list does.
 pub const WORKSPACE_ABOUT: FlagState = FlagState::On;
 
 /// Whether this build is the one that ships: a release build.

@@ -1046,13 +1046,33 @@ pub(crate) mod tests {
         assert_eq!(now.get(KEY), synced.get(KEY));
         // An About changed here is a change to sync; kept off with the workspaces, it is not.
         let print = fingerprint(&now);
-        assert_ne!(fingerprint(&workspace_about::set(&now, "w1", "Edited here.")), print);
+        assert_ne!(
+            fingerprint(&workspace_about::set(
+                &now,
+                "w1",
+                "Edited here.",
+                &workspace_about::Changed::default()
+            )),
+            print
+        );
         let off = trunkr_sync::report::set_off(&now, Area::Workspaces, true);
         let print = fingerprint(&off);
-        assert_eq!(fingerprint(&workspace_about::set(&off, "w1", "Edited here.")), print);
+        assert_eq!(
+            fingerprint(&workspace_about::set(
+                &off,
+                "w1",
+                "Edited here.",
+                &workspace_about::Changed::default()
+            )),
+            print
+        );
         // #896: changed after the round read the config: not laid over.
         let before = now;
-        cx.update(|_, cx| crate::config::update(cx, |c| workspace_about::set(c, "w1", "Mine.")));
+        cx.update(|_, cx| {
+            crate::config::update(cx, |c| {
+                workspace_about::set(c, "w1", "Mine.", &workspace_about::Changed::default())
+            })
+        });
         let mut synced = before.clone();
         synced.insert(KEY.into(), json!([{"id": "w1", "text": "Theirs."}]));
         cx.update(|_, cx| assert_eq!(apply_synced(cx, synced, &before), Applied::Changed));

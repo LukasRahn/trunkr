@@ -1,25 +1,43 @@
-//! "About this project…" of a project's menu (#1091): its short note for the agents started there, as
-//! a plain text field the user reads and edits. The agents keep it current through
-//! `update_workspace_about`; what they hear of it at their start is `trunkr_core::workspace_about`.
+//! The project note (#1091): what the user wants every agent of a project to know first. It stands on
+//! top of the Memory tab ([`card`]) and is written in a dialog, a plain text field, which the
+//! project's menu and Ctrl+K open too. The agents here keep it current through
+//! `update_workspace_about`; what an agent hears of it at its start is
+//! `trunkr_core::workspace_about`.
+
+mod card;
 
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Focusable, Window, div, prelude::*, px};
 use trunkr_core::chrome::tokens;
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::flags::Flags;
-use trunkr_core::workspace_about::{self, MAX_BYTES};
+use trunkr_core::projects;
+use trunkr_core::sftp::visible_name;
+use trunkr_core::workspace_about::{self, Changed, MAX_BYTES, There};
 use trunkr_pulse::bell::Target;
 use trunkr_ui::{
     AreaLook, Choice, ChoiceKind, DialogOptions, MenuItem, TextArea, chrome, confirm, flash_result,
     hsla, open_dialog,
 };
 
+use super::projects::Level;
 use super::{Message, Workspace};
 use crate::config::AppConfig;
+use crate::icons::{NOTE, icon};
+
+type Config = serde_json::Map<String, serde_json::Value>;
+
+pub(super) use card::note_card;
+
+/// What the project's menu, the card and the dialog call it.
+const NAME: &str = "Project note";
 
 /// The dialog's content: the field, and under it a faint hint while it says nothing itself.
 pub(super) struct AboutForm {
     area: Entity<TextArea>,
+    /// Who wrote the text last, and that the user's other devices get it.
+    hint: Option<String>,
     /// The About's version when the dialog opened: an agent's update since then is said once
     /// before Save writes over it.
     opened: String,
@@ -35,13 +53,12 @@ impl Render for AboutForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let refused = self.area.read(cx).refused().is_some();
-        let synced = crate::sync::shown(cx).map(|_| "Synced");
         let hint = (!refused).then(|| {
             div()
                 .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
-                .children(synced)
+                .children(self.hint.clone())
         });
         let form = div().flex().flex_col().gap(px(tokens::SPACE_XS)).mb(px(tokens::SPACE_MD));
         form.child(self.area.clone()).children(hint)
@@ -64,42 +81,83 @@ pub(super) fn about_problem(text: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// "About this project…" of saved workspace `id`'s menu, with the workspace's About in this build.
+    /// "Project note…" of saved workspace `id`'s menu, in a build that has it.
     pub(super) fn about_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
         if !Flags::this_build().workspace_about {
             return None;
         }
         let (id, this) = (id.to_owned(), cx.weak_entity());
-        Some(MenuItem::item("About this project\u{2026}", move |window, cx| {
+        let row = MenuItem::item(format!("{NAME}\u{2026}"), move |window, cx| {
             let _ = this.update(cx, |_, cx| ask_about(&id, window, cx));
-        }))
+        });
+        let colour = hsla(chrome(cx).text_dim);
+        let note = move || icon(NOTE, 15.0).text_color(colour).into_any_element();
+        Some(row.lead(note))
     }
 
-    /// An agent saved `text` as the About of `id` (`name`), over `before`. Every agent started
-    /// there from now on hears it, so the user is told: a click shows the About, and Undo brings
+    /// The saved entry whose note the agents of `level` hear and keep: the one its tab shows if that
+    /// has a note, else the project's first.
+    pub(super) fn note_entry(level: &Level, cx: &App) -> Option<String> {
+        let config = &cx.try_global::<AppConfig>()?.0.config;
+        let held = |id: &str| about_held(id, cx);
+        projects::about_entry(config, level.own.as_deref(), &level.ids, held).map(str::to_owned)
+    }
+
+    /// An agent saved `text` as the note of `id` (`name`), over `before`. Every agent started
+    /// there from now on hears it, so the user is told: a click shows the note, and Undo brings
     /// `before` back while it is still what that agent saved.
     pub(super) fn say_about_changed(
         &mut self,
         id: String,
         name: String,
-        before: Option<String>,
+        before: (Option<String>, Changed),
         text: String,
         cx: &mut Context<Self>,
     ) {
         let of = id.clone();
+        let (before, who) = before;
         let undo = move |_: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
             let still = config.and_then(|c| workspace_about::text(c, &of)) == Some(text.as_str());
             if still {
-                save_about(&of, before.as_deref().unwrap_or_default(), cx);
+                save_about(&of, before.as_deref().unwrap_or_default(), &who, cx);
             }
             let said = if still { Ok("Undone") } else { Err("Not undone: it changed since") };
             flash_result(window, cx, said);
         };
-        let said = Message::news(name, "An agent changed what it says about this project")
-            .at(Target::About(id));
+        let said = Message::news(name, "An agent changed the project note").at(Target::About(id));
         self.say(said.action("Undo", undo), cx);
     }
+}
+
+/// Whether the note of saved entry `id` is held back from its agents (#1091): another account's
+/// sync brought the entry in, and the user has not kept it.
+pub(super) fn about_held(id: &str, cx: &App) -> bool {
+    crate::sync::held_back(cx, "workspaces", id)
+}
+
+/// The note a pane on a server puts there for the project of `level`. `held`: whether an entry's
+/// note is held back, `None` before that is known.
+pub(super) fn note_there(
+    config: &Config,
+    level: &Level,
+    held: Option<&dyn Fn(&str) -> bool>,
+) -> Option<There> {
+    let lead = level.ids.first()?;
+    let free = |id: &str| held.is_some_and(|held| held(id));
+    let entry = projects::about_entry(config, level.own.as_deref(), &level.ids, free);
+    let may = held.map(|_| entry.is_some());
+    let project = trunkr_core::workspaces::find(config, lead);
+    let name = project.and_then(|entry| entry.get("name")).and_then(|name| name.as_str());
+    Some(There::of(config, entry.unwrap_or(lead), name.unwrap_or_default(), may))
+}
+
+/// Who wrote the note of saved entry `id` last, as the line under it.
+fn changed_line(config: &Config, id: &str, synced: bool) -> Option<String> {
+    let who = workspace_about::changed(config, id).line(epoch_now_ms());
+    let synced = synced.then(|| "Synced".to_owned());
+    let line: Vec<String> = who.into_iter().chain(synced).collect();
+    (!line.is_empty()).then(|| line.join(" \u{b7} "))
 }
 
 /// The About of saved workspace `id` in a dialog: Save writes what the field holds (empty removes
@@ -116,7 +174,9 @@ pub(super) fn ask_about(id: &str, window: &mut Window, cx: &mut App) -> Option<E
         area.set_placeholder("What this project is, where its data lives\u{2026}".into(), cx);
         area
     });
-    let form = cx.new(|_| AboutForm { area, opened, warned: false, initial: current });
+    let config = &cx.try_global::<AppConfig>()?.0.config;
+    let hint = changed_line(config, id, crate::sync::shown(cx).is_some());
+    let form = cx.new(|_| AboutForm { area, hint, opened, warned: false, initial: current });
     show(id, name, form.clone(), window, cx);
     Some(form)
 }
@@ -143,8 +203,9 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
         false
     }));
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
-    let mut opts = DialogOptions::new("About this project", vec![cancel, save]);
-    opts.body = Some("Every agent that starts here reads this".into());
+    let title = format!("{NAME} \u{b7} {}", visible_name(&name));
+    let mut opts = DialogOptions::new(title, vec![cancel, save]);
+    opts.body = Some("Agents read this first when they start here".into());
     opts.content = Some(form.clone().into());
     opts.close_button = true;
     opts.focus = 1;
@@ -154,7 +215,7 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
     open_dialog(window, cx, opts, move |save, window, cx| {
         if save {
             let text = area.read(cx).text(cx).to_string();
-            return save_about(&id, &text, cx);
+            return save_about(&id, &text, &Changed::by_user(epoch_now_ms()), cx);
         }
         let typed = workspace_about::normalize(&area.read(cx).text(cx));
         if typed == workspace_about::normalize(&form.read(cx).initial) {
@@ -170,16 +231,16 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
     });
 }
 
-/// The user's `text` as the About of saved workspace `id`, unless it is gone or it is the text
+/// `text` as the note of saved workspace `id`, written by `who`, unless it is gone or it is the text
 /// already: an unchanged Save writes nothing, so a sync round has nothing to send.
-fn save_about(id: &str, text: &str, cx: &mut App) {
+fn save_about(id: &str, text: &str, who: &Changed, cx: &mut App) {
     let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
     let now = workspace_about::text(config, id).unwrap_or_default();
     let gone = trunkr_core::workspaces::find(config, id).is_none();
     if gone || now == workspace_about::normalize(text) {
         return;
     }
-    crate::config::update(cx, |c| workspace_about::set(c, id, text));
+    crate::config::update(cx, |c| workspace_about::set(c, id, text, who));
 }
 
 #[cfg(test)]
@@ -201,6 +262,10 @@ mod tests {
         let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is not drawn"));
         cx.simulate_click(at.center(), gpui::Modifiers::none());
         cx.run_until_parked();
+    }
+
+    fn by_agent() -> Changed {
+        Changed { by: "Claude Code".into(), at: 1 }
     }
 
     fn about(cx: &mut VisualTestContext) -> Option<String> {
@@ -227,7 +292,7 @@ mod tests {
         let saved = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
         cx.update(|_, cx| {
             crate::config::update(cx, |c| {
-                let mut c = workspace_about::set(c, "a", "Agent's line.");
+                let mut c = workspace_about::set(c, "a", "Agent's line.", &by_agent());
                 c.insert("workspaces".into(), saved);
                 c
             })
@@ -240,8 +305,14 @@ mod tests {
         assert!(cx.update(|_, cx| form.read(cx).area.read(cx).is_wrapping(cx)));
         click(cx, "button:dialog-choice-0");
         assert_eq!(about(cx).as_deref(), Some("Agent's line."), "Cancel keeps it");
+        let by = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| workspace_about::changed(&cx.global::<AppConfig>().0.config, "a").by)
+        };
+        assert_eq!(save(&view, " Agent's line. ", cx), 0);
+        assert_eq!(by(cx), "Claude Code", "saved unchanged, it is still the agent's");
         assert_eq!(save(&view, "Agent's line.\nMy own line.", cx), 0);
         assert_eq!(about(cx).as_deref(), Some("Agent's line.\nMy own line."));
+        assert_eq!(by(cx), workspace_about::BY_USER);
         // Refused: the dialog stays, with why under the field, and nothing is saved.
         assert_eq!(save(&view, &"x".repeat(MAX_BYTES + 1), cx), 1);
         cx.simulate_keystrokes("escape");
@@ -255,7 +326,8 @@ mod tests {
         assert_eq!(about(cx), None);
         // An agent's update while the dialog is open: Save says so once, then replaces it.
         let form = cx.update(|window, cx| ask_about("a", window, cx)).expect("a dialog");
-        cx.update(|_, cx| crate::config::update(cx, |c| workspace_about::set(c, "a", "Agent's.")));
+        let theirs = |c: &Config| workspace_about::set(c, "a", "Agent's.", &by_agent());
+        cx.update(|_, cx| crate::config::update(cx, theirs));
         let area = cx.update(|_, cx| form.read(cx).area.clone());
         cx.update(|_, cx| area.update(cx, |a, cx| a.set_text("Mine.", cx)));
         click(cx, "button:dialog-choice-1");
@@ -276,7 +348,7 @@ mod tests {
         let saved = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
         cx.update(|_, cx| {
             crate::config::update(cx, |c| {
-                let mut c = workspace_about::set(c, "a", "Old.");
+                let mut c = workspace_about::set(c, "a", "Old.", &by_agent());
                 c.insert("workspaces".into(), saved);
                 c
             })
@@ -286,7 +358,7 @@ mod tests {
             let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
             title.map(|t| t.to_string())
         };
-        let (about_net, ask) = (Some("About this project"), Some("Discard unsaved changes?"));
+        let (about_net, ask) = (Some("Project note \u{b7} Net"), Some("Discard unsaved changes?"));
         // Unchanged: closed at once.
         cx.update(|window, cx| ask_about("a", window, cx)).expect("a dialog");
         draw(cx);

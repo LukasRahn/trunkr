@@ -851,7 +851,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 64] = [
+pub static ACTIONS: [ActionDef; 65] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -902,6 +902,7 @@ pub static ACTIONS: [ActionDef; 64] = [
     act("git-pull-request", "Pull request", "github checks merge review", Needs::Nothing, None),
     act("git-switch", "Switch branch\u{2026}", "git checkout new branch", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
+    act("project-note", "Project note", "about describe agents memory", Needs::Project, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
     act("library", "Library", "installed mcp", Needs::Nothing, Some(Flag::Library)),
     act(
@@ -1827,6 +1828,7 @@ mod tests {
         assert!(!folder.contains(&"new-worktree") && folder.contains(&"hide-project"));
         let hidden = ids(&ActionState { has_project: false, ..state(&ALL_FLAGS) });
         assert!(!hidden.contains(&"hide-project") && hidden.contains(&"new-worktree"));
+        assert!(!hidden.contains(&"project-note") && no_tab.contains(&"project-note"));
         let own_folder = ids(&ActionState { has_worktree: false, ..state(&ALL_FLAGS) });
         assert!(!own_folder.contains(&"remove-worktree"));
         let runs = ids(&ActionState { restarts: false, reconnects: false, ..state(&ALL_FLAGS) });

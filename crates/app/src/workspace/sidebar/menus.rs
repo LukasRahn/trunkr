@@ -420,11 +420,10 @@ impl Workspace {
             ),
         ]);
         let mut of_agents = Vec::new();
-        // An agent on a server gets none of these: it runs without this app's tools.
         if there.is_none() {
             items.push(item(find, on(Workspace::pick_project_folder), cx));
-            of_agents.extend(self.about_row(&id, cx));
         }
+        of_agents.extend(self.about_row(&id, cx));
         of_agents.extend(self.library_row(&id, cx));
         if there.is_none() {
             // "Sync Claude memory" (#280): this device's switch for its memory notes.

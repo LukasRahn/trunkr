@@ -11,7 +11,7 @@
 use crate::askpass::{matches_password_prompt, passphrase_prompts};
 use crate::js::js_space;
 use crate::shell::start_command_lines;
-use crate::ssh::{NO_FOLDER_MARKER, REATTACH_MARKER};
+use crate::ssh::{NO_FOLDER_MARKER, NO_SETTINGS_MARKER, REATTACH_MARKER};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use zeroize::Zeroizing;
@@ -330,6 +330,8 @@ pub fn init_steps(profile_command: Option<&str>, pane_command: Option<&str>) -> 
 pub struct InitGuard {
     tail: String,
     steps: Vec<String>,
+    /// What to type instead where the server took no settings file for `claude`.
+    plain: Option<Vec<String>>,
     /// A step went out: the next prompt counts only after a line break.
     needs_line: bool,
     /// The user typed, the session was re-attached, or its folder is not there: done.
@@ -360,6 +362,9 @@ impl InitGuard {
             self.tail.clear();
             self.disarmed = true;
             return None;
+        }
+        if visible.split(['\r', '\n']).any(|line| line.starts_with(NO_SETTINGS_MARKER)) {
+            self.steps = self.plain.take().unwrap_or_else(|| std::mem::take(&mut self.steps));
         }
         let needs_line = self.needs_line && !visible.contains(['\r', '\n']);
         if needs_line || !shell_prompt_tail(&tail(&visible)) {
@@ -462,6 +467,15 @@ impl SshGuards {
         let init = (!steps.is_empty())
             .then(|| ArmedInit { state: InitGuard::new(steps), cap_at: now + INIT_CAP_MS });
         SshGuards { autofill, init }
+    }
+
+    /// `steps` are typed instead where the server says that it took no settings file for `claude`
+    /// ([`NO_SETTINGS_MARKER`]): one that is named and not there keeps `claude` from starting.
+    pub fn or_plain(mut self, steps: Vec<String>) -> SshGuards {
+        if let Some(init) = &mut self.init {
+            init.state.plain = Some(steps);
+        }
+        self
     }
 
     /// Nothing armed any more.
@@ -991,6 +1005,27 @@ mod tests {
         let said = format!("{NO_FOLDER_MARKER}: /srv/api\r\n");
         assert_eq!(sent(&[&said, "user@host:~$ "], one()), Vec::<String>::new());
         assert_eq!(sent(&["user@host:~$ "], one()), [PROFILE]);
+    }
+
+    /// Where the server took no settings file the line without it is typed: `claude` would not start
+    /// with one that is not there.
+    #[test]
+    fn a_settings_file_that_is_not_there_is_not_named() {
+        let line = "claude --settings ~/.trunkr/claude-status.json\r";
+        let typed = |chunks: &[&str]| -> Vec<String> {
+            let guards = SshGuards::new(None, vec![line.into()], 0);
+            let mut guards = guards.or_plain(vec!["claude\r".into()]);
+            let steps = chunks.iter().flat_map(|said| guards.on_output(said, 10));
+            steps.map(|step| step.as_str().to_owned()).collect()
+        };
+        let prompt = "user@host:~$ ";
+        assert_eq!(typed(&[prompt]), [line]);
+        let said = format!("{NO_SETTINGS_MARKER}status.json\r\n");
+        let (begins, ends) = said.split_at(20);
+        for chunks in [vec![said.as_str(), prompt], vec![begins, ends, prompt]] {
+            assert_eq!(typed(&chunks), ["claude\r"]);
+        }
+        assert_eq!(typed(&[&format!("{said}{prompt}")]), ["claude\r"]);
     }
 
     #[test]

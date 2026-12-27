@@ -16,7 +16,8 @@ of the work and the testing happens on Windows.
 ## What it does
 
 - **Projects.** A project is a folder, on your computer or on a server. Trunkr finds its git
-  worktrees by itself and makes new ones, each with an agent or a terminal in it if you like.
+  worktrees by itself and makes new ones, each with an agent or a terminal in it if you like. A
+  project note tells every agent there what the project is.
 - **Agents.** Trunkr finds the coding agents you have installed and starts them in terminals, as
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
   who works, who needs you and who is done.

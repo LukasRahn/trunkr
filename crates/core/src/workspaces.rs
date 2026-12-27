@@ -232,7 +232,7 @@ pub fn remove(config: &Config, id: &str) -> Config {
 #[derive(Clone, Debug, Default)]
 pub struct Taken {
     entries: Vec<(usize, Value)>,
-    about: Vec<(String, String)>,
+    about: Vec<(String, String, workspace_about::Changed)>,
 }
 
 impl Taken {
@@ -240,7 +240,10 @@ impl Taken {
     pub fn of(config: &Config, ids: &[String]) -> Self {
         let there = |w: &Value| id_of(w).is_some_and(|id| ids.iter().any(|gone| gone == id));
         let entries = list(config).iter().enumerate().filter(|(_, w)| there(w));
-        let about = |id: &String| Some((id.clone(), workspace_about::text(config, id)?.to_owned()));
+        let about = |id: &String| {
+            let text = workspace_about::text(config, id)?.to_owned();
+            Some((id.clone(), text, workspace_about::changed(config, id)))
+        };
         Taken {
             entries: entries.map(|(at, w)| (at, w.clone())).collect(),
             about: ids.iter().filter_map(about).collect(),
@@ -261,8 +264,10 @@ impl Taken {
         }
         let next = with_list(config, all);
         let untold = |id: &str| workspace_about::text(&next, id).is_none();
-        let about: Vec<_> = self.about.iter().filter(|(id, _)| untold(id)).collect();
-        Ok(about.into_iter().fold(next, |c, (id, text)| workspace_about::set(&c, id, text)))
+        let about: Vec<_> = self.about.iter().filter(|(id, ..)| untold(id)).collect();
+        let set =
+            |c, note: &(String, String, _)| workspace_about::set(&c, &note.0, &note.1, &note.2);
+        Ok(about.into_iter().fold(next, set))
     }
 }
 
@@ -564,7 +569,9 @@ mod tests {
     #[test]
     fn a_workspace_takes_its_about_along() {
         let c = cfg(vec![ws("a", 10), ws("b", 30)]);
-        let c = workspace_about::set(&workspace_about::set(&c, "a", "A"), "b", "B");
+        let who = workspace_about::Changed::default();
+        let c = workspace_about::set(&c, "a", "A", &who);
+        let c = workspace_about::set(&c, "b", "B", &who);
         let removed = remove(&c, "a");
         assert_eq!(workspace_about::text(&removed, "a"), None);
         assert_eq!(workspace_about::text(&removed, "b"), Some("B"));
@@ -745,7 +752,12 @@ mod tests {
         let entry = |id: &str| json!({"id": id, "name": id, "rootCwd": "/w"});
         let four = ["a", "b", "c", "d"].map(entry);
         let config = json!({"workspaces": four});
-        let config = workspace_about::set(config.as_object().unwrap(), "b", "Payments");
+        let config = workspace_about::set(
+            config.as_object().unwrap(),
+            "b",
+            "Payments",
+            &workspace_about::Changed::by_user(7),
+        );
         let ids = ["b".to_owned(), "c".to_owned()];
         let taken = Taken::of(&config, &ids);
         let without = ids.iter().fold(config.clone(), |c, id| remove(&c, id));

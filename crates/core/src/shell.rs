@@ -443,6 +443,8 @@ pub struct PaneLaunch {
     /// for a tab outside every project. What of the Library its agents get goes by them
     /// ([`crate::library_scope::Scope::in_project`]).
     pub project: Vec<String>,
+    /// A tab's level only: the project's note, for a pane on a server to put there.
+    pub note: Option<crate::workspace_about::There>,
 }
 
 impl PaneLaunch {
@@ -490,6 +492,7 @@ impl PaneLaunch {
             ssh_folder: text("sshFolder").filter(|s| !s.is_empty()).map(Into::into),
             // The tab's, never a leaf's.
             project: Vec::new(),
+            note: None,
         }
     }
 
@@ -960,6 +963,7 @@ mod tests {
             ssh_session: Some("abcd1234".into()),
             ssh_folder: Some("/srv/api".into()),
             project: Vec::new(),
+            note: None,
         };
         let child = pane.split();
         assert_eq!(child.shell.as_deref(), Some("cmd"));

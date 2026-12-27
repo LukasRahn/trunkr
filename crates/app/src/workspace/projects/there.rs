@@ -410,6 +410,7 @@ mod tests {
     use serde_json::{Value, json};
     use trunkr_core::projects::last_listings;
     use trunkr_core::session::Tab;
+    use trunkr_core::workspace_about;
     use trunkr_git::run::{Call, Failed, Output};
     use trunkr_git::service::{Git, PaneRoot, Trust};
     use trunkr_git::trust::ServerTrust;
@@ -832,6 +833,7 @@ mod tests {
             "New worktree\u{2026}",
             "Disconnect Git and files",
             "Change server\u{2026}",
+            "Project note\u{2026}",
         ] {
             assert!(on(label), "{label}: {api:?}");
         }
@@ -839,7 +841,7 @@ mod tests {
             api.contains(&("Library\u{2026}".into(), true)),
             "nothing of it goes there: {api:?}"
         );
-        for label in ["About\u{2026}", "Change folder\u{2026}", "Open folder"] {
+        for label in ["Change folder\u{2026}", "Open folder"] {
             assert!(!api.iter().any(|(is, _)| is == label), "{label}: {api:?}");
         }
         link(Link::Held, None, cx);
@@ -1019,6 +1021,24 @@ mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).servers_in_use().count(), 0));
         change(&view, cx, |ws, window, cx| ws.pick_project_server("gone", window, cx));
         assert!(has(&shown(cx), "Pick a server"), "{:?}", shown(cx));
+    }
+
+    /// The note goes to the server with the pane that starts there, which is in no list yet then.
+    #[gpui::test]
+    fn a_new_pane_takes_the_project_note_along(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![there(1, "p1", API)], cx);
+        let taken = |cx: &mut VisualTestContext| {
+            view.update(cx, |ws, cx| {
+                ws.panes.remove(&1);
+                ws.note_of_pane(1, cx).expect("a project").text
+            })
+        };
+        assert_eq!(taken(cx).as_deref(), Some(""), "the file of a note that is gone goes too");
+        cx.update(|_, cx| {
+            let by = workspace_about::Changed::by_user(1);
+            config::update(cx, |c| workspace_about::set(c, "api", "Never on a Friday.", &by))
+        });
+        assert!(taken(cx).unwrap().contains("Never on a Friday."));
     }
 
     /// Another server for a project: its entries, its tabs and their places go along, a worktree

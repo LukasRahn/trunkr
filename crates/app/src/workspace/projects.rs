@@ -30,6 +30,7 @@ use trunkr_git::service::Disk;
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
+use super::about::note_there;
 use crate::config::AppConfig;
 use crate::launch::NOT_HERE;
 
@@ -189,7 +190,9 @@ pub(crate) fn launches(config: &Config, tabs: &Tabs) -> Vec<PaneLaunch> {
         let leaves = trunkr_core::tree::all_leaves(&tab.tree);
         let folder = leaves.into_iter().find(|leaf| has_folder(leaf)).and_then(folder_of);
         let level = level(&facts(tab, folder.as_deref()), &built, &home);
-        projects::launch_of(config, level.own.as_deref(), &level.ids)
+        let mut launch = projects::launch_of(config, level.own.as_deref(), &level.ids);
+        launch.note = note_there(config, &level, None);
+        launch
     };
     (0..tabs.count()).map(|i| tabs.tab(i).map(launch).unwrap_or_default()).collect()
 }
