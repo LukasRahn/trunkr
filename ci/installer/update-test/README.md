@@ -26,7 +26,7 @@ terminal runs on.
 5. Installed again, everything is there. An uninstall with `--delete-user-data` leaves none of the app's
    folders, and does not touch the user's own.
 
-It stops at the question "Restart to update" and answers "Later": after "Restart & update" the setup
+It stops at the question "Restart & update?" and answers "Later": after "Restart & update" the setup
 starts the app through Explorer, outside of the made-up home. Try that on a machine that is thrown
 away afterwards.
 

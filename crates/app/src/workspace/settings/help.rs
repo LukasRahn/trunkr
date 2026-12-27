@@ -72,11 +72,11 @@ impl SettingsPanel {
     }
 
     /// Updates & help's Updates (#34): the running version, the updater's line, and its one button:
-    /// "Restart & install" once an update is staged, else "Check now" where anything checks.
+    /// "Restart & update" once an update is staged, else "Check now" where anything checks.
     fn updates_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = crate::updates::status(cx);
         let button = if s.phase == Phase::Downloaded {
-            let restart = Button::new("set-update-restart", "Restart & install")
+            let restart = Button::new("set-update-restart", "Restart & update")
                 .size(Size::Compact)
                 .variant(ButtonVariant::Primary)
                 .on_press(

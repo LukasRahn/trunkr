@@ -222,7 +222,7 @@ pub(super) enum SettingsEvent {
     Closed,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.
     SignIn(agents::SignIn),
-    /// Updates & help's "Restart & install": the panel closes and the restart is asked.
+    /// Updates & help's "Restart & update": the panel closes and the restart is asked.
     RestartToUpdate,
     /// A search found the Library, which is a page of the window.
     Library,
