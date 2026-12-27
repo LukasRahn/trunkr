@@ -4,7 +4,8 @@
 //! user runs now, or the shell at its prompt), found from the shell's own process: the shell's
 //! folder when that leader cannot be read (ended, another user's after `sudo`). Unix only:
 //! PowerShell's location is no process folder at all, so Windows' shells report through their
-//! prompt (`trunkr_core::shell`).
+//! prompt (`trunkr_core::shell`). Also whose keys the Kitty keyboard protocol changes
+//! ([`own_keys`], #1153).
 
 use std::path::PathBuf;
 
@@ -21,6 +22,65 @@ pub fn foreground_cwd(pid: u32) -> Option<PathBuf> {
 pub fn foreground_args(pid: u32) -> Option<Vec<String>> {
     let leader = sys::foreground_leader(pid).filter(|&p| p != pid)?;
     sys::args(leader).filter(|args| !args.is_empty())
+}
+
+/// What never has the Kitty keyboard protocol on, whatever its output asks for: a shell that knows
+/// nothing of it (fish and Nushell turn it on for themselves), and what runs others in a terminal
+/// that is not this one, where nobody sees who asked and whether that one still runs.
+// shortcut: a program of the second kind that is not here (they are many) keeps the protocol until
+// it ends itself, if one inside it turned it on and was ended by force; add it once it is seen.
+const NO_KEYS_OF_ITS_OWN: [&str; 32] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "mksh",
+    "ash",
+    "yash",
+    "csh",
+    "tcsh",
+    "busybox",
+    "trunkr-askpass",
+    "ssh",
+    "autossh",
+    "mosh",
+    "mosh-client",
+    "telnet",
+    "sudo",
+    "doas",
+    "su",
+    "login",
+    "script",
+    "docker",
+    "podman",
+    "nerdctl",
+    "kubectl",
+    "lxc",
+    "incus",
+    "limactl",
+    "vagrant",
+    "toolbox",
+    "distrobox",
+];
+
+/// The process group in the foreground of the terminal shell `pid` runs on.
+pub(crate) fn in_front(pid: u32) -> Option<u32> {
+    sys::foreground_leader(pid)
+}
+
+/// The process group that just turned the Kitty keyboard protocol on in the terminal shell `pid`
+/// runs on: the keys follow the protocol while that one is [`in_front`], so a program that ended,
+/// also by force, leaves none changed. `None` where nobody may have it, or nobody can say who it is.
+pub(crate) fn own_keys(pid: u32) -> Option<u32> {
+    let leader = in_front(pid)?;
+    has_own_keys(sys::args(leader)?.first()?).then_some(leader)
+}
+
+/// Whether the program started as `name` (a path, a login shell's `-bash`) may have the protocol.
+fn has_own_keys(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    !NO_KEYS_OF_ITS_OWN.contains(&name.strip_prefix('-').unwrap_or(name))
 }
 
 /// The arguments in `text`, a NUL behind each, at most `most` of them.
@@ -169,6 +229,16 @@ mod tests {
         let mac = [&3i32.to_ne_bytes()[..], b"/usr/bin/npm\0\0\0\0npm\0run\0dev\0KEY=x\0"].concat();
         assert_eq!(told_args(&mac), Some(vec!["npm".into(), "run".into(), "dev".into()]));
         assert_eq!((told_args(b"\x01"), told_args(b"\x01\0\0\0/bin")), (None, None));
+    }
+
+    #[test]
+    fn a_shell_and_what_runs_others_elsewhere_get_plain_keys() {
+        for name in ["bash", "-zsh", "/bin/sh", "/usr/bin/ssh", "sudo", "docker"] {
+            assert!(!has_own_keys(name), "{name}");
+        }
+        for name in ["nvim", "/usr/local/bin/claude", "node", "fish", "-nu", "shfmt"] {
+            assert!(has_own_keys(name), "{name}");
+        }
     }
 
     /// This test's own process: no terminal to follow (or the runner's), but its folder.

@@ -1807,18 +1807,26 @@ impl TerminalView {
         // What the layout simply types comes as text instead (`replace_text_in_range`): the
         // system composes dead keys and runs the IME on that path. A held key repeats here, as
         // typed: macOS would turn holding it into its accent picker.
-        if !held && input::types_text(&key, self.terminal.app_cursor()) {
+        let (app_cursor, keyboard) = (self.terminal.app_cursor(), self.terminal.keyboard_flags());
+        if !held && input::types_text_for(&key, app_cursor, keyboard) {
             return;
         }
-        // In an agent's prompt Shift+Enter breaks the line instead of sending it half-written.
-        let line_break = input::line_break(&key, self.agent(), || self.shows_claude_composer());
-        let bytes = line_break.or_else(|| input::encode(&key, self.terminal.app_cursor()));
-        if let Some(bytes) = bytes {
+        // In an agent's prompt Shift+Enter breaks the line instead of sending it half-written. One
+        // that turned the Kitty keyboard protocol on hears the key itself.
+        let line_break = (keyboard & input::KITTY_DISAMBIGUATE == 0)
+            .then(|| input::line_break(&key, self.agent(), || self.shows_claude_composer()))
+            .flatten();
+        let sent = line_break.or_else(|| input::encode_for(&key, app_cursor, keyboard));
+        if let Some(sent) = sent {
+            // Under that protocol (#1153) Ctrl+C and Esc go out as `CSI … u`: what they mean here
+            // is read from their plain bytes. An Enter with a modifier is none that sends a prompt.
+            let plain = (keyboard != 0).then(|| input::encode(&key, app_cursor)).flatten();
+            let bytes = plain.filter(|plain| plain != b"\r").unwrap_or_else(|| sent.clone());
             // The screen says whether it answers a dialog, not Pulse: its word of a permission
             // prompt comes seconds late and stays until the allowed tool ends (#778).
             let prompted = bytes == b"\r" && self.shows_claude_composer();
             self.note_typed(&bytes);
-            self.terminal.input(&bytes);
+            self.terminal.input(&sent);
             // Only a key that reaches the program makes the pane the user's (#860).
             cx.emit(PaneEvent::Typed);
             if prompted {
@@ -3696,6 +3704,61 @@ mod window_tests {
         assert_eq!(set(&|p, cx| p.set_status(info(Agent::OpenCode, Key::Idle), cx)), enter);
         // One it was not tried with keeps its Enter.
         assert_eq!(set(&|p, _| p.started_with(find("gemini"))), enter);
+    }
+
+    /// #1153: while a program has the Kitty keyboard protocol on, it tells Shift+Enter from Enter
+    /// and Ctrl+I from Tab, in an agent's prompt too, and Trunkr still knows Enter, Ctrl+C and Esc.
+    #[gpui::test]
+    fn the_kitty_protocol_reaches_the_program_while_it_is_on(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|window, cx| window.focus(&pane.read(cx).focus.clone(), cx));
+        draw(cx);
+        let prompts = Rc::new(Cell::new(0));
+        let count = prompts.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::Prompted) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            (cx.update(|_, cx| pane.read(cx).take_sent()), prompts.take())
+        };
+        let sent = |bytes: &str| (bytes.to_owned(), 0);
+        let set = |flags, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| pane.read(cx).terminal.set_keyboard_flags(flags));
+        };
+        assert_eq!(press("shift-enter", cx), sent("\r"), "no program turned it on");
+        set(1, cx);
+        assert_eq!(press("shift-enter", cx), sent("\x1b[13;2u"));
+        assert_eq!(press("ctrl-enter", cx), sent("\x1b[13;5u"));
+        assert_eq!(press("ctrl-i", cx), sent("\x1b[105;5u"));
+        assert_eq!(press("enter", cx), sent("\r"));
+        let rule = "\u{2500}".repeat(80);
+        let prompt = [&rule, "\u{276f} half a sentence", &rule, "  ? for shortcuts"].join("\r\n");
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(prompt.as_bytes()));
+        let draft = |cx: &mut VisualTestContext| cx.update(|_, cx| pane.read(cx).has_draft());
+        cx.update(|_, cx| pane.read(cx).set_draft(true));
+        assert_eq!(press("shift-enter", cx), sent("\x1b[13;2u"), "a line break in Claude's prompt");
+        assert!(draft(cx), "nothing was sent");
+        assert_eq!(press("ctrl-c", cx), sent("\x1b[99;5u"));
+        assert!(!draft(cx), "Ctrl+C took it");
+        assert_eq!(press("enter", cx), ("\r".to_owned(), 1));
+        let working = PulseInfo {
+            agent: Agent::Claude,
+            status: Status::Working,
+            key: Some(Key::Tool),
+            ..PulseInfo::default()
+        };
+        cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(working, cx)));
+        assert_eq!(press("escape", cx), sent("\x1b[27u"));
+        let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
+        assert_ne!(status, Some(Status::Working), "Esc ended the turn");
+        set(0, cx);
+        assert_eq!(press("shift-enter", cx), sent("\n"), "turned off again");
     }
 
     /// Acceptance (#892): a multi-line paste cancelled at its question is no input of the user's:

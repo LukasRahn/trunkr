@@ -443,6 +443,31 @@ mod tests {
         assert_eq!(seen(&b), primary, "the primary screen under it");
     }
 
+    /// #1153: WHEN an app attaches again to a kept terminal with the Kitty keyboard protocol on
+    /// THEN the keys still follow it: the first paint turns the same flags on, on the screen that
+    /// shows, and leaving the alternate screen turns them off again.
+    #[test]
+    fn the_kitty_keyboard_flags_come_with_the_first_paint() {
+        let kitty = || {
+            let config = Config { kitty_keyboard: true, ..Config::default() };
+            Term::new(config, &TermSize::new(COLS, LINES), VoidListener)
+        };
+        let flags = |t: &Term<VoidListener>| (*t.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL).bits();
+        for (bytes, on_alt) in [(&b"$ \x1b[>1u"[..], false), (b"$ \x1b[?1049h\x1b[>1u", true)] {
+            let mut a = kitty();
+            feed(&mut a, bytes);
+            assert_eq!(flags(&a), TermMode::DISAMBIGUATE_ESC_CODES.bits());
+            let paint = first_paint(&mut a);
+            let mut b = kitty();
+            feed(&mut b, &paint);
+            assert_eq!(flags(&b), flags(&a), "paint: {:?}", String::from_utf8_lossy(&paint));
+            if on_alt {
+                feed(&mut b, b"\x1b[?1049l");
+                assert_eq!(flags(&b), 0, "the shell under it gets plain keys");
+            }
+        }
+    }
+
     #[test]
     fn the_primary_pen_stays_out_of_the_alternate_screen() {
         round_trip(b"\x1b[41m\x1b[?1049h\x1b[m hello");

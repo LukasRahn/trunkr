@@ -3,7 +3,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -33,9 +33,10 @@ use trunkr_pulse::title::spinner_title;
 use trunkr_pulse::{Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 
 use crate::answer::{Fed, OnceAnswer, Watch};
+use crate::foreground::{in_front, own_keys};
 use crate::frame::{Frame, frame, frame_with};
 use crate::guard::{Ending, Guard, Utf8Chunks};
-use crate::marks::MarkCap;
+use crate::marks::{MAX_PUSHES, MarkCap};
 use crate::mouse::{Action, MouseEvent, Tracking, encode, wanted};
 use crate::osc::{hostname, resolve_osc7};
 use crate::search;
@@ -103,6 +104,9 @@ struct Shared {
     tap: Mutex<Option<Tap>>,
     /// How many lines of history the terminal keeps.
     scrollback: AtomicUsize,
+    /// The process group that turned the Kitty keyboard protocol on (`foreground::own_keys`), 0 for
+    /// none that may have it. Written under the terminal's lock.
+    keys_of: AtomicU32,
     /// Answers no query: a terminal on a pane's holder, whose own terminal answers them (#765).
     quiet: bool,
     /// How often its text changed (output, a resize, the scrollback's length), counted under the
@@ -138,6 +142,7 @@ impl Shared {
             tap: Mutex::new(None),
             quiet,
             scrollback: AtomicUsize::new(before.scrollback.unwrap_or(SCROLLBACK)),
+            keys_of: AtomicU32::new(0),
             changes: AtomicU64::new(0),
         }
     }
@@ -211,6 +216,14 @@ impl Shared {
 
     fn theme(&self) -> Theme {
         *self.theme.lock().unwrap()
+    }
+
+    /// The Kitty keyboard protocol's flags the keys follow in the terminal that `term` shows, on
+    /// which shell `pid` runs: 0 once whoever turned them on is not in front any more.
+    fn keys(&self, term: &Term<Listener>, pid: Option<u32>) -> u8 {
+        let flags = keyboard_flags(*term.mode());
+        let of = Some(self.keys_of.load(Ordering::Relaxed)).filter(|&of| flags != 0 && of != 0);
+        if of.is_some() && of == pid.and_then(in_front) { flags } else { 0 }
     }
 }
 
@@ -403,8 +416,28 @@ fn term_config(scrollback: usize) -> Config {
         osc52: Osc52::Disabled,
         default_cursor_style: crate::paint::DEFAULT_CURSOR,
         semantic_escape_chars: " ()[]{}',\"`\t".into(),
+        kitty_keyboard: KITTY_KEYBOARD,
         ..Config::default()
     }
+}
+
+/// Whether a program may turn on the Kitty keyboard protocol (#1153): the keys then follow its flags
+/// (`trunkr_core::input::encode_for`), and a query is answered. Not on Windows: nothing there says
+/// which program turned it on, so one ended by force would leave a shell whose Ctrl+C does nothing.
+const KITTY_KEYBOARD: bool = cfg!(not(windows));
+
+/// Turns the Kitty keyboard protocol off, on both screens, with all that programs pushed of it:
+/// alacritty forgets it when the setting changes, and has no other way that reaches the screen
+/// which does not show.
+fn plain_keys(term: &mut Term<Listener>, scrollback: usize) {
+    let config = term_config(scrollback);
+    term.set_options(Config { kitty_keyboard: !KITTY_KEYBOARD, ..config.clone() });
+    term.set_options(config);
+}
+
+/// The Kitty keyboard protocol's flags in `mode`, as the protocol numbers them.
+fn keyboard_flags(mode: TermMode) -> u8 {
+    ((mode & TermMode::KITTY_KEYBOARD_PROTOCOL).bits() >> 18) as u8
 }
 
 /// The arrow key a wheel turn by `lines` sends on the alternate screen, `None` elsewhere.
@@ -560,6 +593,9 @@ pub struct Terminal {
     /// What the user sent, for tests ([`Terminal::take_sent`]).
     #[cfg(feature = "test-support")]
     sent: Mutex<Vec<u8>>,
+    /// A test's [`Terminal::keyboard_flags`].
+    #[cfg(feature = "test-support")]
+    flags: Mutex<Option<u8>>,
 }
 
 impl Terminal {
@@ -646,6 +682,8 @@ impl Terminal {
             typed: Some(Mutex::new(typed)),
             #[cfg(feature = "test-support")]
             sent: Mutex::default(),
+            #[cfg(feature = "test-support")]
+            flags: Mutex::default(),
         }
     }
 
@@ -728,8 +766,24 @@ impl Terminal {
                             reporter.watch_answer(&chunk);
                         }
                         parser_bytes(&mut marks, &buf[..n], oscs.aborted(), &mut bytes);
+                        let keys_of = marks.take_asked().then(|| pid.and_then(own_keys));
                         let mut term = parsed.lock();
+                        // A program that is gone left its keys behind: whoever prints now never
+                        // asked for them, unless this chunk says so.
+                        if keyboard_flags(*term.mode()) != 0 && reporter.keys(&term, pid) == 0 {
+                            plain_keys(&mut term, reporter.scrollback.load(Ordering::Relaxed));
+                            marks.no_pushes();
+                        }
                         advance(&mut parser, &mut term, &bytes);
+                        if let Some(of) = keys_of {
+                            reporter.keys_of.store(of.unwrap_or(0), Ordering::Relaxed);
+                        }
+                        let room = MAX_PUSHES - marks.pushes();
+                        let unused = room < MAX_PUSHES / 2 && keyboard_flags(*term.mode()) == 0;
+                        if room == 0 || unused {
+                            plain_keys(&mut term, reporter.scrollback.load(Ordering::Relaxed));
+                            marks.no_pushes();
+                        }
                         reporter.changed();
                         // Under the same lock: an attach's first paint and its replay have all of
                         // a chunk or none of it, and the tap the rest.
@@ -793,6 +847,8 @@ impl Terminal {
             typed: None,
             #[cfg(feature = "test-support")]
             sent: Mutex::default(),
+            #[cfg(feature = "test-support")]
+            flags: Mutex::default(),
         })
     }
 
@@ -866,7 +922,7 @@ impl Terminal {
     /// Bytes the user sends (keys, a paste): the view jumps back to the bottom, as xterm's does.
     pub fn input(&self, bytes: &[u8]) {
         self.term.lock().scroll_display(Scroll::Bottom);
-        if bytes == b"\x1b" {
+        if bytes == b"\x1b" || bytes == b"\x1b[27u" {
             self.shared.replay.lock().unwrap().escape();
         }
         self.write(bytes);
@@ -895,6 +951,22 @@ impl Terminal {
 
     pub fn app_cursor(&self) -> bool {
         self.term.lock().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// The Kitty keyboard protocol's flags the program in front turned on for the screen that shows
+    /// (#1153): 0 while it did not (`trunkr_core::input::encode_for`).
+    pub fn keyboard_flags(&self) -> u8 {
+        #[cfg(feature = "test-support")]
+        if let Some(flags) = *self.flags.lock().unwrap() {
+            return flags;
+        }
+        self.shared.keys(&self.term.lock(), self.pid)
+    }
+
+    /// The program in front turned on `flags`, wherever this runs and whatever that is.
+    #[cfg(feature = "test-support")]
+    pub fn set_keyboard_flags(&self, flags: u8) {
+        *self.flags.lock().unwrap() = Some(flags);
     }
 
     /// The pane got (`focused`) or lost the keyboard: told to a program that asked for it.
@@ -1514,14 +1586,14 @@ fn tail_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentState, Arc, Before, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap,
+        AgentState, Arc, Before, Config, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap,
         NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term, Terminal,
         WindowSize, advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes,
         paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config, term_size,
         wheel_key,
     };
     use crate::frame::frame;
-    use crate::marks::MAX_MARKS;
+    use crate::marks::{MAX_MARKS, MAX_PUSHES};
     use crate::mouse::{Action, Button, MouseEvent};
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line};
@@ -2137,8 +2209,12 @@ mod tests {
         let pane = read_all(&painted);
         assert_eq!(pane.take_pulse_lines(), [ours(ASKS)]);
         assert!(pane.screen_rows().iter().any(|row| row.contains("ask")));
-        held.input(b"\x1b");
-        assert!(!paint(&held).contains("\x1b]777;"), "the Esc ended the turn");
+        // Esc as it is, and as the Kitty keyboard protocol sends it (#1153).
+        for (esc, ends) in [("\x1b", true), ("\x1b[27u", true), ("\x1b[27;2u", false)] {
+            let held = read_all(&line(WORKING));
+            held.input(esc.as_bytes());
+            assert_eq!(!paint(&held).contains("\x1b]777;"), ends, "the turn after {esc:?}");
+        }
     }
 
     /// Acceptance (#1185): a terminal on a holder has the folder and the start of the state the
@@ -2349,6 +2425,75 @@ mod tests {
         assert!(term.cursor_style().blinking, "DECSCUSR 0: the default again");
         feed(&mut term, b"\x1b[?12l");
         assert!(!term.cursor_style().blinking, "DECRST 12");
+    }
+
+    /// #1153: a program turns the Kitty keyboard protocol on and off again; the alternate
+    /// screen keeps flags of its own, so the shell under it gets plain keys once it closes.
+    #[test]
+    fn the_kitty_keyboard_flags_follow_the_program() {
+        let mut term = kitty_term();
+        let flags = |term: &Term<Listener>| super::keyboard_flags(*term.mode());
+        assert_eq!(flags(&term), 0, "no program turned it on");
+        feed(&mut term, b"\x1b[>1u");
+        assert_eq!(flags(&term), 1);
+        feed(&mut term, b"\x1b[<u");
+        assert_eq!(flags(&term), 0, "the program turned it off as it ended");
+        feed(&mut term, b"\x1b[?1049h\x1b[>1u");
+        assert_eq!(flags(&term), 1);
+        feed(&mut term, b"\x1b[?1049l");
+        assert_eq!(flags(&term), 0, "the alternate screen closed");
+        // `reset` (RIS) ends it too, after a program that ended without turning it off.
+        feed(&mut term, b"\x1b[>1u\x1bc");
+        assert_eq!(flags(&term), 0);
+        // So does the reader, on both screens, once such a program is gone.
+        feed(&mut term, b"\x1b[>1u\x1b[?1049h\x1b[>5u");
+        assert_eq!(flags(&term), 5);
+        super::plain_keys(&mut term, 10_000);
+        assert_eq!(flags(&term), 0);
+        feed(&mut term, b"\x1b[?1049l");
+        assert_eq!(flags(&term), 0, "the primary screen's went too");
+    }
+
+    /// A terminal that lets a program turn the protocol on, on any system.
+    fn kitty_term() -> Term<Listener> {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        term.set_options(Config { kitty_keyboard: true, ..term_config(10_000) });
+        term
+    }
+
+    /// #1153: alacritty panics at the 4096th flags it is to remember, which would end the pane's
+    /// output for good. However they come, no more than [`MAX_PUSHES`] reach it.
+    #[test]
+    fn a_flood_of_keyboard_flags_does_not_end_the_reader() {
+        let controls = format!("\x1b[{}>1u", "\n".repeat(80));
+        for push in ["\x1b[>1u", "\x1b[>u", "\x1b[\n>1u", &controls] {
+            let mut term = kitty_term();
+            let mut parser: Processor = Processor::new();
+            let mut marks = MarkCap::default();
+            for chunk in push.repeat(5000).as_bytes().chunks(777) {
+                read_chunk(&mut parser, &mut term, &mut marks, chunk, &[]);
+            }
+            assert!(marks.take_asked() && marks.pushes() == MAX_PUSHES, "{push:?}");
+        }
+        let mut marks = MarkCap::default();
+        let mut out = Vec::new();
+        for other in ["\x1b[<u", "\x1b[?u", "\x1b[u", "\x1b[1u", ">1u", "\x1b[>4;2m"] {
+            marks.feed(other.as_bytes(), &mut out);
+            assert!(!marks.take_asked() && marks.pushes() == 0, "{other:?}");
+        }
+        marks.feed(b"\x1b[=5u", &mut out);
+        assert!(marks.take_asked() && marks.pushes() == 0, "set, not pushed");
+    }
+
+    /// #1153: on Windows no program changes the keys, and one that asks hears nothing of the
+    /// protocol: nothing there would say that it ended.
+    #[cfg(windows)]
+    #[test]
+    fn no_program_turns_the_kitty_keyboard_protocol_on_here() {
+        let (mut term, _, replies) = term(ThemeId::Graphite);
+        feed(&mut term, b"\x1b[>1u\x1b[=1u\x1b[?u");
+        assert_eq!(super::keyboard_flags(*term.mode()), 0);
+        assert!(replies.try_recv().is_err(), "not answered");
     }
 
     #[test]
