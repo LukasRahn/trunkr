@@ -8,7 +8,7 @@
 //      publish past the CI run on main. A second check only: this file comes from the tag's own
 //      tree, so the one that counts is release.yml's `guard`, in main's YAML (#303).
 //
-//   node ci/installer/check-release-tag.mjs <tag> [origin/main]
+//   node ci/installer/check-release-tag.mjs <tag> [refs/remotes/origin/main]
 //
 // FAIL CLOSED: anything it cannot positively establish refuses the release, and there is no skip.
 // node: builtins only, so it runs before anything is installed or built.
@@ -83,7 +83,7 @@ function runGit(args) {
 function main() {
   // No GITHUB_REF_NAME fallback: release.yml runs on main, so that names the branch, not the tag.
   const tag = process.argv[2] ?? ''
-  const mainRef = process.argv[3] ?? 'origin/main'
+  const mainRef = process.argv[3] ?? 'refs/remotes/origin/main'
   let changelog
   try {
     changelog = loadChangelog()

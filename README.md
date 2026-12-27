@@ -18,7 +18,7 @@ of the work and the testing happens on Windows.
 - **Projects.** A project is a folder, on your computer or on a server. Trunkr finds its git
   worktrees by itself and makes new ones, each with an agent or a terminal in it if you like.
   What is open in each shows as an icon in its row. Point at one for a look at its screen. A
-  project note tells every agent there what the project is.
+  project note tells Claude Code and OpenCode at their start what the project is.
 - **Agents.** Trunkr finds the coding agents you have installed and starts them in terminals, as
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
   who works, who needs you and who is done.
@@ -60,7 +60,8 @@ and besides:
 
 - **Windows:** the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
   with "Desktop development with C++", which brings the Windows SDK, and [Node.js](https://nodejs.org).
-- **macOS:** Xcode, or its command line tools alone (`xcode-select --install`).
+- **macOS:** Xcode, or its command line tools alone (`xcode-select --install`). Xcode 26 and later
+  bring the compiler for the shaders separately: `xcodebuild -downloadComponent MetalToolchain`.
 - **Linux** (the names are Debian's and Ubuntu's):
 
   ```sh

@@ -135,7 +135,7 @@ pub const CHANGELOG: &[Release] = &[
                 kind: NoteKind::Feature,
                 title: "Project notes",
                 body: Some(
-                    "Write once what a project is about. Every agent you start there knows it.",
+                    "Say once what a project is about. Claude Code and OpenCode start with it.",
                 ),
             },
         ],

@@ -231,17 +231,17 @@ export const NOTE_KINDS = NOTE_SECTIONS.map((s) => s.kind)
 const noteLine = (note) => (note.body ? `- **${note.title}.** ${note.body}` : `- **${note.title}**`)
 
 // A release page lists every asset, the updater's files included. Say which one a person wants.
-// Windows and macOS: Linux is not built here yet (#35). The dmg is not notarized, so macOS blocks
-// the first start until it is allowed in System Settings.
+// Windows and macOS: Linux is not built here yet (#35). Neither is signed: Windows warns before the
+// setup starts, and macOS blocks the app's first start until it is allowed in System Settings.
 /** @param {string} v */
 const downloadsBlock = (v) => [
   '### Downloads',
   '',
-  `- **Windows:** \`Trunkr-${v}-setup.exe\``,
+  `- **Windows:** \`Trunkr-${v}-setup.exe\`. When Windows says "Windows protected your PC": More info → Run anyway.`,
   `- **macOS (Apple Silicon and Intel):** \`Trunkr-${v}-universal.dmg\`. First start: System Settings → Privacy & Security → Open Anyway.`,
   '',
-  'The `.yml` and `.blockmap` files belong to the in-app updater. On Windows an installed Trunkr ' +
-    'updates itself and checks every update against a signing key built into the app.'
+  'The `.yml` and `.blockmap` files belong to the in-app updater. An installed Trunkr updates ' +
+    'itself and checks every update against a signing key built into the app.'
 ].join('\n')
 
 /**
