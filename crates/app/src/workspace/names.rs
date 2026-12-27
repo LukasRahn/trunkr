@@ -549,6 +549,32 @@ mod tests {
         pane.update(cx, |pane, cx| pane.runs_for_test(None, cx));
     }
 
+    /// A terminal that comes back with its tab is called by the shell of its project, which the
+    /// start knows only once the panes are there.
+    #[gpui::test]
+    fn a_terminal_that_comes_back_is_called_by_its_projects_shell(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::tab;
+        let (shell, name) = if cfg!(windows) { SHELL } else { ("fish", "fish") };
+        let entry = serde_json::json!({"id": "a", "name": "A", "rootCwd": "/a", "shell": shell});
+        let system = trunkr_config::repair::Platform::current();
+        let mut file = trunkr_config::store::ConfigFile::detached(system);
+        file.config.insert("workspaces".into(), serde_json::json!([entry]));
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            trunkr_ui::init(cx);
+            cx.set_global(crate::config::AppConfig(file));
+        });
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let tabs = layout::Tabs::from_session(vec![tab(1, "Tab 1", "/a", None)], 0).unwrap();
+            let (silent, runs) = Shell::silent("");
+            std::mem::forget(runs);
+            let shells = vec![(1, PaneLaunch::default(), silent)];
+            Workspace::new(tabs, shells, launcher, false, window, cx)
+        });
+        assert_eq!(change(&view, cx, |ws, _, cx| ws.pane_label(1, cx)), name);
+    }
+
     /// Nobody named it: a shell goes by what it runs, else by itself, an agent by its product, and
     /// those that read the same are counted from the second on. The handle agents call it by says
     /// none of that.

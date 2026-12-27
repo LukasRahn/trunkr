@@ -971,9 +971,10 @@ impl Workspace {
         if this.tabs.count() == 0 && this.projects.chosen.is_none() {
             this.show_home(window, cx);
         }
-        // Only now is it known which project's start command each pane got.
+        // Only now is it known which project's shell and start command each pane got.
         let of_pane = |(id, p): (&PaneId, &Pane)| (*id, this.agent_by_line(*id, &p.launch, cx));
         for (id, def) in this.panes.iter().map(of_pane).collect::<Vec<_>>() {
+            this.name_shell(id, cx);
             this.started_with(id, def, cx);
         }
         this.launcher.set_agents(crate::agents::found(cx));
@@ -1557,15 +1558,6 @@ impl Workspace {
             agent.not_started();
         }
         let started = std::time::Instant::now();
-        let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
-        let named = match &ssh_label {
-            // Its project says which server that is.
-            Some(_) if launch.ssh_folder.is_some() => "Terminal".into(),
-            Some(server) => server.clone().into(),
-            None => names::shell_name(kind, || self.launcher.shell_spec(kind).file),
-        };
-        let shows_command = ssh_label.is_none() && kind != ShellKind::Wsl;
-        view.update(cx, |view, _| view.goes_by_command(shows_command));
         let ssh = launch.ssh.as_ref();
         let profiles = ssh.map(|_| crate::config::ssh_profiles(cx)).unwrap_or_default();
         let ssh_connection = host_paste::profile_connection(ssh, &profiles);
@@ -1590,10 +1582,11 @@ impl Workspace {
             started,
             held: held.clone(),
             hints: hints::Hints::default(),
-            shell: named,
+            shell: SharedString::default(),
             _events: events,
         };
         self.panes.insert(id, pane);
+        self.name_shell(id, cx);
         self.name_at_start(id, attached, cx);
         self.started_with(id, by_line, cx);
         // A restart (an account or target switch) keeps what the pane had queued.
@@ -1605,6 +1598,21 @@ impl Workspace {
             self.hold_command(cx);
         }
         id
+    }
+
+    /// What pane `id` is called at rest, by the shell its own picks and its project give it.
+    fn name_shell(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let project = self.workspace_launch(id, cx);
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        let kind = self.launcher.shell_kind(&pane.launch, &project);
+        pane.shell = match &pane.ssh_label {
+            // Its project says which server that is.
+            Some(_) if pane.launch.ssh_folder.is_some() => "Terminal".into(),
+            Some(server) => server.clone().into(),
+            None => names::shell_name(kind, || self.launcher.shell_spec(kind).file),
+        };
+        let shows_command = pane.ssh_label.is_none() && kind != ShellKind::Wsl;
+        pane.view.update(cx, |view, _| view.goes_by_command(shows_command));
     }
 
     fn pane_events(
