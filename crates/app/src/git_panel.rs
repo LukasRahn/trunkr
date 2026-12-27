@@ -864,8 +864,13 @@ impl GitPanel {
         if let Some(why) = draft.follow(&found.changes.status.oid, merging, found.merge_message) {
             self.say_trouble(why, cx);
         }
+        // A step of the panel's own stages files and takes them out again: what is read then is
+        // nobody's doing.
+        let between = self.read_to != self.writes || self.busy.contains_key(&found.at.key());
         let ticks = self.ticks.entry(found.at.key()).or_default();
-        ticks.follow(&found.changes);
+        if !between {
+            ticks.follow(&found.changes);
+        }
         let ticked = Arc::new(ticks.of(&found.changes, merging));
         let ask = (found.at.clone(), found.changes.clone());
         let (counts, before) = match &mut self.state {

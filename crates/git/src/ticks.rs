@@ -46,7 +46,8 @@ impl Ticked {
     }
 }
 
-/// What was set for one file, and what was staged of it then.
+/// What was set for one file, and what was staged of it then. It counts only while that is staged
+/// of it: what somebody stages shows, and the tick is back once they take it out again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pick {
     tick: Tick,
@@ -67,7 +68,8 @@ impl Pick {
     }
 }
 
-/// The ticks of one checkout. Until the user sets one they follow from what is staged.
+/// The ticks of one checkout. Until the user sets one they follow from what is staged. A list read in
+/// the middle of a commit of ours changes none of them.
 #[derive(Clone, Debug, Default)]
 pub struct Ticks {
     picks: HashMap<String, Pick>,
@@ -92,21 +94,32 @@ impl Ticks {
             // One that is staged goes in all the same.
             return Tick::staged(entry);
         }
-        if merging && entry.is_staged() {
-            let on = self.picks.get(&entry.path).is_some_and(|pick| pick.tick == Tick::On);
-            return if on { Tick::On } else { Tick::staged(entry) };
+        match self.picked(entry) {
+            Some(tick) if tick == Tick::On || !merging || !entry.is_staged() => tick,
+            None if !self.go_by_staging(changes, merging) => Tick::On,
+            _ => Tick::staged(entry),
         }
-        match self.picks.get(&entry.path) {
-            Some(pick) => pick.tick,
-            None if merging || changes.entries.iter().any(Entry::is_staged) => Tick::staged(entry),
-            None => Tick::On,
-        }
+    }
+
+    /// The tick that was set for `entry`, or what is staged of it by now where that is another part.
+    fn picked(&self, entry: &Entry) -> Option<Tick> {
+        let pick = self.picks.get(&entry.path)?;
+        Some(if pick.is_of(entry) { pick.tick } else { Tick::staged(entry) })
+    }
+
+    /// Whether a file nothing was set for has the tick of its staging. What a commit left out is
+    /// staged for itself alone.
+    fn go_by_staging(&self, changes: &Changes, merging: bool) -> bool {
+        let aside = |entry: &Entry| {
+            self.picks.get(&entry.path).is_some_and(|pick| pick.aside && pick.is_of(entry))
+        };
+        merging || changes.entries.iter().any(|entry| entry.is_staged() && !aside(entry))
     }
 
     /// The list with its ticks.
     pub fn of(&self, changes: &Changes, merging: bool) -> Ticked {
         // `tick` looks for a staged one for each row.
-        let staged = merging || changes.entries.iter().any(Entry::is_staged);
+        let staged = self.go_by_staging(changes, merging);
         let tick = |entry: &Entry| match self.picks.contains_key(&entry.path) || !can_tick(entry) {
             true => self.tick(changes, entry, merging),
             false if staged => Tick::staged(entry),
@@ -116,23 +129,17 @@ impl Ticks {
         Ticked { changes: changes.clone(), ticks }
     }
 
-    /// A new list was read. Ticks stay where the file does; one whose staging changed since goes by
-    /// that, and a new file is ticked while all others are.
+    /// A new list was read. Ticks stay where the file does, and a new file is ticked while all others
+    /// are.
     pub fn follow(&mut self, changes: &Changes) {
         let paths: HashSet<String> = changes.entries.iter().map(|e| e.path.clone()).collect();
         let by_path: HashMap<&str, &Entry> =
             changes.entries.iter().map(|e| (e.path.as_str(), e)).collect();
-        self.picks.retain(|path, pick| match by_path.get(path.as_str()) {
-            Some(entry) if can_tick(entry) => {
-                if !pick.is_of(entry) {
-                    *pick = Pick::new(entry, Tick::staged(entry));
-                }
-                true
-            }
-            _ => false,
-        });
+        self.picks
+            .retain(|path, _| by_path.get(path.as_str()).is_some_and(|entry| can_tick(entry)));
+        let own = self.picks.iter().filter(|(_, pick)| !pick.aside);
         let own: Vec<Tick> =
-            self.picks.values().filter(|pick| !pick.aside).map(|pick| pick.tick).collect();
+            own.filter_map(|(path, _)| self.picked(by_path.get(path.as_str())?)).collect();
         if let (Some(seen), false) = (&self.seen, own.is_empty()) {
             let all = own.iter().all(|tick| *tick == Tick::On);
             let new = changes.entries.iter().filter(|e| !seen.contains(&e.path) && can_tick(e));
@@ -151,7 +158,9 @@ impl Ticks {
     pub fn hold(&mut self, changes: &Changes, merging: bool) {
         let now = self.of(changes, merging);
         for (entry, tick) in now.rows().filter(|(entry, _)| can_tick(entry)) {
-            self.picks.entry(entry.path.clone()).or_insert_with(|| Pick::new(entry, tick));
+            if !self.picks.get(&entry.path).is_some_and(|pick| pick.is_of(entry)) {
+                self.picks.insert(entry.path.clone(), Pick::new(entry, tick));
+            }
         }
     }
 
@@ -323,6 +332,58 @@ mod tests {
         ticks.follow(&next);
         assert_eq!(shown(&ticks, &next, false), "[x] a, [ ] local, [x] new");
         assert_eq!(ticks.of(&next, false).count(), 2);
+    }
+
+    /// A commit that a hook refuses stages the files and takes them out again, and so does an agent
+    /// that thinks better of it. A list read in between changes no tick.
+    #[test]
+    fn what_was_staged_for_a_moment_leaves_the_ticks_alone() {
+        let round = |before: &[&str], out: &str, during: &[&str], then: &str| {
+            let mut ticks = Ticks::default();
+            let before = list(before);
+            ticks.follow(&before);
+            ticks.set(&before, &["a", "b", "new"], true, false);
+            ticks.set(&before, &[out], false, false);
+            let was = shown(&ticks, &before, false);
+            ticks.follow(&list(during));
+            assert_eq!(shown(&ticks, &list(during), false), then);
+            ticks.follow(&before);
+            assert_eq!(shown(&ticks, &before, false), was);
+            was
+        };
+        let was = round(
+            &[".M a", ".M b", "?? new"],
+            "b",
+            &["M. a", ".M b", "A. new"],
+            "[x] a, [ ] b, [x] new",
+        );
+        assert_eq!(was, "[x] a, [ ] b, [x] new");
+        // One that is staged and left out is not staged in the meantime.
+        let was = round(&[".M a", "M. b"], "b", &["M. a", ".M b"], "[x] a, [ ] b");
+        assert_eq!(was, "[x] a, [ ] b");
+        // Nor does an agent's `git add` of what the user left out, taken back, tick it.
+        let was = round(&[".M a", ".M b"], "b", &[".M a", "M. b"], "[x] a, [x] b");
+        assert_eq!(was, "[x] a, [ ] b");
+    }
+
+    /// An agent staged one, the user left it out of a commit: it is staged still, and the files that
+    /// come from then on go in all the same.
+    #[test]
+    fn one_that_is_staged_and_left_out_says_nothing_about_later_files() {
+        let mut ticks = Ticks::default();
+        let first = list(&[".M a", "M. local"]);
+        ticks.follow(&first);
+        ticks.set(&first, &["a"], true, false);
+        ticks.set(&first, &["local"], false, false);
+        ticks.committed();
+        ticks.follow(&list(&["M. local"]));
+        let next = list(&[".M a", "M. local", "?? new"]);
+        ticks.follow(&next);
+        assert_eq!(shown(&ticks, &next, false), "[x] a, [ ] local, [x] new");
+        // Somebody stages another one: that is what the next commit is made of.
+        let more = list(&[".M a", "M. local", "A. new"]);
+        ticks.follow(&more);
+        assert_eq!(shown(&ticks, &more, false), "[ ] a, [ ] local, [x] new");
     }
 
     #[test]
