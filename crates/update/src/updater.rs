@@ -310,13 +310,17 @@ impl Updater {
     }
 
     fn apply(&self, ev: UpdateEvent) {
-        let status = {
+        let (before, status) = {
             let mut state = self.lock();
-            state.status = state.status.reduce(ev);
-            state.status.clone()
+            let status = state.status.reduce(ev);
+            (std::mem::replace(&mut state.status, status.clone()), status)
         };
-        let version = status.new_version.as_deref().map_or(String::new(), |v| format!(" ({v})"));
-        (self.log)(&format!("status -> {:?}{version}", status.phase));
+        // Not one line per percent of a download.
+        if (before.phase, &before.new_version) != (status.phase, &status.new_version) {
+            let version = status.new_version.as_deref();
+            let version = version.map_or(String::new(), |v| format!(" ({v})"));
+            (self.log)(&format!("status -> {:?}{version}", status.phase));
+        }
         (self.on_status)(&status);
     }
 
