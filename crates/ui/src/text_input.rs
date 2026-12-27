@@ -750,6 +750,10 @@ impl TextInput {
         self.changed(false, cx);
     }
 
+    pub(crate) fn caret_to_start(&mut self) {
+        self.buffer.doc_start(false);
+    }
+
     fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) {
         self.buffer.doc_start(false);
         self.changed(false, cx);

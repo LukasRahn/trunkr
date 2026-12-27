@@ -385,6 +385,12 @@ impl TextArea {
         self
     }
 
+    /// The caret stands before the text, so a long one opens where it begins.
+    pub fn from_top(self, cx: &mut Context<Self>) -> Self {
+        self.input.update(cx, |i, _| i.caret_to_start());
+        self
+    }
+
     /// As tall as its text, up to `most` rows; nothing to drag.
     pub fn grows(mut self, most: usize) -> Self {
         self.most = Some(most);

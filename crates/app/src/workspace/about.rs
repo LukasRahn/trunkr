@@ -168,7 +168,8 @@ pub(super) fn ask_about(id: &str, window: &mut Window, cx: &mut App) -> Option<E
     let (current, opened) =
         (stored.unwrap_or_default().to_owned(), workspace_about::version(stored));
     let area = cx.new(|cx| {
-        let mut area = TextArea::new(8, &current, cx).look(AreaLook::Dialog).wraps(cx);
+        let mut area = TextArea::new(8, &current, cx).look(AreaLook::Dialog);
+        area = area.wraps(cx).from_top(cx);
         area.set_placeholder("What this project is, where its data lives\u{2026}".into(), cx);
         area
     });
@@ -387,9 +388,15 @@ mod tests {
             });
             assert_eq!((text.as_str(), focused), ("New.", true));
         }
-        // Kept, it still saves.
-        click(cx, "button:dialog-choice-1");
+        // Kept, it still saves, by the keyboard too.
+        cx.simulate_keystrokes("secondary-enter");
         assert_eq!((top(cx), about(cx).as_deref()), (None, Some("New.")));
+        // It opens where the text begins.
+        cx.update(|window, cx| ask_about("a", window, cx)).expect("a dialog");
+        draw(cx);
+        cx.simulate_input("Now: ");
+        cx.simulate_keystrokes("secondary-enter");
+        assert_eq!((top(cx), about(cx).as_deref()), (None, Some("Now: New.")));
         // Discard throws it away.
         let form = cx.update(|window, cx| ask_about("a", window, cx)).expect("a dialog");
         let area = cx.update(|_, cx| form.read(cx).area.clone());
@@ -397,7 +404,7 @@ mod tests {
         draw(cx);
         cx.simulate_keystrokes("escape");
         click(cx, "button:dialog-choice-1");
-        assert_eq!((top(cx), about(cx).as_deref()), (None, Some("New.")));
+        assert_eq!((top(cx), about(cx).as_deref()), (None, Some("Now: New.")));
     }
 
     #[test]

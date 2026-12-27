@@ -23,7 +23,7 @@ use crate::{
     TextField, TextFieldOptions, chrome, hsla, read_on, shadow, ui_font,
 };
 
-actions!(dialog, [Dismiss, Confirm, Save, NextStop, PrevStop]);
+actions!(dialog, [Dismiss, Confirm, Submit, Save, NextStop, PrevStop]);
 
 /// The key context of a dialog's card.
 pub const CONTEXT: &str = "UiDialog";
@@ -34,6 +34,7 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Dismiss, c),
         KeyBinding::new("enter", Confirm, c),
         KeyBinding::new("secondary-s", Save, c),
+        KeyBinding::new("secondary-enter", Submit, c),
         KeyBinding::new("tab", NextStop, c),
         KeyBinding::new("shift-tab", PrevStop, c),
     ]
@@ -314,6 +315,13 @@ impl DialogView {
         self.choose(enter_target(focused, self.focus), false, window, cx);
     }
 
+    /// Ctrl+Enter: Enter for whoever writes in a field that takes that itself.
+    fn on_submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.waits(window) {
+            self.choose(self.focus, false, window, cx);
+        }
+    }
+
     /// Ctrl+S is the habit of whoever is asked whether to save.
     fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         match self.save {
@@ -377,6 +385,7 @@ impl Render for DialogView {
             .track_focus(&self.card_focus)
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(Self::on_confirm))
+            .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_field_enter))
             .on_action(cx.listener(Self::on_next))
