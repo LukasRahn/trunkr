@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use trunkr_core::{agents, command_name};
+
 /// The working folder of the foreground process of the terminal shell `pid` runs on, else of
 /// the shell itself; `None` on Windows or when neither can be read. Never waits for a disk: the
 /// OS gives the path it holds.
@@ -21,6 +23,18 @@ pub fn foreground_cwd(pid: u32) -> Option<PathBuf> {
 pub fn foreground_args(pid: u32) -> Option<Vec<String>> {
     let leader = sys::foreground_leader(pid).filter(|&p| p != pid)?;
     sys::args(leader).filter(|args| !args.is_empty())
+}
+
+/// Whether process `pid`, a pane's shell, became an agent itself (`exec claude`): nothing runs in it
+/// then, and the agent is there. Never on Windows, which has no `exec`.
+pub fn became_agent(pid: u32) -> bool {
+    sys::args(pid).is_some_and(|args| is_agent(&args))
+}
+
+/// Whether the program with these arguments is an agent.
+fn is_agent(args: &[String]) -> bool {
+    let name = command_name::command_name(args);
+    name.is_some_and(|name| agents::of_line(&name).is_some())
 }
 
 /// The arguments in `text`, a NUL behind each, at most `most` of them.
@@ -178,5 +192,32 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         let got = sys::cwd(std::process::id()).expect("own folder");
         assert_eq!(got.canonicalize().unwrap(), here.canonicalize().unwrap());
+    }
+
+    /// WHEN the shell itself became the agent (`exec claude`) THEN it is that agent, not a shell
+    /// that runs nothing.
+    #[test]
+    fn a_shell_that_became_an_agent_is_one() {
+        let is = |args: &[&str]| is_agent(&args.iter().map(|&a| a.into()).collect::<Vec<_>>());
+        let codex = "/usr/lib/node_modules/@openai/codex/bin/codex.js";
+        let agents: [&[&str]; 3] = [&["claude", "--resume", "x"], &["node", codex], &["opencode"]];
+        assert!(agents.into_iter().all(is));
+        let shells: [&[&str]; 4] = [&[], &["-zsh"], &["/bin/bash", "-i"], &["vim", "claude"]];
+        assert!(!shells.into_iter().any(is));
+    }
+
+    /// A shell that became another program goes by that one.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_became_a_program_has_its_arguments() {
+        let mut shell = std::process::Command::new("sh").args(["-c", "exec sleep 30"]).spawn();
+        let shell = shell.as_mut().unwrap();
+        let became = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            sys::args(shell.id()).is_some_and(|args| args == ["sleep", "30"])
+        });
+        let _ = shell.kill();
+        let _ = shell.wait();
+        assert!(became);
     }
 }

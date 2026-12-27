@@ -61,7 +61,7 @@ fn app_hearing(
         std::fs::create_dir_all(&folders.own).unwrap();
         Ok(folders)
     };
-    let handler: Handler = Box::new(move |_, tool, args| {
+    let handler: Handler = Box::new(move |_, tool, args, _| {
         if tool == FAILED {
             failed_start(&servers, &[], args).map(&failed);
             return Outcome::ok("");
@@ -317,7 +317,7 @@ fn a_refused_token_is_another_one_at_the_next_try() {
     });
     let mut server = shell("tickets", "", true);
     server.run = Run::Url { url: http.url(), secrets: Vec::new() };
-    let handler: Handler = Box::new(move |_, tool, args| {
+    let handler: Handler = Box::new(move |_, tool, args, _| {
         assert_eq!(tool, SPAWN);
         let token = |_: &Server, refused: Option<&str>| {
             assert!(matches!(refused, None | Some("first")), "{refused:?}");
@@ -341,7 +341,7 @@ fn a_refused_token_is_another_one_at_the_next_try() {
 fn a_server_that_wants_a_sign_in_says_so_to_the_agent() {
     let dir = tempfile::tempdir().unwrap();
     let line = "Sign in to Tickets in Trunkr's Library.";
-    let handler: Handler = Box::new(move |_, _, _| Spawn::SignIn(line.into()).reply());
+    let handler: Handler = Box::new(move |_, _, _, _| Spawn::SignIn(line.into()).reply());
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     let server = ToolServer::start(dir.path(), move || Some(helper.clone()), handler).unwrap();
     let out = launch("tickets", &pane(&server, 1), ASKED);

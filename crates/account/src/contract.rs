@@ -72,7 +72,7 @@ pub fn validate_password(pw: &str) -> Option<PasswordProblem> {
     }
 }
 
-/// The leaderboard name: `[A-Za-z0-9_-]{3,20}`. Shown on a public page, so an allowlist.
+/// The leaderboard name: `[A-Za-z0-9_-]{3,20}`. Anyone can read it, so an allowlist.
 pub fn is_valid_username(name: &str) -> bool {
     (USERNAME_MIN..=USERNAME_MAX).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

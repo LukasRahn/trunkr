@@ -3,8 +3,8 @@
 //! sees no token. The command is marked experimental, so whatever goes wrong is "no reading",
 //! never an error to show.
 //!
-//! Not read from the conversations on the disk: one that came here from a full account carries that
-//! account's numbers.
+//! A turn that is over tells the same in its conversation's rows ([`told`]), with no program to run.
+//! Only that turn's: one that came here from a full account carries that account's numbers.
 
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
@@ -63,24 +63,37 @@ pub fn answer(line: &str, now: f64) -> Answer {
             json!({"jsonrpc": "2.0", "id": LIMITS, "method": "account/rateLimits/read"})
                 .to_string(),
         ]),
-        Some(LIMITS) => Answer::Used(used(&said["result"]["rateLimits"], now)),
+        Some(LIMITS) => Answer::Used(used(&said["result"]["rateLimits"], ASKED, now)),
         _ => Answer::Other,
     }
 }
 
-fn used(limits: &Value, now: f64) -> Used {
+/// What the `rate_limits` of a turn's row say, which was written at `at` (ms); `None`: nothing of
+/// the plan, as those of one model's own limit.
+pub(super) fn told(limits: &Value, at: f64) -> Option<Used> {
+    let plans = |id: &Value| id.is_null() || id == "codex";
+    Some(used(limits, IN_A_ROW, at))
+        .filter(|used| used.usage.is_some() && plans(&limits["limit_id"]))
+}
+
+/// What the same is called in an answer and in a conversation's row: how much of a window is used,
+/// how long it is, when it resets, and the plan.
+const ASKED: [&str; 4] = ["usedPercent", "windowDurationMins", "resetsAt", "planType"];
+const IN_A_ROW: [&str; 4] = ["used_percent", "window_minutes", "resets_at", "plan_type"];
+
+fn used(limits: &Value, [percent, minutes, resets, plan]: [&str; 4], now: f64) -> Used {
     let window = |key: &str| {
         let window = &limits[key];
-        let resets = window["resetsAt"].as_i64().and_then(|secs| DateTime::from_timestamp(secs, 0));
+        let resets = window[resets].as_i64().and_then(|secs| DateTime::from_timestamp(secs, 0));
         Some(Limit {
-            key: window_key(window["windowDurationMins"].as_f64()?),
-            pct: clamp_pct(&window["usedPercent"])?,
+            key: window_key(window[minutes].as_f64()?),
+            pct: clamp_pct(&window[percent])?,
             resets_at: resets.map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true)),
         })
     };
     let windows: Vec<Limit> =
         [window("primary"), window("secondary")].into_iter().flatten().collect();
-    let plan = clamp_field(&limits["planType"], PLAN_MOST);
+    let plan = clamp_field(&limits[plan], PLAN_MOST);
     Used {
         plan: (!plan.is_empty() && plan != "unknown").then(|| as_words(&plan)),
         usage: (!windows.is_empty()).then(|| Usage { at: now, limits: windows, resets: vec![] }),

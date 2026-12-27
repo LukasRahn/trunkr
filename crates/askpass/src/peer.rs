@@ -22,6 +22,28 @@ pub fn made_for(peer: Option<u32>, root: Option<(u32, u64)>) -> bool {
     descends(peer, root, sys::lookup())
 }
 
+/// The process that started process `peer`, by its id and start: the agent, of the helper it runs.
+/// `None` where that cannot be read, or where that one is gone.
+pub fn starter(peer: Option<u32>) -> Option<(u32, u64)> {
+    let mut read = sys::lookup();
+    let peer = read(peer?)?;
+    let start = read(peer.parent)?.start;
+    // Windows keeps a dead parent's id on its children: who has it now started later.
+    (start <= peer.start).then_some((peer.parent, start))
+}
+
+/// Whether process `pid` that started at `start` still runs.
+pub fn runs((pid, start): (u32, u64)) -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        sys::runs(pid, start)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        root(pid) == Some((pid, start))
+    }
+}
+
 /// Whether process `pid` (a pane's shell) has a child running: a program it started. Where that
 /// cannot be read, yes, so a program's status stays rather than going while it runs. The answer is
 /// from `since` or later: every pane asks, and those that ask at about the same time share one list
@@ -470,6 +492,25 @@ mod tests {
         let _ = child.wait();
         assert!(theirs.is_some(), "the child's start is not readable");
         assert_eq!(checks, [true; 6]);
+    }
+
+    /// The one that asks goes by the process that started its helper, as long as that one runs.
+    #[test]
+    fn a_process_knows_who_started_it_and_whether_that_one_runs() {
+        let mut child = sleeper();
+        let mine = root(std::process::id()).unwrap();
+        let theirs = root(child.id()).unwrap();
+        let checks = [
+            starter(Some(child.id())) == Some(mine),
+            starter(None).is_none(),
+            runs(mine) && runs(theirs),
+            // Another process with that id.
+            !runs((theirs.0, theirs.1.wrapping_add(1))),
+        ];
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(checks, [true; 4]);
+        assert!(!runs(theirs));
     }
 
     /// #759: a shell with a program running has a child; the program itself has none.

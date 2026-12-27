@@ -3,9 +3,10 @@
 //! find out. And where they keep the user's own logins ([`system_homes`]).
 //!
 //! What their accounts' plans have left ([`Plans`]): which accounts are full, kept over a restart,
-//! and what Codex says that its accounts have used. That one is asked: `codex app-server` runs for a
-//! moment with an account's folder and answers two questions, no turn. It signs in with its own
-//! login; the app sees no token.
+//! and what Codex says that its accounts have used. Each of its turns in a pane tells that at its end
+//! ([`codex_told`]). Where a list shows its accounts it is asked: `codex app-server` runs for a moment
+//! with an account's folder and answers two questions, no turn. It signs in with its own login; the
+//! app sees no token. Never as a pane starts: two that renew one login at once can lose it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -305,6 +306,13 @@ impl Plans {
 pub fn codex_used<'a>(key: &str, cx: &'a App) -> (Option<&'a Used>, bool) {
     let asked = cx.try_global::<Plans>().and_then(|plans| plans.codex.get(key));
     asked.map_or((None, false), |asked| (asked.used.as_ref(), asked.waits && asked.used.is_none()))
+}
+
+/// A turn on Codex's account `key` ended, and says what that has `used` by now.
+pub fn codex_told(key: &str, used: Used, cx: &mut App) {
+    let known = &mut cx.default_global::<Plans>().codex.entry(key.to_owned()).or_default().used;
+    let plan = used.plan.or_else(|| known.take()?.plan);
+    *known = Some(Used { plan, usage: used.usage });
 }
 
 /// Whether Codex still has to answer about one of `keys`.

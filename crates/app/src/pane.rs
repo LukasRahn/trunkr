@@ -546,6 +546,13 @@ fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<
     command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)
 }
 
+/// Whether an agent runs in the shell with process id `pid` at `since` or later: a program it
+/// started, or, where a shell can become one (`exec claude`), itself. Asks the system: off the UI
+/// thread.
+pub fn runs_one(pid: u32, since: Instant) -> bool {
+    trunkr_askpass::peer::has_children(pid, since) || trunkr_term::foreground::became_agent(pid)
+}
+
 /// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
 /// its path from the root.
 #[derive(Default)]
@@ -747,6 +754,8 @@ pub struct TerminalView {
     drawn_in: Option<gpui::AnyWindowHandle>,
     /// Its program runs in a holder of its own (#765): a quit may leave it running.
     on_holder: bool,
+    /// What it says may be of an agent that ended while the app was closed ([`Self::ran_on`]).
+    ran_on: bool,
     _blur: Subscription,
     _focus: Subscription,
 }
@@ -943,6 +952,7 @@ impl TerminalView {
             caret: Rc::new(Cell::new(None)),
             drawn_in: None,
             on_holder: on_a_holder,
+            ran_on: attached,
             _blur: blur,
             _focus: focused,
         }
@@ -953,7 +963,7 @@ impl TerminalView {
     /// frame. What the user typed meanwhile follows the run-on-open lines.
     pub fn started(&mut self, shell: Shell, window: &mut Window, cx: &mut Context<Self>) {
         let Shell { terminal, program, woken, lines, started, on_holder, attached, .. } = shell;
-        self.command_look.ran_on = attached;
+        (self.command_look.ran_on, self.ran_on) = (attached, attached);
         terminal.set_theme(self.terminal.theme());
         let typed = self.terminal.take_typed();
         (self.program, self.started, self.on_holder) = (program, started, on_holder.is_some());
@@ -1213,6 +1223,18 @@ impl TerminalView {
     /// Whether its program runs in a holder of its own (#765).
     pub fn on_holder(&self) -> bool {
         self.on_holder
+    }
+
+    /// Whether its program ran on while the app was closed, and no agent was seen to end here since:
+    /// what its terminal says of one is from then.
+    pub fn ran_on(&self) -> bool {
+        self.ran_on
+    }
+
+    /// As if its program had run on while the app was closed.
+    #[cfg(test)]
+    pub(crate) fn pretend_ran_on(&mut self) {
+        self.ran_on = true;
     }
 
     /// As if its program ran in a holder, for the window tests of the quit.
@@ -1664,7 +1686,7 @@ impl TerminalView {
     /// What it finished stays to be seen, as a program's does.
     pub fn agent_ended(&mut self, cx: &mut Context<Self>) {
         self.title_rule = None;
-        self.codex = false;
+        (self.codex, self.ran_on) = (false, false);
         match self.pulse.as_mut() {
             Some(info) if info.status == Status::Done => {
                 info.agent = Agent::Program;

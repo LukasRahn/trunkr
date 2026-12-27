@@ -369,8 +369,9 @@ pub fn totp_value(typed: &str, backup: bool) -> Result<String, &'static str> {
 /// The username dialog's text: why, and what a name may hold.
 pub fn username_body() -> String {
     format!(
-        "Your public name on the Trunkr leaderboard. {USERNAME_MIN}–{USERNAME_MAX} characters: \
-         letters, digits, - and _. You can hide yourself from the leaderboard any time in Settings."
+        "Your public name on the Trunkr leaderboard, which no page shows yet. \
+         {USERNAME_MIN}–{USERNAME_MAX} characters: letters, digits, - and _. You can hide yourself \
+         from the leaderboard any time in Settings."
     )
 }
 

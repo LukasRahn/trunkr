@@ -16,11 +16,11 @@ use trunkr_pulse::codex::{Turn, Which, thread_in};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
 use super::Workspace;
-use crate::pane::{LIST_AGE, lately};
+use crate::pane::{LIST_AGE, lately, runs_one};
 
 /// How long after a turn began its first rows are looked for: they are on the disk by then.
 const LOOK_AFTER: Duration = Duration::from_secs(4);
-/// How often a pane is asked whether its agent still runs: Codex, or one whose question is up.
+/// How often a pane is asked whether its agent still runs, or one whose question is up.
 pub(super) const STILL_THERE: Duration = Duration::from_secs(2);
 /// How long a start may take until its Codex runs: with none by then, there is none.
 const START: Duration = Duration::from_secs(60);
@@ -195,10 +195,9 @@ impl Workspace {
         self.watch_end(pane, true, cx);
     }
 
-    /// As long as nobody but pane `pane`'s shell can tell that its agent ended
-    /// ([`Workspace::ends_unsaid`]): looks every [`STILL_THERE`] whether a program runs in it. Once
-    /// the agent has ended, its mark goes and a conversation of Codex's is forgotten, as Claude
-    /// Code's is at its session's end. `ran`: it is known to have run.
+    /// As long as pane `pane` has an agent ([`Workspace::ends_unsaid`]): looks every
+    /// [`STILL_THERE`] whether one runs in its shell. Once it has ended, its mark goes and its
+    /// conversation is forgotten, as at its session's end. `ran`: it is known to have run.
     pub(super) fn watch_end(&mut self, pane: PaneId, ran: bool, cx: &mut Context<Self>) {
         if !self.ends_unsaid(pane, cx) {
             return;
@@ -213,13 +212,18 @@ impl Workspace {
                 let pid = this.update(cx, |ws, cx| {
                     let unsaid = ws.ends_unsaid(pane, cx);
                     let p = ws.panes.get_mut(&pane).filter(|p| p.started == started)?;
-                    let pid = p.view.read(cx).pid().filter(|_| unsaid);
+                    let view = p.view.read(cx);
+                    let ended =
+                        |i: &PulseInfo| i.status == Status::Exited || i.key == Some(Key::Idle);
+                    let speaks = view.pulse().is_some_and(|info| !ended(info));
+                    let (pid, ran_on) = (view.pid().filter(|_| unsaid), view.ran_on());
                     p.agent.end_watched = pid.is_some();
-                    pid
+                    Some((pid?, speaks, ran_on))
                 });
-                let Ok(Some(pid)) = pid else { return };
+                let Ok(Some((pid, speaks, ran_on))) = pid else { return };
                 let since = lately(LIST_AGE);
-                let runs = async move { trunkr_askpass::peer::has_children(pid, since) };
+                // One that started since that list is not in it.
+                let runs = async move { runs_one(pid, since) || runs_one(pid, Instant::now()) };
                 let runs = cx.background_executor().spawn(runs).await;
                 let _ = this.update(cx, |ws, cx| {
                     let p = ws.panes.get(&pane).filter(|p| p.started == started);
@@ -228,8 +232,9 @@ impl Workspace {
                     }
                 });
                 ran |= runs;
-                // What a shell runs as it starts is not the agent.
-                seen |= runs && started.elapsed() > SETTLED;
+                // What a shell runs as it starts is not the agent, unless one speaks by then. One that
+                // ran while the app was closed may have ended before it was back.
+                seen |= ran_on || runs && (speaks || started.elapsed() > SETTLED);
                 let late = started.elapsed() > START;
                 if !runs && (seen || late) {
                     let _ = this.update(cx, |ws, cx| {

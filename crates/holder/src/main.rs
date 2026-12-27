@@ -22,6 +22,7 @@ use trunkr_core::palette::ThemeId;
 use trunkr_holder::transport::{self, Closer, Conn, Listener, Reader, Writer};
 use trunkr_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State};
 use trunkr_holder::{Spec, same, token_ok};
+use trunkr_term::foreground::became_agent;
 use trunkr_term::{SpawnSpec, Tap, Terminal, WindowSize};
 use zeroize::Zeroizing;
 
@@ -451,10 +452,10 @@ fn detach(holder: &Holder, id: u64) {
     }
 }
 
-/// A pane's rule for a program's own status (#759, `TerminalView::watch_program`), kept here
-/// while no app may be there to apply it (#857): a working or blocked status the terminal would
-/// replay goes once the program's shell has no child process left, after one was seen. Until the
-/// shell's program ends.
+/// A pane's rule for a program's own status (#759, `TerminalView::watch_program`) and an agent's
+/// (`Workspace::watch_end`), kept here while no app may be there to apply it (#857): a working or
+/// blocked status the terminal would replay goes once the program's shell has no child process left,
+/// after one was seen, unless the shell became the agent. Until the shell's program ends.
 // shortcut: it looks every 2 s and a pane at once, so a program that reports working and ends
 // sooner without clearing it is never seen here, and a pane attached later shows it working until
 // another program ran there; look at each new report too if that is seen.
@@ -465,7 +466,8 @@ fn watch_program(holder: &Holder) {
             return;
         };
         // Unlocked: a list of the processes takes a while.
-        let busy = running.is_some() && children.has_children(holder.pid);
+        let busy =
+            running.is_some() && (became_agent(holder.pid) || children.has_children(holder.pid));
         match lock(&holder.term).as_ref() {
             Some(term) => look(term, running, busy, &mut seen),
             None => return,
@@ -474,10 +476,9 @@ fn watch_program(holder: &Holder) {
     }
 }
 
-/// One look of [`watch_program`]: `running` is the report `term` showed as a program's working
-/// or blocked status when the look began, `busy` whether its shell then ran a program, `seen`
-/// whether one ran since that status began. A report that came during the look counts at the
-/// next one.
+/// One look of [`watch_program`]: `running` is the word `term` showed as a working or blocked
+/// status when the look began, `busy` whether its shell then ran a program, `seen` whether one ran
+/// since that status began. A word that came during the look counts at the next one.
 fn look(term: &Terminal, running: Option<u64>, busy: bool, seen: &mut bool) {
     let Some(report) = running else {
         *seen = false;
@@ -507,16 +508,17 @@ fn watch_exit(holder: &Holder, woken: &async_channel::Receiver<()>) {
 
 #[cfg(test)]
 mod tests {
+    use trunkr_core::names::PULSE_OSC;
     use trunkr_core::palette::ThemeId;
     use trunkr_term::Terminal;
 
     use super::look;
 
-    /// A terminal that read a program's report that it works.
-    fn working() -> Terminal {
+    /// A terminal that read `said`.
+    fn after(said: &str) -> Terminal {
         let (wake, woken) = async_channel::bounded(1);
-        let report = b"\x1b]7501;state=working\x1b\\".to_vec();
-        let term = Terminal::printed(report, *ThemeId::Graphite.terminal(), wake).unwrap();
+        let said = said.as_bytes().to_vec();
+        let term = Terminal::printed(said, *ThemeId::Graphite.terminal(), wake).unwrap();
         // Closed once its output was read.
         while woken.recv_blocking().is_ok() {}
         term
@@ -524,21 +526,28 @@ mod tests {
 
     /// #857: as a pane does (#759), the holder drops a program's working status once a program
     /// ran in its shell and none runs any more: never while none was seen (the shell's own
-    /// report), nor when a report came during the look.
+    /// report), nor when a report came during the look. An agent's goes the same way: one that was
+    /// ended by force says no more.
     #[test]
     fn a_programs_status_goes_once_its_program_ran_and_ended() {
-        let term = working();
+        let asks = r#"{"k":"input","label":"Needs input"}"#;
+        for said in ["7501;state=working".to_owned(), format!("777;{PULSE_OSC}{asks}")] {
+            goes_once_its_program_ran_and_ended(&after(&format!("\x1b]{said}\x1b\\")));
+        }
+    }
+
+    fn goes_once_its_program_ran_and_ended(term: &Terminal) {
         let mut seen = false;
-        look(&term, term.program_running(), false, &mut seen);
+        look(term, term.program_running(), false, &mut seen);
         assert!(term.program_running().is_some(), "no program ran: the shell's own report");
-        look(&term, term.program_running(), true, &mut seen);
+        look(term, term.program_running(), true, &mut seen);
         assert!(term.program_running().is_some(), "its program runs");
         let began = term.program_running().map(|report| report.wrapping_sub(1));
-        look(&term, began, false, &mut seen);
+        look(term, began, false, &mut seen);
         assert!(term.program_running().is_some(), "a report came during the look");
-        look(&term, term.program_running(), false, &mut seen);
+        look(term, term.program_running(), false, &mut seen);
         assert_eq!(term.program_running(), None, "its program ended");
-        look(&term, None, true, &mut seen);
+        look(term, None, true, &mut seen);
         assert!(!seen, "a new status starts unseen");
     }
 }

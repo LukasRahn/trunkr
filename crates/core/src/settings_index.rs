@@ -425,7 +425,7 @@ pub const ROWS: &[Row] = &[
         "Trunkr account",
         "set-account-leaderboard",
         "Show me on the public leaderboard",
-        Some("Username and active time, on the website."),
+        Some("Username and active time: public, but on no page yet."),
         None,
     ),
     row(
@@ -661,6 +661,14 @@ mod tests {
     fn agent_tools_tip_says_what_ask_and_allow_do_not_guard() {
         let tip = row_of("set-agent-tools").tip.expect("a tip");
         assert!(tip.ends_with(crate::agent_tools::STORED_NOTE), "{tip}");
+    }
+
+    /// The leaderboard's data is public, but nothing shows it: nobody is sent to look for a page.
+    #[test]
+    fn the_leaderboard_switch_promises_no_page() {
+        let under = row_of("set-account-leaderboard").desc.expect("a line under it");
+        assert!(under.contains("public") && under.contains("no page yet"), "{under}");
+        assert!(!under.contains("website"), "{under}");
     }
 
     #[test]

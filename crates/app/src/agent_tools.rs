@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -174,7 +174,26 @@ enum Left {
 }
 
 /// The window's outcome for a call that waits for it.
-pub type Reply = SyncSender<Outcome>;
+#[derive(Clone)]
+pub struct Reply {
+    to: SyncSender<Outcome>,
+    /// The agent that calls, by its process (`trunkr_askpass::peer::starter`), where it is known.
+    pub asker: Option<(u32, u64)>,
+}
+
+impl Reply {
+    pub fn try_send(&self, outcome: Outcome) -> Result<(), TrySendError<Outcome>> {
+        self.to.try_send(outcome)
+    }
+}
+
+/// Of nobody in particular.
+#[cfg(test)]
+impl From<SyncSender<Outcome>> for Reply {
+    fn from(to: SyncSender<Outcome>) -> Reply {
+        Reply { to, asker: None }
+    }
+}
 
 /// What an agent asked for, on its way to the main window.
 pub enum ToolRequest {
@@ -734,7 +753,7 @@ fn handler(
     answer: Duration,
 ) -> Handler {
     let window = window_handler(tx, asking.clone(), answer);
-    Box::new(move |pane, tool, args| {
+    Box::new(move |pane, tool, args, peer| {
         // A helper asking what a library server runs (#629): no tool, so the tools' switch does
         // not decide it. Answered here, off the UI thread: the key is opened for this one answer.
         if tool == SPAWN {
@@ -782,12 +801,12 @@ fn handler(
         // The About server's question at its start (#1091) is no call of the agent's: an answer
         // a card left for the pane's next call is not its to take.
         if tool == trunkr_core::workspace_about::START {
-            return window(pane, tool, args);
+            return window(pane, tool, args, peer);
         }
         let session = asking.unheard().session(pane);
         match asking.take_unheard(pane, &call_of(tool, args)) {
-            Left::Nothing => window(pane, tool, args),
-            Left::Answer(earlier) => with_earlier(&earlier, window(pane, tool, args)),
+            Left::Nothing => window(pane, tool, args, peer),
+            Left::Answer(earlier) => with_earlier(&earlier, window(pane, tool, args, peer)),
             Left::Own(outcome) => outcome,
             Left::Same(waiting) => match waiting.answer.recv_timeout(answer) {
                 Ok(outcome) => outcome,
@@ -817,10 +836,11 @@ fn no_answer_yet(tool: &str) -> Outcome {
 /// thread, and the user is asked in the main window. The call waits for the window: at most
 /// `answer` for a card's click (#471), [`DONE_WAIT`] for the rest.
 fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> Handler {
-    Box::new(move |pane, tool, args| {
+    Box::new(move |pane, tool, args, peer| {
         // What this call leaves for the next one is its session's alone.
         let session = asking.unheard().session(pane);
-        let (reply, outcome) = mpsc::sync_channel(1);
+        let (to, outcome) = mpsc::sync_channel(1);
+        let reply = Reply { to, asker: trunkr_askpass::peer::starter(peer) };
         // Every call waits for the window. A card (`asks`) takes the pane's one open question and
         // waits for the user's answer; the rest are done at once.
         let card = |request: Result<ToolRequest, String>| (request, true);
@@ -1065,8 +1085,9 @@ mod tests {
         asking: Asking,
         on: Arc<AtomicBool>,
         answer: Duration,
-    ) -> Handler {
-        super::handler(tx, asking, on, (Library::default(), opener()), answer)
+    ) -> impl Fn(PaneId, &str, &serde_json::Value) -> Outcome {
+        let handler = super::handler(tx, asking, on, (Library::default(), opener()), answer);
+        move |pane, tool, args| handler(pane, tool, args, None)
     }
 
     fn library_server(id: &str, on: bool) -> Server {
@@ -1115,6 +1136,7 @@ mod tests {
             (library.clone(), opener()),
             ANSWER_WAIT,
         );
+        let handler = |pane, tool: &str, args: &_| handler(pane, tool, args, None);
         for tools_on in [true, false] {
             switch.store(tools_on, Ordering::Relaxed);
             // Trunkr's own server hears whether to offer its tools (Codex's included).
@@ -1213,7 +1235,7 @@ mod tests {
             let mut panes = Vec::new();
             while let Ok(request) = rx.recv_blocking() {
                 panes.push(request.pane());
-                let _ = request.reply().send(Outcome::ok(said));
+                let _ = request.reply().try_send(Outcome::ok(said));
             }
             panes
         })
@@ -1285,7 +1307,7 @@ mod tests {
                 match request {
                     ToolRequest::NamePane { pane, name, reply } => {
                         seen.push(format!("{pane} {name}"));
-                        reply.send(Outcome::ok("named")).unwrap();
+                        reply.try_send(Outcome::ok("named")).unwrap();
                     }
                     // Dropped unanswered: the call hears so at once, not after the wait.
                     ToolRequest::OpenFile { pane, line, .. } => {
@@ -1327,12 +1349,12 @@ mod tests {
                 match request {
                     ToolRequest::ListSshProfiles { reply, .. } => {
                         seen.push("list".to_owned());
-                        reply.send(Outcome::ok("[]")).unwrap();
+                        reply.try_send(Outcome::ok("[]")).unwrap();
                     }
                     ToolRequest::SshRun { profile, command, until, reply, .. } => {
                         let left = until.saturating_duration_since(Instant::now());
                         seen.push(format!("{profile}: {command} {}", left.as_secs() >= 40));
-                        reply.send(Outcome::ok("ran")).unwrap();
+                        reply.try_send(Outcome::ok("ran")).unwrap();
                     }
                     _ => panic!("another tool"),
                 }
@@ -1380,11 +1402,11 @@ mod tests {
                 match request {
                     ToolRequest::ClosePane { pane, name, reply } => {
                         seen.push(format!("{pane} pane {name}"));
-                        reply.send(Outcome::ok("closed")).unwrap();
+                        reply.try_send(Outcome::ok("closed")).unwrap();
                     }
                     ToolRequest::CloseTab { pane, name, reply } => {
                         seen.push(format!("{pane} tab {name:?}"));
-                        reply.send(Outcome::ok("closed")).unwrap();
+                        reply.try_send(Outcome::ok("closed")).unwrap();
                     }
                     _ => panic!("another tool"),
                 }
@@ -1439,7 +1461,7 @@ mod tests {
         let heard = handler(6, OPEN_FOLDER, &json!({"path": here.path()}));
         assert_eq!(heard, Outcome::ok(NO_ANSWER_YET));
         let card = rx.recv_blocking().unwrap();
-        card.reply().send(Outcome::ok("The user agreed: it is open.")).unwrap();
+        card.reply().try_send(Outcome::ok("The user agreed: it is open.")).unwrap();
         asking.lock().remove(&6);
         let window = window(rx, "the About");
         let start = handler(6, trunkr_core::workspace_about::START, &json!({}));
@@ -1584,7 +1606,7 @@ mod tests {
             while let Ok(request) = rx.recv_blocking() {
                 match request {
                     ToolRequest::ReadOutput { reply, .. } => {
-                        let _ = reply.send(Outcome::ok("done"));
+                        let _ = reply.try_send(Outcome::ok("done"));
                     }
                     card => cards.lock().unwrap().push(card.reply().clone()),
                 }
@@ -1624,7 +1646,7 @@ mod tests {
         );
         assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "nothing clicked yet");
         // The click: the card's answer, and the pane's question free again.
-        first_card(&cards).send(Outcome::ok(AGREED)).unwrap();
+        first_card(&cards).try_send(Outcome::ok(AGREED)).unwrap();
         asking.lock().remove(&6);
         assert_eq!(handler(7, READ_OUTPUT, &read), Outcome::ok("done"), "another pane's");
         let earlier = trunkr_core::agent_tools::EARLIER;
@@ -1659,9 +1681,13 @@ mod tests {
         tools.set_on(true);
         let click = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
-            card.send(Outcome::ok(AGREED)).unwrap();
+            card.try_send(Outcome::ok(AGREED)).unwrap();
         });
-        assert_eq!(patient(6, OPEN_FOLDER, &open), Outcome::ok(AGREED), "it waited for the card");
+        assert_eq!(
+            patient(6, OPEN_FOLDER, &open, None),
+            Outcome::ok(AGREED),
+            "it waited for the card"
+        );
         click.join().unwrap();
         assert!(cards.lock().unwrap().is_empty(), "no second card");
         tools.answered(6);
@@ -1670,7 +1696,7 @@ mod tests {
         // Clicked before the repeat: the repeat is answered, with no second card (it would wait
         // for that one and hear "No answer yet").
         assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(NO_ANSWER_YET));
-        first_card(&cards).send(Outcome::ok(AGREED)).unwrap();
+        first_card(&cards).try_send(Outcome::ok(AGREED)).unwrap();
         tools.answered(6);
         assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(AGREED));
         assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "said once");
@@ -1697,14 +1723,14 @@ mod tests {
             let card = first_card(&cards);
             tools.drop_pane(6);
             assert_eq!(call.join().unwrap(), Outcome::ok(NO_ANSWER_YET));
-            assert!(card.send(Outcome::ok(AGREED)).is_err(), "kept for the new session");
+            assert!(card.try_send(Outcome::ok(AGREED)).is_err(), "kept for the new session");
         });
         tools.answered(6);
         assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"));
         assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(NO_ANSWER_YET));
         let card = first_card(&cards);
         tools.drop_pane(6);
-        assert!(card.send(Outcome::ok(AGREED)).is_err(), "nobody waits for the old card");
+        assert!(card.try_send(Outcome::ok(AGREED)).is_err(), "nobody waits for the old card");
         assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"));
     }
 
@@ -1716,7 +1742,7 @@ mod tests {
         let handler = handler(tx, Asking::default(), on(), ANSWER_WAIT);
         let window = std::thread::spawn(move || match rx.recv_blocking() {
             Ok(ToolRequest::ReplacePane { target, command, reply, .. }) => {
-                reply.send(Outcome::ok(format!("{target}: {command}"))).unwrap();
+                reply.try_send(Outcome::ok(format!("{target}: {command}"))).unwrap();
             }
             _ => panic!("another request"),
         });

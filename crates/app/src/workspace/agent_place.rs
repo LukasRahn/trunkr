@@ -527,7 +527,7 @@ mod tests {
         });
         let (reply, heard) = std::sync::mpsc::sync_channel(1);
         let (command, cwd) = ("echo hi".to_owned(), PathBuf::from(cwd));
-        let request = ToolRequest::RunInPane { pane: 1, command, cwd, reply };
+        let request = ToolRequest::RunInPane { pane: 1, command, cwd, reply: reply.into() };
         change(view, cx, |ws, window, cx| ws.agent_asks(request, window, cx));
         heard.try_recv().expect("an answer").text
     }

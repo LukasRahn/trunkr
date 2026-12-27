@@ -16,10 +16,11 @@ use trunkr_core::tearoff::{
     DragEnd, Origin, PANE_WINDOW_MIN, origin, pane_window_bounds, should_tear_off, window_title,
 };
 use trunkr_core::tree::Node;
-use trunkr_ui::{OverlayHost, chrome, hsla, stepping_in, ui_font};
+use trunkr_ui::{Button, OverlayHost, Size, chrome, cut_text, hsla, stepping_in, ui_font};
 
 use super::Workspace;
 use super::card::{cut_line, header_button, header_icon, header_name, header_named, name_and_hint};
+use super::failover::bar;
 use super::ssh_exit::{EndedLook, render_ssh_ended, with_ended_keys};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
@@ -80,8 +81,8 @@ pub(super) struct DetachedHeader {
     notes: Option<gpui::Div>,
     /// The state's mark, which never goes.
     mark: Option<AnyElement>,
-    /// The line under the terminal of an agent at its limit.
-    limit: Option<AnyElement>,
+    /// The lines under the terminal: its agent asks, or is at its limit.
+    under: Vec<AnyElement>,
 }
 
 struct PaneWindowInit {
@@ -175,7 +176,7 @@ impl Render for PaneWindow {
         // The taskbar and Alt+Tab show it too.
         window.set_window_title(&window_title(&self.name, Some(&self.origin)));
         let ws = || self.workspace.clone();
-        let limit = shared.as_mut().and_then(|header| header.limit.take());
+        let under = shared.as_mut().map(|header| std::mem::take(&mut header.under));
         let header = self.render_header(shared, &t, window, cx);
         let screen = with_ended_keys(div(), self.ended.as_ref(), pane, ws());
         let keys = self.terminal.read(cx).focus_handle().clone();
@@ -201,7 +202,7 @@ impl Render for PaneWindow {
                     .child(self.terminal.clone().cached(StyleRefinement::default().size_full()))
                     .children(ended),
             )
-            .children(limit);
+            .children(under.into_iter().flatten());
         let close = self.workspace.clone();
         trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
@@ -279,8 +280,27 @@ impl Workspace {
             name: self.pane_label(pane, cx),
             notes: self.header_notes(pane, t, cx),
             mark: self.render_mark(pane, &frame, t, cx),
-            limit: self.limit_bar(pane, t, cx),
+            under: self.asks_bar(pane, t).into_iter().chain(self.limit_bar(pane, t, cx)).collect(),
         })
+    }
+
+    /// The line in pane `pane`'s own window while its question is up, whose card is in the main
+    /// window: Show brings that one to the front and answers nothing.
+    fn asks_bar(&self, pane: PaneId, t: &ChromeTheme) -> Option<AnyElement> {
+        self.question_of(pane)?;
+        let main = self.main_window;
+        let show = Button::new(("asks-show", pane), "Show").size(Size::Compact).on_press(
+            move |_, _, cx: &mut App| {
+                let _ = main.update(cx, |_, window, _| window.activate_window());
+            },
+        );
+        let line = cut_text(("asks-line", pane), "Asks in the main window");
+        let line = bar(t)
+            .debug_selector(|| "tearoff-asks".into())
+            .text_color(hsla(t.text))
+            .child(line.flex_1())
+            .child(div().flex_none().debug_selector(|| "tearoff-asks-show".into()).child(show));
+        Some(line.into_any_element())
     }
 
     /// Makes `pane` the active one, unless it is out in its own window: activating it in the main
@@ -760,6 +780,7 @@ impl Workspace {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::agent_asks::tests as asks;
     use super::*;
     use crate::pane::Shell;
     use crate::workspace::memory::MemoryPanel;
@@ -943,6 +964,53 @@ pub(super) mod tests {
         win.simulate_keystrokes(keys);
         let graphite = Palette::builtin(ThemeId::Graphite);
         cx.update(|_, cx| assert_eq!(crate::theme::palette(cx), graphite));
+    }
+
+    /// WHEN the agent of a pane in its own window asks THEN that window says so in a line, where
+    /// nothing can be answered; WHEN the user presses Show there THEN the main window comes to the
+    /// front, with the card, which waits anew; WHEN the question is answered THEN the line goes.
+    #[gpui::test]
+    fn a_torn_off_pane_says_that_its_agent_asks(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = asks::setup_with(cx, here.path(), 2, None);
+        tear_off(&view, 2, cx);
+        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
+        let mut win = VisualTestContext::from_window(own.into(), &cx.cx);
+        let draw = |win: &mut VisualTestContext| {
+            win.run_until_parked();
+            win.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        win.update(|window, _| window.activate_window());
+        draw(&mut win);
+        assert!(win.debug_bounds("tearoff-asks").is_none(), "nobody asks");
+        asks::ask(&view, 1, here.path().into(), cx);
+        draw(&mut win);
+        assert!(win.debug_bounds("tearoff-asks").is_none(), "another pane's question");
+        asks::ask(&view, 2, here.path().into(), cx);
+        draw(&mut win);
+        let line = win.debug_bounds("tearoff-asks").expect("the line");
+        assert!(line.size.height > px(20.0), "{line:?}");
+        for (at, label) in ["agent-ask-2-Open", "agent-ask-2-No"].into_iter().enumerate() {
+            assert!(win.debug_bounds(label).is_none(), "answer {at} in the pane's window");
+        }
+        let front = |cx: &mut VisualTestContext| cx.update(|window, _| window.is_window_active());
+        assert!(!front(cx));
+        draw(cx);
+        draw(cx);
+        let from = std::time::Instant::now();
+        let show = win.debug_bounds("tearoff-asks-show").expect("Show");
+        win.simulate_click(show.center(), gpui::Modifiers::none());
+        assert!(front(cx), "the main window stayed behind");
+        draw(cx);
+        assert!(cx.debug_bounds("agent-ask-2-Open").is_some(), "no card there");
+        assert!(asks::waits_since(&view, 2, cx) >= from, "a click meant for this window counts");
+        assert_eq!(cx.update(|_, cx| view.read(cx).asks.len()), 2, "Show answered");
+        asks::click_of(2, "No", cx);
+        draw(&mut win);
+        assert!(win.debug_bounds("tearoff-asks").is_none(), "nothing is asked any more");
     }
 
     /// #675: ⋯ in a torn-off window's header, its title bar, hangs its menu below the bar, clear

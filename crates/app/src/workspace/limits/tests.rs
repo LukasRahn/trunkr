@@ -244,6 +244,33 @@ fn codexs_own_file_says_what_ended_its_turn(cx: &mut TestAppContext) {
     assert!(!is_full("codex:system", cx), "it works there again");
 }
 
+/// WHEN a turn of Codex's ends in a pane THEN the menus that start one say what is left of the plan,
+/// though nobody opened the list of its accounts.
+#[gpui::test]
+fn codexs_turn_tells_what_is_left_of_its_plan(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    let left = |cx: &mut Cx| {
+        cx.update(|_, cx| super::super::accounts::room_label("codex", None, None, cx))
+    };
+    hears(&view, "state=working", "\u{2819} shop", cx);
+    let file = begin(THREAD, &home, &two.work);
+    assert_eq!(left(cx), None);
+    let window =
+        json!({"used_percent": 60.0, "window_minutes": 300, "resets_at": reset(2).0 / 1000});
+    let count = json!({"type": "token_count", "rate_limits": {"primary": window}});
+    append(&file, &[json!({"timestamp": stamp(0), "type": "event_msg", "payload": count})]);
+    append(
+        &file,
+        &[
+            json!({"timestamp": stamp(0), "type": "event_msg", "payload": {"type": "task_complete"}}),
+        ],
+    );
+    hears(&view, "state=done", "shop", cx);
+    look_out(cx);
+    assert_eq!(left(cx).as_deref(), Some("40% left"));
+}
+
 /// On a busy computer a pane's output is read late: a turn counts from when Codex said that it began,
 /// and one that was over by then is looked up all the same.
 #[gpui::test]
