@@ -13,7 +13,9 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use trunkr_config::paths::trunkr_home;
-use trunkr_core::agents::{AGENTS, AgentDef, Home, Mode, is_bare_line, start_line_as_set};
+use trunkr_core::agents::{
+    AGENTS, AgentDef, Home, Mode, install_page, is_bare_line, start_line_as_set,
+};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::own_login::{self, OWN_LOGIN};
 use trunkr_core::permission_mode::{self, BYPASS};
@@ -337,8 +339,9 @@ pub(super) struct AgentsPage {
     installed: Vec<Installed>,
     /// Who is signed in, by [`account_key`]; empty until the first look.
     pub(super) statuses: Vec<AccountStatus>,
-    /// The agents that are not installed are listed.
-    missing_open: bool,
+    /// Whether the agents that are not installed are listed, as the user left it; `None`: only
+    /// while a look has found none at all.
+    missing_open: Option<bool>,
     /// When "Check again" was pressed (`trunkr_ui::mono_ms`).
     asked_at: u64,
     /// What went wrong with one of Claude Code's accounts.
@@ -358,7 +361,7 @@ impl AgentsPage {
             default_agent: None,
             installed: Vec::new(),
             statuses: Vec::new(),
-            missing_open: false,
+            missing_open: None,
             asked_at: 0,
             problem: Problem::default(),
             _look: None,
@@ -804,8 +807,14 @@ impl AgentsPage {
             )
     }
 
+    /// Whether the agents that are not installed are listed.
+    fn lists_missing(&self, cx: &App) -> bool {
+        let looked = || cx.try_global::<Agents>().is_some_and(|agents| agents.looked_at.is_some());
+        self.missing_open.unwrap_or_else(|| self.installed.is_empty() && looked())
+    }
+
     /// The agents without accounts that are here, each with its permissions; then the ones that are
-    /// not, folded, each with the command that would start it.
+    /// not, folded, each with the command that would start it, those with an install page first.
     fn others(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let here = self.installed.iter().filter(|agent| agent.def.home.is_none());
         let mut rows: Vec<AnyElement> = here
@@ -820,28 +829,31 @@ impl AgentsPage {
             })
             .collect();
         let is_here = |def: &AgentDef| self.installed.iter().any(|agent| agent.def.id == def.id);
-        let missing: Vec<&AgentDef> = AGENTS.iter().filter(|def| !is_here(def)).collect();
+        let mut missing: Vec<&AgentDef> = AGENTS.iter().filter(|def| !is_here(def)).collect();
+        missing.sort_by_key(|def| install_page(def.id).is_none());
+        let open = self.lists_missing(cx);
         if !missing.is_empty() {
             let label = div()
                 .text_size(px(tokens::UI_FONT_MD))
                 .text_color(hsla(t.text))
                 .child("Not installed");
-            let press = cx.listener(|page, _: &(), _, cx| {
-                page.missing_open = !page.missing_open;
+            let press = cx.listener(move |page, _: &(), _, cx| {
+                page.missing_open = Some(!open);
                 cx.notify();
             });
             let count = value(missing.len().to_string(), t);
             let press = move |window: &mut Window, cx: &mut App| press(&(), window, cx);
-            let fold = fold_box("set-agents-missing", label, count, self.missing_open, t, press);
+            let fold = fold_box("set-agents-missing", label, count, open, t, press);
             rows.push(fold.into_any_element());
         }
-        if self.missing_open {
+        if open {
             let how = "Install one and it appears above by itself. Trunkr looks for the program \
                        named on the right.";
             rows.push(note_row(how, t));
             rows.extend(missing.into_iter().map(|def| {
                 let command = value(def.commands[0], t).font_family(trunkr_ui::mono_font());
-                Self::agent_line(def, false, t).child(command).into_any_element()
+                let install = install_page(def.id).map(|page| install_link(def, page, t));
+                Self::agent_line(def, false, t).children(install).child(command).into_any_element()
             }));
         }
         // From the press until a look that began then has ended.
@@ -903,6 +915,20 @@ fn resets_link(n: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
         cx.open_url(USAGE_PAGE)
     });
     Tip::new(("set-account-resets-tip", n), resets.tip, link).flex_none()
+}
+
+/// The way to the agent's own page about installing it.
+fn install_link(def: &AgentDef, page: &'static str, t: &ChromeTheme) -> Tip {
+    let id = SharedString::from(format!("set-agent-install-{}", def.id));
+    let selector = id.to_string();
+    let link = trunkr_ui::link(div().id(id.clone()), t)
+        .debug_selector(move || selector)
+        .whitespace_nowrap()
+        .text_size(px(tokens::UI_FONT_SM))
+        .child("Install \u{2197}");
+    let tip = SharedString::from(format!("{id}-tip"));
+    let link = pressable(id, link, tokens::RADIUS_XS, move |_, _, cx| cx.open_url(page));
+    Tip::new(tip, page, link).flex_none()
 }
 
 #[cfg(test)]
@@ -1275,7 +1301,9 @@ mod tests {
         assert!(cx.debug_bounds("row-set-new-panes-codex").is_some());
         assert!(cx.debug_bounds("row-set-new-panes-claude").is_none());
         click("set-agents-missing", cx);
-        cx.update(|_, cx| assert!(page.read(cx).missing_open));
+        cx.update(|_, cx| assert!(page.read(cx).lists_missing(cx)));
+        click("set-agents-missing", cx);
+        cx.update(|_, cx| assert!(!page.read(cx).lists_missing(cx)));
 
         cx.update(|_, cx| cx.set_global(Agents { looked_at: Some(0), ..Agents::default() }));
         draw_now(cx);
@@ -1283,6 +1311,27 @@ mod tests {
             assert!(page.read(cx).default_agent.is_none() && page.read(cx).installed.is_empty());
             assert!(!row_shown("set-default-agent", cx) && !row_shown("set-failover", cx));
         });
+    }
+
+    /// Nothing said how to get an agent: without one they are listed at once, and the ones most
+    /// people start with lead to their own page. A look that still runs opens nothing.
+    #[gpui::test]
+    fn without_an_agent_the_page_leads_to_one(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        let page = agents_page(&view, &[], cx);
+        for id in ["claude", "codex", "opencode"] {
+            let link: &'static str = format!("set-agent-install-{id}").leak();
+            click(link, cx);
+            assert_eq!(cx.opened_url().as_deref(), install_page(id), "{id}");
+        }
+        click("set-agents-missing", cx);
+        assert!(cx.debug_bounds("set-agent-install-claude").is_none(), "folded by the user");
+        cx.update(|_, cx| {
+            page.update(cx, |page, _| page.missing_open = None);
+            cx.set_global(Agents::default());
+        });
+        draw_now(cx);
+        assert!(cx.debug_bounds("set-agent-install-claude").is_none(), "nobody looked yet");
     }
 
     /// The page is there only while it shows, so nothing looks at the logins behind another one.
