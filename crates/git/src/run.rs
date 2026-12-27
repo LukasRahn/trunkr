@@ -471,7 +471,31 @@ impl Drop for Tree {
 fn git_program() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let dirs = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
-    dirs.map(|dir| dir.join("git")).find(|git| is_program(git))
+    dirs.map(|dir| dir.join("git")).find(|git| is_program(git) && !stands_in(git))
+}
+
+/// Whether `git` only stands in for one: without Apple's developer tools `/usr/bin/git` opens the
+/// system's dialog that offers them, at every call. Asked until they are there.
+#[cfg(unix)]
+fn stands_in(git: &Path) -> bool {
+    static THERE: AtomicBool = AtomicBool::new(!cfg!(target_os = "macos"));
+    if git != Path::new("/usr/bin/git") || THERE.load(Ordering::Relaxed) {
+        return false;
+    }
+    // It opens no dialog.
+    let there = has_tools(Path::new("/usr/bin/xcode-select"), &["-p"], "/");
+    THERE.store(there, Ordering::Relaxed);
+    !there
+}
+
+/// Whether Apple's developer tools are there, by the word of `program`. Where it says nothing, git
+/// says itself what is wrong.
+#[cfg(any(unix, test))]
+fn has_tools(program: &Path, args: &[&str], cwd: &str) -> bool {
+    let said = run_program(program, &Call::new(args, cwd, &LOCAL), |cmd| {
+        cmd.args(args);
+    });
+    said.map_or(true, |out| out.code == 0)
 }
 
 /// Windows never looks in the current folder for a program, so the name is enough.
@@ -680,6 +704,17 @@ mod tests {
         fs::write(&file, "text").unwrap();
         assert_eq!(start().unwrap_err(), Failed::Broken);
         assert_eq!(finish(None, &Call::new(&[], ".", &NET)).unwrap_err(), Failed::Spawn);
+    }
+
+    /// Apple's git is left alone only where its tools are said to be missing.
+    #[test]
+    fn apples_tools_are_missing_only_where_they_are_said_to_be() {
+        let says = |code: &str| {
+            let (shell, run) = if cfg!(windows) { ("cmd", "/c") } else { ("sh", "-c") };
+            has_tools(Path::new(shell), &[run, &format!("exit {code}")], ".")
+        };
+        assert!(says("0") && !says("2"));
+        assert!(has_tools(Path::new("trunkr-no-such-program"), &[], "."));
     }
 
     /// gh knows no repository but the one a call names: not one of the app's own environment, and a
