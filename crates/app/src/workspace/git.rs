@@ -2441,6 +2441,11 @@ mod tests {
         assert_eq!(said(&view, cx).as_deref(), none);
         look_again(&view, cx);
         assert_eq!(said(&view, cx).as_deref(), none);
+        // One in a terminal that fails too.
+        let again = std::process::Command::new("git").arg("fetch").current_dir(shop).output();
+        assert!(!again.unwrap().status.success());
+        look_again(&view, cx);
+        assert_eq!(said(&view, cx).as_deref(), none);
         std::fs::rename(&away, far).unwrap();
         git(shop, &["fetch", "-q"]);
         look_again(&view, cx);

@@ -245,8 +245,12 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let operation = git.operation(&at).ok();
     let merging = operation.iter().flatten().any(|open| open.kind == Kind::Merge);
     let merge_message = merging.then(|| merge_message(&at)).flatten();
-    // A fetch in the main checkout brings its worktrees the same commits.
-    let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();
+    // A fetch in the main checkout brings its worktrees the same commits. One that got no answer
+    // leaves the file empty.
+    let when = |dir: &Path| {
+        let file = fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?;
+        file.modified().ok().filter(|_| file.len() > 0)
+    };
     let fetched =
         (at.disk == Disk::Here).then(|| when(&at.git_dir).max(when(&at.common_dir))).flatten();
     let changes = Arc::new(changes);
