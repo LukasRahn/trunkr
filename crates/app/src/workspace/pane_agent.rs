@@ -89,14 +89,12 @@ impl Workspace {
         self.watch_end(pane, false, cx);
     }
 
-    /// Whether pane `pane` has an agent whose end only the pane's shell can tell. One that said its
-    /// session is over may be starting the next (Claude Code's `/clear`), so its shell is asked too.
+    /// Whether pane `pane` has an agent whose end the pane's shell is asked for. One that says so
+    /// itself is ended by force too, and one that said its session is over may be starting the next
+    /// (Claude Code's `/clear`).
     pub(super) fn ends_unsaid(&self, pane: PaneId, cx: &App) -> bool {
-        let Some(p) = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none()) else {
-            return false;
-        };
-        let says = runs(p.view.read(cx).pulse(), p.by_line.is_some()) == Runs::Yes;
-        in_codex(p) || !says && self.agent_of(pane, cx).is_some()
+        let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none());
+        p.is_some_and(|p| in_codex(p) || self.agent_of(pane, cx).is_some())
     }
 
     /// The shell that pane `pane` started at `started` has no program running any more: the pane is
@@ -118,6 +116,12 @@ impl Workspace {
         }
         p.by_line = None;
         p.view.update(cx, |view, cx| view.agent_ended(cx));
+        // One that never ran keeps the conversation it was to go on with.
+        if seen {
+            p.agent.had = None;
+            p.limit.over();
+            self.set_conversation(pane, None, None, cx);
+        }
         self.agent_left(pane, cx);
         cx.notify();
     }
@@ -256,8 +260,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::agent_asks::tests as asks;
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use trunkr_pulse::state::AgentState;
 
     fn info(agent: Agent, status: Status, key: Key) -> PulseInfo {
@@ -339,5 +344,72 @@ mod tests {
         assert_eq!(ended(Some(works), true, cx), (None, None));
         let done = info(Agent::Codex, Status::Done, Key::Done);
         assert_eq!(ended(Some(done), true, cx), (None, Some(AgentState::Done)));
+    }
+
+    /// WHEN an agent is ended before it can say so THEN its pane shows it no more once its shell
+    /// runs nothing; WHEN the shell itself became the agent, so that nothing runs in it, THEN its
+    /// state stays; WHEN a session ends in an agent that runs on (`/clear`) THEN its icon stays.
+    #[gpui::test]
+    fn an_agent_ended_by_force_leaves_no_mark(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = asks::setup_with(cx, here.path(), 2, None);
+        // What pane 1's shell runs is its agent; pane 2's runs nothing, so it is the agent.
+        asks::one_is_busy(&view, cx);
+        let says = |key: Key, cx: &mut VisualTestContext| {
+            for pane in [1, 2] {
+                let info = info(Agent::Claude, key.status(), key);
+                let info = PulseInfo { sid: Some("one".into()), ..info };
+                let pane = cx.update(|_, cx| view.read(cx).panes[&pane].view.clone());
+                cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(info, cx)));
+            }
+            asks::some_looks(cx);
+        };
+        let shows = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (ws.agent_of(pane, cx).map(|def| def.id), ws.pane_state(pane, cx))
+            })
+        };
+        let claude = Some("claude");
+        says(Key::Thinking, cx);
+        assert_eq!(shows(1, cx), (claude, Some(AgentState::Working)));
+        says(Key::Idle, cx);
+        assert_eq!(shows(1, cx), (claude, None), "the next session begins");
+        says(Key::Input, cx);
+        let asks_user = (claude, Some(AgentState::NeedsYou));
+        assert_eq!(shows(1, cx), asks_user);
+        assert_eq!(shows(2, cx), asks_user);
+        let shell = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).pid()).unwrap();
+        end_what_runs_in(shell);
+        let ended = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            asks::busy(&view, 1, cx) == Some(false)
+        });
+        assert!(ended, "it runs on");
+        asks::some_looks(cx);
+        assert_eq!(shows(1, cx), (None, None));
+        assert!(cx.update(|_, cx| view.read(cx).panes[&1].agent.remembered.is_none()));
+        assert_eq!(shows(2, cx), asks_user, "its shell is the agent");
+        for pane in [1, 2] {
+            let close = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                ws.close_pane(pane, window, cx)
+            };
+            cx.update(|window, cx| view.update(cx, |ws, cx| close(ws, window, cx)));
+        }
+    }
+
+    /// Ends what process `shell` started, as Task Manager or a crash does.
+    fn end_what_runs_in(shell: u32) {
+        let mut end =
+            std::process::Command::new(if cfg!(windows) { "powershell" } else { "pkill" });
+        let line = format!(
+            "Get-CimInstance Win32_Process -Filter 'ParentProcessId={shell}' | \
+             ForEach-Object {{ Stop-Process -Force -Id $_.ProcessId }}"
+        );
+        match cfg!(windows) {
+            true => end.args(["-NoProfile", "-Command", &line]),
+            false => end.args(["-KILL", "-P", &shell.to_string()]),
+        };
+        assert!(end.output().unwrap().status.success());
     }
 }

@@ -541,6 +541,23 @@ fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<
     command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)
 }
 
+/// Whether an agent runs in the shell with process id `pid` at `since` or later: a program it
+/// started, or, where a shell can become one (`exec claude`), itself. Asks the system: off the UI
+/// thread.
+pub fn runs_one(pid: u32, since: Instant) -> bool {
+    let itself = || {
+        let args = trunkr_term::foreground::own_args(pid);
+        is_agent(&args.unwrap_or_default())
+    };
+    trunkr_askpass::peer::has_children(pid, since) || itself()
+}
+
+/// Whether the program with these arguments is an agent.
+fn is_agent(args: &[String]) -> bool {
+    let name = command_name::command_name(args);
+    name.is_some_and(|name| trunkr_core::agents::of_line(&name).is_some())
+}
+
 /// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
 /// its path from the root.
 #[derive(Default)]
@@ -3091,8 +3108,20 @@ fn draft_after(bytes: &[u8], draft: bool, prompt: impl FnOnce() -> bool) -> bool
 mod tests {
     use super::{
         MAX_HINT_URL, PasteTarget, PathPasteRefusal, Placement, Settle, Target, draft_after,
-        link_hint_text, press_goes_to_program, settle,
+        is_agent, link_hint_text, press_goes_to_program, settle,
     };
+
+    /// WHEN the shell itself became the agent (`exec claude`) THEN it is that agent, not a shell
+    /// that runs nothing.
+    #[test]
+    fn a_shell_that_became_an_agent_is_one() {
+        let is = |args: &[&str]| is_agent(&args.iter().map(|&a| a.into()).collect::<Vec<_>>());
+        let codex = "/usr/lib/node_modules/@openai/codex/bin/codex.js";
+        let agents: [&[&str]; 3] = [&["claude", "--resume", "x"], &["node", codex], &["opencode"]];
+        assert!(agents.into_iter().all(is));
+        let shells: [&[&str]; 4] = [&[], &["-zsh"], &["/bin/bash", "-i"], &["vim", "claude"]];
+        assert!(!shells.into_iter().any(is));
+    }
 
     /// #1164: a pane whose holder's socket cannot be made (its data folder too deep for a
     /// socket's path, with no folder of the system for one) runs in the app, as before; the log

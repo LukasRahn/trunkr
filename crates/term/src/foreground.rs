@@ -23,6 +23,12 @@ pub fn foreground_args(pid: u32) -> Option<Vec<String>> {
     sys::args(leader).filter(|args| !args.is_empty())
 }
 
+/// The arguments process `pid` itself was started with, its name first: a shell's, or those of the
+/// program it became (`exec`). `None` on Windows, which has no `exec`.
+pub fn own_args(pid: u32) -> Option<Vec<String>> {
+    sys::args(pid).filter(|args| !args.is_empty())
+}
+
 /// The arguments in `text`, a NUL behind each, at most `most` of them.
 #[cfg(any(unix, test))]
 fn split_args(text: &[u8], most: usize) -> Vec<String> {
@@ -178,5 +184,20 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         let got = sys::cwd(std::process::id()).expect("own folder");
         assert_eq!(got.canonicalize().unwrap(), here.canonicalize().unwrap());
+    }
+
+    /// A shell that became another program goes by that one.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_became_a_program_has_its_arguments() {
+        let mut shell = std::process::Command::new("sh").args(["-c", "exec sleep 30"]).spawn();
+        let shell = shell.as_mut().unwrap();
+        let became = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            own_args(shell.id()).is_some_and(|args| args == ["sleep", "30"])
+        });
+        let _ = shell.kill();
+        let _ = shell.wait();
+        assert!(became);
     }
 }
