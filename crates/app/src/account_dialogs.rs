@@ -1333,7 +1333,7 @@ fn run_delete(typed: String, window: &mut Window, cx: &mut App) {
             cx.update(|window, cx| match r {
                 Ok(()) => {
                     crate::sync::forget(cx, &email);
-                    say(window, cx, Message::news("Account", "Account deleted"));
+                    say(window, cx, Message::news("Account", "Deleted"));
                 }
                 Err(code) => {
                     account::take_logout_by_hand(cx);
@@ -1866,7 +1866,7 @@ mod tests {
         assert_eq!(cx.update(|_, cx| account::state(cx).status), AuthStatus::LoggedOut);
         assert!(!vault.exists(), "the sealed copy of the account's vault goes");
         assert_eq!(std::fs::read(&config).unwrap(), settings, "the settings stay");
-        assert_eq!(said(cx).as_deref(), Some("Account deleted"));
+        assert_eq!(said(cx).as_deref(), Some("Deleted"));
         // #1087: the sign-out is the user's own, no news from the server.
         assert!(cx.update(|_, cx| account::take_logout_by_hand(cx)));
     }

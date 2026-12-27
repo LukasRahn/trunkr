@@ -2195,13 +2195,13 @@ mod tests {
         cx.update(|_, cx| assert!(view.read(cx).open.settings.is_some(), "it leads nowhere"));
     }
 
-    /// #1087: a deletion's sign-out leaves "Account deleted" standing, whether the server's answer
+    /// #1087: a deletion's sign-out leaves its message standing, whether the server's answer
     /// or the sign-out comes first; after a failed deletion the server's sign-out is a message.
     #[gpui::test]
     fn a_deleted_account_is_said_whichever_comes_first(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
         let deleted = |cx: &mut VisualTestContext| {
-            tell(&view, Message::news("Account", "Account deleted"), cx);
+            tell(&view, Message::news("Account", "Deleted"), cx);
         };
         let by_hand = |cx: &mut VisualTestContext| {
             sign_in(cx);
@@ -2211,17 +2211,17 @@ mod tests {
         by_hand(cx);
         deleted(cx);
         sign_out(cx);
-        assert_eq!(lines(&view, cx), ["Account deleted"]);
+        assert_eq!(lines(&view, cx), ["Deleted"]);
         // The sign-out, then the answer.
         by_hand(cx);
         sign_out(cx);
         deleted(cx);
-        assert_eq!(lines(&view, cx), ["Account deleted"], "told twice, or the sign-out too");
+        assert_eq!(lines(&view, cx), ["Deleted"], "told twice, or the sign-out too");
         // A failed deletion takes its mark: the server's next sign-out is a message.
         by_hand(cx);
         cx.update(|_, cx| crate::account::take_logout_by_hand(cx));
         sign_out(cx);
-        assert_eq!(lines(&view, cx), ["Account deleted", super::super::SIGNED_OUT]);
+        assert_eq!(lines(&view, cx), ["Deleted", super::super::SIGNED_OUT]);
     }
 
     /// From a view that is not the workspace, after its own update: three at most, the newest last;
