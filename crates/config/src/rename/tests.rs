@@ -264,6 +264,33 @@ fn an_account_in_use_joins_at_a_later_start() {
     assert_eq!(fs::read_to_string(work(&user.places.home)).unwrap(), "a login");
 }
 
+/// A start whose old data folder stays works in the new folder in the home already, and makes a
+/// folder there for each account it finds none of. The next one brings the logins over all the same.
+#[test]
+fn a_folder_made_anew_does_not_keep_a_login_behind() {
+    let user = User::with_older_install();
+    user.with_new_accounts();
+    let (new, old) = (user.places.home.join(PROFILES), user.places.old_home.join(PROFILES));
+    // On macOS the login is in the keychain.
+    let noted = r#"{"oauthAccount": {"emailAddress": "ann@example.com"}}"#;
+    put(&old.join("mac/.claude.json"), noted);
+    let run = settle(&user.places, false, &|dir| dir == user.places.old_data, &mut |_| {}).unwrap();
+    assert_eq!((run.data_dir, run.old_home), (user.places.old_data.clone(), false));
+    drop(run.instance);
+    for id in ["work", "mac", "both"] {
+        put(&new.join(id).join("settings.json"), "{}");
+    }
+    assert_eq!(user.start().data_dir, user.places.data);
+    let text = |file: &str| fs::read_to_string(new.join(file)).unwrap_or_default();
+    assert_eq!(text("work/.credentials.json"), "a login");
+    assert_eq!(text("mac/.claude.json"), noted);
+    assert_eq!(text("both/.credentials.json"), "the newer login");
+    assert!(!old.join("work").exists() && !old.join("mac").exists());
+    // What was in the way is still there, beside them.
+    let made = files(&new).into_keys().filter(|name| name.contains(".aside-")).count();
+    assert_eq!(made, 2);
+}
+
 /// An accounts folder that cannot be listed is not taken for an empty one: nothing moves on without
 /// it, and the next start brings its accounts over.
 #[cfg(windows)]

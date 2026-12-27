@@ -358,6 +358,12 @@ fn join_homes(places: &Places, said: &mut dyn FnMut(String)) -> bool {
         };
         for entry in entries.flatten() {
             let (old, new) = (entry.path(), to.join(entry.file_name()));
+            // A start that stayed in the old data folder went on without this account and made its
+            // folder here anew: in its way, the login would stay behind for good.
+            let anew = name == PROFILES && !free(&new) && signed_in(&old) && !signed_in(&new);
+            if anew && !move_if_free(&new, &aside(&new, epoch_now_ms()), said) {
+                return false;
+            }
             if name == QUEUES {
                 move_queues(&old, &new, said);
             } else if !free(&new) {
@@ -371,6 +377,14 @@ fn join_homes(places: &Places, said: &mut dyn FnMut(String)) -> bool {
     }
     let _ = fs::remove_dir(&places.old_home);
     true
+}
+
+/// Whether account folder `dir` has a login: its file, or the account Claude Code noted, as on macOS
+/// the keychain has the login.
+fn signed_in(dir: &Path) -> bool {
+    let noted = fs::read_to_string(dir.join(".claude.json"));
+    !free(&dir.join(".credentials.json"))
+        || noted.is_ok_and(|text| text.contains("\"oauthAccount\""))
 }
 
 /// The prompt queues of the instance with the old data folder's key go to the new one's: whole, or
