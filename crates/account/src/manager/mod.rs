@@ -25,7 +25,7 @@ use crate::ticket::{TicketKey, TicketPayload, verify_ticket};
 use crate::transport::{Method, Request, Response, Transport};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use trunkr_secrets::{SafeStorage, Zeroizing};
@@ -421,6 +421,8 @@ pub struct AuthManager {
     /// The number of the last store write done: one at a time, and an older one never lands over
     /// a newer.
     disk_done: Mutex<u64>,
+    /// The server answered the last request.
+    reached: AtomicBool,
 }
 
 /// A poisoned lock still holds consistent state here (every change is a few assignments), so a
@@ -444,6 +446,7 @@ impl AuthManager {
             refresh_answered: Mutex::new(None),
             emit_lock: Mutex::new(()),
             disk_done: Mutex::new(0),
+            reached: AtomicBool::new(true),
         }
     }
 
@@ -508,6 +511,8 @@ impl AuthManager {
             if let Some(p) = &inner.profile {
                 s.username = Some(p.username.clone());
                 s.leaderboard_hidden = Some(p.leaderboard_hidden);
+            } else {
+                s.last_username = inner.stored.as_ref().and_then(|st| st.username.clone());
             }
             s.totp_enabled = inner.totp_enabled;
             s.email_confirmed = inner.email_confirmed;
@@ -641,13 +646,25 @@ impl AuthManager {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Response {
-        self.opts.transport.send(&Request {
+        self.send(&Request {
             method,
             url: format!("{}{path}", self.opts.api_url),
             token: token.map(|t| Zeroizing::new(t.to_string())),
             body,
             timeout: None,
         })
+    }
+
+    /// The one way out; what is in front of a server that is down answers with a 5xx.
+    fn send(&self, request: &Request) -> Response {
+        let r = self.opts.transport.send(request);
+        self.reached.store(r.status != 0 && r.status < 500, Ordering::SeqCst);
+        r
+    }
+
+    /// The server answered the last request, whichever it was (or none went out yet).
+    pub fn reached(&self) -> bool {
+        self.reached.load(Ordering::SeqCst)
     }
 
     /// [`Self::request`] with the session's `token` and a `timeout` of its own.
@@ -659,7 +676,7 @@ impl AuthManager {
         body: Option<Value>,
         timeout: Duration,
     ) -> Response {
-        self.opts.transport.send(&Request {
+        self.send(&Request {
             method,
             url: format!("{}{path}", self.opts.api_url),
             token: Some(Zeroizing::new(token.to_string())),
@@ -726,10 +743,19 @@ impl AuthManager {
         } else {
             inner.stored.as_ref().and_then(|s| s.provider.clone())
         };
+        // The name as last heard; an answer without one keeps this account's.
+        let username = match &inner.profile {
+            Some(p) => p.username.clone(),
+            None => {
+                let held = inner.stored.as_ref().filter(|s| s.email == success.email);
+                held.and_then(|s| s.username.clone())
+            }
+        };
         // The server answered: the next refresh is the usual beat again.
         inner.misses = 0;
         inner.stored = Some(StoredAuth {
             provider,
+            username,
             email: success.email,
             session_token: success.token,
             ticket: success.ticket,
@@ -1145,7 +1171,7 @@ impl AuthManager {
                 Err(Code::Unauthorized)
             }
             200 => {
-                {
+                let write = {
                     let mut inner = lock(&self.inner);
                     if !inner.holds(&token) {
                         return Ok(());
@@ -1159,7 +1185,16 @@ impl AuthManager {
                         leaderboard_hidden: hidden
                             .unwrap_or_else(|| old.is_some_and(|p| p.leaderboard_hidden)),
                     });
-                }
+                    let renamed = match (username, inner.stored.as_mut()) {
+                        (Some(name), Some(stored)) => {
+                            stored.username = Some(name.to_string());
+                            inner.persist.then(|| inner.stored.clone()).flatten()
+                        }
+                        _ => None,
+                    };
+                    renamed.map(|auth| inner.disk(DiskOp::Save { auth, clear_on_fail: false }))
+                };
+                self.write(write);
                 self.emit();
                 Ok(())
             }

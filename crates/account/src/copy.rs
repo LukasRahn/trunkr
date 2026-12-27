@@ -227,7 +227,8 @@ pub fn button_model(
             premium: None,
         };
     }
-    let username = auth.username.clone().flatten().filter(|u| !u.is_empty());
+    let username = auth.username.clone().unwrap_or_else(|| auth.last_username.clone());
+    let username = username.filter(|u| !u.is_empty());
     let email = auth.email.clone().filter(|e| !e.is_empty());
     let name = username.or(email).unwrap_or_else(|| "Account".into());
     let initial = Some(name.chars().next().map_or("A".into(), |c| c.to_uppercase().collect()));
@@ -250,12 +251,13 @@ pub fn button_model(
     ButtonModel { initial, name, sub, hint: None, premium }
 }
 
-/// Whether the server answers for this sign-in, as the account's row says it.
-pub fn status_line(auth: &AuthState) -> &'static str {
+/// Whether the server answers for this sign-in, as the account's row says it, and what that means.
+/// `reached`: the server answered the last request.
+pub fn status_line(auth: &AuthState, reached: bool) -> (&'static str, &'static str) {
     match auth.status {
-        AuthStatus::LoggedIn => "Online: sign-in verified",
-        AuthStatus::Offline => "Offline: server not reached",
-        AuthStatus::LoggedOut => "Signed out",
+        AuthStatus::LoggedIn if reached => ("Online", "Online: sign-in verified"),
+        AuthStatus::LoggedIn | AuthStatus::Offline => ("Offline", "Offline: server not reached"),
+        AuthStatus::LoggedOut => ("Signed out", "Signed out"),
     }
 }
 
@@ -1007,8 +1009,11 @@ mod tests {
             (m.initial.as_deref(), m.name.as_str(), m.sub.as_str()),
             (Some("É"), "émile", "Sync off")
         );
-        let m = button_model(&signed_in(Some(None), Some("a@b.de")), None);
-        assert_eq!(m.name, "a@b.de");
+        let mut m = signed_in(Some(None), Some("a@b.de"));
+        m.last_username = Some("old".into());
+        assert_eq!(button_model(&m, None).name, "a@b.de", "the server says there is none");
+        m.username = None;
+        assert_eq!(button_model(&m, None).name, "old", "the server has not said yet");
         let m = button_model(&signed_in(None, None), Some(SyncShown::Synced(Some(5))));
         assert_eq!((m.name.as_str(), m.sub.as_str()), ("Account", "Synced · 14:02"));
         assert_eq!(m.hint, None);
@@ -1034,10 +1039,12 @@ mod tests {
     #[test]
     fn status_line_by_state() {
         let mut a = signed_in(None, None);
-        assert_eq!(status_line(&a), "Online: sign-in verified");
+        let offline = ("Offline", "Offline: server not reached");
+        assert_eq!(status_line(&a, true), ("Online", "Online: sign-in verified"));
+        assert_eq!(status_line(&a, false), offline, "the server just did not answer");
         a.status = AuthStatus::Offline;
-        assert_eq!(status_line(&a), "Offline: server not reached");
-        assert_eq!(status_line(&AuthState::logged_out()), "Signed out");
+        assert_eq!(status_line(&a, true), offline);
+        assert_eq!(status_line(&AuthState::logged_out(), true).0, "Signed out");
     }
 
     /// #547: a server in trouble is neither the user's connection nor a refused request.

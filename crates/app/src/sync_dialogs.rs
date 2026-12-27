@@ -563,10 +563,11 @@ fn run_reset(
     .detach();
 }
 
-/// Sync now, which is also the retry after a round that did not land.
+/// Sync now, which is also the retry after a round that did not land. While the account is offline
+/// that one is asked first: once the server answers, a round starts by itself.
 pub fn sync_now(_: &mut Window, cx: &mut App) {
     if !signed_in(cx) {
-        return;
+        return account::refresh(cx, |m| m.refresh_now());
     }
     let Some(flow) = begin(cx) else { return };
     doing(cx, Some("Syncing\u{2026}"));

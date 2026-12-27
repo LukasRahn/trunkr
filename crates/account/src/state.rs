@@ -31,6 +31,9 @@ pub struct AuthState {
     /// The leaderboard name, three ways: `None` = unknown (an offline start, an older server; never
     /// prompt then), `Some(None)` = none chosen yet (the prompt is due), `Some(Some(_))` = chosen.
     pub username: Option<Option<String>>,
+    /// The leaderboard name this device last heard, while `username` is unknown: it only shows who
+    /// is signed in.
+    pub last_username: Option<String>,
     pub leaderboard_hidden: Option<bool>,
     /// Two-factor: `None` = unknown (offline, an older server). Show unknown as unavailable,
     /// never as off.
@@ -86,6 +89,7 @@ impl AuthState {
             email: None,
             is_admin: false,
             username: None,
+            last_username: None,
             leaderboard_hidden: None,
             totp_enabled: None,
             premium: None,
