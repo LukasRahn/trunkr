@@ -67,6 +67,8 @@ fn a_repository_is_made_in_a_plain_folder_and_only_there() {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("shop");
     fs::create_dir(&folder).unwrap();
+    // On a Mac the temporary folder is behind a link.
+    let folder = real(&folder);
     let git = service(&[]);
     assert_eq!(git.init(path(&folder)), Ok(()));
     let root = git.resolve_root(path(&folder)).unwrap();
