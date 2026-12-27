@@ -17,6 +17,9 @@
 //! in the catalog ([`TitleRule`]) and is read only in a pane that was started with that agent
 //! ([`rule_status`]): the characters are common ones, and another program's title says nothing.
 //!
+//! Codex takes its title away as it quits ([`CodexTitles`]): from a server in tmux, which hands on no
+//! report of its status, that is the only word of its end.
+//!
 //! Claude Code writes what it works on into its title ([`claude_topic`]). From a server, where nobody
 //! reads its records, that is the only word of it; here it says when to read them ([`may_say_topic`]).
 
@@ -55,6 +58,53 @@ pub fn claude_topic(title: &str) -> Option<&str> {
 pub fn may_say_topic(title: &str) -> bool {
     let words = unmarked(title);
     !words.is_empty() && !words.eq_ignore_ascii_case("Claude Code")
+}
+
+/// The titles of a terminal, for the end of a Codex in it.
+#[derive(Default)]
+pub struct CodexTitles {
+    /// The words it shows now.
+    now: String,
+    /// They are Codex's: it had a turn under them.
+    spun: bool,
+}
+
+/// How a title says that Codex ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexLeft {
+    /// Codex took its title away, as it does at its quit.
+    Itself,
+    /// The shell's title stands there again.
+    ForTheShell,
+}
+
+impl CodexTitles {
+    /// The title is `title` now: whether a Codex in the terminal ended with that. In doubt it did
+    /// not, as the key that breaks a line in its prompt would send the message then.
+    // shortcut: a Codex that had no turn is not seen to end where the shell puts its own title in
+    // the place of Codex's at once; ask the server what runs there if that is missed.
+    pub fn next(&mut self, title: Option<&str>) -> Option<CodexLeft> {
+        let title = title.unwrap_or_default();
+        let words = unmarked(title);
+        if spinner_title(title) {
+            self.spun = true;
+            self.now = words.to_owned();
+            return None;
+        }
+        if words == self.now {
+            return None;
+        }
+        // Codex's has parts ("renaming... | proj"), and one of them stays when another changes.
+        let its = self.now.split(" | ").any(|part| words.split(" | ").any(|new| new == part));
+        let left = match (words.is_empty(), self.spun && !its) {
+            (true, _) => Some(CodexLeft::Itself),
+            (false, true) => Some(CodexLeft::ForTheShell),
+            (false, false) => None,
+        };
+        self.spun &= left.is_none();
+        self.now = words.to_owned();
+        left
+    }
 }
 
 /// The pane's new status after its title became `title` (`None`: no title), with `current` the
@@ -117,12 +167,48 @@ fn status(status: Status, key: Key, label: &str) -> PulseInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{claude_topic, may_say_topic, rule_status, spinner_title, title_status};
+    use super::{
+        CodexLeft, CodexTitles, claude_topic, may_say_topic, rule_status, spinner_title,
+        title_status,
+    };
     use crate::{Agent, Key, PulseInfo, Status};
     use trunkr_core::agents::{StateFrom, TitleRule, find};
 
     fn claude(status: Status, key: Key) -> PulseInfo {
         PulseInfo { status, key: Some(key), ..PulseInfo::default() }
+    }
+
+    /// WHEN Codex quits THEN its title says so, emptied (measured on 0.166.0) or with the shell's
+    /// back in its place (tmux hands on the last of several); WHEN it only shows something else THEN
+    /// not.
+    #[test]
+    fn codexs_title_tells_of_its_end() {
+        let ends = |titles: &[&str]| {
+            let mut all = CodexTitles::default();
+            let said: Vec<_> = titles.iter().map(|title| all.next(Some(title))).collect();
+            let (last, before) = said.split_last().unwrap();
+            assert!(before.iter().all(Option::is_none), "{titles:?}: {said:?}");
+            *last
+        };
+        let (itself, shell) = (Some(CodexLeft::Itself), Some(CodexLeft::ForTheShell));
+        assert_eq!(ends(&["me@nas: ~/proj", "proj", "\u{2839} proj", "proj", ""]), itself);
+        assert_eq!(ends(&["proj", ""]), itself, "no turn, no title of the shell's");
+        assert_eq!(ends(&["\u{2839} proj", "proj", "me@nas: ~/proj"]), shell);
+        for goes_on in [
+            &["nas", "me@nas: ~/proj", "ls", "me@nas: ~/proj", "proj"][..],
+            &["\u{2839} proj", "proj", "\u{2819} proj", "\u{2819} renaming... | proj"],
+            &["\u{2839} proj", "proj", "Fix login | proj"],
+            &["proj", "Fix login | proj", "proj"],
+            &["", "proj"],
+        ] {
+            assert_eq!(ends(goes_on), None, "{goes_on:?}");
+        }
+        // The next one there is told of too.
+        let mut twice = CodexTitles::default();
+        for _ in 0..2 {
+            let said = ["proj", "\u{2839} proj", "proj", "sh"].map(|title| twice.next(Some(title)));
+            assert_eq!(said, [None, None, None, shell]);
+        }
     }
 
     /// The titles measured on Codex CLI 0.155.1.

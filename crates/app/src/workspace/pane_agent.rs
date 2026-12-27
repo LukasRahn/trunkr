@@ -503,6 +503,60 @@ mod tests {
         assert_eq!(waits, (true, None));
     }
 
+    /// WHEN the Codex of a pane on a server ends THEN the pane is a shell's again, and Shift+Enter is
+    /// Enter there: at Codex's own word, and where tmux keeps that back at its title's.
+    #[gpui::test]
+    fn a_codex_that_ended_on_a_server_leaves_no_mark(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::tearoff::tests::setup(cx);
+        let config = serde_json::json!({"settings": {"pulse": {"enabled": true}}});
+        let config = serde_json::from_value(config).unwrap();
+        cx.update(|_, cx| cx.set_global(crate::pulse::PulseSettings::from_config(&config)));
+        let launch = PaneLaunch {
+            ssh: Some(serde_json::json!({"profileId": "nas"})),
+            ssh_folder: Some("/srv/shop".into()),
+            start_command: Some("codex".into()),
+            ..PaneLaunch::default()
+        };
+        // What came of the pane once it heard each report and title in turn.
+        let after = |hears: &[(&str, &str)], cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let (mut shell, runs) = crate::pane::Shell::silent("");
+                    std::mem::forget(runs);
+                    shell.ssh_label = Some("nas".into());
+                    ws.new_pane(1, shell, launch.clone(), window, cx);
+                    ws.activate(1, window, cx);
+                });
+            });
+            for (report, title) in hears {
+                cx.update(|_, cx| {
+                    let pane = view.read(cx).panes[&1].view.clone();
+                    pane.update(cx, |pane, cx| pane.hear(report, title, cx));
+                });
+                cx.run_until_parked();
+            }
+            cx.simulate_keystrokes("shift-enter");
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let agent = ws.agent_of(1, cx).map(|def| def.id);
+                (agent, ws.pane_state(1, cx), ws.panes[&1].view.read(cx).take_sent())
+            })
+        };
+        let codex = Some("codex");
+        let shell = |state| (None, state, "\r".to_owned());
+        assert_eq!(after(&[], cx), (codex, None, "\x1b\r".into()), "it starts");
+        let direct = [("state=idle:app=codex", "shop"), ("state=clear", "shop")];
+        assert_eq!(after(&direct, cx), shell(None));
+        // Under tmux: nothing but titles.
+        let turn = [("", "shop"), ("", "\u{2819} shop"), ("", "shop")];
+        assert_eq!(after(&turn, cx), (codex, None, "\x1b\r".into()), "at rest");
+        assert_eq!(after(&[turn[0], ("", "")], cx), shell(None), "no turn");
+        let quit = [&turn[..], &[("", "")]].concat();
+        assert_eq!(after(&quit, cx), shell(None));
+        let back = [&turn[..], &[("", "me@nas: /srv/shop")]].concat();
+        assert_eq!(after(&back, cx), shell(None), "the shell's title came at once");
+    }
+
     /// Ends what process `shell` started, as Task Manager or a crash does.
     fn end_what_runs_in(shell: u32) {
         let mut end =

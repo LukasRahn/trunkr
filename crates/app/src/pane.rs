@@ -41,7 +41,8 @@ use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::title::{
-    claude_topic, may_say_topic, rule_status, spinner_title, title_status, unmarked,
+    CodexLeft, CodexTitles, claude_topic, may_say_topic, rule_status, spinner_title, title_status,
+    unmarked,
 };
 use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
@@ -403,6 +404,8 @@ pub enum PaneEvent {
     Zoom(ZoomIntent),
     /// Its shell has exited.
     Exited,
+    /// The Codex in it, on a server, is gone: its title says so.
+    AgentLeft,
     /// Its shell printed something for the first time.
     FirstOutput,
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
@@ -729,6 +732,10 @@ pub struct TerminalView {
     pulse: Option<PulseInfo>,
     /// The title the program set, as last read for its status.
     title: Option<String>,
+    /// What its titles say of a Codex's end.
+    codex_titles: CodexTitles,
+    /// What runs in here is on a server.
+    on_server: bool,
     /// The agent said that it quits, and nothing since ([`Self::took_leave`]).
     leaves: bool,
     /// The process that a test takes for its program's.
@@ -870,6 +877,7 @@ impl TerminalView {
         };
         let cell = cell_size(font_size, window.text_system());
 
+        let on_server = shell.ssh_label.is_some();
         let Shell { terminal, program, woken, lines, started, on_holder, attached, .. } = shell;
         let on_a_holder = on_holder.is_some();
         // `settings.scrollback`; the repair on load keeps it to the choices Settings has.
@@ -951,6 +959,8 @@ impl TerminalView {
             scroll_rest: 0.0,
             pulse: None,
             title: None,
+            codex_titles: CodexTitles::default(),
+            on_server,
             leaves: false,
             #[cfg(test)]
             pretended_pid: None,
@@ -1674,10 +1684,18 @@ impl TerminalView {
     /// Codex's, or that of the agent the pane was started with. After the Pulse lines of the same
     /// output: an agent that reports itself wins.
     fn take_title(&mut self, cx: &mut Context<Self>) {
-        if !crate::pulse::enabled(cx) {
-            return;
+        let title = self.terminal.title();
+        let left = self.codex_titles.next(title.as_deref());
+        let left = left.filter(|_| self.agent() == Some(Agent::Codex.name()));
+        if crate::pulse::enabled(cx) {
+            self.titled(title, cx);
         }
-        self.titled(self.terminal.title(), cx);
+        match left {
+            // Nobody sees the processes there, and tmux keeps Codex's own word of its end.
+            Some(_) if self.on_server => cx.emit(PaneEvent::AgentLeft),
+            Some(CodexLeft::Itself) => self.leaves = true,
+            Some(CodexLeft::ForTheShell) | None => {}
+        }
     }
 
     pub(crate) fn titled(&mut self, title: Option<String>, cx: &mut Context<Self>) {
