@@ -78,6 +78,18 @@ fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
 
+/// What the row of the file `name` begins with, by its kind where there is an icon for that.
+fn file_icon(name: &str) -> &'static [u8] {
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
+    match kind.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" | "avif") => {
+            icons::IMAGE
+        }
+        Some("md" | "markdown" | "txt" | "rst") => icons::NOTE,
+        _ => icons::FILE,
+    }
+}
+
 /// The Files key of a project's or a checkout's folder: of one on a server its
 /// [`ServerPlace::text`], else its [`pane_folder_key`].
 pub fn folder_key(folder: &str) -> Option<String> {
@@ -1451,6 +1463,8 @@ impl FilesPanel {
             let glyph = if expanded { icons::CHEVRON } else { icons::RIGHT };
             icons::icon(glyph, FOLD).flex_none().text_color(hsla(t.text_faint))
         });
+        let glyph = if dir { icons::FOLDER } else { file_icon(name) };
+        let glyph = icons::icon(glyph, tokens::ICON).flex_none().text_color(hsla(t.text_faint));
         div()
             .id(("files-row", ix))
             .relative()
@@ -1470,6 +1484,7 @@ impl FilesPanel {
             .when(active, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
             .children(chevron)
+            .child(glyph)
             .child(cut_text(("files-row-name", ix), visible_name(name)))
             .children(ring)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
