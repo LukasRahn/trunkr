@@ -549,8 +549,7 @@ impl AddDialog {
             .gap(px(tokens::SPACE_SM))
             .pt(px(14.0))
             .pb(px(11.0))
-            // With the widest font a Linux may have, "Folder on this computer" just fits.
-            .px(px(2.0))
+            .px(px(tokens::SPACE_XS))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .border_1()
             .bg(hsla(fill))
