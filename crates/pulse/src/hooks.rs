@@ -363,13 +363,13 @@ pub fn unregister(dir: &Path) -> io::Result<()> {
     update(dir, |settings| remove_marked(&remove(settings), OLD_MARKER))
 }
 
-/// Takes the former app's hook, and no other, out of the settings.json of `claude_dir` and of every
-/// login profile of `profiles`: only where that app is gone, as its hook then only costs a start of
-/// Node.js at every event. The hook's file stays: a Claude Code that has been running since still
-/// calls it. Best effort, as [`refresh`].
-pub fn retire_former(claude_dir: &Path, profiles: &[PathBuf]) {
-    for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
-        let _ = update(dir, |settings| remove_marked(settings, OLD_MARKER));
+/// Takes the former app's hook, and no other, out of the settings.json of each of `dirs`, Claude
+/// Code's folder or a login profile: only where that app has no use of it any more, as its hook then
+/// only costs a start of Node.js at every event. The hook's file stays: a Claude Code that has been
+/// running since still calls it. Best effort, as [`refresh`].
+pub fn retire_former(dirs: impl IntoIterator<Item = impl AsRef<Path>>) {
+    for dir in dirs {
+        let _ = update(dir.as_ref(), |settings| remove_marked(settings, OLD_MARKER));
     }
 }
 
@@ -783,7 +783,7 @@ mod tests {
         fs::write(&former_hook, "theirs").unwrap();
         let accounts = std::slice::from_ref(&account);
         refresh(&claude, accounts).unwrap();
-        retire_former(&claude, accounts);
+        retire_former([&claude, &account]);
         for folder in [&claude, &account] {
             let settings = read_settings(folder).unwrap();
             assert!(!Value::Object(settings.clone()).to_string().contains(OLD_MARKER));
@@ -794,7 +794,7 @@ mod tests {
         assert!(former_hook.is_file());
         let compact = serde_json::to_string(&read_settings(&claude).unwrap()).unwrap();
         fs::write(settings_file(&claude), &compact).unwrap();
-        retire_former(&claude, accounts);
+        retire_former([&claude, &account]);
         assert_eq!(fs::read_to_string(settings_file(&claude)).unwrap(), compact);
     }
 

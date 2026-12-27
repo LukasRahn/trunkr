@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde_json::Value;
 use trunkr_askpass::service::{HELPER, app_helper};
-use trunkr_config::paths::{config_dir, home_dir, local_data_dir, replaced_home, trunkr_home};
+use trunkr_config::atomic::sweep_orphan_tmps;
+use trunkr_config::paths::{
+    config_dir, home_dir, home_name, local_data_dir, replaced_home, trunkr_home,
+};
 use trunkr_config::repair::Config;
 use trunkr_core::names;
 use trunkr_pulse::accounts::{exclude_home_instructions, profile_dir};
@@ -76,14 +79,17 @@ pub fn enabled(cx: &gpui::App) -> bool {
 /// What the login accounts' folders need, at the start and when an account comes (Settings, a
 /// sync), on a thread of its own: `~/.claude`'s instructions kept out of them, and under an enabled
 /// Pulse the hook and its registration in them and in Claude Code's folder. The former app's
-/// registration goes out of all of them once that app is gone. Best effort; nothing here may hold
-/// up or stop the start.
+/// registration goes out of the accounts' folders once those are this app's, and out of Claude
+/// Code's own once that app is gone. Best effort; nothing here may hold up or stop the start.
 pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
     let pulse = PulseSettings::from_config(config).enabled();
     let ((main, profiles), home) = claude_dirs(config).zip(home_dir())?;
+    // The folder with the former name is still in use where it could not move: that app's too.
+    let theirs = home_name() == names::OLD_HOME_DIR;
     let spawned = std::thread::Builder::new().name("account-folders".into()).spawn(move || {
         let _one = HOOK.lock().unwrap_or_else(|e| e.into_inner());
-        heal(pulse, former_app_here(), &main, &profiles, &home);
+        let former = former_app_here().then_some(Former { accounts: theirs });
+        heal(pulse, former, &main, &profiles, &home);
         #[cfg(unix)]
         {
             tighten(&profiles);
@@ -97,10 +103,19 @@ pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
         .ok()
 }
 
-fn heal(pulse: bool, former_here: bool, main: &Path, profiles: &[PathBuf], home: &Path) {
+/// The app under its former name, still in use beside this one.
+#[derive(Clone, Copy)]
+struct Former {
+    /// The accounts' folders are its own as well: they did not move yet.
+    accounts: bool,
+}
+
+fn heal(pulse: bool, former: Option<Former>, main: &Path, profiles: &[PathBuf], home: &Path) {
     // First, as an agent may start in one of them any moment: the hook's program is tried out below,
     // which a virus scanner can make long.
     for dir in profiles {
+        // What a start that ended in the middle of a write left there.
+        sweep_orphan_tmps(&dir.join("settings.json"));
         if let Err(e) = exclude_home_instructions(dir, main, home) {
             log::warn!("pulse: ~/.claude's instructions reach an account: {e}");
         }
@@ -108,15 +123,19 @@ fn heal(pulse: bool, former_here: bool, main: &Path, profiles: &[PathBuf], home:
     if pulse && let Err(e) = place(|program| hooks::refresh(main, profiles, program)) {
         log::warn!("pulse: the hook was not registered: {e}");
     }
-    if !former_here {
-        hooks::retire_former(main, profiles);
+    if former.is_none_or(|former| !former.accounts) {
+        hooks::retire_former(profiles);
+    }
+    if former.is_none() {
+        hooks::retire_former([main]);
     }
 }
 
 /// Whether the app under its former name is still in use beside this one, so its hook has to stay
-/// registered: its data folder is there (a start of it makes one), or its program where its
-/// installer puts it. What cannot be looked at counts as there.
-fn former_app_here() -> bool {
+/// registered in Claude Code's folder, and its updater's folder where it is: its data folder is
+/// there (a start of it makes one), or its program where its installer puts it. What cannot be
+/// looked at counts as there.
+pub fn former_app_here() -> bool {
     let program = |dir: PathBuf| match () {
         () if cfg!(windows) => dir.join(names::OLD_APP).join(format!("{}.exe", names::OLD_APP)),
         () if cfg!(target_os = "macos") => dir.join(format!("{}.app", names::OLD_APP)),
@@ -248,7 +267,9 @@ pub(crate) fn memory_profiles(config: &Config) -> Vec<trunkr_pulse::memory::Prof
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, LATEST, Ordering, PulseSettings, heal, hook_fails, place, run_click};
+    use super::{
+        Failure, Former, LATEST, Ordering, PulseSettings, heal, hook_fails, place, run_click,
+    };
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
     use trunkr_config::repair::Config;
@@ -268,7 +289,8 @@ mod tests {
         let excludes = || read_settings(&account).unwrap()["claudeMdExcludes"].clone();
         let hooked = || read_settings(&account).unwrap().get("hooks").is_some();
 
-        heal(false, true, &main, std::slice::from_ref(&account), home);
+        let former = Some(Former { accounts: true });
+        heal(false, former, &main, std::slice::from_ref(&account), home);
         assert_eq!(excludes(), json!(home_excludes(home, cfg!(windows))));
         assert!(!hooked(), "Pulse is off");
         assert!(!main.join(MARKER).exists());
@@ -276,15 +298,17 @@ mod tests {
         let refused = || std::io::Error::other("refused");
         assert!(place(|_| Err(Failure::Program(refused()))).is_ok() && hook_fails());
         assert!(place(|_| Err(Failure::Settings(refused()))).is_err() && !hook_fails());
-        heal(true, true, &main, std::slice::from_ref(&account), home);
+        heal(true, former, &main, std::slice::from_ref(&account), home);
         assert!(hooked());
         assert!(hook_path(&main).is_file());
         assert!(!hook_fails(), "the helper of this build runs as the hook");
         assert_eq!(excludes(), json!(home_excludes(home, cfg!(windows))));
     }
 
-    /// Beside the former app its hook stays registered next to ours, start after start; once that
-    /// app is gone the next start takes it out, with Pulse off too, and leaves its file.
+    /// WHEN the former app is still here THEN its hook stays registered next to ours in Claude
+    /// Code's folder, start after start; an account's folder loses it as soon as it is ours, as that
+    /// app never looks there again and nobody would take it out after it went. Once that app is
+    /// gone the next start takes it out of both, with Pulse off too, and leaves its file.
     #[test]
     fn the_former_apps_hook_goes_with_that_app() {
         let dir = tempfile::tempdir().unwrap();
@@ -303,13 +327,36 @@ mod tests {
             [&main, &account]
                 .map(|dir| read_settings(dir).unwrap()["hooks"].to_string().contains(marker))
         };
+        // The folders did not move yet: the former app works in both.
         for _ in 0..2 {
-            heal(true, true, &main, accounts, Path::new("/h"));
+            heal(true, Some(Former { accounts: true }), &main, accounts, Path::new("/h"));
             assert_eq!((registered(MARKER), registered(OLD_MARKER)), ([true; 2], [true; 2]));
         }
-        heal(true, false, &main, accounts, Path::new("/h"));
+        for _ in 0..2 {
+            heal(true, Some(Former { accounts: false }), &main, accounts, Path::new("/h"));
+            assert_eq!((registered(MARKER), registered(OLD_MARKER)), ([true; 2], [true, false]));
+        }
+        heal(false, None, &main, accounts, Path::new("/h"));
         assert_eq!((registered(MARKER), registered(OLD_MARKER)), ([true; 2], [false; 2]));
         assert!(main.join(OLD_MARKER).join("hook.cjs").exists());
+    }
+
+    /// WHEN a start ended while it wrote an account's settings THEN the next one takes the half-made
+    /// file away, which nothing else would, and leaves every other file there.
+    #[test]
+    fn what_a_killed_write_left_in_an_account_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, account) = (dir.path().join("main"), dir.path().join("account"));
+        std::fs::create_dir(&account).unwrap();
+        let mine = std::process::id();
+        for name in [&format!("settings.json.{mine}.1.tmp"), "settings.json.mine.tmp"] {
+            std::fs::write(account.join(name), "{").unwrap();
+        }
+        heal(false, None, &main, std::slice::from_ref(&account), Path::new("/h"));
+        let left = std::fs::read_dir(&account).unwrap().flatten();
+        let mut left: Vec<_> = left.map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["settings.json", "settings.json.mine.tmp"]);
     }
 
     /// #510: the app's folder in the home folder, made wider, is narrowed at the start; a missing
