@@ -22,7 +22,7 @@ use trunkr_pulse::display;
 use trunkr_pulse::queue;
 use trunkr_pulse::state::{self, AgentState, shown_state, state_line};
 use trunkr_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
-use trunkr_pulse::{Agent, Channel, PulseInfo, notify_channel};
+use trunkr_pulse::{Agent, Channel, Key, PulseInfo, notify_channel};
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{MarkShape, Tip, mono_ms};
 
@@ -343,6 +343,9 @@ impl Workspace {
         let told = state.filter(|_| first).and_then(|s| pane.view.read(cx).since(s));
         // It says again what it was when the app was closed: no news, and as seen as it was then.
         let left = pane.pulse.left.take();
+        // That its session is over says not that it got done: [`Self::say_kept_running`] does.
+        let over = info.is_some_and(|info| info.key == Some(Key::Idle));
+        pane.pulse.left = left.filter(|left| over && left.state == AgentState::Working);
         let still = left.filter(|left| first && left.is_still(state, told));
         let at = told.or(still.map(|left| left.since));
         let held = at.map_or(0, |at| epoch_now_ms().saturating_sub(at)) as i64;
@@ -418,15 +421,22 @@ impl Workspace {
         .detach();
     }
 
-    /// Of the agents that `worked` when the app was closed, one that said nothing since is at rest:
-    /// it got done meanwhile, and has its mark for that once. The others went on.
+    /// Of the agents that `worked` when the app was closed, one that said nothing since, or only that
+    /// its session is over, is at rest: it got done meanwhile, and has its mark for that once. The
+    /// others went on.
     fn say_kept_running(&mut self, worked: &[PaneId], cx: &mut Context<Self>) {
         for id in worked {
             let Some(pane) = self.panes.get(id).filter(|p| p.pulse.left.is_some()) else {
                 continue;
             };
             let agent = pane.agent.remembered.as_ref().map_or(Agent::Program, |talk| talk.agent);
-            pane.view.update(cx, |view, cx| view.set_status(PulseInfo::done(agent), cx));
+            let over = pane.pulse.last.is_some();
+            pane.view.update(cx, |view, cx| {
+                view.set_status(PulseInfo::done(agent), cx);
+                if over {
+                    view.agent_ended(cx);
+                }
+            });
         }
         let works = |id: &&PaneId| {
             self.panes
@@ -1318,6 +1328,37 @@ pub(super) mod tests {
             assert_eq!(ws.panes[&2].pulse.left, None, "the next start would tell it again");
         });
         assert_eq!(said(&[1, 2, 3], &[1, 2, 3], cx), ["3 agents kept running"]);
+    }
+
+    /// WHEN an agent that worked at the quit got done and ended while the app was closed (`claude -p`)
+    /// THEN it has its mark for that once the terminals are back, though all they say is that its
+    /// session is over.
+    #[gpui::test]
+    fn an_agent_that_got_done_and_ended_meanwhile_is_news(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 2);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let since = epoch_now_ms();
+                let left = LeftState { state: AgentState::Working, since, seen: false };
+                ws.panes.get_mut(&2).unwrap().pulse.left = Some(left);
+                ws.tell_kept_running(window, cx);
+            })
+        });
+        let pane = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
+        let clear = trunkr_pulse::program::cleared();
+        cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(clear, cx)));
+        cx.executor().advance_clock(BACK_IN);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(
+                ws.pane_state(2, cx),
+                Some(AgentState::Done),
+                "nobody hears that it got done"
+            );
+            assert_eq!(ws.panes[&2].pulse.left, None, "the next start would tell it again");
+            assert!(!ws.ran_agent(2, cx), "the pane is a shell's again");
+        });
     }
 
     /// #753: the jump key gives the keys to the agent that has waited longest, then to the next
