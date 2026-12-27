@@ -224,7 +224,7 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
     let cancel = Choice::new("Cancel", ChoiceKind::Normal, false);
     let title = format!("{NAME} \u{b7} {}", visible_name(&name));
     let mut opts = DialogOptions::new(title, vec![cancel, save]);
-    opts.body = Some("Agents read this first when they start here".into());
+    opts.body = Some("What agents should know when they start here".into());
     opts.content = Some(form.clone().into());
     opts.close_button = true;
     opts.focus = 1;
