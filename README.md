@@ -88,28 +88,30 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 <details>
 <summary>Keys</summary>
 
-| Key | Action |
-|---|---|
-| Ctrl+K | Search projects, agents and actions |
-| Ctrl+T / Ctrl+W | New tab / close tab |
-| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | Next / previous tab |
-| Alt+S / Alt+E | Split right / down |
-| Alt+W | Close pane |
-| Ctrl+B / Ctrl+J | Show / hide the sidebar / the right sidebar |
-| Ctrl+Shift+B / Ctrl+Shift+J | Keyboard into the projects / the right sidebar |
-| Ctrl+Shift+A | Next agent that waits for you, and its question |
-| Ctrl+Shift+M | Messages |
-| Shift+Enter | New line in the prompt of Claude Code, Codex or OpenCode |
-| Alt+arrows | Move focus |
-| Alt+PgDn / Alt+PgUp | Next / previous pane |
-| Alt+Enter | Maximize / restore pane |
-| Alt+G | Even out all panes |
-| Alt+Shift+arrows | Swap pane with its neighbour |
-| select | Copy |
-| Ctrl+Shift+C / Ctrl+Shift+V, right-click | Copy / paste |
-| drag a gap between panes or beside the sidebar | Resize |
-| drag a tab | Reorder tabs |
-| wheel | Scrollback (10 000 lines) |
+| Windows, Linux | Mac | Action |
+|---|---|---|
+| Ctrl+K | Cmd+K | Search projects, agents and actions |
+| Ctrl+T / Ctrl+W | Cmd+T / Cmd+W | New tab / close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | the same | Next / previous tab |
+| Alt+S / Alt+E | Cmd+D / Shift+Cmd+D | Split right / down |
+| Alt+W | Shift+Cmd+W | Close pane |
+| Ctrl+B / Ctrl+J | Cmd+B / Cmd+J | Show / hide the sidebar / the right sidebar |
+| Ctrl+Shift+B / Ctrl+Shift+J | Shift+Cmd+B / Shift+Cmd+J | Keyboard into the projects / the right sidebar |
+| Ctrl+Shift+A | Shift+Cmd+A | Next agent that waits for you, and its question |
+| Ctrl+Shift+M | Shift+Cmd+M | Messages |
+| Shift+Enter | the same | New line in the prompt of Claude Code, Codex or OpenCode |
+| Alt+arrows | Alt+Cmd+arrows | Move focus |
+| Alt+PgDn / Alt+PgUp | Cmd+PgDn / Cmd+PgUp | Next / previous pane |
+| Alt+Enter | Cmd+Enter | Maximize / restore pane |
+| Alt+G | Cmd+G | Even out all panes |
+| Alt+Shift+arrows | Ctrl+Cmd+arrows | Swap pane with its neighbour |
+| select | the same | Copy |
+| Ctrl+Shift+C / Ctrl+Shift+V, right-click | Cmd+C / Cmd+V, right-click | Copy / paste |
+| drag a gap between panes or beside the sidebar | the same | Resize |
+| drag a tab | the same | Reorder tabs |
+| wheel | the same | Scrollback (10 000 lines) |
+
+Alt is the Option key of a Mac. Settings → Keyboard lists every shortcut, and changes it.
 
 </details>
 

@@ -49,7 +49,7 @@ use super::about::note_card;
 use super::send::AgentPane;
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
-use crate::doc_head::{DocHead, EDGE, close_tip, save_button};
+use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save, unmark};
 use crate::icons::{self, icon};
 use crate::list_keys::ListKeys;
@@ -1754,7 +1754,7 @@ impl Render for NoteDoc {
                 p.save(None, window, cx);
             }));
             buttons.push(cancel.into_any_element());
-            buttons.push(Tip::new("note-save-tip", "Save (Ctrl+S)", save).into_any_element());
+            buttons.push(Tip::new("note-save-tip", SAVE_TIP, save).into_any_element());
         } else if found {
             let edit = IconButton::svg("note-edit", IconKind::Header, icons::PENCIL)
                 .chrome(t)

@@ -56,7 +56,7 @@ impl SettingsPanel {
                 Some(note_row("With this one, swapping panes has no keys.", t))
             }
             PaneModifier::Cmd => {
-                Some(note_row("Cmd+W still closes the tab: Cmd+Shift+W closes a pane.", t))
+                Some(note_row("Cmd+W still closes the tab: Shift+Cmd+W closes a pane.", t))
             }
             PaneModifier::Alt => None,
         });
