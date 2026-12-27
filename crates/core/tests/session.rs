@@ -21,7 +21,7 @@ fn a_saved_session_comes_back_after_a_restart_and_stays_the_same() {
         Tab {
             title: "proj".into(),
             tree: json!({"type": "split", "id": "split-2", "direction": "row", "children": [
-                {"type": "leaf", "id": "pane-3", "cwd": "/home/u/proj", "color": "#ff8800"},
+                {"type": "leaf", "id": "pane-3", "cwd": "/home/u/proj", "shell": "zsh"},
                 {"type": "leaf", "id": "pane-4", "cwd": "/home/u/proj/src", "browser": {"x": 1}}
             ], "sizes": [0.25, 0.75]}),
             workspace_id: Some("w1".into()),

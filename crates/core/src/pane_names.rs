@@ -1,10 +1,7 @@
 //! Pane names: the rules for one somebody gives, the handle agents call a pane by, and the first
-//! names every new pane had before they came from the work. Plus the session colours of the pane
-//! header menu.
+//! names every new pane had before they came from the work.
 
 use serde_json::{Value, json};
-
-use crate::chrome::Rgba;
 
 /// What a new pane was called until names came from the work: a layout saved then still has them.
 const FIRST_NAMES: [&str; 64] = [
@@ -171,36 +168,6 @@ fn clamp_to(raw: &str, max: usize) -> String {
     cut.trim_end().to_owned()
 }
 
-/// The session colours of the pane header menu as a leaf's `color` holds them.
-pub const SESSION_COLORS: [&str; 7] = [
-    "#5fa3a3", // teal
-    "#d98a8a", // coral
-    "#d9b06c", // amber
-    "#7bbf8f", // green
-    "#6f9bd1", // blue
-    "#a78bd0", // purple
-    "#9a9a9a", // gray
-];
-
-/// A leaf's `color` as a colour to draw: `#rgb` or `#rrggbb` (any case); `None` for anything else
-/// (a hand-edited config can hold a CSS name, which this app does not know).
-pub fn session_rgba(color: &str) -> Option<Rgba> {
-    let hex = color.strip_prefix('#')?;
-    // `from_str_radix` takes a leading sign, which no colour has.
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let v = u32::from_str_radix(hex, 16).ok()?;
-    match hex.len() {
-        // #abc is #aabbcc: each nibble doubled.
-        3 => {
-            Some(Rgba::hex((v >> 8 & 0xf) * 0x11_0000 + (v >> 4 & 0xf) * 0x1100 + (v & 0xf) * 0x11))
-        }
-        6 => Some(Rgba::hex(v)),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,15 +223,5 @@ mod tests {
         let words = format!("{} tail", "a".repeat(99));
         assert_eq!(clamp_pane_name(&words), "a".repeat(99), "a trailing space stayed");
         assert!(pane_name_cut(&words));
-    }
-
-    #[test]
-    fn session_colours_read_back() {
-        assert_eq!(session_rgba("#5fa3a3"), Some(Rgba::hex(0x5fa3a3)));
-        assert_eq!(session_rgba("#ABC"), Some(Rgba::hex(0xaabbcc)));
-        for bad in ["red", "#12345", "#gggggg", "5fa3a3", "", "#", "#+1+1+1"] {
-            assert_eq!(session_rgba(bad), None, "{bad}");
-        }
-        assert!(SESSION_COLORS.iter().all(|c| session_rgba(c).is_some()));
     }
 }

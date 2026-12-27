@@ -80,7 +80,7 @@ pub fn window_title(pane_title: &str, origin: Option<&Origin>) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detached {
     /// The leaf as it was in the tree, with the folder its shell was started in: its own `cwd`,
-    /// else the tab's root. Its fields (name, colour, account, SSH target and session, start
+    /// else the tab's root. Its fields (name, account, SSH target and session, start
     /// command, shell, own font size) are what comes back with the pane
     /// ([`crate::layout::Tabs::attach_pane`]).
     pub leaf: Node,
@@ -206,7 +206,7 @@ mod tests {
     fn row() -> Node {
         json!({"type": "split", "id": "split-3", "direction": "row", "children": [
             {"type": "leaf", "id": "pane-1", "cwd": "/a"},
-            {"type": "leaf", "id": "pane-2", "cwd": "/b", "name": "Anna", "color": "red",
+            {"type": "leaf", "id": "pane-2", "cwd": "/b", "name": "Anna", "shell": "cmd",
                 "fontSize": 16, "agentSession": "s1"}],
             "sizes": [0.5, 0.5]})
     }

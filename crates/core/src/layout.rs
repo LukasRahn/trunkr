@@ -292,9 +292,11 @@ pub fn user_named(leaf: &Node) -> bool {
     }
 }
 
-/// `tree` without the first names of old that nobody chose ([`is_first_name`]).
-fn without_first_names(tree: &Node) -> Node {
+/// `tree` without what an older version kept in a leaf: the first names that nobody chose
+/// ([`is_first_name`]), and a pane's colour.
+fn without_old_fields(tree: &Node) -> Node {
     tree::map_leaves(tree, &|leaf| {
+        leaf.shift_remove("color");
         let named = |note: &Value| note.get("name") == leaf.get("name");
         let first = leaf.get("name").and_then(Value::as_str).is_some_and(is_first_name);
         if first && !leaf.get("nameBy").is_some_and(named) {
@@ -554,12 +556,6 @@ impl Tabs {
         }
     }
 
-    /// Gives `pane` a session colour (a `#rrggbb` of [`crate::pane_names::SESSION_COLORS`]), or none.
-    pub fn set_color(&mut self, pane: PaneId, color: Option<&str>) {
-        let value = color.map_or(Value::Null, Value::from);
-        self.set_meta(pane, Map::from_iter([("color".to_owned(), value)]));
-    }
-
     /// Moves `pane` to the Claude account `account` (a `claudeAccounts` id), or to System.
     pub fn set_account(&mut self, pane: PaneId, account: Option<&str>) {
         let value = account.map_or(Value::Null, Value::from);
@@ -615,7 +611,7 @@ impl Tabs {
         self.set_meta(pane, Map::from_iter([("sshSession".to_owned(), Value::from(session))]));
     }
 
-    /// Runs `edit` (a setter such as [`Tabs::set_color`]) on `leaf`, a pane's leaf that sits in
+    /// Runs `edit` (a setter such as [`Tabs::set_account`]) on `leaf`, a pane's leaf that sits in
     /// no tab (one torn off into its own window keeps it there): in a tab that holds only it.
     /// Returns the leaf as the setter left it.
     pub fn edit_lone(leaf: &Node, edit: impl FnOnce(&mut Tabs)) -> Node {
@@ -635,11 +631,6 @@ impl Tabs {
     /// The name somebody gave `pane`; `None` without one.
     pub fn name_of(&self, pane: PaneId) -> Option<&str> {
         given_name(self.leaf(pane)?)
-    }
-
-    /// `pane`'s session colour as its leaf stores it; `None` without one.
-    pub fn color_of(&self, pane: PaneId) -> Option<&str> {
-        self.leaf(pane)?.get("color")?.as_str().filter(|c| !c.is_empty())
     }
 
     /// The tabs of a saved session ([`crate::session::restore`]), `active` selected. A leaf this
@@ -842,7 +833,7 @@ impl Tabs {
         else {
             return Vec::new();
         };
-        let tree = without_first_names(&tree);
+        let tree = without_old_fields(&tree);
         let panes = panes(&tree);
         self.open_tab_as(Tab { tree, ..tab });
         panes
@@ -1259,10 +1250,10 @@ impl Tabs {
 
     /// `tree` with every leaf this app can run: a leaf whose id is no `pane-<n>`, or one that is
     /// already open (in a tab or out in a window of its own, or twice in `tree`), gets a fresh
-    /// id. The counter moves past the ids it keeps, so later ids never meet them. A first name from
-    /// before names came from the work goes ([`is_first_name`]).
+    /// id. The counter moves past the ids it keeps, so later ids never meet them. What older versions
+    /// kept in a leaf goes ([`without_old_fields`]).
     fn adopt(&mut self, tree: &Node) -> Node {
-        let tree = &without_first_names(tree);
+        let tree = &without_old_fields(tree);
         let open = self.tabs.iter().flat_map(|t| panes(&t.tree));
         let mut taken: Vec<PaneId> = open.chain(self.torn_off.iter().map(|&(_, p, _)| p)).collect();
         self.ids.seed(tree::all_node_ids(tree));
@@ -1343,8 +1334,7 @@ impl Tabs {
         let split_id = self.ids.next("split");
         let tree = &self.tabs[to].tree;
         let next = tree::split_leaf(tree, &leaf_id(beside), Dir::Row, &split_id, &id, cwd);
-        // `setLeafMeta(…, {name, color, accountId, ssh, startCommand, shell, sshSession,
-        // fontSize})`: what the leaf does not carry is left out.
+        // `setLeafMeta(…, {name, accountId, ssh, startCommand, shell, sshSession, fontSize})`: what the leaf does not carry is left out.
         let patch = carried_meta(&leaf, true);
         self.tabs[to].tree = tree::set_leaf_meta(&next, &id, &patch);
         self.set_starter(pane, starter_of(&leaf));
@@ -2002,14 +1992,14 @@ mod tests {
         let mut tabs = Tabs::new(&plain(&[1, 2]));
         let (_, detached) = tabs.detach_pane(2, 1, "/root").unwrap();
         let leaf = Tabs::edit_lone(&detached.leaf, |t| {
-            t.set_color(2, Some("#5fa3a3"));
+            t.set_shell(2, Some("cmd"));
             t.set_account(2, Some("acc1"));
         });
-        assert_eq!(leaf["color"], "#5fa3a3");
+        assert_eq!(leaf["shell"], "cmd");
         assert_eq!(leaf["accountId"], "acc1");
         assert_eq!(tree::id_of(&leaf), tree::id_of(&detached.leaf));
         // The tab it came from has not seen it.
-        assert_eq!(tabs.color_of(2), None);
+        assert_eq!(tabs.leaf(2), None);
     }
 
     /// A saved tab whose leaf carries the id of a pane out in its window gets a fresh id: the
@@ -2405,12 +2395,6 @@ mod tests {
         assert_eq!(tabs.named_by(1), Some("user"));
         // A first name the user typed is theirs too.
         assert!(tabs.rename(1, "Otto") && tabs.user_named(1));
-        tabs.set_color(1, Some("#5fa3a3"));
-        assert_eq!(tabs.color_of(1), Some("#5fa3a3"));
-        assert_eq!(tabs.color_of(2), None);
-        tabs.set_color(1, None);
-        assert_eq!(tabs.color_of(1), None);
-        assert!(tabs.leaf(1).unwrap().get("color").is_none());
     }
 
     #[test]
@@ -2433,7 +2417,7 @@ mod tests {
     fn a_pane_moves_to_another_tab_with_what_it_carries() {
         let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.open_tab(3, &none());
-        tabs.set_color(1, Some("#5fa3a3"));
+        tabs.set_account(1, Some("acc1"));
         assert!(tabs.rename(1, "Api"));
         // Into tab 1, beside 3: the active tab becomes tab 1, pane 1 to the right of 3.
         assert!(tabs.move_pane(1, 1, 3));
@@ -2441,8 +2425,7 @@ mod tests {
         assert_eq!(panes(tabs.active()), [3, 1]);
         assert_eq!(panes(tabs.iter().next().unwrap()), [2]);
         assert_eq!((tabs.name_of(1), tabs.leaf(1).and_then(number_of)), (Some("Api"), Some(1)));
-        assert_eq!(tabs.color_of(1), Some("#5fa3a3"));
-        assert_eq!(tree::find_leaf(tabs.active(), "pane-1").unwrap()["color"], "#5fa3a3");
+        assert_eq!(tree::find_leaf(tabs.active(), "pane-1").unwrap()["accountId"], "acc1");
         // Its own tab, a tab out of range, a beside elsewhere: nothing.
         assert!(!tabs.move_pane(1, 1, 3));
         assert!(!tabs.move_pane(1, 7, 3));
@@ -2473,14 +2456,14 @@ mod tests {
         let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         let leaf = json!({"type": "leaf", "id": "pane-1", "cwd": "C:\\x", "agentSession": "s",
-            "shell": "cmd", "name": "Otto", "fontSize": 15, "color": "#9a9a9a"});
+            "shell": "cmd", "name": "Otto", "fontSize": 15});
         tabs.tabs[0].tree = json!({"type": "split", "id": "split-9", "direction": "column",
             "sizes": [0.5, 0.5], "children": [leaf, {"type": "leaf", "id": "pane-5", "name": "Emil"}]});
         assert!(tabs.move_pane(1, 1, 2));
         // createLeaf(id, cwd), then the carried fields in setLeafMeta's order; the rest stays behind.
         let moved = tabs.leaf(1).unwrap();
         let keys: Vec<&String> = moved.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["type", "id", "cwd", "name", "color", "fontSize", "shell"]);
+        assert_eq!(keys, ["type", "id", "cwd", "name", "fontSize", "shell"]);
         // The tab it left is a single leaf again.
         assert_eq!(
             tabs.iter().next().unwrap(),
@@ -2521,8 +2504,7 @@ mod tests {
             tree: json!({"type": "split", "id": "split-7", "direction": "row", "sizes": [0.3, 0.7],
                 "children": [{"type": "leaf", "id": "pane-5", "cwd": "/w", "name": "Api",
                               "number": 2},
-                             {"type": "leaf", "id": "pane-6", "cwd": "/w/x", "number": 1,
-                              "color": "#5fa3a3"}]}),
+                             {"type": "leaf", "id": "pane-6", "cwd": "/w/x", "number": 1}]}),
             workspace_id: Some("ws-1".into()),
             open_root: Some("/w".into()),
             place: None,
@@ -2546,6 +2528,25 @@ mod tests {
         // An active index past the end is the last tab; no tab is no session.
         assert_eq!(Tabs::from_session(saved, 9).unwrap().active_index(), 1);
         assert!(Tabs::from_session(Vec::new(), 0).is_none());
+    }
+
+    /// An older version let the user colour a pane: the colour goes as the layout is read, from the
+    /// last session and from a saved tab alike, and nothing else of the leaf does.
+    #[test]
+    fn a_stored_colour_goes_and_the_rest_stays() {
+        let leaf = |id: &str, colour: bool| {
+            let mut leaf = json!({"type": "leaf", "id": id, "cwd": "/w", "name": "Api",
+                "number": 1});
+            if colour {
+                leaf["color"] = json!("#5fa3a3");
+            }
+            leaf
+        };
+        let mut tabs = Tabs::from_session(vec![plain_tab("A".into(), leaf("pane-1", true))], 0);
+        let tabs = tabs.as_mut().unwrap();
+        assert_eq!(tabs.active(), &leaf("pane-1", false));
+        let opened = tabs.open_saved(plain_tab("B".into(), leaf("pane-7", true)));
+        assert!(tabs.leaf(opened[0]).unwrap().get("color").is_none());
     }
 
     #[test]

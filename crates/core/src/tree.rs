@@ -333,9 +333,8 @@ pub fn remint_leaf_ids_where(tree: &Node, next: &mut impl FnMut(&str) -> Option<
 /// The leaf fields [`set_leaf_meta`] patches, in the order it applies them: a field the leaf did
 /// not have yet is appended, so the order is part of the saved JSON. `id`, `type` and `cwd` are
 /// not among them — a patch never renames a leaf, turns it into a split or moves its folder.
-pub const LEAF_META_FIELDS: [&str; 13] = [
+pub const LEAF_META_FIELDS: [&str; 12] = [
     "name",
-    "color",
     "fontSize",
     "accountId",
     "ssh",
@@ -524,7 +523,7 @@ pub fn move_leaf_to_edge(
 
 /// A `rows` x `cols` grid of new leaves, row by row: one flat split when either is 1, else a column
 /// of rows, every divider even. `cells` carries the wizard's picks per cell (`cwd`, `name`,
-/// `color`, `accountId`, `ssh`, `startCommand`, `shell`). `next_split_id` is asked once per row
+/// `accountId`, `ssh`, `startCommand`, `shell`). `next_split_id` is asked once per row
 /// split, then once for the column. `None` for a size that is not a grid, or a wrong number of
 /// `leaf_ids`.
 pub fn build_grid(
@@ -546,10 +545,8 @@ pub fn build_grid(
         if let Some(cwd) = cell.get("cwd") {
             leaf.insert("cwd".into(), cwd.clone());
         }
-        for key in ["name", "color"] {
-            if let Some(v) = cell.get(key).filter(|v| js_truthy(v)) {
-                leaf.insert(key.into(), v.clone());
-            }
+        if let Some(v) = cell.get("name").filter(|v| js_truthy(v)) {
+            leaf.insert("name".into(), v.clone());
         }
         if let Some(v) = cell.get("accountId").filter(|v| v.is_string()) {
             leaf.insert("accountId".into(), v.clone());
@@ -751,14 +748,14 @@ mod tests {
     #[test]
     fn delete_keeps_the_order_of_the_other_keys() {
         let tree =
-            json!({"type": "leaf", "id": "a", "fontSize": 14, "name": "Anna", "color": "red"});
+            json!({"type": "leaf", "id": "a", "fontSize": 14, "name": "Anna", "accountId": "x"});
         let cleared = clear_all_font_sizes(&tree);
         let keys: Vec<&String> = cleared.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["type", "id", "name", "color"]);
+        assert_eq!(keys, ["type", "id", "name", "accountId"]);
         let patch = json!({"name": null, "shell": "cmd", "id": "x", "cwd": "y"});
         let patched = set_leaf_meta(&tree, "a", patch.as_object().unwrap());
         let keys: Vec<&String> = patched.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["type", "id", "fontSize", "color", "shell"]);
+        assert_eq!(keys, ["type", "id", "fontSize", "accountId", "shell"]);
         assert_eq!(patched["id"], "a");
     }
 

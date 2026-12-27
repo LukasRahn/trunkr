@@ -29,9 +29,8 @@ impl Rng {
 /// Makes a value for one leaf field.
 type Make = fn(&mut Rng) -> Value;
 
-const META: [(&str, Make); 9] = [
+const META: [(&str, Make); 8] = [
     ("name", |r| json!(r.pick(&["Anna", "", "Bärbel", "Kunigunde"]))),
-    ("color", |r| json!(r.pick(&["#ff0000", "teal", ""]))),
     ("fontSize", |r| json!(10 + r.below(10))),
     ("accountId", |r| json!(r.pick(&["acc-1", "acc-2"]))),
     ("ssh", |r| json!({"kind": "profile", "id": format!("p{}", r.below(3))})),
@@ -163,7 +162,7 @@ fn random_grid_case(r: &mut Rng) -> Value {
                 return Value::Null;
             }
             let mut cell = Map::new();
-            for key in ["cwd", "name", "color", "accountId", "ssh", "startCommand", "shell"] {
+            for key in ["cwd", "name", "accountId", "ssh", "startCommand", "shell"] {
                 if r.chance(40) {
                     let v = match r.below(5) {
                         0 => json!(""),
@@ -189,9 +188,9 @@ fn fixed_cases() -> Vec<Value> {
     let leaf = |id: &str| json!({"type": "leaf", "id": id});
     vec![
         // `delete` in the middle of a leaf: the keys after it keep their order.
-        json!({"tree": {"type": "leaf", "id": "a", "name": "N", "color": "red", "shell": "cmd", "fontSize": 12},
+        json!({"tree": {"type": "leaf", "id": "a", "name": "N", "accountId": "x", "shell": "cmd", "fontSize": 12},
             "ops": [{"op": "meta", "leaf": "a", "patch": {"name": null}}, {"op": "clearFont"}]}),
-        json!({"tree": {"type": "leaf", "id": "a", "fontSize": 12, "name": "N", "color": "red", "shell": "cmd"},
+        json!({"tree": {"type": "leaf", "id": "a", "fontSize": 12, "name": "N", "accountId": "x", "shell": "cmd"},
             "ops": [{"op": "clearFont"}]}),
         // Splits without a direction: `undefined === undefined`, so they flatten into each other.
         json!({"tree": {"type": "split", "id": "s1", "children": [leaf("a"),

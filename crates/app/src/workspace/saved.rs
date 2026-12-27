@@ -1811,7 +1811,7 @@ pub(super) mod tests {
             beta["shell"] = json!("sh");
             beta["tree"] = json!({"type": "split", "id": "s", "direction": "row",
                 "sizes": [0.5, 0.5], "children": [{"type": "leaf", "id": "pane-1", "name": "Ada"},
-                {"type": "leaf", "id": "pane-2", "name": "Bea", "color": "#9a9a9a"}]});
+                {"type": "leaf", "id": "pane-2", "name": "Bea"}]});
             let config = cx.global::<AppConfig>().0.config.clone();
             view.update(cx, |ws, cx| {
                 ws.launcher = crate::launch::Launcher::without_shells(&config);
