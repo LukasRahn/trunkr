@@ -68,7 +68,7 @@ const BRIEF_WAIT_MS: u64 = 10 * 60_000;
 pub(super) struct Brief {
     pane: PaneId,
     /// Whose it is: the title of what is said about it.
-    name: String,
+    pub(super) name: String,
     pub(super) line: String,
     /// What is said once it went. `None`: the user typed the line, and sees it go.
     done: Option<String>,
