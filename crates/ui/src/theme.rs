@@ -126,13 +126,32 @@ fn pick(stack: &'static [&'static str], installed: &[String]) -> &'static str {
     stack.iter().copied().find(|f| installed.iter().any(|i| i == f)).unwrap_or(stack[0])
 }
 
+/// [`pick`], but the first one that also `has_bold` where there is one: gpui draws a variable font
+/// (Ubuntu's own, Cantarell) in one weight on Linux, and no heading looked like one.
+fn pick_with_bold(
+    stack: &'static [&'static str],
+    installed: &[String],
+    has_bold: impl Fn(&str) -> bool,
+) -> &'static str {
+    let here = |f: &&str| installed.iter().any(|i| i == f);
+    let bold = stack.iter().copied().filter(here).find(|f| has_bold(f));
+    bold.unwrap_or_else(|| pick(stack, installed))
+}
+
 /// Looks the fonts up, once (before the first window, `trunkr_ui::init` at the latest).
 pub fn init_fonts(text: &gpui::TextSystem) {
     if INSTALLED.get().is_some() {
         return;
     }
     let installed = text.all_font_names();
-    UI.get_or_init(|| pick(UI_STACK, &installed));
+    let has_bold = |family: &str| {
+        let regular = gpui::font(family.to_owned());
+        text.resolve_font(&regular.clone().bold()) != text.resolve_font(&regular)
+    };
+    UI.get_or_init(|| match cfg!(target_os = "linux") {
+        true => pick_with_bold(UI_STACK, &installed, has_bold),
+        false => pick(UI_STACK, &installed),
+    });
     MONO.get_or_init(|| pick(MONO_STACK, &installed));
     TERM.get_or_init(|| pick(TERM_STACK, &installed));
     INSTALLED.get_or_init(|| installed);
@@ -171,7 +190,7 @@ pub fn term_font() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{MONO_STACK, TERM_STACK, UI_STACK, hsla, pick};
+    use super::{MONO_STACK, TERM_STACK, UI_STACK, hsla, pick, pick_with_bold};
     use trunkr_core::chrome::Rgba;
 
     #[test]
@@ -186,6 +205,15 @@ mod tests {
             // None of them: the first, which gpui then replaces with its own fallback.
             assert_eq!(pick(stack, &have(&["Arial"])), stack[0]);
         }
+    }
+
+    #[test]
+    fn a_font_with_a_bold_of_its_own_goes_first() {
+        const STACK: &[&str] = &["Variable", "Missing", "Files", "More files"];
+        let here = ["Variable", "Files", "More files"].map(String::from);
+        let has_bold = |f: &str| f != "Variable";
+        assert_eq!(pick_with_bold(STACK, &here, has_bold), "Files");
+        assert_eq!(pick_with_bold(STACK, &here[..1], has_bold), "Variable", "better than none");
     }
 
     #[test]

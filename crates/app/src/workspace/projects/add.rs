@@ -66,6 +66,13 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     all
 }
 
+/// "Folder on this computer" does not fit its tile in the wide fonts Linux has.
+const FOLDER_HERE: &str = if cfg!(any(windows, target_os = "macos")) {
+    concat!("Folder on ", trunkr_core::here!())
+} else {
+    "Local folder"
+};
+
 /// Where a new project comes from: the tiles of the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Way {
@@ -75,7 +82,7 @@ pub(super) enum Way {
 }
 
 const WAYS: [(Way, &str, &[u8]); 3] = [
-    (Way::Here, concat!("Folder on ", trunkr_core::here!()), icons::FOLDER),
+    (Way::Here, FOLDER_HERE, icons::FOLDER),
     (Way::Server, "Folder on a server", icons::SERVER),
     (Way::Clone, "Clone a repository", icons::BRANCH),
 ];

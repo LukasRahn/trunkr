@@ -606,6 +606,13 @@ fn main() {
     // A measurement or a scripted test runs on panes of its own, and they are not the user's
     // session: it neither comes back for them nor is saved over by them.
     let own_session = own_session(&options);
+    // Without a display gpui runs on with no window and no word, which looks like a hang. Said
+    // before a folder of the app's moves: what a start says of that shows in its window.
+    #[cfg(target_os = "linux")]
+    if gpui::guess_compositor() == "Headless" {
+        eprintln!("Trunkr needs a display (X11 or Wayland).");
+        std::process::exit(1);
+    }
     // One app per data folder; a scripted run and the gallery save no session and run beside it.
     // Before anything reads a folder of the app's: an older install's get their new names here.
     let claims = own_session && !options.gallery;
