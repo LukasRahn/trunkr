@@ -428,11 +428,21 @@ const KITTY_KEYBOARD: bool = cfg!(not(windows));
 
 /// Turns the Kitty keyboard protocol off, on both screens, with all that programs pushed of it:
 /// alacritty forgets it when the setting changes, and has no other way that reaches the screen
-/// which does not show.
-fn plain_keys(term: &mut Term<Listener>, scrollback: usize) {
-    let config = term_config(scrollback);
-    term.set_options(Config { kitty_keyboard: !KITTY_KEYBOARD, ..config.clone() });
+/// which does not show. `config`: the terminal's settings as they are. What a synchronized update
+/// still holds back is yet to be pushed, so it stays counted.
+fn plain_keys(parser: &Processor, term: &mut Term<Listener>, marks: &mut MarkCap, config: Config) {
+    term.set_options(Config { kitty_keyboard: !config.kitty_keyboard, ..config.clone() });
     term.set_options(config);
+    if parser.sync_bytes_count() == 0 {
+        marks.no_pushes();
+    }
+}
+
+/// After a chunk: whether what programs pushed of the protocol is to go ([`plain_keys`]), as no
+/// more of it has room or half of the room holds what nobody uses.
+fn pushes_go(term: &Term<Listener>, marks: &MarkCap) -> bool {
+    let room = MAX_PUSHES - marks.pushes();
+    room == 0 || room < MAX_PUSHES / 2 && keyboard_flags(*term.mode()) == 0
 }
 
 /// The Kitty keyboard protocol's flags in `mode`, as the protocol numbers them.
@@ -768,21 +778,18 @@ impl Terminal {
                         parser_bytes(&mut marks, &buf[..n], oscs.aborted(), &mut bytes);
                         let keys_of = marks.take_asked().then(|| pid.and_then(own_keys));
                         let mut term = parsed.lock();
+                        let config = || term_config(reporter.scrollback.load(Ordering::Relaxed));
                         // A program that is gone left its keys behind: whoever prints now never
                         // asked for them, unless this chunk says so.
                         if keyboard_flags(*term.mode()) != 0 && reporter.keys(&term, pid) == 0 {
-                            plain_keys(&mut term, reporter.scrollback.load(Ordering::Relaxed));
-                            marks.no_pushes();
+                            plain_keys(&parser, &mut term, &mut marks, config());
                         }
                         advance(&mut parser, &mut term, &bytes);
                         if let Some(of) = keys_of {
                             reporter.keys_of.store(of.unwrap_or(0), Ordering::Relaxed);
                         }
-                        let room = MAX_PUSHES - marks.pushes();
-                        let unused = room < MAX_PUSHES / 2 && keyboard_flags(*term.mode()) == 0;
-                        if room == 0 || unused {
-                            plain_keys(&mut term, reporter.scrollback.load(Ordering::Relaxed));
-                            marks.no_pushes();
+                        if pushes_go(&term, &marks) {
+                            plain_keys(&parser, &mut term, &mut marks, config());
                         }
                         reporter.changed();
                         // Under the same lock: an attach's first paint and its replay have all of
@@ -2448,7 +2455,7 @@ mod tests {
         // So does the reader, on both screens, once such a program is gone.
         feed(&mut term, b"\x1b[>1u\x1b[?1049h\x1b[>5u");
         assert_eq!(flags(&term), 5);
-        super::plain_keys(&mut term, 10_000);
+        super::plain_keys(&Processor::new(), &mut term, &mut MarkCap::default(), kitty_config());
         assert_eq!(flags(&term), 0);
         feed(&mut term, b"\x1b[?1049l");
         assert_eq!(flags(&term), 0, "the primary screen's went too");
@@ -2457,8 +2464,12 @@ mod tests {
     /// A terminal that lets a program turn the protocol on, on any system.
     fn kitty_term() -> Term<Listener> {
         let (mut term, _, _) = term(ThemeId::Graphite);
-        term.set_options(Config { kitty_keyboard: true, ..term_config(10_000) });
+        term.set_options(kitty_config());
         term
+    }
+
+    fn kitty_config() -> Config {
+        Config { kitty_keyboard: true, ..term_config(10_000) }
     }
 
     /// #1153: alacritty panics at the 4096th flags it is to remember, which would end the pane's
@@ -2475,6 +2486,20 @@ mod tests {
             }
             assert!(marks.take_asked() && marks.pushes() == MAX_PUSHES, "{push:?}");
         }
+        // Nor held back in a synchronized update, chunk by chunk as the reader takes them.
+        let mut term = kitty_term();
+        let mut parser: Processor = Processor::new();
+        let mut marks = MarkCap::default();
+        let held = format!("\x1b[?2026h{}\x1b[?2026l\x1b[>1u", "\x1b[>1u".repeat(20_000));
+        for chunk in held.as_bytes().chunks(8000) {
+            read_chunk(&mut parser, &mut term, &mut marks, chunk, &[]);
+            if super::pushes_go(&term, &marks) {
+                super::plain_keys(&parser, &mut term, &mut marks, kitty_config());
+            }
+        }
+        assert_eq!((super::keyboard_flags(*term.mode()), marks.pushes()), (0, 0));
+        read_chunk(&mut parser, &mut term, &mut marks, b"\x1b[>1u", &[]);
+        assert_eq!(super::keyboard_flags(*term.mode()), 1, "the next program is heard again");
         let mut marks = MarkCap::default();
         let mut out = Vec::new();
         for other in ["\x1b[<u", "\x1b[?u", "\x1b[u", "\x1b[1u", ">1u", "\x1b[>4;2m"] {
