@@ -40,9 +40,10 @@ pub(super) struct PaneAgent {
     /// The conversation the session snapshot records for it, for a resume at the next start: it
     /// follows whether the agent is still in the pane ([`super::conversation`]).
     pub(super) remembered: Option<Thread>,
-    /// The conversation that waits in it, as its program did not start (its folder, its account or
-    /// a yes is missing): the snapshot records it too, until the pane is in another one. Apart
-    /// from the one it is in: no status and no watch takes this one for over.
+    /// The conversation that waits in it for the pane's next start: its program did not start (its
+    /// folder, its account or a yes is missing), or its agent is gone without a word (a crash). The
+    /// snapshot records it too, until the pane is in another one. Apart from the one it is in: only
+    /// its agent's own late word ends this one.
     pub(super) waits: Option<Thread>,
     /// The same for a Claude Code in a server's folder ([`Workspace::follow_there`]): the tmux session
     /// it runs in, as nothing there says which conversation it is in.
@@ -66,6 +67,8 @@ pub(super) struct PaneAgent {
     pub(super) codex_began: Option<SystemTime>,
     /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
     pub(super) end_watched: bool,
+    /// A look saw a program run that is taken for it.
+    pub(super) seen: bool,
     /// Where it works, for its tab ([`super::agent_place`]).
     pub(super) place: AgentPlace,
     /// What of the Library it loaded when it started, once that changed since.
@@ -88,6 +91,13 @@ impl PaneAgent {
     pub(super) fn not_started(&mut self) {
         self.waits = self.remembered.take().or(self.waits.take());
         self.began = None;
+    }
+
+    /// It is gone, and its conversation waits, unless it said that its session is `over`.
+    pub(super) fn gone(&mut self, over: bool) {
+        if let Some(was) = &self.remembered {
+            self.waits = (!over).then(|| was.clone());
+        }
     }
 
     /// The conversation its name and its worktree's can be about.

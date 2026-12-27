@@ -324,7 +324,7 @@ impl Workspace {
         self.agent_status(id, info, cx);
         self.follow_place(id, info, cx);
         self.follow_agent(id, info, window, cx);
-        self.watch_end(id, false, cx);
+        self.watch_end(id, cx);
         let codex =
             info.agent == trunkr_pulse::Agent::Codex && info.status != trunkr_pulse::Status::Exited;
         let info = Some(info);

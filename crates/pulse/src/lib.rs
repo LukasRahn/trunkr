@@ -210,6 +210,8 @@ pub struct PulseInfo {
     pub moves: bool,
     /// The turn broke off with an error.
     pub failed: bool,
+    /// Nobody said this: the program was seen to be gone ([`program::gone`]).
+    pub unsaid: bool,
     /// It may be at a limit of its plan. A hint, no more: any program in the pane can print the
     /// line ([`limits`] has the proof).
     pub limit: bool,
@@ -878,6 +880,7 @@ mod tests {
             cwd: Some("/code/app".into()),
             moves: true,
             failed: true,
+            unsaid: false,
             limit: true,
             until: Some(1),
             provider: Some("opencode".into()),

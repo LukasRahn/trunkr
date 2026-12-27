@@ -1,17 +1,21 @@
 //! Which conversation a pane's agent is in: what the session snapshot records of it, and the next
 //! start goes on with (`crate::resume`). Claude Code and OpenCode name theirs with each status.
 //! Codex says only whether it works, so its conversation is looked up in its files as a turn begins
-//! and, where they said nothing yet, as it ends (`trunkr_pulse::codex::thread_in`); and since
-//! nothing tells that Codex ended, the pane's shell is asked whether a program still runs in it.
-//! Since 0.166 it reports its status itself, as any program can, without a name: what kind of pane
-//! it is in says that it is Codex ([`Workspace::codex_speaks`]).
+//! and, where they said nothing yet, as it ends (`trunkr_pulse::codex::thread_in`). Since 0.166 it
+//! reports its status itself, as any program can, without a name: what kind of pane it is in says
+//! that it is Codex ([`Workspace::codex_speaks`]).
+//!
+//! An agent that crashed or was ended by force says nothing: the pane's shell is asked whether a
+//! program still runs in it ([`Workspace::watch_end`]). Its conversation then waits for the pane's
+//! next start. It is forgotten only at the agent's own word that its session is over: one that the
+//! user quit does not come back by itself.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, Context};
 use trunkr_core::layout::PaneId;
-use trunkr_pulse::agent_session::{Thread, next_agent_session};
+use trunkr_pulse::agent_session::{Thread, next_agent_session, says_over};
 use trunkr_pulse::codex::{Turn, Which, thread_in};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
@@ -55,6 +59,15 @@ impl Workspace {
         if info.status == Status::Exited || info.key == Some(Key::Idle) {
             // The next one in the pane loads what there is then.
             p.agent.had = None;
+        }
+        if next.is_none() {
+            let over = p.agent.remembered.as_ref().is_some_and(|thread| says_over(info, thread));
+            p.agent.gone(over);
+            // Its last word can come after its end was seen. A nameless one is Codex's.
+            p.agent.waits.take_if(|thread| {
+                let named = info.sid.is_some() || thread.agent == Agent::Codex;
+                named && says_over(info, thread)
+            });
         }
         if next.is_none() && info.status == Status::Exited {
             // Its shell ended: the last screen stays, and the name it is known by.
@@ -192,13 +205,13 @@ impl Workspace {
             turn.found = thread.is_some();
         }
         self.set_conversation(pane, thread, None, cx);
-        self.watch_end(pane, true, cx);
+        self.watch_end(pane, cx);
     }
 
     /// As long as pane `pane` has an agent ([`Workspace::ends_unsaid`]): looks every
-    /// [`STILL_THERE`] whether one runs in its shell. Once it has ended, its mark goes and its
-    /// conversation is forgotten, as at its session's end. `ran`: it is known to have run.
-    pub(super) fn watch_end(&mut self, pane: PaneId, ran: bool, cx: &mut Context<Self>) {
+    /// [`STILL_THERE`] whether one runs in its shell. Once it has ended, nothing shows it any more
+    /// ([`Workspace::agent_ended`]).
+    pub(super) fn watch_end(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         if !self.ends_unsaid(pane, cx) {
             return;
         }
@@ -206,7 +219,8 @@ impl Workspace {
         p.agent.end_watched = true;
         let started = p.started;
         cx.spawn(async move |this, cx| {
-            let (mut ran, mut seen) = (ran, false);
+            // An agent spoke, or ran on while the app was closed; and the last look saw none.
+            let (mut spoke, mut empty) = (false, false);
             loop {
                 cx.background_executor().timer(STILL_THERE).await;
                 let pid = this.update(cx, |ws, cx| {
@@ -223,40 +237,29 @@ impl Workspace {
                 // One that started since that list is not in it.
                 let runs = async move { runs_one(pid, since) || runs_one(pid, Instant::now()) };
                 let runs = cx.background_executor().spawn(runs).await;
-                let _ = this.update(cx, |ws, cx| {
-                    let p = ws.panes.get(&pane).filter(|p| p.started == started);
-                    if let Some(p) = p {
-                        p.view.update(cx, |view, cx| view.note_program(runs, cx));
-                    }
-                });
-                ran |= runs;
+                spoke |= ran_on || runs && speaks;
                 // What a shell runs as it starts is not the agent, unless one speaks by then. One that
                 // ran while the app was closed may have ended before it was back.
-                seen |= ran_on || runs && (speaks || started.elapsed() > SETTLED);
-                let late = started.elapsed() > START;
-                if !runs && (seen || late) {
-                    let _ = this.update(cx, |ws, cx| {
-                        ws.codex_ended(pane, started, cx);
-                        ws.agent_ended(pane, started, seen, cx);
-                    });
+                let sees = spoke || runs && started.elapsed() > SETTLED;
+                let over = this.update(cx, |ws, cx| {
+                    let p = ws.panes.get_mut(&pane).filter(|p| p.started == started)?;
+                    p.view.update(cx, |view, cx| view.note_program(runs, cx));
+                    p.agent.seen |= sees;
+                    let ended = !runs && (p.agent.seen || started.elapsed() > START);
+                    // Between two programs of a slow start none runs for a moment.
+                    if ended && (spoke || empty) {
+                        ws.agent_ended(pane, started, cx);
+                        return None;
+                    }
+                    empty = ended;
+                    Some(())
+                });
+                if !matches!(over, Ok(Some(()))) {
                     return;
-                }
-                if !runs && ran {
-                    let _ = this.update(cx, |ws, cx| ws.codex_ended(pane, started, cx));
                 }
             }
         })
         .detach();
-    }
-
-    fn codex_ended(&mut self, pane: PaneId, started: Instant, cx: &mut Context<Self>) {
-        let quits = self.quit.under_way;
-        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
-        if in_codex(p) && !quits {
-            p.agent.had = None;
-            p.limit.over();
-            self.set_conversation(pane, None, None, cx);
-        }
     }
 }
 
@@ -358,7 +361,7 @@ mod tests {
     }
 
     /// The snapshot records the conversation a pane's Codex began its turn in, follows it into a
-    /// new one, and has none once Codex ended; Claude Code's status puts its own there.
+    /// new one, and keeps that when Codex ends without a word; Claude Code's status puts its own there.
     #[gpui::test]
     fn the_snapshot_records_the_conversation_of_a_panes_codex(cx: &mut gpui::TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
@@ -391,8 +394,11 @@ mod tests {
         says(Agent::Codex, Status::Working, None, cx);
         assert!(leaf(cx).contains(&thread(&second)), "{}", leaf(cx));
 
-        view.update(cx, |ws, cx| ws.codex_ended(1, ws.panes[&1].started, cx));
-        assert!(!leaf(cx).contains("agentThread"), "Codex ended");
+        view.update(cx, |ws, cx| ws.agent_over(1, cx));
+        assert!(
+            leaf(cx).contains(&thread(&second)),
+            "ended by force, it goes on at the next start"
+        );
         says(Agent::Claude, Status::Done, Some("claudes-own"), cx);
         assert!(leaf(cx).contains(r#""agentSession":"claudes-own""#), "{}", leaf(cx));
     }
