@@ -1676,9 +1676,8 @@ impl BrowserPane {
                 let (b, zoom) = preview_viewport(w, h, device, rotated);
                 let page = page_bounds(bounds, b);
                 page_at.set(page);
-                // Inside a card's round corners, where the page goes on showing.
                 let over = over.into_iter().filter(|card| card.intersects(&page));
-                let over: Vec<_> = over.map(|card| card.inset(px(3.0))).collect();
+                let over: Vec<_> = over.map(|card| under_card(card, page)).collect();
                 let show = show && (LIES_UNDER || over.is_empty());
                 let hole = (show && b.width > 0 && b.height > 0).then_some(page);
                 if let Some(hole) = hole {
@@ -1887,6 +1886,21 @@ fn page_bounds(stage: Bounds<Pixels>, b: PageBox) -> Bounds<Pixels> {
     Bounds { origin, size: size(px(b.width as f32), px(b.height as f32)) }
 }
 
+/// What of `page` lies under `card`: a little less than the card, as the page goes on showing in its
+/// round corners. Not at an edge of the page the card reaches: nothing of the page is beyond that.
+fn under_card(card: Bounds<Pixels>, page: Bounds<Pixels>) -> Bounds<Pixels> {
+    let inside = |yes: bool| px(if yes { 3.0 } else { 0.0 });
+    let from = point(
+        card.left() + inside(card.left() > page.left()),
+        card.top() + inside(card.top() > page.top()),
+    );
+    let to = point(
+        card.right() - inside(card.right() < page.right()),
+        card.bottom() - inside(card.bottom() < page.bottom()),
+    );
+    Bounds::from_corners(from, to)
+}
+
 fn rect_of(b: Bounds<Pixels>) -> Rect {
     Rect {
         x: b.origin.x.into(),
@@ -1951,6 +1965,20 @@ mod tests {
     use trunkr_core::browser_pane::bar_fit;
     use trunkr_core::page_asks::{Ask, AskId, DialogKind, Permission};
     use trunkr_core::page_files::HtmlFile;
+
+    /// The page shows on in the round corners of a card within it, and not as a white spot where the
+    /// card reaches the page's own corner.
+    #[test]
+    fn a_card_at_the_pages_edge_covers_it_up_to_there() {
+        let at = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        let page = at(100.0, 80.0, 400.0, 300.0);
+        assert_eq!(under_card(at(200.0, 100.0, 50.0, 50.0), page), at(203.0, 103.0, 44.0, 44.0));
+        // The side panel: from over the page down to its corner, its border one pixel further.
+        assert_eq!(under_card(at(300.0, 40.0, 201.0, 341.0), page), at(303.0, 40.0, 198.0, 341.0));
+    }
 
     /// A folder `mockups` with `a.html` in it.
     fn mockups() -> (tempfile::TempDir, std::path::PathBuf) {
