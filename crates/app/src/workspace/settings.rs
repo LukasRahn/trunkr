@@ -213,6 +213,11 @@ impl Cat {
     }
 }
 
+/// The icon of the page `label` names.
+pub(crate) fn page_icon(label: &str) -> &'static [u8] {
+    Cat::ALL.into_iter().find(|cat| cat.label() == label).map_or(icons::GEAR, Cat::icon)
+}
+
 pub(super) enum SettingsEvent {
     Closed,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.

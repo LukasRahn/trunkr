@@ -38,6 +38,7 @@ use trunkr_ui::{
     menu_anchor, open_dropdown, open_menu, pressable, row_ring, tabbing_in, ui_font, walk,
 };
 
+use super::projects::Picture;
 use super::sidebar::{BUTTON, ROW, row_button, swap};
 use super::{AddProject, AddServerProject, CloneRepository, OpenFolder, OpenHome, Workspace};
 use crate::config::{self, AppConfig};
@@ -78,6 +79,7 @@ const BAR: f32 = 8.0;
 const COLUMNS_GAP: f32 = 20.0;
 /// The tile of an action's icon, and the room of a row's.
 const TILE: f32 = 32.0;
+const NO_PICTURE: Picture = Picture::Letter { hides: false };
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
 /// Said for a saved tab that went meanwhile.
 pub(super) const GONE: &str = "That saved tab is gone";
@@ -88,8 +90,7 @@ struct ProjectRow {
     name: String,
     /// "3 worktrees · ~\\code\\shop", "build-box · /work/api".
     line: String,
-    /// It is on a server.
-    away: bool,
+    picture: Picture,
     opened: u64,
     /// Why there is no folder to go to.
     trouble: Option<Trouble>,
@@ -267,7 +268,7 @@ impl Home {
                 id: project.id.clone(),
                 name: visible_name(&project.name),
                 line: visible_name(&lists::project_line(project.checkouts.len(), &folder)),
-                away: server.is_some(),
+                picture: ws.map_or(NO_PICTURE, |ws| ws.picture_of(project)),
                 opened: lists::last_opened(config, project),
                 trouble: ws.and_then(|ws| ws.trouble((at, 0))).filter(|t| t.has_no_folder()),
                 open: open.contains(&at),
@@ -1082,7 +1083,7 @@ impl Home {
                     open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
-            .child(row_icon(if r.away { icons::SERVER } else { icons::FOLDER }, t))
+            .child(row_tile(r.picture.draw(&r.name)))
             .child(body(first, ("home-project-line", ix), r.line.clone(), t));
         let row = hovering(("home-project", ix), row, item_look(selected, t));
         // The texts say themselves whole where they are cut; the card has a word of its own only
@@ -1107,7 +1108,7 @@ impl Home {
         let first = div().flex().items_center().h(px(BUTTON)).child(first);
         let row = item(("home-folder", ix), selected, keys, f.missing, t)
             .on_click(ask(OpenFolder { path: f.path.clone() }))
-            .child(row_icon(icons::FOLDER, t))
+            .child(row_tile(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint))))
             .child(body(first, ("home-folder-line", ix), f.short.clone(), t));
         let row = hovering(("home-folder", ix), row, item_look(selected, t));
         if !f.missing {
@@ -1213,14 +1214,8 @@ fn action_look(t: &ChromeTheme) -> HoverLook {
 }
 
 /// A list row's folder, the names of both lists in one line behind it.
-fn row_icon(glyph: &'static [u8], t: &ChromeTheme) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(TILE))
-        .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
+fn row_tile(on: impl IntoElement) -> Div {
+    div().flex().flex_none().items_center().justify_center().size(px(TILE)).child(on)
 }
 
 /// A row's two lines: `first` with the name, and `sub` across the whole width, cut short with an

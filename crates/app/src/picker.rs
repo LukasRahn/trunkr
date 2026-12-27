@@ -38,7 +38,8 @@ use trunkr_ui::{
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
 use crate::workspace::library;
-use crate::workspace::projects::{ShowProject, ShowWorktree, shown_folder};
+use crate::workspace::page_icon;
+use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folder};
 use crate::workspace::{
     AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
     GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
@@ -98,6 +99,9 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
 /// What each open pane is, by its icon, and its agent's state.
 type PaneMarks = HashMap<PaneId, (PaneMark, Option<AgentState>)>;
 
+/// The projects' pictures, by the id of each, with the name it goes by.
+type Pictures = HashMap<String, (Picture, String)>;
+
 pub enum PickerEvent {
     /// The picker is done: Esc, Ctrl+K or a click outside (`None`), or a choice and the action
     /// that opens it.
@@ -118,8 +122,9 @@ pub struct Picker {
     /// Where the focus was before the picker took it.
     restore: Option<WeakFocusHandle>,
     what: For,
-    /// As the panes' sidebar rows show them (#990).
+    /// As the sidebar shows the panes and the projects (#990).
     marks: PaneMarks,
+    pictures: Pictures,
     /// Where the button lies that opens it: a click there closes it.
     button: Rc<Cell<Bounds<Pixels>>>,
     _events: Subscription,
@@ -176,6 +181,7 @@ impl Picker {
             restore,
             what,
             marks: HashMap::new(),
+            pictures: HashMap::new(),
             button: Rc::default(),
             _events: events,
         };
@@ -324,22 +330,11 @@ impl Picker {
             let chord = div().text_size(px(tokens::UI_FONT_XS)).child(chord);
             row = row.end(chord.text_color(hsla(t.text_faint)).into_any_element());
         }
-        if matches!(self.rows[at], Row::Last(_)) {
-            let plus = icons::icon(icons::PLUS, 14.0).text_color(hsla(t.text_faint));
-            row = row.lead(plus.into_any_element());
-        }
+        row = row.lead(self.lead_of(at, entry, &t, cx));
         if let Target::Pane { id, .. } = &entry.target
-            && let Some(&(mark, state)) = self.marks.get(id)
+            && let Some(&(_, Some(state))) = self.marks.get(id)
         {
-            row = row.lead(mark.draw_own(tokens::ICON, t.text_dim, &t));
-            if let Some(state) = state {
-                row = row.end(crate::workspace::state_mark(state, t.bg_elev, 7.0, &t));
-            }
-        }
-        if let Target::NewAgent { id } = &entry.target
-            && let Some(def) = trunkr_core::agents::find(id)
-        {
-            row = row.lead(icons::agent_lead(def.id, cx)());
+            row = row.end(crate::workspace::state_mark(state, t.bg_elev, 7.0, &t));
         }
         // Both lines are cut off with …: the tooltip has the whole of it.
         let row = div()
@@ -353,6 +348,34 @@ impl Picker {
             )
             .child(row);
         Tip::new(("picker-tip", at), tip, row).into_any_element()
+    }
+
+    /// What the row of `entry` begins with: every row has something there, so their texts stand in
+    /// one column.
+    fn lead_of(&self, at: usize, entry: &Entry, t: &ChromeTheme, cx: &App) -> AnyElement {
+        let icon = |glyph| icons::icon(glyph, tokens::ICON).text_color(hsla(t.text_dim));
+        let glyph = match &entry.target {
+            _ if matches!(self.rows[at], Row::Last(_)) => icons::PLUS,
+            Target::Pane { id, .. } => match self.marks.get(id) {
+                Some((mark, _)) => return mark.draw_own(tokens::ICON, t.text_dim, t),
+                None => icons::SHELL,
+            },
+            Target::NewAgent { id } => match trunkr_core::agents::find(id) {
+                Some(def) => return icons::agent_lead(def.id, cx)(),
+                None => icons::AGENT,
+            },
+            Target::Project { id } => match self.pictures.get(id) {
+                Some((picture, name)) => return picture.draw(name).into_any_element(),
+                None => icons::FOLDER,
+            },
+            Target::Folder { .. } => icons::FOLDER,
+            Target::SavedTab { .. } => icons::SAVED,
+            Target::Checkout { .. } => icons::BRANCH,
+            Target::Ssh { .. } => icons::SERVER,
+            Target::Action { id, .. } => action_icon(id).unwrap_or(icons::RIGHT),
+            Target::Setting { page, .. } => page_icon(page),
+        };
+        icon(glyph).into_any_element()
     }
 
     /// × on a favorite's row, while the pointer is on that: nothing adds one any more.
@@ -391,9 +414,10 @@ impl Picker {
         keys.chord(KeyAction::from_id(id)?).map(str::to_owned)
     }
 
-    /// Each open pane's icon and its agent's state, which its row in the list shows (#990).
-    pub fn set_marks(&mut self, marks: PaneMarks, cx: &mut Context<Self>) {
-        self.marks = marks;
+    /// Each open pane's icon and its agent's state, which its row in the list shows (#990), and the
+    /// projects' pictures.
+    pub fn set_marks(&mut self, marks: PaneMarks, pictures: Pictures, cx: &mut Context<Self>) {
+        (self.marks, self.pictures) = (marks, pictures);
         cx.notify();
     }
 
@@ -601,6 +625,57 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
     Some(action)
 }
 
+/// The icon a picker action's row begins with: the one its menu row or its button has elsewhere.
+fn action_icon(id: &str) -> Option<&'static [u8]> {
+    Some(match id {
+        "restart" | "reconnect" => icons::RELOAD,
+        "new-tab" => icons::SHELL,
+        "new-worktree" | "clone-repository" | "git" | "git-switch" | "next-worktree"
+        | "prev-worktree" => icons::BRANCH,
+        "add-project" | "project-list" => icons::FOLDER,
+        "git-fetch" => icons::FETCH,
+        "add-server-project" | "connect-server" | "add-server" => icons::SERVER,
+        "new-saved-tab" => icons::SAVED,
+        "close-tab" | "close-pane" => icons::CLOSE,
+        "reopen-tab" => icons::EARLIER,
+        "rename-tab" | "rename-pane" | "rename-project" => icons::PENCIL,
+        "split-row" | "split-col" => icons::SPLIT,
+        "maximize" => icons::MAXIMIZE,
+        "even" => icons::EVEN,
+        "flip-split" => icons::TURN,
+        "browser-pane" => icons::GLOBE,
+        "find" => icons::SEARCH,
+        "sidebar" => icons::PANEL_LEFT,
+        "side-panel" | "panel-keys" => icons::PANEL_RIGHT,
+        "commit" => icons::CHECK,
+        "git-pull" => icons::DOWN,
+        "git-push" => icons::UP,
+        "git-history" => icons::GIT_HISTORY,
+        "git-pull-request" => icons::GIT_PULL,
+        "memory" | "project-note" => icons::NOTE,
+        "files" => icons::FILE,
+        "library" | "library-skills" => icons::NAV_LIBRARY,
+        "library-servers" => icons::PLUG,
+        "library-plugins" => icons::PIECE,
+        "library-import" => icons::FETCH,
+        "settings" => icons::GEAR,
+        "home" => icons::HOME,
+        "messages" | "next-waiting" => icons::BELL,
+        "hide-project" => icons::HIDE,
+        "remove-worktree" => icons::TRASH,
+        "sftp" => icons::TRANSFER,
+        "port-forwards" => icons::NAV_FORWARDS,
+        "prompts" => icons::PROMPT,
+        "next-session" | "prev-session" => icons::TABS,
+        "next-pane" | "prev-pane" => icons::SPLIT,
+        "focus-left" | "swap-left" => icons::BACK,
+        "focus-right" | "swap-right" => icons::FORWARD,
+        "focus-up" | "swap-up" => icons::UP,
+        "focus-down" | "swap-down" => icons::DOWN,
+        _ => return None,
+    })
+}
+
 /// What the list has beside what the config says.
 #[derive(Default)]
 struct Lists<'a> {
@@ -697,6 +772,9 @@ mod tests {
         let waiting: Vec<&str> =
             ACTIONS.iter().map(|a| a.id).filter(|id| action_for(id).is_none()).collect();
         assert_eq!(waiting, Vec::<&str>::new());
+        let bare: Vec<&str> =
+            ACTIONS.iter().map(|a| a.id).filter(|id| action_icon(id).is_none()).collect();
+        assert_eq!(bare, Vec::<&str>::new(), "no icon");
     }
 
     /// #434: Ctrl+K offers SFTP in every build (the title bar does); Usage is gone (#479).

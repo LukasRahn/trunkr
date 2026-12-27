@@ -65,7 +65,7 @@ pub(crate) use git::{
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
-pub(crate) use settings::{found_settings, page_failed};
+pub(crate) use settings::{found_settings, page_failed, page_icon};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
@@ -2757,9 +2757,13 @@ impl Workspace {
                 (p.id, (mark, self.pane_state(p.id, cx)))
             })
             .collect();
+        let picture = |p: &trunkr_core::projects::Project| {
+            (p.id.clone(), (self.picture_of(p), p.name.clone()))
+        };
+        let pictures = projects.iter().map(picture).collect();
         let pill = self.open.picker_pill.clone();
         picker.update(cx, |picker, cx| {
-            picker.set_marks(marks, cx);
+            picker.set_marks(marks, pictures, cx);
             picker.set_button(pill);
         });
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);

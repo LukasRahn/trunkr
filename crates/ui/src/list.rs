@@ -85,6 +85,9 @@ impl RenderOnce for ListRow {
     }
 }
 
+/// As wide as a project's picture, the widest there is.
+const LEAD: f32 = trunkr_core::project_picture::SIDE;
+
 /// A row of the Ctrl+K picker: a label and a faint path under it, and at the end a state's mark, as
 /// the sidebar's pane rows have it; the marked one has a fill.
 #[derive(IntoElement)]
@@ -92,7 +95,7 @@ pub struct PickerRow {
     id: ElementId,
     label: SharedString,
     path: Option<SharedString>,
-    /// A mark in front of the lines: what an open pane is.
+    /// What stands in front of the lines, in a place as wide in every row.
     lead: Option<AnyElement>,
     /// Its agent's state.
     end: Option<AnyElement>,
@@ -158,7 +161,10 @@ impl RenderOnce for PickerRow {
             .font_family(ui_font())
             .line_height(gpui::relative(tokens::LINE_HEIGHT))
             .when(self.selected, |d| d.bg(hsla(t.bg_active)))
-            .children(self.lead.map(|mark| div().flex_none().child(mark)))
+            .children(
+                self.lead
+                    .map(|mark| div().flex().flex_none().justify_center().w(px(LEAD)).child(mark)),
+            )
             .child(text)
             .children(self.end.map(|mark| div().flex_none().child(mark)))
     }
