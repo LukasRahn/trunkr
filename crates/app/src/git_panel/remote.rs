@@ -17,6 +17,7 @@ use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuItem, chrome, cut_text, hsla, mono_ms, open_dialog,
 };
 
+use super::next::Until;
 use super::{GitPanel, Job, Open, Shows};
 use crate::icons;
 use crate::workspace::{Message, git_on, say};
@@ -109,7 +110,7 @@ impl GitPanel {
         // What is new there may be a check or a review alone.
         self.pulls.update(cx, |pulls, cx| pulls.refresh(cx));
         let job = Job::watched(Shows::Line, "Fetching\u{2026}", &watch);
-        let work = move |git: &Git, at: &RepoAt| {
+        let work = move |git: &Git, at: &RepoAt| -> Result<String, String> {
             git.fetch(at, from.as_deref(), &watch)?;
             Ok(git.standing(at, branch.as_deref()).map_or("Fetched".into(), |now| fetched(&now)))
         };
@@ -124,7 +125,10 @@ impl GitPanel {
                     this.heard_from(&at);
                     this.worked("Fetch", said, here, window, cx)
                 }
-                Err(why) => this.failed("Fetch", why, here, window, cx),
+                Err(why) => {
+                    let until = this.until_answered(&why);
+                    this.failed_until(until, "Fetch", why, here, window, cx)
+                }
             },
         );
     }
@@ -330,7 +334,10 @@ impl GitPanel {
             let said = match done {
                 Ok(Pushed::Sent) => format!("{there} is as it is here now"),
                 Ok(Pushed::UpToDate) => "It is there already".into(),
-                Err(why) => return this.failed("Force push", why, here, window, cx),
+                Err(why) => {
+                    let until = Until::Pushed;
+                    return this.failed_until(until, "Force push", why, here, window, cx);
+                }
             };
             this.heard_from(&at);
             this.worked("Force push", said, here, window, cx)

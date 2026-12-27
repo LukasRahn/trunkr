@@ -2407,6 +2407,70 @@ mod tests {
         assert_eq!(says(&view, cx), Vec::<String>::new());
     }
 
+    /// WHEN what went wrong is put right in a terminal THEN the red line goes with the next look at the
+    /// checkout, and not before.
+    #[gpui::test]
+    fn what_went_wrong_is_said_until_it_is_over(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, other] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        git(other, &["pull", "-q", "origin", "main"]);
+        commit(shop, "a.txt", "mine\n", "Mine");
+        let (view, cx) = tabs_in(&[shop], cx);
+        let away = dir.path().join("away");
+        std::fs::rename(far, &away).unwrap();
+        let none = Some("The remote was not found");
+
+        // A push.
+        click("git-next", cx);
+        assert_eq!(said(&view, cx).as_deref(), none);
+        commit(shop, "b.txt", "b\n", "More");
+        look_again(&view, cx);
+        assert_eq!((said(&view, cx).as_deref(), &*button(&view, cx)), (none, "Push 2"));
+        std::fs::rename(&away, far).unwrap();
+        git(shop, &["push", "-q"]);
+        look_again(&view, cx);
+        assert_eq!((said(&view, cx), &*button(&view, cx)), (None, "Everything is pushed"));
+        assert!(cx.debug_bounds("git-all-done").is_some());
+
+        // A fetch.
+        std::fs::rename(far, &away).unwrap();
+        click("git-fetch", cx);
+        assert_eq!(said(&view, cx).as_deref(), none);
+        look_again(&view, cx);
+        assert_eq!(said(&view, cx).as_deref(), none);
+        std::fs::rename(&away, far).unwrap();
+        git(shop, &["fetch", "-q"]);
+        look_again(&view, cx);
+        assert_eq!(said(&view, cx), None);
+        // One that a push in a terminal answered: the line may ask for just that.
+        commit(shop, "c.txt", "c\n", "Even more");
+        look_again(&view, cx);
+        std::fs::rename(far, &away).unwrap();
+        click("git-fetch", cx);
+        assert_eq!(said(&view, cx).as_deref(), none);
+        std::fs::rename(&away, far).unwrap();
+        git(shop, &["push", "-q"]);
+        look_again(&view, cx);
+        assert_eq!((said(&view, cx), &*button(&view, cx)), (None, "Everything is pushed"));
+
+        // A conflict, resolved by an agent.
+        git(other, &["pull", "-q", "origin", "main"]);
+        commit(other, "a.txt", "theirs\n", "Theirs");
+        git(other, &["push", "-q", "origin", "HEAD:main"]);
+        commit(shop, "a.txt", "mine again\n", "Mine again");
+        change(&view, cx, |ws, window, cx| ws.git_pull(&GitPull, window, cx));
+        assert_eq!(said(&view, cx).as_deref(), Some("Both sides changed the same lines"));
+        look_again(&view, cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Both sides changed the same lines"));
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "both\n").unwrap();
+        git(shop, &["add", "a.txt"]);
+        look_again(&view, cx);
+        assert_eq!((said(&view, cx), &*button(&view, cx)), (None, "Commit merge and push"));
+    }
+
     /// WHEN a press on the button fails and the pointer rests on it THEN no tooltip comes up by itself,
     /// and the one for a pointer that moves stands clear of the line that says why.
     #[gpui::test]

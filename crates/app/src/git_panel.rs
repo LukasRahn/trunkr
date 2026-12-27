@@ -68,7 +68,7 @@ use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
 use drafts::DraftFile;
 use history::{Here, History, HistoryOut, Picked};
-use next::Word;
+use next::{Until, Word};
 use notes::Strip;
 pub(crate) use notes::{Unsaved, forget_notes};
 use pull_request::log::{LogDoc, LogOut};
@@ -162,6 +162,11 @@ impl Open {
 
     fn is_merging(&self) -> bool {
         self.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge)
+    }
+
+    /// How many commits are not where a push would bring them, where that is known.
+    fn to_push(&self) -> Option<u32> {
+        self.standing.target.as_ref()?.apart.map(|apart| apart.ahead)
     }
 
     /// Why the branch and its files stay as they are for now.
@@ -897,6 +902,9 @@ impl GitPanel {
             fetched: found.fetched,
             stale: None,
         }));
+        if !between {
+            self.end_word();
+        }
         self.show_draft(cx);
         self.wants_keys &= self.has_field();
         if let Some((_, looked)) = &mut self.wanted {
@@ -1240,12 +1248,26 @@ impl GitPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.failed_until(Until::Closed, what, why, here, window, cx);
+    }
+
+    /// The same, and when it is over.
+    fn failed_until(
+        &mut self,
+        until: Until,
+        what: &str,
+        why: String,
+        here: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if why == CANCELLED {
             return;
         }
         let why = explained(why);
         if here && self.in_panel {
-            self.say_trouble(why, cx);
+            self.word = Some(Word::new(why, true, until));
+            cx.notify();
         } else {
             say(window, cx, Message::failed(what, why));
         }
