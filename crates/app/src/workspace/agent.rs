@@ -45,6 +45,8 @@ pub(super) struct PaneAgent {
     /// snapshot records it too, until the pane is in another one. Apart from the one it is in: only
     /// its agent's own late word ends this one.
     pub(super) waits: Option<Thread>,
+    /// Something else spoke in the pane since: a word without a name is not that agent's late one.
+    pub(super) others_spoke: bool,
     /// The same for a Claude Code in a server's folder ([`Workspace::follow_there`]): the tmux session
     /// it runs in, as nothing there says which conversation it is in.
     pub(super) there: Option<String>,
@@ -97,6 +99,7 @@ impl PaneAgent {
     pub(super) fn gone(&mut self, over: bool) {
         if let Some(was) = &self.remembered {
             self.waits = (!over).then(|| was.clone());
+            self.others_spoke = false;
         }
     }
 

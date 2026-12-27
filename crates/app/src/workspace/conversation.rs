@@ -63,11 +63,14 @@ impl Workspace {
         if next.is_none() {
             let over = p.agent.remembered.as_ref().is_some_and(|thread| says_over(info, thread));
             p.agent.gone(over);
-            // Its last word can come after its end was seen. A nameless one is Codex's.
+            // Its last word can come after its end was seen. A nameless one is Codex's, unless
+            // another program came after it: the word is that one's then.
+            let others = p.agent.others_spoke;
             p.agent.waits.take_if(|thread| {
-                let named = info.sid.is_some() || thread.agent == Agent::Codex;
+                let named = info.sid.is_some() || thread.agent == Agent::Codex && !others;
                 named && says_over(info, thread)
             });
+            p.agent.others_spoke |= info.status != Status::Exited && info.key != Some(Key::Idle);
         }
         if next.is_none() && info.status == Status::Exited {
             // Its shell ended: the last screen stays, and the name it is known by.
@@ -399,6 +402,24 @@ mod tests {
             leaf(cx).contains(&thread(&second)),
             "ended by force, it goes on at the next start"
         );
+        // Another program in its shell ends: that word is no late one of Codex's.
+        let clear = |cx: &mut gpui::VisualTestContext| {
+            let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+            let clear = trunkr_pulse::program::cleared();
+            cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(clear, cx)));
+            cx.run_until_parked();
+        };
+        says(Agent::Program, Status::Working, None, cx);
+        clear(cx);
+        assert!(leaf(cx).contains(&thread(&second)), "{}", leaf(cx));
+        // Its own comes with nothing in between.
+        view.update(cx, |ws, cx| {
+            ws.set_conversation(1, Thread::new(Agent::Codex, &second), None, cx);
+            ws.agent_over(1, cx);
+        });
+        assert!(leaf(cx).contains(&thread(&second)), "{}", leaf(cx));
+        clear(cx);
+        assert!(!leaf(cx).contains(&second), "it was quit: {}", leaf(cx));
         says(Agent::Claude, Status::Done, Some("claudes-own"), cx);
         assert!(leaf(cx).contains(r#""agentSession":"claudes-own""#), "{}", leaf(cx));
     }
