@@ -374,6 +374,16 @@ pub fn find(id: &str) -> Option<&'static AgentDef> {
     AGENTS.iter().find(|def| def.id == id)
 }
 
+/// Where the maker of the agent `id` says how it is installed, for the ones most people start with.
+pub fn install_page(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("https://code.claude.com/docs/en/setup"),
+        "codex" => Some("https://developers.openai.com/codex/cli"),
+        "opencode" => Some("https://opencode.ai/docs/"),
+        _ => None,
+    }
+}
+
 /// The agent a start command starts, by the first word of its last line: `claude --resume x`,
 /// `C:\tools\codex.cmd --yolo`, `& "C:\Program Files\gemini.exe"`. `None` for any other program,
 /// and for another command of a program that is more than an agent (`acli jira`).

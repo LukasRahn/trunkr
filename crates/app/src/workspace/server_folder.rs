@@ -43,9 +43,6 @@ pub(in crate::workspace) const HEIGHT: f32 = 274.0;
 /// How much of the hosts shows over the form of the first server.
 const HOSTS: f32 = 120.0;
 const NOT_CONNECTED: &str = "Not connected";
-/// Hosts of many an SSH config that are no servers to work on.
-const NO_SERVERS: [&str; 5] =
-    ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "ssh.dev.azure.com"];
 
 /// A row of the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -155,7 +152,7 @@ fn rows(profiles: &[Value], hosts: Vec<String>) -> Vec<Row> {
     let servers = ids.map(|id| Row::Server(id.to_owned()));
     let known = |host: &str| {
         let is = |p: &Value| ["name", "host"].iter().any(|k| text(p, k).eq_ignore_ascii_case(host));
-        NO_SERVERS.contains(&host) || profiles.iter().any(is)
+        profiles.iter().any(is)
     };
     let hosts = hosts.into_iter().filter(|host| !known(host)).map(Row::Host);
     servers.chain([Row::Add]).chain(hosts).collect()
@@ -836,11 +833,11 @@ mod tests {
 
     use super::*;
 
-    /// A host of the SSH config is offered until it is a server, and one that only has git never.
+    /// A host of the SSH config is offered until it is a server.
     #[test]
     fn the_hosts_of_the_ssh_config_come_after_the_servers() {
         let saved = [json!({"id": "p1", "name": "Shop", "host": "shop.example"})];
-        let hosts = ["shop", "github.com", "bastion"].map(String::from);
+        let hosts = ["shop", "bastion"].map(String::from);
         let host = |name: &str| Row::Host(name.to_owned());
         let all = [Row::Server("p1".into()), Row::Add, host("bastion")];
         assert_eq!(rows(&saved, hosts.to_vec()), all);

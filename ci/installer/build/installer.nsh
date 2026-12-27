@@ -16,7 +16,7 @@
 ;
 ; Why not isSilent=false instead: this is the assisted installer (oneClick: false). With --updated it
 ; skips the directory page but still asks "install for whom?" and shows the finish page,
-; and --force-run (the relaunch after "Restart & install" / the startup gate) only acts on a SILENT
+; and --force-run (the relaunch after "Restart & update" / the startup gate) only acts on a SILENT
 ; install. Every update would need clicks and would no longer reopen the app.
 ;
 ; Only ${Silent} AND ${isUpdated}: a fresh or interactive install is untouched (it has its own UI,

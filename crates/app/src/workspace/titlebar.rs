@@ -28,7 +28,7 @@ use trunkr_ui::{
 };
 use trunkr_update::status::Phase;
 
-// The update pill's and Settings' "Restart & install".
+// The update pill's and Settings' "Restart & update".
 actions!(workspace, [RestartToUpdate]);
 
 use super::agent_asks::{note_on_device, noted_on_device};
@@ -454,7 +454,7 @@ impl Workspace {
         .detach();
     }
 
-    /// "Restart & install": asked first, since it ends every session; then the session is saved,
+    /// "Restart & update": asked first, since it ends every session; then the session is saved,
     /// the app quits, and the staged installer starts it again.
     pub(super) fn restart_to_update(
         &mut self,
@@ -475,7 +475,7 @@ impl Workspace {
             });
             cx.quit();
         };
-        let (title, yes) = ("Restart to update", "Restart & update");
+        let (title, yes) = ("Restart & update?", "Restart & update");
         match self.restart_ends_something(cx) {
             true => confirm(window, cx, title, body, yes, "Later", answer),
             false => agree(window, cx, title, body, yes, "Later", answer),
@@ -494,7 +494,7 @@ impl Workspace {
         if self.launcher.holders().is_some() { NOTICE_BODY_KEPT } else { NOTICE_BODY }
     }
 
-    /// What "Restart to update" says while an update is staged: the quit skips `should_close`, so
+    /// What "Restart & update?" says while an update is staged: the quit skips `should_close`, so
     /// an open document with unsaved changes is named here (#414), as "Quit Trunkr?" names it.
     fn restart_question(&self, cx: &App) -> Option<String> {
         let status = crate::updates::status(cx);
@@ -579,7 +579,7 @@ impl Workspace {
         let (fill, line) = (hsla(t.bg_elev), hsla(t.border));
         let close = IconButton::close("update-notice-close", IconKind::Close)
             .on_press(cx.listener(|ws, _, _, cx| ws.close_update_notice(cx)));
-        let install = Button::new("update-notice-install", "Restart & install")
+        let install = Button::new("update-notice-install", "Restart & update")
             .variant(ButtonVariant::Primary)
             .on_press(cx.listener(|ws, _, window, cx| {
                 ws.close_update_notice(cx);
@@ -1288,7 +1288,7 @@ mod tests {
         assert_eq!(told(cx), 2, "the next version is not told");
     }
 
-    /// #685: the card's "Restart & install" closes it and asks to restart.
+    /// #685: the card's "Restart & update" closes it and asks to restart.
     #[gpui::test]
     fn the_cards_button_asks_to_restart(cx: &mut TestAppContext) {
         let (view, cx) = notice_window(cx);

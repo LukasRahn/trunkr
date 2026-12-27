@@ -181,7 +181,7 @@ pub fn quit_question(live: Running, unsaved: &[String]) -> Option<String> {
 }
 
 /// What a quit says of an open file with unsaved changes (`path`): "Quit Trunkr?" and
-/// "Restart to update".
+/// "Restart & update?".
 pub fn unsaved_line(path: &str) -> String {
     format!("Unsaved changes in \u{201c}{path}\u{201d} will be lost.")
 }

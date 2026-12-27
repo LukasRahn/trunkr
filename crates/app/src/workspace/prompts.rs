@@ -209,14 +209,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let PromptListEvent::Closed(pick) = event;
+        let pick = match event {
+            PromptListEvent::Closed(pick) => pick.clone(),
+            PromptListEvent::Folder(dir) => {
+                match std::fs::create_dir_all(dir) {
+                    Ok(()) => cx.open_with_system(dir),
+                    Err(_) => flash_refused(window, cx, "Could not make the prompts folder"),
+                }
+                None
+            }
+        };
         let (view, root) = (view.clone(), self.focus.clone());
         let back = move |window: &Window, cx: &App| {
             let list = view.read(cx);
             list.has_focus(window, cx).then(|| list.focus_before().unwrap_or(root))
         };
         self.open.prompts = None;
-        let pick = pick.clone().map(|p| Box::new(p) as Box<dyn Action>);
+        let pick = pick.map(|p| Box::new(p) as Box<dyn Action>);
         self.card_closed(back, pick, window, cx);
     }
 }
@@ -317,7 +326,9 @@ mod tests {
         ClipboardEntry, ClipboardItem, Entity, ExternalPaths, TestAppContext, VisualTestContext,
     };
     use serde_json::json;
+    use std::cell::Cell;
     use std::path::Path;
+    use std::rc::Rc;
     use std::time::Duration;
     use tempfile::TempDir;
     use trunkr_core::layout::{PaneId, Tabs};
@@ -748,7 +759,7 @@ mod tests {
     }
 
     /// WHEN there are no saved prompts THEN the list says so in one line, with the folder's path
-    /// on hover.
+    /// on hover, and Enter or a click on the row under it asks for that folder.
     #[gpui::test]
     fn an_empty_library_says_so_with_its_folder(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
@@ -758,8 +769,24 @@ mod tests {
         assert_eq!(line, "No saved prompts");
         let folder = library_dir(dir.path()).display().to_string();
         assert!(tip.contains(&folder), "{tip}");
-        enter(&list, cx);
-        assert!(list_of(&view, cx).is_some(), "Enter on nothing closes nothing");
+        assert!(cx.debug_bounds("prompts-folder").is_some(), "no way on");
+        // One with no window behind it: a test has no system to open a folder with.
+        let (asked, library) = (Rc::new(Cell::new(0)), library_dir(dir.path()));
+        let alone = cx.update(|window, cx| {
+            let made = (Vec::new(), Vec::new());
+            cx.new(|cx| PromptList::new(PANE, &view, library, made, HashMap::new(), window, cx))
+        });
+        let _events = cx.update(|_, cx| {
+            let (asked, folder) = (asked.clone(), library_dir(dir.path()));
+            cx.subscribe(&alone, move |_, event, _| {
+                assert!(matches!(event, PromptListEvent::Folder(dir) if *dir == folder));
+                asked.set(asked.get() + 1);
+            })
+        });
+        enter(&alone, cx);
+        type_in(&alone, "fix", cx);
+        enter(&alone, cx);
+        assert_eq!(asked.get(), 2, "a search in an empty library leads there too");
     }
 
     /// #746: what filled a gap by itself when the list opened goes with the pick; a

@@ -571,8 +571,19 @@ impl Workspace {
         Ok(crate::agents::claude_alone(self.launcher.account_vars("claude")?))
     }
 
-    fn project_on(&self, folder: &str) -> Option<&Project> {
+    pub(super) fn project_on(&self, folder: &str) -> Option<&Project> {
         self.projects.built.iter().find(|p| same_path(&p.folder, folder, cfg!(windows)))
+    }
+
+    /// The folder of the project whose own one `at` is, where a repository can be made. Not a worktree's
+    /// that git lists no more, and not one a loose tab's pane went to.
+    pub(crate) fn makes_repository_in(&self, at: &GitWhere) -> Option<String> {
+        let folder = match at {
+            GitWhere::Local { path, project: Some(_), .. } => path.to_string_lossy().into_owned(),
+            GitWhere::Server(there) => there.text(),
+            _ => return None,
+        };
+        self.project_on(&folder).map(|project| project.folder.clone())
     }
 
     /// Whether the checkout the tab Git shows, in `at`, may still get its project's trust: git's
@@ -1057,6 +1068,36 @@ mod tests {
         wait_until_ended(&view, cx);
         draw(cx);
         (view, cx)
+    }
+
+    /// WHEN a project's folder is in no repository THEN the tab makes one there, once the user
+    /// vouched for it, and shows its files. A loose tab's folder, which nobody added, gets none.
+    #[gpui::test]
+    fn a_project_without_git_gets_a_repository(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop, loose] = &folders(&dir, ["shop", "loose"]);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "a\n").unwrap();
+        let store = TrustStore::open(None, Platform::current());
+        let run = trunkr_git::run::run_git;
+        cx.update(|cx| use_git(Git::new(Box::new(run), store), cx));
+        let entries = json!([{"id": "shop", "rootCwd": shop, "grid": {"rows": 1, "cols": 1}}]);
+        let tabs = vec![tab(1, "x", loose, None), tab(2, "y", shop, None)];
+        let (view, cx) = window(entries, tabs, cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+        });
+        assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
+        assert!(cx.debug_bounds("button:git-create").is_none(), "offered for a loose folder");
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
+        click("button:git-create", cx);
+        let made = PathBuf::from(shop).join(".git");
+        assert!(!made.exists(), "before the user said so");
+        crate::workspace::pulse::tests::activate_window(cx);
+        std::thread::sleep(trunkr_ui::GUARD);
+        click("button:dialog-choice-1", cx);
+        assert!(made.is_dir());
+        assert_eq!(says(&view, cx), ["Files", "a.txt"]);
     }
 
     /// A step of git asked for on Home brings the panel back, so that its answer shows.

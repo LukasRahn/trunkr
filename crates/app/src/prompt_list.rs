@@ -46,6 +46,8 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
 pub enum PromptListEvent {
     /// Done: Esc, its chord or a click outside (`None`), or a prompt picked and its gaps filled.
     Closed(Option<UsePrompt>),
+    /// An empty library's folder is asked for, to put a first prompt in; the list is done.
+    Folder(PathBuf),
 }
 
 /// A picked prompt's gaps, asked one after another in the list's field.
@@ -177,6 +179,8 @@ impl PromptList {
             self.fill_gap(cx);
         } else if let Some(at) = self.selected {
             self.choose_at(at, window, cx);
+        } else if self.all.is_empty() {
+            cx.emit(PromptListEvent::Folder(self.dir.clone()));
         }
     }
 
@@ -362,8 +366,21 @@ impl PromptList {
                 let title = cut_text("prompt-asking-title", asking.title.clone());
                 vec![heading("", true, t.text_faint).child(title).into_any_element(), line]
             }
+            None if self.all.is_empty() => vec![line, Self::folder_row(cx)],
             None => vec![line],
         }
+    }
+
+    /// The way on from an empty library, which Enter takes too.
+    fn folder_row(cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "prompts-folder".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.enter(window, cx)),
+            )
+            .child(PickerRow::new("prompts-folder", "Open prompts folder").selected(true))
+            .into_any_element()
     }
 }
 

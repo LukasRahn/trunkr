@@ -192,8 +192,8 @@ wait "Update ready" 180s
 click "Update ready"
 wait "Update 0.0.2 is ready" 10s
 picture ready
-click "Restart & install"
-wait "Restart to update" 10s
+click "Restart & update"
+wait "Restart & update?" 10s
 picture asked
 click "Restart & update"
 EOF

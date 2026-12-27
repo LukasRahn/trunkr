@@ -550,6 +550,21 @@ mod tests {
         );
     }
 
+    /// While it connected, the longer word pushed the server's name out of its project's row, in a
+    /// sidebar of the usual width. It is cut there, and the tooltip has all of it.
+    #[gpui::test]
+    fn a_servers_state_is_cut_where_it_does_not_fit(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        let whole = "build-box \u{b7} connecting\u{2026}";
+        let lines = link(Link::Connecting, None, cx);
+        assert!(!has(&lines, whole), "it fits: the test checks nothing");
+        assert!(lines.iter().any(|line| line.starts_with("build-b")), "{lines:?}");
+        let row = cx.debug_bounds("project-api").expect("the project's row");
+        let at = gpui::point(row.left() + px(90.0), row.center().y);
+        let tip = crate::workspace::pulse::tests::tip_at(&view, at, cx).unwrap();
+        assert!(tip.lines().any(|line| line == whole), "{tip}");
+    }
+
     /// After a restart the agent's terminal was back on its server, and Git and Files beside it said
     /// that nothing was connected.
     #[gpui::test]

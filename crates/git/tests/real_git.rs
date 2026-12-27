@@ -63,6 +63,23 @@ fn an_untrusted_repository_runs_no_clean_filter() {
 }
 
 #[test]
+fn a_repository_is_made_in_a_plain_folder_and_only_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("shop");
+    fs::create_dir(&folder).unwrap();
+    let git = service(&[]);
+    assert_eq!(git.init(path(&folder)), Ok(()));
+    let root = git.resolve_root(path(&folder)).unwrap();
+    assert_eq!((root.as_str(), git.is_trusted(&root)), (spelled(&folder).as_str(), false));
+    let again = git.init(path(&folder));
+    assert_eq!(again, Err("The folder changed. Try again".into()));
+    // A folder of that repository gets none of its own.
+    let part = folder.join("part");
+    fs::create_dir(&part).unwrap();
+    assert!(git.init(path(&part)).is_err() && !part.join(".git").exists());
+}
+
+#[test]
 fn a_core_worktree_redirect_is_no_repository() {
     let tmp = tempfile::tempdir().unwrap();
     let victim = repo(tmp.path(), "victim");

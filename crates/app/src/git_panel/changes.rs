@@ -367,7 +367,9 @@ impl GitPanel {
     fn render_head(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let all = over_all(&open.ticked);
         let tick = tick_cell("git-tick-all".into(), all, t);
-        let tick = pressable("git-tick-all", tick, BOX_RADIUS, cx.listener(Self::tick_all));
+        // Around the box, not around the cell, which reaches to the words beside it.
+        let tick = pressable("git-tick-all", tick, tokens::RADIUS_XS, cx.listener(Self::tick_all))
+            .ring_inset(tokens::SPACE_XS);
         let says = if all == Tick::On { "Leave all out" } else { "Take all in" };
         let files = open.changes.entries.iter().filter(|entry| entry.conflict.is_none()).count();
         // `why_not` is the hover of a button that cannot do it, whose press says the same.
@@ -732,7 +734,6 @@ impl GitPanel {
 const RESOLVE: f32 = 56.0;
 /// The room of a tick, which takes a press on all of it.
 const TICK: f32 = 32.0;
-const BOX_RADIUS: f32 = 4.0;
 /// How many rows of the list show at least.
 const LEAST_ROWS: f32 = 4.0;
 

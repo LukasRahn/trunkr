@@ -679,10 +679,14 @@ exec tmux "$@" \; set-option status off \; set-option set-titles on \; \
   set-option -q @TMUX_NOTE@ "$k"
 "#;
 
+/// Hosts of many an SSH config that only have git: no servers to work on.
+const NO_SERVERS: [&str; 5] =
+    ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "ssh.dev.azure.com"];
+
 /// The host aliases of an ssh_config: every `Host` line's names (separated by whitespace or `=`,
 /// double-quoted ones whole, up to a word starting with `#`, as OpenSSH reads a trailing comment),
-/// without patterns (`*`, `?`, `!`), in order, once each. A `Host` line always starts a new block,
-/// so no block tracking is needed.
+/// without patterns (`*`, `?`, `!`) and [`NO_SERVERS`], in order, once each. A `Host` line always
+/// starts a new block, so no block tracking is needed.
 pub fn parse_config_hosts(content: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in content.lines().map(|l| l.trim_matches(js_space)) {
@@ -701,7 +705,8 @@ pub fn parse_config_hosts(content: &str) -> Vec<String> {
             let (alias, rest) = next_alias(list);
             list = rest.trim_start_matches(js_space);
             let pattern = alias.contains(['*', '?', '!']);
-            if !alias.is_empty() && !pattern && !out.iter().any(|a| a == alias) {
+            let left_out = pattern || NO_SERVERS.contains(&alias);
+            if !alias.is_empty() && !left_out && !out.iter().any(|a| a == alias) {
                 out.push(alias.to_string());
             }
         }
@@ -1657,6 +1662,10 @@ mod profile_tests {
         let commented = "Host web   # production\nHost db #x\nHost a#b \"#c\"";
         assert_eq!(parse_config_hosts(commented), ["web", "db", "a#b", "#c"]);
         assert!(parse_config_hosts("Hostname=x\nHost").is_empty());
+        assert_eq!(
+            parse_config_hosts("Host github.com gitlab.com work-git\nHost web"),
+            ["work-git", "web"]
+        );
     }
 
     #[test]

@@ -249,7 +249,7 @@ pub fn pressable(
     radius: f32,
     on_press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
 ) -> Pressable {
-    Pressable { id: id.into(), el, radius, focus: None, on_press: Rc::new(on_press) }
+    Pressable { id: id.into(), el, radius, inset: 0.0, focus: None, on_press: Rc::new(on_press) }
 }
 
 #[derive(IntoElement)]
@@ -257,11 +257,18 @@ pub struct Pressable {
     id: ElementId,
     el: Stateful<Div>,
     radius: f32,
+    inset: f32,
     focus: Option<FocusHandle>,
     on_press: Handler,
 }
 
 impl Pressable {
+    /// Its ring this far inside its edge: for an element that is larger than what it shows.
+    pub fn ring_inset(mut self, inset: f32) -> Self {
+        self.inset = inset;
+        self
+    }
+
     /// Its focus, for a view that gives it the keyboard; it must be a Tab stop. One of its own
     /// otherwise.
     pub fn focus_handle(mut self, focus: &FocusHandle) -> Self {
@@ -273,15 +280,15 @@ impl Pressable {
 impl RenderOnce for Pressable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = self.focus.unwrap_or_else(|| own_focus(&self.id, window, cx));
-        as_button(self.el, focus, self.radius, self.on_press, window, cx)
+        as_button(self.el, focus, (self.radius, self.inset), self.on_press, window, cx)
     }
 }
 
-/// See [`pressable`].
+/// See [`pressable`]; the ring by its radius and how far it is inside the edge.
 pub(crate) fn as_button(
     el: Stateful<Div>,
     focus: FocusHandle,
-    radius: f32,
+    (radius, inset): (f32, f32),
     on_press: Handler,
     window: &mut Window,
     cx: &mut App,
@@ -302,7 +309,7 @@ pub(crate) fn as_button(
             }
         })
         .map(hangs_menus)
-        .when(ringed, |el| el.child(row_ring(radius, chrome(cx))))
+        .when(ringed, |el| el.child(row_ring(radius, chrome(cx)).inset(px(inset))))
 }
 
 /// The keyboard focus of an element without a view of its own: kept per element id.

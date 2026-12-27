@@ -2557,17 +2557,28 @@ impl Workspace {
                 let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
                 let follow = trunkr_pulse::handoff::continue_line(path, apart);
                 let done = "Started by an agent, with its summary".to_owned();
+                // Named for its task, the brief's first line (#1186), as the message about it is: its
+                // session's title, which Claude Code makes of the brief, does not replace an agent's
+                // name.
+                let task = brief.lines().next().unwrap_or_default().trim_start_matches('#');
+                let task = trunkr_core::agent_tools::title_pane_name(task);
                 // The click's answer: the message about the pane says why (#394).
                 let (id, opened) = self
-                    .open_successor(pane, account, cwd.clone(), done, &follow, window, cx)
+                    .open_successor(
+                        pane,
+                        account,
+                        cwd.clone(),
+                        task.as_deref(),
+                        done,
+                        &follow,
+                        window,
+                        cx,
+                    )
                     .map_err(|why| format!("Not started: {why}"))?;
                 // The asking agent's helper (#761): it reads it, sends it more work, waits for it.
                 let cwd = cwd.clone().or_else(|| self.pane_folder(pane)).unwrap_or_default();
                 let command = "claude".to_owned();
-                // Named for its task, the brief's first line (#1186): its session's title, which
-                // Claude Code makes of the brief, does not replace an agent's name.
-                let task = brief.lines().next().unwrap_or_default().trim_start_matches('#');
-                if let Some(task) = trunkr_core::agent_tools::title_pane_name(task) {
+                if let Some(task) = task {
                     self.name_pane_by(id, &task, "agent", None);
                 }
                 let given = self.pane_handle(id, cx);
@@ -9217,7 +9228,9 @@ steps"
             assert_eq!(ws.pane_label(new, cx).to_string(), "Fix login");
             assert_eq!(ws.tabs.named_by(new), Some("agent"));
             assert_eq!(ws.briefs.len(), 1, "the brief waits for the new agent");
-            let line = &ws.briefs[0].line;
+            let brief = &ws.briefs[0];
+            assert_eq!(brief.name, "Fix login", "what the message about it is headed");
+            let line = &brief.line;
             assert!(line.contains("works on in this folder too"), "the hand-off's line: {line}");
         });
         assert_eq!(kept(), 1);

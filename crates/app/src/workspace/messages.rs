@@ -1124,6 +1124,26 @@ impl Workspace {
     /// for news they have not seen. It swings once when an agent comes to need the user. A click
     /// opens its list.
     pub(super) fn bell_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let at = self.messages.bell_at.clone();
+        // What stands over Settings goes by its place in the last frame: once more when it moves.
+        let probe = gpui::canvas(
+            move |b, window, _| {
+                if at.replace(b) != b {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        self.bell(t, Some(probe.absolute().top_0().left_0().size_full()), cx)
+    }
+
+    /// [`Self::bell_button`], with what measures its place.
+    fn bell(
+        &self,
+        t: &ChromeTheme,
+        probe: Option<gpui::Canvas<()>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = "tool-bell";
         let now = mono_ms();
         let needing = self.needing(now, cx);
@@ -1165,7 +1185,7 @@ impl Workspace {
             .relative()
             // Its list hangs below the bar, right edges in line.
             .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .child(super::onboarding::probe(&self.messages.bell_at))
+            .children(probe)
             .flex()
             .flex_none()
             .items_center()
@@ -1212,9 +1232,10 @@ impl Workspace {
     ) -> Option<Div> {
         self.open.settings.as_ref()?;
         let at = self.messages.bell_at.get();
-        // It covers the bell under the dim, and reads on that as the window's buttons do.
+        // It covers the bell under the dim, and reads on that as the window's buttons do. Only that
+        // one measures: this one would put its own old place over the new one.
         let over = div().absolute().left(at.left()).top(at.top());
-        (!at.is_empty()).then(|| over.child(self.bell_button(&dimmed(t), cx)))
+        (!at.is_empty()).then(|| over.child(self.bell(&dimmed(t), None, cx)))
     }
 
     /// The bell's list: who needs the user now, longest wait first, then the news, which are read
@@ -1828,6 +1849,19 @@ mod tests {
         settings(true, cx);
         ask_approval(&view, 2, cx);
         draw(cx);
+        // The window gets another size under it: the bell went on standing where it had been.
+        cx.simulate_resize(gpui::size(px(1100.0), px(700.0)));
+        draw(cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        let over = at("tool-bell", cx);
+        cx.update(|_, cx| {
+            let panel = view.read(cx).open.settings.as_ref().unwrap().0.clone();
+            panel.update(cx, |_, cx| cx.emit(SettingsEvent::Closed));
+        });
+        settings(false, cx);
+        assert_eq!(over, at("tool-bell", cx), "beside its place in the bar");
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        settings(true, cx);
         // Its × is a button too, and not a press beside Settings.
         assert!(in_bar(cx).is_some(), "no message over Settings");
         click_on("message-close-0", cx);

@@ -174,7 +174,8 @@ impl Workspace {
                         None => "New chat started".to_owned(),
                     };
                     let account = account.clone();
-                    ws.open_successor(pane, account, None, done, &follow, window, cx).map(|_| ())
+                    ws.open_successor(pane, account, None, None, done, &follow, window, cx)
+                        .map(|_| ())
                 });
                 if let Err(why) = opened {
                     ws.no_new_chat(pane, why, account, with, cx);
@@ -207,15 +208,16 @@ impl Workspace {
 
     /// The new pane beside `pane`, wherever that is now, or in a tab of its own
     /// ([`Workspace::open_for`]), in `cwd` (the agent's own folder, when it is known and there) or else
-    /// `pane`'s, and `follow` for its agent once it is ready, when `done` is said. It takes neither the tab on screen nor
-    /// the keyboard: a handoff can end long after the click. Why it did not open, for the caller to
-    /// say.
+    /// `pane`'s, and `follow` for its agent once it is ready, when `done` is said. It is called after
+    /// its `task`, or as what goes on from `pane`. It takes neither the tab on screen nor the
+    /// keyboard: a handoff can end long after the click. Why it did not open, for the caller to say.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_successor(
         &mut self,
         pane: PaneId,
         account: Option<String>,
         cwd: Option<std::path::PathBuf>,
+        task: Option<&str>,
         done: String,
         follow: &str,
         window: &mut Window,
@@ -225,7 +227,7 @@ impl Workspace {
         let source = self.panes.get(&pane).filter(|_| self.tabs.tab_of(pane).is_some());
         let Some(source) = source else { return Err(NOT_IN_TAB) };
         let (leaf, start) = successor(&source.launch, account, cwd);
-        let name = pane_name(&self.pane_label(pane, cx));
+        let name = task.map_or_else(|| pane_name(&self.pane_label(pane, cx)), str::to_owned);
         let id = self.tabs.next_pane_id();
         let opened = self.open_for(pane, id, &leaf, cx);
         // Trunkr's name for it, which its own session's title may replace (#553).

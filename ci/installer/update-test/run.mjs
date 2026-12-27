@@ -333,11 +333,11 @@ async function play() {
     const played = app(env, '2-update', [
       'wait "TTL=" 60s', ...HELP, 'wait "Last check failed, will retry" 60s', 'picture refused',
       // The driver mends the feed meanwhile.
-      'pause 10s', 'click "Check now"', 'wait "Update 0.0.2 ready, restart to install" 60s', 'picture ready',
+      'pause 10s', 'click "Check now"', 'wait "Update 0.0.2 is ready" 60s', 'picture ready',
       // The message in the title bar, its card, and the question, up to the last click: "Restart & update"
       // starts the app through Explorer, on the real home.
       'keys escape', 'click "Update ready"', 'wait "Update 0.0.2 is ready"', 'picture card',
-      'click "Restart & install"', 'wait "Restart to update"', 'picture asked', 'click "Later"', ...QUIT,
+      'click "Restart & update"', 'wait "Restart & update?"', 'picture asked', 'click "Later"', ...QUIT,
     ])
     const mended = until('the tampered setup is refused', 120, () => /check failed: Verify/.test(updatesLog())).then(() => {
       assert.ok(!existsSync(join(pending, setupOf('0.0.2'))), 'the tampered setup was kept')
@@ -353,7 +353,7 @@ async function play() {
     say('0.0.2 has the terminal again; a setup altered on this PC is not started')
     offer('0.0.3', ours)
     const again = app(env, '3-attached', [
-      'wait "TTL=" 60s', 'picture attached', ...HELP, 'wait "Update 0.0.3 ready, restart to install" 60s', 'pause 10s', ...QUIT,
+      'wait "TTL=" 60s', 'picture attached', ...HELP, 'wait "Update 0.0.3 is ready" 60s', 'pause 10s', ...QUIT,
     ])
     const staged = join(pending, setupOf('0.0.3'))
     const altered = until('0.0.3 is staged', 120, () => existsSync(staged)).then(async () => {

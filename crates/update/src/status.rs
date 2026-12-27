@@ -123,8 +123,7 @@ impl UpdateStatus {
             Phase::Checking => "Checking\u{2026}".into(),
             Phase::Available => format!("Downloading {v}\u{2026}"),
             Phase::Downloading => format!("Downloading {v} ({}%)", self.percent.unwrap_or(0)),
-            Phase::Downloaded if v.is_empty() => "Update ready, restart to install".into(),
-            Phase::Downloaded => format!("Update {v} ready, restart to install"),
+            Phase::Downloaded => self.notice_title().unwrap_or_default(),
             Phase::Error => "Last check failed, will retry".into(),
             Phase::Idle | Phase::UpToDate => "Up to date".into(),
         }
@@ -189,7 +188,7 @@ mod tests {
         let available = idle.reduce(UpdateEvent::Available("0.58.0".into()));
         assert_eq!(available.line(), "Downloading 0.58.0\u{2026}");
         assert_eq!(available.reduce(UpdateEvent::Progress(42)).line(), "Downloading 0.58.0 (42%)");
-        assert_eq!(downloaded().line(), "Update 0.58.0 ready, restart to install");
+        assert_eq!(downloaded().line(), "Update 0.58.0 is ready");
         assert_eq!(idle.reduce(UpdateEvent::Error("x")).line(), "Last check failed, will retry");
     }
 

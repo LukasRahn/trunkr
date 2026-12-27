@@ -63,22 +63,39 @@ and besides:
   with "Desktop development with C++", which brings the Windows SDK, and [Node.js](https://nodejs.org).
 - **macOS:** Xcode, or its command line tools alone (`xcode-select --install`). Xcode 26 and later
   bring the compiler for the shaders separately: `xcodebuild -downloadComponent MetalToolchain`.
-- **Linux** (the names are Debian's and Ubuntu's):
+- **Linux** (the names are Debian's and Ubuntu's; install them first, rustup's own command needs
+  curl):
 
   ```sh
-  sudo apt-get install git build-essential pkg-config libxkbcommon-x11-dev libx11-xcb-dev \
+  sudo apt-get install git curl build-essential pkg-config libxkbcommon-x11-dev libx11-xcb-dev \
     libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy mesa-vulkan-drivers
   ```
 
-Then, in the folder of the source:
+Then get the source:
+
+```sh
+git clone https://github.com/LukasRahn/trunkr
+cd trunkr
+```
+
+On Windows and macOS:
 
 ```sh
 node scripts/conpty.mjs target/debug target/release        # Windows: Microsoft's pseudoconsole, once
 cargo build --release -p trunkr_askpass -p trunkr_holder   # the helpers, once
 cargo run --release -p trunkr                              # Windows, and macOS with Xcode
 cargo run --release -p trunkr --features gpui_platform/runtime_shaders   # macOS with the command line tools alone
-cargo run --release -p trunkr --features webkit            # Linux; without the feature it has no browser panes
 ```
+
+On Linux, the helpers and the app in one go:
+
+```sh
+cargo build --release --locked -p trunkr -p trunkr_askpass -p trunkr_holder --features trunkr/webkit
+target/release/trunkr
+```
+
+The feature `webkit` is the browser panes. On Linux they also need X11 and a working `bubblewrap`
+sandbox, which a new Ubuntu may not allow: see [Browser panes](ci/linux/README.md#browser-panes).
 
 The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH
 passwords) and `trunkr-holder` (terminals that outlive the app). A release build takes a while

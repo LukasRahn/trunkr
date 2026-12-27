@@ -3,11 +3,14 @@
 //! it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a press
 //! beside the card closes it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, App, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    Point, ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle,
-    Window, actions, div, prelude::*, px, relative,
+    Action, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Div, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, Task,
+    WeakEntity, WeakFocusHandle, Window, actions, canvas, div, prelude::*, px, relative,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,7 +22,7 @@ use trunkr_core::agent_tools::InCodex;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::shell::{PaneLaunch, shell_options};
+use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::text_input_actions::{Down, Up};
@@ -222,7 +225,7 @@ pub(super) enum SettingsEvent {
     Closed,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.
     SignIn(agents::SignIn),
-    /// Updates & help's "Restart & install": the panel closes and the restart is asked.
+    /// Updates & help's "Restart & update": the panel closes and the restart is asked.
     RestartToUpdate,
     /// A search found the Library, which is a page of the window.
     Library,
@@ -266,6 +269,8 @@ pub(super) struct SettingsPanel {
     /// Which of its hits is marked.
     hit: usize,
     nav_scroll: ScrollHandle,
+    /// The page has changed: its row comes into view with the list's next frame.
+    nav_shows: Rc<Cell<bool>>,
     reveal: Option<&'static str>,
     /// The keystore opens: API keys and SSH passwords can be stored.
     keystore: bool,
@@ -312,6 +317,12 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// The shell Settings name, the system's own without one.
+fn picked_shell(cx: &App) -> String {
+    let named = setting_value(cx, "shell").and_then(Value::as_str);
+    named.filter(|kind| !kind.is_empty()).unwrap_or("system").to_owned()
+}
+
 pub(super) fn config_of(cx: &App) -> Option<&Config> {
     cx.try_global::<AppConfig>().map(|c| &c.0.config)
 }
@@ -319,14 +330,15 @@ pub(super) fn config_of(cx: &App) -> Option<&Config> {
 impl SettingsPanel {
     pub(super) fn new(
         workspace: WeakEntity<Workspace>,
+        shells: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let restore = window.focused(cx).map(|h| h.downgrade());
-        let shells = shell_options(cfg!(windows));
-        let current = setting_value(cx, "shell").and_then(Value::as_str).unwrap_or("system");
-        let at = shells.iter().position(|(kind, _)| kind.as_str() == current).unwrap_or(0);
-        let labels = shells.iter().map(|(_, label)| SharedString::from(*label)).collect();
+        let current = picked_shell(cx);
+        let at = shells.iter().position(|(kind, _)| *kind == current).unwrap_or(0);
+        let (shells, labels): (Vec<_>, Vec<_>) =
+            shells.into_iter().map(|(kind, label)| (kind, SharedString::from(label))).unzip();
         let shell = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
         let (theme, theme_changed) = Self::theme_select(cx);
         let start = setting_value(cx, "startCommand").and_then(Value::as_str).unwrap_or_default();
@@ -349,9 +361,9 @@ impl SettingsPanel {
         });
         window.focus(&search.focus_handle(cx), cx);
         let subscriptions = vec![
-            cx.subscribe(&shell, |_, _, SelectEvent::Changed(i), cx| {
-                if let Some((kind, _)) = shell_options(cfg!(windows)).get(*i) {
-                    set_setting(cx, "shell", json!(kind.as_str()));
+            cx.subscribe(&shell, move |_, _, SelectEvent::Changed(i), cx| {
+                if let Some(kind) = shells.get(*i) {
+                    set_setting(cx, "shell", json!(kind));
                 }
             }),
             // Run on open's Mode chip comes and goes with a `claude` line (#681).
@@ -427,6 +439,7 @@ impl SettingsPanel {
             search,
             hit: 0,
             nav_scroll: ScrollHandle::new(),
+            nav_shows: Rc::default(),
             reveal: None,
             keystore: keystore::available(cx),
             _discord_status: None,
@@ -552,6 +565,7 @@ impl SettingsPanel {
 
     fn turn_to(&mut self, cat: Cat, cx: &mut Context<Self>) {
         self.cat = cat;
+        self.nav_shows.set(true);
         self.problem.clear();
         // A gallery theme tried on Appearance shows only there (#942). Deferred: the
         // workspace may be the one that called.
@@ -625,6 +639,7 @@ impl SettingsPanel {
             .child(icons::nav(cat.icon(), active, group, t))
             .child(div().flex_1().min_w(px(0.0)).child(cat.label()))
             .children(nav_mark(cat, t, cx))
+            .when(active, |d| d.child(self.scroll_here()))
             .when(active && keys, |d| d.child(row_ring(tokens::RADIUS_SM, t)));
         let look = if active {
             HoverLook::default()
@@ -632,6 +647,26 @@ impl SettingsPanel {
             HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text)
         };
         hovering(id, item, look)
+    }
+
+    /// Scrolls the list to the row it is in, once per change of the page: a page the search or
+    /// another part of the window opened can be below what a small window shows of the list.
+    fn scroll_here(&self) -> impl IntoElement + use<> {
+        let (shows, scroll) = (self.nav_shows.clone(), self.nav_scroll.clone());
+        let look = move |row: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            if !shows.take() {
+                return;
+            }
+            let (view, mut offset) = (scroll.bounds(), scroll.offset());
+            let (above, below) = (view.top() - row.top(), row.bottom() - view.bottom());
+            let by = if above > px(0.0) { above } else { -below.max(px(0.0)) };
+            if by != px(0.0) {
+                offset.y += by;
+                scroll.set_offset(offset);
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        };
+        canvas(look, |_, _, _, _| {}).absolute().inset_0()
     }
 
     /// The Account page: the account, Sync where its service runs and someone is signed in, and
@@ -1050,9 +1085,10 @@ impl Workspace {
             .unwrap_or(Cat::Terminal);
         let workspace = cx.entity().downgrade();
         let forwards = self.open.forwards.clone();
+        let shells = self.launcher.shells(Some(&picked_shell(cx)));
         // Through `show_cat`, so the page's own setup runs (Admin loads, Discord's line follows).
         let panel = cx.new(|cx| {
-            let mut panel = SettingsPanel::new(workspace, window, cx);
+            let mut panel = SettingsPanel::new(workspace, shells, window, cx);
             panel.forwards = forwards;
             panel.show_cat(page, cx);
             panel

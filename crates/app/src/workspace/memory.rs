@@ -1166,7 +1166,8 @@ impl MemoryPanel {
         MenuItem::submenu("Send to pane", self.send_rows(&slug, &from, cx)).icon(icons::PROMPT)
     }
 
-    /// A row per agent, its tab beside it; one nothing can reach now is greyed out.
+    /// A row per agent, its tab beside it unless that has the same name; one nothing can reach now
+    /// is greyed out.
     pub(super) fn send_rows(
         &self,
         slug: &str,
@@ -1177,11 +1178,15 @@ impl MemoryPanel {
         for agent in self.agent_panes(cx) {
             let this = cx.weak_entity();
             let (slug, from, pane) = (slug.to_owned(), from.clone(), agent.pane);
+            let tab = (agent.tab != agent.name).then_some(agent.tab);
             let item = MenuItem::item(agent.name, move |window, cx| {
                 let (slug, from) = (slug.clone(), from.clone());
                 let _ = this.update(cx, |p, cx| p.send_note(slug, from, pane, window, cx));
-            })
-            .meta(agent.tab);
+            });
+            let item = match tab {
+                Some(tab) => item.meta(tab),
+                None => item,
+            };
             let item = agent.mark.lead(item, cx);
             items.push(if agent.can_send { item } else { item.disabled() });
         }

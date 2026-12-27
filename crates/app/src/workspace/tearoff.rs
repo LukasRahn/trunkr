@@ -1783,8 +1783,15 @@ pub(super) mod tests {
         });
         let entry = panel.update(cx, |p, cx| p.send_entry("n".into(), bucket.clone(), cx));
         assert!(matches!(entry, MenuItem::Submenu { .. }), "the agents as a list beside it");
+        // Called as the tab it is in: its row does not say that twice.
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.name_pane_by(1, "Web", "user", None)));
         let rows = panel.update(cx, |p, cx| p.send_rows("n", &bucket, cx));
         assert_eq!(rows.iter().map(greyed).collect::<Vec<_>>(), [false, true]);
+        let tab = |item: &MenuItem| match item {
+            MenuItem::Item { meta, .. } => meta.as_ref().map(|meta| meta.to_string()),
+            _ => None,
+        };
+        assert_eq!(rows.iter().map(tab).collect::<Vec<_>>(), [None, Some("Web".into())]);
         // Nothing reaches OpenCode: the send says so.
         panel.update_in(cx, |p, window, cx| p.send_line("x".into(), 2, window, cx));
         cx.run_until_parked();

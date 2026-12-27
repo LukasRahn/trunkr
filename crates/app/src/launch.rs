@@ -37,8 +37,9 @@ use trunkr_core::mcp_library;
 use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
-    CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell,
-    resolve_spawn_cwd, resolve_start_command, shell_label, spawn_shell_kind, start_command_lines,
+    CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, missing_shell, pane_env,
+    resolve_shell, resolve_spawn_cwd, resolve_start_command, shell_is_here, shell_label,
+    shells_offered, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
     ForClaude, InFolder, SshRef, folder_refusal, identity_file_on_disk, is_valid_session_id,
@@ -577,20 +578,31 @@ impl Launcher {
 
     /// What a shell of `kind` runs here.
     pub fn shell_spec(&self, kind: ShellKind) -> ShellSpec {
+        self.with_shell_env(|env| resolve_shell(kind, env))
+    }
+
+    /// Whether the shell `kind` is on this machine.
+    pub fn has_shell(&self, kind: ShellKind) -> bool {
+        self.with_shell_env(|env| shell_is_here(kind, env, trunkr_term::is_program))
+    }
+
+    /// The shells to pick from, `current` being the picked one, as `(kind, name)`.
+    pub fn shells(&self, current: Option<&str>) -> Vec<(String, String)> {
+        shells_offered(current, cfg!(windows), |kind| self.has_shell(kind))
+    }
+
+    fn with_shell_env<R>(&self, read: impl FnOnce(&ShellEnv) -> R) -> R {
         let shell_env = std::env::var("SHELL").ok();
         let system_root = std::env::var("SystemRoot").ok();
         let prompt = std::env::var("PROMPT").ok();
         let which = |cmd: &str| self.which.get(cmd, Instant::now);
-        resolve_shell(
-            kind,
-            &ShellEnv {
-                windows: cfg!(windows),
-                shell_env: shell_env.as_deref(),
-                system_root: system_root.as_deref(),
-                prompt: prompt.as_deref(),
-                which: &which,
-            },
-        )
+        read(&ShellEnv {
+            windows: cfg!(windows),
+            shell_env: shell_env.as_deref(),
+            system_root: system_root.as_deref(),
+            prompt: prompt.as_deref(),
+            which: &which,
+        })
     }
 
     /// Pane `id` with its own picks `pane`, outside a workspace.
@@ -971,8 +983,13 @@ impl Launcher {
         spawn_shell_kind(pane.shell.as_deref(), workspace.shell.as_deref(), self.shell)
     }
 
-    /// What the shell `kind` runs here goes by: "Windows PowerShell" for the system's own.
+    /// What the shell `kind` runs here goes by: "Windows PowerShell" for the system's own. One
+    /// that is not here by its own name, saying so.
     pub fn shell_name(&self, kind: ShellKind) -> String {
+        if !self.has_shell(kind) {
+            let name = shell_label(kind.as_str(), cfg!(windows));
+            return missing_shell(name.split(" (").next().unwrap_or_default());
+        }
         let file = self.shell_spec(kind).file;
         let stem = file.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
         let name = shell_label(&stem, cfg!(windows));
