@@ -88,6 +88,7 @@ const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work
 
 /// Said where the user was asked about another state of the folder than it is in.
 const ANOTHER_BY_NOW: &str = "The folder changed. Try again";
+const HAS_ONE: &str = "This folder is in a repository already";
 const COULD_NOT_RUN: &str = "Could not run git";
 const TOO_LONG: &str = "This folder's path is too long for git";
 const DID_NOT_FINISH: &str = "git did not finish";
@@ -643,6 +644,12 @@ impl Git {
         // Where the look went, as the root probe.
         let real = if self.is_here() { preflight::real(Path::new(folder)) } else { folder.into() };
         let real = real.to_str().ok_or(NoRoot::Unsafe.message())?;
+        // A bare repository has no work tree, so the look above finds none: git init would change it,
+        // or make one inside it.
+        let ask = Call::new(&["rev-parse", "--git-dir"], real, &LOCAL);
+        if self.run(&ask).map_err(not_run)?.code == 0 {
+            return Err(HAS_ONE.into());
+        }
         let out = self.run(&Call::new(&["init"], real, &WRITE)).map_err(not_run)?;
         match out.code {
             0 if out.stdout.starts_with("Reinitialized") => other(),
@@ -1446,7 +1453,9 @@ mod tests {
         let new = "Initialized empty Git repository in /x/.git/\n";
         let (new_one, calls) = git(none, new);
         assert_eq!(new_one.init("/x"), Ok(()));
-        assert_eq!(lines(&calls), ["rev-parse --show-toplevel --is-inside-work-tree", "init"]);
+        let looks =
+            ["rev-parse --show-toplevel --is-inside-work-tree", "rev-parse --git-dir", "init"];
+        assert_eq!(lines(&calls), looks);
         assert!(calls.lock().unwrap().iter().all(|c| c.argv[..2] == UNTRUSTED_REPO_ARGS));
         assert!(!new_one.is_trusted("/x"), "nobody vouched for it here");
         // Somebody was faster, before the look or after it.

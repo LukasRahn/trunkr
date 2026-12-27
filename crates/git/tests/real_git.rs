@@ -79,6 +79,28 @@ fn a_repository_is_made_in_a_plain_folder_and_only_there() {
     assert!(git.init(path(&part)).is_err() && !part.join(".git").exists());
 }
 
+/// A bare repository, and a folder that keeps its worktrees beside one: git init would turn it into
+/// one with files, all of them deleted.
+#[test]
+fn a_bare_repository_is_not_made_anew() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = repo(tmp.path(), "app");
+    let project = tmp.path().join("project");
+    let bare = project.join(".bare");
+    plain(tmp.path(), &["clone", "-q", "--bare", &spelled(&app), &spelled(&bare)]);
+    fs::write(project.join(".git"), "gitdir: ./.bare\n").unwrap();
+    let git = service(&[]);
+    let before = fs::read_to_string(bare.join("config")).unwrap();
+    assert!(before.contains("bare = true"), "{before}");
+    for folder in [&project, &bare] {
+        assert_eq!(git.resolve_root(path(folder)), Err(NoRoot::NotRepo));
+        let refused = Err("This folder is in a repository already".into());
+        assert_eq!(git.init(path(folder)), refused);
+    }
+    assert_eq!(fs::read_to_string(bare.join("config")).unwrap(), before);
+    assert!(!bare.join(".git").exists());
+}
+
 #[test]
 fn a_core_worktree_redirect_is_no_repository() {
     let tmp = tempfile::tempdir().unwrap();
