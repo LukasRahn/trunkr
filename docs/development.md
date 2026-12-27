@@ -10,10 +10,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-These are what CI runs. On Linux add `--features trunkr/webkit` to build, test and clippy for the
-browser panes; the packages it needs are in the README. On a Mac without Xcode, build the helpers alone
-(`-p trunkr_askpass -p trunkr_holder`) and the app with the features in the README: the
-workspace build compiles gpui's shaders with Xcode's `metal`.
+What each system needs for a build is in the [README](../README.md#build-from-source). On Linux add
+`--features trunkr/webkit` to build, test and clippy for the browser panes. On a Mac without Xcode
+add `--features gpui_platform/runtime_shaders`: without it a build compiles gpui's shaders with
+Xcode's `metal`.
+
+The scripts around the app have tests of their own, which need Node.js 22:
+
+```sh
+npm ci --prefix ci/installer      # Windows, once: the installer's tests need its templates
+node --test ci/installer/*.test.mjs crates/pulse/*.test.mjs scripts/*.test.mjs
+```
 
 ## Run without touching your own setup
 
@@ -77,8 +84,13 @@ cargo build --release
 .\bench\measure.ps1   # automatic
 ```
 
-## Linux packages
+## Packages and the update
 
-A Debian package and an AppImage can be built locally or as an opt-in CI artifact. See
-[Linux packaging](../ci/linux/README.md) for build, install and test commands and current
-limitations.
+- **Linux:** a Debian package and an AppImage. [Linux packaging](../ci/linux/README.md) has the
+  commands and what is not checked yet.
+- **Windows:** `ci/installer` holds the installer. The [update test](../ci/installer/update-test/README.md)
+  builds it twice, under a name of its own, and lets the older app update itself to the newer one.
+- **macOS:** `ci/macos/dmg.sh` makes the dmg, and `ci/macos/update-run.sh` is the update test there.
+
+The releases are built from this repository's tags and signed with a key that is not in it. The app
+takes an update only with that signature (`crates/update`).

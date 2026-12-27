@@ -43,28 +43,39 @@ of the work and the testing happens on Windows.
 
 ## Download
 
-The [releases](https://github.com/LukasRahn/manifold-releases/releases) hold the Windows installer
-and the macOS dmg (Apple Silicon and Intel). The app updates itself. On Linux, build it from
-source for now ([Linux packaging](ci/linux/README.md)).
+The [releases](https://github.com/LukasRahn/trunkr-releases/releases) hold the installer for
+Windows and the dmg for macOS (Apple Silicon and Intel). The app updates itself from there.
+
+- **Windows.** The installer has no certificate yet, so Windows may say "Windows protected your PC"
+  when you start it. Choose **More info**, then **Run anyway**.
+- **macOS.** The Mac app is new and less tried than the one for Windows, and Apple has not checked
+  it, so macOS blocks its first start. Drag Trunkr into Applications and open it once. Then open
+  **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+- **Linux.** Build it from source for now ([Linux packaging](ci/linux/README.md)).
 
 ## Build from source
 
-With Rust from [rustup](https://rustup.rs), which fetches the right version by itself. On Linux
-install these first (the names are Debian's and Ubuntu's):
+You need git and Rust from [rustup](https://rustup.rs), which fetches the right version by itself,
+and besides:
 
-```sh
-sudo apt-get install git build-essential pkg-config libxkbcommon-x11-dev libx11-xcb-dev \
-  libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy mesa-vulkan-drivers
-```
+- **Windows:** the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+  with "Desktop development with C++", which brings the Windows SDK, and [Node.js](https://nodejs.org).
+- **macOS:** Xcode, or its command line tools alone (`xcode-select --install`).
+- **Linux** (the names are Debian's and Ubuntu's):
+
+  ```sh
+  sudo apt-get install git build-essential pkg-config libxkbcommon-x11-dev libx11-xcb-dev \
+    libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy mesa-vulkan-drivers
+  ```
 
 Then, in the folder of the source:
 
 ```sh
 node scripts/conpty.mjs target/debug target/release        # Windows: Microsoft's pseudoconsole, once
 cargo build --release -p trunkr_askpass -p trunkr_holder   # the helpers, once
-cargo run --release -p trunkr                              # Windows
+cargo run --release -p trunkr                              # Windows, and macOS with Xcode
+cargo run --release -p trunkr --features gpui_platform/runtime_shaders   # macOS with the command line tools alone
 cargo run --release -p trunkr --features webkit            # Linux; without the feature it has no browser panes
-cargo run --release -p trunkr --features gpui_platform/runtime_shaders,gpui_platform/font-kit   # macOS without Xcode
 ```
 
 The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH

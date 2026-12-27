@@ -2,7 +2,7 @@
 
 Thanks for your interest. Trunkr is maintained by one person, so the rules are short:
 
-- **Bugs and ideas:** open an issue with its form. Bug reports are always welcome.
+- **Bugs and ideas:** open an issue here, with its form. Bug reports are always welcome.
 - **Questions:** ask on [Discord](https://discord.gg/cM8n5sAYU3).
 - **Security issues:** never in a public issue; see [SECURITY.md](SECURITY.md).
 - **Pull requests only for an issue the maintainer agreed to.** Ask in the issue first. A pull
@@ -13,9 +13,9 @@ Thanks for your interest. Trunkr is maintained by one person, so the rules are s
   `cargo test --workspace`.
 - Everything in English: code, comments, UI text, commits.
 
-This repository is published once a day from the one Trunkr is developed in, so a pull request
-is never merged here as it is. An agreed one is taken over by hand, with you as co-author, and
-closed with a link; the change shows up here with the next day's update.
+The work on Trunkr happens in a private copy of this repository and is published here, so a pull
+request is never merged here as it is. An agreed one is taken over by hand, with you as co-author,
+and closed once the change is here.
 
 By submitting a contribution you license it under this repository's license,
 [AGPL-3.0-only](LICENSE).
