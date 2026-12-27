@@ -2031,20 +2031,43 @@ mod tests {
         cx.simulate_input("Ada L");
         cx.simulate_keystrokes("tab");
         cx.simulate_input("ada@example.org");
-        cx.update(|window, _| window.record_painted_text(true));
-        draw(cx);
-        let go_on = cx.debug_bounds("button:dialog-choice-1").unwrap();
-        let says = cx.update(|window, _| {
-            let on = |line: &&gpui::PaintedText| go_on.contains(&line.bounds.center());
-            window.painted_text().iter().find(on).map(|line| line.text.to_string())
-        });
-        assert_eq!(says.as_deref(), Some("Sync"), "as the button that was pressed");
+        assert_eq!(yes_says(cx).as_deref(), Some("Sync"), "as the button that was pressed");
         click("button:dialog-choice-1", cx);
         assert_eq!(question(cx), None);
         assert_eq!(git(shop, &["log", "-1", "--format=%an <%ae>"]), "Ada L <ada@example.org>");
         assert_eq!(git(shop, &["rev-parse", "HEAD^1", "HEAD^2"]), format!("{mine}\n{there}"));
         assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
         assert_eq!(said(&view, cx).as_deref(), Some("Pulled 1, pushed 1 to main"));
+    }
+
+    /// WHEN git knows nobody and the button commits and pushes THEN the question's yes says both.
+    #[gpui::test]
+    fn who_commits_says_that_it_pushes_too(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, _] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        for key in ["user.name", "user.email"] {
+            git(shop, &["config", "--unset", key]);
+        }
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(shop);
+        let theirs = dir.path().join("gitconfig");
+        cx.update(|cx| use_git(Git::new(with_global(&theirs), store), cx));
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "mine\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(button(&view, cx), "Commit 1 and push");
+        click("git-message", cx);
+        cx.simulate_input("Mine");
+        click("git-next", cx);
+        assert_eq!(question(cx).as_deref(), Some("Who commits?"));
+        assert_eq!(yes_says(cx).as_deref(), Some("Commit and push"));
+        cx.simulate_input("Ada L");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("ada@example.org");
+        click("button:dialog-choice-1", cx);
+        assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
     }
 
     /// "New branch here…" makes it at the commit and stays on the one that is checked out.
@@ -2236,6 +2259,17 @@ mod tests {
         cx.update(|window, cx| {
             let host = trunkr_ui::OverlayHost::for_window(window, cx).unwrap();
             read(host.read(cx), cx)
+        })
+    }
+
+    /// What the button of the dialog that is open says, the one that goes on.
+    fn yes_says(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, _| window.record_painted_text(true));
+        draw(cx);
+        let yes = cx.debug_bounds("button:dialog-choice-1")?;
+        cx.update(|window, _| {
+            let on = |line: &&gpui::PaintedText| yes.contains(&line.bounds.center());
+            window.painted_text().iter().find(on).map(|line| line.text.to_string())
         })
     }
 

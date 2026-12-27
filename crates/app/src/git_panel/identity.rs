@@ -72,8 +72,14 @@ impl GitPanel {
         let (said, check) = (typed.clone(), form.clone());
         let what = press.name();
         // As the button that was pressed: it pushes too.
-        let syncs = what == "Pull" && press.plan.push.is_some();
-        let mut go_on = Choice::new(if syncs { "Sync" } else { what }, ChoiceKind::Primary, true);
+        let plan = &press.plan;
+        let says = match (&plan.commit, &plan.pull, &plan.push) {
+            (Some(_), None, Some(_)) => "Commit and push",
+            (Some(_), Some(_), Some(_)) => "Commit and sync",
+            (None, Some(_), Some(_)) => "Sync",
+            _ => what,
+        };
+        let mut go_on = Choice::new(says, ChoiceKind::Primary, true);
         go_on.validate = Some(Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
             let (name, email) = said(cx);
             let Some(why) = identity_error(&name, &email) else { return true };

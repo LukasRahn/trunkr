@@ -207,7 +207,7 @@ pub fn has_no_files(folder: &Path) -> bool {
 /// Said of a folder's path: only what is elsewhere is cloned.
 pub const A_FOLDER: &str =
     concat!("This is a folder on ", crate::here!(), ". Use Add project for it.");
-pub const SIGN_IN: &str = "Leave the sign-in out, git asks for it";
+pub const SIGN_IN: &str = "Leave the sign-in out of the address";
 
 /// The address the user typed: `https://…`, `ssh://…`, `user@host:path`, or `owner/name` for GitHub.
 /// Nothing else reaches git: it stands on a command line and in the clone's own settings, so no
