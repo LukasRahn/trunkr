@@ -4,9 +4,10 @@
 //!
 //! There is no record of how far a start came: every step is a rename that happens only while its
 //! new name is free, so a start that ended anywhere leaves what the next one goes on from. Nothing
-//! is copied or written over, and nothing of the user's deleted. While something cannot move (a kept terminal runs from the
-//! folder, a program holds a file in it), the app works in the old folder, whose config keeps its
-//! old name (the older app may be started on it again), and the next start tries again.
+//! is copied or written over, and nothing of the user's deleted. While something cannot move (a
+//! kept terminal runs from the folder, a program holds a file in it), the app works in the old
+//! folder, whose config keeps its old name (the older app may be started on it again), and the next
+//! start tries again.
 //! [`LOG_FILE`] in the data folder says afterwards what happened when; nothing reads it.
 
 use std::fs;
@@ -340,14 +341,22 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 fn join_homes(places: &Places, said: &mut dyn FnMut(String)) -> bool {
     for name in [PROFILES, QUEUES] {
         let (from, to) = (places.old_home.join(name), places.home.join(name));
-        if free(&from) {
+        if !from.is_dir() {
             continue;
         }
         if let Err(e) = paths::create_private_dir(&to) {
             said(format!("{} is not to be had: {e}", to.display()));
             return false;
         }
-        for entry in fs::read_dir(&from).into_iter().flatten().flatten() {
+        // Taken for empty, its accounts would stay behind for good.
+        let entries = match fs::read_dir(&from) {
+            Ok(entries) => entries,
+            Err(e) => {
+                said(format!("{} cannot be read: {e}", from.display()));
+                return false;
+            }
+        };
+        for entry in entries.flatten() {
             let (old, new) = (entry.path(), to.join(entry.file_name()));
             if name == QUEUES {
                 move_queues(&old, &new, said);

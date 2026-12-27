@@ -264,6 +264,27 @@ fn an_account_in_use_joins_at_a_later_start() {
     assert_eq!(fs::read_to_string(work(&user.places.home)).unwrap(), "a login");
 }
 
+/// An accounts folder that cannot be listed is not taken for an empty one: nothing moves on without
+/// it, and the next start brings its accounts over.
+#[cfg(windows)]
+#[test]
+fn accounts_that_cannot_be_listed_join_at_a_later_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS, with which a folder opens.
+    const FOLDER: u32 = 0x0200_0000;
+    let user = User::with_older_install();
+    user.with_new_accounts();
+    let mut alone = fs::OpenOptions::new();
+    alone.read(true).share_mode(0).custom_flags(FOLDER);
+    let held = alone.open(user.places.old_home.join(PROFILES)).unwrap();
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.old_data);
+    drop((run, held));
+    assert_eq!(user.start().data_dir, user.places.data);
+    let work = user.places.home.join(PROFILES).join("work/.credentials.json");
+    assert_eq!(fs::read_to_string(work).unwrap(), "a login");
+}
+
 /// A kept terminal runs from the old data folder, and its programs work in the old home: all of it
 /// stays, the config's name too. The older app started again must find it: without one it would run
 /// on defaults and sync those, and the next start here would delete what it does not know from
