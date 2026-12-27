@@ -27,7 +27,7 @@ use trunkr_ui::{
     TextFieldEvent, TextFieldOptions, TextInput, Tip, hsla, menu_anchor,
 };
 
-use crate::doc_head::{DocHead, EDGE, close_tip, save_button};
+use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{Conflict, ask_over, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::icons;
@@ -746,7 +746,7 @@ impl Render for FileDoc {
         let head = head.draw(
             &t,
             [
-                Tip::new("file-save-tip", "Save (Ctrl+S)", save).into_any_element(),
+                Tip::new("file-save-tip", SAVE_TIP, save).into_any_element(),
                 Tip::new("file-more-tip", "More", more).into_any_element(),
                 Tip::new("file-close-tip", close_tip(cx), close).into_any_element(),
             ],

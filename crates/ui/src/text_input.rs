@@ -1839,8 +1839,11 @@ mod window_tests {
         assert_eq!(key("down"), second.start..second.start);
         // End stays in the row it was pressed in, before the space it broke at.
         let end = second.end - 1;
-        assert_eq!((key("end"), key("end")), (end..end, end..end));
-        assert_eq!(key("home"), second.start..second.start);
+        // The Mac's keys for the ends of a row; Home and End move no caret in its fields.
+        let (to_start, to_end) =
+            if cfg!(target_os = "macos") { ("cmd-left", "cmd-right") } else { ("home", "end") };
+        assert_eq!((key(to_end), key(to_end)), (end..end, end..end));
+        assert_eq!(key(to_start), second.start..second.start);
         assert_eq!(key("up"), 0..0);
         assert_eq!(key("shift-down"), 0..second.start);
         // A click right of the second row's text lands at that row's end.

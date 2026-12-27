@@ -14,6 +14,8 @@ use std::borrow::Cow;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::ErrorKind::NotFound;
+#[cfg(unix)]
+use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -179,16 +181,27 @@ pub(crate) fn take(dir: &Path) -> Option<String> {
 }
 
 /// A prompt's bytes, its file deleted: `Some(None)` for one that cannot be read, `None` for one that
-/// cannot be deleted.
+/// another hook takes, or that cannot be deleted.
+///
+/// On a Mac's disk two that delete a file at once can both be told that they did. So whoever takes
+/// it has its lock until it is gone, and whoever gets the lock after that finds no file. A disk
+/// that knows no locks leaves it at the delete.
 #[cfg(unix)]
 fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
-    let Ok(text) = fs::read(file) else { return Some(None) };
+    let Ok(mut ours) = fs::File::open(file) else { return Some(None) };
+    if matches!(ours.try_lock(), Err(fs::TryLockError::WouldBlock)) || !file.exists() {
+        return None;
+    }
+    let mut text = Vec::new();
+    if ours.read_to_end(&mut text).is_err() {
+        return Some(None);
+    }
     fs::remove_file(file).ok().map(|()| Some(text))
 }
 
-/// The same on Windows, where two that delete a file at once are both told that they did: here only
-/// one can open it to delete it, which happens as it is closed. It can still be read meanwhile. Of a
-/// link the link goes, never the file it names.
+/// The same on Windows, where two that delete a file at once are both told that they did too: here
+/// only one can open it to delete it, which happens as it is closed. It can still be read
+/// meanwhile. Of a link the link goes, never the file it names.
 #[cfg(windows)]
 fn claim(file: &Path) -> Option<Option<Vec<u8>>> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -312,6 +325,22 @@ mod tests {
             });
             assert_eq!(took, ["run the tests"]);
         }
+    }
+
+    /// What another hook is taking right now is that one's, whatever this one's delete would say.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_another_hook_takes_is_left_to_it() {
+        let root = tempfile::tempdir().unwrap();
+        let name = enqueue(root.path(), "p1", "run the tests").unwrap();
+        let dir = root.path().join("p1");
+        let other = fs::File::open(dir.join(&name)).unwrap();
+        other.try_lock().unwrap();
+        assert_eq!(take(&dir), None);
+        assert_eq!(names_in(&dir), [name], "it deleted the other one's");
+        drop(other);
+        assert_eq!(take(&dir).as_deref(), Some("run the tests"));
+        assert_eq!(take(&dir), None);
     }
 
     #[test]

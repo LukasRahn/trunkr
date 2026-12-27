@@ -17,7 +17,7 @@ use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
 use trunkr_ui::{IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, hsla};
 
 use super::Place;
-use crate::doc_head::{DocHead, EDGE, save_button};
+use crate::doc_head::{DocHead, EDGE, SAVE_TIP, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_over, ask_save, unmark, unreadable};
 use crate::files_panel::doc::{highlights, mixed_eol_line};
 use crate::theme::ActiveTheme;
@@ -336,7 +336,7 @@ impl Render for Editor {
             .draw(
                 &t,
                 [
-                    Tip::new("sftp-save-tip", "Save (Ctrl+S)", save).into_any_element(),
+                    Tip::new("sftp-save-tip", SAVE_TIP, save).into_any_element(),
                     Tip::new("sftp-close-tip", close_tip, close).into_any_element(),
                 ],
             )

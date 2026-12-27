@@ -945,6 +945,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_readme_names_the_keys_of_each_system() {
+        use Action::*;
+        let rows: [(&str, &[Action]); 15] = [
+            ("Search projects, agents and actions", &[Launcher]),
+            ("New tab / close tab", &[NewTab, CloseTab]),
+            ("Split right / down", &[SplitRow, SplitCol]),
+            ("Close pane", &[ClosePane]),
+            ("Show / hide the sidebar / the right sidebar", &[Sidebar, SidePanel]),
+            ("Keyboard into the projects / the right sidebar", &[ProjectList, PanelKeys]),
+            ("Next agent that waits for you, and its question", &[NextWaiting]),
+            ("Messages", &[Messages]),
+            ("Move focus", &[FocusLeft, FocusRight, FocusUp, FocusDown]),
+            ("Next / previous pane", &[NextPane, PrevPane]),
+            ("Maximize / restore pane", &[Maximize]),
+            ("Even out all panes", &[Even]),
+            ("Swap pane with its neighbour", &[SwapLeft, SwapRight, SwapUp, SwapDown]),
+            ("Next / previous tab", &[NextSession, PrevSession]),
+            ("Copy / paste", &[Copy, Paste]),
+        ];
+        let readme = include_str!("../../../README.md");
+        for (does, actions) in rows {
+            let row = readme.lines().find(|line| line.ends_with(&format!(" | {does} |")));
+            let cells: Vec<&str> = row.unwrap_or_else(|| panic!("no {does}")).split('|').collect();
+            let [_, others, macs, ..] = cells[..] else { panic!("{cells:?}") };
+            let macs = if macs == " the same " { others } else { macs };
+            for (mac, cell) in [(WIN, others), (MAC, macs)] {
+                let keys = default_bindings(mac, !mac, default_pane_modifier(mac));
+                let named: Vec<&str> = cell.trim().split([',', '/']).map(str::trim).collect();
+                for &action in actions {
+                    // The menu's on a Mac, which no setting moves.
+                    let menus = if action == Copy { "Cmd+C" } else { "Cmd+V" };
+                    let chord = at(&keys, action).unwrap_or(menus);
+                    let mut tokens = chord_tokens(chord);
+                    let key = tokens.pop().map(|key| match key {
+                        "Left" | "Right" | "Up" | "Down" => "arrows",
+                        "PageUp" => "PgUp",
+                        "PageDown" => "PgDn",
+                        key => key,
+                    });
+                    tokens.extend(key);
+                    let chord = tokens.join("+");
+                    assert!(named.contains(&&*chord), "{does}: {chord} is not in {cell}");
+                }
+            }
+        }
+    }
+
     // The literal tables: a default only changes by editing both this test and the module.
     #[test]
     fn windows_alt_preset() {

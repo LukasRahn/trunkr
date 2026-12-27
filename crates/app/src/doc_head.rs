@@ -81,6 +81,10 @@ pub(crate) fn save_button(id: &'static str, dirty: bool) -> Button {
     Button::new(id, "Save").variant(variant).size(Size::Compact).disabled(!dirty)
 }
 
+/// Its tooltip, with the key that saves too.
+pub(crate) const SAVE_TIP: &str =
+    if cfg!(target_os = "macos") { "Save (Cmd+S)" } else { "Save (Ctrl+S)" };
+
 /// The tooltip of the ✕ of a text that can be written in: its key, as Esc only leads to the list.
 pub(crate) fn close_tip(cx: &App) -> String {
     let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
