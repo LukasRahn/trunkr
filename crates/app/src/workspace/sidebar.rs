@@ -1010,7 +1010,7 @@ pub(super) fn body<E: IntoElement>(
     let marked = mark.is_some();
     let says = says.map(|says| {
         let says = div().flex().flex_none().items_center().h_full().child(says);
-        says.max_w(gpui::relative(0.72))
+        says.max_w(gpui::relative(MOST_SAID))
     });
     let rest = div()
         .size_full()
@@ -1066,6 +1066,9 @@ pub(super) const MARK: f32 = 9.0;
 
 /// What a mark takes at the end of a row, with the gap before it.
 pub(super) const MARK_ROOM: f32 = tokens::SPACE_SM + MARK + PAD - END;
+
+/// How much of the room of its name what a row says at its end takes at most.
+const MOST_SAID: f32 = 0.72;
 
 /// Before a row's icon, and behind what stands at its end.
 const PAD: f32 = 12.0;

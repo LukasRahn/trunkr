@@ -612,7 +612,9 @@ impl Workspace {
             None => label.icon,
         };
         let buttons = self.place_buttons(spot, &menu, &key, room - width, act.is_some(), rail, cx);
-        let says = self.end_says(&end, act.is_some(), room - width - label.width, t, cx);
+        let left = room - width;
+        let most = (left - label.width).min(left * MOST_SAID);
+        let says = self.end_says(&end, act.is_some(), most, t, cx);
         let left = div().flex().items_center().gap(px(GAP)).size_full().child(slot).child(body(
             label.draw,
             true,
@@ -702,7 +704,7 @@ impl Workspace {
 
     /// What a place's row says at its end in `room` px beside its name: what is up with it, its
     /// branch, how far that is from its upstream, or its server, whose icon says it where the name of
-    /// that has no room.
+    /// that has no room. What is longer than its room is cut, or left to the tooltip.
     fn end_says(
         &self,
         end: &End,
@@ -717,7 +719,12 @@ impl Workspace {
         let width = text_width(&text, small, FontWeight::NORMAL, cx);
         let says = end.cut.text(text).text_size(px(small)).text_color(hsla(t.text_faint));
         if !end.server {
-            return Some(says.into_any_element());
+            // Any wider, it would go to a line of its own, which nobody sees. The buttons of a row
+            // under the pointer stand in its place, so it is noted here that the tooltip says it.
+            let room = room - tokens::SPACE_MD;
+            end.cut.note(room < width);
+            let shows = room >= width.min(LEAST_WORD);
+            return shows.then(|| says.max_w(px(room)).into_any_element());
         }
         let glyph = icon(icons::SERVER, 13.0).flex_none().text_color(hsla(t.text_faint));
         let fits = room >= width.min(NAME_MIN) + 13.0 + BEFORE + tokens::SPACE_SM;
@@ -898,6 +905,9 @@ struct End {
     server: bool,
     cut: Cut,
 }
+
+/// Of a word at the end of a row that is longer: less than this says nothing.
+const LEAST_WORD: f32 = 40.0;
 
 /// On both sides of a word that can be clicked, and between a row's name and its chips.
 const AROUND_WORD: f32 = PAD - END;
@@ -1297,6 +1307,39 @@ mod tests {
         assert_eq!(tip.unwrap(), format!("{name}\n{}", shown_folder(long)));
         let (tip, _, _) = says("other-tabs", cx);
         assert!(tip.is_none(), "{tip:?}");
+    }
+
+    /// A branch too long for the end of its project's row is cut there, or left out beside a long
+    /// name; the tooltip has all of it then, though the row's buttons stand in its place.
+    #[gpui::test]
+    fn a_long_branch_is_in_the_tooltip(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::{plain, real_repository};
+        use crate::workspace::pulse::tests::tip_at;
+        let long = "feat/season-cards-for-every-theatre";
+        let of = |name: &str, branch: &str, cx: &mut TestAppContext| {
+            let root = tempfile::tempdir().unwrap();
+            let [folder] = &folders(&root, ["season"]);
+            real_repository(folder, true, cx);
+            plain(folder, &["checkout", "-qB", branch]);
+            let entries = json!([{"id": "season", "name": name, "rootCwd": folder,
+                "grid": {"rows": 1, "cols": 1}}]);
+            let loose = root.path().to_string_lossy().into_owned();
+            let (view, cx) = window(entries, vec![tab(1, "1", &loose, None)], cx);
+            cx.update(|window, _| window.record_painted_text(true));
+            draw(cx);
+            let lines = cx.update(|window, _| {
+                window.painted_text().iter().map(|line| line.text.to_string()).collect::<Vec<_>>()
+            });
+            let row = row_of("project-season", cx).unwrap();
+            let tip = tip_at(&view, gpui::point(row.left() + px(90.0), row.center().y), cx);
+            let tip = tip.unwrap().replace(&shown_folder(folder), "~");
+            (lines.iter().any(|line| line.starts_with(&branch[..4])), tip)
+        };
+        assert_eq!(of("Season", "main", cx), (true, "~".into()));
+        assert_eq!(of("Season", long, cx), (true, format!("~\n{long}")));
+        // The buttons cut the name as well.
+        let name = "The season's cards, all";
+        assert_eq!(of(name, long, cx), (false, format!("{name}\n~\n{long}")));
     }
 
     /// A list longer than the sidebar fades out above the Library, until its end is there; the row of
