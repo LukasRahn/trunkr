@@ -23,7 +23,9 @@ fn tools() -> Option<PathBuf> {
     bin.join("sh.exe").is_file().then_some(bin)
 }
 
-/// A shell that runs `before`, then what ssh would hand it, with `tmp` as the folder for its files.
+/// A shell that runs `before`, then what ssh would hand it. `tmp` is its folder for temporary
+/// files, but on a Mac, where `mktemp` goes by the one the system has for each user
+/// ([`ITS_FOLDER`]).
 fn shell(name: &str, tools: &Path, tmp: &Path, before: &str) -> Child {
     let mut path = vec![tools.to_owned()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
@@ -38,6 +40,20 @@ fn shell(name: &str, tools: &Path, tmp: &Path, before: &str) -> Child {
 fn start(tools: &Path, tmp: &Path) -> Runner {
     let ssh = shell("sh", tools, tmp, "echo hello; echo there >&2");
     Runner::start(ssh, &AtomicBool::new(false)).unwrap()
+}
+
+/// For [`shell`]'s `before`: the loop's own folder comes into `its` in `tmp` on every system, for a
+/// test that looks at it ([`its_folder`]). The shell writes the program itself: one this process
+/// wrote can be busy while another test starts something.
+const ITS_FOLDER: &str = r#"mkdir "$TMPDIR/bin" "$TMPDIR/its"
+printf '#!/bin/sh\nmkdir "$TMPDIR/its/$$" && echo "$TMPDIR/its/$$"\n' >"$TMPDIR/bin/mktemp"
+chmod +x "$TMPDIR/bin/mktemp"
+export PATH="$TMPDIR/bin:$PATH""#;
+
+/// The folder a loop made in `tmp` behind [`ITS_FOLDER`], while it is there.
+fn its_folder(tmp: &Path) -> Option<PathBuf> {
+    let its = std::fs::read_dir(tmp.join("its")).expect("the loop asked for no folder");
+    its.map(|entry| entry.unwrap().path()).next()
 }
 
 /// `path` as a program of this shell knows it.
@@ -242,9 +258,10 @@ fn a_folder_that_is_not_its_own_any_more_ends_the_connection() {
     let Some(tools) = tools() else { return };
     for link in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
-        let run = start(&tools, tmp.path());
+        let ssh = shell("sh", &tools, tmp.path(), ITS_FOLDER);
+        let run = Runner::start(ssh, &AtomicBool::new(false)).unwrap();
         assert!(said(run.run(&ask(&["--version"], "/"))).starts_with("git version"));
-        let own = std::fs::read_dir(tmp.path()).unwrap().next().unwrap().unwrap().path();
+        let own = its_folder(tmp.path()).unwrap();
         std::fs::remove_dir_all(&own).unwrap();
         let other = tempfile::tempdir().unwrap();
         #[cfg(unix)]
@@ -278,9 +295,9 @@ fn the_ssh_the_server_chose_for_git_stays() {
 fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     let Some(tools) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let run = Arc::new(start(&tools, tmp.path()));
-    let left = || std::fs::read_dir(tmp.path()).unwrap().count();
-    assert_eq!(left(), 1, "the loop's own folder");
+    let ssh = shell("sh", &tools, tmp.path(), ITS_FOLDER);
+    let run = Arc::new(Runner::start(ssh, &AtomicBool::new(false)).unwrap());
+    assert!(its_folder(tmp.path()).is_some_and(|its| its.is_dir()));
     let waits = thread::spawn({
         let run = run.clone();
         move || run.run(&ask(&["-c", "alias.w=!exec sleep 60", "w"], "/"))
@@ -296,13 +313,15 @@ fn the_end_of_the_connection_ends_what_runs_and_clears_up() {
     }
     // Killing the shell itself says nothing to the loop where it is that shell: only a real ssh, or
     // the end of its input, lets it clear up. So here the input ends.
-    let mut ssh = shell("sh", &tools, tmp.path(), "");
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ssh = shell("sh", &tools, tmp.path(), ITS_FOLDER);
     drop(ssh.stdin.take());
     let out = ssh.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     let time = said.strip_prefix("\ntrunkr-runner 1 ").and_then(|rest| rest.split(' ').next());
     assert!(time.is_some_and(|time| time.parse::<u32>().is_ok()), "{said}");
     assert!(out.status.success());
+    assert_eq!(its_folder(tmp.path()), None, "its files stay on the server");
 }
 
 #[test]
