@@ -33,7 +33,7 @@ picture diff
 click "What did you change?"
 type "A shorter cart"
 click "Commit 2 files"
-gone "Commit 2 files" 10s
+wait "Committed 2 files" 20s
 click "History"
 wait "The first cart" 5s
 see "A shorter cart"
