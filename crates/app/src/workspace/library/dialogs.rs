@@ -30,7 +30,11 @@ use crate::mcp_library::{self as app, McpCatalog};
 pub(super) fn ask_remove(server: Server, window: &mut Window, cx: &mut App) {
     let title = format!("Remove {}?", server.name);
     let gone = if server.signed_in { "Its sign-in" } else { "A key stored for it" };
-    let body = format!("Agents started from now on no longer have it. {gone} is deleted.");
+    let gone = match app::folder_of(cx, &server.id) {
+        Some(_) => format!("{gone} and the data it saved here are deleted."),
+        None => format!("{gone} is deleted."),
+    };
+    let body = format!("Agents started from now on no longer have it. {gone}");
     confirm(window, cx, title, body, "Remove", "Cancel", move |remove, _, cx| {
         if remove {
             app::remove(cx, &server.id);
