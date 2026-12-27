@@ -10,11 +10,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
-    InputHandler, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollDelta, ScrollWheelEvent, SharedString, Size, StrikethroughStyle, Subscription,
-    TextAlign, TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
-    actions, canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
+    FontWeight, Hsla, InputHandler, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString, Size,
+    StrikethroughStyle, Subscription, TextAlign, TextInputConfiguration, TextRun, UTF16Selection,
+    UnderlineStyle, WeakEntity, Window, actions, canvas, div, fill, font, outline, point,
+    prelude::*, px, rgb, size,
 };
 use trunkr_core::agents::{AgentDef, StateFrom, of_line};
 use trunkr_core::chrome::tokens;
@@ -613,7 +614,18 @@ struct Fonts {
     bold: Font,
     italic: Font,
     bold_italic: Font,
+    /// Asked for a sign the terminal's font does not have, before the system picks one.
+    signs: FontFallbacks,
 }
+
+/// Fonts whose signs are text in one colour: the system itself would take its emoji's.
+const SIGN_FONTS: &[&str] = if cfg!(windows) {
+    &["Segoe UI Symbol"]
+} else if cfg!(target_os = "macos") {
+    &[]
+} else {
+    &["DejaVu Sans", "Noto Sans Symbols2", "Noto Sans Symbols 2", "Noto Sans Symbols"]
+};
 
 impl Fonts {
     fn for_style(&self, style: &Style) -> &Font {
@@ -623,6 +635,11 @@ impl Fonts {
             (false, true) => &self.italic,
             (true, true) => &self.bold_italic,
         }
+    }
+
+    /// The font a text sign in `style` is drawn in.
+    fn for_sign(&self, style: &Style) -> Font {
+        Font { fallbacks: Some(self.signs.clone()), ..self.for_style(style).clone() }
     }
 }
 
@@ -863,6 +880,7 @@ impl TerminalView {
                 style: FontStyle::Italic,
                 ..regular.clone()
             },
+            signs: FontFallbacks::from_fonts(SIGN_FONTS.iter().map(|s| s.to_string()).collect()),
             regular,
         };
         let cell = cell_size(font_size, window.text_system());
@@ -3041,7 +3059,10 @@ fn paint(
                 .iter()
                 .map(|run| TextRun {
                     len: run.len,
-                    font: fonts.for_style(&run.style).clone(),
+                    font: match segment.sign {
+                        true => fonts.for_sign(&run.style),
+                        false => fonts.for_style(&run.style).clone(),
+                    },
                     color: hsla(run.style.fg),
                     background_color: None,
                     underline: run.style.underline.then(|| UnderlineStyle {
@@ -3055,17 +3076,57 @@ fn paint(
                         .then(|| StrikethroughStyle { thickness: px(1.0), color: None }),
                 })
                 .collect();
-            // Forcing every glyph to the cell width keeps the columns aligned, fallback fonts too.
-            let width = cell.width * if segment.wide { 2.0 } else { 1.0 };
-            let shaped =
-                window.text_system().shape_line(segment.text.into(), font_size, &runs, Some(width));
-            let _ =
-                shaped.paint(at(segment.col, row), cell.height, TextAlign::Left, None, window, cx);
+            let origin = at(segment.col, row);
+            let (shaped, right) = match segment.sign {
+                true => shape_sign(segment.text.into(), cell.width, font_size, &runs, window),
+                false => {
+                    // Forcing every glyph to the cell width keeps the columns aligned, fallback
+                    // fonts too.
+                    let width = Some(cell.width * if segment.wide { 2.0 } else { 1.0 });
+                    let text = segment.text.into();
+                    let shaped = window.text_system().shape_line(text, font_size, &runs, width);
+                    (shaped, px(0.0))
+                }
+            };
+            let origin = origin + point(right, px(0.0));
+            let _ = shaped.paint(origin, cell.height, TextAlign::Left, None, window, cx);
         }
     }
     if has_text {
         timing::first_text();
     }
+}
+
+/// A text sign, shaped for its cell, and how far right of the cell's edge it starts. Another font's
+/// signs are wider than a cell: such a sign stands in the middle of it, smaller if it has to.
+fn shape_sign(
+    sign: SharedString,
+    cell: Pixels,
+    font_size: Pixels,
+    runs: &[TextRun],
+    window: &Window,
+) -> (ShapedLine, Pixels) {
+    let text = window.text_system();
+    let shaped = text.shape_line(sign.clone(), font_size, runs, None);
+    if shaped.width <= cell + px(0.5) {
+        return (shaped, px(0.0));
+    }
+    let ink = (shaped.runs.first().zip(sign.chars().next()))
+        .and_then(|(run, c)| text.typographic_bounds(run.font_id, font_size, c).ok())
+        .filter(|ink| ink.size.width > px(0.0))
+        .map_or((px(0.0), shaped.width), |ink| (ink.origin.x, ink.size.width));
+    let (scale, right) = into_cell(cell, ink);
+    if scale == 1.0 {
+        return (shaped, right);
+    }
+    (text.shape_line(sign, font_size * scale, runs, None), right)
+}
+
+/// How a sign goes into a cell whose ink starts `left` of its start and is `width` wide: its size
+/// against the text's, and where it starts, so that the ink stands in the middle.
+fn into_cell(cell: Pixels, (left, width): (Pixels, Pixels)) -> (f32, Pixels) {
+    let scale = (cell / width).min(1.0);
+    (scale, (cell - width * scale) / 2.0 - left * scale)
 }
 
 /// Opens a web link in the browser: http(s) only (terminal output is half trusted). Debug builds
@@ -3181,8 +3242,24 @@ fn draft_after(bytes: &[u8], draft: bool, prompt: impl FnOnce() -> bool) -> bool
 mod tests {
     use super::{
         MAX_HINT_URL, PasteTarget, PathPasteRefusal, Placement, Settle, Target, draft_after,
-        link_hint_text, press_goes_to_program, settle,
+        into_cell, link_hint_text, press_goes_to_program, settle,
     };
+    use gpui::px;
+
+    /// Segoe UI Symbol's pause sign, narrow in a wide box, and its star, wider than a cell: both
+    /// stand in the middle of the cell and end inside it, the star smaller for that.
+    #[test]
+    fn a_sign_of_another_font_stands_inside_its_cell() {
+        let cell = px(8.2);
+        for (left, width, whole) in [(4.2, 5.3, true), (1.1, 10.2, false)] {
+            let (scale, right) = into_cell(cell, (px(left), px(width)));
+            assert_eq!(scale == 1.0, whole);
+            let from = right + px(left) * scale;
+            let to = from + px(width) * scale;
+            assert!(from >= px(-0.01) && to <= cell + px(0.01), "{from:?} to {to:?}");
+            assert!((from - (cell - to)).abs() < px(0.01), "{from:?} to {to:?}");
+        }
+    }
 
     /// #1164: a pane whose holder's socket cannot be made (its data folder too deep for a
     /// socket's path, with no folder of the system for one) runs in the app, as before; the log

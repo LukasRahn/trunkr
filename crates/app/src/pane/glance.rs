@@ -85,8 +85,13 @@ mod tests {
     #[test]
     fn the_last_lines_are_the_last_that_say_something() {
         let rows = |texts: &[&str]| -> Vec<Row> {
-            let segment =
-                |text: &str| Segment { col: 0, wide: false, text: text.into(), runs: Vec::new() };
+            let segment = |text: &str| Segment {
+                col: 0,
+                wide: false,
+                sign: false,
+                text: text.into(),
+                runs: Vec::new(),
+            };
             texts.iter().map(|t| Row { segments: vec![segment(t)], ..Row::default() }).collect()
         };
         let last = |texts: &[&str], lines| -> Vec<String> {
