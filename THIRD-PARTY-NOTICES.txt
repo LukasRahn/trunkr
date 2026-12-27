@@ -1708,7 +1708,7 @@ Rust crates
 ========================================================================
 
 Licenses used:
-  MIT License (608)
+  MIT License (587)
   Apache License 2.0 (34)
   Unicode License v3 (19)
   GNU Lesser General Public License v2.1 or later (18)
@@ -5894,7 +5894,6 @@ Used by:
   pkg-config 0.3.34 (https://github.com/rust-lang/pkg-config-rs)
   rustc-demangle 0.1.28 (https://github.com/rust-lang/rustc-demangle)
   scoped-tls 1.0.1 (https://github.com/alexcrichton/scoped-tls)
-  wait-timeout 0.2.1 (https://github.com/alexcrichton/wait-timeout)
 
 Copyright (c) 2014 Alex Crichton
 
@@ -6353,7 +6352,6 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  quick-error 1.2.3 (http://github.com/tailhook/quick-error)
   quick-error 2.0.1 (http://github.com/tailhook/quick-error)
 
 Copyright (c) 2015 The quick-error Developers
@@ -6525,38 +6523,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
-  fixedbitset 0.5.7 (https://github.com/petgraph/fixedbitset)
-
-Copyright (c) 2015-2017
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 
 ------------------------------------------------------------------------
@@ -6843,40 +6809,6 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  proptest-macro 0.6.0 (https://github.com/proptest-rs/proptest)
-  proptest 1.12.0 (https://github.com/proptest-rs/proptest)
-  rusty-fork 0.3.1 (https://github.com/altsysrq/rusty-fork)
-
-Copyright (c) 2016 FullContact, Inc
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
   utf8parse 0.2.2 (https://github.com/alacritty/vte)
   vte 0.15.0 (https://github.com/alacritty/vte)
 
@@ -6975,7 +6907,6 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  atomic 0.5.3 (https://github.com/Amanieu/atomic-rs)
   lock_api 0.4.14 (https://github.com/Amanieu/parking_lot)
   parking_lot 0.12.5 (https://github.com/Amanieu/parking_lot)
   parking_lot_core 0.9.12 (https://github.com/Amanieu/parking_lot)
@@ -7266,38 +7197,6 @@ Used by:
 
 Copyright (c) 2017 Artyom Pavlov
 Copyright (c) 2018-2023 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
-  fnv 1.0.7 (https://github.com/servo/rust-fnv)
-
-Copyright (c) 2017 Contributors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -8133,38 +8032,6 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  rand_core 0.10.1 (https://github.com/rust-random/rand_core)
-
-Copyright (c) 2018-2026 The Rand Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
   zeroize 1.9.1 (https://github.com/RustCrypto/utils)
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -8713,7 +8580,6 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  chacha20 0.10.2 (https://github.com/RustCrypto/stream-ciphers)
   zeroize_derive 1.5.0 (https://github.com/RustCrypto/utils)
 
 Copyright (c) 2019-2026 The RustCrypto Project Developers
@@ -8989,7 +8855,6 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  pollster 0.2.5 (https://github.com/zesterer/pollster)
   pollster 0.4.0 (https://github.com/zesterer/pollster)
 
 Copyright (c) 2020-2021 Joshua Barretto
@@ -9025,38 +8890,6 @@ Used by:
   cpufeatures 0.2.17 (https://github.com/RustCrypto/utils)
 
 Copyright (c) 2020-2025 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
-  cpufeatures 0.3.1 (https://github.com/RustCrypto/utils)
-
-Copyright (c) 2020-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -9449,8 +9282,6 @@ SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  bit-set 0.11.1 (https://github.com/contain-rs/bit-vec)
-  bit-vec 0.10.1 (https://github.com/contain-rs/bit-vec)
   bit-vec 0.9.1 (https://github.com/contain-rs/bit-vec)
 
 Copyright (c) 2023 The Rust Project Developers
@@ -9854,12 +9685,10 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  rand 0.10.3 (https://github.com/rust-random/rand)
   rand 0.9.5 (https://github.com/rust-random/rand)
   rand_chacha 0.9.0 (https://github.com/rust-random/rand)
   rand_core 0.6.4 (https://github.com/rust-random/rand)
   rand_core 0.9.5 (https://github.com/rust-random/rand)
-  rand_xorshift 0.5.0 (https://github.com/rust-random/rngs)
 
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
@@ -10707,34 +10536,6 @@ SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by:
-  postage 0.5.0 (https://github.com/austinjones/postage-rs)
-
-MIT License
-
-Copyright (c) 2022 Austin Jones
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
   oo7 0.6.0 (https://github.com/linux-credentials/oo7)
 
 MIT License
@@ -10939,7 +10740,6 @@ SOFTWARE.
 MIT License
 Used by:
   convert_case 0.10.0 (https://github.com/rutrum/convert-case)
-  convert_case 0.11.0 (https://github.com/rutrum/convert-case)
 
 MIT License
 
@@ -11077,34 +10877,6 @@ Used by:
 MIT License
 
 Copyright (c) [2021] [Marvin Countryman]
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-------------------------------------------------------------------------
-MIT License
-Used by:
-  unarray 0.1.4 (https://github.com/cameron1024/unarray)
-
-MIT License
-
-Copyright (c) [year] [fullname]
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -12412,7 +12184,6 @@ MIT License
 Used by:
   crossbeam-deque 0.8.8 (https://github.com/crossbeam-rs/crossbeam)
   crossbeam-epoch 0.9.21 (https://github.com/crossbeam-rs/crossbeam)
-  crossbeam-queue 0.3.14 (https://github.com/crossbeam-rs/crossbeam)
   crossbeam-utils 0.8.23 (https://github.com/crossbeam-rs/crossbeam)
 
 The MIT License (MIT)
@@ -12535,7 +12306,6 @@ SOFTWARE.
 MIT License
 Used by:
   async-broadcast 0.7.2 (https://github.com/smol-rs/async-broadcast)
-  futures-concurrency 7.7.1 (https://github.com/yoshuawuyts/futures-concurrency)
 
 The MIT License (MIT)
 
