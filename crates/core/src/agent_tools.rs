@@ -835,7 +835,7 @@ fn place_tools() -> [Value; 5] {
                  allowed to run without a card here (tools: without_card, ask, note). \
                  A long list ends with {{\"not_listed\": n}}. No other pane of another tab, and \
                  no pane's output. Done at once, nothing is asked.", if about_on() {
-                     ", the project's About (text, and the version update_workspace_about takes; \
+                     ", the project's note (text, and the version update_workspace_about takes; \
                      null in a tab of no project)"
                  } else {
                      ""
