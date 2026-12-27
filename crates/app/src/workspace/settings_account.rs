@@ -240,7 +240,7 @@ impl AccountPage {
         if !known {
             rows.push(note_row(self.waiting(), t));
         }
-        let devices = device_rows(&self.devices, account::date_label);
+        let devices = device_rows(&self.devices, account::used_label);
         rows.extend(devices.into_iter().map(|row| self.device_row(row, cx)));
         if self.devices.iter().any(|d| !d.current) {
             let everywhere = Button::new("set-devices-others", "Sign out everywhere else")

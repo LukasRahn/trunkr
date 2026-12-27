@@ -136,6 +136,13 @@ pub fn date_label(ms: i64) -> String {
         .map_or_else(String::new, |t| t.format("%-d %b %Y").to_string())
 }
 
+/// When a device was last used: today the time, which tells apart two devices of the same system,
+/// else the date.
+pub fn used_label(ms: i64) -> String {
+    let now = trunkr_core::clock::epoch_now_ms() as i64;
+    if date_label(ms) == date_label(now) { clock_label(ms) } else { date_label(ms) }
+}
+
 /// This device in the account's device list (#634): "Windows · Trunkr 0.63.0".
 fn device_name() -> String {
     let os = match std::env::consts::OS {
@@ -514,6 +521,14 @@ mod tests {
         // Under test a call runs at once (`off_thread`).
         cx.update(|_, cx| run(cx, |m| m.login("ann@b.de", "a-long-password", true)).detach());
         (down, refreshes, dir, cx)
+    }
+
+    #[test]
+    fn a_device_used_today_shows_the_time() {
+        let now = trunkr_core::clock::epoch_now_ms() as i64;
+        assert_eq!(used_label(now), clock_label(now));
+        let earlier = now - 48 * 3_600_000;
+        assert_eq!(used_label(earlier), date_label(earlier));
     }
 
     fn after(secs: u64, cx: &mut gpui::VisualTestContext) {
