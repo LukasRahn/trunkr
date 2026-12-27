@@ -110,7 +110,8 @@ impl Workspace {
             let kind = self.launcher.shell_kind(&PaneLaunch::default(), &project);
             let says = if project.shell.is_some() { "its project" } else { "Settings" };
             let unset = format!("As in {says} ({})", self.launcher.shell_name(kind));
-            let shells = shell_choices(p.launch.shell.as_deref(), unset, cfg!(windows));
+            let own = p.launch.shell.as_deref();
+            let shells = shell_choices(own, unset, self.launcher.shells(own));
             for (kind, name, current) in shells {
                 let this = this.clone();
                 let pick = move |window: &mut Window, cx: &mut gpui::App| {

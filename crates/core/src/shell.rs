@@ -544,6 +544,46 @@ pub fn shell_options(windows: bool) -> &'static [(ShellKind, &'static str)] {
     }
 }
 
+/// Whether the shell `kind` is on this machine; `is_program` says whether a file is one. The
+/// system's own always counts: what stands in for it runs. One that is not here runs as another,
+/// pwsh as Windows PowerShell ([`resolve_shell`]).
+pub fn shell_is_here(kind: ShellKind, env: &ShellEnv, is_program: impl Fn(&Path) -> bool) -> bool {
+    match kind {
+        ShellKind::System => true,
+        // Its file is the lookup's, which takes a Store install's alias too.
+        ShellKind::Pwsh => env.windows && (env.which)("pwsh").is_some(),
+        _ => {
+            let of_this_os = shell_options(env.windows).iter().any(|(k, _)| *k == kind);
+            of_this_os && is_program(&resolve_shell(kind, env).file)
+        }
+    }
+}
+
+/// A shell's name where it is picked or named but not on this machine.
+pub fn missing_shell(name: &str) -> String {
+    format!("{name}, not found")
+}
+
+/// The shells a picker offers on this machine, with their names: those that are `here`, and the
+/// one that is picked, which says so when it is not.
+pub fn shells_offered(
+    current: Option<&str>,
+    windows: bool,
+    here: impl Fn(ShellKind) -> bool,
+) -> Vec<(String, String)> {
+    let options = shell_options(windows);
+    let foreign = current.filter(|c| !options.iter().any(|(kind, _)| kind.as_str() == *c));
+    let foreign = foreign.map(|kind| (kind.to_owned(), missing_shell(kind)));
+    let known = options.iter().filter_map(|&(kind, label)| {
+        let name = kind.as_str();
+        if here(kind) {
+            return Some((name.to_owned(), label.to_owned()));
+        }
+        (current == Some(name)).then(|| (name.to_owned(), missing_shell(label)))
+    });
+    foreign.into_iter().chain(known).collect()
+}
+
 /// What a shell is called here; one from another OS (a synced `wsl` on a Mac) by its raw name.
 pub fn shell_label(kind: &str, windows: bool) -> String {
     let named = shell_options(windows).iter().find(|(k, _)| k.as_str() == kind);
@@ -551,28 +591,20 @@ pub fn shell_label(kind: &str, windows: bool) -> String {
 }
 
 /// A shell picker's rows (`shellChoices`): the one the next level up decides on (`None`), called
-/// `unset`, a pick from another OS as itself, then this platform's shells. The system's own is only
-/// there while it is picked: beside `unset` it would be a second default. `(kind, name, current)`.
+/// `unset`, then those of [`shells_offered`]. The system's own is only there while it is picked:
+/// beside `unset` it would be a second default. `(kind, name, current)`.
 pub fn shell_choices(
     current: Option<&str>,
     unset: String,
-    windows: bool,
+    offered: Vec<(String, String)>,
 ) -> Vec<(Option<String>, String, bool)> {
     let system = ShellKind::System.as_str();
-    let options = shell_options(windows);
-    let options =
-        options.iter().filter(|(kind, _)| kind.as_str() != system || current == Some(system));
-    let options: Vec<_> = options.collect();
     let mut rows = vec![(None, unset, current.is_none())];
-    if let Some(kind) = current.filter(|k| !options.iter().any(|(o, _)| o.as_str() == *k)) {
-        rows.push((Some(kind.to_string()), shell_label(kind, windows), true));
-    }
-    for (kind, label) in options {
-        rows.push((
-            Some(kind.as_str().to_string()),
-            label.to_string(),
-            current == Some(kind.as_str()),
-        ));
+    for (kind, label) in offered {
+        let picked = current == Some(&*kind);
+        if kind != system || picked {
+            rows.push((Some(kind), label, picked));
+        }
     }
     rows
 }
@@ -610,8 +642,10 @@ mod tests {
 
     #[test]
     fn shell_choices_lead_with_the_settings_and_keep_a_foreign_pick() {
-        let shell_choices =
-            |current, windows| shell_choices(current, "As in Settings".into(), windows);
+        let shell_choices = |current, windows| {
+            let offered = shells_offered(current, windows, |_| true);
+            shell_choices(current, "As in Settings".into(), offered)
+        };
         let names = |c: Vec<(Option<String>, String, bool)>| -> Vec<(String, bool)> {
             c.into_iter().map(|(_, n, cur)| (n, cur)).collect()
         };
@@ -626,9 +660,41 @@ mod tests {
             [&("Command Prompt (cmd)".to_string(), true)]
         );
         let foreign = names(shell_choices(Some("zsh"), true));
-        assert_eq!(foreign[1], ("zsh".to_string(), true));
+        assert_eq!(foreign[1], ("zsh, not found".to_string(), true));
         assert_eq!(shell_label("wsl", true), "WSL");
         assert_eq!(shell_label("wsl", false), "wsl");
+    }
+
+    /// PowerShell 7 was offered on a PC without it and started Windows PowerShell without a word.
+    #[test]
+    fn a_shell_that_is_not_there_is_not_offered_and_a_picked_one_says_so() {
+        let offered = |current, windows, found: &'static [&'static str]| -> Vec<String> {
+            let which =
+                |cmd: &str| found.contains(&cmd).then(|| PathBuf::from(format!("/found/{cmd}")));
+            let env = env(windows, &which, Some("C:\\Windows"), None);
+            let is_program = |file: &Path| {
+                let file = file.to_string_lossy();
+                file.starts_with("/found/") || found.iter().any(|name| file.ends_with(name))
+            };
+            let rows =
+                shells_offered(current, windows, |kind| shell_is_here(kind, &env, is_program));
+            rows.into_iter().map(|(_, name)| name).collect()
+        };
+        let in_box: &[&str] = &["cmd.exe", "powershell.exe"];
+        let there = ["System default", "Windows PowerShell", "Command Prompt (cmd)"];
+        assert_eq!(offered(None, true, in_box), there);
+        assert_eq!(
+            offered(Some("pwsh"), true, in_box),
+            [there[0], "PowerShell 7 (pwsh), not found", there[1], there[2]]
+        );
+        let all: &[&str] = &["cmd.exe", "powershell.exe", "wsl.exe", "pwsh"];
+        assert_eq!(offered(Some("pwsh"), true, all).len(), 5);
+        assert!(offered(Some("pwsh"), true, all).iter().all(|name| !name.contains("not found")));
+        // Found on `PATH`, or where each has its usual place.
+        assert_eq!(
+            offered(Some("fish"), false, &["zsh", "/bin/sh"]),
+            ["System default ($SHELL)", "zsh", "sh", "fish, not found"]
+        );
     }
     use std::cell::Cell;
 
