@@ -1,15 +1,16 @@
-//! "Clone a repository": its dialog, and the way of the new folder into the list of projects. The
-//! dialog closes at once; how far the clone is stands in the sidebar ([`super::pending`]).
+//! "Clone a repository": its part of "Add project", and the way of the new folder into the list of
+//! projects. The dialog closes at once; how far the clone is stands in the sidebar
+//! ([`super::pending`]).
 
 use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Entity, Focusable, PathPromptOptions, SharedString, Subscription, WeakEntity,
-    Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions, SharedString,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use trunkr_config::repair::Config;
-use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::chrome::tokens;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::folder_input::resolve_folder_input;
 use trunkr_core::home::{same_path, short_path};
@@ -22,14 +23,13 @@ use trunkr_core::projects::{
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
 use trunkr_git::clone::clone_percent;
-use trunkr_ui::{
-    Button, ButtonVariant, CardHandle, CardOptions, Problem, Size, TextField, TextFieldEvent,
-    TextFieldOptions, chrome, hsla, open_card,
-};
+use trunkr_ui::{Button, Problem, Size, TextField, TextFieldEvent, TextFieldOptions, chrome, hsla};
 
+use super::add::Way;
 use super::pending::{Begin, Words};
 use super::{WINDOWS, home, with_ui};
 use crate::config::{self, AppConfig};
+use crate::workspace::settings::ssh::labelled;
 use crate::workspace::{CloneRepository, Message, Workspace};
 
 const CLONE: Words = Words {
@@ -41,10 +41,6 @@ const CLONE: Words = Words {
 /// Where the last clone went (`ui.cloneInto`), on this device: for while there is no project to put
 /// the next one beside.
 const INTO: &str = "cloneInto";
-
-pub(super) const WIDTH: f32 = 560.0;
-/// The room of the words before the fields.
-pub(super) const LABEL: f32 = 72.0;
 
 /// What the fields say.
 #[derive(Clone, Default)]
@@ -70,22 +66,12 @@ fn usual_parent(
     beside.or_else(kept).unwrap_or_else(|| usual_folder(home))
 }
 
-/// A field's row in a dialog, before the field: the word for it, level with the field also when that
-/// says something under itself.
-pub(super) fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
-    let label = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(tokens::CTL_H))
-        .w(px(LABEL))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_dim))
-        .child(label);
-    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
-}
+/// The clone runs: the dialog is done.
+pub(super) struct Begun;
 
-struct CloneDialog {
+impl EventEmitter<Begun> for ClonePart {}
+
+pub(super) struct ClonePart {
     workspace: WeakEntity<Workspace>,
     address: Entity<TextField>,
     into: Entity<TextField>,
@@ -102,13 +88,12 @@ struct CloneDialog {
     checking: bool,
     /// The folders something is being made in, whether they are on the disk yet or not.
     busy: Vec<String>,
-    /// The row this dialog is another try for.
+    /// The row this is another try for.
     again: Option<u64>,
-    card: Option<CardHandle>,
     _events: [Subscription; 3],
 }
 
-impl CloneDialog {
+impl ClonePart {
     fn new(
         form: CloneForm,
         why: Option<&str>,
@@ -127,7 +112,7 @@ impl CloneDialog {
         let home = home();
         let address = field("https://github.com/owner/name.git", &form.address, cx);
         let into = field("Folder", &short_path(&form.into, &home, WINDOWS), cx);
-        let folder = field("Name of the new folder", &form.folder, cx);
+        let folder = field("shop", &form.folder, cx);
         let on = |field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Self>| {
             cx.subscribe_in(field, window, |this, field, event, window, cx| match event {
                 TextFieldEvent::Changed => this.changed(field.clone(), cx),
@@ -139,7 +124,7 @@ impl CloneDialog {
         if let Some(why) = why {
             problem.set(why.to_owned());
         }
-        let mut this = CloneDialog {
+        let mut this = ClonePart {
             workspace,
             address,
             into,
@@ -153,7 +138,6 @@ impl CloneDialog {
             checking: false,
             busy,
             again,
-            card: None,
             _events: events,
         };
         this.offer_folder(cx);
@@ -276,7 +260,25 @@ impl CloneDialog {
         .detach();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus(&self, cx: &App) -> FocusHandle {
+        self.address.focus_handle(cx)
+    }
+
+    /// What is typed elsewhere in the dialog is an address.
+    pub(super) fn set_address(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.address.update(cx, |field, cx| field.set_text(address, cx));
+    }
+
+    /// Whether there is something to clone. Where the field says that the address cannot be cloned
+    /// there is not; after any other word the next try may work.
+    pub(super) fn can_submit(&self, cx: &App) -> bool {
+        let field = self.address.read(cx);
+        let address = field.text(cx).trim().to_owned();
+        let refused = field.refused().is_some() && clone_address(&address).is_err();
+        !(self.checking || refused || address.is_empty())
+    }
+
+    pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.checking {
             return;
         }
@@ -332,7 +334,7 @@ impl CloneDialog {
                     return this.refuse(there_already(&name), folder, window, cx);
                 }
                 let form = CloneForm { address: to, into: parent, folder: name };
-                this.close(window, cx);
+                cx.emit(Begun);
                 let again = this.again;
                 let _ = this.workspace.update(cx, |ws, cx| {
                     if let Some(key) = again {
@@ -343,12 +345,6 @@ impl CloneDialog {
             });
         })
         .detach();
-    }
-
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(card) = self.card.take() {
-            card.close(window, cx);
-        }
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,11 +366,11 @@ impl CloneDialog {
     }
 }
 
-impl Render for CloneDialog {
+impl Render for ClonePart {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let fill = |field: &Entity<TextField>| div().flex_1().min_w(px(0.0)).child(field.clone());
         let browse = Button::new("clone-browse", "Browse\u{2026}")
+            .size(Size::Regular)
             .on_press(cx.listener(|this, _, window, cx| this.browse(window, cx)));
         // One line for both: what is wrong, else what was changed for the user.
         let note = self.taken.as_deref().filter(|_| !self.problem.is_set()).map(there_already);
@@ -382,26 +378,18 @@ impl Render for CloneDialog {
             Some(note) => Problem::default().line(&t).text_color(hsla(t.text_faint)).child(note),
             None => self.problem.line(&t),
         };
-        let cancel = Button::new("clone-cancel", "Cancel")
-            .size(Size::Regular)
-            .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
-        // Beside the word that this address cannot be cloned. After any other the next try may work.
-        let address = self.text(&self.address, cx);
-        let refused = self.address.read(cx).refused().is_some() && clone_address(&address).is_err();
-        let start = Button::new("clone-start", "Clone")
-            .variant(ButtonVariant::Primary)
-            .size(Size::Regular)
-            .disabled(self.checking || refused || address.is_empty())
-            .on_press(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let into = div()
+            .flex()
+            .gap(px(tokens::SPACE_SM))
+            .child(div().flex_1().min_w(px(0.0)).child(self.into.clone()))
+            .child(browse);
         div()
             .flex()
             .flex_col()
-            .gap(px(tokens::SPACE_SM))
-            .child(field_row("Address", &t).child(fill(&self.address)))
-            .child(field_row("Into", &t).child(fill(&self.into)).child(browse))
-            .child(field_row("Folder", &t).child(fill(&self.folder)))
-            .child(line.ml(px(LABEL + tokens::SPACE_SM)))
-            .child(div().flex().justify_end().gap(px(10.0)).child(cancel).child(start))
+            .child(labelled("Address", false, self.address.clone(), &t))
+            .child(labelled("Into", false, into, &t))
+            .child(labelled("Name of the new folder", false, self.folder.clone(), &t))
+            .child(line)
     }
 }
 
@@ -426,12 +414,24 @@ impl Workspace {
     /// The dialog on `form`, `why` the last try of it failed, and the row of that try.
     pub(super) fn ask_clone(
         &mut self,
-        mut form: CloneForm,
+        form: CloneForm,
         why: Option<&str>,
         again: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let part = self.clone_part(form, why, again, window, cx);
+        self.ask_project(Way::Clone, part, window, cx);
+    }
+
+    pub(super) fn clone_part(
+        &mut self,
+        mut form: CloneForm,
+        why: Option<&str>,
+        again: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ClonePart> {
         if form.into.is_empty() {
             let none = Config::new();
             let config = cx.try_global::<AppConfig>().map_or(&none, |c| &c.0.config);
@@ -443,19 +443,7 @@ impl Workspace {
         let busy = self.projects.pending.iter().filter(|p| p.failed.is_none());
         let busy = busy.map(|pending| pending.begun.folder.clone()).collect();
         let this = cx.weak_entity();
-        let dialog = cx.new(|cx| CloneDialog::new(form, why, again, busy, this, window, cx));
-        let focus = dialog.read(cx).address.focus_handle(cx);
-        let opts = CardOptions {
-            title: "Clone a repository".into(),
-            content: dialog.clone().into(),
-            focus,
-            width: WIDTH,
-            form: true,
-            can_dismiss: None,
-            close_button: false,
-        };
-        let card = open_card(window, cx, opts, |_, _| {});
-        dialog.update(cx, |dialog, _| dialog.card = card);
+        cx.new(|cx| ClonePart::new(form, why, again, busy, this, window, cx))
     }
 
     /// Clones what `form` says and makes a project of it.
@@ -754,7 +742,7 @@ pub(super) mod tests {
         });
 
         click("pending-1", cx);
-        assert_eq!(title(&view, cx).as_deref(), Some("Clone a repository"));
+        assert_eq!(title(&view, cx).as_deref(), Some("Add project"));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(says(&view, cx), ["Cloning\u{2026}"], "the old row stayed, or none is there");
@@ -782,7 +770,7 @@ pub(super) mod tests {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             assert!(says(&view, cx).is_empty(), "{address} into {into}");
-            assert_eq!(title(&view, cx).as_deref(), Some("Clone a repository"));
+            assert_eq!(title(&view, cx).as_deref(), Some("Add project"));
             let lines = shown(cx);
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();

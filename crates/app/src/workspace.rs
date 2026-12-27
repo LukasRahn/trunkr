@@ -173,7 +173,15 @@ pub struct SetFrameSize {
 // into another's module.
 actions!(
     workspace,
-    [OpenHome, AddProject, CloneRepository, ConnectServer, AddServer, ProjectNote,]
+    [
+        OpenHome,
+        AddProject,
+        AddServerProject,
+        CloneRepository,
+        ConnectServer,
+        AddServer,
+        ProjectNote,
+    ]
 );
 
 // What Ctrl+K and the keys do where the user is: in the chosen project, and from its row to the next.
@@ -2688,7 +2696,7 @@ impl Workspace {
     /// The dialog of a new server, which a terminal then connects to.
     fn add_server(&mut self, _: &AddServer, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        settings::add_profile(window, cx, move |id, window, cx| {
+        settings::ssh::ask_profile(None, window, cx, move |id, window, cx| {
             let Some(id) = id else { return };
             let named = |p: &Value| p["id"] == id.as_str();
             let profile = crate::config::ssh_profiles(cx).into_iter().find(named);
@@ -3235,6 +3243,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_prompts))
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
+            .on_action(cx.listener(Self::add_server_project))
             .on_action(cx.listener(|ws, _: &ProjectNote, window, cx| ws.open_note(window, cx)))
             .on_action(cx.listener(Self::clone_repository))
             .on_action(cx.listener(Self::connect_server))

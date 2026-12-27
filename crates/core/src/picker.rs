@@ -851,12 +851,19 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 65] = [
+pub static ACTIONS: [ActionDef; 66] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
+    act(
+        "add-server-project",
+        "Add project on a server\u{2026}",
+        "ssh host remote folder connect",
+        Needs::Nothing,
+        None,
+    ),
     act(
         "clone-repository",
         "Clone a repository\u{2026}",
@@ -1799,6 +1806,7 @@ mod tests {
             "new-tab",
             "new-worktree",
             "add-project",
+            "add-server-project",
             "clone-repository",
             "new-saved-tab",
             "hide-project",

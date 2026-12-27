@@ -55,8 +55,6 @@ mod tests;
 mod theme_history;
 mod tools;
 
-pub(super) use ssh::add_profile;
-
 pub(super) use agents::FAILOVER;
 use appearance::{ThemeRows, theme_rows};
 use rows::Spots;
@@ -1181,7 +1179,7 @@ impl Workspace {
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
             SettingsEvent::Server(to) => self.open_ssh(to, window, cx),
             SettingsEvent::Servers(name, targets) => self.open_servers(name, targets, window, cx),
-            SettingsEvent::ProjectOn(server) => self.add_project_on(Some(server), window, cx),
+            SettingsEvent::ProjectOn(server) => self.add_project_on(server, window, cx),
             SettingsEvent::RestartToUpdate => {
                 self.restart_to_update(&super::titlebar::RestartToUpdate, window, cx);
             }
