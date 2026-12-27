@@ -432,6 +432,6 @@ test('the pinned template runs customUnInstall before it removes the files', (t)
     return
   }
   const custom = template.indexOf('!insertmacro customUnInstall')
-  const remove = template.indexOf('RMDir /r $INSTDIR')
-  assert.ok(custom >= 0 && remove > custom, 'customUnInstall, then RMDir /r $INSTDIR')
+  const remove = template.indexOf('!insertmacro customRemoveFiles')
+  assert.ok(custom >= 0 && remove > custom, 'customUnInstall, then customRemoveFiles')
 })
