@@ -887,14 +887,12 @@ pub(super) mod tests {
                 assert!(ws.maximized.contains(&1), "the menu alone undid the maximize");
                 assert_eq!(ws.active, 1);
                 items.into_iter().find_map(|item| match item {
-                    MenuItem::Item { label, on_select, .. } if label == "Split right" => {
-                        Some(on_select)
-                    }
+                    MenuItem::Tiles(tiles) => tiles.into_iter().find(|tile| tile.label == "Right"),
                     _ => None,
                 })
             })
         });
-        let pick = pick.expect("no Split right in the row's menu");
+        let pick = pick.expect("no split in the row's menu").on_select;
         cx.update(|window, cx| {
             pick(window, cx);
             let ws = view.read(cx);

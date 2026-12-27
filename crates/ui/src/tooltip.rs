@@ -64,7 +64,7 @@ const COLUMN_WIDTH: f32 = 520.0;
 type MakeText = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString>;
 
 /// Where a column of rows was drawn last.
-type Column = Rc<Cell<Bounds<Pixels>>>;
+pub(crate) type Column = Rc<Cell<Bounds<Pixels>>>;
 
 /// When a tooltip shows and where: only while its text does not fit (`cut`), beside a `column`,
 /// `above` its element.
@@ -307,7 +307,7 @@ impl Tip {
 
     /// The tooltip stands beside `column` (where the list its element is in was drawn), level with
     /// the element, so it covers none of the rows.
-    pub fn beside(mut self, column: &Rc<Cell<Bounds<Pixels>>>) -> Self {
+    pub fn beside(mut self, column: &Column) -> Self {
         self.how.column = Some(column.clone());
         self
     }

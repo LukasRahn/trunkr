@@ -11,7 +11,7 @@
 //! open follows `trunkr_core::submenu`. A menu about one thing can begin with that thing
 //! ([`MenuItem::title`]) and with a row of pictures ([`MenuItem::Tiles`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use gpui::{
@@ -27,6 +27,7 @@ use trunkr_core::typeahead::TypeAhead;
 
 use crate::overlay::OverlayHost;
 use crate::popup::{Place, Popup};
+use crate::tooltip::Column;
 use gpui::AnimationExt;
 
 use crate::icons::{CHECK, CLOSE, RIGHT, icon};
@@ -111,7 +112,7 @@ pub enum MenuItem {
     },
     /// What the menu is about, over its rows: a large mark on a tile, its name and a faint line.
     Title {
-        art: Lead,
+        art: Draw,
         name: SharedString,
         under: Option<SharedString>,
     },
@@ -126,22 +127,24 @@ pub enum MenuItem {
     Separator,
 }
 
+type Draw = Rc<dyn Fn() -> AnyElement>;
+
 /// What stands before a row's label.
 #[derive(Clone)]
 pub enum Lead {
     /// A line icon, in the row's own colours.
     Icon(&'static [u8]),
     /// What draws itself: an agent's mark in its colour, a project's tile.
-    Drawn(Rc<dyn Fn() -> AnyElement>),
+    Drawn(Draw),
 }
 
 /// A choice shown as a picture over its name.
 #[derive(Clone)]
 pub struct Tile {
     art: &'static [u8],
-    label: SharedString,
+    pub label: SharedString,
     tip: SharedString,
-    on_select: OnSelect,
+    pub on_select: OnSelect,
 }
 
 impl Tile {
@@ -153,10 +156,6 @@ impl Tile {
         on_select: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Tile { art, label: label.into(), tip: tip.into(), on_select: Rc::new(on_select) }
-    }
-
-    pub fn label(&self) -> &SharedString {
-        &self.label
     }
 }
 
@@ -198,7 +197,7 @@ impl MenuItem {
     /// What the menu is about; `art` draws its mark, about 22 px large. [`Self::under`] adds the
     /// faint line.
     pub fn title(name: impl Into<SharedString>, art: impl Fn() -> AnyElement + 'static) -> Self {
-        MenuItem::Title { art: Lead::Drawn(Rc::new(art)), name: name.into(), under: None }
+        MenuItem::Title { art: Rc::new(art), name: name.into(), under: None }
     }
 
     /// A row whose list opens beside the menu.
@@ -432,9 +431,10 @@ pub(crate) struct MenuState {
     pub hover: SubmenuHover,
     /// Where each row was drawn last (window coordinates): a submenu opens beside its row.
     pub row_bounds: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
-    pub menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The open submenu's box: a press there is not "outside the menu".
-    pub sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the menu was drawn last, empty before that: a tooltip of its rows stands beside it.
+    pub menu_bounds: Column,
+    /// The open submenu's box, empty with none: a press there is not "outside the menu".
+    pub sub_bounds: Column,
     /// Applies a pending submenu switch when it is due.
     pub timer: Option<Task<()>>,
     /// The row the pointer is on or the keys are at.
@@ -728,7 +728,7 @@ fn with_host(
 
 /// How the rows of one box look: the menu's, or its submenu's.
 #[derive(Clone, Copy)]
-struct Look {
+struct Look<'a> {
     t: ChromeTheme,
     wide: bool,
     list: bool,
@@ -739,6 +739,8 @@ struct Look {
     label_col: Option<Pixels>,
     /// "menu" or "submenu": the rows' ids and debug selectors.
     prefix: &'static str,
+    /// The box the rows are in: what a row says on hover stands beside it, over no other row.
+    column: &'a Column,
 }
 
 /// The widest label among the rows whose sentence starts in one column (`about`), in the menu's
@@ -764,7 +766,7 @@ fn label_col(items: &[MenuItem], window: &Window) -> Option<Pixels> {
         .max()
 }
 
-impl Look {
+impl Look<'_> {
     /// Whether a long row goes on in the next line instead of ending in "…".
     fn wraps(&self) -> bool {
         self.wide || self.list
@@ -782,7 +784,7 @@ fn label_text(
     tip: Option<SharedString>,
 ) -> AnyElement {
     let t = look.t;
-    let prefix = look.prefix;
+    let (prefix, column) = (look.prefix, look.column);
     let id = ElementId::NamedInteger(format!("{prefix}-label").into(), i as u64);
     let sel = move || format!("{prefix}-label-{i}");
     if let (Some(col), Some(meta)) = (col, meta) {
@@ -801,7 +803,9 @@ fn label_text(
         let name = if look.list { name.whitespace_normal() } else { name.whitespace_nowrap() };
         let row = div().flex().flex_1().min_w(px(0.0)).debug_selector(sel).child(name).child(about);
         return match tip {
-            Some(tip) => Tip::new(id, tip, row).flex_1().min_w(px(0.0)).into_any_element(),
+            Some(tip) => {
+                Tip::new(id, tip, row).beside(column).flex_1().min_w(px(0.0)).into_any_element()
+            }
             None => row.into_any_element(),
         };
     }
@@ -820,7 +824,7 @@ fn label_text(
         let text =
             div().flex_1().min_w(px(0.0)).whitespace_normal().debug_selector(sel).child(text);
         return match tip {
-            Some(tip) => Tip::new(id, tip, text).flex_1().into_any_element(),
+            Some(tip) => Tip::new(id, tip, text).beside(column).flex_1().into_any_element(),
             None => text.into_any_element(),
         };
     }
@@ -828,6 +832,7 @@ fn label_text(
         Some(tip) => Tip::new(id, tip, text),
         None => Tip::new(id, full, text).when_cut(),
     };
+    let label = label.beside(column);
     div()
         .flex()
         .flex_1()
@@ -862,7 +867,7 @@ fn two_lines(
         );
     let id = ElementId::NamedInteger(format!("{prefix}-label").into(), i as u64);
     let tip = tip.unwrap_or_else(|| format!("{label}\n{under}").into());
-    Tip::new(id, tip, text).flex_1().min_w(px(0.0)).into_any_element()
+    Tip::new(id, tip, text).beside(look.column).flex_1().min_w(px(0.0)).into_any_element()
 }
 
 /// An icon or a picture at rest: quieter than the label, clearer than what is faint.
@@ -966,13 +971,9 @@ fn row_shell(
 }
 
 /// What the menu is about: its mark on a tile, its name, and a faint line.
-fn title(look: Look, art: &Lead, name: &SharedString, under: Option<&SharedString>) -> AnyElement {
+fn title(look: Look, art: &Draw, name: &SharedString, under: Option<&SharedString>) -> AnyElement {
     let t = look.t;
     let prefix = look.prefix;
-    let art = match art {
-        Lead::Icon(data) => icon(data, 20.0).text_color(hsla(t.text)).into_any_element(),
-        Lead::Drawn(draw) => draw(),
-    };
     let tile = div()
         .flex()
         .flex_none()
@@ -981,13 +982,15 @@ fn title(look: Look, art: &Lead, name: &SharedString, under: Option<&SharedStrin
         .size(px(TITLE_TILE))
         .rounded(crate::rpx(tokens::RADIUS_SM))
         .bg(hsla(t.hover_on(t.bg_elev)))
-        .child(art);
+        .child(art());
     let name = cut_text("menu-title-name", name.clone())
+        .beside(look.column)
         .text_size(px(tokens::UI_FONT_MD))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text));
     let under = under.map(|under| {
         cut_text("menu-title-under", under.clone())
+            .beside(look.column)
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
     });
@@ -1041,7 +1044,7 @@ fn tiles(look: Look, i: usize, tiles: &[Tile], marked: Option<usize>, nested: bo
             .child(icon(tile.art, TILE_ART).text_color(hsla(colour)))
             .child(tile.label.clone());
         let tip = ElementId::NamedInteger(format!("{prefix}-tile-tip-{i}").into(), n as u64);
-        Tip::new(tip, tile.tip.clone(), face).above().flex_1().min_w(px(0.0))
+        Tip::new(tip, tile.tip.clone(), face).beside(look.column).flex_1().min_w(px(0.0))
     };
     div()
         .flex()
@@ -1271,7 +1274,7 @@ fn menu_box(look: Look, min_w: f32, window: &Window) -> gpui::Div {
 fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyElement> {
     let open = menu.hover.open()?;
     let MenuItem::Submenu { content, .. } = menu.items.get(open)? else { return None };
-    let at_menu = menu.menu_bounds.get()?;
+    let at_menu = Some(menu.menu_bounds.get()).filter(|b| !b.is_empty())?;
     let at_row = menu.row_bounds.borrow().get(open).copied().flatten()?;
     let state = content.0.borrow();
     let t = look.t;
@@ -1292,6 +1295,7 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
                 icons: items.iter().any(MenuItem::has_lead),
                 label_col: None,
                 prefix: "submenu",
+                column: &menu.sub_bounds,
                 ..look
             };
             items.iter().enumerate().map(|(i, item)| row(look, i, item, menu, true)).collect()
@@ -1313,7 +1317,7 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
                         }
                     })
                     .child(ScrollArea::new("submenu-scroll", &menu.sub_scroll).fit().children(rows))
-                    .child(record(move |b| sub_bounds.set(Some(b)))),
+                    .child(record(move |b| sub_bounds.set(b))),
             )
             .into_any_element(),
     )
@@ -1332,6 +1336,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
         label_col: label_col(&menu.items, window)
             .map(|w| if list { w.min(px(LABEL_MAX)) } else { w }),
         prefix: "menu",
+        column: &menu.menu_bounds,
     };
     let rows: Vec<AnyElement> =
         menu.items.iter().enumerate().map(|(i, item)| row(look, i, item, menu, false)).collect();
@@ -1340,7 +1345,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
     let submenu = render_submenu(menu, look, window);
     // Its box is gone with it: a press there is outside the menu again.
     if submenu.is_none() {
-        menu.sub_bounds.set(None);
+        menu.sub_bounds.take();
     }
     // A submenu asked for before the menu was ever drawn has nothing to stand beside yet: draw
     // again once the menu has been.
@@ -1353,7 +1358,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
     let watch = canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, cx| {
-            menu_bounds.set(Some(bounds));
+            menu_bounds.set(bounds);
             if waiting && let Some(host) = OverlayHost::for_window(window, cx) {
                 let host = host.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(host));
@@ -1361,8 +1366,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
             // A menu closes when something else scrolls.
             let sub = sub.clone();
             window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
-                let inside = bounds.contains(&e.position)
-                    || sub.get().is_some_and(|b| b.contains(&e.position));
+                let inside = bounds.contains(&e.position) || sub.get().contains(&e.position);
                 if phase == gpui::DispatchPhase::Capture && !inside {
                     close(window, cx);
                 }
@@ -1378,7 +1382,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
             .id(ElementId::Name(id.clone()))
             .debug_selector(|| "menu".into())
             .on_mouse_down_out(move |e, window, cx| {
-                if !sub_out.get().is_some_and(|b| b.contains(&e.position)) {
+                if !sub_out.get().contains(&e.position) {
                     close(window, cx);
                 }
             })

@@ -1238,7 +1238,8 @@ fn the_labels_line_up_and_the_check_is_at_the_end(cx: &mut TestAppContext) {
     assert!(behind[0] >= bare[0] + px(20.0), "a label is under the icons: {behind:?}");
 }
 
-/// WHEN a menu has a row of pictures THEN the arrows go along it and down to the rows, a letter
+/// WHEN a menu has a row of pictures THEN one opened by key stands on the first, the arrows go along
+/// the pictures and down to the rows, a letter
 /// finds a picture as it finds a row, Enter and a click choose, and it keeps its width as the mark
 /// moves.
 #[gpui::test]
@@ -1260,12 +1261,13 @@ fn a_row_of_pictures_is_reached_by_key_and_pointer(cx: &mut TestAppContext) {
     };
     let at = point(px(200.0), px(100.0));
     for (strokes, chose) in [
-        ("down enter", "Right"),
-        ("down right right enter", "Browser"),
-        ("down left enter", "Browser"),
-        ("down right down enter", "Rename"),
+        ("enter", "Right"),
+        ("right right enter", "Browser"),
+        ("left enter", "Browser"),
+        ("right down enter", "Rename"),
         ("d enter", "Down"),
-        ("r r enter", "Rename"),
+        ("r enter", "Rename"),
+        ("r r enter", "Right"),
     ] {
         open_at(cx, at, items());
         keys(cx, strokes);
@@ -1280,6 +1282,14 @@ fn a_row_of_pictures_is_reached_by_key_and_pointer(cx: &mut TestAppContext) {
     hover(cx, "menu-tile-0");
     hover(cx, "menu-tile-1");
     assert_eq!(bounds(cx, "menu"), menu, "the menu moved under the pointer");
+    // What it says stands beside the menu. The tooltip's clock is the real one.
+    let delay = Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
+    std::thread::sleep(delay);
+    cx.executor().advance_clock(delay);
+    frame(cx);
+    frame(cx);
+    let tip = bounds(cx, "tooltip");
+    assert!(tip.left() >= menu.right() || tip.right() <= menu.left(), "{tip:?} over {menu:?}");
     keys(cx, "enter");
     assert_eq!(ran.take(), ["Down"], "Enter did not take the picture under the pointer");
     open_at(cx, at, items());

@@ -392,7 +392,7 @@ mod tests {
         let at = gpui::point(gpui::px(0.0), gpui::px(0.0));
         let items = cx.update(|_, cx| view.update(cx, |ws, cx| ws.header_menu_items(pane, at, cx)));
         items.iter().any(|item| match item {
-            MenuItem::Tiles(tiles) => tiles.iter().any(|tile| tile.label().as_ref() == "Window"),
+            MenuItem::Tiles(tiles) => tiles.iter().any(|tile| tile.label == "Window"),
             _ => false,
         })
     }
