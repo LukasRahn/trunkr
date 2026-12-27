@@ -7418,6 +7418,30 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "a prompt of their own");
     }
 
+    /// What a helper finishes goes to the agent that started it. Once that one is gone, nobody
+    /// waits for it but the user, though the last word of an agent ended by force stands.
+    #[gpui::test]
+    fn the_user_hears_what_a_helper_finished_after_its_agent_ended(cx: &mut TestAppContext) {
+        use trunkr_pulse::{Key, Status};
+        let data = tempfile::tempdir().unwrap();
+        let (view, _, _, cx) = with_helper(cx, data.path());
+        cx.update(|_, cx| {
+            let on = serde_json::json!({"enabled": true, "notifications": true});
+            cx.set_global(crate::pulse::PulseSettings(on));
+        });
+        let finishes = |cx: &mut VisualTestContext| {
+            pulse(&view, 2, Status::Working, Key::Thinking, cx);
+            cx.run_until_parked();
+            pulse(&view, 2, Status::Done, Key::Ready, cx);
+            cx.run_until_parked();
+            cx.update(|_, cx| cx.default_global::<crate::sound::Played>().0.len())
+        };
+        pulse(&view, 1, Status::Working, Key::Thinking, cx);
+        assert_eq!(finishes(cx), 0, "the agent that started it hears it");
+        change(&view, cx, |ws, _, cx| ws.agent_over(1, cx));
+        assert_eq!(finishes(cx), 1);
+    }
+
     /// #778: a message of its agent's that still waits in the helper's queue is taken back when
     /// the user sends a prompt of their own: the Stop hook would deliver it after theirs.
     #[gpui::test]

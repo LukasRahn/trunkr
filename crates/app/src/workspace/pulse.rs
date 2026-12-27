@@ -494,7 +494,10 @@ impl Workspace {
     /// user has not taken the pane over since.
     fn reports_to_agent(&self, id: PaneId, cx: &App) -> bool {
         let Some(started) = self.started.get(&id).filter(|s| !s.kept) else { return false };
-        let gone = |info: PulseInfo| info.status == trunkr_pulse::Status::Exited;
+        // What stands there may be the last word of one that ended.
+        let gone = |info: PulseInfo| {
+            info.status == trunkr_pulse::Status::Exited || self.agent_of(started.by, cx).is_none()
+        };
         self.panes.contains_key(&started.by)
             && !self.pulse_of(started.by, cx).is_some_and(gone)
             && self.sends_freely(started.by, id)
