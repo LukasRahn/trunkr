@@ -471,6 +471,9 @@ pub enum UnlockError {
     Refused,
     /// This device holds no vault and the server could not be asked: the secret may be right.
     Unreachable,
+    /// This device is not signed in, or no longer: the server ended its session when asked. The
+    /// secret may be right.
+    SignedOut,
 }
 
 /// Which secret an unlock tries.
@@ -1330,9 +1333,9 @@ impl SyncManager {
 
     /// [`SyncManager::unlock`], with why it did not.
     pub fn try_unlock(&self, secret: &str, kind: Secret) -> Result<(), UnlockError> {
-        use UnlockError::Refused;
+        use UnlockError::{Refused, SignedOut};
         let _chain = self.chain.lock().unwrap_or_else(|e| e.into_inner());
-        let owner = self.lock().account.clone().ok_or(Refused)?;
+        let owner = self.lock().account.clone().ok_or(SignedOut)?;
         if self.lock().state.note == Some(Note::StoreUnreadable) {
             return Err(Refused);
         }
@@ -1344,7 +1347,9 @@ impl SyncManager {
             Secret::Passphrase => vault::unlock_with_passphrase(e, &proof),
             Secret::Recovery => vault::unlock_with_recovery(e, &proof),
         };
-        let opened = self.open_vault(&owner, &derive)?;
+        // A 401 signs this device out before the answer is here.
+        let ended = |why| if self.lock().account.is_none() { SignedOut } else { why };
+        let opened = self.open_vault(&owner, &derive).map_err(ended)?;
         let mut inner = self.lock_for(&owner).ok_or(Refused)?;
         let payload = match open_payload(&opened.envelope, &opened.vmk) {
             Ok(p) if payload::validate(&p) => p,
