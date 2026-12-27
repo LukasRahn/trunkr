@@ -54,5 +54,10 @@ codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
 ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -volname Trunkr -srcfolder "$stage" -format UDZO -ov \
-  "$out/Trunkr-$version-universal.dmg"
+# On a busy machine it fails now and then ("Resource busy"), so it gets three tries.
+for try in 1 2 3; do
+  hdiutil create -quiet -volname Trunkr -srcfolder "$stage" -format UDZO -ov \
+    "$out/Trunkr-$version-universal.dmg" && break
+  [[ $try != 3 ]] || fail 'hdiutil made no dmg'
+  sleep 10
+done

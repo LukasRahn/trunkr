@@ -4,14 +4,14 @@
 # the app presses it) swaps the bundle; then N+1 must start by itself and the staging folder
 # `.trunkr-update` must be gone.
 #
-# Runs on the user's Mac (`bash ci/macos/update-run.sh` from the repository's root) and on GitHub's
-# macOS runner (ci.yml, `macos_update`). Everything happens in a throwaway home: the app takes it
-# as its HOME (`TRUNKR_TEST_HOME`, debug builds), and so does the N+1 that the swap starts again
-# through `open`, which hands it only the bundle's `LSEnvironment`. So the data folder, the
-# updater's folder and `~/Applications` are the test's, never the user's. The keychain search list
-# and default keychain may be the user's own whatever HOME says: the run keeps both and puts them
-# back at the end. The test bundle has an id of its own, so LaunchServices never takes it for the installed
-# Trunkr. Never the real signing key, nothing published.
+# Runs on any Mac (`bash ci/macos/update-run.sh` from the repository's root), a runner of GitHub's
+# too. Everything happens in a throwaway home: the app takes it as its HOME (`TRUNKR_TEST_HOME`,
+# debug builds), and so does the N+1 that the swap starts again through `open`, which hands it only
+# the bundle's `LSEnvironment`. So the data folder, the updater's folder and `~/Applications` are the
+# test's, never the user's. The keychain search list and default keychain may be the user's own
+# whatever HOME says: the run keeps both and puts them back at the end. The test bundle has an id of
+# its own, so LaunchServices never takes it for the installed Trunkr. Never the real signing key,
+# nothing published.
 #
 # Builds debug builds (only those take a test feed) of the version 0.0.1 and 0.0.2: it writes the
 # version into crates/app/Cargo.toml and Cargo.lock and puts both back at the end (a run killed
@@ -187,10 +187,13 @@ say "installed 0.0.1 in $apps"
 
 # --- N finds N+1, and the user's Restart & update ---------------------------------------------
 cat > "$work/restart.txt" <<'EOF'
-# The card under the update pill, once N+1 is downloaded, checked and staged.
-wait "Update 0.0.2 is ready" 180s
+# The message in the title bar, once N+1 is downloaded, checked and staged; a click opens its card.
+wait "Update ready" 180s
+click "Update ready"
+wait "Update 0.0.2 is ready" 10s
 picture ready
-action workspace::RestartToUpdate
+click "Restart & install"
+wait "Restart to update" 10s
 picture asked
 click "Restart & update"
 EOF
