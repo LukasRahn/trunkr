@@ -238,8 +238,7 @@ type Told = (String, PulseInfo);
 // shortcut: a pane stamps a replayed status with the attach's time, so a start report older than
 // it is refused (a program's resting report, then a new Claude at its prompt, shows the report)
 // and a plan readout on the line shows as fresh; carry the line's time in the holder's `State` if
-// either is seen. That would also let an `idle` line be replayed, which is kept as no line now: a
-// session that ends while its pane attaches again within one run leaves the pane's last status.
+// either is seen. That would also let an `idle` line be replayed as it came.
 #[derive(Default)]
 struct Replay {
     line: Option<Told>,
@@ -284,15 +283,16 @@ impl Replay {
     }
 
     /// What [`Replay::read`] found in the next chunk. A line ends what a report before it said:
-    /// a pane never shows that report again. A session's end (`idle`) is kept as no line: the
-    /// start report decides then, as it does with no line (Ready for a new session at its prompt,
-    /// which says nothing until its first prompt; nothing once it ended too), where a replayed
-    /// line would be newer than that report and win.
+    /// a pane never shows that report again. A session's end (`idle`) is kept as a program's
+    /// `clear`: a pane hears that its conversation is over, and the start report decides what comes
+    /// then (Ready for a new session at its prompt, which says nothing until its first prompt;
+    /// nothing once it ended too), where a replayed line would be newer than that report and win.
     fn note(&mut self, Said { line, report, works }: Said) {
         let was = self.state();
         if let Some(line) = line {
-            self.line = (line.1.key != Some(Key::Idle)).then_some(line);
-            self.report = None;
+            let over = line.1.key == Some(Key::Idle);
+            self.report = over.then(|| ("state=clear".to_owned(), program::cleared()));
+            self.line = (!over).then_some(line);
             self.reports += 1;
         }
         if report.is_some() {
@@ -2294,13 +2294,15 @@ mod tests {
         assert_eq!(written(&alone), report("state=blocked"));
     }
 
-    /// #857: a session's end is replayed as no line, so a pane takes the start report as it does
-    /// with none: Ready for a new session at its prompt. A report after it still shows.
+    /// #857: a session's end is replayed as a program's `clear`: the pane hears of it, and takes the
+    /// start report as it does with no line: Ready for a new session at its prompt. A report after it
+    /// still shows.
     #[test]
-    fn a_sessions_end_is_replayed_as_no_line() {
+    fn a_sessions_end_is_replayed_as_a_clear() {
         const IDLE: &str = r#"{"k":"idle","label":"Idle"}"#;
         let ended = replay(&[&[pulse(WORKING), osc(7501, "state=blocked")], &[pulse(IDLE)]]);
-        assert_eq!(written(&ended), "");
+        assert_eq!(written(&ended), report("state=clear"));
+        assert_eq!(ended.state(), None, "it shows nothing");
         let after = replay(&[&[pulse(WORKING)], &[pulse(IDLE), osc(7501, "state=done")]]);
         assert_eq!(written(&after), report("state=done"));
     }

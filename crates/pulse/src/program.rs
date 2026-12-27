@@ -116,8 +116,8 @@ fn text(value: &str, (encoded, decoded): (usize, usize)) -> Option<String> {
     String::from_utf8(bytes).ok().filter(|t| !t.chars().any(char::is_control))
 }
 
-/// No program's status: `clear`, or the program ended while it worked or waited. Idle as an agent
-/// whose session ended, so another agent or a program may speak next.
+/// No program's status: `clear`, its own word. Idle as an agent whose session ended, so another
+/// agent or a program may speak next.
 pub fn cleared() -> PulseInfo {
     PulseInfo {
         agent: Agent::Program,
@@ -126,6 +126,11 @@ pub fn cleared() -> PulseInfo {
         label: "Idle".into(),
         ..PulseInfo::default()
     }
+}
+
+/// The same for a program that said nothing and is gone: it crashed or was ended by force.
+pub fn gone() -> PulseInfo {
+    PulseInfo { unsaid: true, ..cleared() }
 }
 
 /// The pane's new status after a program's report, with `current` the status it holds; `None`
@@ -150,7 +155,7 @@ pub fn running(current: Option<&PulseInfo>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{QUERY_REPLY, REPORT_MAX, Report, cleared, parse, program_status, running};
+    use super::{QUERY_REPLY, REPORT_MAX, Report, gone, parse, program_status, running};
     use crate::{Agent, Key, PulseInfo, Status};
 
     fn status(payload: &str) -> PulseInfo {
@@ -315,9 +320,10 @@ mod tests {
         let claude = PulseInfo { status: Status::Working, ..PulseInfo::default() };
         assert!(!running(Some(&claude)));
         assert!(!running(None));
-        let gone = cleared();
+        let gone = gone();
         assert_eq!((gone.status, gone.key), (Status::Idle, Some(Key::Idle)));
-        assert_eq!(status("state=clear"), gone);
+        let word = PulseInfo { unsaid: false, ..gone.clone() };
+        assert_eq!(status("state=clear"), word, "the same, but its own word");
         // Silent again: Codex's title or the next program may speak.
         assert!(crate::title::title_status(Some("\u{2807} x"), Some(&gone)).is_some());
     }

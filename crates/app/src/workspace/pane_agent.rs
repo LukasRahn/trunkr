@@ -14,10 +14,9 @@ use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
-use super::conversation::in_codex;
 use super::projects::agents_there;
 use crate::agents::{default_agent, found, look_if_old};
-use crate::pane::{LIST_AGE, TerminalView, lately};
+use crate::pane::{LIST_AGE, TerminalView, lately, runs_one};
 use crate::servers;
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
@@ -82,7 +81,7 @@ impl Workspace {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.by_line = def;
         p.view.update(cx, |view, _| view.started_with(def));
-        self.watch_end(pane, false, cx);
+        self.watch_end(pane, cx);
     }
 
     /// Whether pane `pane` has an agent whose end the pane's shell is asked for. One that says so
@@ -90,34 +89,42 @@ impl Workspace {
     /// (Claude Code's `/clear`).
     pub(super) fn ends_unsaid(&self, pane: PaneId, cx: &App) -> bool {
         let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none());
-        p.is_some_and(|p| in_codex(p) || self.agent_of(pane, cx).is_some())
+        p.is_some_and(|p| p.agent.remembered.is_some() || self.agent_of(pane, cx).is_some())
     }
 
     /// The shell that pane `pane` started at `started` has no program running any more: the pane is
-    /// a shell's again, not its agent's. `seen`: one ran before; without that only a start command
-    /// that never spoke is over, as a shell may have become the agent (`exec`).
-    pub(super) fn agent_ended(
-        &mut self,
-        pane: PaneId,
-        started: Instant,
-        seen: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// a shell's again, not its agent's. Where no look saw one run, only a start command that never
+    /// spoke is over, as a shell may have become the agent (`exec`).
+    pub(super) fn agent_ended(&mut self, pane: PaneId, started: Instant, cx: &mut Context<Self>) {
         let over = !self.quit.under_way && self.ends_unsaid(pane, cx);
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
         p.agent.end_watched = false;
         let spoke = p.view.read(cx).pulse().is_some_and(|info| info.status != Status::Exited);
-        if !over || spoke && !seen {
-            return;
+        if over && (p.agent.seen || !spoke) {
+            self.agent_over(pane, cx);
         }
+    }
+
+    /// Whether the agent of pane `pane` was seen to run and does not now: the watch looks only every
+    /// 2 s.
+    pub(super) fn just_ended(&self, pane: PaneId, cx: &App) -> bool {
+        let p = self.panes.get(&pane).filter(|p| p.agent.seen);
+        let pid = p.and_then(|p| p.view.read(cx).pid());
+        pid.is_some_and(|pid| !runs_one(pid, Instant::now()))
+    }
+
+    /// The agent of pane `pane` is gone, whatever it said last, and its shell is back: its mark goes,
+    /// its limit, and the switch to another account that nobody picked. What it finished stays to be
+    /// seen. The conversation it was in waits for the pane's next start, unless it took its leave.
+    pub(super) fn agent_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.switch_over(pane, cx);
+        let Some(p) = self.panes.get_mut(&pane) else { return };
         p.by_line = None;
+        p.agent.gone(p.view.read(cx).took_leave());
+        (p.agent.had, p.agent.seen) = (None, false);
+        p.limit.over();
         p.view.update(cx, |view, cx| view.agent_ended(cx));
-        // One that never ran keeps the conversation it was to go on with.
-        if seen {
-            p.agent.had = None;
-            p.limit.over();
-            self.set_conversation(pane, None, None, cx);
-        }
+        self.set_conversation(pane, None, None, cx);
         self.agent_left(pane, cx);
         cx.notify();
     }
@@ -257,8 +264,10 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::agent_asks::tests as asks;
+    use super::super::failover::tests as failover;
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+    use trunkr_pulse::agent_session::Thread;
     use trunkr_pulse::state::AgentState;
 
     fn info(agent: Agent, status: Status, key: Key) -> PulseInfo {
@@ -318,13 +327,13 @@ mod tests {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
                     let pane = ws.panes.get_mut(&1).unwrap();
-                    pane.by_line = find("codex");
+                    (pane.by_line, pane.agent.seen) = (find("codex"), seen);
                     let (started, pane) = (pane.started, pane.view.clone());
                     if let Some(info) = status {
                         pane.update(cx, |pane, cx| pane.set_status(info, cx));
                     }
                     assert_eq!(ws.agent_of(1, cx).map(|def| def.id), Some("codex"));
-                    ws.agent_ended(1, started, seen, cx);
+                    ws.agent_ended(1, started, cx);
                 });
             });
             cx.run_until_parked();
@@ -343,9 +352,9 @@ mod tests {
     }
 
     /// WHEN an agent is ended before it can say so THEN its pane shows it no more once its shell
-    /// runs nothing, also where that was while the app was closed; WHEN the shell itself became the
-    /// agent, so that nothing runs in it, THEN its state stays; WHEN a session ends in an agent that
-    /// runs on (`/clear`) THEN its icon stays.
+    /// runs nothing, also where that was while the app was closed, and its conversation waits for the
+    /// pane's next start; WHEN the shell itself became the agent, so that nothing runs in it, THEN
+    /// its state stays; WHEN a session ends in an agent that runs on (`/clear`) THEN its icon stays.
     #[gpui::test]
     fn an_agent_ended_by_force_leaves_no_mark(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -376,6 +385,9 @@ mod tests {
         let asks_user = (claude, Some(AgentState::NeedsYou));
         assert_eq!(shows(1, cx), asks_user);
         assert_eq!(shows(2, cx), asks_user);
+        let just_ended =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).just_ended(1, cx));
+        assert!(!just_ended(cx), "it runs");
         let shell = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).pid()).unwrap();
         end_what_runs_in(shell);
         let ended = (0..500).any(|_| {
@@ -383,9 +395,15 @@ mod tests {
             asks::busy(&view, 1, cx) == Some(false)
         });
         assert!(ended, "it runs on");
+        assert!(just_ended(cx), "a countdown need not wait for the next look");
         asks::some_looks(cx);
         assert_eq!(shows(1, cx), (None, None));
-        assert!(cx.update(|_, cx| view.read(cx).panes[&1].agent.remembered.is_none()));
+        let one = Thread::new(Agent::Claude, "one");
+        let had = cx.update(|_, cx| {
+            let agent = &view.read(cx).panes[&1].agent;
+            (agent.remembered.clone(), agent.waits.clone())
+        });
+        assert_eq!(had, (None, one), "it is in none, and goes on with that one");
         assert_eq!(shows(2, cx), asks_user, "its shell is the agent");
         // What a kept terminal says as the app is back is from before: nothing runs there now. What
         // it says from then on is news.
@@ -401,6 +419,155 @@ mod tests {
             };
             cx.update(|window, cx| view.update(cx, |ws, cx| close(ws, window, cx)));
         }
+    }
+
+    /// WHEN an agent is gone without a word, also on a start so slow that it never spoke, THEN the
+    /// next start of its pane goes on with the conversation; WHEN it said that its session is over,
+    /// through its hook or, where that had no time left, as any program does (OSC 7501), THEN the pane
+    /// starts with a shell alone.
+    #[gpui::test]
+    fn only_an_agent_that_was_quit_does_not_come_back(cx: &mut TestAppContext) {
+        let (view, cx, two) = failover::setup(cx);
+        let says = |key: Key, cx: &mut VisualTestContext| {
+            let sid = Some(failover::SID.to_owned());
+            let info = PulseInfo { sid, ..info(Agent::OpenCode, key.status(), key) };
+            let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+            cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(info, cx)));
+            cx.run_until_parked();
+            pane
+        };
+        let gone = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    let p = ws.panes.get_mut(&1).unwrap();
+                    p.agent.seen = true;
+                    let started = p.started;
+                    ws.agent_ended(1, started, cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).session_state().0.to_string().contains(failover::SID))
+        };
+        let restart = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| ws.restart_ended(1, false, window, cx));
+            });
+            failover::until(cx, "the pane's start", |cx| failover::runs(&view, 1, cx));
+            two.starts.lock().unwrap().pop().unwrap().lines
+        };
+        let resumes = [format!("opencode --session {}", failover::SID)];
+        says(Key::Done, cx);
+        assert!(gone(cx), "the next start of the app has it too");
+        assert_eq!(restart(cx), resumes);
+        assert!(gone(cx), "it said nothing yet, as something else still started there");
+        assert_eq!(restart(cx), resumes);
+
+        says(Key::Done, cx);
+        says(Key::Idle, cx);
+        assert!(!gone(cx), "/exit");
+        assert_eq!(restart(cx), [""; 0]);
+
+        let pane = says(Key::Done, cx);
+        cx.update(|_, cx| pane.update(cx, |pane, cx| pane.hear("state=clear", "", cx)));
+        assert!(!gone(cx), "its hook had no time left");
+        assert_eq!(restart(cx), [""; 0]);
+
+        // Its hook's word comes only after its end was seen.
+        says(Key::Done, cx);
+        assert!(gone(cx));
+        says(Key::Idle, cx);
+        assert_eq!(restart(cx), [""; 0]);
+    }
+
+    /// WHEN a shell starts slowly, so that for a moment none of its programs runs, THEN its pane stays
+    /// the agent's; WHEN none runs at the next look either THEN not.
+    #[gpui::test]
+    fn a_pause_in_a_slow_start_is_not_the_agents_end(cx: &mut TestAppContext) {
+        let (view, cx, _two) = failover::setup(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let p = ws.panes.get_mut(&1).unwrap();
+                p.agent.seen = true;
+                p.view.update(cx, |view, _| view.pretend_empty());
+                ws.watch_end(1, cx);
+            })
+        });
+        let mut look = || {
+            cx.executor().advance_clock(super::super::conversation::STILL_THERE);
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).agent_of(1, cx).map(|def| def.id))
+        };
+        assert_eq!((look(), look()), (Some("claude"), None));
+    }
+
+    /// WHEN the conversation that waits in a pane goes on in another one THEN the first does not
+    /// begin with it too.
+    #[gpui::test]
+    fn a_conversation_goes_on_in_one_pane_only(cx: &mut TestAppContext) {
+        let (view, cx, _two) = failover::setup(cx);
+        let waits = cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.agent_over(1, cx);
+                let before = ws.panes[&1].agent.waits.clone();
+                ws.set_conversation(2, before.clone(), None, cx);
+                (before.is_some(), ws.panes[&1].agent.waits.clone())
+            })
+        });
+        assert_eq!(waits, (true, None));
+    }
+
+    /// WHEN the Codex of a pane on a server ends THEN the pane is a shell's again, and Shift+Enter is
+    /// Enter there: at Codex's own word, and where tmux keeps that back at its title's.
+    #[gpui::test]
+    fn a_codex_that_ended_on_a_server_leaves_no_mark(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::tearoff::tests::setup(cx);
+        let config = serde_json::json!({"settings": {"pulse": {"enabled": true}}});
+        let config = serde_json::from_value(config).unwrap();
+        cx.update(|_, cx| cx.set_global(crate::pulse::PulseSettings::from_config(&config)));
+        let launch = PaneLaunch {
+            ssh: Some(serde_json::json!({"profileId": "nas"})),
+            ssh_folder: Some("/srv/shop".into()),
+            start_command: Some("codex".into()),
+            ..PaneLaunch::default()
+        };
+        // What came of the pane once it heard each report and title in turn.
+        let after = |hears: &[(&str, &str)], cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let (mut shell, runs) = crate::pane::Shell::silent("");
+                    std::mem::forget(runs);
+                    shell.ssh_label = Some("nas".into());
+                    ws.new_pane(1, shell, launch.clone(), window, cx);
+                    ws.activate(1, window, cx);
+                });
+            });
+            for (report, title) in hears {
+                cx.update(|_, cx| {
+                    let pane = view.read(cx).panes[&1].view.clone();
+                    pane.update(cx, |pane, cx| pane.hear(report, title, cx));
+                });
+                cx.run_until_parked();
+            }
+            cx.simulate_keystrokes("shift-enter");
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let agent = ws.agent_of(1, cx).map(|def| def.id);
+                (agent, ws.pane_state(1, cx), ws.panes[&1].view.read(cx).take_sent())
+            })
+        };
+        let codex = Some("codex");
+        let shell = |state| (None, state, "\r".to_owned());
+        assert_eq!(after(&[], cx), (codex, None, "\x1b\r".into()), "it starts");
+        let direct = [("state=idle:app=codex", "shop"), ("state=clear", "shop")];
+        assert_eq!(after(&direct, cx), shell(None));
+        // Under tmux: nothing but titles.
+        let turn = [("", "shop"), ("", "\u{2819} shop"), ("", "shop")];
+        assert_eq!(after(&turn, cx), (codex, None, "\x1b\r".into()), "at rest");
+        assert_eq!(after(&[turn[0], ("", "")], cx), shell(None), "no turn");
+        let quit = [&turn[..], &[("", "")]].concat();
+        assert_eq!(after(&quit, cx), shell(None));
+        let back = [&turn[..], &[("", "me@nas: /srv/shop")]].concat();
+        assert_eq!(after(&back, cx), shell(None), "the shell's title came at once");
     }
 
     /// Ends what process `shell` started, as Task Manager or a crash does.

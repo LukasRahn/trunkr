@@ -41,7 +41,8 @@ use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::title::{
-    claude_topic, may_say_topic, rule_status, spinner_title, title_status, unmarked,
+    CodexLeft, CodexTitles, claude_topic, may_say_topic, rule_status, spinner_title, title_status,
+    unmarked,
 };
 use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
@@ -403,6 +404,8 @@ pub enum PaneEvent {
     Zoom(ZoomIntent),
     /// Its shell has exited.
     Exited,
+    /// The Codex in it, on a server, is gone: its title says so.
+    AgentLeft,
     /// Its shell printed something for the first time.
     FirstOutput,
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
@@ -551,10 +554,18 @@ fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<
     command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)
 }
 
+/// The process id of a shell that a test takes for one that runs nothing. No process has it.
+#[cfg(test)]
+const EMPTY_SHELL: u32 = i32::MAX as u32;
+
 /// Whether an agent runs in the shell with process id `pid` at `since` or later: a program it
 /// started, or, where a shell can become one (`exec claude`), itself. Asks the system: off the UI
 /// thread.
 pub fn runs_one(pid: u32, since: Instant) -> bool {
+    #[cfg(test)]
+    if pid == EMPTY_SHELL {
+        return false;
+    }
     trunkr_askpass::peer::has_children(pid, since) || trunkr_term::foreground::became_agent(pid)
 }
 
@@ -721,6 +732,15 @@ pub struct TerminalView {
     pulse: Option<PulseInfo>,
     /// The title the program set, as last read for its status.
     title: Option<String>,
+    /// What its titles say of a Codex's end.
+    codex_titles: CodexTitles,
+    /// What runs in here is on a server.
+    on_server: bool,
+    /// The agent said that it quits, and nothing since ([`Self::took_leave`]).
+    leaves: bool,
+    /// The process that a test takes for its program's.
+    #[cfg(test)]
+    pretended_pid: Option<u32>,
     /// The agent this pane was started with, until it ended.
     by_line: Option<&'static AgentDef>,
     /// The program in here is Codex: its title spun as Codex's does ([`Self::is_codex`]).
@@ -857,6 +877,7 @@ impl TerminalView {
         };
         let cell = cell_size(font_size, window.text_system());
 
+        let on_server = shell.ssh_label.is_some();
         let Shell { terminal, program, woken, lines, started, on_holder, attached, .. } = shell;
         let on_a_holder = on_holder.is_some();
         // `settings.scrollback`; the repair on load keeps it to the choices Settings has.
@@ -938,6 +959,11 @@ impl TerminalView {
             scroll_rest: 0.0,
             pulse: None,
             title: None,
+            codex_titles: CodexTitles::default(),
+            on_server,
+            leaves: false,
+            #[cfg(test)]
+            pretended_pid: None,
             by_line: None,
             codex: false,
             program_watch: false,
@@ -1216,7 +1242,17 @@ impl TerminalView {
 
     /// Its program's process id; `None` while it runs nothing.
     pub fn pid(&self) -> Option<u32> {
+        #[cfg(test)]
+        if self.pretended_pid.is_some() {
+            return self.pretended_pid;
+        }
         self.terminal.pid()
+    }
+
+    /// As if its program were a shell that runs nothing.
+    #[cfg(test)]
+    pub(crate) fn pretend_empty(&mut self) {
+        self.pretended_pid = Some(EMPTY_SHELL);
     }
 
     /// The program's exit code, once it has ended.
@@ -1233,6 +1269,13 @@ impl TerminalView {
     /// what its terminal says of one is from then.
     pub fn ran_on(&self) -> bool {
         self.ran_on
+    }
+
+    /// Whether the agent's last word was that it quits, where its status does not say so: a program
+    /// says that of itself (OSC 7501), and an agent that reports through its hook does too, which may
+    /// have no time left for it.
+    pub fn took_leave(&self) -> bool {
+        self.leaves
     }
 
     /// As if its program had run on while the app was closed.
@@ -1487,6 +1530,7 @@ impl TerminalView {
     /// the Pulse lines of the same output, so an agent that reports itself wins.
     fn take_program(&mut self, cx: &mut Context<Self>) {
         let Some(info) = self.terminal.take_program_status() else { return };
+        self.leaves = info.key == Some(Key::Idle);
         if !crate::pulse::enabled(cx) {
             return;
         }
@@ -1535,7 +1579,7 @@ impl TerminalView {
                     }
                     let ended = seen && !busy && fresh;
                     if running && ended {
-                        view.set_status(program::cleared(), cx);
+                        view.set_status(program::gone(), cx);
                     }
                     view.program_watch = running && !ended;
                     view.program_watch
@@ -1631,7 +1675,8 @@ impl TerminalView {
             return Some(Agent::Codex.name());
         }
         // One that said its session ended was the start command's.
-        let by_line = self.by_line.filter(|_| reports.is_none());
+        let over = self.leaves || self.pulse.as_ref().is_some_and(|i| i.key == Some(Key::Idle));
+        let by_line = self.by_line.filter(|_| reports.is_none() && !over);
         by_line.or_else(|| of_line(self.command.as_deref()?)).map(|def| def.id)
     }
 
@@ -1639,10 +1684,18 @@ impl TerminalView {
     /// Codex's, or that of the agent the pane was started with. After the Pulse lines of the same
     /// output: an agent that reports itself wins.
     fn take_title(&mut self, cx: &mut Context<Self>) {
-        if !crate::pulse::enabled(cx) {
-            return;
+        let title = self.terminal.title();
+        let left = self.codex_titles.next(title.as_deref());
+        let left = left.filter(|_| self.agent() == Some(Agent::Codex.name()));
+        if crate::pulse::enabled(cx) {
+            self.titled(title, cx);
         }
-        self.titled(self.terminal.title(), cx);
+        match left {
+            // Nobody sees the processes there, and tmux keeps Codex's own word of its end.
+            Some(_) if self.on_server => cx.emit(PaneEvent::AgentLeft),
+            Some(CodexLeft::Itself) => self.leaves = true,
+            Some(CodexLeft::ForTheShell) | None => {}
+        }
     }
 
     pub(crate) fn titled(&mut self, title: Option<String>, cx: &mut Context<Self>) {
@@ -1704,6 +1757,7 @@ impl TerminalView {
         // Another agent speaks, or what spoke is gone.
         let other = !matches!(info.agent, Agent::Program | Agent::Codex);
         self.codex &= !other && info.key != Some(Key::Idle);
+        self.leaves = false;
         self.busy.set(info.key != Some(Key::Idle));
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
@@ -1715,7 +1769,7 @@ impl TerminalView {
     /// What it finished stays to be seen, as a program's does.
     pub fn agent_ended(&mut self, cx: &mut Context<Self>) {
         self.by_line = None;
-        (self.codex, self.ran_on) = (false, false);
+        (self.codex, self.ran_on, self.leaves) = (false, false, false);
         match self.pulse.as_mut() {
             Some(info) if info.status == Status::Done => {
                 info.agent = Agent::Program;
@@ -1723,7 +1777,7 @@ impl TerminalView {
             }
             // A program's error report, or the shell's own end: neither names an agent.
             Some(info) if info.status == Status::Exited => cx.notify(),
-            Some(_) => self.set_status(program::cleared(), cx),
+            Some(_) => self.set_status(program::gone(), cx),
             None => cx.notify(),
         }
         self.busy.set(false);
@@ -3755,6 +3809,9 @@ mod window_tests {
             assert_eq!(set(&|p, _| p.command = Some(id.into())), line_break, "{id} by hand");
             assert_eq!(set(&|p, _| p.command = None), enter, "{id} ended");
         }
+        // Its own word is enough: the shell's processes are looked at only every 2 s.
+        assert_eq!(set(&|p, _| p.started_with(find("codex"))), ("\x1b\r".to_owned(), 0));
+        assert_eq!(set(&|p, cx| p.hear("state=clear", "", cx)), enter, "Codex quit");
         let open_code = info(Agent::OpenCode, Key::Ready);
         assert_eq!(set(&|p, cx| p.set_status(open_code.clone(), cx)), line_break);
         assert_eq!(set(&|p, cx| p.set_status(info(Agent::OpenCode, Key::Idle), cx)), enter);

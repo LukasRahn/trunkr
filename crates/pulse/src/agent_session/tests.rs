@@ -80,8 +80,27 @@ fn a_line_without_a_sid_keeps_what_was_there() {
     assert_eq!(next_agent_session(None, Some(&working(None)), false), None);
 }
 
+/// WHEN an agent says that its session is over THEN that conversation is; WHEN it is only gone, its
+/// shell ended or another agent speaks THEN it is not.
 #[test]
-fn session_end_the_shells_exit_and_a_restart_forget_it() {
+fn only_the_agents_own_word_ends_a_conversation() {
+    let codex = thread(Agent::Codex, OTHER);
+    let idle = |agent, sid| PulseInfo { agent, ..status(Status::Idle, Some(Key::Idle), sid) };
+    assert!(says_over(&idle(Agent::Claude, Some(SID)), &claude(SID)), "/exit, /clear");
+    assert!(says_over(&idle(Agent::Claude, None), &claude(SID)));
+    assert!(says_over(&idle(Agent::Program, None), &codex), "`clear`, which names nobody");
+    assert!(says_over(&idle(Agent::Program, None), &claude(SID)), "Claude Code says it too");
+    assert!(!says_over(&idle(Agent::Claude, Some(OTHER)), &claude(SID)), "one inside it");
+    assert!(!says_over(&idle(Agent::OpenCode, None), &claude(SID)), "another agent's");
+    for thread in [claude(SID), codex] {
+        assert!(!says_over(&crate::program::gone(), &thread), "seen to be gone: {thread:?}");
+        assert!(!says_over(&status(Status::Exited, None, None), &thread), "its shell ended");
+        assert!(!says_over(&status(Status::Idle, Some(Key::Ready), None), &thread), "at rest");
+    }
+}
+
+#[test]
+fn session_end_and_the_shells_exit_leave_it() {
     for sid in [None, Some(SID)] {
         assert_eq!(after(&status(Status::Idle, Some(Key::Idle), sid)), None);
         // Even an exit that somehow carries a sid: the shell is gone, so is the agent.

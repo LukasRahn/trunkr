@@ -3867,12 +3867,14 @@ impl Workspace {
         self.typed_at.insert(id, trunkr_core::clock::epoch_now_ms());
         // An agent's helper stays its while that agent lives: the user answers it, and the agent
         // that handed off may still give it more work and read what it wrote. Once the helper's
-        // Claude ended, the pane is the user's again. Of one from before a restart only what its
+        // agent ended, the pane is the user's again, also of one that was ended by force: what that
+        // finished stays to be seen, but names no agent. Of one from before a restart only what its
         // agent says now is known.
         let pulse = self.pulse_of(id, cx);
-        let ended = pulse.as_ref().is_some_and(|p| {
+        let said_so = pulse.as_ref().is_some_and(|p| {
             p.status == trunkr_pulse::Status::Exited || p.key == Some(trunkr_pulse::Key::Idle)
         });
+        let ended = said_so || self.agent_of(id, cx).is_none();
         let helps = self.started.get(&id).map_or(pulse.is_some(), |s| s.helper);
         if (ended || !helps) && self.give_to_user(id) {
             self.refresh_queue(id, cx);
@@ -3903,9 +3905,7 @@ impl Workspace {
     /// agent's next message to it asks on a card first, and what it still has in the helper's
     /// queue is taken back: the Stop hook would deliver it after theirs, with no card.
     // shortcut: only an Enter in the pane marks it, not a prompt from the list or its queue; mark
-    // there too once the user gives helpers their tasks that way. A helper whose Claude was killed
-    // without its end hook stays one, so a `claude "task"` typed at the shell there is no prompt of
-    // their own.
+    // there too once the user gives helpers their tasks that way.
     pub(super) fn prompted_in_started(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(s) = self.started.get_mut(&id) else { return };
         s.asks_first = true;
@@ -7273,13 +7273,24 @@ pub(super) mod tests {
     }
 
     /// #761: a hand_off's new agent is the asking agent's helper, and stays so when the user types
-    /// into it while it lives; a setting no longer closes it then. Once its Claude ended, the
-    /// user's key makes the pane theirs.
+    /// into it while it lives; a setting no longer closes it then. Once its agent ended, by force
+    /// too, the user's key makes the pane theirs.
     #[gpui::test]
     fn a_hand_off_helper_stays_the_agents_while_it_lives(cx: &mut TestAppContext) {
         use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
+        // One that never says anything is there by its start command, until it is gone.
+        helper_of_1(&view, cx);
+        let gemini = trunkr_core::agents::find("gemini");
+        change(&view, cx, |ws, _, cx| {
+            ws.started_with(2, gemini, cx);
+            ws.typed_in_started(2, cx);
+            assert!(ws.started_by_pane(1, 2), "it lives");
+            ws.agent_over(2, cx);
+            ws.typed_in_started(2, cx);
+            assert!(!ws.started_by_pane(1, 2), "the user's now");
+        });
         helper_of_1(&view, cx);
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
@@ -7290,6 +7301,19 @@ pub(super) mod tests {
         pulse(&view, 2, Status::Idle, Key::Idle, cx);
         change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
         assert!(!cx.update(|_, cx| view.read(cx).started_by_pane(1, 2)), "the user's now");
+        // The same after a helper that was done and then ended by force: its Done stays to be seen.
+        change(&view, cx, |ws, _, cx| {
+            ws.started.insert(2, Started { by: 1, helper: true, ..Default::default() });
+            ws.panes[&2]
+                .view
+                .update(cx, |view, cx| view.set_status(PulseInfo::done(Agent::Claude), cx));
+        });
+        change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
+        assert!(cx.update(|_, cx| view.read(cx).started_by_pane(1, 2)), "it sits at its prompt");
+        change(&view, cx, |ws, _, cx| ws.agent_over(2, cx));
+        change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
+        let own = cx.update(|_, cx| view.read(cx).started_by_pane(1, 2));
+        assert!(!own, "its agent would read what the user does in their shell");
         // A run_in_pane pane is the user's at their first key, as before.
         change(&view, cx, |ws, _, _| {
             ws.started.insert(2, Started { by: 1, ..Default::default() });
@@ -7416,6 +7440,30 @@ pub(super) mod tests {
         claude_at_prompt(&view, 2, cx);
         asked(&view, send_2(&name), cx);
         assert_eq!(cards(&view, cx), 1, "a prompt of their own");
+    }
+
+    /// What a helper finishes goes to the agent that started it. Once that one is gone, nobody
+    /// waits for it but the user, though the last word of an agent ended by force stands.
+    #[gpui::test]
+    fn the_user_hears_what_a_helper_finished_after_its_agent_ended(cx: &mut TestAppContext) {
+        use trunkr_pulse::{Key, Status};
+        let data = tempfile::tempdir().unwrap();
+        let (view, _, _, cx) = with_helper(cx, data.path());
+        cx.update(|_, cx| {
+            let on = serde_json::json!({"enabled": true, "notifications": true});
+            cx.set_global(crate::pulse::PulseSettings(on));
+        });
+        let finishes = |cx: &mut VisualTestContext| {
+            pulse(&view, 2, Status::Working, Key::Thinking, cx);
+            cx.run_until_parked();
+            pulse(&view, 2, Status::Done, Key::Ready, cx);
+            cx.run_until_parked();
+            cx.update(|_, cx| cx.default_global::<crate::sound::Played>().0.len())
+        };
+        pulse(&view, 1, Status::Working, Key::Thinking, cx);
+        assert_eq!(finishes(cx), 0, "the agent that started it hears it");
+        change(&view, cx, |ws, _, cx| ws.agent_over(1, cx));
+        assert_eq!(finishes(cx), 1);
     }
 
     /// #778: a message of its agent's that still waits in the helper's queue is taken back when

@@ -70,8 +70,14 @@ impl Workspace {
         let folder = folder.or_else(|| p.git.reported().map(PathBuf::from));
         let folder = folder.unwrap_or_else(|| p.cwd.clone());
         p.agent.on(thread, folder);
-        let on = p.agent.remembered.as_ref().map(|thread| thread.id.clone());
-        self.name_is_about(pane, on.as_deref());
+        let thread = p.agent.remembered.clone();
+        if thread.is_some() {
+            // It goes on here: no other pane is to begin with it too.
+            for (_, p) in self.panes.iter_mut().filter(|(id, _)| **id != pane) {
+                p.agent.waits.take_if(|waits| thread.as_ref() == Some(waits));
+            }
+        }
+        self.name_is_about(pane, thread.as_ref().map(|thread| thread.id.as_str()));
         self.look_for_title(pane, cx);
         self.follow_topics(cx);
         cx.notify();

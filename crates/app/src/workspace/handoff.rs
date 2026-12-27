@@ -31,6 +31,7 @@ const AGENT_COMMAND: &str = "claude";
 const GONE: &str = "the pane is gone";
 const NOT_IN_TAB: &str = "the pane is not in a tab";
 const NO_SUMMARY: &str = "the agent wrote no summary";
+const ENDED: &str = "the agent has ended";
 
 /// A chat that goes on in a new one, until that one is open ([`Workspace::continue_item`]).
 pub(super) struct Handoff {
@@ -270,7 +271,7 @@ async fn await_brief(
     let queued = match send_line(main, pane, &line, false, cx).await {
         Sent::Typed => None,
         Sent::Queued(entry) => Some(entry),
-        Sent::NoAgent => return Err("the agent has ended"),
+        Sent::NoAgent => return Err(ENDED),
         Sent::NoPrompt => return Err("the agent's prompt is not on screen"),
         Sent::NotQueued => return Err("too much waits for the agent already"),
         Sent::NotSubmitted => return Err("the request is still in its prompt"),
@@ -291,9 +292,10 @@ async fn await_brief(
     loop {
         cx.background_executor().timer(Duration::from_millis(TICK_MS)).await;
         let at_prompt = this.update(cx, |ws, cx| {
-            ws.panes.contains_key(&pane).then(|| ws.send_route(pane, cx) == Some(Route::Type))
+            let at_prompt = ws.send_route(pane, cx) == Some(Route::Type);
+            ws.panes.contains_key(&pane).then(|| (at_prompt, ws.agent_of(pane, cx).is_some()))
         });
-        let Ok(Some(at_prompt)) = at_prompt else { return Err(GONE) };
+        let Ok(Some((at_prompt, runs))) = at_prompt else { return Err(GONE) };
         let wanted = |ws: &Workspace| ws.handoffs.get(&pane).is_some_and(|h| h.path == path);
         if !this.read_with(cx, |ws, _| wanted(ws)).unwrap_or(false) {
             return Err(NO_SUMMARY);
@@ -301,6 +303,13 @@ async fn await_brief(
         let now = mono_ms();
         turn = next_turn(turn, at_prompt, now);
         let written = brief_written(path);
+        if !runs {
+            // Nobody writes any more, nor reads what waits.
+            if let Some(entry) = &queued {
+                let _ = this.update(cx, |ws, cx| ws.withdraw(pane, entry, cx));
+            }
+            return if written { Ok(()) } else { Err(ENDED) };
+        }
         // A queued request's turn cannot be told from the ones before it.
         let back_for = turn.back_at.filter(|_| queued.is_none()).map(|at| now.saturating_sub(at));
         match look(now.saturating_sub(since), written, at_prompt, before, back_for) {
@@ -350,6 +359,40 @@ mod tests {
                 assert!(ws.maximized.contains(&3));
             })
         });
+    }
+
+    /// WHEN the agent ends while a new chat waits for its summary THEN the header says so no more,
+    /// the user hears that no new chat comes, and the request leaves its queue.
+    #[gpui::test]
+    fn an_agent_that_ended_writes_no_summary(cx: &mut TestAppContext) {
+        use crate::workspace::send::tests::{reports, setup};
+        use trunkr_pulse::{Agent, Key, Status};
+        let folder = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx);
+        cx.update(|window, cx| {
+            cx.set_global(AppConfig(crate::config::load_isolated(folder.path())));
+            view.update(cx, |ws, cx| {
+                ws.launcher.set_queues(folder.path().join("home"), "key");
+                let pane = ws.panes[&1].view.clone();
+                let works = reports(Agent::Claude, Status::Working, Key::Thinking);
+                pane.update(cx, |pane, cx| pane.set_status(works, cx));
+                ws.start_handoff(1, None, None, window, cx);
+            });
+        });
+        let look = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(TICK_MS));
+            cx.run_until_parked();
+            let root = cx.update(|_, cx| view.read(cx).launcher.queue_root()).unwrap();
+            let waits = trunkr_pulse::queue::list(&root, &trunkr_core::layout::leaf_id(1)).len();
+            (cx.update(|_, cx| view.read(cx).handoff_hint(1)), waits)
+        };
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some("Waits for the agent"), 1));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.agent_over(1, cx)));
+        look(cx);
+        assert_eq!(look(cx), (None, 0));
+        let said = cx.update(|_, cx| format!("{:?}", view.read(cx).messages()));
+        assert!(said.contains(ENDED), "{said}");
     }
 
     /// The request is an Enter at Claude's prompt: it would send what the user typed there so far.

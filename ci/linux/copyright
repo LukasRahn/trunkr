@@ -1,6 +1,9 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: trunkr
 Source: https://github.com/LukasRahn/trunkr
+Comment:
+ The name Trunkr and the logo are not under the AGPL-3.0 license of the code: a
+ changed version needs a name and a logo of its own.
 
 Files: *
 Copyright: Lukas Rahn
@@ -16,3 +19,12 @@ License: AGPL-3.0-only
  .
  You should have received a copy of the GNU Affero General Public License
  along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+Files: assets/brand/* crates/app/resources/trunkr.ico
+ ci/installer/build/icon.ico ci/macos/icon.png
+Copyright: Lukas Rahn
+License: Trunkr-logo
+ The logo is these files and the mark in crates/app/src/icons.rs. Neither it nor
+ the name Trunkr is covered by the AGPL-3.0 license of the code. You may change
+ Trunkr and give your version to others, as that license says. Such a version
+ needs a name and a logo of its own.

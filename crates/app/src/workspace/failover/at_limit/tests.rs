@@ -245,6 +245,72 @@ fn the_countdown_goes_for_good(cx: &mut TestAppContext) {
     assert_eq!(announced(cx), 0);
 }
 
+/// WHEN the agent is ended by force while its line counts, or before it went on under its new
+/// account, THEN nothing starts for it and the pane does not need the user for it any more; that it
+/// did not go on is told, once. Its conversation is kept.
+#[gpui::test]
+fn the_switch_ends_with_the_agent(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let file = two.log(&view, None, cx);
+    let (until_, _) = reset(3);
+    let end = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let p = ws.panes.get_mut(&1).unwrap();
+                p.agent.seen = true;
+                let started = p.started;
+                ws.agent_ended(1, started, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.read(cx).panes[&1].agent.waits.as_ref().map(|t| t.id.clone()))
+    };
+    meet(&view, &file, "row-1", until_, cx);
+    pass(SECOND * 3, cx);
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 7)));
+    assert_eq!(end(cx).as_deref(), Some(SID));
+    left_alone(&view, &two, cx);
+    assert_ne!(state(&view, cx), Some(AgentState::NeedsYou));
+    assert_eq!(lines(&view, cx), [""; 0], "nothing went wrong");
+
+    meet(&view, &file, "row-2", until_, cx);
+    pass(COUNT, cx);
+    until(cx, "the pane under Work", |cx| runs(&view, 1, cx) && leaf_account(&view, 1, cx) == "w");
+    two.starts.lock().unwrap().clear();
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou), "it did not go on yet");
+    assert_eq!(end(cx).as_deref(), Some(SID));
+    assert_eq!(state(&view, cx), None);
+    pass(WORD, cx);
+    assert_eq!(lines(&view, cx), ["Could not switch to Work: Claude Code did not go on"]);
+    assert!(two.starts.lock().unwrap().is_empty());
+}
+
+/// WHEN the agent is ended by force in the countdown's last second, before anybody looked, THEN it
+/// still starts nowhere.
+#[gpui::test]
+fn the_countdown_looks_once_more_before_it_switches(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let file = two.log(&view, None, cx);
+    let (until, _) = reset(3);
+    meet(&view, &file, "row-1", until, cx);
+    pass(SECOND * 9, cx);
+    assert_eq!(count(&view, 1, cx), Some(("Work".into(), 1)));
+    cx.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            let p = ws.panes.get_mut(&1).unwrap();
+            p.agent.seen = true;
+            p.view.update(cx, |view, _| view.pretend_empty());
+        })
+    });
+    pass(SECOND, cx);
+    left_alone(&view, &two, cx);
+    let waits =
+        cx.update(|_, cx| view.read(cx).panes[&1].agent.waits.as_ref().map(|t| t.id.clone()));
+    assert_eq!(waits.as_deref(), Some(SID));
+}
+
 /// Switched off, or with no other account that could take over, a message says when the limit
 /// resets.
 #[gpui::test]

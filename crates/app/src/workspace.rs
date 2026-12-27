@@ -1645,6 +1645,7 @@ impl Workspace {
                 this.ssh_exited(id, cx)
             }
             PaneEvent::Exited => this.shell_exited(id, cx),
+            PaneEvent::AgentLeft => this.agent_over(id, cx),
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
             PaneEvent::FirstOutput => this.end_boot(cx),
             PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),

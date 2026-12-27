@@ -45,15 +45,14 @@ impl Thread {
     }
 }
 
-/// The conversation a pane remembers for a resume, after one status. It follows whether the agent
-/// is still IN the pane:
+/// The conversation a pane is in after one status. It follows whether the agent is still IN the
+/// pane; whether one that is not goes on at the pane's next start is [`says_over`]'s:
 /// - a status that carries a valid sid is a live session (`ready` from SessionStart included);
-/// - key `idle` is its end: the agent left, forget it;
-/// - the shell's exit and no status at all (a restart) forget it too;
-/// - an SSH pane never remembers one, whatever its PTY claims;
-/// - another agent's status (#283): the one it remembers left the pane, forget it; not Codex's for
-///   a program's own report (OSC 7501), which names nobody and may be Codex's: whether that ended
-///   is seen elsewhere, and the report's error is a failed turn's;
+/// - key `idle` is its end, as are the shell's exit and no status at all (a restart);
+/// - an SSH pane is never in one, whatever its PTY claims;
+/// - another agent's status (#283): the one before left the pane; not Codex for a program's own
+///   report (OSC 7501), which names nobody and may be Codex's: whether that ended is seen
+///   elsewhere, and the report's error is a failed turn's;
 /// - anything else (a line without a sid) keeps what was there.
 pub fn next_agent_session(
     prev: Option<&Thread>,
@@ -66,6 +65,16 @@ pub fn next_agent_session(
     let named = info.sid.as_deref().and_then(|sid| Thread::new(info.agent, sid));
     let stays = |t: &&Thread| t.agent == info.agent || (unnamed && t.agent == Agent::Codex);
     named.or_else(|| prev.filter(stays).cloned())
+}
+
+/// Whether `info` is the word of the agent of `thread` that this session of its is over: the user
+/// quit it, or began another one. Only that ends a conversation for good. An agent that crashed or
+/// was ended by force says nothing, and its conversation goes on where the pane starts again. A
+/// program's report names nobody: it is that of the agent in the pane.
+pub fn says_over(info: &PulseInfo, thread: &Thread) -> bool {
+    let named = info.sid.as_ref().is_none_or(|sid| *sid == thread.id);
+    let its = info.agent == Agent::Program || info.agent == thread.agent && named;
+    info.key == Some(Key::Idle) && !info.unsaid && its
 }
 
 /// What may stand in an agent's start line for a resume to be appended to it.
