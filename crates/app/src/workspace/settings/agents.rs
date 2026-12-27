@@ -999,7 +999,7 @@ mod tests {
     fn a_full_account_says_until_when_in_place_of_its_usage() {
         let now = 1_798_200_000_000;
         let used = || {
-            let text = "5 h: 42 % used".into();
+            let text = "5 h: 42% used".into();
             Some(UsageLine { text, full: false, tip: "A".into(), resets: None })
         };
         let mark = |guess| Mark { until: now + 3_600_000, set: now, meter: None, guess };
@@ -1008,7 +1008,7 @@ mod tests {
         };
         assert_eq!(line(None, false, None), None);
         assert_eq!(line(None, true, None).unwrap().0, "Reading\u{2026}");
-        assert_eq!(line(used(), true, None).unwrap(), ("5 h: 42 % used".into(), "A".into()));
+        assert_eq!(line(used(), true, None).unwrap(), ("5 h: 42% used".into(), "A".into()));
         let until = mark(false).until_label(now).unwrap();
         let (text, tip) = line(used(), false, Some(&mark(false))).unwrap();
         assert_eq!(text, format!("Full {until}"));

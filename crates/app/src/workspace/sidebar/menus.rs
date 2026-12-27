@@ -771,10 +771,10 @@ mod tests {
         };
         let rows = list(false, cx);
         let full = format!("{own} [full]");
-        assert_eq!(read(rows.clone()), ["Work", &full, "Play [40 % left]"]);
+        assert_eq!(read(rows.clone()), ["Work", &full, "Play [40% left]"]);
         // A flat list has the shape of the agents' own: the agent, then the account with its plan.
         let full = format!("Claude Code [{own} \u{b7} full]");
-        let play = "Claude Code [Play \u{b7} 40 % left]";
+        let play = "Claude Code [Play \u{b7} 40% left]";
         assert_eq!(read(list(true, cx)), ["Claude Code [Work]", &full, play]);
         cx.update(|_, cx| crate::config::set_setting(cx, "defaultClaudeAccountId", json!("p")));
         let rows_of = |cx: &mut _| change(&view, cx, |ws, _, cx| read(ws.agent_items(None, cx)));

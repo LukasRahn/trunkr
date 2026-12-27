@@ -186,14 +186,14 @@ impl Room {
         Some(Room::Left(100 - counts.map(|limit| limit.pct.min(100)).max()?))
     }
 
-    /// "full until 21:10", "full" or "40 % left", at `now`.
+    /// "full until 21:10", "full" or "40% left", at `now`.
     pub fn label(self, now: u64) -> String {
         match self {
             Room::Full(until) => {
                 let time = until.and_then(|at| time_label(at as f64, now as f64));
                 time.map_or("full".into(), |time| format!("full until {time}"))
             }
-            Room::Left(percent) => format!("{percent} % left"),
+            Room::Left(percent) => format!("{percent}% left"),
         }
     }
 }
@@ -444,7 +444,7 @@ mod tests {
         let both =
             read(0, &[limit("five_hour", 60, Some(soon)), limit("seven_day", 25, Some(week))]);
         assert_eq!(room(&both), Some(Room::Left(40)));
-        assert_eq!(Room::Left(40).label(NOW), "40 % left");
+        assert_eq!(Room::Left(40).label(NOW), "40% left");
         // One model's own limit is the account's only where an agent met it.
         let model = read(0, &[limit("seven_day_opus", 100, Some(week))]);
         assert_eq!(room(&model), None);

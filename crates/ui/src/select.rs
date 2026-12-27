@@ -160,7 +160,7 @@ impl Select {
         self
     }
 
-    /// With something behind the names ("Work \u{b7} 40 % left"): it stays whole where a name is cut.
+    /// With something behind the names ("Work \u{b7} 40% left"): it stays whole where a name is cut.
     pub fn with_ends(mut self, ends: Vec<Option<SharedString>>) -> Self {
         self.ends = ends;
         self
