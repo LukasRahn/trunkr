@@ -170,10 +170,11 @@ cat > "$HOME/lead.sh" <<EOF
 cd "$work" && exec claude '[[scenario:lead]] Go.'
 EOF
 # The panes the lead starts with run_in_pane. `opencode run` (its turn, then it quits): its TUI
-# waits on the terminal's answers to queries, which a script cannot see coming.
+# waits on the terminal's answers to queries, which a script cannot see coming. It starts late, so
+# that the lead still works when Discord's second presence goes out, 15 s after the first.
 cat > "$HOME/opencode.sh" <<EOF
 export PATH="$agents:$all" OPENCODE_DISABLE_MODELS_FETCH=1
-cd "$work" && exec opencode run '[[scenario:opencode]] Go.'
+cd "$work" && sleep 10 && exec opencode run '[[scenario:opencode]] Go.'
 EOF
 cat > "$HOME/codex.sh" <<EOF
 export PATH="$agents:$all"
