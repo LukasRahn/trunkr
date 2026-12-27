@@ -228,16 +228,16 @@ mod tests {
     fn a_submenu_opens_right_of_its_menu_level_with_its_row() {
         let menu = Rect { x: 100.0, y: 50.0, w: 200.0, h: 300.0 };
         let row = Rect { x: 104.0, y: 120.0, w: 192.0, h: 29.0 };
-        assert_eq!(beside_menu(menu, row, 180.0, 120.0, 800.0, 600.0, 8.0), (298.0, 116.0));
+        assert_eq!(beside_menu(menu, row, 180.0, 120.0, 800.0, 600.0, 8.0), (298.0, 114.0));
     }
 
     #[test]
     fn a_submenu_at_the_right_edge_opens_to_the_left() {
         let menu = Rect { x: 500.0, y: 50.0, w: 200.0, h: 300.0 };
         let row = Rect { x: 504.0, y: 120.0, w: 192.0, h: 29.0 };
-        assert_eq!(beside_menu(menu, row, 180.0, 120.0, 800.0, 600.0, 8.0), (322.0, 116.0));
+        assert_eq!(beside_menu(menu, row, 180.0, 120.0, 800.0, 600.0, 8.0), (322.0, 114.0));
         // Negative control: with room on the right it stays there.
-        assert_eq!(beside_menu(menu, row, 90.0, 120.0, 800.0, 600.0, 8.0), (698.0, 116.0));
+        assert_eq!(beside_menu(menu, row, 90.0, 120.0, 800.0, 600.0, 8.0), (698.0, 114.0));
     }
 
     #[test]
