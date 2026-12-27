@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, Window};
 use trunkr_core::home::same_path;
 use trunkr_core::projects::Project;
+use trunkr_core::sftp::visible_name;
 use trunkr_git::run::Watch;
 use trunkr_git::service::Git;
 use trunkr_sftp::engine::Engine;
@@ -59,7 +60,7 @@ pub(in crate::workspace) struct Pending {
     /// The last line git wrote, and how far that is.
     pub line: String,
     pub percent: Option<u8>,
-    /// Why it failed. `None`: it runs.
+    /// Why it failed, below the first line in git's own words. `None`: it runs.
     pub failed: Option<String>,
     /// The message that told of it.
     told: Option<u64>,
@@ -204,7 +205,9 @@ impl Workspace {
         };
         let (name, failed) = (pending.begun.name.clone(), pending.begun.words.failed);
         pending.failed = Some(why.clone());
+        let (why, more) = why.split_once('\n').unwrap_or((&why, ""));
         let message = Message::failed(name, format!("{failed}. {why}"));
+        let message = if more.is_empty() { message } else { message.why(visible_name(more)) };
         let again = message.action("Try again", move |ws, w, cx| ws.retry_pending(key, w, cx));
         let told = self.put(again, cx);
         if let Some(pending) = self.pending(key) {
@@ -241,7 +244,7 @@ impl Workspace {
         let Some(pending) = self.pending(key) else { return };
         let Some(why) = pending.failed.clone() else { return };
         let again = pending.begun.again.clone();
-        again(self, key, &why, window, cx);
+        again(self, key, why.lines().next().unwrap_or_default(), window, cx);
     }
 
     /// What a quit says of the work and the SFTP transfers it ends, after what it says already.

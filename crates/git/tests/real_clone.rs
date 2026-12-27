@@ -57,7 +57,8 @@ fn a_clone_is_there_whole_and_trusted_and_a_failed_one_leaves_nothing() {
     assert_eq!(names(&into.join("mine")), ["notes.txt"]);
 
     let gone = clone("new", tmp.path().join("nothing").to_str().unwrap());
-    assert_eq!(gone, Err("No repository at this address.".into()));
+    let why = gone.unwrap_err();
+    assert_eq!(why.lines().next(), Some("No repository at this address."), "{why}");
     assert_eq!(names(&into), ["mine", "shop"]);
 }
 

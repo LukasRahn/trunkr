@@ -15,8 +15,9 @@ const LINE: u64 = 4096;
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::workspace) struct Found {
     pub place: ServerPlace,
-    /// What it is, on one line.
+    /// What it is, on one line, and more of it on hover.
     pub says: String,
+    pub tip: Option<&'static str>,
     /// It is a repository the user has not vouched for.
     pub untrusted: bool,
     /// The folder of the repository it is only a part or a worktree of.
@@ -43,6 +44,7 @@ impl From<Error> for No {
 }
 
 const GONE: &str = "No such folder";
+const NO_WORKTREES: &str = "The project is one row, without worktrees";
 
 /// `typed` as SFTP takes it: it knows no `~`, and begins a path without a `/` in the home folder.
 fn sent(typed: &str) -> &str {
@@ -79,14 +81,16 @@ pub(super) fn look_there(
     let plain = |says: &str| Found {
         place: place.clone(),
         says: says.to_owned(),
+        tip: None,
         untrusted: false,
         whole: None,
     };
+    let without_git = |says| Found { tip: Some(NO_WORKTREES), ..plain(says) };
     let root = match git.resolve_root(&real) {
         Ok(root) => root,
         Err(NoRoot::NoFolder) => return Err(No::Bad(GONE.into())),
-        Err(NoRoot::NotRepo) => return Ok(plain("No git: one row, no worktrees")),
-        Err(NoRoot::NoGit) => return Ok(plain("No git on the server: one row, no worktrees")),
+        Err(NoRoot::NotRepo) => return Ok(without_git("No git here")),
+        Err(NoRoot::NoGit) => return Ok(without_git("No git on the server")),
         Err(why @ (NoRoot::Unknown | NoRoot::Unsafe | NoRoot::Owner)) => {
             return Ok(plain(why.message()));
         }
@@ -102,7 +106,7 @@ pub(super) fn look_there(
         Some(_) => format!("Part of the repository {}", last_name(&main)),
     };
     let untrusted = is_root && !git.is_trusted(&root);
-    Ok(Found { place, says, untrusted, whole })
+    Ok(Found { place, says, tip: None, untrusted, whole })
 }
 
 fn last_name(folder: &str) -> String {

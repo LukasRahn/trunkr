@@ -1077,6 +1077,15 @@ mod tests {
         assert_eq!(in_use(cx), [""; 0]);
         assert!(has(&shown(cx), "Add a server\u{2026}"));
         cx.update(|_, cx| assert_eq!(servers::link("p1", cx), Link::Held));
+        // A connection that was on its way before stays: somebody else waits for it.
+        cx.simulate_keystrokes("escape");
+        link(Link::Connecting, None, cx);
+        change(&view, cx, |ws, window, cx| ws.add_server_project(&AddServerProject, window, cx));
+        click("server-row-0", cx);
+        link(Link::Connecting, None, cx);
+        click("button:server-folder-stop", cx);
+        assert_eq!(in_use(cx), [""; 0]);
+        cx.update(|_, cx| assert_eq!(servers::link("p1", cx), Link::Connecting));
     }
 
     /// Without a server the form of one is there at once. Saved, it is the one that is picked.

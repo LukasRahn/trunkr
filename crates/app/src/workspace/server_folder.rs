@@ -6,6 +6,7 @@
 mod browse;
 mod look;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{
@@ -122,6 +123,8 @@ pub(in crate::workspace) struct ServerFolder {
     rows: Vec<Row>,
     /// The SSH profile of the server that is picked.
     picked: Option<String>,
+    /// Those whose connection was begun for this card.
+    began: HashSet<String>,
     /// The form of a new server, while it shows, and its Enter.
     adding: Option<(Entity<ProfileForm>, Subscription)>,
     keys: ListKeys<Row>,
@@ -218,6 +221,7 @@ impl ServerFolder {
             workspace,
             rows: rows_now(cx),
             picked: None,
+            began: HashSet::new(),
             adding: None,
             keys: ListKeys::new(cx),
             scroll: ScrollHandle::new(),
@@ -366,6 +370,9 @@ impl ServerFolder {
         self.choosing(cx);
         let Some(id) = self.picked.clone() else { return };
         self.look = Look::Connecting;
+        if !matches!(servers::link(&id, cx), Link::On | Link::Connecting) {
+            self.began.insert(id.clone());
+        }
         Servers::connect(&id, cx);
         // By then the click on its way there shows: `connect` begins after this update.
         let this = cx.weak_entity();
@@ -374,13 +381,21 @@ impl ServerFolder {
         });
     }
 
-    /// The user waits for the connection no longer.
+    /// The user waits for the connection no longer. It ends if it was begun for this card alone: a
+    /// project or a pane on the server may wait for it too.
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.picked.clone() {
-            Servers::disconnect(&id, cx);
-        }
+        let picked = self.picked.take();
         self.unpick(cx);
         self.moved(window, cx);
+        let Some(id) = picked.filter(|id| self.began.contains(id)) else { return };
+        let workspace = self.workspace.clone();
+        // By then the workspace knows that nothing is picked here.
+        cx.defer(move |cx| {
+            let used = workspace.read_with(cx, |ws, _| ws.servers_in_use().any(|used| used == id));
+            if !used.unwrap_or(false) {
+                Servers::disconnect(&id, cx);
+            }
+        });
     }
 
     /// The connection to the picked server may be another one by now.
@@ -704,7 +719,10 @@ impl ServerFolder {
                 (why.says.clone(), t.danger)
             }
             Look::Bad(why) => (why.clone(), t.danger),
-            Look::Found(found) => (found.says.clone(), t.text_dim),
+            Look::Found(found) => {
+                tip = found.tip.map(str::to_owned);
+                (found.says.clone(), t.text_dim)
+            }
         };
         let says = cut_text("server-folder-says", says).text_color(hsla(colour));
         let says = match tip {

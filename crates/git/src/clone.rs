@@ -24,7 +24,8 @@ const UNKNOWN_SERVER: &str = "Unknown server. Connect with ssh once first.";
 const CHANGED_SERVER: &str = "This server's ssh key has changed. Check it.";
 const NO_ACCESS: &str = "No access. Sign in with git or gh first.";
 const NO_REPOSITORY: &str = "No repository at this address.";
-const NO_SERVER: &str = "This server cannot be reached.";
+/// Said with the server's name in front.
+const NO_SERVER: &str = "can't be reached";
 
 /// What git and ssh say for each cause, the first that fits: ssh says that a server's key changed
 /// in more lines than that it cannot check one.
@@ -60,6 +61,8 @@ const CAUSES: [(&str, &[&str]); 5] = [
             "Connection refused",
             "Connection timed out",
             "Network is unreachable",
+            // Whatever else is between here and the server.
+            "unable to access",
         ],
     ),
 ];
@@ -67,7 +70,7 @@ const CAUSES: [(&str, &[&str]); 5] = [
 impl Git {
     /// Clones `address` into the new folder `name` in `into`, and gives that folder. The address is
     /// one [`trunkr_core::projects::clone_address`] took. Failed or cancelled, the folder is gone
-    /// again.
+    /// again. Why it failed is one line for the user, and below it git's own where there is one.
     pub fn clone_repo(
         &self,
         address: &str,
@@ -138,15 +141,19 @@ impl Git {
     }
 }
 
-/// Why git did not clone, for a user who knows no git: one of the known causes, else git's line
-/// with the server in place of the address.
+/// Why git did not clone, for a user who knows no git, and in a second line what git itself said of
+/// it, with the server in place of the address.
 fn why_not(stderr: &str, address: &str) -> String {
     let known = CAUSES.iter().find(|(_, signs)| signs.iter().any(|sign| stderr.contains(sign)));
-    if let Some((cause, _)) = known {
-        return (*cause).into();
-    }
-    let line = error_line(&stderr.replace(address, server(address)));
-    if line.is_empty() { NOT_CLONED.into() } else { line }
+    let server = server(address);
+    let why = match known {
+        Some(&(NO_SERVER, _)) if server.is_empty() => format!("The server {NO_SERVER}"),
+        Some(&(NO_SERVER, _)) => format!("{server} {NO_SERVER}"),
+        Some(&(cause, _)) => cause.to_owned(),
+        None => NOT_CLONED.to_owned(),
+    };
+    let line = error_line(&stderr.replace(address, server));
+    if line.is_empty() { why } else { format!("{why}\n{line}") }
 }
 
 /// The server an address names.
@@ -226,7 +233,8 @@ mod tests {
     #[test]
     fn a_failure_is_said_in_plain_words() {
         let address = "https://example.test/acme/shop.git";
-        let of = |stderr: &str| why_not(stderr, address);
+        let both = |stderr: &str| why_not(stderr, address);
+        let of = |stderr: &str| both(stderr).lines().next().unwrap().to_owned();
         assert_eq!(
             of("Cloning into 'shop'...\nremote: Repository not found.\nfatal: repository \
                 'https://example.test/acme/shop.git/' not found\n"),
@@ -245,10 +253,13 @@ mod tests {
             NO_ACCESS
         );
         assert_eq!(of("git@example.test: Permission denied (publickey).\n"), NO_ACCESS);
-        assert_eq!(of("fatal: unable to access 'x': Could not resolve host: x\n"), NO_SERVER);
-        let odd = format!("fatal: unable to access '{address}/': The answer was odd\n");
-        assert_eq!(of(&odd), "fatal: unable to access 'example.test/': The answer was odd");
-        assert_eq!(of(""), NOT_CLONED);
+        // git's own line stands below ours, without the address, which can hold a password.
+        let odd = format!("fatal: unable to access '{address}/': CONNECT tunnel failed\n");
+        let ours = "example.test can't be reached";
+        let theirs = "fatal: unable to access 'example.test/': CONNECT tunnel failed";
+        assert_eq!(both(&odd), format!("{ours}\n{theirs}"));
+        assert_eq!(both("fatal: odd\n"), format!("{NOT_CLONED}\nfatal: odd"));
+        assert_eq!(both(""), NOT_CLONED);
         assert_eq!(server("git@example.test:acme/shop.git"), "example.test");
         assert_eq!(server("ssh://git@example.test:2222/x"), "example.test");
     }
