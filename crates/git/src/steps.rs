@@ -97,7 +97,20 @@ pub enum Next {
 
 /// "1 file", "3 files".
 fn of(n: usize, one: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+    if n == 1 { format!("1 {one}") } else { format!("{} {one}s", grouped(n)) }
+}
+
+/// "1,234".
+pub fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut said = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
 }
 
 impl Scene<'_> {
@@ -146,7 +159,8 @@ impl Scene<'_> {
     /// What the button says of a commit with `after` behind it.
     fn commit_label(&self, after: After) -> String {
         let merge = self.operation == Some(Kind::Merge);
-        let what = if merge { "Commit merge".into() } else { format!("Commit {}", self.ticked) };
+        let what =
+            if merge { "Commit merge".into() } else { format!("Commit {}", grouped(self.ticked)) };
         let (behind, there) = self.apart().map_or((false, false), |apart| (apart.behind > 0, true));
         match after {
             After::Nothing if merge => what,
@@ -569,6 +583,9 @@ mod tests {
         };
         assert_eq!(said(After::Push, Pull::Unknown, &level), "[Commit 3 and push] cp");
         assert_eq!(said(After::Nothing, Pull::Unknown, &level), "[Commit 3 files] c");
+        let many =
+            says(&Scene { ticked: 5000, files: 5000, after: After::Nothing, ..scene(&level) });
+        assert_eq!(many, "[Commit 5,000 files] c");
         let all = "[Commit 3, push, pull request] cpr";
         assert_eq!(said(After::PullRequest, Pull::Possible, &level), all);
         // It has one already, or can have none.

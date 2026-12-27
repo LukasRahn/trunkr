@@ -11,9 +11,10 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
-use trunkr_git::changes::{Changes, Conflict, Entry, EntryKind, Lines, MAX_ROWS};
+use trunkr_git::changes::{Changes, Conflict, Entry, EntryKind, Lines};
 use trunkr_git::ignore::{Ignore, line as ignore_line};
 use trunkr_git::service::{Disk, Git, NOT_ON_A_SERVER, RepoAt};
+pub(super) use trunkr_git::steps::grouped;
 use trunkr_git::ticks::{Tick, can_tick, is_fixed, over_all};
 use trunkr_ui::{
     BoxState, MenuFamily, MenuItem, Pressed, RowKey, Tip, UniformScroll, flash, flash_refused,
@@ -118,19 +119,6 @@ pub(super) fn split(path: &str) -> (&str, &str) {
     let end = path.trim_end_matches('/').len();
     let at = path[..end].rfind('/').map_or(0, |at| at + 1);
     (&path[at..], path[..at].trim_end_matches('/'))
-}
-
-/// "1,234".
-pub(super) fn grouped(n: usize) -> String {
-    let digits = n.to_string();
-    let mut said = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            said.push(',');
-        }
-        said.push(digit);
-    }
-    said
 }
 
 /// "3 of 4 files", and "4 files" when all of them go in.
@@ -314,13 +302,13 @@ impl GitPanel {
             return None;
         }
         let cut = open.changes.cut.then(|| {
-            let line = format!("Showing {} changes", grouped(open.changes.entries.len()));
+            let line = format!("Only the first {} changes", grouped(open.changes.entries.len()));
             div()
                 .flex_none()
                 .px(px(tokens::SPACE_MD))
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_faint))
-                .child(Tip::new("git-cut", format!("The list ends at {MAX_ROWS}"), line))
+                .child(Tip::new("git-cut", "There are more. The list ends here", line))
         });
         let rows = cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
             let t = *trunkr_ui::chrome(cx);
