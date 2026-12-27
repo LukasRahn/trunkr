@@ -5037,8 +5037,10 @@ pub(super) mod tests {
         draw(cx);
         // gpui's selectors are 'static; a few leaked bytes per test click.
         let selector = format!("agent-ask-{pane}-{label}").leak();
-        let at = cx.debug_bounds(selector).expect("the button is drawn");
-        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        let at = cx.debug_bounds(selector).expect("the button is drawn").center();
+        let window = cx.update(|window, _| window.viewport_size());
+        assert!(at.x < window.width && at.y < window.height, "{label} lies off the window: {at:?}");
+        cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
     }
 
@@ -6380,7 +6382,8 @@ pub(super) mod tests {
         let (view, cx) = setup_with(cx, here.path(), 1, None);
         cx.simulate_resize(gpui::size(px(900.0), px(260.0)));
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
-        ask(&view, 1, here.path().to_path_buf(), cx);
+        // Not of the test's own folder: a long path's lines put the buttons off a window this low.
+        change(&view, cx, |ws, _, cx| ws.put_card(1, question(), None, cx));
         assert!(told(&view, 1, cx).is_some(), "its card is up in another tab");
         // No pane of a tab, so its card stays in the stack whatever tab is on screen.
         change(&view, cx, |ws, _, cx| ws.put_card(9, question(), None, cx));
