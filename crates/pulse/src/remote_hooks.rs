@@ -10,28 +10,25 @@
 //! The same file has the hook that tells `claude` its project's note ([`NOTE`]).
 //!
 //! Its first and its last line Claude Code never writes: its screen is not up yet, or gone already.
-//! Those two hooks write into the tmux pane themselves, so that a `claude` that ended does not stay
-//! "Done" or "Working".
+//! Those two hooks write into the tmux pane or the terminal themselves, so that the first message
+//! goes to a `claude` that is ready, and one that ended does not stay "Done" or "Working".
 
 use serde_json::{Map, Value, json};
 use trunkr_core::names;
 
 /// Claude Code's event, its matcher where it has kinds, and the line it prints. A call of
-/// `AskUserQuestion` waits for the user, so the pattern of the other tools leaves it out: Claude
+/// `AskUserQuestion` waits for the user, so the patterns of the other tools leave it out: Claude
 /// Code runs every hook that matches, in no order. A session that starts again after a compaction
 /// goes on with its turn: it is not ready. The notifications are the ones somebody has to
-/// answer ([`crate::hook`] has the same list).
-const EVENTS: [(&str, Option<&str>, &str); 10] = [
+/// answer ([`crate::hook`] has the same list); the one of a permission prompt comes 6 s after it.
+const EVENTS: [(&str, Option<&str>, &str); 11] = [
     ("SessionStart", Some("^(?!compact$)"), r#"{"k":"ready","label":"Ready"}"#),
     ("UserPromptSubmit", None, WORKING),
     ("PreToolUse", Some("^(?!AskUserQuestion$)"), WORKING),
     ("PreToolUse", Some("AskUserQuestion"), INPUT),
+    ("PermissionRequest", Some("^(?!AskUserQuestion$)"), APPROVE),
     ("PostToolUse", Some("*"), WORKING),
-    (
-        "Notification",
-        Some("permission_prompt"),
-        r#"{"k":"input","label":"Needs input","needsApproval":true}"#,
-    ),
+    ("Notification", Some("permission_prompt"), APPROVE),
     ("Notification", Some("elicitation_dialog|elicitation_url_dialog|agent_needs_input"), INPUT),
     ("Stop", None, r#"{"k":"done","label":"Done"}"#),
     ("StopFailure", None, r#"{"k":"done","label":"Done","failed":true}"#),
@@ -39,20 +36,28 @@ const EVENTS: [(&str, Option<&str>, &str); 10] = [
 ];
 const WORKING: &str = r#"{"k":"thinking","label":"Working"}"#;
 const INPUT: &str = r#"{"k":"input","label":"Needs input"}"#;
+const APPROVE: &str = r#"{"k":"input","label":"Needs input","needsApproval":true}"#;
 
-/// The command of the hook of `event`, which reports `line`.
+/// The command of the hook of `event`, which reports `line`. All of them are part of the one line
+/// that starts ssh, and Windows takes no longer one: each sign but a letter costs five there.
 fn command(event: &str, line: &str) -> String {
-    let osc = format!("\u{1b}]777;{}{line}\u{7}", names::PULSE_OSC);
-    let answer = json!({"suppressOutput": true, "terminalSequence": osc});
-    let mut keep = format!("tmux set-option -q {} '{line}'", names::TMUX_STATE);
+    let osc = names::PULSE_OSC;
+    let told = format!("\u{1b}]777;{osc}{line}\u{7}");
+    let answer = json!({"suppressOutput": true, "terminalSequence": told});
+    let state = names::TMUX_STATE;
+    let mut keep =
+        format!("[ -n \"$TMUX\" ] && tmux set-option -q {state} '{line}' >/dev/null 2>&1");
     if matches!(event, "SessionStart" | "SessionEnd") {
-        let osc = names::PULSE_OSC;
-        keep += &format!(
-            "; printf '\\033Ptmux;\\033\\033]777;{osc}%s\\007\\033\\\\' '{line}' \
-             >\"$(tmux display-message -p -t \"$TMUX_PANE\" '#{{pane_tty}}')\""
+        // The hook has no terminal of its own, but Claude Code, which runs it, has.
+        keep = format!(
+            "{{ l='{line}' a= z=; if [ -n \"$TMUX\" ]; then tmux set-option -q {state} \"$l\"; \
+             t=$(tmux display-message -p -t \"$TMUX_PANE\" \"#{{pane_tty}}\") \
+             a='\\033Ptmux;\\033' z='\\033\\\\'; \
+             else t=/dev/$(ps -o tty= -p $PPID | tr -d \" \"); fi; \
+             [ -c \"$t\" ] && printf \"$a\\033]777;{osc}%s\\007$z\" \"$l\" >\"$t\"; }} >/dev/null 2>&1"
         );
     }
-    format!("[ -n \"$TMUX\" ] && {{ {keep}; }} >/dev/null 2>&1; printf %s '{answer}'")
+    format!("{keep}; printf %s '{answer}'")
 }
 
 /// Prints the project note of the tmux session it runs in, or of the shell without tmux: Claude Code
@@ -165,6 +170,7 @@ mod tests {
         assert_eq!(shows("PreToolUse", ask), waits);
         let approve = (Some(AgentState::NeedsYou), true, false);
         assert_eq!(shows("Notification", Some("permission_prompt")), approve);
+        assert_eq!(shows("PermissionRequest", Some("^(?!AskUserQuestion$)")), approve);
         assert_eq!(shows("Stop", None), (Some(AgentState::Done), false, false));
         assert!(shows("StopFailure", None).2);
         assert_eq!(state("SessionStart", Some("^(?!compact$)")).key, Some(crate::Key::Ready));

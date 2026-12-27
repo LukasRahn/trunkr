@@ -743,7 +743,7 @@ mod tests {
         says(ready, cx);
         says(works, cx);
         assert_eq!(name(cx), "Claude Code");
-        // Without its mark while it works, as on Windows, it has no name before the turn ends.
+        // Without its mark it may be the shell's.
         let (bare, marked) = ("Fix the\u{202e} login", "\u{2733} Fix the\u{202e} login");
         titled(bare, cx);
         assert_eq!(name(cx), "Claude Code");
@@ -783,6 +783,29 @@ mod tests {
         }
         titled("\u{2802} Write the tests", cx);
         assert_eq!(name(cx), "Write the tests");
+
+        // Without tmux it reports its state to the terminal itself, and leaves the mark out.
+        let reports = |state: &str, title: &str, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| {
+                ws.panes[&pane].view.update(cx, |view, cx| view.hear(state, title, cx))
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|_, cx| cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true}))));
+        let at_prompt = "me@build-box: ~/api";
+        says(r#"{"k":"idle","label":"Idle"}"#, cx);
+        reports("", at_prompt, cx);
+        says(ready, cx);
+        says(works, cx);
+        reports("state=working:app=claude-code", at_prompt, cx);
+        assert_eq!(name(cx), "Claude Code", "the shell's title is no topic");
+        titled("Claude Code", cx);
+        assert_eq!(name(cx), "Claude Code");
+        titled("Write the docs", cx);
+        assert_eq!(name(cx), "Write the docs");
+        says(r#"{"k":"done","label":"Done"}"#, cx);
+        titled(at_prompt, cx);
+        assert_eq!(name(cx), "Write the docs", "it may be gone, and the shell be back");
         let kept = cx.update(|_, cx| view.read(cx).projects.kept.topics[0].1.name.clone());
         assert_eq!(kept.as_deref(), Some("Fix the login"), "the first one names the worktree");
         // The user's own name stands.

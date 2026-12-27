@@ -26,6 +26,7 @@ use portable_pty::{
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::palette::Theme;
 use trunkr_core::shell::find_in_path;
+use trunkr_pulse::asking;
 use trunkr_pulse::program::{self, Report, program_status};
 use trunkr_pulse::scan::{CAN, Osc, OscScanner};
 use trunkr_pulse::state::{AgentState, shown_state};
@@ -325,12 +326,14 @@ impl Replay {
         }
     }
 
-    /// What a pane shows: the line, then the report weighed against it (`take_pulse`, then
-    /// `take_program`).
+    /// What a pane shows: the line, then the report weighed against it (`take_pulse`). Claude Code's
+    /// says when the question in its line is over.
     fn shown(&self) -> Option<PulseInfo> {
         let line = self.line.as_ref().map(|(_, info)| info.clone());
         match &self.report {
-            Some((_, report)) => program_status(report.clone(), line.as_ref()).or(line),
+            Some((_, report)) => asking::after(line.as_ref(), report)
+                .or_else(|| program_status(report.clone(), line.as_ref()))
+                .or(line),
             None => line,
         }
     }
@@ -340,6 +343,10 @@ impl Replay {
     // shortcut: a pane attached after such an Esc shows the start report's Ready, without the
     // mode and usage the pane had; replay `status_after_key`'s status as a line if that is missed.
     fn escape(&mut self) {
+        // Of a question Claude Code says itself whether it was the end.
+        if self.report.as_ref().is_some_and(|(_, said)| said.status == Status::Waiting) {
+            return;
+        }
         if status_after_key(b"\x1b", self.shown().as_ref()).is_some() {
             (self.line, self.report) = (None, None);
         }
@@ -905,7 +912,7 @@ impl Terminal {
         Self::start(remote, size, theme, wake, None, false)
     }
 
-    /// Shows `bytes` as if the program had printed them, a program's report in them too.
+    /// Shows `bytes` as if the program had printed them, what they say of a status too.
     #[cfg(feature = "test-support")]
     pub fn feed_output(&self, bytes: &[u8]) {
         let found = OscScanner::default().feed(bytes);
@@ -920,6 +927,8 @@ impl Terminal {
         if status.line.is_some() || status.report.is_some() {
             self.shared.replay.lock().unwrap().note(status);
         }
+        let lines = found.into_iter().filter(|osc| osc.number == 777).map(|osc| osc.payload);
+        self.shared.keep_pulse(lines.collect());
     }
 
     /// What the user sent since the last call.
@@ -2275,6 +2284,21 @@ mod tests {
         let titled = read_all("\x1b]0;\u{2819} shop\x07\x1b]0;\u{2839} shop\x07\x1b]0;shop\x07");
         assert!(titled.worked_since(true).is_some() && titled.worked_since(false).is_none());
         assert_eq!(read_all("\x1b]0;shop\x07").worked_since(true), None);
+    }
+
+    /// A question that was answered or refused while no app was there is over at the next attach: no
+    /// hook runs at a refusal, but Claude Code says of itself that it goes on, or is at its prompt.
+    #[test]
+    fn an_answered_question_is_over_in_the_replay_too() {
+        let blocked = || osc(7501, "state=blocked:kind=permission:app=claude-code");
+        let state = |then: Osc| replay(&[&[pulse(ASKS)], &[blocked()], &[then]]).state();
+        assert_eq!(state(osc(52, "c;aGk=")), Some(AgentState::NeedsYou));
+        assert_eq!(state(osc(7501, "state=working:app=claude-code")), Some(AgentState::Working));
+        assert_eq!(state(osc(7501, "state=idle:app=claude-code")), None);
+        // An Esc that only left a part of the question.
+        let mut stands = replay(&[&[pulse(ASKS)], &[blocked()]]);
+        stands.escape();
+        assert_eq!(stands.state(), Some(AgentState::NeedsYou));
     }
 
     /// #857: what is replayed is what a pane shows: the last line it takes, and a program's report

@@ -347,6 +347,31 @@ fn a_turn_is_timed_from_its_prompt_to_its_last_stop() {
     assert_eq!(pane.state("stop", json!({})).get("dur"), None, "timed once");
 }
 
+/// Claude Code asks its hooks for leave before it asks the user: the line goes out at once, and no
+/// hook of ours ever answers for them.
+#[test]
+fn a_permission_prompt_is_told_at_once_and_never_decided() {
+    let pane = pane();
+    pane.event("prompt", json!({}));
+    let bash = json!({"tool_name": "Bash", "tool_input": {"command": "rm -r out"}});
+    for more in [json!({}), agent("a1")] {
+        let mut asks = bash.clone();
+        asks.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let said = pane.event("ask", asks);
+        let state = &said.state;
+        assert_eq!((&state["k"], &state["needsApproval"]), (&json!("input"), &json!(true)));
+        let printed: Vec<&String> = said.out.as_object().unwrap().keys().collect();
+        assert_eq!(printed, ["suppressOutput", "terminalSequence"], "it decides");
+    }
+    // It asks for leave to put a question of its own, too: that is a question, and stays the main
+    // agent's while a subagent works on.
+    pane.event("subagent-start", agent("a1"));
+    let asks = pane.state("ask", json!({"tool_name": "AskUserQuestion"}));
+    assert_eq!((&asks["k"], asks.get("needsApproval")), (&json!("input"), None));
+    let call = json!({"agent_id": "a1", "tool_name": "Read"});
+    assert_eq!(pane.state("post", call), Value::Null);
+}
+
 #[test]
 fn only_a_notification_that_waits_for_the_user_says_so() {
     let pane = pane();

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, StyleRefinement,
-    Task, WeakEntity, Window, div, prelude::*, px,
+    Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -21,7 +21,7 @@ use trunkr_core::ssh_reconnect::{
     Decision, Evidence, Reconnect, STABLE_MS, Stopped, ended_message, exit_reason_from_log,
     is_before_login, why_not,
 };
-use trunkr_pulse::{PulseInfo, Status};
+use trunkr_pulse::{Agent, PulseInfo, Status};
 use trunkr_ui::{Button, ButtonVariant, ForcedState, Tip, focus_visible, hsla};
 
 use super::pulse::PanePulse;
@@ -87,12 +87,22 @@ pub(super) struct SshPaneState {
     was_in: bool,
     /// Its shell on the server ended: nothing of it runs on there.
     pub(super) over: bool,
+    /// Its Claude Code went with the connection, and a new one starts: said once it has.
+    lost_talk: bool,
     /// What the user has seen and heard of its agent, whose session runs on on the server: the
     /// state it still has after the reconnect is no news.
     known: Option<PanePulse>,
     /// The pane's last screen from before the connection was lost: it lies over the attempts to
     /// connect again until one of them has painted its own.
-    before: Option<(Entity<TerminalView>, Task<()>)>,
+    before: Option<Before>,
+}
+
+struct Before {
+    view: Entity<TerminalView>,
+    /// What gives the keyboard back to this screen (a closed dialog, the picker) means its pane.
+    _keys: Subscription,
+    /// Takes the screen away ([`Workspace::until_connected`]).
+    gone: Task<()>,
 }
 
 impl Workspace {
@@ -145,6 +155,7 @@ impl Workspace {
         tail: String,
         cx: &mut Context<Self>,
     ) {
+        let lost_talk = code != Some(0) && self.loses_talk(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let connected_ms = pane.started.elapsed().as_millis() as u64;
         let reason = last_visible_line(&tail).filter(|_| code != Some(0));
@@ -163,6 +174,7 @@ impl Workspace {
         entry.known = known;
         entry.over = code == Some(0) && !left_tmux(&tail);
         entry.was_in |= was_in;
+        entry.lost_talk |= lost_talk;
         // It never connected: it says why and waits for the button.
         if let Some(message) = refusal {
             let (never, label) = match entry.was_in {
@@ -274,13 +286,40 @@ impl Workspace {
             }
         }
         for (id, server) in through {
-            self.ssh_panes.entry(id).or_default().was_in = true;
+            self.came_in(id, cx);
             let Some(server) = server else { continue };
             self.server_answers(&server, cx);
             if self.servers_in_use().any(|open| open == server) {
                 servers::follow(&server, cx);
             }
         }
+    }
+
+    /// Pane `id` got through the login.
+    fn came_in(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let state = self.ssh_panes.entry(id).or_default();
+        state.was_in = true;
+        if std::mem::take(&mut state.lost_talk) {
+            let line = "/resume brings the conversation back";
+            self.say(Message::news("Claude Code started again", line).pane(id), cx);
+        }
+    }
+
+    /// Whether what runs in pane `id` ends with its connection: its server has no tmux.
+    pub(super) fn ends_with_connection(&self, id: PaneId, cx: &App) -> bool {
+        let there = self.panes.get(&id).and_then(|pane| pane.launch.server_place());
+        there.is_some_and(|at| servers::has_no_tmux(&at.profile, cx))
+    }
+
+    /// Whether a new connection of pane `id` starts Claude Code anew, instead of the one in it now.
+    fn loses_talk(&self, id: PaneId, cx: &App) -> bool {
+        let claude = Agent::Claude.name();
+        let starts = self.panes.get(&id).and_then(|pane| pane.by_line);
+        let runs = self
+            .pulse_of(id, cx)
+            .is_some_and(|info| info.agent == Agent::Claude && info.status != Status::Exited)
+            && self.agent_of(id, cx).is_some();
+        runs && starts.is_some_and(|def| def.id == claude) && self.ends_with_connection(id, cx)
     }
 
     /// The servers a terminal here is logged in to.
@@ -351,11 +390,12 @@ impl Workspace {
     ) {
         let Some(pane) = self.panes.get(&id) else { return };
         let (launch, last) = (pane.launch.clone(), pane.view.clone());
+        let had_keys = last.read(cx).focus_handle().contains_focused(window, cx);
         // One that never connected has nothing to show.
         let last = (launch.ssh.is_some() && pane.refusal.is_none()).then_some(last);
         let entry = self.ssh_panes.entry(id).or_default();
-        let last = entry.before.take().map(|(view, _)| view).or(last);
-        entry.before = last.map(|view| (view, Self::until_connected(id, cx)));
+        let last = entry.before.take().map(|before| before.view).or(last);
+        entry.before = last.map(|view| Self::keep_screen(id, view, window, cx));
         if !auto {
             entry.ladder = Reconnect::default();
         }
@@ -363,8 +403,9 @@ impl Workspace {
         entry.ended = None;
         entry.over = false;
         let known = entry.known.take();
-        // A click focuses the pane it brought back; the ladder's own attempt only the active one.
-        let focused = !auto || self.active == id;
+        // A click focuses the pane it brought back. The ladder's own attempt leaves the keyboard
+        // where the user types: only the pane that has it keeps it.
+        let focused = !auto || (self.active == id && had_keys);
         // A pane always starts, if only to say why it did not start or connect.
         self.start_pane(id, launch, window, cx);
         if let Some((known, pane)) = known.zip(self.panes.get_mut(&id)) {
@@ -374,6 +415,22 @@ impl Workspace {
             self.activate_unless_detached(id, window, cx);
         }
         cx.notify();
+    }
+
+    /// `view`, the last screen of pane `id`, for as long as a new connection is being made.
+    fn keep_screen(
+        id: PaneId,
+        view: Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Before {
+        let keys = view.read(cx).focus_handle().clone();
+        let _keys = cx.on_focus(&keys, window, move |ws, window, cx| {
+            if let Some(pane) = ws.panes.get(&id) {
+                window.focus(&pane.view.read(cx).focus_handle().clone(), cx);
+            }
+        });
+        Before { view, _keys, gone: Self::until_connected(id, cx) }
     }
 
     /// Takes pane `id`'s old screen away once the connection being made has lines of its own that
@@ -400,8 +457,8 @@ impl Workspace {
             }
             let _ = this.update(cx, |ws, cx| {
                 // Its task is this one, which is over.
-                if let Some((_, task)) = ws.ssh_panes.get_mut(&id).and_then(|s| s.before.take()) {
-                    task.detach();
+                if let Some(before) = ws.ssh_panes.get_mut(&id).and_then(|s| s.before.take()) {
+                    before.gone.detach();
                 }
                 cx.notify();
             });
@@ -436,7 +493,7 @@ impl Workspace {
             return Some(EndedLook { message, ..EndedLook::default() });
         }
         let state = self.ssh_panes.get(&id)?;
-        let before = state.before.as_ref().map(|(view, _)| view.clone());
+        let before = state.before.as_ref().map(|before| before.view.clone());
         let look = match &state.ended {
             Some(ended) => look_of(ended),
             None => {
@@ -1066,6 +1123,53 @@ mod tests {
         assert_eq!(reports(ended, false, cx), (None, false, 1));
     }
 
+    /// A server without tmux ends the agent with the connection. A new, empty one took its place, and
+    /// nothing said where the conversation was.
+    #[gpui::test]
+    fn a_claude_that_starts_again_with_its_connection_says_how_to_go_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::servers::Servers;
+        let (view, cx) = setup(cx);
+        cx.update(|window, cx| {
+            Servers::install(window.window_handle().downcast::<super::Workspace>().unwrap(), cx);
+        });
+        let comes_back = |line: &str, tmux: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::config::update(cx, |c| {
+                    let mut c = c.clone();
+                    let of = json!([{"id": "a", "name": "Box", "host": "-x", "keepAlive": true}]);
+                    c.insert("sshProfiles".into(), of);
+                    c
+                });
+                Servers::fake_tmux("a", tmux, cx);
+                view.update(cx, |ws, cx| {
+                    ws.panes.get_mut(&1).unwrap().refusal = None;
+                    ws.panes.get_mut(&1).unwrap().launch = PaneLaunch {
+                        start_command: Some("claude".into()),
+                        ssh_session: Some("abcd1234".into()),
+                        ..PaneLaunch::on_server(&place("a"))
+                    };
+                    ws.started_with(1, trunkr_core::agents::find("claude"), cx);
+                    let info = trunkr_pulse::parse_pulse_osc(&format!("trunkr;{line}")).unwrap();
+                    ws.panes[&1].view.update(cx, |pane, cx| pane.set_status(info, cx));
+                    ws.messages = Default::default();
+                    ws.ssh_ended_with(1, Some(255), String::new(), cx);
+                    // The first try finds no way, the next one does.
+                    ws.ssh_ended_with(1, Some(255), String::new(), cx);
+                    ws.came_in(1, cx);
+                    ws.came_in(1, cx);
+                    ws.messages().into_iter().map(|(title, _)| title).collect::<Vec<_>>()
+                })
+            })
+        };
+        let done = r#"{"k":"done","label":"Done"}"#;
+        assert_eq!(comes_back(done, false, cx), ["Claude Code started again"]);
+        assert_eq!(comes_back(done, true, cx), [""; 0], "tmux kept it");
+        let left = r#"{"k":"idle","label":"Idle"}"#;
+        assert_eq!(comes_back(left, false, cx), [""; 0], "it had ended before");
+    }
+
     /// Pane 1 in a window, its shell one that never started (the test runs it again itself).
     fn setup(
         cx: &mut gpui::TestAppContext,
@@ -1167,16 +1271,72 @@ mod tests {
         });
     }
 
+    /// A connection that comes back by itself leaves the keyboard where the user types: a commit
+    /// message, Settings or an open file went on in the agent's prompt.
+    #[gpui::test]
+    fn a_pane_that_reconnects_by_itself_never_takes_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = setup(cx);
+        let typed_in_pane = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let pane = view.read(cx).panes[&1].view.read(cx);
+                pane.focus_handle().is_focused(window)
+            })
+        };
+        let reconnects = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let pane = ws.panes.get_mut(&1).unwrap();
+                    pane.refusal = None;
+                    pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
+                    ws.ssh_ended_with(1, Some(255), String::new(), cx);
+                    ws.restart_ended(1, true, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |ws, cx| ws.activate(1, window, cx));
+        });
+        cx.run_until_parked();
+        // The picker gives the keyboard back to the screen it came from: that one still shows while
+        // the first try connects, and is gone at the next one.
+        for lost in ["the old screen", "a try that failed"] {
+            cx.dispatch_action(crate::workspace::OpenPicker::default());
+            cx.run_until_parked();
+            assert!(!typed_in_pane(cx));
+            reconnects(cx);
+            cx.update(|window, cx| {
+                let ws = view.read(cx);
+                assert_eq!(ws.active, 1);
+                let (picker, _) = ws.open.picker.as_ref().expect("it stays open");
+                assert!(picker.read(cx).has_focus(window, cx), "the pane took the keyboard");
+                assert!(ws.ssh_panes[&1].before.is_some());
+            });
+            cx.dispatch_action(crate::picker::Dismiss);
+            cx.run_until_parked();
+            assert!(typed_in_pane(cx), "what is typed goes to {lost}");
+        }
+        reconnects(cx);
+        assert!(typed_in_pane(cx), "the pane that had the keyboard keeps it");
+
+        // A page or an open file in front stays there.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        cx.run_until_parked();
+        reconnects(cx);
+        assert!(cx.update(|_, cx| view.read(cx).on_home()) && !typed_in_pane(cx));
+    }
+
     /// What the pane showed before stays over the new, empty one while it connects, for a minute
     /// at most.
     #[gpui::test]
     fn the_old_screen_stays_while_a_pane_connects_again(cx: &mut gpui::TestAppContext) {
         use super::{LOOK_EVERY, LOOKS, SshPaneState, Workspace};
         let (view, cx) = setup(cx);
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let old = ws.panes[&1].view.clone();
-                let before = Some((old, Workspace::until_connected(1, cx)));
+                let before = Some(Workspace::keep_screen(1, old, window, cx));
                 let was_in = true;
                 ws.ssh_panes.insert(1, SshPaneState { before, was_in, ..SshPaneState::default() });
             })

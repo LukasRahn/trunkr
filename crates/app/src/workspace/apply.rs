@@ -602,6 +602,7 @@ mod tests {
             label: "Box".into(),
             prompt: "Are you sure you want to continue connecting (yes/no/[fingerprint])?".into(),
             hint: "".into(),
+            again: false,
             answer,
         };
         cx.update(|window, cx| assert!(crate::ssh_ask::ask(q, window, cx, |_| {})));
@@ -652,6 +653,7 @@ mod tests {
                 label,
                 prompt: prompt.into(),
                 hint: "".into(),
+                again: false,
                 answer,
             };
             cx.update(|window, cx| assert!(crate::ssh_ask::ask(q, window, cx, |_| {})));

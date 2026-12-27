@@ -596,7 +596,11 @@ fn files_start(
     let name = name(id, cx).ok_or(trunkr_core::projects::NO_SERVER)?;
     let by_hand = match attempt.automatic {
         true => None,
-        false => Some(ssh_ask::main_prompter(name, cx).ok_or(NOT_CONNECTED)?),
+        // They log in on their own, after the server itself did.
+        false => {
+            let label = format!("Files on {name}");
+            Some(ssh_ask::main_prompter(label, cx).ok_or(NOT_CONNECTED)?)
+        }
     };
     let prompter = attempt.prompter(by_hand);
     let main = cx.try_global::<Servers>().ok_or(NOT_CONNECTED)?.main;
@@ -1055,6 +1059,11 @@ impl Servers {
     /// From here on whoever asks for the files of server `id` gets `reached`. No ssh is behind it.
     pub(crate) fn fake_files(id: &str, reached: Reached, cx: &mut App) {
         on(id, cx, |server| server.files.fake = Some(reached));
+    }
+
+    /// Server `id` has tmux, or is known to have none.
+    pub(crate) fn fake_tmux(id: &str, has: bool, cx: &mut App) {
+        on(id, cx, |server| server.tmux = Some(has));
     }
 
     /// A login shell on server `id` finds the agents `commands`.

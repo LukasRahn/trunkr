@@ -133,12 +133,14 @@ impl Workspace {
         let in_turn = matches!(last, Some(Status::Working | Status::Waiting));
         let starts = runs && !in_turn && info.key == Some(Key::Ready);
         if !runs || starts {
+            let shells = p.view.read(cx).other_title().map(str::to_owned);
             p.agent.there = None;
-            p.agent.over = p.agent.title.take().or(p.agent.over.take());
+            p.agent.over = p.agent.title.take().or(p.agent.over.take()).or(shells);
             self.name_is_about(pane, None);
         }
         let Some(p) = self.panes.get_mut(&pane).filter(|p| runs && p.agent.there.is_none()) else {
-            return;
+            // Its terminal may have said the topic before it was at work.
+            return self.title_there(pane, cx);
         };
         p.agent.there = Some(session.clone());
         p.agent.began = Some((Instant::now(), at.text().into()));
@@ -173,11 +175,12 @@ impl Workspace {
     }
 
     /// The terminal's title of pane `pane` says another topic, or may be read from now on. The one of
-    /// the conversation before stands there until the next one has its own.
+    /// the conversation before, or the shell's, stands there until the next one has its own.
     pub(super) fn title_there(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
-        let says = p.view.read(cx).claude_topic().map(str::to_owned);
-        if p.agent.over != says {
+        let view = p.view.read(cx);
+        let says = view.claude_topic().map(str::to_owned);
+        if !view.may_say_topic() || says.is_some() && p.agent.over != says {
             p.agent.over = None;
         }
         let new =
@@ -325,7 +328,7 @@ mod tests {
         assert_eq!(named(cx), None, "nobody looked yet");
         titled(Some("\u{2733} Claude Code"), cx);
         assert_eq!(named(cx), None, "that is no topic");
-        // On Windows without its mark while it works.
+        // Without its mark, where it reports its state itself.
         titled(Some("Fix the login"), cx);
         assert_eq!(named(cx).as_deref(), Some("Fix the login"));
         let label = cx.update(|_, cx| view.read(cx).pane_label(2, cx).to_string());

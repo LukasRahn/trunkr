@@ -21,11 +21,13 @@ use crate::service::{Git, error_line, not_run};
 
 const NO_GIT: &str = "git is not installed";
 const NOT_CLONED: &str = "git could not clone it";
-const UNKNOWN_SERVER: &str = "Unknown server. Connect with ssh once first.";
+const UNKNOWN_SERVER: &str = "Unknown server: ssh to it once";
 const CHANGED_SERVER: &str = "This server's ssh key has changed. Check it.";
 const NO_ACCESS: &str = "No access. Sign in with git or gh first.";
 /// Signed in, and still not let in.
 const NO_RIGHTS: &str = "This account has no access there.";
+/// Over ssh, which asks for no password here.
+const NO_KEY: &str = "No access: needs an ssh key";
 const NO_REPOSITORY: &str = "No repository at this address.";
 const BAD_CERTIFICATE: &str = "The server's certificate is not trusted.";
 /// Said with the server's name in front.
@@ -33,7 +35,7 @@ const NO_SERVER: &str = "can't be reached";
 
 /// What git and ssh say for each cause, the first that fits: ssh says that a server's key changed
 /// in more lines than that it cannot check one.
-const CAUSES: [(&str, &[&str]); 7] = [
+const CAUSES: [(&str, &[&str]); 8] = [
     (CHANGED_SERVER, &["REMOTE HOST IDENTIFICATION HAS CHANGED"]),
     (UNKNOWN_SERVER, &["Host key verification failed"]),
     (
@@ -46,10 +48,10 @@ const CAUSES: [(&str, &[&str]); 7] = [
             "error: 404",
         ],
     ),
+    (NO_KEY, &["Permission denied ("]),
     (
         NO_ACCESS,
         &[
-            "Permission denied (",
             "Authentication failed",
             "could not read Username",
             "could not read Password",
@@ -257,7 +259,7 @@ mod tests {
                 disabled\n"),
             NO_ACCESS
         );
-        assert_eq!(of("git@example.test: Permission denied (publickey).\n"), NO_ACCESS);
+        assert_eq!(of("git@example.test: Permission denied (publickey).\n"), NO_KEY);
         let reach = |why: &str| of(&format!("fatal: unable to access '{address}/': {why}\n"));
         assert_eq!(reach("The requested URL returned error: 403"), NO_RIGHTS);
         assert_eq!(reach("SSL certificate problem: self-signed certificate"), BAD_CERTIFICATE);

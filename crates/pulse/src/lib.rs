@@ -4,23 +4,24 @@
 //! raw output.
 //!
 //! Beside it, what else ties a pane to its agent: the hook ([`hook`]) and its registration
-//! ([`hooks`]), the
-//! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]) and a
-//! conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
-//! ([`queue`]), and Claude Code's own memory notes across those accounts ([`memory`], on
-//! [`notes`]). When an account's plan is used up: the proof of it ([`limits`]), and the mark the
-//! account keeps until its limit resets ([`failover`]). For the user:
-//! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
-//! notices a status gives ([`display`]), the bell and the messages they go to ([`bell`]), and the
-//! agent start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts:
-//! the tokens used in the last 30 days ([`usage`]), and how full a session's context window is
-//! ([`context`]). Other agents than Claude Code (#283): OpenCode reports through a bundled plugin
-//! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), as a few
-//! others show theirs there, and any program that speaks OSC 7501 itself ([`program`], #759).
+//! ([`hooks`]), the accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`])
+//! and a conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
+//! ([`queue`]), how long a question of Claude Code's stands ([`asking`]), and its own memory notes
+//! across those accounts ([`memory`], on [`notes`]). When an account's plan is used up: the proof
+//! of it ([`limits`]), and the mark the account keeps until its limit resets ([`failover`]). For
+//! the user: the three states they read ([`state`]), who is blocked on them and for how long
+//! ([`wait`]), the notices a status gives ([`display`]), the bell and the messages they go to
+//! ([`bell`]), and the agent start a pane hears from a file instead ([`start`]). From Claude Code's
+//! own transcripts: the tokens used in the last 30 days ([`usage`]), and how full a session's
+//! context window is ([`context`]). Other agents than Claude Code (#283): OpenCode reports through
+//! a bundled plugin ([`opencode`]), Codex only working or not, read off its window title
+//! ([`title`]), as a few others show theirs there, and any program that speaks OSC 7501 itself
+//! ([`program`], #759).
 
 pub mod account_card;
 pub mod accounts;
 pub mod agent_session;
+pub mod asking;
 pub mod bell;
 pub mod carry;
 pub mod codex;
@@ -355,11 +356,25 @@ pub fn status_after_key(data: &[u8], info: Option<&PulseInfo>) -> Option<PulseIn
     if data != b"\x1b" || !matches!(info.status, Status::Working | Status::Waiting) {
         return None;
     }
-    Some(PulseInfo {
+    Some(at_rest(info))
+}
+
+/// The agent of `info` is back at its prompt, with nothing that hooks have said of it since.
+pub(crate) fn at_rest(info: &PulseInfo) -> PulseInfo {
+    without_turn(info, Key::Ready, "Ready")
+}
+
+/// It goes on with its turn.
+pub(crate) fn in_turn(info: &PulseInfo) -> PulseInfo {
+    without_turn(info, Key::Tool, "Working")
+}
+
+fn without_turn(info: &PulseInfo, key: Key, label: &str) -> PulseInfo {
+    PulseInfo {
         agent: info.agent,
-        status: Status::Idle,
-        key: Some(Key::Ready),
-        label: "Ready".into(),
+        status: key.status(),
+        key: Some(key),
+        label: label.into(),
         mode: info.mode.clone(),
         wk: info.wk,
         s5: info.s5,
@@ -367,7 +382,7 @@ pub fn status_after_key(data: &[u8], info: Option<&PulseInfo>) -> Option<PulseIn
         sid: info.sid.clone(),
         title: info.title.clone(),
         ..PulseInfo::default()
-    })
+    }
 }
 
 /// Where a status change may notify.

@@ -7409,7 +7409,7 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "a prompt of their own");
     }
 
-    /// #778: Pulse hears of a permission prompt only seconds after it is drawn. An Enter on the
+    /// #778: Pulse hears of a permission prompt a moment after it is drawn. An Enter on the
     /// dialog is its answer while Pulse still says working.
     #[gpui::test]
     fn an_enter_on_a_dialog_is_an_answer_while_pulse_says_working(cx: &mut TestAppContext) {

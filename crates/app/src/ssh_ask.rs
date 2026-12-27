@@ -3,8 +3,8 @@
 //! the window that reads its channel, one dialog at a time. What has no window of its own (a port
 //! forward, a server's connection) asks in the main one ([`Questions`]).
 
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, Focusable, Global, IntoElement,
@@ -24,27 +24,36 @@ pub struct SshQuestion {
     pub label: String,
     pub prompt: String,
     pub hint: String,
+    /// It asks again for what was just answered: the server did not take that.
+    pub again: bool,
     pub answer: Sender<Option<String>>,
 }
 
+const REFUSED: &str = "Not accepted. Try again.";
+
 /// What answers the questions of connection `label`'s ssh for the window that reads `tx`: each one
 /// is `wrap`ped into that window's question type and waited for, a notice (`hint` "none") only
-/// shown.
+/// shown. For one ssh: what it asks twice in a row was not accepted.
 pub fn prompter_for<Q: Send + 'static>(
     tx: Sender<Q>,
     wrap: fn(SshQuestion) -> Q,
     label: String,
 ) -> Prompter {
+    let answered = Mutex::new(None::<String>);
     Arc::new(move |prompt: &str, hint: &str| {
         let (answer, rx) = mpsc::channel();
         let label = label.clone();
-        let question = SshQuestion { label, prompt: prompt.into(), hint: hint.into(), answer };
+        let again = answered.lock().unwrap().as_deref() == Some(prompt);
+        let (asks, hint_text) = (prompt.to_owned(), hint.to_owned());
+        let question = SshQuestion { label, prompt: asks, hint: hint_text, again, answer };
         tx.send(wrap(question)).ok()?;
         // A notification is shown and not waited for.
         if hint == "none" {
             return None;
         }
-        rx.recv().ok().flatten()
+        let given = rx.recv().ok().flatten();
+        *answered.lock().unwrap() = given.as_ref().map(|_| prompt.to_owned());
+        given
     })
 }
 
@@ -140,7 +149,7 @@ pub fn ask(
     cx: &mut App,
     done: impl FnOnce(&mut App) + 'static,
 ) -> bool {
-    let SshQuestion { label, prompt, hint, answer } = q;
+    let SshQuestion { label, prompt, hint, again, answer } = q;
     if hint == "none" {
         if window.window_handle().downcast::<Workspace>().is_none() {
             flash(window, cx, prompt.clone());
@@ -182,7 +191,8 @@ pub fn ask(
             Choice::new("OK", ChoiceKind::Primary, true),
         ],
     );
-    opts.body = Some(question_body(&prompt).into());
+    let body = question_body(&prompt);
+    opts.body = Some(if again { format!("{REFUSED}\n{body}").into() } else { body.into() });
     opts.content = Some(cx.new(|_| Answer(field.clone())).into());
     opts.focus_view = Some(field.focus_handle(cx));
     opts.chrome = Some(base);
@@ -212,7 +222,7 @@ mod tests {
         cx.simulate_keystrokes("l");
         cx.update(|window, cx| {
             let (label, prompt) = ("box".into(), "me@box's password: ".into());
-            let q = SshQuestion { label, prompt, hint: String::new(), answer };
+            let q = SshQuestion { label, prompt, hint: String::new(), again: false, answer };
             assert!(ask(q, window, cx, |_| {}));
         });
         // Up long enough for a click: only the typing holds it.
@@ -227,5 +237,33 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(answered.try_recv().unwrap().as_deref(), Some("secret"));
+    }
+
+    /// A wrong password brought the same dialog again without a word.
+    #[gpui::test]
+    fn a_password_that_was_refused_is_asked_for_again_in_other_words(cx: &mut TestAppContext) {
+        let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let (tx, rx) = mpsc::channel();
+        let prompter = prompter_for(tx, |q| q, "box".into());
+        let ssh = std::thread::spawn(move || {
+            ["me@box's password: ", "me@box's password: ", "me@next's password: "]
+                .map(|prompt| prompter(prompt, ""))
+        });
+        for refused in [false, true, false] {
+            let q = rx.recv().unwrap();
+            cx.update(|window, cx| assert!(ask(q, window, cx, |_| {})));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let overlay = trunkr_ui::OverlayHost::for_window(window, cx).unwrap();
+                let body = overlay.read(cx).top_dialog_body(cx).unwrap();
+                assert_eq!(body.starts_with(REFUSED), refused, "{body}");
+            });
+            cx.executor().advance_clock(trunkr_ui::QUIET);
+            std::thread::sleep(trunkr_ui::GUARD);
+            cx.simulate_input("secret");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        assert!(ssh.join().unwrap().iter().all(|given| given.as_deref() == Some("secret")));
     }
 }
