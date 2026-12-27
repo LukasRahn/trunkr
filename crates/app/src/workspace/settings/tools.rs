@@ -403,8 +403,7 @@ pub(in crate::workspace) fn trust_servers(servers: &[(String, Value)], cx: &mut 
 }
 
 /// Whether agent tool `tool` has a row here: a tool of this build, and `window_picture` only
-/// where the build draws a picture (#1025): no shipped build does yet (#1089), so none shows an
-/// Allow for what answers "No picture" either way.
+/// where the system takes one (#1089): no Allow for what answers "No picture" either way.
 pub(super) fn tool_listed(tool: &str) -> bool {
     let draws = tool != agent_tools::WINDOW_PICTURE || crate::window_picture::BUILT;
     agent_tools::is_tool(tool) && draws
@@ -455,7 +454,7 @@ pub(super) fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> 
         agent_tools::WINDOW_PICTURE => (
             "Show the window without asking?",
             "An agent gets a picture of this window at once, with all it shows then: every \
-             pane's output, what you type there, and what is open in Settings.",
+             pane's output and web page, what you type there, and what is open in Settings.",
         ),
         agent_tools::READ_PAGE => (
             "Let agents read pages without asking?",

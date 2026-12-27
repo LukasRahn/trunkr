@@ -349,6 +349,55 @@ fn a_terminal_on_a_holder_shows_what_ran_before_and_types_into_it() {
     assert!(holder.ends(), "the pane's end ends the holder");
 }
 
+/// Acceptance (#1153): the keys follow a program that turned the Kitty keyboard protocol on in every
+/// app that attaches, and nobody's once it was ended by force, however that app came by it.
+#[cfg(unix)]
+#[test]
+fn an_attach_keeps_the_keys_of_the_program_that_runs() {
+    let holder = Holder::start("/bin/sh".into(), &["-i"]);
+    let comes = |what: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + WAIT;
+        while !what() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        what()
+    };
+    let attach = || {
+        let attached = client::attach(&holder.address, holder.child.id(), &holder.token).unwrap();
+        let state = attached.state;
+        let size = WindowSize {
+            num_cols: state.cols,
+            num_lines: state.rows,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let (wake, _woken) = async_channel::bounded(1);
+        let theme = *ThemeId::default().terminal();
+        Terminal::remote(attached.remote, size, theme, wake, None).unwrap()
+    };
+    let first = attach();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("on"), "\x1b[>1uasked").unwrap();
+    let cd = format!("cd '{}'\r", folder.path().display());
+    first.input(cd.as_bytes());
+    first.input(b"bash -c 'echo $$ > pid; exec cat on -'\r");
+    assert!(comes(&|| first.keyboard_flags() == 1), "{:?}", first.tail_text(50));
+    // The next app takes over while the program runs.
+    let second = attach();
+    assert!(comes(&|| second.keyboard_flags() == 1), "{:?}", second.tail_text(50));
+    let pid = std::fs::read_to_string(folder.path().join("pid")).unwrap();
+    let line = format!("kill -9 {pid}");
+    assert!(Command::new("sh").args(["-c", &line]).status().unwrap().success());
+    assert!(comes(&|| second.keyboard_flags() == 0));
+    second.input(ASK.as_bytes());
+    assert!(comes(&|| second.tail_text(50).contains(ANSWER)), "{:?}", second.tail_text(50));
+    // The holder's own terminal has none left either to paint for the one after.
+    let mut third = holder.attach(&holder.token);
+    let (_, _, paint) = third.painted();
+    assert!(!paint.contains("\x1b[>"), "{paint:?}");
+    third.send(wire::KILL, &[]);
+}
+
 /// Acceptance (#1185): an app that attaches hears the folder the shell reported and when the state
 /// its pane shows began, as the holder knows them.
 #[test]

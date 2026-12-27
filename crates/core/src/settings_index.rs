@@ -27,8 +27,13 @@ const fn row(
 }
 
 /// Most tools' ⓘ (#621; Allow all's, #483; what it leaves alone, #641).
-pub const ALLOW_MOST_INFO: &str = "Allow: what an agent asks for runs at once, commands in new \
-    panes too. A tool this leaves out has its own choice below, or always asks.";
+pub const ALLOW_MOST_INFO: &str = if crate::agent_tools::DRAWS_WINDOW {
+    "Allow: what an agent asks for runs at once, commands in new panes too. A tool this leaves \
+     out, like a picture of this window, has its own choice below, or always asks."
+} else {
+    "Allow: what an agent asks for runs at once, commands in new panes too. A tool this leaves \
+     out has its own choice below, or always asks."
+};
 
 /// The key this system's shortcuts are with, as the user reads it.
 macro_rules! ctrl {

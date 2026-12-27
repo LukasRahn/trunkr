@@ -6,7 +6,7 @@ use std::time::Instant;
 use gpui::{Action, App, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use trunkr_core::agents::{AgentDef, StateFrom, find, of_line};
+use trunkr_core::agents::{AgentDef, find, of_line};
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
@@ -71,8 +71,8 @@ impl Workspace {
         of_line(&line)
     }
 
-    /// The start command of pane `pane` started `def`: its title says of that one what the catalog
-    /// tells.
+    /// The start command of pane `pane` started `def`: what the catalog tells of that one holds for
+    /// its title and its keys.
     pub(super) fn started_with(
         &mut self,
         pane: PaneId,
@@ -81,11 +81,7 @@ impl Workspace {
     ) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.by_line = def;
-        let rule = def.and_then(|def| match &def.state {
-            StateFrom::Title(rule) => Some(rule),
-            _ => None,
-        });
-        p.view.update(cx, |view, _| view.read_title_by(rule));
+        p.view.update(cx, |view, _| view.started_with(def));
         self.watch_end(pane, false, cx);
     }
 

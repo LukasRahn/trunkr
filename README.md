@@ -98,6 +98,7 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Ctrl+Shift+B / Ctrl+Shift+J | Keyboard into the projects / the right sidebar |
 | Ctrl+Shift+A | Next agent that waits for you, and its question |
 | Ctrl+Shift+M | Messages |
+| Shift+Enter | New line in the prompt of Claude Code, Codex or OpenCode |
 | Alt+arrows | Move focus |
 | Alt+PgDn / Alt+PgUp | Next / previous pane |
 | Alt+Enter | Maximize / restore pane |

@@ -6,6 +6,9 @@
 //! both onto one cell. So it is after a wide character while a program turned wrapping off: at
 //! the last column alacritty does not write one then, and its marks would go on the cell before.
 //! The frame draws no marks, so a dropped one is missed only in copied text.
+//!
+//! It reads every escape sequence, so it also sees when a program turns the Kitty keyboard protocol
+//! on (#1153), and caps how often: alacritty panics at the 4096th it is to remember.
 
 use unicode_width::UnicodeWidthChar;
 
@@ -15,6 +18,10 @@ pub(crate) const MAX_MARKS: u8 = 32;
 const ESC: u8 = 0x1b;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
+
+/// How often a program may push flags of the Kitty keyboard protocol (`CSI > flags u`) until the
+/// terminal forgot them all ([`MarkCap::no_pushes`]); more are dropped.
+pub(crate) const MAX_PUSHES: u16 = 2000;
 
 /// The bytes of a CSI looked at for DECRST 7; a longer one counts as turning wrapping off.
 const CSI_KEPT: usize = 64;
@@ -47,9 +54,28 @@ pub(crate) struct MarkCap {
     nowrap: bool,
     /// The CSI read so far, after its `[`: at most [`CSI_KEPT`] bytes.
     csi: Vec<u8>,
+    /// A program turned the Kitty keyboard protocol on, or changed it.
+    asked: bool,
+    /// How often one pushed its flags.
+    pushes: u16,
 }
 
 impl MarkCap {
+    /// Whether a program asked for the Kitty keyboard protocol since the last call.
+    pub(crate) fn take_asked(&mut self) -> bool {
+        std::mem::take(&mut self.asked)
+    }
+
+    /// How often flags of it were pushed since the terminal forgot them all.
+    pub(crate) fn pushes(&self) -> u16 {
+        self.pushes
+    }
+
+    /// The terminal forgot them all.
+    pub(crate) fn no_pushes(&mut self) {
+        self.pushes = 0;
+    }
+
     /// `bytes` as the parser is to get them, onto `out`.
     pub(crate) fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         for &b in bytes {
@@ -107,6 +133,12 @@ impl MarkCap {
                         b'l' if self.may_end_wrapping() => self.nowrap = true,
                         // Only the exact DECSET 7: vte ignores some CSIs (too many parameters).
                         b'h' if self.csi == b"?7" => self.nowrap = false,
+                        b'u' if self.may_be(b'>') && self.pushes >= MAX_PUSHES => b = CAN,
+                        b'u' if self.may_be(b'>') => {
+                            self.asked = true;
+                            self.pushes += 1;
+                        }
+                        b'u' if self.may_be(b'=') => self.asked = true,
                         _ => {}
                     }
                     self.state = State::Ground;
@@ -158,6 +190,12 @@ impl MarkCap {
         };
         let mut numbers = self.csi.split(|b| !b.is_ascii_digit()).filter(|d| !d.is_empty());
         self.csi.contains(&b'?') && (self.csi.len() >= CSI_KEPT || numbers.any(|d| number(d) == 7))
+    }
+
+    /// Whether the CSI just ended may have the private `marker`: it is in it, behind whatever
+    /// controls vte runs on the way, or it is too long to tell.
+    fn may_be(&self, marker: u8) -> bool {
+        self.csi.contains(&marker) || self.csi.len() >= CSI_KEPT
     }
 
     /// The start of a character that is no character: to the parser as it is (vte draws a

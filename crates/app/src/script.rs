@@ -411,12 +411,7 @@ struct Shot {
 impl Shot {
     #[cfg(windows)]
     fn of(window: &Window) -> Self {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-            _ => 0,
-        };
-        Self { hwnd }
+        Self { hwnd: crate::window_picture::handle(window) }
     }
 
     #[cfg(not(windows))]
@@ -455,65 +450,7 @@ impl Shot {
 
     #[cfg(windows)]
     fn take(&self, file: &Path) -> Result<(), String> {
-        use windows::Win32::Foundation::{HWND, RECT};
-        use windows::Win32::Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
-        };
-        use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-        let hwnd = HWND(self.hwnd as _);
-        let mut rect = RECT::default();
-        // SAFETY: plain GDI on our own window; every object made here is released below.
-        unsafe {
-            GetClientRect(hwnd, &mut rect).map_err(|e| e.to_string())?;
-            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            if w <= 0 || h <= 0 {
-                return Err("the window has no size".into());
-            }
-            let screen = GetDC(Some(hwnd));
-            let dc = CreateCompatibleDC(Some(screen));
-            let bitmap = CreateCompatibleBitmap(screen, w, h);
-            let old = SelectObject(dc, bitmap.into());
-            // PW_CLIENTONLY | PW_RENDERFULLCONTENT: a DirectX window's content too.
-            let printed = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(1 | 2)).as_bool();
-            let mut info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut pixels = vec![0u8; (w * h * 4) as usize];
-            SelectObject(dc, old);
-            let lines = GetDIBits(
-                dc,
-                bitmap,
-                0,
-                h as u32,
-                Some(pixels.as_mut_ptr().cast()),
-                &mut info,
-                DIB_RGB_COLORS,
-            );
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            ReleaseDC(Some(hwnd), screen);
-            if !printed || lines != h {
-                return Err("PrintWindow took no picture".into());
-            }
-            // BGRA to RGBA, every pixel opaque.
-            for px in pixels.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
-                px[3] = 255;
-            }
-            image::save_buffer(file, &pixels, w as u32, h as u32, image::ColorType::Rgba8)
-                .map_err(|e| e.to_string())
-        }
+        crate::window_picture::print(self.hwnd)?.save(file).map_err(|e| e.to_string())
     }
 }
 

@@ -1932,7 +1932,9 @@ mod profile_tests {
         std::fs::create_dir(home.join("else")).unwrap();
         std::os::unix::fs::symlink(home.join("else"), home.join(".trunkr")).unwrap();
         let said = in_folder_on_a_host(&home, folder, "", Some("New"));
-        assert!(said.starts_with(&format!("{NO_SETTINGS_MARKER}status.json\n")), "{said:?}");
+        let refused = "[Trunkr] Could not write the project note to ~/.trunkr";
+        let refused = format!("{refused}\n{NO_SETTINGS_MARKER}status.json\n");
+        assert!(said.starts_with(&refused), "{said:?}");
         assert_eq!(std::fs::read_dir(home.join("else")).unwrap().count(), 0);
         assert!(!home.join("made").exists() && !std::path::Path::new(folder).join("made").exists());
     }

@@ -16,7 +16,7 @@ use trunkr_pulse::codex::{Turn, Which, thread_in};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
 use super::Workspace;
-use crate::pane::{LIST_AGE, lately, runs_one};
+use crate::pane::{LIST_AGE, lately, runs_one, speaks};
 
 /// How long after a turn began its first rows are looked for: they are on the disk by then.
 const LOOK_AFTER: Duration = Duration::from_secs(4);
@@ -213,9 +213,7 @@ impl Workspace {
                     let unsaid = ws.ends_unsaid(pane, cx);
                     let p = ws.panes.get_mut(&pane).filter(|p| p.started == started)?;
                     let view = p.view.read(cx);
-                    let ended =
-                        |i: &PulseInfo| i.status == Status::Exited || i.key == Some(Key::Idle);
-                    let speaks = view.pulse().is_some_and(|info| !ended(info));
+                    let speaks = view.pulse().is_some_and(speaks);
                     let (pid, ran_on) = (view.pid().filter(|_| unsaid), view.ran_on());
                     p.agent.end_watched = pid.is_some();
                     Some((pid?, speaks, ran_on))

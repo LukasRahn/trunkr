@@ -17,9 +17,21 @@ pub struct Key<'a> {
     pub mac: bool,
 }
 
+/// The Kitty keyboard protocol's flag "disambiguate escape codes" (#1153): Esc, and a key with
+/// Ctrl or Alt or a modified Enter, Tab or Backspace, are sent as `CSI <code>;<mods> u`.
+pub const KITTY_DISAMBIGUATE: u8 = 1;
+
 /// The bytes for `key`, or `None` when the shell gets nothing (a lone modifier, a Cmd chord).
 /// `app_cursor` is the terminal's application cursor mode (DECCKM).
 pub fn encode(key: &Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
+    encode_for(key, app_cursor, 0)
+}
+
+/// [`encode`] for a terminal whose program turned on the Kitty keyboard protocol's flags
+/// `keyboard` (#1153; 0: none, every key as xterm sends it). Only "disambiguate escape codes" is
+/// followed: a program that asks for more (event types, alternate keys, all keys as escape codes,
+/// associated text: 2, 4, 8, 16) gets its keys as that flag has them, and its text as text.
+pub fn encode_for(key: &Key<'_>, app_cursor: bool, keyboard: u8) -> Option<Vec<u8>> {
     if key.platform {
         return None;
     }
@@ -37,6 +49,11 @@ pub fn encode(key: &Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
         return Some(sequence.as_bytes().to_vec());
     }
     if let Some(sequence) = with_modifier_param(&name, modifier_param(key), app_cursor) {
+        return Some(sequence.into_bytes());
+    }
+    if keyboard & KITTY_DISAMBIGUATE != 0
+        && let Some(sequence) = kitty_disambiguated(&name, key)
+    {
         return Some(sequence.into_bytes());
     }
     let base = match name.as_str() {
@@ -57,15 +74,72 @@ pub fn encode(key: &Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Shift+Enter alone in an agent's prompt: what that agent takes for a line break in any terminal,
+/// where Enter would send the half-written message. `agent` runs in the pane, by its id in
+/// [`crate::agents`]; `composer`: Claude Code's prompt is on screen, whoever says that it runs.
+/// `None`: the key is what it always is, as in a shell, in a question of Claude Code's and in an
+/// agent this was not tried with.
+pub fn line_break(
+    key: &Key<'_>,
+    agent: Option<&str>,
+    composer: impl FnOnce() -> bool,
+) -> Option<Vec<u8>> {
+    let alone = key.shift && !key.ctrl && !key.alt && !key.platform;
+    if !alone || !key.name.eq_ignore_ascii_case("enter") {
+        return None;
+    }
+    let bytes: &[u8] = match agent {
+        // Alt+Enter: Windows hands Codex a Ctrl+J as Ctrl+Enter, which it ignores.
+        Some("codex") => b"\x1b\r",
+        // Ctrl+J.
+        Some("opencode") => b"\n",
+        _ if composer() => b"\n",
+        _ => return None,
+    };
+    Some(bytes.to_vec())
+}
+
 /// Whether `key` only types its text: the shell would get exactly what the layout types. Such a
 /// key is left to the system's text input, which composes dead keys (`^` then `e` is `ê`) and
 /// runs the IME; its text then arrives as typed text, not as this key.
 pub fn types_text(key: &Key<'_>, app_cursor: bool) -> bool {
+    types_text_for(key, app_cursor, 0)
+}
+
+/// [`types_text`] under the Kitty keyboard protocol's flags `keyboard` ([`encode_for`]).
+pub fn types_text_for(key: &Key<'_>, app_cursor: bool, keyboard: u8) -> bool {
     let Some(typed) = key.typed.filter(|t| !t.chars().any(char::is_control)) else { return false };
     // The system would type Option+Space as a no-break space, which breaks a command line typed
     // with Option still held (`| grep` after Option+7): the pane sends a plain space itself.
     let option_space = option_types(key) && key.name.eq_ignore_ascii_case("space");
-    !option_space && encode(key, app_cursor).is_some_and(|bytes| bytes == typed.as_bytes())
+    let sent = encode_for(key, app_cursor, keyboard);
+    !option_space && sent.is_some_and(|bytes| bytes == typed.as_bytes())
+}
+
+/// A key as the Kitty keyboard protocol's "disambiguate escape codes" sends it (#1153):
+/// `CSI <code>;<mods> u`, the code the key's own (unshifted) character, or Esc's, Enter's, Tab's
+/// or Backspace's. `None` for a key it leaves as xterm sends it: a plain Enter, Tab or
+/// Backspace, a key that types its text with no modifier or Shift alone, one it has no code for.
+fn kitty_disambiguated(name: &str, key: &Key<'_>) -> Option<String> {
+    let m = modifier_param(key);
+    let code = match name {
+        "escape" => 27,
+        "enter" if m > 1 => 13,
+        "tab" if m > 1 => 9,
+        "backspace" if m > 1 => 127,
+        "enter" | "tab" | "backspace" => return None,
+        _ if !key.ctrl && !key.alt => return None,
+        "space" => 32,
+        _ => {
+            let mut chars = name.chars();
+            let c = chars.next().filter(|_| chars.next().is_none())?;
+            if c.is_control() {
+                return None;
+            }
+            u32::from(c)
+        }
+    };
+    Some(if m == 1 { format!("\x1b[{code}u") } else { format!("\x1b[{code};{m}u") })
 }
 
 /// Shift+PageUp/PageDown, no other modifier: a page through the scrollback, as in xterm.js; the
@@ -168,7 +242,10 @@ fn control_byte(name: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Key, alt_arrow, encode, scrollback_page, types_text};
+    use super::{
+        KITTY_DISAMBIGUATE, Key, alt_arrow, encode, encode_for, line_break, scrollback_page,
+        types_text, types_text_for,
+    };
 
     fn key<'a>(name: &'a str, typed: Option<&'a str>) -> Key<'a> {
         Key {
@@ -203,6 +280,38 @@ mod tests {
         assert_eq!(bytes(key("escape", None)), Some(b"\x1b".to_vec()));
         assert_eq!(bytes(key("backspace", None)), Some(b"\x7f".to_vec()));
         assert_eq!(bytes(Key { ctrl: true, ..key("backspace", None) }), Some(b"\x08".to_vec()));
+    }
+
+    /// Shift+Enter in an agent's prompt breaks the line; every other key, and the same key in a
+    /// shell, a question of Claude Code's or an unknown agent, stays what it is.
+    #[test]
+    fn shift_enter_breaks_the_line_in_an_agents_prompt() {
+        let shift_enter = || Key { shift: true, ..key("enter", Some("\n")) };
+        let taken = |key: Key<'_>, agent, composer| line_break(&key, agent, || composer);
+        for (agent, composer, breaks) in [
+            (Some("claude"), true, Some(&b"\n"[..])),
+            (Some("claude"), false, None),
+            // Typed into the shell: its prompt shows before it says a word.
+            (None, true, Some(b"\n")),
+            (None, false, None),
+            (Some("codex"), false, Some(b"\x1b\r")),
+            (Some("opencode"), false, Some(b"\n")),
+            (Some("gemini"), false, None),
+        ] {
+            let sent = taken(shift_enter(), agent, composer);
+            assert_eq!(sent.as_deref(), breaks, "{agent:?} {composer}");
+        }
+        for other in [
+            key("enter", Some("\n")),
+            Key { ctrl: true, ..shift_enter() },
+            Key { alt: true, ..shift_enter() },
+            Key { platform: true, ..shift_enter() },
+            Key { shift: true, ..key("tab", None) },
+        ] {
+            assert_eq!(taken(other, Some("codex"), true), None);
+        }
+        // The Enter it is everywhere else.
+        assert_eq!(bytes(shift_enter()), Some(b"\r".to_vec()));
     }
 
     #[test]
@@ -356,5 +465,47 @@ mod tests {
         // macOS reports Tab with the text "\t": still a key, not text.
         assert!(!text(key("tab", Some("\t"))));
         assert!(!text(Key { platform: true, ..key("v", Some("v")) }));
+    }
+
+    fn kitty(key: Key<'_>) -> Option<String> {
+        encode_for(&key, false, KITTY_DISAMBIGUATE).map(|b| String::from_utf8(b).unwrap())
+    }
+
+    /// #1153: WHEN a program turns the Kitty keyboard protocol on and the user presses
+    /// Shift+Enter THEN it gets `ESC[13;2u`, not Enter; Ctrl+Enter and Ctrl+I are their own keys.
+    #[test]
+    fn the_kitty_protocol_tells_modified_keys_apart() {
+        let shift = |name, typed| Key { shift: true, ..key(name, typed) };
+        let ctrl = |name, typed| Key { ctrl: true, ..key(name, typed) };
+        let alt = |name, typed| Key { alt: true, ..key(name, typed) };
+        assert_eq!(kitty(shift("enter", Some("\r"))).as_deref(), Some("\x1b[13;2u"));
+        assert_eq!(kitty(ctrl("enter", None)).as_deref(), Some("\x1b[13;5u"));
+        assert_eq!(kitty(alt("enter", None)).as_deref(), Some("\x1b[13;3u"));
+        assert_eq!(kitty(ctrl("i", None)).as_deref(), Some("\x1b[105;5u"));
+        assert_eq!(kitty(ctrl("c", None)).as_deref(), Some("\x1b[99;5u"));
+        assert_eq!(kitty(Key { shift: true, ..ctrl("a", None) }).as_deref(), Some("\x1b[97;6u"));
+        assert_eq!(kitty(alt("x", Some("x"))).as_deref(), Some("\x1b[120;3u"));
+        assert_eq!(kitty(ctrl("space", None)).as_deref(), Some("\x1b[32;5u"));
+        assert_eq!(kitty(shift("tab", None)).as_deref(), Some("\x1b[9;2u"));
+        assert_eq!(kitty(ctrl("backspace", None)).as_deref(), Some("\x1b[127;5u"));
+        assert_eq!(kitty(key("escape", None)).as_deref(), Some("\x1b[27u"));
+        // What stays as it was: plain Enter, Tab and Backspace, text, Shift's text, the keys
+        // that already carry their modifiers, AltGr's and a Mac's Option's characters.
+        assert_eq!(kitty(key("enter", Some("\r"))).as_deref(), Some("\r"));
+        assert_eq!(kitty(key("tab", None)).as_deref(), Some("\t"));
+        assert_eq!(kitty(key("backspace", None)).as_deref(), Some("\x7f"));
+        assert_eq!(kitty(key("a", Some("a"))).as_deref(), Some("a"));
+        assert_eq!(kitty(shift("a", Some("A"))).as_deref(), Some("A"));
+        assert_eq!(kitty(ctrl("up", None)).as_deref(), Some("\x1b[1;5A"));
+        assert_eq!(kitty(key("f5", None)).as_deref(), Some("\x1b[15~"));
+        let altgr = Key { ctrl: true, alt: true, layout_char: true, ..key("q", Some("@")) };
+        assert_eq!(kitty(altgr).as_deref(), Some("@"));
+        let option = Key { alt: true, mac: true, ..key("l", Some("@")) };
+        assert_eq!(kitty(option).as_deref(), Some("@"));
+        assert_eq!(kitty(Key { platform: true, ..key("c", Some("c")) }), None);
+        // Text still goes to the system's text input; a chord does not.
+        let types = |k: Key<'_>| types_text_for(&k, false, KITTY_DISAMBIGUATE);
+        assert!(types(key("a", Some("a"))) && types(shift("a", Some("A"))));
+        assert!(!types(alt("x", Some("x"))));
     }
 }

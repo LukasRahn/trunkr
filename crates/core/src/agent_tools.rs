@@ -673,9 +673,17 @@ pub fn tools() -> Value {
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(ssh_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(place_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(helper_tools()));
-    list.as_array_mut().into_iter().for_each(|tools| tools.push(set_theme_tool()));
-    list.as_array_mut().into_iter().for_each(|tools| tools.push(window_picture_tool()));
+    list.as_array_mut().into_iter().for_each(|tools| tools.extend(look_tools(DRAWS_WINDOW)));
     list
+}
+
+/// Whether this system takes a picture of the app's own window and of nothing else on the screen
+/// (`window_picture`, #1089). Elsewhere no agent is told of the tool.
+pub const DRAWS_WINDOW: bool = cfg!(windows);
+
+/// The tools for the app's look; `window_picture` where the build `draws` its window.
+fn look_tools(draws: bool) -> Vec<Value> {
+    [set_theme_tool()].into_iter().chain(draws.then(window_picture_tool)).collect()
 }
 
 /// `window_picture` (#1025): what an agent changing the look checks its work with. It asks the
@@ -687,8 +695,7 @@ fn window_picture_tool() -> Value {
             pixels: look at it once a change to a theme is done. It shows \
             all of the window, the user's other panes too, so Trunkr asks the user first; \
             this waits for their answer (up to about a minute) and says what came of it. The \
-            answer names the file and carries the picture. A build of Trunkr that cannot draw \
-            one says so at once.",
+            answer names the file and carries the picture.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
     })
 }
@@ -1434,12 +1441,21 @@ pub fn instructions() -> String {
         you, call hand_off with a brief for it, and with `folder` for one that works in a \
         worktree of its own.",
     );
-    text.push_str(
-        " To make or change a Trunkr theme, call get_context for the themes folder and read \
-        AGENTS.md there; set_theme switches to it. window_picture shows \
-        you Trunkr's window as it is now, once the user agreed on a card: look at it when a \
-        change of the look is done.",
-    );
+    text.push_str(&about_look(DRAWS_WINDOW));
+    text
+}
+
+/// What the instructions say of the app's look, `window_picture` where the build `draws` its window.
+fn about_look(draws: bool) -> String {
+    let mut text = " To make or change a Trunkr theme, call get_context for the themes folder and \
+        read AGENTS.md there; set_theme switches to it."
+        .to_owned();
+    if draws {
+        text.push_str(
+            " window_picture shows you Trunkr's window as it is now, once the user agreed on a \
+            card: look at it when a change of the look is done.",
+        );
+    }
     text
 }
 
@@ -2917,7 +2933,8 @@ mod tests {
         assert_eq!(forward_name_arg(&json!({"name": " db "})), Ok("db".into()));
         assert!(forward_name_arg(&json!({"name": "a\nb"})).is_err());
         assert!(forward_name_arg(&json!({})).is_err());
-        all.extend([SEND_TO_PANE, WAIT_FOR_PANE, SET_THEME, WINDOW_PICTURE]);
+        all.extend([SEND_TO_PANE, WAIT_FOR_PANE, SET_THEME]);
+        all.extend(DRAWS_WINDOW.then_some(WINDOW_PICTURE));
         assert_eq!(names, all);
         assert!(names.iter().all(|n| is_tool(n)));
         assert_eq!(is_tool(OPEN_URL), browser, "no browser pane, no open_url");
@@ -4082,7 +4099,7 @@ mod look_tests {
     /// all tools, nor a `true` an agent could write into the config. The tool says that it asks.
     #[test]
     fn a_picture_goes_without_a_card_only_on_its_own_sealed_allow() {
-        assert!(is_tool(WINDOW_PICTURE) && instructions().contains(WINDOW_PICTURE));
+        assert!(is_tool(WINDOW_PICTURE));
         assert!(ALLOW_ALONE.contains(&WINDOW_PICTURE) && !ALLOWABLE.contains(&WINDOW_PICTURE));
         let all = json!({ALLOW_ALL: true});
         assert!(!allowed(Some(&all), WINDOW_PICTURE), "All tools let it through");
@@ -4091,10 +4108,26 @@ mod look_tests {
         assert!(!allowed(None, WINDOW_PICTURE), "no setting let it through");
         let own = json!({ALLOWED: {WINDOW_PICTURE: "v10sealed"}});
         assert!(allowed(Some(&own), WINDOW_PICTURE), "its own Allow did not");
-        let listed = tools();
-        let tool = listed.as_array().unwrap().iter().find(|t| t["name"] == WINDOW_PICTURE);
-        let says = tool.expect("it is listed")["description"].as_str().unwrap();
+        let tool = window_picture_tool();
+        let says = tool["description"].as_str().unwrap();
         assert!(says.contains("Trunkr asks the user first"), "{says}");
         assert!(!says.contains("nothing is asked"), "{says}");
+    }
+
+    /// #1089: an agent hears of `window_picture` only where the app draws its window: not in the
+    /// list, and not in the instructions, of a build that would answer that there is none. A program
+    /// that calls it there anyway still gets the app's answer.
+    #[test]
+    fn a_window_picture_is_offered_only_where_the_app_draws_one() {
+        let names = |draws| look_tools(draws).iter().map(|t| t["name"].clone()).collect::<Vec<_>>();
+        assert_eq!(names(true), [SET_THEME, WINDOW_PICTURE]);
+        assert_eq!(names(false), [SET_THEME]);
+        assert!(about_look(true).contains(WINDOW_PICTURE));
+        assert!(!about_look(false).contains(WINDOW_PICTURE));
+        assert!(about_look(false).contains(SET_THEME));
+        assert_eq!(instructions().contains(WINDOW_PICTURE), DRAWS_WINDOW);
+        let listed = tools().to_string().contains(WINDOW_PICTURE);
+        assert_eq!(listed, DRAWS_WINDOW);
+        assert!(is_tool(WINDOW_PICTURE), "a call is still answered");
     }
 }

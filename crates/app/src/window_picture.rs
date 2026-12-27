@@ -1,14 +1,12 @@
-//! `window_picture` (#1025): a PNG of the window for an agent that builds the look. The window's
-//! last frame is drawn once more into a texture of its own (gpui's `render_to_image`), so the
-//! picture shows the window as Trunkr drew it, covered or not, and asks the system for no
-//! screen recording. It shows all of the window (every pane, what is typed there, Settings), so
+//! `window_picture` (#1025): a PNG of the window for an agent that builds the look. Windows takes it
+//! of the window's own content (`PrintWindow`, #1089), covered or not, and of nothing else on the
+//! screen. It shows all of the window (every pane, its web pages, what is typed there, Settings), so
 //! the user is asked on a card first (`workspace/agent_asks.rs`) or has allowed this tool on its
 //! own. The file goes to `<data folder>/window-pictures/`, which keeps the newest [`KEEP`]; the
 //! agent hears its path and gets it as an image.
 //!
-//! No shipped build has it: gpui draws a window into a picture only with
-//! its `test-support` feature, which would ship test code. The picture through the system's own
-//! capture is #1089; once builds have it, only its own Allow lets it through.
+//! macOS and Linux have none: what takes a picture there takes the whole screen, which no agent
+//! must get. Their agents are not told of the tool (`agent_tools::DRAWS_WINDOW`).
 //!
 //! The pictures of web pages (`page_picture`, `workspace/page_tools.rs`) are in the same folder:
 //! those come from the page's engine, so every build has them.
@@ -20,7 +18,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Window};
 use image::RgbaImage;
 use trunkr_config::atomic::write_atomic;
-use trunkr_core::agent_tools::Outcome;
+use trunkr_core::agent_tools::{DRAWS_WINDOW, Outcome};
 
 use crate::agent_tools::Reply;
 
@@ -29,46 +27,126 @@ pub const FOLDER: &str = trunkr_core::agent_tools::PICTURES;
 /// How many pictures the folder keeps.
 pub const KEEP: usize = 5;
 
-/// What the agent hears where this build or system draws no picture.
-pub const NO_PICTURE: &str = "No picture: this build of Trunkr cannot draw its window into one.";
-/// What the agent hears when the window drew no frame without the card: it is minimised, say.
+/// What the agent hears where the system takes no picture of the window alone.
+pub const NO_PICTURE: &str = "No picture: Trunkr takes none of its window on this system.";
+/// What the agent hears when the window drew no frame without the card.
 pub const NO_FRAME: &str = "No picture: the window drew no frame";
 /// What the agent hears in a run that saves nothing.
 const NO_FOLDER: &str = "No picture: Trunkr runs without a data folder.";
 
-/// Whether this build can draw its window into a picture: gpui does that only with its
-/// `test-support` feature (the app's `window_picture`), and only on Windows and macOS. The
-/// feature is off by default, so every shipped build answers [`NO_PICTURE`]: decided for #1025
-/// on 2026-12-14, until the system's own capture takes the picture (#1089).
-pub const BUILT: bool =
-    cfg!(any(test, all(feature = "window_picture", any(windows, target_os = "macos"))));
+/// Whether this build takes a picture of its window. A test has one of its own ([`TestPicture`]).
+pub const BUILT: bool = DRAWS_WINDOW || cfg!(test);
 
-/// A test's picture, in place of the window's frame: a headless test window has no renderer.
+/// A test's picture, in place of the window's: a headless test window has none.
 #[cfg(test)]
 pub struct TestPicture(pub RgbaImage);
 #[cfg(test)]
 impl gpui::Global for TestPicture {}
 
-/// The window's last frame drawn into a picture.
-#[cfg(any(test, feature = "window_picture"))]
-fn draw(window: &Window, cx: &App) -> anyhow::Result<RgbaImage> {
-    #[cfg(test)]
-    if let Some(TestPicture(image)) = cx.try_global::<TestPicture>() {
-        return Ok(image.clone());
+/// What takes the picture of `window`, off the UI thread.
+#[cfg(all(windows, not(test)))]
+fn camera(window: &Window, _: &App) -> impl FnOnce() -> Result<RgbaImage, String> + Send + 'static {
+    let window = handle(window);
+    move || {
+        // The last frame may still be on its way to the screen: the picture would show the one
+        // before it, with the card.
+        // SAFETY: a plain call without arguments.
+        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+        print(window)
     }
-    // Only a test reads the app here.
-    let _ = cx;
-    window.render_to_image()
 }
 
-#[cfg(not(any(test, feature = "window_picture")))]
-fn draw(_window: &Window, _cx: &App) -> anyhow::Result<RgbaImage> {
-    anyhow::bail!(NO_PICTURE)
+#[cfg(all(not(windows), not(test)))]
+fn camera(_: &Window, _: &App) -> impl FnOnce() -> Result<RgbaImage, String> + Send + 'static {
+    || Err(NO_PICTURE.into())
+}
+
+#[cfg(test)]
+fn camera(_: &Window, cx: &App) -> impl FnOnce() -> Result<RgbaImage, String> + Send + 'static {
+    let image = cx.try_global::<TestPicture>().map(|picture| picture.0.clone());
+    move || image.ok_or_else(|| NO_PICTURE.into())
+}
+
+/// `window` as the system knows it (its `HWND`), for [`print`].
+#[cfg(windows)]
+pub fn handle(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// What the window with the [`handle`] `window` shows, covered by others or not, and nothing else
+/// of the screen. From any thread.
+#[cfg(windows)]
+pub fn print(window: isize) -> Result<RgbaImage, String> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic};
+    let hwnd = HWND(window as _);
+    let mut rect = RECT::default();
+    // SAFETY: plain GDI on our own window; every object made here is released below.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return Err("the window is minimised".into());
+        }
+        GetClientRect(hwnd, &mut rect).map_err(|e| e.to_string())?;
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w <= 0 || h <= 0 {
+            return Err("the window has no size".into());
+        }
+        let screen = GetDC(Some(hwnd));
+        let dc = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bitmap.into());
+        // PW_CLIENTONLY | PW_RENDERFULLCONTENT: a DirectX window's content too.
+        let printed = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(1 | 2)).as_bool();
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        SelectObject(dc, old);
+        let lines = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            h as u32,
+            Some(pixels.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(Some(hwnd), screen);
+        if !printed || lines != h {
+            return Err("Windows took no picture of the window".into());
+        }
+        // BGRA to RGBA, every pixel opaque.
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        RgbaImage::from_raw(w as u32, h as u32, pixels).ok_or_else(|| "a picture cut short".into())
+    }
 }
 
 /// Where a picture would go, before the user is asked for one. `Err`: what the agent hears at
-/// once, with no card, as nothing would come of a yes (a build that draws none, a run without a
-/// data folder).
+/// once, with no card, as nothing would come of a yes (a system without it, a run without a data
+/// folder).
 pub fn folder(cx: &App) -> Result<PathBuf, &'static str> {
     if !BUILT {
         return Err(NO_PICTURE);
@@ -76,32 +154,28 @@ pub fn folder(cx: &App) -> Result<PathBuf, &'static str> {
     crate::config::data_dir(cx).map(|data| data.join(FOLDER)).ok_or(NO_FOLDER)
 }
 
-/// The window's last frame as a picture for the agent, after the user's yes (`agreed`: how it
-/// came, as every card's call hears it first): drawn here, then encoded and written off the UI
-/// thread. `reply` hears the file's path and carries the picture, or why there is none.
+/// The window as it is now as a picture for the agent, after the user's yes (`agreed`: how it
+/// came, as every card's call hears it first): taken, encoded and written off the UI thread.
+/// `reply` hears the file's path and carries the picture, or why there is none.
 pub fn send(reply: Reply, agreed: &'static str, window: &Window, cx: &App) {
-    let failed = move |why: String| failed(agreed, &why);
-    let drawn = folder(cx).map_err(str::to_owned).and_then(|dir| {
-        let no = |e: anyhow::Error| {
-            format!("No picture: {}", trunkr_core::mcp_probe::one_line(&e.to_string()))
-        };
-        Ok((dir, draw(window, cx).map_err(no)?))
-    });
-    let (dir, image) = match drawn {
-        Ok(drawn) => drawn,
+    let dir = match folder(cx) {
+        Ok(dir) => dir,
         Err(why) => {
-            let _ = reply.try_send(failed(why));
+            let _ = reply.try_send(failed(agreed, why));
             return;
         }
     };
+    let camera = camera(window, cx);
     let now = trunkr_core::clock::epoch_now_ms();
+    let picture = move || {
+        let image = camera().map_err(|why| format!("No picture: {why}"))?;
+        let path = save(&dir, &image, now)
+            .map_err(|e| format!("No picture: it could not be written: {e}"))?;
+        Ok::<_, String>(Outcome::picture(format!("{agreed}: {}", said(&image, &path)), path))
+    };
     cx.background_executor()
         .spawn(async move {
-            let outcome = match save(&dir, &image, now) {
-                Ok(path) => Outcome::picture(format!("{agreed}: {}", said(&image, &path)), path),
-                Err(e) => failed(format!("No picture: it could not be written: {e}")),
-            };
-            let _ = reply.try_send(outcome);
+            let _ = reply.try_send(picture().unwrap_or_else(|why| failed(agreed, &why)));
         })
         .detach();
 }
@@ -205,6 +279,40 @@ mod tests {
             format!("Trunkr's window as it is now, 1203 x 801 pixels: {}", path.display())
         );
         assert!(save(tmp.path(), &RgbaImage::new(0, 10), 8).is_err());
+    }
+
+    /// #1089: a window that is minimised, or gone, gives no picture and says why; nothing else of
+    /// the screen is taken in its place.
+    #[cfg(windows)]
+    #[test]
+    fn a_minimised_window_gives_no_picture() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_MINIMIZE, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::w;
+        // SAFETY: a window of this thread, never shown, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("a test's"),
+                WS_OVERLAPPEDWINDOW | WS_MINIMIZE,
+                0,
+                0,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a window");
+        assert_eq!(print(window.0 as isize), Err("the window is minimised".to_owned()));
+        // SAFETY: made above.
+        unsafe { DestroyWindow(window).expect("destroyed") };
+        assert!(print(window.0 as isize).is_err(), "a window that is gone");
+        assert!(print(0).is_err(), "no window at all, never the screen");
     }
 
     #[test]

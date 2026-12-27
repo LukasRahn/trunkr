@@ -109,19 +109,59 @@ pub fn has_unsent<S: AsRef<str>>(rows: &[S]) -> bool {
 }
 
 /// Where Claude Code's composer is on the screen's `rows`: the lowest row that starts with its
-/// marker `❯`, right under a full rule, with nothing below it but its own rows and Claude's
-/// footer. `None` while it is not there: a dialog in its place (its pick is indented), Bash mode
-/// (`!`), or no Claude at all. What types a line into a pane looks for it too (#510): a Pulse
-/// line is output any program can print.
+/// marker `❯`, right under a rule, with nothing below it but its own rows and Claude's footer.
+/// `None` while it is not there: a dialog in its place (its pick is indented), Bash mode (`!`), a
+/// draft whose first row is scrolled away, or no Claude at all. What types a line into a pane looks
+/// for it too (#510): a Pulse line is output any program can print.
 ///
 /// Claude indents everything under its marker (the draft's further rows, the footer below the
 /// lower rule), so a row that starts in the first column below it is someone else's: the shell's
 /// prompt after Claude ended without a word (a crash, a kill, #571), drawn under its last frame.
 pub fn composer_row<S: AsRef<str>>(rows: &[S]) -> Option<usize> {
-    let composer = rows.iter().rposition(|r| r.as_ref().starts_with('❯'))?;
-    let below = rows[composer + 1..].iter().map(AsRef::as_ref);
-    let claudes = below.filter(|r| !is_rule(r)).all(|r| r.is_empty() || r.starts_with(' '));
-    (claudes && is_rule(rows[composer.checked_sub(1)?].as_ref())).then_some(composer)
+    under_rule(rows).filter(|&at| rows[at].as_ref().starts_with('❯'))
+}
+
+/// The first row on screen of what the user writes to Claude Code: its composer's, in Bash mode
+/// (`!` for the marker) and in a draft too tall for the composer as well. The marker of such a one
+/// is scrolled away under `─── ↑ 3 more ───`, or in Claude's classic renderer the rule and the
+/// marker are off the screen, which the draft fills down to the lower rule (2.1.358).
+pub fn prompt_row<S: AsRef<str>>(rows: &[S]) -> Option<usize> {
+    let row = |i: usize| rows[i].as_ref();
+    // A dialog's rows stand further out than a draft's, but for its pick.
+    let draft = |r: &str| r.starts_with("  ") && !r.trim_start().starts_with('❯');
+    let fills = |low: &usize| {
+        let all = (0..*low).all(|i| row(i).is_empty() || draft(row(i)) || i == 0 && marked(row(i)));
+        *low > 0 && all && (low + 1..rows.len()).all(|i| is_claudes(row(i)))
+    };
+    let lower = || rows.iter().rposition(|r| is_frame(r.as_ref())).filter(fills).map(|_| 0);
+    under_rule(rows).or_else(lower)
+}
+
+/// The first row of Claude Code's composer under its upper rule, with nothing of anyone else below.
+fn under_rule<S: AsRef<str>>(rows: &[S]) -> Option<usize> {
+    let row = |i: usize| rows[i].as_ref();
+    let first = |&i: &usize| {
+        let scrolled = row(i - 1).contains("↑ ") && is_claudes(row(i));
+        is_frame(row(i - 1)) && (marked(row(i)) || scrolled)
+    };
+    let at = (1..rows.len()).rev().find(first)?;
+    (at + 1..rows.len()).all(|i| is_claudes(row(i))).then_some(at)
+}
+
+/// Whether the composer's marker starts `row`, Bash mode's too.
+fn marked(row: &str) -> bool {
+    row.starts_with(['❯', '!'])
+}
+
+/// Whether `row` may be one of Claude Code's under its marker: a shell's starts further out.
+fn is_claudes(row: &str) -> bool {
+    row.is_empty() || row.starts_with(' ') || is_frame(row)
+}
+
+/// A rule over or under the composer, which may hold a text: the session's name (`/rename`), how
+/// much of a tall draft is above or below.
+fn is_frame(row: &str) -> bool {
+    row.starts_with('─') && row.trim_end().ends_with('─')
 }
 
 fn is_rule(row: &str) -> bool {
@@ -437,6 +477,55 @@ mod tests {
         assert_eq!(composer_row(&shell), None);
         assert_eq!(composer_row(&["❯ git status", "  ⎿  clean", "❯ "]), None, "no rule");
         assert_eq!(composer_row(&bottom("", &["! ls"])), None, "Bash mode");
+    }
+
+    /// Claude Code 2.1.358: the rule over the composer holds the session's name.
+    #[test]
+    fn a_named_session_has_a_composer_too() {
+        let named = |composer: &[&str]| {
+            let mut rows = bottom("", composer);
+            rows[3] = format!("{} my-session ─", "─".repeat(107));
+            rows
+        };
+        assert_eq!(composer_row(&named(&["❯ my draft", "  more"])), Some(4));
+        assert_eq!(model_switch_input(&named(&["❯ my draft"])), Stash);
+        assert_eq!(model_switch_input(&named(&["❯"])), Clear);
+        assert!(has_unsent(&named(&["❯ my draft"])) && !has_unsent(&named(&["❯ "])));
+        assert_eq!(composer_row(&named(&["❯ my draft", "$ "])), None, "a shell's under it");
+    }
+
+    /// Where the user writes: Bash mode and a tall draft too, no question of Claude Code's.
+    #[test]
+    fn the_prompt_is_there_in_bash_mode_and_in_a_tall_draft_too() {
+        assert_eq!(prompt_row(&bottom("", &["❯ my draft", "  more"])), Some(4));
+        assert_eq!(prompt_row(&bottom("", &["! echo one", "  echo two"])), Some(4));
+        let rule = |text: &str| format!("─── {text} {}", "─".repeat(60));
+        let mut tall = bottom("", &["", "  x", "  ──────", "  last"]);
+        assert_eq!(prompt_row(&tall), None, "nothing says that this is a draft");
+        tall[3] = rule("↑ 1 more");
+        assert_eq!((prompt_row(&tall), composer_row(&tall)), (Some(4), None));
+        tall[8] = rule("↓ 2 more");
+        assert_eq!(prompt_row(&tall), Some(4), "scrolled up again");
+        tall.push("user@box:~$ ".into());
+        assert_eq!(prompt_row(&tall), None, "a shell's prompt under it");
+        // The classic renderer: the draft fills the screen, its marker still there or gone.
+        let low = "─".repeat(60);
+        let fills = |rows: &[&str]| {
+            let all = [rows, &[low.as_str(), "  ? for shortcuts", ""]].concat();
+            assert_eq!(composer_row(&all), None, "nothing is typed for the user there");
+            prompt_row(&all)
+        };
+        assert_eq!(fills(&["❯ one", "", "  two"]), Some(0));
+        assert_eq!(fills(&["", "  two", "    three"]), Some(0));
+        assert_eq!(fills(&["  text", " Do you want to proceed?", " ❯ 1. Yes"]), None);
+        assert_eq!(fills(&["  text", "  ❯ 1. Yes", "    2. No"]), None);
+        assert_eq!(fills(&["● ok", "", "  text"]), None);
+        assert_eq!(fills(&[]), None);
+        // Its permission prompt.
+        let question = [" Bash command", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No"];
+        assert_eq!(prompt_row(&bottom("", &question)), None);
+        assert_eq!(prompt_row(&["! ls", "  ⎿  a.txt"]), None, "one that was sent");
+        assert_eq!(prompt_row::<&str>(&[]), None);
     }
 
     /// #571: Claude ended without its SessionEnd hook, and the shell took the pane back under its
