@@ -54,7 +54,7 @@ pub fn draft_from_profile(p: &Value) -> ProfileDraft {
     }
 }
 
-const PORT_RANGE: &str = "Port must be 1\u{2013}65535";
+const PORT_RANGE: &str = "Must be 1\u{2013}65535";
 
 /// The optional port: empty is no port, bare digits in 1–65535 the number, anything else an error
 /// (digits only first: `22o22` is no port 22).
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(parse_port("65535"), Ok(Some(65535)));
         assert_eq!(parse_port("0022"), Ok(Some(22)));
         for bad in ["22o22", "0", "000", "65536", "-22", "2.5", "ssh", "99999999999"] {
-            assert_eq!(parse_port(bad), Err("Port must be 1\u{2013}65535"), "{bad}");
+            assert_eq!(parse_port(bad), Err("Must be 1\u{2013}65535"), "{bad}");
         }
     }
 

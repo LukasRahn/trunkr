@@ -596,7 +596,11 @@ fn files_start(
     let name = name(id, cx).ok_or(trunkr_core::projects::NO_SERVER)?;
     let by_hand = match attempt.automatic {
         true => None,
-        false => Some(ssh_ask::main_prompter(name, cx).ok_or(NOT_CONNECTED)?),
+        // They log in on their own, after the server itself did.
+        false => {
+            let label = format!("Files on {name}");
+            Some(ssh_ask::main_prompter(label, cx).ok_or(NOT_CONNECTED)?)
+        }
     };
     let prompter = attempt.prompter(by_hand);
     let main = cx.try_global::<Servers>().ok_or(NOT_CONNECTED)?.main;
