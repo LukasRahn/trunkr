@@ -468,6 +468,9 @@ impl Workspace {
             let shown = end.text.as_ref().map(|text| (text, Some(&end.cut)));
             tip.extend(checkout_says(own, shown));
         }
+        if let Some(text) = end.text.as_ref().filter(|_| end.server) {
+            tip.push(Said::cut(text.clone(), &end.cut));
+        }
         if let Some((why, all)) = there.and_then(There::why) {
             let why = if live { format!("Git and files: {why}") } else { why };
             tip.extend([Some(why), all].into_iter().flatten().map(Said::always));
@@ -767,22 +770,19 @@ impl Workspace {
         let small = tokens::UI_FONT_SM;
         let width = text_width(&text, small, FontWeight::NORMAL, cx);
         let says = end.cut.text(text).text_size(px(small)).text_color(hsla(t.text_faint));
+        // Any wider, it would go to a line of its own, which nobody sees. The buttons of a row
+        // under the pointer stand in its place, so it is noted here that the tooltip says it.
+        let icon_takes = if end.server { SERVER_ICON + BEFORE } else { 0.0 };
+        let room = room - tokens::SPACE_MD - icon_takes;
+        end.cut.note(room < width);
+        let shows = room >= width.min(LEAST_WORD);
+        let says = shows.then(|| says.max_w(px(room)));
         if !end.server {
-            // Any wider, it would go to a line of its own, which nobody sees. The buttons of a row
-            // under the pointer stand in its place, so it is noted here that the tooltip says it.
-            let room = room - tokens::SPACE_MD;
-            end.cut.note(room < width);
-            let shows = room >= width.min(LEAST_WORD);
-            return shows.then(|| says.max_w(px(room)).into_any_element());
+            return says.map(IntoElement::into_any_element);
         }
-        let glyph = icon(icons::SERVER, 13.0).flex_none().text_color(hsla(t.text_faint));
-        let fits = room >= width.min(NAME_MIN) + 13.0 + BEFORE + tokens::SPACE_SM;
-        if !fits {
-            // Its name is in the tooltip then.
-            end.cut.note(true);
-        }
+        let glyph = icon(icons::SERVER, SERVER_ICON).flex_none().text_color(hsla(t.text_faint));
         let row = div().flex().items_center().min_w(px(0.0)).gap(px(BEFORE)).child(glyph);
-        Some(row.children(fits.then_some(says)).into_any_element())
+        Some(row.children(says).into_any_element())
     }
 
     /// The word at the end of a row that says what is up there and does something about it.
@@ -957,6 +957,9 @@ struct End {
 
 /// Of a word at the end of a row that is longer: less than this says nothing.
 const LEAST_WORD: f32 = 40.0;
+
+/// The icon before the name of a project's server.
+const SERVER_ICON: f32 = 13.0;
 
 /// On both sides of a word that can be clicked, and between a row's name and its chips.
 const AROUND_WORD: f32 = PAD - END;
