@@ -1601,7 +1601,7 @@ pub fn handle_refused(line: &str, why: &str) -> Option<String> {
 fn about_tool() -> Value {
     json!({
         "name": UPDATE_ABOUT,
-        "description": "Rewrite this project's About: the short note every agent \
+        "description": "Rewrite this project's note: the short text every agent \
             started here is told, whichever Claude account or device runs it. Send the whole \
             new text, which replaces the old one (nothing keeps it), with the version you read. \
             Use it at the end of a task, and only when something lasting changed. A stale \
@@ -1613,11 +1613,11 @@ fn about_tool() -> Value {
             "properties": {
                 "text": {
                     "type": "string",
-                    "description": "The whole new About, at most 2048 bytes"
+                    "description": "The whole new project note, at most 2048 bytes"
                 },
                 "version": {
                     "type": "string",
-                    "description": "The version of the About you read, as you were told it; \"\" for none"
+                    "description": "The version of the project note you read, as you were told it; \"\" for none"
                 }
             },
             "required": ["text", "version"],

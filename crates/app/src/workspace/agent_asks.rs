@@ -328,13 +328,13 @@ const ASKS_NAME: &str = "The user named this pane themselves: Trunkr asks them w
     rename it.";
 const KEEPS_NAME: &str = "The user keeps this pane's name.";
 /// What `update_workspace_about` hears in a tab of no project (#1091).
-const NO_PROJECT: &str = "This tab is in no project, and only a project has an About: the user \
+const NO_PROJECT: &str = "This tab is in no project, and only a project has a note: the user \
     can add its folder as one (Add project).";
 /// What it hears in a project another account's sync brought in that the user has not kept.
 const ABOUT_HELD: &str = "Not saved: this project came in through another account's Settings \
     Sync and the user has not kept it yet.";
 /// A yes to an About the user (or another agent) changed since the card came up (#1091).
-const ABOUT_CHANGED: &str = "Not saved: the About changed meanwhile";
+const ABOUT_CHANGED: &str = "Not saved: the project note changed meanwhile";
 
 /// What `open_url` hears of a page a browser pane of its tab shows already (#691).
 const RELOADED: &str = "That page is open in a browser pane of this tab already: it reloaded.";
@@ -834,9 +834,9 @@ fn save_about(id: &str, text: &str, by: &str, cx: &mut App) -> Result<bool, Stri
 /// What an agent hears of its About saved ([`save_about`]'s `written`).
 fn about_saved(written: bool) -> &'static str {
     if written {
-        "the About is saved."
+        "the project note is saved."
     } else {
-        "the About is saved for this run, but the settings file could not be written yet: the \
+        "the project note is saved for this run, but the settings file could not be written yet: the \
          app tries again."
     }
 }
@@ -11632,7 +11632,7 @@ steps"
         assert!(!told.is_error, "{told:?}");
         let want = format!("the Trunkr project \"W1\"; its folder on this device: {folder}");
         assert!(told.text.contains(&want), "{}", told.text);
-        assert!(told.text.contains("no About yet"), "{}", told.text);
+        assert!(told.text.contains("no note yet"), "{}", told.text);
         let about = "Lab VPN configs; the inventory is in ./hosts.";
         cx.update(|_, cx| {
             crate::config::update(cx, |c| workspace_about::set(c, "w1", about, &Changed::default()))
@@ -11715,7 +11715,7 @@ steps"
         assert_ne!(pane, 1);
         let (text, version) = ("Lab VPN configs.".to_owned(), String::new());
         let update = |reply| ToolRequest::UpdateAbout { pane, text, version, reply };
-        assert_eq!(done(&view, update, cx), Outcome::ok("The About is saved."));
+        assert_eq!(done(&view, update, cx), Outcome::ok("The project note is saved."));
         assert_eq!(about_now(cx).as_deref(), Some("Lab VPN configs."));
         let told = done(&view, |reply| ToolRequest::AboutStart { pane, reply }, cx);
         assert!(told.text.contains("\"W1\"") && told.text.contains("Lab VPN"), "{}", told.text);
@@ -11731,7 +11731,7 @@ steps"
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let first = "Lab VPN configs.\nThe inventory is in ./hosts.";
-        assert_eq!(done(&view, update(first, ""), cx), Outcome::ok("The About is saved."));
+        assert_eq!(done(&view, update(first, ""), cx), Outcome::ok("The project note is saved."));
         assert_eq!((about_now(cx).as_deref(), cards(&view, cx)), (Some(first), 0));
         let version = workspace_about::version(Some(first));
         send(&view, update(&format!("{first}\nBackups at 02:00."), &version)(noreply()), cx);
@@ -11833,7 +11833,10 @@ steps"
         let version = workspace_about::version(Some(mine));
         let heard = asked(&view, update(new, &version), cx);
         click("Replace", cx);
-        assert_eq!(heard.try_recv().unwrap(), Outcome::ok("The user agreed: the About is saved."));
+        assert_eq!(
+            heard.try_recv().unwrap(),
+            Outcome::ok("The user agreed: the project note is saved.")
+        );
         assert_eq!(about_now(cx).as_deref(), Some(new));
         // Allow all is no leave for it: the card still asks.
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
