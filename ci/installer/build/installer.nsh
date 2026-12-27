@@ -56,6 +56,7 @@
 
 !macro customInit
   !insertmacro followOlderAppsMode
+  !insertmacro updateThisUsersApp
   !insertmacro checkSilentFolder
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
@@ -188,6 +189,17 @@
         !insertmacro setInstallModePerAllUsers
       ${EndIf}
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; This app installed twice, for this user and for all users: an update goes into this user's, as an install
+; by hand has it chosen. installer.nsi has a silent one go into the other, and this user's app, which no
+; setup for all users removes (waitForUninstall), would offer the same update again and again.
+!macro updateThisUsersApp
+  ${If} ${Silent}
+  ${AndIf} ${isUpdated}
+  ${AndIf} $hasPerUserInstallation == "1"
+    StrCpy $hasPerMachineInstallation "0"
   ${EndIf}
 !macroend
 

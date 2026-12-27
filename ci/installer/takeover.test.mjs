@@ -139,6 +139,9 @@ RequestExecutionLevel user
 Var admin
 !define UAC_IsAdmin '"$admin" == "1"'
 ${DEFINES.replace(KEY, key)}
+Var updated
+!undef isUpdated
+!define isUpdated '"$updated" == "1"'
 !include "${join(here, 'build', 'installer.nsh')}"
 !insertmacro strangerInFolder
 Var installMode
@@ -151,11 +154,13 @@ Var hasPerMachineInstallation
 Function .onInit
   SetRegView 64
   ReadEnvStr $admin ADMIN
+  ReadEnvStr $updated UPDATED
   ReadEnvStr $hasPerUserInstallation PER_USER
   ReadEnvStr $hasPerMachineInstallation PER_MACHINE
   StrCpy $installMode "CurrentUser"
   StrCpy $INSTDIR "${dir}\\for me"
   !insertmacro followOlderAppsMode
+  !insertmacro updateThisUsersApp
   !insertmacro checkSilentFolder
   FileOpen $0 "${dir}\\mode" w
   FileWrite $0 "$installMode $hasPerMachineInstallation"
@@ -364,9 +369,9 @@ const forAll = (() => {
 
 test('an older install for all users is followed by one for all users', { skip: missing || !forAll }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'trunkr-takeover-'))
-  const mode = (args, PER_USER, PER_MACHINE, ADMIN = '0') => {
+  const mode = (args, PER_USER, PER_MACHINE, ADMIN = '0', UPDATED = '0') => {
     rmSync(join(dir, 'mode'), { force: true })
-    const { status } = spawnSync(join(dir, 'mode.exe'), args, { env: { ...process.env, PER_USER, PER_MACHINE, ADMIN }, timeout: 60_000 })
+    const { status } = spawnSync(join(dir, 'mode.exe'), args, { env: { ...process.env, PER_USER, PER_MACHINE, ADMIN, UPDATED }, timeout: 60_000 })
     return existsSync(join(dir, 'mode')) ? readFileSync(join(dir, 'mode'), 'utf8') : status
   }
   try {
@@ -380,6 +385,10 @@ test('an older install for all users is followed by one for all users', { skip: 
     compile(dir, 'mode', MODE(dir, `${KEY}-none`))
     assert.equal(mode(['/S'], '0', '0'), 'CurrentUser 0')
     assert.equal(mode([], '0', '0'), 'CurrentUser 0')
+    // Installed for this user and for all users too: an update goes into this user's. One for all users
+    // alone is updated for all.
+    assert.equal(mode(['/S'], '1', '1', '0', '1'), 'CurrentUser 0')
+    assert.equal(mode(['/S'], '0', '1', '0', '1'), 'CurrentUser 1')
 
     // A silent one goes into no folder that holds something else: this user's, or the one for all
     // users once it has the rights for that. The one that only asks for them looks at neither.
