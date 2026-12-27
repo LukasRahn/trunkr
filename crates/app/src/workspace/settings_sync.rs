@@ -254,7 +254,9 @@ fn details_rows(
         .text_color(hsla(t.text))
         .child(details_toggle_label(open, trouble));
     let press = |_: &mut Window, cx: &mut App| {
-        cx.update_global::<SettingsSync, _>(|s, _| s.details_open = !s.details_open)
+        cx.update_global::<SettingsSync, _>(|s, _| s.details_open = !s.details_open);
+        // Opened or closed, the user has read what the rows say of a conflict.
+        crate::sync::run(cx, |m| m.conflicts_seen()).detach();
     };
     let mut rows =
         vec![fold_box("set-sync-details", label, div(), open, t, press).into_any_element()];

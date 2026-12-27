@@ -303,7 +303,7 @@ pub fn facts(input: &FactsInput) -> AreaFacts {
 }
 
 /// The area a reported clash belongs to, and the name it is shown under. A setting's clash is
-/// named by the setting; a list entry's by its name, else its id; a favorite's by its label, a
+/// named as Settings names it, else by its key; a list entry's by its name, else its id; a favorite's by its label, a
 /// legacy one's (whose label is its path) by the path's last segment, and by nothing when the
 /// favorite is gone, never by the path it is keyed by.
 fn conflict_target(c: &Conflict, merged: &Value) -> (Area, Option<String>) {
@@ -339,7 +339,10 @@ fn conflict_target(c: &Conflict, merged: &Value) -> (Area, Option<String>) {
         "sshProfiles" => Area::SshProfiles,
         "sshGroups" => Area::SshGroups,
         crate::themes::FIELD => Area::Themes,
-        _ => return (Area::Settings, Some(c.field.clone())),
+        key => {
+            let label = trunkr_core::settings_index::setting_label(key).unwrap_or(key);
+            return (Area::Settings, Some(label.to_owned()));
+        }
     };
     let label = c.id.as_ref().filter(|&id| truthy(Some(id))).and_then(|id| {
         let name = last(&c.field, "id").and_then(|e| e.get("name")).filter(|n| !n.is_null());
@@ -908,12 +911,14 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_conflict_goes_to_settings_under_its_key() {
-        // Spelled like an Object.prototype member: still a setting.
-        for key in ["theme", "constructor"] {
+    fn a_setting_conflict_goes_to_settings_under_the_name_settings_shows() {
+        let named =
+            [("fontSize", "Font size"), ("theme", "Theme"), ("pulse", "When an agent needs you")];
+        // One no row shows, spelled like an Object.prototype member: still a setting, by its key.
+        for (key, name) in named.into_iter().chain([("constructor", "constructor")]) {
             let conflicts = vec![conflict(key, None, Side::Mine)];
             let f = Case { conflicts, ..Case::default() }.facts();
-            let expected = issue_(IssueCode::Conflict, Some(key), Some(Side::Mine));
+            let expected = issue_(IssueCode::Conflict, Some(name), Some(Side::Mine));
             assert_eq!(of(&f, Area::Settings).issues, [expected]);
         }
     }

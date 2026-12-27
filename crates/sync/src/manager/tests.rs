@@ -682,7 +682,7 @@ fn a_two_sided_edit_is_a_conflict_attributed_to_its_setting() {
     assert!(st.conflicts.iter().any(|c| c.field == "theme" && c.id.is_none()));
     let areas = st.areas.unwrap();
     assert_eq!(areas[Area::Settings as usize].issues.len(), 1);
-    assert_eq!(areas[Area::Settings as usize].issues[0].label.as_deref(), Some("theme"));
+    assert_eq!(areas[Area::Settings as usize].issues[0].label.as_deref(), Some("Theme"));
     assert!(areas[Area::Workspaces as usize].issues.is_empty());
 }
 
@@ -858,7 +858,7 @@ fn a_store_that_cannot_take_the_moved_base_is_said() {
 }
 
 #[test]
-fn a_clash_is_still_reported_when_the_push_that_carried_it_did_not_land() {
+fn a_clash_stays_reported_until_the_user_has_seen_it() {
     let (s, c) = (Arc::new(Server::default()), clock());
     let a = device(&s, &c, "ocean");
     let key = setup(&a, PASS);
@@ -877,8 +877,37 @@ fn a_clash_is_still_reported_when_the_push_that_carried_it_did_not_land() {
     assert_eq!(st.status, Status::Conflict);
     assert!(st.conflicts.iter().any(|c| c.field == "theme"));
     assert_eq!(st.areas.unwrap()[Area::Settings as usize].issues.len(), 1);
+    // Rounds go by, one with a change of its own: still said, once.
     b.mgr.sync_now();
-    assert_eq!(b.status(), Status::Synced, "said once");
+    b.set_font(22);
+    b.mgr.sync_now();
+    let st = b.mgr.state();
+    assert_eq!((st.status, st.conflicts.len()), (Status::Conflict, 1));
+    assert_eq!(st.areas.unwrap()[Area::Settings as usize].issues.len(), 1);
+    b.mgr.conflicts_seen();
+    assert_eq!(b.status(), Status::Conflict, "the reasons stay while the user reads them");
+    b.mgr.sync_now();
+    assert_eq!(b.status(), Status::Synced);
+}
+
+/// A device without the vault needs the server for it: with no answer the secret may be right, so
+/// the unlock names the reason; also where a reset elsewhere left the device locked. A device
+/// that holds the vault checks the secret itself.
+#[test]
+fn an_unlock_says_whether_the_server_could_be_asked() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    setup(&a, PASS);
+    let b = device(&s, &c, "ocean");
+    s.answer_get(|| SyncGet::Network);
+    let unlock = |d: &Device, pass| d.mgr.try_unlock(pass, Secret::Passphrase);
+    assert_eq!(unlock(&b, PASS), Err(UnlockError::Unreachable));
+    let restarted = a.reboot(ACCOUNT);
+    let wrong = restarted.try_unlock("not-the-pass", Secret::Passphrase);
+    assert_eq!(wrong, Err(UnlockError::Refused));
+    *s.get_override.lock().unwrap() = None;
+    assert_eq!(unlock(&b, "not-the-pass"), Err(UnlockError::Refused));
+    assert_eq!(unlock(&b, PASS), Ok(()));
 }
 
 #[test]

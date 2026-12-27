@@ -609,6 +609,39 @@ pub fn row_of(id: &str) -> &'static Row {
     ROWS.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no Settings row {id}"))
 }
 
+/// The settings by their name in the config, each with the row that shows it.
+const SETTING_ROWS: [(&str, &str); 19] = [
+    ("fontSize", "set-font-size"),
+    ("zoomScope", "set-zoom"),
+    ("fullscreenWheel", "set-wheel"),
+    ("autoCopyPaste", "set-autocopy"),
+    ("warnMultilinePaste", "set-warn-multiline"),
+    ("startCommand", "set-startcmd"),
+    ("frameSize", "set-framesize"),
+    (crate::cat::KEY, "set-cat"),
+    (crate::motion::MODE_KEY, "set-motion"),
+    (crate::motion::SPEED_KEY, "set-motion"),
+    ("chordHints", "set-chord-hints"),
+    ("defaultAgent", "set-default-agent"),
+    ("agentTools", "set-agent-tools"),
+    (crate::sound::KEY, "set-sounds"),
+    ("resumeAgentSessions", "set-resume-sessions"),
+    ("restorePortForwards", "set-pf-restore"),
+    ("discordPresence", "set-discord-presence"),
+    ("discordShowWorkspace", "set-discord-workspace"),
+    ("discordShowTokens", "set-discord-tokens"),
+];
+
+/// What Settings calls the setting `key` of the config; `None` for one no single row shows.
+pub fn setting_label(key: &str) -> Option<&'static str> {
+    match key {
+        "theme" => Some("Theme"),
+        "pulse" => Some(NEEDS_YOU),
+        "portForwards" => Some(FORWARDS),
+        _ => SETTING_ROWS.iter().find(|(k, _)| *k == key).map(|(_, row)| row_of(row).label),
+    }
+}
+
 /// Whether a word in any of `texts` begins with `query`, ignoring case: "port" is in "Port
 /// forwards" and not in "Report". Never for a blank query.
 pub fn matches(query: &str, texts: &[&str]) -> bool {
@@ -659,6 +692,15 @@ mod tests {
             assert!(ROWS[..i].iter().all(|o| o.id != r.id), "{} twice", r.id);
             assert_eq!(row_of(r.id), r);
         }
+    }
+
+    #[test]
+    fn a_setting_is_called_as_its_row() {
+        assert!(
+            SETTING_ROWS.iter().all(|(key, row)| setting_label(key) == Some(row_of(row).label))
+        );
+        assert_eq!(setting_label("fontSize"), Some("Font size"));
+        assert_eq!(setting_label("brandNewFlag"), None);
     }
 
     /// #864: Agent tools' ⓘ says what Ask and Allow do not guard, as the Allow's confirm does.

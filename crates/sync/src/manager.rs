@@ -499,9 +499,9 @@ struct Inner {
     bound: Option<String>,
     state: SyncState,
     last_focus_sync_at: Option<u64>,
-    /// The clashes of a round whose push has not landed: the base moved past them, so the next
-    /// merge sees none, and they are still said.
-    unreported: Vec<Conflict>,
+    /// The clashes the user has not looked at yet ([`SyncManager::conflicts_seen`]): the base
+    /// moved past them, so the next merge sees none, and every round's state still says them.
+    unseen: Vec<Conflict>,
     /// What the last memory round said, carried into every state.
     memory: Option<MemoryState>,
     /// The memory folders the last memory round synced, each as it was when that round read it
@@ -527,7 +527,7 @@ impl Inner {
         self.last_rev = 0;
         self.device_wrap = None;
         self.bound = None;
-        self.unreported.clear();
+        self.unseen.clear();
         self.memory = None;
         self.notes_seen.clear();
         self.theme_failed.clear();
@@ -776,7 +776,7 @@ impl SyncManager {
                 bound: None,
                 state: SyncState::of(Status::Off),
                 last_focus_sync_at: None,
-                unreported: Vec::new(),
+                unseen: Vec::new(),
                 memory: None,
                 notes_seen: Vec::new(),
                 theme_failed: Failed::new(),
@@ -1616,6 +1616,11 @@ impl SyncManager {
         self.sync_now();
     }
 
+    /// The user looked at the clashes the state says: the next round's says them no more.
+    pub fn conflicts_seen(&self) {
+        self.lock().unseen.clear();
+    }
+
     /// The Sync now / Try again button: a round, or, where a failed unlock left a state with no
     /// key behind it (offline, a payload it cannot read), back to where Unlock is on offer: no
     /// round ever ends those. Only the button does this: a focus or a save must not take away
@@ -1757,16 +1762,17 @@ impl SyncManager {
         if off.contains(&Area::ClaudeAccounts) && !off.contains(&Area::ClaudeSessions) {
             held_off.push(Area::ClaudeSessions);
         }
+        let unseen = self.lock_if(vmk_gen_at).map(|i| i.unseen.clone()).unwrap_or_default();
         let Some(remote) = remote else {
             // The live config, not a stale base: the server may have lost what we pushed before.
             // An area kept off goes up as the vault last had it here.
             let last = open_payload(&envelope, vmk).ok().filter(payload::validate);
             let mine = payload::hold_off(&mine, last.as_ref().unwrap_or(&mine), &held_off);
-            let (mut areas, unavailable) = self.area_facts(&mine, &mine, &[]);
+            let (mut areas, unavailable) = self.area_facts(&mine, &mine, &unseen);
             kept_here(&mut areas, read.as_ref());
             let round = Round {
                 merged: mine,
-                conflicts: Vec::new(),
+                conflicts: unseen,
                 areas,
                 unavailable,
                 off,
@@ -1794,8 +1800,7 @@ impl SyncManager {
         }
         .ok_or(Internal)?;
         let mut conflicts = merged.conflicts;
-        let unreported = self.lock_if(vmk_gen_at).map(|i| i.unreported.clone()).unwrap_or_default();
-        for clash in unreported {
+        for clash in unseen {
             if !conflicts.contains(&clash) {
                 conflicts.push(clash);
             }
@@ -1894,7 +1899,7 @@ impl SyncManager {
             let next = round.base(remote, inner.base.as_ref());
             inner.base = Some(next);
             inner.last_rev = rev;
-            inner.unreported = round.conflicts.clone();
+            inner.unseen = round.conflicts.clone();
         }
         self.push(envelope, rev, round, vmk_gen_at, vmk, no_keystore)
     }
@@ -1957,7 +1962,6 @@ impl SyncManager {
     /// The state of a completed round, which is also where a config reset counts as reconciled:
     /// only here is the round's result on the server and our base.
     fn emit_synced(&self, inner: &mut Inner, round: Round, no_keystore: bool) {
-        inner.unreported.clear();
         if let Some(r) = &self.deps.config_reset {
             r.reconciled(inner.bound.as_deref().unwrap_or_default());
         }
