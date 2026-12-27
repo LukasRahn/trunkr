@@ -139,6 +139,9 @@ RequestExecutionLevel user
 Var admin
 !define UAC_IsAdmin '"$admin" == "1"'
 ${DEFINES.replace(KEY, key)}
+Var updated
+!undef isUpdated
+!define isUpdated '"$updated" == "1"'
 !include "${join(here, 'build', 'installer.nsh')}"
 !insertmacro strangerInFolder
 Var installMode
@@ -151,11 +154,13 @@ Var hasPerMachineInstallation
 Function .onInit
   SetRegView 64
   ReadEnvStr $admin ADMIN
+  ReadEnvStr $updated UPDATED
   ReadEnvStr $hasPerUserInstallation PER_USER
   ReadEnvStr $hasPerMachineInstallation PER_MACHINE
   StrCpy $installMode "CurrentUser"
   StrCpy $INSTDIR "${dir}\\for me"
   !insertmacro followOlderAppsMode
+  !insertmacro updateThisUsersApp
   !insertmacro checkSilentFolder
   FileOpen $0 "${dir}\\mode" w
   FileWrite $0 "$installMode $hasPerMachineInstallation"
@@ -272,24 +277,29 @@ test('an older install is removed by its own uninstaller, and no data with it', 
   }
 })
 
-test('the app is found open by its short path too, and a setup never finds itself', { skip: missing }, async () => {
+test('the app is found open whichever way its folder is spelled, and neither a setup nor an uninstaller is', { skip: missing }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'trunkr-running-'))
   const short = (path) => spawnSync('cmd', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim()
   const found = (folder) => spawnSync(join(dir, 'Trunkr.exe'), ['/S', `/D=${folder}`], { windowsVerbatimArguments: true, timeout: 60_000 }).status
   let open
   try {
     const app = join(dir, 'a longer name')
+    const link = join(dir, 'link')
     mkdirSync(app)
+    symlinkSync(app, link, 'junction')
     mkdirSync(join(dir, 'old'))
     compile(dir, 'running', RUNNING(dir))
     assert.equal(found(dir), 0)
     assert.equal(found(app), 0)
     compile(dir, 'open', OPEN(dir))
     copyFileSync(join(dir, 'old', OLDER_EXE), join(app, 'Trunkr.exe'))
-    for (const program of [join(app, 'Trunkr.exe'), join(short(app), 'Trunkr.exe')]) {
+    // Windows starts an uninstaller where it is installed, and it goes on from a copy of itself.
+    copyFileSync(join(dir, 'old', OLDER_EXE), join(app, 'Uninstall Trunkr.exe'))
+    const programs = [app, short(app), link].map((folder) => [join(folder, 'Trunkr.exe'), 1])
+    for (const [program, count] of [...programs, [join(app, 'Uninstall Trunkr.exe'), 0]]) {
       open = spawn(program, { stdio: 'ignore' })
       await once(open, 'spawn')
-      for (const folder of [app, short(app), app.toUpperCase()]) assert.equal(found(folder), 1, `${program} from ${folder}`)
+      for (const folder of [app, short(app), link, app.toUpperCase()]) assert.equal(found(folder), count, `${program} from ${folder}`)
       open.kill()
       await once(open, 'exit')
     }
@@ -359,9 +369,9 @@ const forAll = (() => {
 
 test('an older install for all users is followed by one for all users', { skip: missing || !forAll }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'trunkr-takeover-'))
-  const mode = (args, PER_USER, PER_MACHINE, ADMIN = '0') => {
+  const mode = (args, PER_USER, PER_MACHINE, ADMIN = '0', UPDATED = '0') => {
     rmSync(join(dir, 'mode'), { force: true })
-    const { status } = spawnSync(join(dir, 'mode.exe'), args, { env: { ...process.env, PER_USER, PER_MACHINE, ADMIN }, timeout: 60_000 })
+    const { status } = spawnSync(join(dir, 'mode.exe'), args, { env: { ...process.env, PER_USER, PER_MACHINE, ADMIN, UPDATED }, timeout: 60_000 })
     return existsSync(join(dir, 'mode')) ? readFileSync(join(dir, 'mode'), 'utf8') : status
   }
   try {
@@ -375,6 +385,10 @@ test('an older install for all users is followed by one for all users', { skip: 
     compile(dir, 'mode', MODE(dir, `${KEY}-none`))
     assert.equal(mode(['/S'], '0', '0'), 'CurrentUser 0')
     assert.equal(mode([], '0', '0'), 'CurrentUser 0')
+    // Installed for this user and for all users too: an update goes into this user's. One for all users
+    // alone is updated for all.
+    assert.equal(mode(['/S'], '1', '1', '0', '1'), 'CurrentUser 0')
+    assert.equal(mode(['/S'], '0', '1', '0', '1'), 'CurrentUser 1')
 
     // A silent one goes into no folder that holds something else: this user's, or the one for all
     // users once it has the rights for that. The one that only asks for them looks at neither.

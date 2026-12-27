@@ -72,16 +72,17 @@
 ; ---- the app that runs from $INSTDIR
 
 ; Counts the programs of ours that run from $INSTDIR into $R0, and ends them where the stack says "end".
-; Not the setup or the uninstaller that asks: neither has one of the names, and this process is left out
-; under any. Windows says from which file a program runs. No PowerShell: that one needs seconds for each
-; look, may be forbidden, and runs what an ordinary program can have put into the user's profile, here
-; with an administrator's rights. $0 to $9 are free, as electron-builder's own look uses them.
+; Not the setup or the uninstaller that asks: this process is left out, and any uninstaller, as Windows
+; starts the one in the folder, which goes on from a copy of itself and is still about to end. Windows
+; says from which file a program runs. No PowerShell: that one needs seconds for each look, may be
+; forbidden, and runs what an ordinary program can have put into the user's profile, here with an
+; administrator's rights. $0 to $9 are free, as electron-builder's own look uses them.
 !macro ownPrograms UN
   Function ${UN}ownPrograms
     Pop $R1
     StrCpy $R0 0
     StrCpy $9 $INSTDIR
-    !insertmacro longPath $9
+    !insertmacro realPath $9
     StrCpy $9 "$9\"
     StrLen $8 $9
     System::Call 'kernel32::GetCurrentProcessId() i .r0'
@@ -93,14 +94,16 @@
     System::Call 'kernel32::Process32FirstW(p r2, p r1) i .r3'
     ${DoWhile} $3 <> 0
       System::Call '*$1(i, i, i .r4, i, i, i, i, i, i, &w260 .R4)'
-      !insertmacro eachOwnFile isOwnFile
+      ${If} $R4 != "${UNINSTALL_FILENAME}"
+        !insertmacro eachOwnFile isOwnFile
+      ${EndIf}
       ${If} $R4 == ""
       ${AndIf} $4 <> $0
         ; PROCESS_QUERY_LIMITED_INFORMATION. The id stays this program's as long as it is open.
         System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r4) p .r5'
         StrCpy $6 ""
         System::Call 'kernel32::QueryFullProcessImageNameW(p r5, i 0, w .r6, *i ${NSIS_MAX_STRLEN})'
-        !insertmacro longPath $6
+        !insertmacro realPath $6
         StrCpy $7 $6 $8
         ; By the letters alone: compared as words, "ss" is the same as a sharp s.
         System::Call 'kernel32::CompareStringOrdinal(w r7, i -1, w r9, i -1, i 1) i .r7'
@@ -126,13 +129,17 @@
   FunctionEnd
 !macroend
 
-; PATH without the short names Windows can have for a folder ("PROGRA~1"); as it is where there is no
-; such file.
-!macro longPath PATH
+; PATH as the file system itself has it: a folder can be a link to one on another drive, or be written with
+; its short names ("PROGRA~1"). As it is where there is no such file.
+!macro realPath PATH
   StrCpy $R5 ${PATH}
-  System::Call 'kernel32::GetLongPathNameW(w R5, w .R5, i ${NSIS_MAX_STRLEN}) i .R6'
-  ${If} $R6 <> 0
-    StrCpy ${PATH} $R5
+  ; To read nothing, whoever else has it open (7). OPEN_EXISTING, and FILE_FLAG_BACKUP_SEMANTICS for a folder.
+  System::Call 'kernel32::CreateFileW(w R5, i 0, i 7, p 0, i 3, i 0x2000000, p 0) p .R6'
+  System::Call 'kernel32::GetFinalPathNameByHandleW(p R6, w .R5, i ${NSIS_MAX_STRLEN}, i 0) i .r7'
+  System::Call 'kernel32::CloseHandle(p R6)'
+  ${If} $7 <> 0
+    ; `\\?\C:\...`
+    StrCpy ${PATH} $R5 "" 4
   ${EndIf}
 !macroend
 
@@ -188,7 +195,9 @@
   ${AndIfNot} ${FileExists} "$INSTDIR\${NAME}\*.*"
     ClearErrors
     Rename "$INSTDIR\${NAME}" "$PLUGINSDIR\old-install\${NAME}"
+    ; To another drive Windows copies it, and says it is done where a program still runs from this one.
     ${If} ${Errors}
+    ${OrIf} ${FileExists} "$INSTDIR\${NAME}"
       StrCpy $R0 "${NAME}"
       ; This program may run from there itself: where a policy forbids programs in the temporary
       ; folder, an update starts it in place.
@@ -227,6 +236,12 @@
   SetOutPath $TEMP
   !insertmacro eachOwnFile deleteOwnFile
   RMDir "$INSTDIR\resources"
-  RMDir "$INSTDIR"
+  ; A folder that is a link to another one is the user's: without it, the next version goes somewhere else.
+  StrCpy $R0 $INSTDIR
+  System::Call 'kernel32::GetFileAttributesW(w R0) i .R0'
+  IntOp $R0 $R0 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+  ${If} $R0 = 0
+    RMDir "$INSTDIR"
+  ${EndIf}
   ClearErrors
 !macroend

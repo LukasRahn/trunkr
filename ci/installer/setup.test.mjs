@@ -10,9 +10,11 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, parse } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { compile, missing } from './nsis.mjs'
@@ -282,4 +284,56 @@ test('an uninstaller started in place, and a file in use', { skip: missing }, as
   assert.deepEqual(listed(app), installed('0.0.2'))
   await uninstall()
   assert.ok(!existsSync(app))
+})
+
+test('an install folder that is a link to another one', { skip: missing }, async () => {
+  clean()
+  const real = join(dir, 'moved')
+  mkdirSync(real)
+  symlinkSync(real, app, 'junction')
+  try {
+    assert.equal(setup('0.0.1', app), 0)
+    writeFileSync(join(real, 'notes.txt'), 'mine')
+    let ours = await open(join(app, `${NAME}.exe`))
+    assert.equal(setup('0.0.2', app), 0)
+    assert.deepEqual(await stillRun([ours]), [false])
+    assert.deepEqual(listed(real), [...installed('0.0.2'), 'notes.txt'].sort())
+    ours = await open(join(app, `${NAME}.exe`))
+    await uninstall()
+    assert.deepEqual(await stillRun([ours]), [false])
+    assert.deepEqual(listed(real), ['notes.txt'])
+    assert.ok(lstatSync(app).isSymbolicLink(), 'the link is gone')
+  } finally {
+    rmSync(app, { recursive: true, force: true })
+  }
+})
+
+// Moved to another drive, a file is copied, and Windows calls that done where a program still runs from
+// the first one.
+const away = join(here, '..', '..', 'target')
+const twoDrives = parse(away).root.toLowerCase() !== parse(tmpdir()).root.toLowerCase()
+test('a file in use on another drive than the temporary folder\'s', { skip: missing || !twoDrives }, async () => {
+  mkdirSync(away, { recursive: true })
+  const home = app
+  const folder = mkdtempSync(join(away, 'trunkr-setup-'))
+  app = join(folder, NAME)
+  let uses
+  try {
+    assert.equal(setup('0.0.1', app), 0)
+    const library = join(app, 'conpty.dll')
+    copyFileSync(join(process.env.SystemRoot, 'System32', 'version.dll'), library)
+    const load = "$k = Add-Type -PassThru -Namespace T -Name K -MemberDefinition '[DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string file);'; if ($k::LoadLibraryW($env:LOADED) -ne 0) { 'open' }; Start-Sleep 60"
+    uses = spawn('powershell', ['-NoProfile', '-Command', load], { env: { ...process.env, LOADED: library }, stdio: ['ignore', 'pipe', 'inherit'] })
+    assert.match(String((await once(uses.stdout, 'data'))[0]), /open/)
+    assert.notEqual(run(join(app, UNINSTALLER), [...OLD, `_?=${app}`]), 0)
+    assert.deepEqual(listed(app), installed('0.0.1'), 'all of it is there again')
+    uses.kill()
+    await once(uses, 'exit')
+    assert.equal(run(join(app, UNINSTALLER), [...OLD, `_?=${app}`]), 0)
+    assert.deepEqual(listed(app), [UNINSTALLER])
+  } finally {
+    uses?.kill()
+    app = home
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10 })
+  }
 })
