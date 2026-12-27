@@ -1,9 +1,9 @@
-; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customHeader
-; once its own macros are there, customInit
-; into the installer's .onInit (after initMultiUser), customInstall at the end of the install
-; section (after files, registry and shortcuts, right before the app is started),
-; customPageAfterChangeDir before the page that installs, the customUnInstallCheck* hooks into
-; handleUninstallResult, and customUnInstall into the uninstall section, before the files are removed.
+; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customHeader once
+; its own macros are there, customInit into the installer's .onInit (after initMultiUser),
+; customPageAfterChangeDir before the page that installs, customCheckAppRunning at the start of the
+; install and of the uninstall, the customUnInstallCheck* hooks into handleUninstallResult,
+; customInstall at the end of the install section (after files, registry and shortcuts, right before the
+; app is started), and customUnInstall and then customRemoveFiles into the uninstall section.
 
 ; #1043 - a banner while an UPDATE installs silently.
 ;
@@ -32,15 +32,26 @@
 ; that just closed.
 !define UPDATE_BANNER_TEXT "Updating Trunkr..."
 
-; By a file of its own: a macro cannot define another one. makensis reads this macro on while the file
-; takes one away, which only works as this one was there first: with electron-builder it is.
-!define APP_RUNNING_NSH "${__FILEDIR__}\app-running.nsh"
+!include "${__FILEDIR__}\folder.nsh"
+
 !macro customHeader
-  !include "${APP_RUNNING_NSH}"
+  !ifdef BUILD_UNINSTALLER
+    !insertmacro ownPrograms "un."
+  !else
+    !insertmacro ownPrograms ""
+    !insertmacro strangerInFolder
+  !endif
+!macroend
+
+; Whether the app is open: in the installer before the last version is removed, in the uninstaller
+; before anything else.
+!macro customCheckAppRunning
+  !insertmacro endOwnPrograms
 !macroend
 
 !macro customInit
   !insertmacro followOlderAppsMode
+  !insertmacro checkSilentFolder
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
   ${AndIfNot} ${UAC_IsInnerInstance}
@@ -80,7 +91,7 @@
 
 ; The one box a silent update can still show. handleUninstallResult (app-builder-lib's
 ; templates/nsis/include/installUtil.nsh) raises `MessageBox MB_OK "$(uninstallFailed): $R0"` with
-; NO /SD when the old version's uninstaller keeps failing (e.g. un.atomicRMDir cannot move a busy
+; NO /SD when the old version's uninstaller keeps failing (e.g. customRemoveFiles cannot move a busy
 ; file), so it appears even under /S - NOT topmost, i.e. underneath our topmost banner - and the
 ; installer then waits on it forever, with "Updating Trunkr..." on screen for good. The only hook
 ; is customUnInstallCheck / customUnInstallCheckCurrentUser, and defining one REPLACES the default
@@ -199,17 +210,56 @@
   ${EndIf}
 !macroend
 
-!macro customPageAfterChangeDir
-  Page custom waitForOlderAppPage
+; Not into a folder that holds something else (strangerInFolder).
+!define OTHER_FILES "$INSTDIR has other files in it. Choose another folder."
 
-  Function waitForOlderAppPage
+; Asked right before the page that installs.
+!macro customPageAfterChangeDir
+  Page custom beforeInstallPage
+
+  Function beforeInstallPage
+    ; The folder as the install takes it, with the app's name added.
+    Call instFilesPre
+    Call strangerInFolder
+    ${If} $R1 != ""
+      MessageBox MB_OK|MB_ICONEXCLAMATION "${OTHER_FILES}" /SD IDOK
+      ; Back to the page that chooses it.
+      SendMessage $HWNDPARENT 0x408 -1 0
+      Abort
+    ${EndIf}
     !insertmacro waitForOlderApp SHELL_CONTEXT
     ${If} $installMode == "all"
       !insertmacro waitForOlderApp HKCU
     ${EndIf}
-    ; Only the question, no page.
+    ; Only the questions, no page.
     Abort
   FunctionEnd
+!macroend
+
+; A silent setup has no pages, and takes the folder of the last install, the default one, or the command
+; line's as it is.
+!macro checkSilentFolder
+  ${If} ${Silent}
+    ; For all users: the one that asks for the rights installs nothing, and the one that has them turns
+    ; to the folder for all users only in its section (installer.nsi).
+    ${If} $hasPerMachineInstallation == "1"
+    ${AndIf} ${UAC_IsAdmin}
+      !insertmacro setInstallModePerAllUsers
+    ${EndIf}
+    StrCpy $R1 ""
+    ${If} $hasPerMachineInstallation != "1"
+    ${OrIf} ${UAC_IsAdmin}
+      Call strangerInFolder
+    ${EndIf}
+    ${If} $R1 != ""
+      ; An update says why it does not go in; a script reads the exit code.
+      ${If} ${isUpdated}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "${OTHER_FILES}"
+      ${EndIf}
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 !macro uninstallOlderApp ROOT
