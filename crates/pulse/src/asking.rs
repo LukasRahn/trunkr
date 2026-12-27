@@ -145,8 +145,11 @@ impl Asking {
     /// Claude Code says `status` of itself while the pane shows `current`: what that makes of a
     /// question, or `None`.
     pub fn says(&mut self, status: &PulseInfo, current: Option<&PulseInfo>) -> Option<PulseInfo> {
-        // Taken back, it says nothing.
+        // Taken back, it says nothing: it quits, and asks nothing any more.
         let status = (status.key != Some(Key::Idle)).then_some(status.status);
+        if status.is_none() {
+            self.held = None;
+        }
         let was = std::mem::replace(&mut self.said, status);
         if self.said == was {
             return None;
@@ -402,6 +405,19 @@ mod tests {
             assert_eq!((pane.state(), pane.asked), (WORKING, 0));
             assert!(!pane.asking.holds(), "it is looked at for good");
         }
+    }
+
+    /// One that quits a moment after another hook allowed a tool leaves the shell's screen, which has
+    /// no field to write in either: that is no question.
+    #[test]
+    fn one_that_quit_asks_nothing_any_more() {
+        let mut pane = pane(true);
+        pane.hears(APPROVE);
+        pane.says("clear");
+        pane.draws(true);
+        pane.passes(HOLD);
+        assert_eq!((pane.state(), pane.asked), (WORKING, 0));
+        assert!(!pane.asking.holds());
     }
 
     /// Where neither Claude Code nor the screen says so, its second word is what it was: enough.
