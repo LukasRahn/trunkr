@@ -57,6 +57,31 @@ pub fn encode(key: &Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Shift+Enter alone in an agent's prompt: what that agent takes for a line break in any terminal,
+/// where Enter would send the half-written message. `agent` runs in the pane, by its id in
+/// [`crate::agents`]; `composer`: Claude Code's prompt is on screen, whoever says that it runs.
+/// `None`: the key is what it always is, as in a shell, in a question of Claude Code's and in an
+/// agent this was not tried with.
+pub fn line_break(
+    key: &Key<'_>,
+    agent: Option<&str>,
+    composer: impl FnOnce() -> bool,
+) -> Option<Vec<u8>> {
+    let alone = key.shift && !key.ctrl && !key.alt && !key.platform;
+    if !alone || !key.name.eq_ignore_ascii_case("enter") {
+        return None;
+    }
+    let bytes: &[u8] = match agent {
+        // Alt+Enter: Windows hands Codex a Ctrl+J as Ctrl+Enter, which it ignores.
+        Some("codex") => b"\x1b\r",
+        // Ctrl+J.
+        Some("opencode") => b"\n",
+        _ if composer() => b"\n",
+        _ => return None,
+    };
+    Some(bytes.to_vec())
+}
+
 /// Whether `key` only types its text: the shell would get exactly what the layout types. Such a
 /// key is left to the system's text input, which composes dead keys (`^` then `e` is `ê`) and
 /// runs the IME; its text then arrives as typed text, not as this key.
@@ -168,7 +193,7 @@ fn control_byte(name: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Key, alt_arrow, encode, scrollback_page, types_text};
+    use super::{Key, alt_arrow, encode, line_break, scrollback_page, types_text};
 
     fn key<'a>(name: &'a str, typed: Option<&'a str>) -> Key<'a> {
         Key {
@@ -203,6 +228,38 @@ mod tests {
         assert_eq!(bytes(key("escape", None)), Some(b"\x1b".to_vec()));
         assert_eq!(bytes(key("backspace", None)), Some(b"\x7f".to_vec()));
         assert_eq!(bytes(Key { ctrl: true, ..key("backspace", None) }), Some(b"\x08".to_vec()));
+    }
+
+    /// Shift+Enter in an agent's prompt breaks the line; every other key, and the same key in a
+    /// shell, a question of Claude Code's or an unknown agent, stays what it is.
+    #[test]
+    fn shift_enter_breaks_the_line_in_an_agents_prompt() {
+        let shift_enter = || Key { shift: true, ..key("enter", Some("\n")) };
+        let taken = |key: Key<'_>, agent, composer| line_break(&key, agent, || composer);
+        for (agent, composer, breaks) in [
+            (Some("claude"), true, Some(&b"\n"[..])),
+            (Some("claude"), false, None),
+            // Typed into the shell: its prompt shows before it says a word.
+            (None, true, Some(b"\n")),
+            (None, false, None),
+            (Some("codex"), false, Some(b"\x1b\r")),
+            (Some("opencode"), false, Some(b"\n")),
+            (Some("gemini"), false, None),
+        ] {
+            let sent = taken(shift_enter(), agent, composer);
+            assert_eq!(sent.as_deref(), breaks, "{agent:?} {composer}");
+        }
+        for other in [
+            key("enter", Some("\n")),
+            Key { ctrl: true, ..shift_enter() },
+            Key { alt: true, ..shift_enter() },
+            Key { platform: true, ..shift_enter() },
+            Key { shift: true, ..key("tab", None) },
+        ] {
+            assert_eq!(taken(other, Some("codex"), true), None);
+        }
+        // The Enter it is everywhere else.
+        assert_eq!(bytes(shift_enter()), Some(b"\r".to_vec()));
     }
 
     #[test]

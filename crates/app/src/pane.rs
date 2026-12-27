@@ -16,7 +16,7 @@ use gpui::{
     TextAlign, TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
     actions, canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
 };
-use trunkr_core::agents::TitleRule;
+use trunkr_core::agents::{AgentDef, StateFrom, of_line};
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
@@ -507,6 +507,11 @@ const COMMAND_KEEP: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const PROMPT_LAG: Duration = Duration::from_millis(100);
 
+/// Whether who said `info` is still there: neither its session nor the shell ended with it.
+fn speaks(info: &PulseInfo) -> bool {
+    info.status != Status::Exited && info.key != Some(Key::Idle)
+}
+
 /// [`TerminalView::look_command`]'s state.
 #[derive(Default)]
 struct CommandLook {
@@ -704,8 +709,8 @@ pub struct TerminalView {
     pulse: Option<PulseInfo>,
     /// The title the program set, as last read for its status.
     title: Option<String>,
-    /// What the title's first character says of the agent this pane was started with.
-    title_rule: Option<&'static TitleRule>,
+    /// The agent this pane was started with, until it ended.
+    by_line: Option<&'static AgentDef>,
     /// The program in here is Codex: its title spun as Codex's does ([`Self::is_codex`]).
     codex: bool,
     /// A look is under way whether a program's working or blocked status still has its program.
@@ -917,7 +922,7 @@ impl TerminalView {
             scroll_rest: 0.0,
             pulse: None,
             title: None,
-            title_rule: None,
+            by_line: None,
             codex: false,
             program_watch: false,
             cwd_look: CwdLook::default(),
@@ -1130,8 +1135,7 @@ impl TerminalView {
     /// the first, which waits for nothing; that none runs any more at once. Nothing to
     /// look for while an agent speaks: the pane goes by that one.
     fn look_command(&mut self, cx: &mut Context<Self>) {
-        let agent = |info: &PulseInfo| info.status != Status::Exited && info.key != Some(Key::Idle);
-        if !self.command_look.on || self.pulse.as_ref().is_some_and(agent) {
+        if !self.command_look.on || self.pulse.as_ref().is_some_and(speaks) {
             return;
         }
         if self.command_look.running {
@@ -1565,9 +1569,24 @@ impl TerminalView {
         .detach();
     }
 
-    /// The pane was started with an agent whose title says what `rule` tells of it.
-    pub fn read_title_by(&mut self, rule: Option<&'static TitleRule>) {
-        self.title_rule = rule;
+    /// The pane's start command started `agent`.
+    pub fn started_with(&mut self, agent: Option<&'static AgentDef>) {
+        self.by_line = agent;
+    }
+
+    /// The agent that runs in here, by its id in the catalog: the one that reports, else Codex by
+    /// its title, else the one the pane was started with, else what the user typed to start one.
+    fn agent(&self) -> Option<&'static str> {
+        let reports = self.pulse.as_ref().filter(|info| info.agent != Agent::Program);
+        if let Some(info) = reports.filter(|info| speaks(info)) {
+            return Some(info.agent.name());
+        }
+        if self.codex {
+            return Some(Agent::Codex.name());
+        }
+        // One that said its session ended was the start command's.
+        let by_line = self.by_line.filter(|_| reports.is_none());
+        by_line.or_else(|| of_line(self.command.as_deref()?)).map(|def| def.id)
     }
 
     /// The status from the title the program set, when that changed (`trunkr_pulse::title`):
@@ -1592,7 +1611,11 @@ impl TerminalView {
         }
         let spins = title.as_deref().is_some_and(spinner_title);
         // Codex, typed into the pane later, is none of them.
-        let rule = self.title_rule.filter(|_| !spins && !self.codex);
+        let by_line = self.by_line.filter(|_| !spins && !self.codex);
+        let rule = by_line.and_then(|def| match &def.state {
+            StateFrom::Title(rule) => Some(rule),
+            _ => None,
+        });
         let pulse = self.pulse.as_ref();
         if let Some(info) = rule.and_then(|rule| rule_status(rule, title.as_deref(), pulse)) {
             self.title = title;
@@ -1645,7 +1668,7 @@ impl TerminalView {
     /// The agent here ended and the shell is back: neither the title nor a status names it any more.
     /// What it finished stays to be seen, as a program's does.
     pub fn agent_ended(&mut self, cx: &mut Context<Self>) {
-        self.title_rule = None;
+        self.by_line = None;
         self.codex = false;
         match self.pulse.as_mut() {
             Some(info) if info.status == Status::Done => {
@@ -1787,7 +1810,10 @@ impl TerminalView {
         if !held && input::types_text(&key, self.terminal.app_cursor()) {
             return;
         }
-        if let Some(bytes) = input::encode(&key, self.terminal.app_cursor()) {
+        // In an agent's prompt Shift+Enter breaks the line instead of sending it half-written.
+        let line_break = input::line_break(&key, self.agent(), || self.shows_claude_composer());
+        let bytes = line_break.or_else(|| input::encode(&key, self.terminal.app_cursor()));
+        if let Some(bytes) = bytes {
             // The screen says whether it answers a dialog, not Pulse: its word of a permission
             // prompt comes seconds late and stays until the allowed tool ends (#778).
             let prompted = bytes == b"\r" && self.shows_claude_composer();
@@ -3603,6 +3629,73 @@ mod window_tests {
         assert_eq!(paste_and_count(cx), 0, "asked inside bracketed paste");
         cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?2004l"));
         assert_eq!(paste_and_count(cx), 1, "did not ask outside bracketed paste");
+    }
+
+    /// Shift+Enter breaks the line in the prompt of Claude Code, Codex and OpenCode, however they
+    /// were started, and sends nothing: Enter alone does. A shell, and a question of Claude Code's,
+    /// get the Enter they always got.
+    #[gpui::test]
+    fn shift_enter_breaks_the_line_in_an_agents_prompt(cx: &mut TestAppContext) {
+        use trunkr_core::agents::find;
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|window, cx| window.focus(&pane.read(cx).focus.clone(), cx));
+        draw(cx);
+        let prompts = Rc::new(Cell::new(0));
+        let count = prompts.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::Prompted) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            (cx.update(|_, cx| pane.read(cx).take_sent()), prompts.take())
+        };
+        let info = |agent, key| {
+            let status = if key == Key::Idle { Status::Idle } else { Status::Working };
+            PulseInfo { agent, status, key: Some(key), ..PulseInfo::default() }
+        };
+        let (enter, line_break) = (("\r".to_owned(), 0), ("\n".to_owned(), 0));
+        assert_eq!(press("shift-enter", cx), enter, "a shell");
+
+        // Claude Code, by its prompt on the screen.
+        let rule = "\u{2500}".repeat(80);
+        let screen = |rows: &[&str], cx: &mut VisualTestContext| {
+            let text = format!("\x1b[2J\x1b[H{}", rows.join("\r\n"));
+            cx.update(|_, cx| pane.read(cx).terminal.feed_output(text.as_bytes()));
+        };
+        screen(&[&rule, "\u{276f} half a sentence", &rule, "  ? for shortcuts"], cx);
+        assert_eq!(press("shift-enter", cx), line_break);
+        assert_eq!(press("enter", cx), ("\r".to_owned(), 1), "Enter sends the message");
+        cx.update(|_, cx| {
+            pane.update(cx, |p, cx| p.set_status(info(Agent::Claude, Key::Tool), cx))
+        });
+        screen(&[&rule, " Do you want to proceed?", " \u{276f} 1. Yes", "   2. No"], cx);
+        assert_eq!(press("shift-enter", cx), enter, "a question of its");
+        screen(&[], cx);
+
+        // Codex and OpenCode, while they run: by the start command, by what was typed, by their word.
+        let mut set = |change: &dyn Fn(&mut TerminalView, &mut Context<TerminalView>)| {
+            cx.update(|_, cx| pane.update(cx, |p, cx| change(p, cx)));
+            press("shift-enter", cx)
+        };
+        assert_eq!(set(&|p, cx| p.set_status(info(Agent::Claude, Key::Idle), cx)), enter);
+        for (id, bytes) in [("codex", "\x1b\r"), ("opencode", "\n")] {
+            let line_break = (bytes.to_owned(), 0);
+            assert_eq!(set(&|p, _| p.pulse = None), enter);
+            assert_eq!(set(&|p, _| p.started_with(find(id))), line_break, "{id}");
+            assert_eq!(set(&|p, cx| p.agent_ended(cx)), enter, "{id} ended");
+            assert_eq!(set(&|p, _| p.command = Some(id.into())), line_break, "{id} by hand");
+            assert_eq!(set(&|p, _| p.command = None), enter, "{id} ended");
+        }
+        let open_code = info(Agent::OpenCode, Key::Ready);
+        assert_eq!(set(&|p, cx| p.set_status(open_code.clone(), cx)), line_break);
+        assert_eq!(set(&|p, cx| p.set_status(info(Agent::OpenCode, Key::Idle), cx)), enter);
+        // One it was not tried with keeps its Enter.
+        assert_eq!(set(&|p, _| p.started_with(find("gemini"))), enter);
     }
 
     /// Acceptance (#892): a multi-line paste cancelled at its question is no input of the user's:
