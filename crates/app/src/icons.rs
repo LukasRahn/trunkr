@@ -700,6 +700,38 @@ pub fn drawn_in_its_colours(provider: &str, cx: &gpui::App) -> bool {
     gpui::ImageSource::from(Arc::clone(LazyLock::force(image))).is_asset_cached(cx)
 }
 
+// Git with one button that always does the next step.
+
+/// A branch that goes back into the main one: a pull request.
+pub const GIT_PULL: &[u8] = line_icon!(
+    r#"<circle cx="6" cy="6" r="2.5"/>"#,
+    r#"<circle cx="6" cy="18" r="2.5"/>"#,
+    r#"<circle cx="18" cy="18" r="2.5"/>"#,
+    r#"<path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/>"#,
+    r#"<path d="m14.5 3.5-2.5 2.5 2.5 2.5"/>"#
+);
+/// A box with a lid: changes put aside.
+pub const GIT_ASIDE: &[u8] = line_icon!(
+    r#"<rect x="4" y="9" width="16" height="11" rx="2"/>"#,
+    r#"<path d="M8 9V6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v3"/>"#
+);
+/// More above less: what changed.
+pub const GIT_DIFF: &[u8] =
+    line_icon!(r#"<path d="M12 4v9M7.5 8.5h9"/>"#, r#"<path d="M7.5 19h9"/>"#);
+/// Two sheets, one over the other: a text to the clipboard.
+pub const GIT_COPY: &[u8] = line_icon!(
+    r#"<rect x="9" y="9" width="11" height="11" rx="2"/>"#,
+    r#"<path d="M15 5.5A1.5 1.5 0 0 0 13.5 4h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15"/>"#
+);
+/// A bin.
+pub const GIT_DELETE: &[u8] = line_icon!(
+    r#"<path d="M5 7h14M10 4h4M10 11v5M14 11v5"/>"#,
+    r#"<path d="m6.5 7 .8 11.2A2 2 0 0 0 9.3 20h5.4a2 2 0 0 0 2-1.8L17.5 7"/>"#
+);
+/// A clock: what happened before.
+pub const GIT_HISTORY: &[u8] =
+    line_icon!(r#"<circle cx="12" cy="12" r="8.5"/>"#, r#"<path d="M12 7.5V12l3 2"/>"#);
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,5 @@
-//! Changes put aside and brought back: "Stash all changes" and "Stashes" in the menu. git keeps one
-//! list for all worktrees of a repository ([`trunkr_git::stash`]).
+//! Changes put aside and brought back: "Put aside for later" and "Bring back" in the menus. git calls
+//! that a stash, and keeps one list for all worktrees of a repository ([`trunkr_git::stash`]).
 
 use gpui::{Context, WeakEntity, Window};
 use trunkr_core::clock::epoch_now_ms;
@@ -7,28 +7,62 @@ use trunkr_core::home::age;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::stash::{Back, Stash};
-use trunkr_ui::{MenuItem, mono_ms};
+use trunkr_ui::MenuItem;
 
 use super::changes::Later;
-use super::{GitPanel, Job, Shows};
+use super::next::Offer;
+use super::{GitPanel, Job, Open, Shows, with_icon};
+use crate::icons;
 use crate::workspace::{Message, git_on, say};
 
-const SHARED: &str = "Shared by all worktrees of this repository";
+const SHARED: &str = "A stash, shared by all worktrees of this repository";
 const CHANGES: &str = "This changes its files.";
 
+/// The step's name where it is said away from the tab.
+const ASIDE: &str = "Put aside";
+
 impl GitPanel {
+    /// "Put aside for later" for a menu.
+    pub(super) fn aside_item(&self, open: &Open, cx: &Context<Self>) -> MenuItem {
+        let (this, at) = (cx.weak_entity(), open.at.clone());
+        let item = MenuItem::item("Put aside for later", move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.still_at(&at, window, cx) {
+                    this.put_aside(window, cx)
+                }
+            });
+        });
+        let why_not = match open.in_the_way() {
+            None if open.is_clean() => Some("There is nothing to put aside"),
+            None if open.changes.status.oid.is_empty() => Some("No commit yet"),
+            why => why,
+        };
+        let item = with_icon(item, icons::GIT_ASIDE, cx);
+        match why_not {
+            Some(why) => item.disabled().tip(why),
+            None => item.tip("All changes, until you bring them back. git calls this a stash"),
+        }
+    }
+
     /// Puts all changes of the checkout on screen aside.
-    pub(super) fn stash_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn put_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
-        self.past_agent(&at, CHANGES, "Stash anyway", window, cx, |this, window, cx| {
+        self.past_agent(&at, CHANGES, "Put aside anyway", window, cx, |this, window, cx| {
             let Some(at) = this.may_change(window, cx) else { return };
             let Some(shown) = this.open().map(|open| open.changes.clone()) else { return };
-            let began = mono_ms();
             let work = move |git: &Git, at: &RepoAt| git.stash(at, &shown);
-            let job = Job::new(Shows::Line, "Stashing\u{2026}");
+            let on = at.clone();
+            let job = Job::new(Shows::Line, "Putting aside\u{2026}");
             this.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-                Ok(()) => this.worked("Stash", "Stashed", began, here, window, cx),
-                Err(why) => this.failed("Stash", why, here, window, cx),
+                Ok(Some(stash)) if here && this.in_panel => {
+                    let back =
+                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            this.unstash(on.clone(), stash.clone(), window, cx)
+                        };
+                    this.say_done("Put aside for later", Some(Offer::new("Bring back", back)), cx)
+                }
+                Ok(_) => this.worked(ASIDE, "Bring it back in the \u{22ef} menu", here, window, cx),
+                Err(why) => this.failed(ASIDE, why, here, window, cx),
             });
         });
     }
@@ -40,21 +74,20 @@ impl GitPanel {
         let yes = "Bring back anyway";
         self.past_agent(&at, CHANGES, yes, window, cx, |this, window, cx| {
             let Some(at) = this.may_change(window, cx) else { return };
-            let began = mono_ms();
             let work = move |git: &Git, at: &RepoAt| git.unstash(at, &stash);
             let job = Job::new(Shows::Line, "Bringing back\u{2026}");
             this.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-                Ok(Back::Done) => this.worked("Stash", "Brought back", began, here, window, cx),
+                Ok(Back::Done) => this.worked("Bring back", "Brought back", here, window, cx),
                 Ok(Back::Conflicts) => {
-                    let why = "Brought back with conflicts. The stash is kept".to_owned();
-                    this.failed("Stash", why, here, window, cx)
+                    let why = "Brought back with conflicts. What was put aside is kept".to_owned();
+                    this.failed("Bring back", why, here, window, cx)
                 }
-                Err(why) => this.failed("Stash", why, here, window, cx),
+                Err(why) => this.failed("Bring back", why, here, window, cx),
             });
         });
     }
 
-    /// Takes a stash off the list; the message has Undo.
+    /// Takes a stash off the list, with Undo.
     fn drop_stash(
         &mut self,
         at: RepoAt,
@@ -69,18 +102,28 @@ impl GitPanel {
         };
         self.run(at, Job::quiet(), window, cx, work, move |this, done, here, window, cx| {
             if let Err(why) = done {
-                return this.failed("Drop stash", why, here, window, cx);
+                return this.failed("Delete", why, here, window, cx);
+            }
+            let undo = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let stash = stash.clone();
+                let keep = Later::Do(Box::new(move |this: &mut Self, at, window, cx| {
+                    this.keep_stash(at, stash, window, cx)
+                }));
+                this.start(back.clone(), keep, window, cx)
+            };
+            if here && this.in_panel {
+                return this.say_done(
+                    format!("Deleted {label}"),
+                    Some(Offer::new("Undo", undo)),
+                    cx,
+                );
             }
             let panel = cx.weak_entity();
-            let undo =
-                Message::news("Dropped a stash", label).action("Undo", move |_, window, cx| {
-                    let stash = stash.clone();
-                    let keep = Later::Do(Box::new(move |this, at, window, cx| {
-                        this.keep_stash(at, stash, window, cx)
-                    }));
-                    let _ = panel.update(cx, |this, cx| this.start(back.clone(), keep, window, cx));
-                });
-            say(window, cx, undo);
+            let message = Message::news("Deleted what was put aside", label);
+            let message = message.action("Undo", move |_, window, cx| {
+                let _ = panel.update(cx, |this, cx| undo(this, window, cx));
+            });
+            say(window, cx, message);
         });
     }
 
@@ -92,17 +135,17 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let work = move |git: &Git, at: &RepoAt| git.keep_stash(at, &stash);
-        self.run(at, Job::quiet(), window, cx, work, |_, done, _, window, cx| match done {
-            Ok(()) => trunkr_ui::flash(window, cx, "The stash is back in the list"),
-            Err(why) => say(window, cx, Message::failed("Undo", why)),
+        self.run(at, Job::quiet(), window, cx, work, |this, done, here, window, cx| match done {
+            Ok(()) => this.worked("Undo", "It is put aside again", here, window, cx),
+            Err(why) => this.failed("Undo", why, here, window, cx),
         });
     }
 
-    /// "Stashes ▸": a click brings one back, its × drops it.
-    pub(super) fn stashes_menu(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
+    /// "Bring back ▸": a click brings one back, its × deletes it.
+    pub(super) fn stashes_menu(&self, cx: &Context<Self>) -> Option<MenuItem> {
         let at = self.open()?.at.clone();
         let this = cx.weak_entity();
-        Some(MenuItem::submenu_lazy("Stashes", move |menu, window, cx| {
+        Some(MenuItem::submenu_lazy("Bring back", move |menu, window, cx| {
             let (git, on) = (git_on(&at.disk, cx), at.clone());
             let stashes = cx.background_executor().spawn(async move { git.stashes(&on) });
             let (this, at) = (this.clone(), at.clone());
@@ -133,7 +176,7 @@ fn label(stash: &Stash) -> String {
 
 fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<MenuItem> {
     if stashes.is_empty() {
-        return vec![MenuItem::item("Nothing is stashed", |_, _| {}).disabled()];
+        return vec![MenuItem::item("Nothing is put aside", |_, _| {}).disabled()];
     }
     let row = |stash: Stash| {
         let when = u64::try_from(stash.when).unwrap_or(0) * 1000;
@@ -153,9 +196,7 @@ fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<Me
             let _ = this.update(cx, |this, cx| this.start(at, later, window, cx));
         })
     };
-    std::iter::once(MenuItem::Caption("Bring back".into()))
-        .chain(stashes.into_iter().map(row))
-        .collect()
+    stashes.into_iter().map(row).collect()
 }
 
 #[cfg(test)]

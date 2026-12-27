@@ -34,6 +34,7 @@ use trunkr_git::notes::same_checkout;
 use trunkr_git::remote::Standing;
 use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
+use trunkr_git::steps;
 use trunkr_ui::{
     AreaLook, Button, ButtonVariant, Checkbox, MenuFamily, MenuItem, Pressed, ReadText, ScrollArea,
     Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, cut_text,
@@ -41,13 +42,13 @@ use trunkr_ui::{
     pressable,
 };
 
-use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
+use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running, with_icon};
 use crate::account::clock_label;
 use crate::icons::{self, icon};
 use crate::pane::open_link;
 use crate::workspace::onboarding::probe;
 use crate::workspace::side_panel::DocEvent;
-use crate::workspace::{BUTTON, Message, ROW, git_on, nav_button, row_button, say, swap};
+use crate::workspace::{BUTTON, ROW, git_on, nav_button, row_button, swap};
 
 mod draw;
 pub(super) mod log;
@@ -385,6 +386,21 @@ impl PullRequests {
 
     fn now(&self) -> Option<&Kept> {
         self.kept.get(&self.key()?)
+    }
+
+    /// What the one button of the changes goes by.
+    pub(super) fn known(&self) -> steps::Pull {
+        match self.now().and_then(|kept| kept.found.as_ref()) {
+            None => steps::Pull::Unknown,
+            Some(Found::NoGitHub | Found::Default) => steps::Pull::Never,
+            Some(Found::None(_) | Found::Unpublished) => steps::Pull::Possible,
+            Some(Found::Pull(shown)) => match shown.pull.stage {
+                Stage::Open => steps::Pull::Open(shown.pull.number),
+                Stage::Merged => steps::Pull::Merged(shown.pull.number),
+                // Another one can be made.
+                Stage::Closed => steps::Pull::Possible,
+            },
+        }
     }
 
     fn does(&self) -> Option<Does> {
@@ -819,22 +835,26 @@ impl PullRequests {
         let mut items = Vec::new();
         if let (Some(job), State::Failed) = (check.job, check.state) {
             let (this, own) = (cx.weak_entity(), check.clone());
-            items.push(MenuItem::item("Open log", move |window, cx| {
+            let log = MenuItem::item("Open log", move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.open_check(&own, window, cx));
-            }));
+            });
+            items.push(with_icon(log, icons::NOTE, cx));
             let (this, pull) = (cx.weak_entity(), shown.pull.clone());
-            items.push(MenuItem::item(AGAIN, move |_, cx| {
+            let again = MenuItem::item(AGAIN, move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.again(&pull, job, cx));
-            }));
+            });
+            items.push(with_icon(again, icons::RELOAD, cx));
         }
         if let Some(page) = check.page.clone() {
-            items.push(MenuItem::item("Open in the browser", move |_, cx| open_link(&page, cx)));
+            let page = MenuItem::item("Open in the browser", move |_, cx| open_link(&page, cx));
+            items.push(with_icon(page, icons::OUTSIDE, cx));
         }
         let name = check.name.clone();
-        items.push(MenuItem::item("Copy name", move |window, cx| {
+        let copy = MenuItem::item("Copy name", move |window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
             flash(window, cx, "Copied");
-        }));
+        });
+        items.push(with_icon(copy, icons::GIT_COPY, cx));
         open_menu(window, cx, MenuFamily::Floating, at, items);
     }
 
@@ -870,13 +890,16 @@ impl GitPanel {
                 standing: open.standing.clone(),
             }
         });
-        let shown = self.part == Part::PullRequest && self.in_panel && self.front;
+        // Among the changes the button leads on to it, once the branch is at the remote.
+        let there = here.as_ref().is_some_and(|here| here.standing.is_pushed());
+        let looks = self.part == Part::PullRequest || self.part == Part::Changes && there;
+        let shown = looks && self.in_panel && self.front;
         self.pulls.update(cx, |pulls, cx| pulls.follow(here, shown, cx));
     }
 
     pub(super) fn hear_pull(&mut self, out: &PullOut, window: &mut Window, cx: &mut Context<Self>) {
         match out {
-            PullOut::Push => self.push(Shows::Line, window, cx),
+            PullOut::Push => self.push(window, cx),
             PullOut::PushFirst(target) => self.push_first(target.clone(), window, cx),
             PullOut::Log(pull, check) => self.show_log((**pull).clone(), check.clone(), cx),
             PullOut::Agent => self.with_agent(open_dropdown, window, cx, |this, pane, _, cx| {
@@ -889,15 +912,11 @@ impl GitPanel {
                 flash_by(window, cx, at, said.map(own).map_err(own));
             }
             PullOut::Begins => {
-                self.problem.clear();
+                self.word = None;
                 cx.notify();
             }
             PullOut::Worked { what, said, here } => {
-                if *here && self.in_panel {
-                    self.say_in_place(said.clone(), cx);
-                } else {
-                    say(window, cx, Message::news(*what, said.clone()));
-                }
+                self.worked(what, said.clone(), *here, window, cx)
             }
             PullOut::Failed { what, why, here } => {
                 self.failed(what, why.clone(), *here, window, cx);
@@ -922,10 +941,11 @@ impl GitPanel {
         let (watch, set_upstream) = (Watch::default(), standing.set_upstream);
         let job = Step::watched(Shows::Line, "Pushing\u{2026}", &watch);
         let work = move |git: &Git, at: &RepoAt| git.push(at, &branch, &to, set_upstream, &watch);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
+        self.run(at.clone(), job, window, cx, work, move |this, done, here, window, cx| {
             this.pulls.update(cx, |pulls, cx| pulls.pushed(target, done.is_ok(), cx));
-            if let Err(why) = done {
-                this.failed("Push", why, here, window, cx);
+            match done {
+                Ok(_) => this.heard_from(&at),
+                Err(why) => this.failed("Push", why, here, window, cx),
             }
         });
     }

@@ -147,7 +147,7 @@ impl History {
         let row = row_box(id.clone(), open, t)
             .pl(px(tokens::SPACE_SM))
             .gap(px(tokens::SPACE_SM))
-            .child(letter_mark(letter, &file.entry, Group::Staged, t))
+            .child(letter_mark(letter, &file.entry, t))
             .child(name(tip, &file.entry, t))
             .child(counts.whitespace_nowrap());
         let show = cx.listener(move |_, _: &Pressed, _, cx| {

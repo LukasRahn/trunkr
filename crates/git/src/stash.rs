@@ -46,8 +46,8 @@ impl Git {
     }
 
     /// Puts everything aside that `shown` lists and whatever came since: staged, unstaged and new
-    /// files, not the ignored ones.
-    pub fn stash(&self, at: &RepoAt, shown: &Changes) -> Result<(), String> {
+    /// files, not the ignored ones. Answers what the list has of it now, if that can be read.
+    pub fn stash(&self, at: &RepoAt, shown: &Changes) -> Result<Option<Stash>, String> {
         self.gate(&at.root)?;
         let last = |git: &Git| git.stash_at(at, 0);
         let before = last(self);
@@ -59,7 +59,10 @@ impl Git {
         if out.code != 0 {
             return Err(why(&out.stderr, "git stash failed"));
         }
-        if last(self) == before { Err("There is nothing to stash".into()) } else { Ok(()) }
+        if last(self) == before {
+            return Err("There is nothing to put aside".into());
+        }
+        Ok(self.stashes(at).ok().and_then(|all| all.into_iter().next()))
     }
 
     /// The commit of the stash at `place`. `None`: there is none.
@@ -100,7 +103,7 @@ impl Git {
             return Ok(Back::Conflicts);
         }
         if out.stderr.contains("could not restore untracked files") {
-            return Err("New files stand in its way. The stash is kept".into());
+            return Err("New files stand in the way. It is still put aside".into());
         }
         Err(why(&out.stderr, "git stash pop failed"))
     }

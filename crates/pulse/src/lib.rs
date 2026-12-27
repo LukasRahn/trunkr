@@ -24,6 +24,7 @@ pub mod agent_session;
 pub mod bell;
 pub mod carry;
 pub mod codex;
+pub mod commit_message;
 pub mod context;
 pub mod display;
 pub mod failover;

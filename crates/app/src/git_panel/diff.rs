@@ -1,5 +1,5 @@
 //! What changed in one file, as a document over the panes: the lines with their numbers and colours,
-//! steps to the next file of the same list and to the next change, and "Stage hunk".
+//! steps to the next file of the same list and to the next change, and what of it goes into the commit.
 //!
 //! The document reads its diff itself and draws it; which file it shows, and what a press does to the
 //! repository, is the panel's ([`DiffOut`]). A diff is made ready off the UI thread ([`Sheet`]): its
@@ -32,9 +32,12 @@ use trunkr_git::diff::{FileDiff, Side};
 use trunkr_git::notes::Lines;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
-use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, cut_text, hsla, rpx};
+use trunkr_git::ticks::Tick;
+use trunkr_ui::{
+    Button, Pressed, Size, Tip, UniformScroll, cut_text, hsla, pressable, rpx, tick_box,
+};
 
-use super::changes::{Group, split, why_not_open};
+use super::changes::{Group, box_state, split, why_not_open};
 use super::history::Picked;
 use super::marked::{Marked, with_mark};
 use super::notes::{self, Noted};
@@ -42,7 +45,7 @@ use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
 use crate::icons;
 use crate::workspace::onboarding::probe;
-use crate::workspace::{git_on, nav_button};
+use crate::workspace::{BUTTON, git_on, nav_button};
 
 actions!(
     git_diff,
@@ -84,14 +87,15 @@ pub(super) const LINE: f32 = 20.0;
 const SIDESTEP: f32 = 8.0;
 /// Longer lines end in "…": what comes after so many characters is data, not text to read.
 const MAX_LINE: usize = 1000;
-/// What the head has at every width beside the file's name: the steps to the next file, "Stage", ×
-/// and the room between.
-const HEAD_LEAST: f32 = 204.0;
+/// What the head has at every width beside the file's name: the steps to the next file, the tick, × and
+/// the room between.
+const HEAD_LEAST: f32 = 176.0;
 /// What the name gets before anything else is added: half of the head, or as much as most names take.
 const NAME_ROOM: f32 = 260.0;
 
 /// What the head says besides, in the order it comes with the room, and what each takes: which file
-/// of how many it is, the steps to the next change, how many lines, "Open file", the word.
+/// of how many it is, the steps to the next change, how many lines, "Open file", the tick's word or
+/// the commit it is of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Beside {
     place: bool,
@@ -106,7 +110,7 @@ impl Beside {
     /// under the pointer.
     fn new(width: f32) -> Beside {
         let mut left = width - HEAD_LEAST - NAME_ROOM.min(width / 2.0);
-        let [place, hunks, counts, open, word] = [50.0, 64.0, 78.0, 84.0, 68.0].map(|takes| {
+        let [place, hunks, counts, open, word] = [50.0, 64.0, 78.0, 84.0, 92.0].map(|takes| {
             left -= takes;
             left >= 0.0
         });
@@ -153,7 +157,7 @@ impl Subject {
         let word = match self.group {
             Group::Staged => "Staged",
             Group::Changes if self.entry.is_new() => "New",
-            Group::Changes | Group::Conflicts => "Unstaged",
+            Group::Changes | Group::Conflicts => "Changed",
         };
         word.into()
     }
@@ -167,10 +171,9 @@ impl Subject {
         row(self) == row(other)
     }
 
-    /// Whether it is this row of the changes.
-    fn is_change(&self, at: &RepoAt, group: Group, path: &str) -> bool {
-        let row = self.group == group && self.entry.path == path && self.at.key() == at.key();
-        row && self.commit.is_none()
+    /// Whether it is this row of the changes, whichever side of it.
+    fn is_change(&self, at: &RepoAt, path: &str) -> bool {
+        self.commit.is_none() && self.entry.path == path && self.at.key() == at.key()
     }
 
     /// Its diff, ready to be drawn. The one on screen, `last`, is kept when nothing changed.
@@ -221,10 +224,12 @@ pub(super) enum DiffOut {
         forward: bool,
     },
     OpenFile,
-    /// Stage the file, or take it back.
-    StageFile,
+    /// Take the file into the commit, or leave it out.
+    Tick,
     /// The same with one of its changes, by its number.
-    StageHunk(usize),
+    Hunk(usize),
+    /// Show the other one of its two sides.
+    Side(Group),
     /// Why the note that was being written when its file went is not in the list.
     NotKept(&'static str),
     Close,
@@ -254,6 +259,11 @@ pub(super) struct Line {
 }
 
 impl Sheet {
+    /// How many changes it has.
+    pub(super) fn changes(&self) -> usize {
+        self.hunks.len()
+    }
+
     fn new(diff: FileDiff, lang: Lang) -> Sheet {
         let texts: Vec<String> = diff.rows.iter().map(row_text).collect();
         let colours = colours(&diff.rows, &texts, lang);
@@ -411,6 +421,8 @@ pub(super) struct DiffDoc {
     pub(super) focus: FocusHandle,
     pub(super) subject: Option<Subject>,
     place: Place,
+    /// Whether the file goes into the commit. `None`: it is of a commit.
+    tick: Option<Tick>,
     pub(super) sheet: Option<Arc<Sheet>>,
     pub(super) noted: Noted,
     pub(super) marked: Option<Marked>,
@@ -445,6 +457,7 @@ impl DiffDoc {
             focus: cx.focus_handle(),
             subject: None,
             place: Place::default(),
+            tick: None,
             sheet: None,
             noted: Noted::default(),
             marked: None,
@@ -476,8 +489,8 @@ impl DiffDoc {
     }
 
     /// Whether it shows this row of the list.
-    pub(super) fn shows(&self, at: &RepoAt, group: Group, path: &str) -> bool {
-        self.subject.as_ref().is_some_and(|subject| subject.is_change(at, group, path))
+    pub(super) fn shows(&self, at: &RepoAt, path: &str) -> bool {
+        self.subject.as_ref().is_some_and(|subject| subject.is_change(at, path))
     }
 
     /// What is on screen, for a step on a part of it, and the number it goes back by.
@@ -486,7 +499,13 @@ impl DiffDoc {
     }
 
     /// Shows `subject`. The file that is open already stays where it is scrolled to.
-    pub(super) fn open(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
+    pub(super) fn open(
+        &mut self,
+        subject: Subject,
+        place: Place,
+        tick: Option<Tick>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.subject.as_ref().is_some_and(|open| open.is(&subject)) {
             self.keep_card(cx);
             self.noted = Noted::default();
@@ -495,17 +514,27 @@ impl DiffDoc {
             (self.cursor, self.x) = (None, px(0.0));
         }
         self.subject = Some(subject);
-        self.place = place;
+        (self.place, self.tick) = (place, tick);
         self.read(cx);
         cx.notify();
     }
 
     /// The list was read again: the file as it is there now. `None`: it is not any more.
-    pub(super) fn follow(&mut self, entry: Option<Entry>, place: Place, cx: &mut Context<Self>) {
+    pub(super) fn follow(
+        &mut self,
+        entry: Option<Entry>,
+        place: Place,
+        tick: Tick,
+        cx: &mut Context<Self>,
+    ) {
         let Some(subject) = &mut self.subject else { return };
-        self.place = place;
+        (self.place, self.tick) = (place, Some(tick));
         match entry {
             Some(entry) => {
+                // The side it was on is empty by now.
+                if !subject.group.holds(&entry) {
+                    subject.group = Group::first(&entry, tick);
+                }
                 subject.entry = entry;
                 self.read(cx);
             }
@@ -576,10 +605,20 @@ impl DiffDoc {
         .detach();
     }
 
-    /// The file number `epoch` as a step on a part of it left it. A read that runs is older.
-    pub(super) fn replace(&mut self, epoch: u64, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
+    /// The side `group` of the file number `epoch` as a step on a part of it left it. A read that runs
+    /// is older.
+    pub(super) fn replace(
+        &mut self,
+        epoch: u64,
+        group: Group,
+        sheet: Arc<Sheet>,
+        cx: &mut Context<Self>,
+    ) {
         if self.epoch == epoch {
             self.forget();
+            if let Some(subject) = &mut self.subject {
+                subject.group = group;
+            }
             self.take(Ok(sheet), cx);
         }
     }
@@ -683,6 +722,71 @@ impl DiffDoc {
         Tip::new((id, 1u32), tip, button).flex_none()
     }
 
+    /// Whether the file goes into the commit, with its tick.
+    fn render_tick(&self, tick: Tick, word: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Tip {
+        const SAYS: &str = "In the commit";
+        let cell = div()
+            .id("diff-tick")
+            .debug_selector(|| "diff-tick".into())
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(BUTTON))
+            .px(px(6.0))
+            .rounded(rpx(tokens::RADIUS_XS))
+            .text_color(hsla(t.text))
+            .hover(|s| s.bg(hsla(t.hover)))
+            .child(tick_box(box_state(tick), t))
+            .children(word.then_some(SAYS));
+        let press = cx.listener(|_, _: &Pressed, _, cx| cx.emit(DiffOut::Tick));
+        let tip = match tick {
+            Tick::Half => "A part of it goes into the commit",
+            _ if word => "Whether the file goes into the commit",
+            _ => SAYS,
+        };
+        Tip::new("diff-tick-tip", tip, pressable("diff-tick", cell, tokens::RADIUS_XS, press))
+            .flex_none()
+    }
+
+    /// The two sides of a file that is staged in part: what goes in, and what does not.
+    fn render_sides(
+        &self,
+        subject: &Subject,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let both = subject.entry.is_staged() && subject.entry.is_unstaged();
+        let tick = self.tick.filter(|_| both && self.place.listed)?;
+        let words =
+            if tick == Tick::Half { ["Goes in", "Left out"] } else { ["Staged", "Not staged"] };
+        let side = |id: &'static str, word: &'static str, group: Group| {
+            let on = subject.group == group;
+            let el = div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .items_center()
+                .h(px(22.0))
+                .px(px(tokens::SPACE_SM))
+                .rounded(rpx(tokens::RADIUS_XS))
+                .whitespace_nowrap()
+                .text_color(hsla(if on { t.text } else { t.text_dim }))
+                .map(|d| match on {
+                    true => d.bg(hsla(t.bg_active)),
+                    false => d.hover(|s| s.bg(hsla(t.hover))),
+                })
+                .child(word);
+            let show = cx.listener(move |_, _: &Pressed, _, cx| cx.emit(DiffOut::Side(group)));
+            pressable(id, el, tokens::RADIUS_XS, show)
+        };
+        let both = div().flex().flex_none().gap(px(2.0));
+        Some(both.child(side("diff-side-in", words[0], Group::Staged)).child(side(
+            "diff-side-out",
+            words[1],
+            Group::Changes,
+        )))
+    }
+
     fn render_head(&self, subject: &Subject, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         // Nothing was painted yet: as if there were room.
         let width = Some(f32::from(self.head_at.get().size.width)).filter(|width| *width > 0.0);
@@ -765,12 +869,12 @@ impl DiffDoc {
                 .disabled(!on)
                 .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
         };
-        let there = place.listed && why_not_open(&subject.entry, subject.group).is_none();
+        let there = place.listed && why_not_open(&subject.entry).is_none();
         let open = press("diff-open-file", "Open file", there, || DiffOut::OpenFile);
         let open = beside.open.then_some(open);
-        let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };
-        let stage = subject.commit.is_none();
-        let stage = stage.then(|| press("diff-stage", label, place.listed, || DiffOut::StageFile));
+        let tick = self.tick.filter(|_| place.listed);
+        let tick = tick.map(|tick| self.render_tick(tick, beside.word, t, cx));
+        let of = subject.commit.as_ref().filter(|_| beside.word).map(|_| quiet(subject.word()));
         let close = self.step_button(
             "diff-close",
             icons::CLOSE,
@@ -821,13 +925,14 @@ impl DiffDoc {
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
                     .child(path)
-                    .children(beside.word.then(|| quiet(subject.word())))
-                    .children(counts.filter(|_| beside.counts)),
+                    .children(of)
+                    .children(counts.filter(|_| beside.counts))
+                    .children(self.render_sides(subject, t, cx)),
             )
             .children(files)
             .children(hunks)
             .children(open)
-            .children(stage)
+            .children(tick)
             .child(close)
     }
 
@@ -1146,7 +1251,7 @@ impl DiffDoc {
             .children(sign)
     }
 
-    /// The row over a change: where it is, and the button that stages it.
+    /// The row over a change: where it is, and the button that takes it in or leaves it out.
     fn render_heading(
         &self,
         sheet: &Sheet,
@@ -1157,23 +1262,31 @@ impl DiffDoc {
         let t = &look.paper.chrome;
         let number = sheet.hunks.partition_point(|&row| row < at);
         let here = self.cursor == Some(number);
-        let staged = self.subject.as_ref().is_some_and(|subject| subject.group == Group::Staged);
-        let stage =
-            sheet.diff.patch.is_some().then(|| {
-                div()
-                    .id(("diff-hunk", number))
-                    .debug_selector(move || format!("diff-hunk-{number}"))
-                    .flex_none()
-                    .px(px(tokens::SPACE_SM))
-                    .rounded(rpx(tokens::RADIUS_XS))
-                    .cursor_pointer()
-                    .text_color(hsla(t.text))
-                    .hover(|s| s.bg(hsla(t.hover_step())))
-                    .child(if staged { "Unstage hunk" } else { "Stage hunk" })
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(DiffOut::StageHunk(number))
-                    }))
-            });
+        let says = self.subject.as_ref().zip(self.tick).and_then(|(subject, tick)| {
+            hunk_word(subject.group, tick, subject.entry.is_unstaged())
+        });
+        let press = says.filter(|_| sheet.diff.patch.is_some()).map(|says| {
+            div()
+                .id(("diff-hunk", number))
+                .debug_selector(move || format!("diff-hunk-{number}"))
+                .flex_none()
+                .px(px(tokens::SPACE_SM))
+                .rounded(rpx(tokens::RADIUS_XS))
+                .cursor_pointer()
+                .text_color(hsla(t.text))
+                .hover(|s| s.bg(hsla(t.hover_step())))
+                .child(says)
+                .on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(DiffOut::Hunk(number))),
+                )
+                .font_family(trunkr_ui::ui_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(tokens::UI_FONT_XS))
+        });
+        let press = press.map(|press| {
+            let tip = "For the next commit alone. The lines stay in the file";
+            Tip::new(("diff-hunk-tip", number), tip, press).flex_none()
+        });
         div()
             .flex()
             .items_center()
@@ -1185,13 +1298,21 @@ impl DiffDoc {
             .bg(hsla(if here { t.bg_active } else { t.hover }))
             .text_color(hsla(if here { t.text } else { t.text_dim }))
             .child(cut_text(("diff-heading", number), sheet.lines[at].text.clone()).flex_1())
-            .children(stage.map(|stage| {
-                stage
-                    .font_family(trunkr_ui::ui_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(tokens::UI_FONT_XS))
-            }))
+            .children(press)
             .into_any_element()
+    }
+}
+
+/// What the button of a change says, on the side `group` of a file with this tick. `None`: there is
+/// none, where the change goes in or stays out with all of the file. `more`: some of the file is not
+/// staged.
+fn hunk_word(group: Group, tick: Tick, more: bool) -> Option<&'static str> {
+    match (group, tick) {
+        (Group::Conflicts, _) | (Group::Staged, Tick::Off) => None,
+        // The rest goes in too, which is on the other side.
+        (Group::Staged, Tick::On) if more => None,
+        (Group::Staged, _) | (Group::Changes, Tick::On) => Some("Leave out"),
+        (Group::Changes, _) => Some("Take in"),
     }
 }
 
@@ -1338,6 +1459,18 @@ mod tests {
         let some = Beside { place: true, hunks: true, ..Beside::default() };
         assert_eq!(Beside::new(620.0), some);
         assert_eq!(Beside::new(380.0), Beside::default());
+    }
+
+    #[test]
+    fn a_change_can_be_left_out_of_what_goes_in() {
+        use Group::{Changes, Staged};
+        assert_eq!(hunk_word(Changes, Tick::On, true), Some("Leave out"));
+        assert_eq!(hunk_word(Changes, Tick::Half, true), Some("Take in"));
+        assert_eq!(hunk_word(Changes, Tick::Off, true), Some("Take in"));
+        assert_eq!(hunk_word(Staged, Tick::Half, true), Some("Leave out"));
+        assert_eq!(hunk_word(Staged, Tick::On, false), Some("Leave out"));
+        assert_eq!(hunk_word(Staged, Tick::On, true), None);
+        assert_eq!(hunk_word(Staged, Tick::Off, false), None);
     }
 
     /// Each side is read as the code it is: a comment that one side opens colours no line of the

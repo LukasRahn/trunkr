@@ -1,32 +1,40 @@
-//! What goes to a remote and comes from it: the button that says what is next once everything is
-//! committed, and fetch, pull and push behind it, the line's ⟳ and the menu. What git does for each
-//! is [`trunkr_git::remote`].
-//!
-//! A pull is two jobs: the network, which the user can end, and what it takes in, which is never cut
-//! off half way. Where both sides have commits it does nothing but ask.
+//! What goes to a remote and comes from it beside the one button ([`super::next`]): the line's ⟳, the
+//! menu's fetch, pull and push, the push that takes something away there, and the look for news that
+//! the tab takes by itself. What git does for each is [`trunkr_git::remote`].
 
-use gpui::{Context, Div, Render, Window, div, point, prelude::*, px};
-use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::placement::Align;
+use std::time::SystemTime;
+
+use gpui::{Context, Render, Window, div, prelude::*, px};
+use trunkr_core::chrome::tokens;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::BRANCH_MOVED;
-use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step, There};
+use trunkr_git::news::{Pace, is_metered};
+use trunkr_git::remote::{Apart, Ended, Overwrites, Pushed, Standing, There};
 use trunkr_git::run::Watch;
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::service::{Disk, Git, RepoAt};
+use trunkr_git::steps::{Join, Order};
 use trunkr_ui::{
-    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Pressed, Size,
-    Tip, chrome, cut_text, hsla, menu_anchor, mono_ms, open_dialog, open_dropdown,
+    Choice, ChoiceKind, DialogOptions, MenuItem, chrome, cut_text, hsla, mono_ms, open_dialog,
 };
 
-use super::changes::Later;
-use super::{GitPanel, Job, Open, Shows};
-use crate::workspace::{Message, say};
+use super::{GitPanel, Job, Open, Shows, with_icon};
+use crate::icons;
+use crate::workspace::{Message, git_on, say};
 
 /// A detached HEAD, or a branch nothing was committed on yet.
 const NO_BRANCH: &str = "No branch with commits here";
 const NO_REMOTE: &str = "This repository has no remote";
 const PULL_FIRST: &str = "The remote has new commits. Pull first";
-const NOT_CLEAN: &str = "Commit or stash your changes first";
+
+/// When a repository's remote was asked last, and is asked next.
+#[derive(Default)]
+pub(super) struct News {
+    pace: Pace,
+    /// When it answered last.
+    heard: Option<SystemTime>,
+    /// Ends the question that runs.
+    watch: Watch,
+}
 
 /// Why there is nothing a pull could take in, as far as the last fetch says.
 pub(super) fn why_not_pull(standing: &Standing) -> Option<&'static str> {
@@ -58,127 +66,30 @@ pub(super) fn why_not_force(standing: &Standing) -> Option<&'static str> {
     }
 }
 
-fn commits(n: u32) -> String {
+pub(super) fn commits(n: u32) -> String {
     if n == 1 { "1 commit".into() } else { format!("{n} commits") }
 }
 
-/// The button's word, and what it says on hover.
-fn next_label(step: Step, standing: &Standing) -> (String, String) {
-    let name = |there: Option<&There>| visible_name(there.map_or("", There::shown));
-    let target = name(standing.target.as_ref());
-    match step {
-        Step::Publish if standing.target.is_none() => {
-            ("Publish branch\u{2026}".into(), "Choose the remote".into())
-        }
-        Step::Publish => ("Publish branch".into(), format!("Push it as {target}")),
-        Step::Pull(n) => {
-            (format!("Pull {n}"), format!("{} on {}", commits(n), name(standing.pull_from())))
-        }
-        Step::Push(n) => (format!("Push {n}"), format!("{} to {target}", commits(n))),
-        Step::Sync(apart) => ("Sync\u{2026}".into(), both_sides(apart, &target)),
-    }
-}
-
-/// What waits for the button, over it where it stands alone.
-fn waiting(step: Step, standing: &Standing) -> Option<String> {
-    match step {
-        Step::Publish if standing.unpublished > 0 => {
-            Some(format!("{} not published yet", commits(standing.unpublished)))
-        }
-        Step::Push(n) => Some(format!("{} not pushed yet", commits(n))),
-        // The button says all there is to say.
-        Step::Publish | Step::Pull(_) | Step::Sync(_) => None,
-    }
-}
-
 /// "2 here, 3 on origin/main".
-fn both_sides(apart: Apart, there: &str) -> String {
+pub(super) fn both_sides(apart: Apart, there: &str) -> String {
     format!("{} here, {} on {there}", apart.ahead, apart.behind)
 }
 
-/// How the commits of both sides come together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Join {
-    Merge,
-    Rebase,
+/// What a fetch brought, for a branch that stands as `now` after it.
+fn fetched(now: &Standing) -> String {
+    let there = now.pull_from().and_then(|there| Some((there.apart?.behind, there)));
+    match there {
+        Some((n, there)) if n > 0 => {
+            format!("{} new on {}", commits(n), visible_name(there.shown()))
+        }
+        _ => match now.fetch_from() {
+            Some(remote) => format!("Nothing new on {}", visible_name(remote)),
+            None => "Nothing new".into(),
+        },
+    }
 }
 
 impl GitPanel {
-    /// The button for what is next with the branch, and Cancel while that runs. `first`: nothing
-    /// comes before it.
-    pub(super) fn render_next(
-        &self,
-        open: &Open,
-        first: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let running = self.job().filter(|job| job.shows == Shows::Next);
-        let step = open.standing.next_step().filter(|_| open.in_the_way().is_none());
-        let (label, tip) = match (running, step) {
-            (Some(job), _) => (job.says.to_owned(), None),
-            (None, Some(step)) => {
-                let (label, tip) = next_label(step, &open.standing);
-                (label, Some(tip))
-            }
-            (None, None) => return None,
-        };
-        let primary = first && running.is_none();
-        let button = Button::new("git-next", label)
-            .variant(if primary { ButtonVariant::Primary } else { ButtonVariant::Standard })
-            .size(Size::Compact)
-            .busy(running.is_some())
-            .on_press(cx.listener(|this, _: &Pressed, window, cx| this.do_next(window, cx)));
-        let button = div().relative().child(button).child(menu_anchor(Align::Left));
-        let button = match tip {
-            Some(tip) => Tip::new("git-next-tip", tip, button).into_any_element(),
-            None => button.into_any_element(),
-        };
-        let cancel = running.and_then(|job| job.watch.clone()).map(|watch| {
-            Button::new("git-next-cancel", "Cancel")
-                .variant(ButtonVariant::Ghost)
-                .size(Size::Compact)
-                .on_press(move |_, _, _| watch.cancel())
-        });
-        let both = div().flex().items_center().gap(px(tokens::SPACE_XS));
-        Some(both.child(button).children(cancel))
-    }
-
-    /// The same where there is nothing to commit, under what waits for it, and beside it what the
-    /// commit just made says.
-    pub(super) fn render_next_alone(
-        &self,
-        open: &Open,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let (next, said) = (self.render_next(open, true, cx), self.render_said(t));
-        if next.is_none() && said.is_none() {
-            return None;
-        }
-        let waits = open.standing.next_step().and_then(|step| waiting(step, &open.standing));
-        let waits = waits.map(|line| {
-            let line = cut_text("git-waits", line).max_w_full();
-            line.text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim))
-        });
-        let all = super::keeps_keys(div()).flex().flex_col().flex_none().items_start();
-        let all = all.gap(px(tokens::SPACE_SM)).px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_SM));
-        let row = div().flex().max_w_full().items_center().gap(px(tokens::SPACE_SM));
-        Some(all.children(waits).child(row.children(next).children(said)))
-    }
-
-    fn do_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open() else { return };
-        match open.standing.next_step() {
-            Some(Step::Publish | Step::Push(_)) => self.push(Shows::Next, window, cx),
-            Some(Step::Pull(_)) => self.pull(Shows::Next, window, cx),
-            Some(Step::Sync(_)) => {
-                let items = self.sync_items(cx);
-                open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), items);
-            }
-            None => {}
-        }
-    }
-
     /// ⟳ and Fetch: what is new at the remote.
     pub(super) fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.checkout().cloned() else { return };
@@ -190,248 +101,127 @@ impl GitPanel {
             return self.tell(Err(NO_REMOTE), window, cx);
         }
         let from = open.standing.fetch_from().map(str::to_owned);
-        let (watch, began) = (Watch::default(), mono_ms());
+        let branch = open.standing.branch.clone();
+        let watch = Watch::default();
         // What is new there may be a check or a review alone.
         self.pulls.update(cx, |pulls, cx| pulls.refresh(cx));
         let job = Job::watched(Shows::Line, "Fetching\u{2026}", &watch);
-        let work = move |git: &Git, at: &RepoAt| git.fetch(at, from.as_deref(), &watch);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-            Ok(()) => this.worked("Fetch", "Fetched", began, here, window, cx),
-            Err(why) => this.failed("Fetch", why, here, window, cx),
-        });
+        let work = move |git: &Git, at: &RepoAt| {
+            git.fetch(at, from.as_deref(), &watch)?;
+            Ok(git.standing(at, branch.as_deref()).map_or("Fetched".into(), |now| fetched(&now)))
+        };
+        self.run(
+            at.clone(),
+            job,
+            window,
+            cx,
+            work,
+            move |this, done, here, window, cx| match done {
+                Ok(said) => {
+                    this.heard_from(&at);
+                    this.worked("Fetch", said, here, window, cx)
+                }
+                Err(why) => this.failed("Fetch", why, here, window, cx),
+            },
+        );
     }
 
-    pub(super) fn pull(&mut self, shows: Shows, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.may_change(window, cx) else { return };
-        let Some(standing) = self.open().map(|open| open.standing.clone()) else { return };
-        if let Some(why) = why_not_pull(&standing) {
-            return self.tell(Err(why), window, cx);
+    /// The remote of `at` answered just now.
+    pub(super) fn heard_from(&mut self, at: &RepoAt) {
+        let news = self.news.entry(at.repository()).or_default();
+        news.pace.heard(mono_ms());
+        news.heard = Some(SystemTime::now());
+    }
+
+    /// Two of them at once would be in each other's way, and what the user asked for goes first.
+    pub(super) fn stop_news(&self, at: &RepoAt) {
+        if let Some(news) = self.news.get(&at.repository()) {
+            news.watch.cancel();
         }
-        let (Some(from), Some(branch)) = (standing.pull_from().cloned(), standing.branch) else {
+    }
+
+    /// When something was fetched last, by whomever.
+    pub(super) fn fetched(&self, open: &Open) -> Option<SystemTime> {
+        let heard = self.news.get(&open.at.repository()).and_then(|news| news.heard);
+        open.fetched.max(heard)
+    }
+
+    /// Asks the remote what is new, when that is due and somebody looks. Without a word: a failure is
+    /// said by nobody, and no login comes up for it.
+    pub(super) fn look_for_news(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open().filter(|open| open.at.disk == Disk::Here) else { return };
+        if !(self.in_panel && self.front) || self.job().is_some() {
             return;
-        };
-        let (watch, began) = (Watch::default(), mono_ms());
-        let job = Job::watched(shows, "Pulling\u{2026}", &watch);
-        let remote = from.remote.clone();
-        // A local branch it follows is up to date by itself.
-        let work = move |git: &Git, at: &RepoAt| match &remote {
-            Some(remote) => git.fetch(at, Some(remote), &watch),
-            None => Ok(()),
-        };
-        let key = at.key();
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-            Ok(()) => {
-                let next = Later::Do(Box::new(move |this, at, window, cx| {
-                    this.take_in(at, shows, branch, from, began, window, cx)
-                }));
-                // Before what was pressed meanwhile.
-                if let Some(busy) = this.busy.get_mut(&key) {
-                    busy.waits.push_front(next);
-                }
-            }
-            Err(why) => this.failed("Pull", why, here, window, cx),
-        });
-    }
-
-    /// The second half of a pull: what the fetch brought goes into the branch.
-    #[allow(clippy::too_many_arguments)]
-    fn take_in(
-        &mut self,
-        at: RepoAt,
-        shows: Shows,
-        branch: String,
-        from: There,
-        began: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (own, full) = (branch.clone(), from.full.clone());
-        let work = move |git: &Git, at: &RepoAt| git.pull(at, &own, &full);
-        let job = Job::new(shows, "Pulling\u{2026}");
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-            Ok(Pulled::UpToDate) => {
-                this.worked("Pull", "Already up to date", began, here, window, cx)
-            }
-            Ok(Pulled::New(n)) => {
-                let said = format!("Pulled {}", commits(n));
-                this.worked("Pull", &said, began, here, window, cx)
-            }
-            Ok(Pulled::Apart(apart)) if here && this.in_panel => {
-                this.ask_join(branch, from, apart, window, cx)
-            }
-            Ok(Pulled::Apart(_)) => {
-                this.failed("Pull", "Both sides have new commits".into(), here, window, cx)
-            }
-            Err(why) => this.failed("Pull", why, here, window, cx),
-        });
-    }
-
-    /// Both sides have commits: which way they come together.
-    fn ask_join(
-        &mut self,
-        branch: String,
-        from: There,
-        apart: Apart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(open) = self.open() else { return };
-        let mut body = format!("{}.", both_sides(apart, &visible_name(from.shown())));
-        if self.agent_works(&open.at, cx) {
-            body.push_str(" An agent is working here.");
         }
-        let mut choices = vec![Choice::new("Cancel", ChoiceKind::Normal, None)];
-        if open.has_changes() {
-            body.push_str(" To rebase, commit or stash your changes first.");
-        } else {
-            choices.push(Choice::new("Rebase", ChoiceKind::Normal, Some(Join::Rebase)));
+        let Some(remote) = open.standing.fetch_from().map(str::to_owned) else { return };
+        let ago = self.fetched(open).and_then(|at| at.elapsed().ok());
+        let (at, now) = (open.at.clone(), mono_ms());
+        let came = std::mem::take(&mut self.came);
+        let news = self.news.entry(at.repository()).or_default();
+        if came {
+            news.pace.show(now, ago);
         }
-        choices.push(Choice::new("Merge", ChoiceKind::Primary, Some(Join::Merge)));
-        let mut ask = DialogOptions::new("Both sides have new commits", choices);
-        ask.body = Some(body.into());
-        // It comes once the server answered: an Enter by then is meant for something else.
-        ask.guarded = true;
-        let (this, epoch) = (cx.weak_entity(), self.epoch);
-        open_dialog(window, cx, ask, move |how, window, cx| {
-            let Some(how) = how else { return };
+        if !news.pace.due(now) {
+            return;
+        }
+        news.watch = Watch::default();
+        let (git, on, watch) = (git_on(&at.disk, cx), at.clone(), news.watch.clone());
+        let ask = cx.background_executor().spawn(async move {
+            // What this PC is connected through is not a test's business.
+            let metered = !cfg!(test) && is_metered();
+            !metered && git.fetch_quietly(&on, &remote, &watch).is_ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let heard = ask.await;
             let _ = this.update(cx, |this, cx| {
-                if this.epoch == epoch {
-                    this.join(how, branch, from, window, cx);
-                }
-            });
-        });
-    }
-
-    fn join(
-        &mut self,
-        how: Join,
-        branch: String,
-        from: There,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(at) = self.may_change(window, cx) else { return };
-        let (what, says, said) = match how {
-            Join::Merge => ("Merge", "Merging\u{2026}", "Merged"),
-            Join::Rebase => ("Rebase", "Rebasing\u{2026}", "Rebased"),
-        };
-        let began = mono_ms();
-        let work = move |git: &Git, at: &RepoAt| match how {
-            Join::Merge => git.merge(at, &branch, &from.full),
-            Join::Rebase => git.rebase(at, &branch, &from.full),
-        };
-        let job = Job::new(Shows::Next, says);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            this.ended(what, said, done, began, here, window, cx)
-        });
-    }
-
-    /// Says how a merge, a rebase or a step of one ended. One that stopped at a conflict shows in the
-    /// bar.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn ended(
-        &mut self,
-        what: &'static str,
-        said: &str,
-        done: Result<Ended, String>,
-        began: u64,
-        here: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match done {
-            Ok(Ended::Done) => self.worked(what, said, began, here, window, cx),
-            Ok(Ended::Stopped(None)) if here && self.in_panel => {}
-            Ok(Ended::Stopped(None)) => {
-                say(window, cx, Message::failed(what, "It stopped at a conflict"))
-            }
-            Ok(Ended::Stopped(Some(why))) | Err(why) => self.failed(what, why, here, window, cx),
-        }
-    }
-
-    /// What "Sync…" offers.
-    fn sync_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let Some(open) = self.open() else { return Vec::new() };
-        let Some((branch, from)) = open.standing.branch.clone().zip(open.standing.target.clone())
-        else {
-            return Vec::new();
-        };
-        let at = open.at.clone();
-        let item = |label: &'static str, how: Join, what: &'static str, yes: &'static str| {
-            let (this, at) = (cx.weak_entity(), at.clone());
-            let (branch, from) = (branch.clone(), from.clone());
-            MenuItem::item(label, move |window, cx| {
-                let (branch, from) = (branch.clone(), from.clone());
-                let _ = this.update(cx, |this, cx| {
-                    if !this.still_at(&at, window, cx) {
-                        return;
+                let news = this.news.entry(at.repository()).or_default();
+                news.pace.done(mono_ms(), heard);
+                if heard {
+                    news.heard = Some(SystemTime::now());
+                    if this.is_at(&at) {
+                        this.look_again(cx);
                     }
-                    this.past_agent(&at, what, yes, window, cx, move |this, window, cx| {
-                        this.join(how, branch, from, window, cx)
-                    })
-                });
-            })
-        };
-        let merge =
-            item("Merge theirs in", Join::Merge, "Merging changes its files.", "Merge anyway");
-        let rebase =
-            item("Rebase mine", Join::Rebase, "Rebasing changes its files.", "Rebase anyway");
-        let rebase = if open.has_changes() { rebase.disabled().tip(NOT_CLEAN) } else { rebase };
-        let this = cx.weak_entity();
-        let force = MenuItem::item("Force push\u{2026}", move |window, cx| {
-            let _ = this.update(cx, |this, cx| {
-                if this.still_at(&at, window, cx) {
-                    this.ask_force(Shows::Next, window, cx)
                 }
             });
-        });
-        vec![merge, rebase, MenuItem::Separator, force]
+        })
+        .detach();
+    }
+
+    pub(super) fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open() else { return };
+        match why_not_pull(&open.standing) {
+            Some(why) => self.tell(Err(why), window, cx),
+            None => {
+                let order = Order { pull: true, ..Order::default() };
+                self.begin(order, Join::AsSet, None, window, cx)
+            }
+        }
     }
 
     /// Pushes the branch where it goes, and makes it there if it is not.
-    pub(super) fn push(&mut self, shows: Shows, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_change(window, cx).is_none() {
-            return;
-        }
-        let Some(standing) = self.open().map(|open| open.standing.clone()) else { return };
+    pub(super) fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(standing) = self.open().map(|open| &open.standing) else { return };
         let why_not = match &standing.target {
             None if standing.branch.is_some() && !standing.has_remote() => Some(NO_REMOTE),
-            _ => why_not_push(&standing),
+            _ => why_not_push(standing),
         };
-        if let Some(why) = why_not {
-            return self.tell(Err(why), window, cx);
+        match why_not {
+            Some(why) => self.tell(Err(why), window, cx),
+            None => {
+                let order = Order { push: true, ..Order::default() };
+                self.begin(order, Join::AsSet, None, window, cx)
+            }
         }
-        if let Some(target) = standing.target {
-            return self.push_to(target, standing.set_upstream, shows, window, cx);
-        }
-        // Several remotes, and nothing says which.
-        let name = self.name_at.get();
-        let at = match shows {
-            Shows::Next => window.mouse_position(),
-            _ => point(name.left(), name.bottom()),
-        };
-        let items = self.remote_items(&standing, shows, cx);
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }
 
-    /// "Push to ▸" in the menu, where nothing says which remote.
-    pub(super) fn push_to_menu(&self, standing: &Standing, cx: &mut Context<Self>) -> MenuItem {
-        MenuItem::submenu("Push to", self.remote_items(standing, Shows::Line, cx))
-    }
-
-    fn remote_items(
-        &self,
-        standing: &Standing,
-        shows: Shows,
-        cx: &mut Context<Self>,
-    ) -> Vec<MenuItem> {
-        let (Some(at), Some(branch)) = (self.checkout(), &standing.branch) else {
-            return Vec::new();
-        };
+    /// The remotes to choose from where nothing says which one `order` pushes to.
+    pub(super) fn remote_items(&self, order: Order, cx: &Context<Self>) -> Vec<MenuItem> {
+        let Some(open) = self.open() else { return Vec::new() };
+        let Some(branch) = &open.standing.branch else { return Vec::new() };
         let item = |remote: &String| {
             let (this, to) = (cx.weak_entity(), There::new(remote, branch));
-            let (at, branch) = (at.clone(), branch.clone());
-            MenuItem::item(visible_name(remote), move |window, cx| {
+            let (at, branch) = (open.at.clone(), branch.clone());
+            let item = MenuItem::item(visible_name(remote), move |window, cx| {
                 let to = to.clone();
                 let _ = this.update(cx, |this, cx| {
                     if !this.still_at(&at, window, cx) {
@@ -442,56 +232,37 @@ impl GitPanel {
                     if now != Some(&branch) {
                         return this.tell(Err(BRANCH_MOVED), window, cx);
                     }
-                    this.push_to(to, true, shows, window, cx)
+                    this.begin(order, Join::AsSet, Some(to), window, cx)
                 });
-            })
+            });
+            with_icon(item, icons::UP, cx)
         };
-        standing.remotes.iter().map(item).collect()
+        open.standing.remotes.iter().map(item).collect()
     }
 
-    fn push_to(
+    /// Says how a step of a merge, a rebase or a pick ended. One that stopped at a conflict shows in
+    /// the bar.
+    pub(super) fn ended(
         &mut self,
-        to: There,
-        set_upstream: bool,
-        shows: Shows,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(at) = self.may_change(window, cx) else { return };
-        let Some(branch) = self.open().and_then(|open| open.standing.branch.clone()) else {
-            return self.tell(Err(NO_BRANCH), window, cx);
-        };
-        let (says, said) = match to.apart {
-            None => ("Publishing\u{2026}", "Published"),
-            Some(_) => ("Pushing\u{2026}", "Pushed"),
-        };
-        let (watch, began) = (Watch::default(), mono_ms());
-        let job = Job::watched(shows, says, &watch);
-        let work = move |git: &Git, at: &RepoAt| git.push(at, &branch, &to, set_upstream, &watch);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            this.pushed(said, done, began, here, window, cx)
-        });
-    }
-
-    fn pushed(
-        &mut self,
-        said: &str,
-        done: Result<Pushed, String>,
-        began: u64,
+        what: &'static str,
+        said: &'static str,
+        done: Result<Ended, String>,
         here: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let said = match done {
-            Ok(Pushed::Sent) => said,
-            Ok(Pushed::UpToDate) => "It is there already",
-            Err(why) => return self.failed("Push", why, here, window, cx),
-        };
-        self.worked("Push", said, began, here, window, cx);
+        match done {
+            Ok(Ended::Done) => self.worked(what, said, here, window, cx),
+            Ok(Ended::Stopped(None)) if here && self.in_panel => {}
+            Ok(Ended::Stopped(None)) => {
+                say(window, cx, Message::failed(what, "It stopped at a conflict"))
+            }
+            Ok(Ended::Stopped(Some(why))) | Err(why) => self.failed(what, why, here, window, cx),
+        }
     }
 
     /// Asks before a push takes commits away from the remote, with what these are.
-    pub(super) fn ask_force(&mut self, shows: Shows, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_force(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
         let Some(standing) = self.open().map(|open| open.standing.clone()) else { return };
         if let Some(why) = why_not_force(&standing) {
@@ -525,32 +296,37 @@ impl GitPanel {
             open_dialog(window, cx, ask, move |yes, window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     if yes && this.epoch == epoch {
-                        this.force_push(branch, to, upstream, lost, shows, window, cx);
+                        this.force_push(branch, to, upstream, lost, window, cx);
                     }
                 });
             });
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn force_push(
         &mut self,
         branch: String,
         to: There,
         set_upstream: bool,
         lost: Overwrites,
-        shows: Shows,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(at) = self.may_change(window, cx) else { return };
-        let (watch, began) = (Watch::default(), mono_ms());
-        let job = Job::watched(shows, "Pushing\u{2026}", &watch);
+        let watch = Watch::default();
+        let job = Job::watched(Shows::Button, "Pushing\u{2026}", &watch);
+        let there = visible_name(to.shown());
         let work = move |git: &Git, at: &RepoAt| {
             git.force_push(at, &branch, &to, set_upstream, &lost, &watch)
         };
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            this.pushed("Pushed", done, began, here, window, cx)
+        self.run(at.clone(), job, window, cx, work, move |this, done, here, window, cx| {
+            let said = match done {
+                Ok(Pushed::Sent) => format!("{there} is as it is here now"),
+                Ok(Pushed::UpToDate) => "It is there already".into(),
+                Err(why) => return this.failed("Force push", why, here, window, cx),
+            };
+            this.heard_from(&at);
+            this.worked("Force push", said, here, window, cx)
         });
     }
 }
@@ -601,27 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn the_button_says_what_is_next() {
-        let says = |standing: &Standing| {
-            standing.next_step().map(|step| next_label(step, standing)).unwrap_or_default()
-        };
-        let said = |label: &str, tip: &str| (label.to_owned(), tip.to_owned());
-        assert_eq!(says(&at(2, 0)), said("Push 2", "2 commits to origin/feat/login"));
-        assert_eq!(says(&at(0, 1)), said("Pull 1", "1 commit on origin/feat/login"));
-        let both = said("Sync\u{2026}", "2 here, 3 on origin/feat/login");
-        assert_eq!(says(&at(2, 3)), both);
-        assert_eq!(says(&at(0, 0)), said("", ""));
-        let new = Standing {
-            target: Some(There::new("origin", "feat/login")),
-            upstream: None,
-            ..at(0, 0)
-        };
-        assert_eq!(says(&new), said("Publish branch", "Push it as origin/feat/login"));
-        let several = Standing { remotes: vec!["one".into(), "two".into()], target: None, ..new };
-        assert_eq!(says(&several), said("Publish branch\u{2026}", "Choose the remote"));
-    }
-
-    #[test]
     fn a_step_with_nothing_to_do_says_why() {
         let why = |s: &Standing| (why_not_pull(s), why_not_push(s), why_not_force(s));
         let nothing = Some("There is nothing to overwrite");
@@ -636,6 +391,14 @@ mod tests {
             ..Standing::default()
         };
         assert_eq!(why(&new), (Some("This branch is not on the remote yet"), None, nothing));
+    }
+
+    #[test]
+    fn a_fetch_says_what_it_brought() {
+        assert_eq!(fetched(&at(1, 0)), "Nothing new on origin");
+        assert_eq!(fetched(&at(0, 1)), "1 commit new on origin/feat/login");
+        assert_eq!(fetched(&at(4, 3)), "3 commits new on origin/feat/login");
+        assert_eq!(fetched(&Standing::default()), "Nothing new");
     }
 
     #[test]

@@ -296,6 +296,12 @@ impl TextInput {
         self.changed(true, cx);
     }
 
+    /// Puts `text` in the place of all that stands here; undo brings that back.
+    pub fn replace_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buffer.select_all();
+        self.insert_text(text, cx);
+    }
+
     pub fn set_placeholder(&mut self, text: SharedString, cx: &mut Context<Self>) {
         self.placeholder = text;
         cx.notify();

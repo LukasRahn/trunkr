@@ -1,5 +1,5 @@
 //! Who commits, asked when git knows nobody: a name and an email, which git then keeps for every
-//! project on that computer. The commit that asked is made right after, of what it was pressed on.
+//! project on that computer. What asked goes on right after, with what it was pressed on.
 
 use std::rc::Rc;
 
@@ -13,7 +13,8 @@ use trunkr_ui::{
 };
 
 use super::GitPanel;
-use super::changes::{Later, ToCommit};
+use super::changes::Later;
+use super::next::Press;
 use crate::servers;
 use crate::workspace::git_on;
 
@@ -37,11 +38,11 @@ impl Render for Form {
 }
 
 impl GitPanel {
-    /// Asks who commits in the checkout `at`, and commits `what` once it is known.
+    /// Asks who commits in the checkout `at`, and goes on with `press` once it is known.
     pub(super) fn ask_identity(
         &self,
         at: RepoAt,
-        what: ToCommit,
+        press: Press,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -107,7 +108,7 @@ impl GitPanel {
                     let _ = this.update_in(cx, |this, window, cx| match kept {
                         Ok(()) => {
                             let commit = Later::Do(Box::new(move |this, at, window, cx| {
-                                this.run_commit(at, what, window, cx)
+                                this.run_plan(at, press, window, cx)
                             }));
                             this.start(at, commit, window, cx);
                         }

@@ -1,4 +1,4 @@
-//! The right panel's tab Git: what changed in the checkout the user is in, looked at, staged and
+//! The right panel's tab Git: what changed in the checkout the user is in, looked at, ticked and
 //! committed right beside the terminals, its history, and what goes to its remote and comes from it.
 //!
 //! It reads the checkout when it comes up, after each step of its own, and while the window is in
@@ -17,18 +17,22 @@ mod graph;
 mod history;
 mod identity;
 mod marked;
+mod message;
+mod next;
 mod notes;
 mod operation;
 mod pull_request;
 mod read;
 mod remote;
 mod stash;
+mod to_push;
+mod write;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -40,17 +44,22 @@ use trunkr_core::home::same_path;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Counts};
+use trunkr_git::diff::Hunks;
 use trunkr_git::graph::Oid;
 use trunkr_git::operation::{Kind, Operation};
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
 use trunkr_git::remote::{SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
+use trunkr_git::steps::{After, Next, next};
+use trunkr_git::ticks::{Tick, Ticked, Ticks};
+use trunkr_git::unpushed::Unpushed;
 use trunkr_ui::{
-    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text,
-    flash_at, flash_by, flash_refused, hsla, mono_ms, motion, tabbing_in,
+    AreaLook, Button, MenuItem, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text,
+    flash_by, flash_refused, hsla, mono_ms, motion, tabbing_in,
 };
 
+use crate::icons::icon;
 use crate::list_keys::ListKeys;
 use crate::servers::Servers;
 use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
@@ -60,6 +69,7 @@ use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
 use drafts::DraftFile;
 use history::{Here, History, HistoryOut, Picked};
+use next::Word;
 use notes::Strip;
 pub(crate) use notes::{Unsaved, forget_notes};
 use pull_request::log::{LogDoc, LogOut};
@@ -68,13 +78,17 @@ pub(crate) use pull_request::use_gh;
 use pull_request::{PullOut, PullRequests};
 use read::{Found, look};
 pub(crate) use read::{Help, Off, off_line};
+use remote::News;
+use write::Writing;
+#[cfg(test)]
+pub(crate) use write::use_writer;
 
-actions!(git_panel, [Commit]);
+actions!(git_panel, [DoNext]);
 
-/// Ctrl+Enter in the message commits; the diff, its notes, the history and the branch list have keys
-/// of their own. Bound with the app's own keys (`bind_all_keys`).
+/// Ctrl+Enter among the changes presses the one button; the diff, its notes, the history and the
+/// branch list have keys of their own. Bound with the app's own keys (`bind_all_keys`).
 pub fn bindings() -> Vec<KeyBinding> {
-    let mut all = vec![KeyBinding::new("secondary-enter", Commit, Some(MESSAGE))];
+    let mut all = vec![KeyBinding::new("secondary-enter", DoNext, Some(CHANGES))];
     all.extend(diff::bindings());
     all.extend(notes::bindings());
     all.extend(branch_list::bindings());
@@ -83,8 +97,8 @@ pub fn bindings() -> Vec<KeyBinding> {
     all
 }
 
-/// The key context around the message.
-const MESSAGE: &str = "GitMessage";
+/// The key context of the tab while it shows the changes.
+const CHANGES: &str = "GitChanges";
 
 /// How long nothing is said while the first read of a folder runs.
 pub(crate) const PATIENCE: Duration = Duration::from_millis(300);
@@ -92,17 +106,14 @@ pub(crate) const PATIENCE: Duration = Duration::from_millis(300);
 /// How many checkouts keep what was read of them, so that going back to one shows it at once.
 const KEPT: usize = 12;
 
-/// What took longer is not said at the press any more, as the hand is somewhere else by then, but
-/// under the branch.
-const QUICK_MS: u64 = 3000;
-/// How long what a commit or the pull request's button did is said in its place.
+/// How long the tab says what was done.
 const SAID_FOR: Duration = Duration::from_secs(5);
 
 /// What git's side says of a job the user ended.
 const CANCELLED: &str = "Cancelled";
 
 const NOT_READ: &str = "Reading the changes. Try again";
-const AMEND_STOPPED: &str = "There is a new commit. Amend stopped";
+const AMEND_STOPPED: &str = "There is a new commit, so the one before stays as it is";
 
 /// What stands under the branch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,11 +136,15 @@ enum State {
 struct Open {
     at: RepoAt,
     changes: Arc<Changes>,
+    /// `changes` with what goes into the next commit.
+    ticked: Arc<Ticked>,
     counts: Counts,
     operation: Option<Operation>,
     /// Where the branch stands to its remotes.
     standing: Standing,
-    fetched: Option<std::time::SystemTime>,
+    /// What a push would take along.
+    unpushed: Unpushed,
+    fetched: Option<SystemTime>,
     /// Why the last read failed: the rows are from the one before.
     stale: Option<String>,
     /// `changes` as the list has them.
@@ -208,10 +223,8 @@ enum Shows {
     Nowhere,
     /// Mostly too short: on the branch's line once it takes longer than [`PATIENCE`].
     Late,
-    /// On the commit button.
-    Commit,
-    /// On the button beside it.
-    Next,
+    /// On the one button, and on the branch's line while that does not show.
+    Button,
     /// On the branch's line.
     Line,
     /// In the bar of the operation that is open.
@@ -308,8 +321,19 @@ pub struct GitPanel {
     kept: HashMap<String, Box<Open>>,
     /// By the checkout, as is all below that goes by one ([`RepoAt::key`]).
     busy: HashMap<String, Busy>,
-    problem: Problem,
+    /// What was done or went wrong, said under the button.
+    word: Option<Word>,
+    ticks: HashMap<String, Ticks>,
+    /// The file whose tick was pressed last: a press with Shift goes on from there.
+    ticked_last: Option<String>,
+    /// What comes behind a commit, by the repository ([`RepoAt::repository`]), as is `news`.
+    ways: HashMap<String, After>,
+    news: HashMap<String, News>,
+    /// The tab came into view: the remote may have something new.
+    came: bool,
     message: Entity<TextArea>,
+    /// The message Claude is writing.
+    writing: Option<Writing>,
     /// `message` holds the text of the one on screen, `message_of`.
     drafts: HashMap<String, Draft>,
     draft_file: DraftFile,
@@ -320,19 +344,19 @@ pub struct GitPanel {
     wanted: Option<(Wanted, bool)>,
     /// The branch list, while it is open.
     branches: Option<(Entity<BranchList>, Option<FocusHandle>, Subscription)>,
-    /// What a commit or the pull request's button did, where that button was, for a while.
-    said: Option<(SharedString, Task<()>)>,
     /// The branch's name, which has the list: Tab goes on from there.
     name_focus: FocusHandle,
     /// A commit was made: with nothing left the message goes, and the keyboard back to the panes.
     committed: bool,
-    /// Where the commit button was last painted: what a commit by key says is said there.
-    commit_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the one button was last painted: what a press by key says is said there.
+    button_at: Rc<Cell<Bounds<Pixels>>>,
     /// The same for the branch's name.
     name_at: Rc<Cell<Bounds<Pixels>>>,
+    /// There is no room for the pictures of its parts.
+    narrow: bool,
     list: UniformListScrollHandle,
-    /// The keyboard in it: a file by its group and path.
-    keys: ListKeys<(Group, String)>,
+    /// The keyboard in it: a file by its path.
+    keys: ListKeys<String>,
     _typed: Subscription,
     _front: Subscription,
     _doc: Subscription,
@@ -367,6 +391,7 @@ impl SideTabView for GitPanel {
 
     /// What to look at now.
     fn set_context(&mut self, context: &SideContext, _: &mut Window, cx: &mut Context<Self>) {
+        self.came |= context.shown && !self.in_panel;
         self.in_panel = context.shown;
         self.shown = context.shown || context.diff;
         if self.at != context.git {
@@ -394,6 +419,7 @@ impl GitPanel {
             }
         });
         let front = cx.observe_window_activation(window, |this, window, cx| {
+            this.came |= window.is_window_active() && !this.front;
             this.front = window.is_window_active();
             this.follow(cx);
         });
@@ -410,6 +436,8 @@ impl GitPanel {
         });
         let (draft_file, begun) = DraftFile::open(cx);
         let pulls = cx.new(|cx| PullRequests::new(this.clone(), begun.pulls, cx));
+        // The one button goes by what is known of the pull request.
+        cx.observe(&pulls, |_, _, cx| cx.notify()).detach();
         let log = cx.new(|cx| LogDoc::new(this, cx));
         let asks = [
             cx.subscribe_in(&pulls, window, |this, _, out: &PullOut, window, cx| {
@@ -446,19 +474,25 @@ impl GitPanel {
             slow: false,
             kept: HashMap::new(),
             busy: HashMap::new(),
-            problem: Problem::default(),
+            word: None,
+            ticks: HashMap::new(),
+            ticked_last: None,
+            ways: begun.ways.into_iter().collect(),
+            news: HashMap::new(),
+            came: false,
             message,
+            writing: None,
             drafts: drafts::begun(begun.commits).collect(),
             draft_file,
             message_of: None,
             wants_keys: false,
             wanted: None,
             branches: None,
-            said: None,
             name_focus: cx.focus_handle().tab_stop(true),
             committed: false,
-            commit_at: Rc::default(),
+            button_at: Rc::default(),
             name_at: Rc::default(),
+            narrow: false,
             list: UniformListScrollHandle::new(),
             keys: ListKeys::new(cx),
             _typed: typed,
@@ -485,7 +519,8 @@ impl GitPanel {
             _ => Refresher::default(),
         };
         (self.writes, self.read_to) = (0, 0);
-        self.problem.clear();
+        (self.word, self.ticked_last) = (None, None);
+        self.came = true;
         self.wants_keys = false;
         self.wanted = None;
         self.branches = None;
@@ -577,7 +612,7 @@ impl GitPanel {
 
     /// Refresh in the menu, "Try again": where the repository is gets asked anew too.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.problem.clear();
+        self.word = None;
         self.history.update(cx, |history, cx| history.look(cx));
         self.pulls.update(cx, |pulls, cx| pulls.refresh(cx));
         if matches!(self.state, State::Off(_)) {
@@ -598,17 +633,14 @@ impl GitPanel {
     fn do_wanted(&mut self, wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
         match wanted {
             Wanted::Fetch => self.fetch(window, cx),
-            Wanted::Pull => self.pull(Shows::Line, window, cx),
-            Wanted::Push => self.push(Shows::Line, window, cx),
+            Wanted::Pull => self.pull(window, cx),
+            Wanted::Push => self.push(window, cx),
             Wanted::Branches => self.open_branches(window, cx),
             Wanted::History => {
                 self.show_part(Part::History, cx);
                 window.focus(&self.history.read(cx).focus(), cx);
             }
-            Wanted::PullRequest => {
-                self.show_part(Part::PullRequest, cx);
-                window.focus(&self.pulls.read(cx).focus(), cx);
-            }
+            Wanted::PullRequest => self.show_pull(window, cx),
         }
     }
 
@@ -689,7 +721,11 @@ impl GitPanel {
                         break;
                     };
                     look.await;
-                    if this.update(cx, |this, cx| this.poke(cx)).is_err() {
+                    let poke = |this: &mut Self, cx: &mut Context<Self>| {
+                        this.poke(cx);
+                        this.look_for_news(cx);
+                    };
+                    if this.update(cx, poke).is_err() {
                         break;
                     }
                 }
@@ -827,25 +863,33 @@ impl GitPanel {
         let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
         let draft = self.drafts.entry(found.at.key()).or_default();
         if let Some(why) = draft.follow(&found.changes.status.oid, merging, found.merge_message) {
-            self.problem.set(why);
+            self.say_trouble(why, cx);
         }
+        let ticks = self.ticks.entry(found.at.key()).or_default();
+        ticks.follow(&found.changes);
+        let ticked = Arc::new(ticks.of(&found.changes, merging));
         let ask = (found.at.clone(), found.changes.clone());
         let (counts, before) = match &mut self.state {
             State::Open(open) => {
-                (std::mem::take(&mut open.counts), std::mem::take(&mut open.standing))
+                let last = (std::mem::take(&mut open.standing), std::mem::take(&mut open.unpushed));
+                (std::mem::take(&mut open.counts), last)
             }
-            State::Reading | State::Off(_) => (Counts::default(), Standing::default()),
+            State::Reading | State::Off(_) => Default::default(),
         };
         // git did not say this time: what it said last of the same branch.
-        let same = before.branch == found.changes.status.branch;
-        let standing = found.standing.or(same.then_some(before)).unwrap_or_default();
+        let same = before.0.branch == found.changes.status.branch;
+        let before = if same { before } else { Default::default() };
+        let standing = found.standing.unwrap_or(before.0);
+        let unpushed = found.unpushed.unwrap_or(before.1);
         self.state = State::Open(Box::new(Open {
             rows: changes::rows(&found.changes),
             at: found.at,
             changes: found.changes,
+            ticked,
             counts,
             operation,
             standing,
+            unpushed,
             fetched: found.fetched,
             stale: None,
         }));
@@ -898,7 +942,7 @@ impl GitPanel {
             }
             return;
         }
-        self.problem.clear();
+        self.word = None;
         self.branches = None;
         self.state = State::Off(off);
         self.close_diff(cx);
@@ -909,15 +953,17 @@ impl GitPanel {
     /// Opens the document on `subject`, in front of the panes.
     fn show_diff(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
         let (title, tip) = named(&subject);
+        let own = self.open().filter(|_| subject.commit.is_none());
+        let tick = own.map(|open| open.tick(&subject.entry.path));
         self.log.update(cx, |log, cx| log.close(cx));
         self.shows_log = false;
-        self.doc.update(cx, |doc, cx| doc.open(subject, place, cx));
+        self.doc.update(cx, |doc, cx| doc.open(subject, place, tick, cx));
         self.mark_file(cx);
         cx.emit(DocEvent::Open { title, tip, front: true });
         cx.notify();
     }
 
-    /// The rows were read again: so is the diff.
+    /// The rows were read again, or a tick was set: so is the diff.
     fn follow_diff(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.open() else { return };
         let doc = self.doc.read(cx);
@@ -925,9 +971,9 @@ impl GitPanel {
         let here =
             |subject: &&Subject| subject.at.key() == open.at.key() && subject.commit.is_none();
         let Some(subject) = doc.subject().filter(here) else { return };
-        let (place, entry) = changes::find(open, subject.group, &subject.entry.path);
-        let entry = entry.cloned();
-        self.doc.update(cx, |doc, cx| doc.follow(entry, place, cx));
+        let (place, entry) = changes::find(open, &subject.entry.path);
+        let (entry, tick) = (entry.cloned(), open.tick(&subject.entry.path));
+        self.doc.update(cx, |doc, cx| doc.follow(entry, place, tick, cx));
         // A new file became a changed one, for example.
         if let Some((title, tip)) = self.doc.read(cx).subject().map(named) {
             cx.emit(DocEvent::Open { title, tip, front: false });
@@ -953,33 +999,61 @@ impl GitPanel {
         match *out {
             DiffOut::Close => return self.close_diff(cx),
             DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
-            DiffOut::StageHunk(hunk) => return self.stage_hunk(hunk, window, cx),
+            DiffOut::Hunk(hunk) => return self.press_hunk(hunk, window, cx),
             DiffOut::NotKept(why) => return flash_refused(window, cx, why),
-            DiffOut::OpenFile | DiffOut::StageFile => {}
+            DiffOut::OpenFile | DiffOut::Tick | DiffOut::Side(_) => {}
         }
-        let Some(subject) = self.doc.read(cx).subject().cloned() else { return };
-        match out {
-            DiffOut::OpenFile => self.open_file(&subject.entry, window, cx),
-            _ => self.step(subject.group == Group::Changes, vec![subject.entry], window, cx),
+        let doc = self.doc.read(cx);
+        let (Some(subject), place) = (doc.subject().cloned(), doc.place()) else { return };
+        match *out {
+            DiffOut::Side(group) => self.show_diff(Subject { group, ..subject }, place, cx),
+            DiffOut::Tick => {
+                let merging = self.open().is_some_and(Open::is_merging);
+                match changes::why_no_tick(&subject.entry, merging) {
+                    Some(why) => flash_refused(window, cx, why),
+                    None => self.press_tick(&subject.entry.path, false, cx),
+                }
+            }
+            _ => self.open_file(&subject.entry, window, cx),
         }
     }
 
-    /// Stages one change of the diff on screen, or takes it back. The answer is the diff without it.
-    fn stage_hunk(&mut self, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Leaves one change of the diff on screen out of the commit, or takes it in. The answer is the
+    /// diff without it.
+    fn press_hunk(&mut self, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((subject, sheet, epoch)) = self.doc.read(cx).on_screen() else { return };
         // It does not wait for what runs: its number is that of a line on screen.
         if !self.may_start(&subject.at, window, cx) {
             return;
         }
-        let at = subject.at.clone();
+        let Some(open) = self.open() else { return };
+        let (at, path) = (subject.at.clone(), subject.entry.path.clone());
+        // All of the file goes in: what is left of it without this one is staged, and the file goes
+        // in as far as that.
+        let all = subject.group == Group::Changes && open.tick(&path) == Tick::On;
+        if all && sheet.changes() == 1 {
+            let staged = subject.entry.is_staged();
+            return self.tick_with(
+                |ticks, changes, merging| match staged {
+                    true => ticks.staged_part(changes, &path, merging),
+                    false => ticks.set(changes, &[&path], false, merging),
+                },
+                cx,
+            );
+        }
+        // The other files keep their ticks, whatever is staged from here on.
+        self.tick_with(|ticks, changes, merging| ticks.hold(changes, merging), cx);
+        let hunks = if all { Hunks::AllBut(hunk) } else { Hunks::One(hunk) };
+        // What goes in still, after one that does not any more.
+        let group = if all { Group::Staged } else { subject.group };
         let work = move |git: &Git, at: &RepoAt| {
-            let path = &subject.entry.path;
-            git.stage_hunk(at, &subject.side(), path, &sheet.diff, hunk)?;
+            git.stage_hunks(at, &subject.side(), &subject.entry.path, &sheet.diff, hunks)?;
             // Should this fail, the read after it says so.
-            Ok::<_, String>(subject.read(git, None, &Watch::default()).ok())
+            let left = Subject { group, ..subject };
+            Ok::<_, String>(left.read(git, None, &Watch::default()).ok())
         };
         self.run(at, Job::quiet(), window, cx, work, move |this, done, _, window, cx| match done {
-            Ok(Some(sheet)) => this.doc.update(cx, |doc, cx| doc.replace(epoch, sheet, cx)),
+            Ok(Some(sheet)) => this.doc.update(cx, |doc, cx| doc.replace(epoch, group, sheet, cx)),
             Ok(None) => {}
             Err(why) => flash_refused(window, cx, why),
         });
@@ -1029,6 +1103,9 @@ impl GitPanel {
         work: impl FnOnce(&Git, &RepoAt) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        if job.watch.is_some() {
+            self.stop_news(&at);
+        }
         if job.shows == Shows::Late {
             let key = at.key();
             job.wait = Some(cx.spawn(async move |this, cx| {
@@ -1086,7 +1163,7 @@ impl GitPanel {
             self.tell(Err("Something still runs here"), window, cx);
             return false;
         }
-        self.problem.clear();
+        self.word = None;
         true
     }
 
@@ -1146,48 +1223,8 @@ impl GitPanel {
         self.doc.update(cx, |doc, cx| doc.keep_card(cx));
     }
 
-    /// Says `said` in the tab for a while, where what was pressed for it stood. It is no flash: the
-    /// button is gone, and what asked before it was a dialog over the panes.
-    fn say_in_place(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let over = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAID_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                this.said = None;
-                cx.notify();
-            });
-        });
-        self.said = Some((said.into(), over));
-        cx.notify();
-    }
-
-    fn render_said(&self, t: &ChromeTheme) -> Option<Div> {
-        let (said, _) = self.said.as_ref()?;
-        let line = cut_text("git-said", said.clone()).text_color(hsla(t.text_dim));
-        Some(div().debug_selector(|| "git-said".into()).min_w(px(0.0)).child(line))
-    }
-
-    /// Says that a job begun at `began` worked: at the press while that was just now, later under
-    /// the branch, and as a message where nobody sees the tab.
-    fn worked(
-        &self,
-        what: &'static str,
-        said: &str,
-        began: u64,
-        here: bool,
-        window: &Window,
-        cx: &mut App,
-    ) {
-        if !(here && self.in_panel) {
-            say(window, cx, Message::news(what, said));
-        } else if mono_ms().saturating_sub(began) < QUICK_MS {
-            self.tell(Ok(said), window, cx);
-        } else {
-            flash_at(window, cx, self.name_at.get(), said.to_owned());
-        }
-    }
-
-    /// Why a job failed: above the rows it was about, or as a message while these do not show. Not
-    /// for one the user ended.
+    /// Why a job failed: under the button, or as a message while that does not show. Not for one the
+    /// user ended.
     fn failed(
         &mut self,
         what: &str,
@@ -1201,7 +1238,7 @@ impl GitPanel {
         }
         let why = explained(why);
         if here && self.in_panel {
-            self.problem.set(why);
+            self.say_trouble(why, cx);
         } else {
             say(window, cx, Message::failed(what, why));
         }
@@ -1319,17 +1356,52 @@ impl GitPanel {
             State::Open(open) => open,
         };
         let row = |row: &Row| match *row {
-            Row::Head(group, count) => format!("{group:?} {count}"),
-            Row::File(_, at) => open.changes.entries[at].path.clone(),
+            Row::Conflicts(count) => format!("Conflicts {count}"),
+            Row::Files => "Files".into(),
+            Row::File(at) => {
+                let entry = &open.changes.entries[at];
+                let path = &entry.path;
+                match open.ticked.ticks[at] {
+                    _ if entry.conflict.is_some() => path.clone(),
+                    Tick::On => path.clone(),
+                    Tick::Half => format!("{path} in part"),
+                    Tick::Off => format!("{path} out"),
+                }
+            }
         };
-        let problem = self.problem.is_set().then(|| "Problem".to_owned());
+        let problem = self.word.as_ref().filter(|word| word.bad).map(|_| "Problem".to_owned());
         let above = open.stale.clone().into_iter().chain(problem);
         above.chain(open.rows.iter().map(row)).collect()
     }
 
-    /// What a commit or the pull request's button said in the tab, while it says it.
+    /// What was done or went wrong, while the tab says it.
     pub(crate) fn said(&self) -> Option<String> {
-        self.said.as_ref().map(|(said, _)| said.to_string())
+        self.word.as_ref().map(|word| word.text.to_string())
+    }
+
+    /// What the one button says, or the line in its place.
+    pub(crate) fn button(&self, cx: &App) -> Option<String> {
+        let open = self.open()?;
+        if let Some(job) = self.job().filter(|job| job.shows == Shows::Button) {
+            return Some(job.says.into());
+        }
+        Some(match next(&self.scene(open, cx)) {
+            Next::Do { label, .. } => label,
+            Next::Overwrite => "Push and overwrite".into(),
+            Next::Pull(number, word) => format!("{word} #{number}"),
+            Next::Say(line) => line.into(),
+        })
+    }
+
+    /// The message as it stands in its field.
+    pub(crate) fn message_says(&self, cx: &App) -> String {
+        self.message.read(cx).text(cx).to_string()
+    }
+
+    /// The commits under "To push".
+    pub(crate) fn to_push(&self) -> Vec<String> {
+        let open = self.open().map(|open| open.unpushed.commits.iter());
+        open.into_iter().flatten().map(|commit| commit.subject.clone()).collect()
     }
 
     /// What the part "Pull request" shows, line by line, and the log that is open.
@@ -1346,11 +1418,17 @@ impl GitPanel {
 
 /// Why something failed, with what helps where that is not said.
 fn explained(why: String) -> String {
-    let help = match why.as_str() {
-        SSH_SIGN_IN => "load the key with ssh-add, or connect once in a terminal",
-        _ => return why,
-    };
-    format!("{why}: {help}")
+    // Behind what was done before it, too.
+    match why.ends_with(SSH_SIGN_IN) {
+        true => format!("{why}: load the key with ssh-add, or connect once in a terminal"),
+        false => why,
+    }
+}
+
+/// `item` with a picture in front.
+fn with_icon(item: MenuItem, glyph: &'static [u8], cx: &App) -> MenuItem {
+    let colour = hsla(chrome(cx).text_dim);
+    item.lead(move || icon(glyph, 14.0).text_color(colour).into_any_element())
 }
 
 /// Tab comes to it last: to a branch, a refresh or another part one goes now and then, from the
@@ -1404,9 +1482,13 @@ pub(crate) fn running(
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        // Where it is drawn it says so itself.
+        self.button_at.set(Bounds::default());
         // The history has its list's keys itself, and the pull request has no list.
         let focus = self.keys.focus.clone().tab_stop(self.part == Part::Changes);
-        let body = tabbing_in(div(), "", &focus)
+        let context = if self.part == Part::Changes { CHANGES } else { "" };
+        let body = tabbing_in(div(), context, &focus)
+            .on_action(cx.listener(|this, _: &DoNext, window, cx| this.press_next(window, cx)))
             .track_focus(&focus)
             .tab_group()
             .on_key_down(cx.listener(Self::list_key))
@@ -1435,18 +1517,12 @@ impl Render for GitPanel {
             State::Off(off) => return body.child(self.render_off(off, &t, cx)),
             State::Open(open) => open,
         };
-        let close = cx.listener(|this, _: &trunkr_ui::Pressed, _, cx| {
-            this.problem.clear();
-            cx.notify();
-        });
-        let problem = self.problem.row("git-problem", &t, close).map(keeps_keys);
         // A merge goes on with its message, and this is the way out. Anything else goes on here.
         let operation = self.render_operation(open, &t, cx);
         let operation = if open.is_merging() { operation.map(tabbed_last) } else { operation };
         let mut body = body
             .child(tabbed_last(self.render_branch(open, &t, cx)))
             .children(self.render_waits(&open.at, &t, cx))
-            .children(problem.map(tabbed_last))
             .children(operation)
             .child(tabbed_last(self.render_parts(open, &t, cx)));
         let view: Option<AnyView> = match self.part {
@@ -1463,30 +1539,33 @@ impl Render for GitPanel {
                 };
                 window.defer(cx, move |window, cx| window.focus(&own, cx));
             }
-            let said = self.render_said(&t);
-            let said = said.map(|said| said.px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_MD)));
+            let word = self.render_word(&t, cx).map(|word| word.mb(px(tokens::SPACE_SM)));
             return body
                 .children(self.render_stale(open, &t))
-                .children(said)
+                .children(word)
                 .child(div().flex_1().min_h(px(0.0)).child(view))
                 .children(self.render_branches(cx));
         }
         let typing = self.message.focus_handle(cx).is_focused(window);
-        // What the commit took goes with its field; the keyboard goes back to the panes.
+        // What the commit took goes with its field. The keyboard stays while the button goes on with
+        // a next step, else it goes back to the panes.
         let left = !self.has_field();
         let leave = left && self.committed && self.read_to == self.writes;
         if leave && typing {
-            let workspace = self.workspace.clone();
-            window.defer(cx, move |window, cx| {
-                let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+            let more = matches!(next(&self.scene(open, cx)), Next::Do { .. });
+            let (workspace, own) = (self.workspace.clone(), self.keys.focus.clone());
+            window.defer(cx, move |window, cx| match more {
+                true => window.focus(&own, cx),
+                false => {
+                    let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+                }
             });
         }
         let field = !left || typing && !leave;
         if field {
-            body = body.child(self.render_commit(open, &t, cx));
-        } else {
-            body = body.children(self.render_next_alone(open, &t, cx));
+            body = body.child(self.render_message(open, &t, cx));
         }
+        body = body.children(self.render_steps(open, &t, cx).into_iter().flatten());
         if self.wants_keys && field {
             self.wants_keys = false;
             let message = self.message.focus_handle(cx);
@@ -1497,7 +1576,8 @@ impl Render for GitPanel {
         }
         let State::Open(open) = &self.state else { return body };
         body.children(self.render_stale(open, &t))
-            .child(self.render_changes(open, &t, cx))
+            .children(self.render_changes(open, &t, cx))
+            .children(self.render_to_push(open, &t, cx))
             .children(self.render_branches(cx))
     }
 }

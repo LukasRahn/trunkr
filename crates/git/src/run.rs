@@ -3,7 +3,7 @@
 //!
 //! Nothing here decides whether git may run in a folder: that is [`crate::service::Git`]'s, whose
 //! guarded `run` is the only caller of a [`Run`] of git. gh never runs in a repository
-//! ([`run_gh`]).
+//! ([`run_gh`]), and neither does what [`run_program`] runs.
 
 use std::ffi::OsString;
 use std::fs;
@@ -225,6 +225,18 @@ pub fn run_git(call: &Call) -> Result<Output, Failed> {
 /// never a repository, and a git that gh starts finds none either ([`GH_ENV`]).
 pub fn run_gh(program: &Path, call: &Call) -> Result<Output, Failed> {
     finish(Some(gh_command(program, call)), call)
+}
+
+/// Runs another program of the user's once, as git is run: in the call's folder, watched, and ended
+/// with all it started. `prepare` gives it its arguments and its environment.
+pub fn run_program(
+    program: &Path,
+    call: &Call,
+    prepare: impl FnOnce(&mut Command),
+) -> Result<Output, Failed> {
+    let mut cmd = command(program, call);
+    prepare(&mut cmd);
+    finish(Some(cmd), call)
 }
 
 /// Runs `command`, no shell, no console window. `None`: there is no such program.
@@ -589,7 +601,7 @@ const MAX_LINE: usize = 300;
 /// A line of git's as it may be shown. A hook or a server may have written it: no control or bidi
 /// character is in force ([`visible_name`]), and it is cut at [`MAX_LINE`] characters. An address
 /// in it loses its sign-in ([`strip_credentials`]).
-pub(crate) fn one_line(line: &str) -> String {
+pub fn one_line(line: &str) -> String {
     let line = visible_name(&strip_credentials(line));
     match line.char_indices().nth(MAX_LINE) {
         Some((cut, _)) => format!("{}…", &line[..cut]),

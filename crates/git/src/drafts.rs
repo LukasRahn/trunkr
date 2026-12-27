@@ -1,16 +1,19 @@
-//! What was written for a commit or a pull request and is not sent yet, by checkout. The list is a
-//! file on this device alone (it holds paths of this device), which [`Drafts`] reads and writes as
-//! text.
+//! What was written for a commit or a pull request and is not sent yet, by checkout, and what comes
+//! behind a commit in each repository. The list is a file on this device alone (it holds paths of
+//! this device), which [`Drafts`] reads and writes as text.
 
 use serde_json::{Value, json};
 
 use crate::github::New;
+use crate::steps::After;
 
 /// The texts, in the order of their checkouts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Drafts {
     pub commits: Vec<Commit>,
     pub pulls: Vec<Pull>,
+    /// By [`crate::service::RepoAt::repository`], where the user chose one.
+    pub ways: Vec<(String, After)>,
 }
 
 /// The message of a commit to come.
@@ -40,7 +43,9 @@ impl Drafts {
         }
         let commits = file["commits"].as_array()?.iter().filter_map(parse_commit).collect();
         let pulls = file["pulls"].as_array()?.iter().filter_map(parse_pull).collect();
-        Some(Drafts { commits, pulls })
+        // A file of before has none.
+        let ways = file["ways"].as_array().into_iter().flatten().filter_map(parse_way).collect();
+        Some(Drafts { commits, pulls, ways })
     }
 
     pub fn to_json(&self) -> String {
@@ -58,7 +63,10 @@ impl Drafts {
         };
         let commits: Vec<Value> = self.commits.iter().map(commit).collect();
         let pulls: Vec<Value> = self.pulls.iter().map(pull).collect();
-        format!("{:#}\n", json!({ "version": 1, "commits": commits, "pulls": pulls }))
+        let way = |(root, after): &(String, After)| json!({ "root": root, "then": after.name() });
+        let ways: Vec<Value> = self.ways.iter().map(way).collect();
+        let all = json!({ "version": 1, "commits": commits, "pulls": pulls, "ways": ways });
+        format!("{all:#}\n")
     }
 }
 
@@ -69,6 +77,10 @@ fn text(value: &Value, key: &str) -> Option<String> {
 fn parse_commit(value: &Value) -> Option<Commit> {
     let (root, amend) = (text(value, "root")?, text(value, "amend"));
     Some(Commit { root, text: text(value, "text")?, amend })
+}
+
+fn parse_way(value: &Value) -> Option<(String, After)> {
+    Some((text(value, "root")?, After::from_name(value["then"].as_str()?)?))
 }
 
 fn parse_pull(value: &Value) -> Option<Pull> {
@@ -98,6 +110,7 @@ mod tests {
         let all = Drafts {
             commits: vec![commit("/a", None), commit("/b", Some("c0"))],
             pulls: vec![pull],
+            ways: vec![("/a/.git".into(), After::Nothing), ("/b/.git".into(), After::PullRequest)],
         };
         assert_eq!(Drafts::parse(&all.to_json()), Some(all.clone()));
         // No list of ours, or one of a later version: not to be written over.
@@ -106,6 +119,8 @@ mod tests {
         {
             assert_eq!(Drafts::parse(bad), None, "{bad}");
         }
+        let old = Drafts::parse("{\"version\": 1, \"commits\": [], \"pulls\": []}");
+        assert_eq!(old, Some(Drafts::default()), "a file of before");
         // One bad entry does not cost the others.
         let bad = all.to_json().replacen("\"root\": \"/a\"", "\"root\": 7", 1);
         assert_eq!(Drafts::parse(&bad).unwrap().commits, [commit("/b", Some("c0"))]);

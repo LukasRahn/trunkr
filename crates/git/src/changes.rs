@@ -1,6 +1,9 @@
 //! What changed in a checkout, file by file, and the steps that take git alone: stage, unstage,
 //! commit. Discarding is [`crate::discard`]'s.
 //!
+//! A commit takes the files that are ticked ([`crate::ticks`]). Until it is made nothing is staged for
+//! it, and one that is not made leaves the index as it was.
+//!
 //! An agent may work in the same checkout. So a step that goes by what was on screen gets the rows
 //! that were shown, reads again, and refuses when they are not the same any more: by their ids,
 //! never by their place in a list.
@@ -15,6 +18,7 @@ use crate::operation::Kind;
 use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
 use crate::service::{Disk, Git, RepoAt, failure, lock, not_run};
 use crate::status::{RepoStatus, parse_status_v2};
+use crate::ticks::{Tick, Ticked, over_all};
 
 /// The most rows that are kept. git names new files last, so a cut loses those first.
 pub const MAX_ROWS: usize = 5_000;
@@ -45,7 +49,9 @@ pub(crate) const OWN_REPOSITORY: &str = "a repository of its own";
 pub(crate) const CONFLICT: &str = "resolve its conflict first";
 const GONE: &str = "gone meanwhile";
 
-const STAGED_MOVED: &str = "Staged files changed. Look again";
+const STAGED_MOVED: &str = "The files changed. Look again";
+/// Nothing is ticked, and the commit is no merge and changes no message either.
+pub const NONE_TICKED: &str = "Tick the files to commit";
 pub const BRANCH_MOVED: &str = "The branch moved on. Look again";
 /// git knows nobody to write down as the one who commits ([`Git::set_identity`]).
 pub const NO_IDENTITY: &str = "Set your git name and email first";
@@ -82,9 +88,10 @@ pub enum EntryKind {
     File,
     /// A repository git keeps as a commit of this one.
     Submodule,
-    /// A new folder in one row: a repository of its own, or any where new folders are too large to
-    /// look into. Its path ends in `/`.
+    /// A new folder in one row, where new folders are too large to look into. Its path ends in `/`.
     Folder,
+    /// A new folder that is a repository of its own, its path as a [`Self::Folder`]'s.
+    Repository,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -111,6 +118,11 @@ impl Entry {
 
     pub fn is_new(&self) -> bool {
         self.tree == '?'
+    }
+
+    /// Whether no commit has it yet, staged or not.
+    pub fn is_uncommitted(&self) -> bool {
+        self.conflict.is_none() && matches!(self.index, '?' | 'A')
     }
 
     /// Whether its names are text. Another one (Linux allows any bytes) reaches the app with its
@@ -155,21 +167,15 @@ pub fn say_left(left: &[Left]) -> Option<String> {
     Some(format!("{} files: {why}", left.len()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Committed {
-    /// The new commit's full id. Empty when git did not say.
-    pub id: String,
-    /// What could not be staged for it.
-    pub left: Vec<Left>,
-}
-
 /// Parses `git status --porcelain=v2 --branch -z`. Fields are split at blanks up to the path, which
 /// may hold some itself. A record that cannot be read is skipped, and so is one cut in half: every
-/// whole one ends in a NUL.
+/// whole one ends in a NUL. A file that is staged as deleted and still there comes in two records,
+/// and is one row here.
 pub fn parse(raw: &str) -> Changes {
     let raw = &raw[..raw.rfind('\0').map_or(0, |end| end + 1)];
     let mut fields = raw.split_terminator('\0');
     let mut found = Changes { status: parse_status_v2(raw), ..Changes::default() };
+    let mut deleted: HashMap<String, usize> = HashMap::new();
     while let Some(record) = fields.next() {
         let from = if record.starts_with("2 ") {
             let Some(from) = fields.next() else { break };
@@ -178,6 +184,13 @@ pub fn parse(raw: &str) -> Changes {
             None
         };
         let Some(entry) = entry(record) else { continue };
+        if let Some(row) = deleted.get(&entry.path).filter(|_| entry.is_new()) {
+            found.entries[*row].tree = '?';
+            continue;
+        }
+        if (entry.index, entry.tree) == ('D', '.') {
+            deleted.insert(entry.path.clone(), found.entries.len());
+        }
         if found.entries.len() == MAX_ROWS {
             found.cut = true;
             break;
@@ -313,6 +326,13 @@ impl Git {
         }
         let mut changes = parse(&out.stdout);
         changes.cut |= out.cut;
+        for entry in changes.entries.iter_mut().filter(|e| e.kind == EntryKind::Folder) {
+            // git lists each file of a new folder, unless that is a repository.
+            let is_one = |path| fs::symlink_metadata(Path::new(&at.root).join(path)).is_ok();
+            if !whole || at.disk == Disk::Here && is_one(format!("{}.git", entry.path)) {
+                entry.kind = EntryKind::Repository;
+            }
+        }
         Ok(changes)
     }
 
@@ -383,11 +403,10 @@ impl Git {
         if here && row.is_new() && fs::symlink_metadata(&path).is_err() {
             return Some(GONE);
         }
-        if row.kind != EntryKind::Folder {
-            return None;
-        }
-        if here && fs::symlink_metadata(path.join(".git")).is_ok() {
-            return Some(OWN_REPOSITORY);
+        match row.kind {
+            EntryKind::File | EntryKind::Submodule => return None,
+            EntryKind::Repository => return Some(OWN_REPOSITORY),
+            EntryKind::Folder => {}
         }
         // git lists a repository further down as a folder.
         let args = ["ls-files", "-z", "--others", "--exclude-standard", "--", &row.path];
@@ -445,66 +464,117 @@ impl Git {
         Ok(())
     }
 
-    /// Commits what is staged, which must be what `shown` has staged on the branch it shows: an agent
-    /// may have staged something in between. With `amend` it replaces the last commit. Answers the new
-    /// commit's id. Hooks and signing run as git runs them.
+    /// Commits what is ticked in `shown`: the files with a whole tick as they are now, those with a
+    /// half one as they are staged, and nothing else, whatever an agent staged or made since. With
+    /// `amend` it replaces the last commit; without a tick only its message then. Answers the new
+    /// commit's id, empty where git did not say. Hooks and signing run as git runs them.
+    ///
+    /// What was staged and is not ticked is staged again behind it. When no commit is made the index
+    /// becomes what it was.
     pub fn commit(
         &self,
         at: &RepoAt,
         message: &str,
-        shown: &Changes,
+        shown: &Ticked,
         amend: bool,
         watch: &Watch,
     ) -> Result<String, String> {
-        let now = self.ready_to_commit(at, message, shown, watch)?;
-        if !same_staged(&now, shown) {
+        let list = &shown.changes;
+        let now = self.ready_to_commit(at, message, list, watch)?;
+        if !same_staged(&now, list) {
             return Err(STAGED_MOVED.into());
         }
         // A merge has something to say even when it changes no file.
         let merging = self.operation(at)?.is_some();
-        if !amend && !merging && !now.entries.iter().any(Entry::is_staged) {
-            return Err("Nothing is staged".into());
+        if shown.count() == 0 && !amend && !merging {
+            return Err(NONE_TICKED.into());
         }
-        self.record(at, message, amend, &now, watch)
+        let rows = |is: fn(&Entry, Tick) -> bool| -> Vec<Entry> {
+            shown.rows().filter(|(entry, tick)| is(entry, *tick)).map(|(e, _)| e.clone()).collect()
+        };
+        let goes_in = rows(|entry, tick| tick == Tick::On && entry.is_unstaged());
+        let goes_out = rows(|entry, tick| tick == Tick::Off && entry.is_staged());
+        if merging && !goes_out.is_empty() {
+            return Err("A merge takes in all that came with it".into());
+        }
+        // Tracked files come first: what is not on the list is new, unless even those are cut.
+        let hidden = list.cut && list.entries.last().is_some_and(|last| !last.is_new());
+        if hidden || list.cut && over_all(shown) == Tick::On {
+            return Err("Too many files for one commit. Untick some".into());
+        }
+        if goes_in.is_empty() && goes_out.is_empty() {
+            return self.record(at, message, amend, &now, watch);
+        }
+
+        let before = self.ask_tree(at, watch)?;
+        let done = self.stage_ticked(at, shown, &goes_in, &goes_out, watch).and_then(|staged| {
+            if !staged.entries.iter().any(Entry::is_staged) && !amend && !merging {
+                return Err("Nothing to commit".into());
+            }
+            self.record(at, message, amend, &staged, watch)
+        });
+        let again = if done.is_ok() { &goes_out[..] } else { &[&goes_in[..], &goes_out].concat() };
+        // A commit that was made stands, and one that was not says why.
+        let _ = self.put_back(at, &before, again);
+        done
     }
 
-    /// Stages exactly the rows `shown`, none of which is staged yet, and commits them. A file that
-    /// an agent makes in between is not taken along.
-    pub fn commit_all(
+    /// The index as a tree, to have it back later.
+    pub(crate) fn ask_tree(&self, at: &RepoAt, watch: &Watch) -> Result<String, String> {
+        let call = Call { watch: Some(watch), ..Call::new(&["write-tree"], &at.root, &SCAN) };
+        let out = self.write(&call).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git write-tree failed"));
+        }
+        Ok(out.stdout.trim().to_owned())
+    }
+
+    /// Makes the index what `shown` has ticked, and looks whether that is all there is in it.
+    fn stage_ticked(
         &self,
         at: &RepoAt,
-        message: &str,
-        shown: &Changes,
+        shown: &Ticked,
+        goes_in: &[Entry],
+        goes_out: &[Entry],
         watch: &Watch,
-    ) -> Result<Committed, String> {
-        if shown.cut {
-            return Err("Too many changes for one step. Stage some of them".into());
-        }
-        let now = self.ready_to_commit(at, message, shown, watch)?;
-        if now.entries.iter().chain(&shown.entries).any(Entry::is_staged) {
+    ) -> Result<Changes, String> {
+        let left = [self.unstage(at, goes_out, watch)?, self.stage(at, goes_in, watch)?].concat();
+        if left.iter().any(|left| left.why == GONE) {
             return Err(STAGED_MOVED.into());
         }
-        let left = self.stage(at, &shown.entries, watch)?;
+        if let Some(line) = say_left(&left) {
+            return Err(format!("{line}. Untick it"));
+        }
         let now = self.changes(at, watch)?;
-        let asked: HashSet<&str> = shown
-            .entries
-            .iter()
-            .flat_map(|e| [Some(&*e.path), e.from.as_deref()])
-            .flatten()
-            .collect();
+        same_head(&now, &shown.changes)?;
+        let asked: HashSet<&str> =
+            goes_in.iter().flat_map(|e| [Some(&*e.path), e.from.as_deref()]).flatten().collect();
         let is_asked = |path: &str| {
             asked.contains(path)
                 || asked.iter().any(|folder| folder.ends_with('/') && path.starts_with(folder))
         };
-        let mut staged = now.entries.iter().filter(|e| e.is_staged()).peekable();
-        if staged.peek().is_none() {
-            return Err(say_left(&left).unwrap_or_else(|| "Nothing to commit".into()));
+        let as_staged = |(entry, tick): &(&Entry, Tick)| {
+            *tick == Tick::Half || *tick == Tick::On && !entry.is_unstaged()
+        };
+        let mut kept: HashMap<&str, &str> = shown
+            .rows()
+            .filter(as_staged)
+            .filter(|(entry, _)| entry.is_staged())
+            .flat_map(|(entry, _)| staged_paths(entry))
+            .collect();
+        for (path, id) in now.entries.iter().filter(|e| e.is_staged()).flat_map(staged_paths) {
+            if kept.remove(path) != Some(id) && !is_asked(path) {
+                return Err(STAGED_MOVED.into());
+            }
         }
-        if !staged.all(|e| is_asked(&e.path) && e.from.as_deref().is_none_or(is_asked)) {
-            return Err(STAGED_MOVED.into());
-        }
-        let id = self.record(at, message, false, &now, watch)?;
-        Ok(Committed { id, left })
+        if kept.is_empty() { Ok(now) } else { Err(STAGED_MOVED.into()) }
+    }
+
+    /// Stages the files of `rows` as the tree `before` has them. It runs whatever was cancelled.
+    pub(crate) fn put_back(&self, at: &RepoAt, before: &str, rows: &[Entry]) -> Result<(), String> {
+        let paths: Vec<&str> =
+            rows.iter().flat_map(|e| [Some(&*e.path), e.from.as_deref()]).flatten().collect();
+        self.over_paths(at, &["reset", "-q", before], &paths, &Watch::default())
     }
 
     /// What holds for every commit, and what the checkout looks like now.
@@ -643,6 +713,14 @@ fn same_staged(a: &Changes, b: &Changes) -> bool {
         staged.map(|e| (e.path.as_str(), &e.from, e.index, e.index_id.as_str()))
     }
     staged(a).eq(staged(b))
+}
+
+/// The paths a staged row is about, each with the id of what is staged there. A file that was moved
+/// is gone from its old place, and which one it came from is only git's guess.
+fn staged_paths(entry: &Entry) -> impl Iterator<Item = (&str, &str)> {
+    let from = entry.from.as_deref().filter(|_| entry.index == 'R');
+    let gone = if entry.index == 'D' { "" } else { entry.index_id.as_str() };
+    [Some((entry.path.as_str(), gone)), from.map(|from| (from, ""))].into_iter().flatten()
 }
 
 /// Why git would not write `name` and `email` into a commit as they are; `None` when they are fine.
@@ -792,6 +870,15 @@ mod tests {
     }
 
     #[test]
+    fn a_file_deleted_in_the_index_alone_is_one_row() {
+        let found = parse(&raw(&[&changed("D.", "a.rs"), &changed("D.", "b.rs"), "? a.rs", "? c"]));
+        let rows: Vec<_> =
+            found.entries.iter().map(|e| (e.path.as_str(), e.index, e.tree)).collect();
+        assert_eq!(rows, [("a.rs", 'D', '?'), ("b.rs", 'D', '.'), ("c", '?', '?')]);
+        assert!(found.entries[0].is_staged() && found.entries[0].is_unstaged());
+    }
+
+    #[test]
     fn counts_know_a_rename_a_binary_file_and_an_odd_name() {
         let records = ["12\t3\tsrc/a b.rs", "1\t0\t", "old\tname", "new.rs", "-\t-\tx.png"];
         let found = parse_counts(&format!("{}4\t", raw(&records)));
@@ -895,7 +982,8 @@ mod tests {
     #[test]
     fn a_commit_whose_hook_never_ended_stands_when_the_branch_has_it() {
         let status = raw(&["# branch.oid aaa", "# branch.head main", &changed("M.", "a.rs")]);
-        let shown = parse(&status);
+        let changes = parse(&status);
+        let shown = Ticked { changes, ticks: vec![Tick::On] };
         let try_with = |head: &'static str| {
             let status = status.clone();
             let (git, at, _) = make(move |args| match args[0] {

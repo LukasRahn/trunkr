@@ -19,10 +19,10 @@ const FIELDS: usize = 7;
 /// How many of the commits a forced push takes away are named.
 const SUBJECTS: usize = 5;
 
-const PULL_FIRST: &str = "The remote has new commits. Pull first";
+pub(crate) const PULL_FIRST: &str = "The remote has new commits. Pull first";
 const REMOTE_MOVED: &str = "The remote moved since. Look again";
 const NOT_ON_DEFAULT: &str = "Not on the default branch. Use a terminal";
-const COMMIT_FIRST: &str = "Commit or stash your changes first";
+pub const COMMIT_FIRST: &str = "Commit your changes or put them aside first";
 pub const SIGN_IN: &str = "Sign-in failed. Push once in a terminal";
 pub const SSH_SIGN_IN: &str = "SSH sign-in failed";
 
@@ -113,6 +113,9 @@ pub struct Standing {
     pub fresh: bool,
     /// How many of its commits no remote has, while it is not published.
     pub unpublished: u32,
+    /// Both sides have commits, and what the target has was on this branch before: somebody amended or
+    /// rebased here. Taking it in again would bring back what was replaced.
+    pub replaced: bool,
 }
 
 /// What is next once everything is committed.
@@ -326,11 +329,14 @@ impl Git {
             // Without any this is the clone of an empty repository.
             removed = !self.ask(at, &args)?.trim().is_empty();
         }
+        let mut upstream = own.upstream;
+        self.count_merged(at, &full, [&mut target, &mut upstream]);
         let missing = target.as_ref().is_none_or(|to| to.apart.is_none());
         let fresh = missing && self.holds_nothing_new(at, branch, target.as_ref());
         let unpublished = if missing && !fresh { self.unpublished(at, &full) } else { 0 };
+        let both = |to: &&There| to.apart.is_some_and(|it| it.ahead > 0 && it.behind > 0);
+        let replaced = target.as_ref().filter(both).is_some_and(|to| self.had(at, &full, &to.full));
         let branch = Some(branch.to_owned());
-        let upstream = own.upstream;
         Ok(Standing {
             remotes,
             branch,
@@ -340,11 +346,43 @@ impl Git {
             removed,
             fresh,
             unpublished,
+            replaced,
         })
     }
 
+    /// While a merge is open, what it takes in is not to be pulled any more: its commit brings it.
+    fn count_merged(&self, at: &RepoAt, full: &str, sides: [&mut Option<There>; 2]) {
+        let mut behind: Vec<_> = sides.into_iter().flatten().collect();
+        behind.retain(|there| there.apart.is_some_and(|it| it.behind > 0));
+        let ask = |args: &[&str]| {
+            let out = self.run(&Call::new(args, &at.root, &SCAN)).ok()?;
+            (out.code == 0).then_some(out.stdout)
+        };
+        if behind.is_empty() || ask(&["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_none() {
+            return;
+        }
+        for there in behind {
+            let args = ["rev-list", "--count", &there.full, "--not", full, "MERGE_HEAD", "--"];
+            let left = ask(&args).and_then(|left| left.trim().parse().ok());
+            if let (Some(left), Some(apart)) = (left, &mut there.apart) {
+                apart.behind = left;
+            }
+        }
+    }
+
+    /// Whether the branch `full` was at the commit `there` is at now, as far as git remembers.
+    fn had(&self, at: &RepoAt, full: &str, there: &str) -> bool {
+        let ids = |args: &[&str]| {
+            let out = self.run(&Call::new(args, &at.root, &LOCAL)).ok()?;
+            (out.code == 0).then_some(out.stdout)
+        };
+        let Some(tip) = ids(&["rev-parse", "--verify", "-q", there]) else { return false };
+        let before = ids(&["log", "-g", "--format=%H", "--max-count=300", full, "--"]);
+        before.is_some_and(|before| before.lines().any(|id| id == tip.trim()))
+    }
+
     /// How many commits of the branch `full` no remote has. 0 where git does not say.
-    fn unpublished(&self, at: &RepoAt, full: &str) -> u32 {
+    pub(crate) fn unpublished(&self, at: &RepoAt, full: &str) -> u32 {
         let args = ["rev-list", "--count", full, "--not", "--remotes", "--"];
         let out = self.run(&Call::new(&args, &at.root, &SCAN)).ok();
         out.and_then(|out| out.stdout.trim().parse().ok()).unwrap_or_default()
@@ -381,7 +419,12 @@ impl Git {
     }
 
     /// How far the two refs are apart. `None` when one is not there.
-    fn apart(&self, at: &RepoAt, ours: &str, theirs: &str) -> Result<Option<Apart>, String> {
+    pub(crate) fn apart(
+        &self,
+        at: &RepoAt,
+        ours: &str,
+        theirs: &str,
+    ) -> Result<Option<Apart>, String> {
         let between = format!("{ours}...{theirs}");
         let args = ["rev-list", "--left-right", "--count", &between, "--"];
         let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;

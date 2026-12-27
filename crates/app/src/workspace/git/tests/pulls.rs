@@ -129,16 +129,9 @@ fn log(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<Strin
     cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).1)
 }
 
-/// What the tab says was done, where the button for it stood.
-fn said(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
-    draw(cx);
-    let said = cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).said());
-    assert_eq!(said.is_some(), cx.debug_bounds("git-said").is_some(), "said and not shown");
-    said
-}
-
 /// From a branch nobody has to one that is taken in: published, proposed with what its commit says,
-/// pushed again before it is made, and merged as it was shown, after a question.
+/// pushed again before it is made, and merged as it was shown, after a question. The one button of
+/// the changes leads on to it.
 #[gpui::test]
 fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -153,6 +146,10 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     click("button:pull-help", cx);
     assert_eq!(git(far, &["rev-parse", "login"]), head(shop));
     assert_eq!(seen(&view, cx), ["New", "Add b", "It was missing.", "main"]);
+    click("git-part-changes", cx);
+    assert_eq!(button(&view, cx), "Open pull request");
+    click("git-next", cx);
+    assert!(cx.debug_bounds("pull-title").is_some(), "the form does not show");
 
     commit(shop, "b.txt", "c\n", "More");
     look_again(&view, cx);
@@ -167,6 +164,10 @@ fn a_pull_request_is_made_and_merged(cx: &mut TestAppContext) {
     hub.lock().unwrap().pull = Some(pull(7, "login", &head(shop)));
     click("git-fetch", cx);
     assert_eq!(seen(&view, cx), ["#7 Open", "No checks", "Now"]);
+    click("git-part-changes", cx);
+    assert_eq!(button(&view, cx), "Open #7");
+    click("git-next", cx);
+    assert!(cx.debug_bounds("button:pull-merge").is_some(), "it does not show");
 
     // What is not pushed would be left out of the merge.
     commit(shop, "b.txt", "d\n", "Still more");
@@ -339,7 +340,7 @@ fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
     std::fs::write(PathBuf::from(shop).join("a.txt"), "z\n").unwrap();
     look_again(&view, cx);
     click("git-part-changes", cx);
-    click("git-row-Changes-a.txt", cx);
+    click("git-row-a.txt", cx);
     assert!(diff(&view, cx).is_some());
     click("git-part-pull", cx);
     asked(&hub);
@@ -413,8 +414,10 @@ fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
     hub.lock().unwrap().pull = Some(pull(3, "login", &head(shop)));
     let (view, cx) = in_front(shop, cx);
     draw(cx);
-    click("git-part-pull", cx);
+    // The one button of the changes goes by it too.
     assert_eq!(asked(&hub), ["repo view", "pr list", "pr view"]);
+    assert_eq!(button(&view, cx), "Open #3");
+    click("git-part-pull", cx);
     click("git-part-changes", cx);
     click("git-part-pull", cx);
     look_again(&view, cx);
@@ -431,7 +434,7 @@ fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
     assert_eq!(asked(&hub), ["pr view"]);
     click("git-fetch", cx);
     assert_eq!(asked(&hub), ["pr view"]);
-    click("git-part-changes", cx);
+    click("git-part-history", cx);
     rest(&view, cx);
     assert_eq!(asked(&hub), Vec::<String>::new());
 

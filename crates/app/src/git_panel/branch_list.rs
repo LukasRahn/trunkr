@@ -18,6 +18,7 @@ use trunkr_ui::{
     chrome, hsla, open_menu, rpx, shadow,
 };
 
+use super::with_icon;
 use crate::icons::{self, icon};
 use crate::picker::{
     Dismiss, PageDown, PageUp, SelectDown, SelectUp, field_box, heading, list_box,
@@ -255,6 +256,7 @@ impl BranchList {
         let delete = MenuItem::item("Delete branch", move |_, cx| {
             let _ = this.update(cx, |_, cx| cx.emit(Pick::Delete(name.clone())));
         });
+        let delete = with_icon(delete, icons::GIT_DELETE, cx);
         let why_not = match &branch.worktree {
             _ if Some(&branch.full) == self.here.as_ref() => Some("You are on this branch"),
             Some(_) => Some("It is checked out in a worktree"),
@@ -269,10 +271,7 @@ impl BranchList {
 
     fn row(&self, at: usize, line: &Line, cx: &mut Context<Self>) -> AnyElement {
         let t = *chrome(cx);
-        let mark = |glyph: Option<&'static [u8]>| {
-            let glyph = glyph.map(|glyph| icon(glyph, 14.0).text_color(hsla(t.text_dim)));
-            div().size(px(14.0)).children(glyph).into_any_element()
-        };
+        let mark = |glyph, colour| icon(glyph, 14.0).text_color(hsla(colour)).into_any_element();
         let end = |text: String| {
             let end = div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint));
             end.child(text).into_any_element()
@@ -281,7 +280,7 @@ impl BranchList {
         let (row, branch) = match line {
             Line::New(name) => {
                 let label = format!("New branch \u{201c}{}\u{201d}", visible_name(name));
-                (PickerRow::new(id, label).lead(mark(Some(icons::PLUS))), None)
+                (PickerRow::new(id, label).lead(mark(icons::PLUS, t.text_dim)), None)
             }
             Line::Branch(at) => {
                 let branch = &self.all[*at];
@@ -294,9 +293,13 @@ impl BranchList {
                     (_, Some(remote)) => visible_name(remote),
                     _ => age(when, epoch_now_ms()).unwrap_or_default(),
                 };
-                let row = PickerRow::new(id, visible_name(&branch.name))
-                    .lead(mark(here.then_some(icons::CHECK)))
-                    .end(end(said));
+                let lead = match (&branch.worktree, &branch.remote) {
+                    _ if here => mark(icons::CHECK, t.text_dim),
+                    (Some(_), _) => mark(icons::FOLDER, t.text_faint),
+                    (_, Some(_)) => mark(icons::DOWN, t.text_faint),
+                    _ => mark(icons::BRANCH, t.text_faint),
+                };
+                let row = PickerRow::new(id, visible_name(&branch.name)).lead(lead).end(end(said));
                 (row, Some(branch.clone()))
             }
         };

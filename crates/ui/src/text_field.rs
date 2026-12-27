@@ -347,6 +347,8 @@ pub struct TextArea {
     /// It is as tall as its text, from `rows` up to this many.
     most: Option<usize>,
     look: AreaLook,
+    /// Room under the text, for what stands there.
+    below: f32,
     /// Set once the user dragged the grip; until then the height follows `rows`.
     height: Option<Pixels>,
     drag: Option<(Pixels, Pixels)>,
@@ -369,6 +371,7 @@ impl TextArea {
             rows,
             most: None,
             look: AreaLook::default(),
+            below: 0.0,
             height: None,
             drag: None,
             refused: Refusal::default(),
@@ -418,12 +421,23 @@ impl TextArea {
         self
     }
 
+    /// Leaves `room` px under the text inside the box, where its owner draws a button over it, and
+    /// shows `rows` of text at least. For the owner's `render`, which draws it right after.
+    pub fn set_foot(&mut self, room: f32, rows: usize) {
+        (self.below, self.rows) = (room, rows);
+    }
+
     pub fn text(&self, cx: &App) -> SharedString {
         self.input.read(cx).text()
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.set_text(text, cx));
+    }
+
+    /// As [`Self::set_text`], but undo brings back what stood here.
+    pub fn replace_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.replace_text(text, cx));
     }
 
     pub fn set_placeholder(&mut self, text: SharedString, cx: &mut Context<Self>) {
@@ -445,7 +459,7 @@ impl TextArea {
     fn natural_height(&self, rows: usize) -> Pixels {
         let m = self.look.metrics();
         let rows = rows as f32 * m.font * m.line_height;
-        px((rows + 2.0 * m.pad_y + 2.0).max(m.min_h))
+        px((rows + 2.0 * m.pad_y + 2.0).max(m.min_h) + self.below)
     }
 }
 
@@ -502,6 +516,7 @@ impl Render for TextArea {
             .h(height)
             .py(px(m.pad_y))
             .px(px(m.pad_x))
+            .when(self.below > 0.0, |d| d.pb(px(m.pad_y + self.below)))
             .font_family(if m.mono { mono_font() } else { ui_font() })
             .text_size(px(m.font))
             .line_height(relative(m.line_height))
@@ -578,6 +593,20 @@ mod tests {
         assert_eq!(rows("1\n2\n3\n4\n5\n6"), 4);
         assert_eq!(rows(&"a long line of words ".repeat(4)), 4, "it wraps");
         assert_eq!(rows(""), 2);
+    }
+
+    /// A text the app puts in is one step for undo, as if it had been typed over the old one.
+    #[gpui::test]
+    fn undo_brings_back_what_a_replaced_text_stood_for(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (area, cx) = cx.add_window_view(|_, cx| TextArea::new(2, "", cx));
+        cx.update(|window, cx| window.focus(&area.focus_handle(cx), cx));
+        cx.simulate_input("mine");
+        area.update(cx, |area, cx| area.replace_text("Fix the login\n\nWhy", cx));
+        let text = |cx: &mut gpui::VisualTestContext| area.read_with(cx, |a, cx| a.text(cx));
+        assert_eq!(text(cx), "Fix the login\n\nWhy");
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(text(cx), "mine");
     }
 
     /// What a field was refused for stands under it until its text changes, whoever changes it.

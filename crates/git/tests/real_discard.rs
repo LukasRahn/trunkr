@@ -73,9 +73,8 @@ fn each_kind_of_change_goes_and_comes_back_as_it_was() {
 
     let done = open.git.discard(&open.at, &open.changes().entries).unwrap();
     assert_eq!((done.files, done.left), (6, vec![]));
-    // What was staged is not touched.
-    assert_eq!(open.states(), ["M. both.txt"]);
-    assert_eq!((open.read("a.txt"), open.read("both.txt")), ("a\n".into(), "staged\n".into()));
+    assert_eq!(open.states(), Vec::<String>::new());
+    assert_eq!((open.read("a.txt"), open.read("both.txt")), ("a\n".into(), "old\n".into()));
     assert_eq!(open.read("src/gone.txt"), "g\n");
     assert!(!open.has("named.txt") && !open.has("new folder/new.txt"));
     let kept = open.git.discarded(&open.at);
@@ -122,6 +121,57 @@ fn a_file_moved_by_hand_goes_back_to_its_old_name() {
 }
 
 #[test]
+fn what_was_staged_goes_too_and_is_staged_again_when_it_comes_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    for name in ["gone.txt", "kept.txt", "old.txt", "back.txt", "stays.txt"] {
+        open.write(name, "1\n2\n3\n4\n5\n6\n");
+    }
+    open.write(".gitignore", "*.log\n");
+    open.commit("files");
+    plain(&open.dir, &["rm", "-q", "gone.txt"]);
+    plain(&open.dir, &["rm", "-q", "--cached", "kept.txt"]);
+    plain(&open.dir, &["mv", "old.txt", "new.txt"]);
+    open.write("back.txt", "staged only\n");
+    open.write("own.log", "made known\n");
+    plain(&open.dir, &["add", "-f", "back.txt", "own.log"]);
+    open.write("back.txt", "1\n2\n3\n4\n5\n6\n");
+    open.write("a.txt", "not staged\n");
+    let before = open.states();
+    let done = open.git.discard(&open.at, &open.changes().entries).unwrap();
+    assert_eq!(done.left, vec![]);
+    assert_eq!(open.states(), Vec::<String>::new());
+    assert!(open.has("gone.txt") && open.has("old.txt") && open.has("kept.txt"));
+    assert!(!open.has("new.txt") && !open.has("own.log"), "an ignored one goes too");
+    let undone = open.git.undo_discard(&open.at, &done.id).unwrap();
+    assert_eq!(undone.left, vec![]);
+    assert_eq!(open.states(), before);
+    // Once more, with a commit in between: the files come back, their staging does not.
+    let done = open.git.discard(&open.at, &open.changes().entries).unwrap();
+    open.write("stays.txt", "other\n");
+    open.commit("another");
+    open.git.undo_discard(&open.at, &done.id).unwrap();
+    assert_eq!(open.states(), [".M a.txt", ".D gone.txt", ".D old.txt", "?? new.txt"]);
+}
+
+#[test]
+fn what_a_merge_staged_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    plain(&open.dir, &["switch", "-q", "-c", "side"]);
+    open.write("side.txt", "s\n");
+    open.commit("side");
+    plain(&open.dir, &["switch", "-q", "main"]);
+    open.write("main.txt", "m\n");
+    open.commit("main");
+    plain(&open.dir, &["merge", "-q", "--no-commit", "side"]);
+    open.write("a.txt", "mine\n");
+    let done = open.git.discard(&open.at, &open.changes().entries).unwrap();
+    assert_eq!((done.files, done.left), (1, vec![left("side.txt", "it came with the merge")]));
+    assert_eq!(open.states(), ["A. side.txt"]);
+}
+
+#[test]
 fn what_is_not_as_it_was_shown_stays() {
     let tmp = tempfile::tempdir().unwrap();
     let open = Checkout::new(tmp.path());
@@ -136,7 +186,7 @@ fn what_is_not_as_it_was_shown_stays() {
     plain(&open.dir, &["add", "staged.txt"]);
     repo(&open.dir, "nested");
     let shown = open.changes().entries;
-    assert!(shown.iter().any(|row| row.path == "nested/" && row.kind == EntryKind::Folder));
+    assert!(shown.iter().any(|row| row.path == "nested/" && row.kind == EntryKind::Repository));
     // An agent stages one, deletes one, and puts a whole new folder and a file in the way of two.
     plain(&open.dir, &["add", "c.txt"]);
     fs::remove_file(open.dir.join("new.txt")).unwrap();
@@ -145,18 +195,17 @@ fn what_is_not_as_it_was_shown_stays() {
     fs::remove_dir_all(open.dir.join("dir")).unwrap();
     open.write("dir", "a file now\n");
     let done = open.git.discard(&open.at, &shown).unwrap();
-    assert_eq!(done.files, 1);
+    assert_eq!(done.files, 2);
     let mut stayed: Vec<_> = done.left.iter().map(|l| (l.path.as_str(), l.why.as_str())).collect();
     stayed.sort();
     let moved = "changed meanwhile";
-    let own = "a whole folder";
+    let own = "a repository of its own";
     let expected = [
         ("c.txt", moved),
         ("d.txt", moved),
         ("dir/b.txt", moved),
         ("nested/", own),
         ("new.txt", moved),
-        ("staged.txt", "unstage it first"),
     ];
     assert_eq!(stayed, expected);
     assert_eq!(open.read("a.txt"), "a\n");
