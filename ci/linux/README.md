@@ -29,12 +29,34 @@ required (e.g. the distribution's Mesa Vulkan package or the GPU vendor's driver
 ## Wayland
 
 Trunkr runs in a Wayland session as it is, and draws the window's buttons and edges itself where
-the desktop draws none (GNOME). Its browser panes need X11: there, start it through XWayland to
-have them.
+the desktop draws none (GNOME). Only its browser panes need X11.
 
-```sh
-WAYLAND_DISPLAY= trunkr
-```
+## Browser panes
+
+A browser pane needs a build with the feature `webkit`, X11, and a sandbox that `bubblewrap` can
+make. Without one of them Trunkr offers none, or the pane says "Browser unavailable" with the
+reason on hover.
+
+- **X11:** in a Wayland session, start Trunkr through XWayland: `WAYLAND_DISPLAY= trunkr`.
+- **The sandbox:** Ubuntu 24.04 and later let only programs with an AppArmor profile make one. You
+  can try to allow it for Trunkr; this is not tested on a real Ubuntu desktop yet. Write this to
+  `/etc/apparmor.d/trunkr` (your own build has another path: the whole one of
+  `target/release/trunkr`):
+
+  ```
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile trunkr "/usr/bin/trunkr" flags=(unconfined) {
+    userns,
+  }
+  ```
+
+  Then load it and start Trunkr again:
+
+  ```sh
+  sudo apparmor_parser -r /etc/apparmor.d/trunkr
+  ```
 
 ## Install and remove
 
@@ -111,3 +133,4 @@ or touch a user's configuration.
 - A real desktop with its graphics driver. It was run with Mesa's software driver only: on X11
   with Openbox, and on Wayland in Weston, which draws no frame around a window.
 - KWallet on a real Plasma desktop (the code follows Chromium's names there).
+- Browser panes on a real Ubuntu desktop, and the AppArmor profile above.
