@@ -33,7 +33,7 @@ pub const OLD_CONFIG_FILE: &str = "manifold.config.json";
 pub const OLD_HOME_DIR: &str = ".manifold";
 pub const OLD_SKILLS_DIR: &str = "manifold-skills";
 pub const OLD_PLUGINS_DIR: &str = "manifold-plugins";
-/// Left alone, but for "Delete my data".
+/// The setups that app downloaded: it goes once the app is gone.
 pub const OLD_UPDATER_DIR: &str = "manifold-native-updater";
 /// The holder's file name in an older install's data folder, without `.exe`.
 pub const OLD_HOLDER: &str = "manifold-holder";
@@ -180,6 +180,8 @@ pub const OLD_VARS: [&str; 10] = [
 
 pub const OLD_TOOLS_PLUGIN: &str = "manifold";
 pub const OLD_TOOLS_DIR: &str = "manifold-agent-tools";
+/// The projects' own beside it.
+pub const OLD_TOOLS_SETS_DIR: &str = "manifold-agent-tools-sets";
 pub const OLD_ASKPASS_PIPE: &str = "manifold-askpass-";
 pub const OLD_HOLDER_PIPE: &str = "manifold-holder-";
 pub const OLD_SOCKET_DIR: &str = "manifold-";
