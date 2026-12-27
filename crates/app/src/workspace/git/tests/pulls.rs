@@ -165,6 +165,22 @@ fn a_pull_request_from_main_gets_a_branch_of_its_own(cx: &mut TestAppContext) {
     assert_eq!(seen(&view, cx)[..2], ["New", "Fix the header"]);
 }
 
+/// Nobody is asked to publish what is at GitHub by now, whatever GitHub says of it next.
+#[gpui::test]
+fn a_pushed_branch_is_not_to_be_published(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, ..] = all;
+    let (view, cx) = in_front(shop, cx);
+    change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
+    assert_eq!(seen(&view, cx), ["Publish branch"]);
+    hub.lock().unwrap().down = Some("error connecting to api.github.com");
+    git(shop, &["push", "-q", "origin", "login"]);
+    look_again(&view, cx);
+    assert_eq!(seen(&view, cx), ["GitHub not reached", "Try again"]);
+}
+
 /// From a branch nobody has to one that is taken in: published, proposed with what its commit says,
 /// pushed again before it is made, and merged as it was shown, after a question. The one button of
 /// the changes leads on to it.

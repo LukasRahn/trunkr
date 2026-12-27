@@ -388,6 +388,14 @@ impl PullRequests {
         self.kept.get(&self.key()?)
     }
 
+    /// What GitHub said of the branch on screen. That it has none is over once it was pushed, though
+    /// the next answer is still on its way.
+    fn found(&self) -> Option<&Found> {
+        let to = self.here.as_ref()?.standing.target.as_ref();
+        let there = to.is_some_and(|to| to.apart.is_some());
+        self.now()?.found.as_ref().filter(|found| !there || **found != Found::Unpublished)
+    }
+
     /// What the one button of the changes goes by.
     pub(super) fn known(&self) -> steps::Pull {
         match self.now().and_then(|kept| kept.found.as_ref()) {
@@ -495,8 +503,7 @@ impl PullRequests {
             });
         })
         .detach();
-        let nothing = |kept: &Kept| kept.found.is_none() && kept.trouble.is_none();
-        if !self.now().is_none_or(nothing) {
+        if self.found().is_some() || self.now().is_some_and(|kept| kept.trouble.is_some()) {
             return;
         }
         cx.spawn(async move |this, cx| {

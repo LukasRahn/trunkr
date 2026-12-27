@@ -73,7 +73,7 @@ impl PullRequests {
             return Some(say("No branch here", None));
         }
         let kept = self.now()?;
-        match (&kept.found, &kept.trouble) {
+        match (self.found(), &kept.trouble) {
             (None, None) => None,
             (None, Some(trouble)) => Some(say_trouble(trouble, here.server.as_deref())),
             (Some(Found::NoGitHub), _) => {
