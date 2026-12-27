@@ -1234,7 +1234,8 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         // What the yes hands over: more than the asking pane.
         Card::WindowPicture => {
-            let shows = "A picture of all it shows now: other panes and Settings too.".to_owned();
+            let shows = "A picture of all it shows now: other panes, web pages and Settings too.";
+            let shows = shows.to_owned();
             ("Show the agent this window?".to_owned(), plain(vec![shows]), "Show")
         }
     }
@@ -3967,7 +3968,7 @@ impl Workspace {
     /// `window_picture` (#1025): a card first, as a message to a pane the agent did not start
     /// asks: the picture shows all of the window, the user's other panes, what is typed there
     /// and Settings too. Only the tool's own sealed Allow answers it without one. What can come
-    /// to no picture hears so at once, with no card: a build that draws none, a run without a
+    /// to no picture hears so at once, with no card: a system that takes none, a run without a
     /// data folder.
     fn ask_window_picture(&mut self, pane: PaneId, reply: Reply, cx: &mut Context<Self>) {
         if let Err(why) = crate::window_picture::folder(cx) {
@@ -3979,8 +3980,8 @@ impl Workspace {
     /// The yes to `window_picture`'s card (#1025; `agreed`: how it came). A click's picture is of
     /// the frame after the card went, so it shows the window and not the question over it. A
     /// setting's yes put no card on screen and takes the last frame at once: a window that is
-    /// covered or minimised may draw no next one. A click's call hears that, rather than wait for
-    /// a frame that comes whenever the window shows again.
+    /// covered may draw no next one. A click's call hears that, rather than wait for a frame that
+    /// comes whenever the window shows again.
     fn send_picture(
         &mut self,
         reply: Reply,

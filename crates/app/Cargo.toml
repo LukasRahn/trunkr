@@ -70,9 +70,6 @@ x11rb = { version = "0.13", optional = true }
 
 [features]
 webkit = ["dep:gtk", "dep:raw-window-handle", "dep:webkit2gtk", "dep:x11rb"]
-# The agents' `window_picture` (#1025): gpui draws a window into a picture only with its
-# `test-support` feature. Off by default: a build without it answers that it has no picture.
-window_picture = ["gpui_platform/test-support"]
 
 # A test checks that a forward's ssh leads a session of its own (`getsid`).
 [target.'cfg(unix)'.dependencies]
@@ -94,10 +91,11 @@ webview2-com = "0.39"
 # A page's picture comes as base64 (`browser_pane/cdp.rs`). Already built (trunkr_pulse).
 base64 = "0.22"
 # Also Bring to front's system-wide shortcut (`global_key`, #618): `RegisterHotKey` and its thread's
-# message loop. And the agents' sounds (`sound`, #758): `PlaySoundW`. A scripted run's picture of
-# its window (`script`, #1005): `PrintWindow` and GDI.
+# message loop. And the agents' sounds (`sound`, #758): `PlaySoundW`. A picture of the app's window
+# for an agent and a scripted run (`window_picture`): `PrintWindow`, GDI and `DwmFlush`.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Storage_Xps",
