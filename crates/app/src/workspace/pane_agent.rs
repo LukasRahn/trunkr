@@ -347,8 +347,9 @@ mod tests {
     }
 
     /// WHEN an agent is ended before it can say so THEN its pane shows it no more once its shell
-    /// runs nothing; WHEN the shell itself became the agent, so that nothing runs in it, THEN its
-    /// state stays; WHEN a session ends in an agent that runs on (`/clear`) THEN its icon stays.
+    /// runs nothing, also where that was while the app was closed; WHEN the shell itself became the
+    /// agent, so that nothing runs in it, THEN its state stays; WHEN a session ends in an agent that
+    /// runs on (`/clear`) THEN its icon stays.
     #[gpui::test]
     fn an_agent_ended_by_force_leaves_no_mark(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -390,6 +391,14 @@ mod tests {
         assert_eq!(shows(1, cx), (None, None));
         assert!(cx.update(|_, cx| view.read(cx).panes[&1].agent.remembered.is_none()));
         assert_eq!(shows(2, cx), asks_user, "its shell is the agent");
+        // What a kept terminal says as the app is back is from before: nothing runs there now. What
+        // it says from then on is news.
+        let kept = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
+        cx.update(|_, cx| kept.update(cx, |pane, _| pane.pretend_ran_on()));
+        asks::some_looks(cx);
+        assert_eq!(shows(2, cx), (None, None), "it ended while the app was closed");
+        says(Key::Input, cx);
+        assert_eq!(shows(2, cx), asks_user);
         for pane in [1, 2] {
             let close = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                 ws.close_pane(pane, window, cx)

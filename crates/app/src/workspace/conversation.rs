@@ -216,11 +216,11 @@ impl Workspace {
                     let ended =
                         |i: &PulseInfo| i.status == Status::Exited || i.key == Some(Key::Idle);
                     let speaks = view.pulse().is_some_and(|info| !ended(info));
-                    let pid = view.pid().filter(|_| unsaid);
+                    let (pid, ran_on) = (view.pid().filter(|_| unsaid), view.ran_on());
                     p.agent.end_watched = pid.is_some();
-                    Some((pid?, speaks))
+                    Some((pid?, speaks, ran_on))
                 });
-                let Ok(Some((pid, speaks))) = pid else { return };
+                let Ok(Some((pid, speaks, ran_on))) = pid else { return };
                 let since = lately(LIST_AGE);
                 // One that started since that list is not in it.
                 let runs = async move { runs_one(pid, since) || runs_one(pid, Instant::now()) };
@@ -232,8 +232,9 @@ impl Workspace {
                     }
                 });
                 ran |= runs;
-                // What a shell runs as it starts is not the agent, unless one speaks by then.
-                seen |= runs && (speaks || started.elapsed() > SETTLED);
+                // What a shell runs as it starts is not the agent, unless one speaks by then. One that
+                // ran while the app was closed may have ended before it was back.
+                seen |= ran_on || runs && (speaks || started.elapsed() > SETTLED);
                 let late = started.elapsed() > START;
                 if !runs && (seen || late) {
                     let _ = this.update(cx, |ws, cx| {

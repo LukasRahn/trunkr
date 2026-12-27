@@ -231,7 +231,8 @@ type Told = (String, PulseInfo);
 struct Replay {
     line: Option<Told>,
     report: Option<Told>,
-    /// Counts the reports: a look whether the program still runs ends only the one it began with.
+    /// Counts the lines and the reports: a look whether what said the last one still runs ends only
+    /// the one it began with.
     reports: u64,
     /// When the state a pane shows began (#1185), in ms since the epoch: another word for the same
     /// state (another tool) keeps it.
@@ -279,6 +280,7 @@ impl Replay {
         if let Some(line) = line {
             self.line = (line.1.key != Some(Key::Idle)).then_some(line);
             self.report = None;
+            self.reports += 1;
         }
         if report.is_some() {
             self.report = report;
@@ -1020,21 +1022,21 @@ impl Terminal {
         self.shared.replay.lock().unwrap().worked
     }
 
-    /// Which program report the status a pane on this terminal shows is, while that is a
-    /// program's working or blocked status (`program::running`): a holder watches whether the
-    /// program still runs (#857).
+    /// Which word of a program or an agent the status a pane on this terminal shows is, while that is
+    /// a working or blocked one: a holder watches whether what said it still runs (#857).
     pub fn program_running(&self) -> Option<u64> {
         let replay = self.shared.replay.lock().unwrap();
-        program::running(replay.shown().as_ref()).then_some(replay.reports)
+        at_work(replay.state()).then_some(replay.reports)
     }
 
-    /// The program of report `report` ([`Self::program_running`]) ended: its status goes, as a
-    /// pane's does (#759), unless another report came since.
+    /// What said word `report` ([`Self::program_running`]) ended: its status goes, as a pane's does
+    /// (#759), unless another word came since. Else an agent that was ended by force would work or
+    /// ask again in every app that attaches.
     pub fn program_ended(&self, report: u64) {
         let mut replay = self.shared.replay.lock().unwrap();
         if replay.reports == report {
             let was = replay.state();
-            replay.report = None;
+            (replay.line, replay.report) = (None, None);
             replay.moved(was);
         }
     }
@@ -2242,12 +2244,28 @@ mod tests {
         assert_eq!(written(&behind), line(DONE) + &report("state=working"));
     }
 
+    /// WHEN an agent was ended by force THEN no attach shows it at work or asking again; what it
+    /// finished stays to be seen.
+    #[test]
+    fn an_agents_status_goes_once_it_ended_unless_it_spoke_again() {
+        for said in [line(WORKING), line(ASKS), line(WORKING) + &report("state=working")] {
+            let term = read_all(&said);
+            let running = term.program_running().expect("it works or asks");
+            term.program_ended(running.wrapping_sub(1));
+            assert_eq!(term.program_running(), Some(running), "it spoke since");
+            term.program_ended(running);
+            assert_eq!((term.program_running(), term.state_since()), (None, None));
+            assert!(!paint(&term).contains("state") && !paint(&term).contains("\x1b]777;"));
+        }
+        let before = replay(&[&[pulse(WORKING)]]).reports;
+        assert!(replay(&[&[pulse(WORKING)], &[pulse(WORKING)]]).reports > before, "a word each");
+        assert_eq!(read_all(&line(DONE)).program_running(), None);
+    }
+
     /// #857: a program's working or blocked status a pane shows is watched as a pane watches it:
     /// it goes when its program ended, unless another report came since the look began.
     #[test]
     fn a_programs_status_goes_once_it_ended_unless_it_reported_again() {
-        let behind = read_all(&(line(WORKING) + &report("state=working")));
-        assert_eq!(behind.program_running(), None, "Claude's status is shown, not the program's");
         let term = read_all(&report("state=working"));
         let running = term.program_running().expect("a program's working status");
         term.program_ended(running.wrapping_sub(1));
