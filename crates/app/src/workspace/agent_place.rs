@@ -451,7 +451,8 @@ impl Workspace {
         self.refresh_projects(cx);
     }
 
-    fn tab_went(&mut self, cx: &mut Context<Self>) {
+    /// A tab belongs somewhere else now.
+    pub(super) fn tab_went(&mut self, cx: &mut Context<Self>) {
         self.refresh_projects(cx);
         self.tell_git_panel(cx);
         self.save_session(|_, _| {}, cx);

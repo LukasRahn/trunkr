@@ -164,7 +164,7 @@ impl Workspace {
                 d.child(pointed_ring(("pane-chip-lit", id as usize), t))
             })
             .children(mark);
-        rail.look(("pane-chip-tip", id), id, chip, cx)
+        rail.look(("pane-chip-tip", id), vec![id], chip, cx)
     }
 
     /// The chip that says how many more `rest` there are: a click lists all of the row's.
@@ -180,7 +180,6 @@ impl Workspace {
         let t = &rail.t;
         let key = format!("more-panes-{}", rest[0]);
         let state = roll_up(rest.iter().map(|&id| self.pane_state(id, cx)));
-        let names = rest.iter().map(|&id| Said::always(self.pane_label(id, cx))).collect();
         let row = row.clone();
         let pointed = self.pointed_pane().is_some_and(|id| rest.contains(&id));
         let chip = chip(key.clone(), false, t)
@@ -193,7 +192,7 @@ impl Workspace {
             .child(says)
             .when(pointed, |d| d.child(pointed_ring(("more-panes-lit", rest[0] as usize), t)))
             .children(state.map(|state| Self::corner_mark(state, ground, under, rail)));
-        rail.tip(SharedString::from(format!("{key}-tip")), names, chip)
+        rail.look(SharedString::from(format!("{key}-tip")), rest.to_vec(), chip, cx)
     }
 
     /// How long pane `id` has waited for the user; `None`: it does not need them.

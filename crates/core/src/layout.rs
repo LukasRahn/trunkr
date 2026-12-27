@@ -1342,6 +1342,19 @@ impl Tabs {
         true
     }
 
+    /// Moves `pane` into a new tab of `place`, which becomes the active one (a header dropped on a
+    /// checkout with nothing open). It leaves its tab as in [`Self::move_pane`] and stays as it is.
+    /// False (nothing changed) for a pane in no tab.
+    pub fn move_pane_to_new_tab(&mut self, pane: PaneId, place: Place) -> bool {
+        let Some(from) = self.tab_of(pane) else { return false };
+        let leaf = tree::find_leaf(&self.tabs[from].tree, &leaf_id(pane)).cloned();
+        let Some(leaf) = leaf else { return false };
+        self.take_out(from, pane);
+        let tab = plain_tab(new_title(self.tabs.len()), leaf);
+        self.open_tab_as(Tab { place: Some(place), ..tab });
+        true
+    }
+
     /// Every divider of the active tab even again (Alt+G).
     pub fn even(&mut self) {
         if self.tabs.is_empty() {
@@ -2438,6 +2451,23 @@ mod tests {
         assert_eq!(tabs.active_index(), 0);
         assert_eq!(panes(tabs.active()), [3, 1, 2]);
         assert!(!tabs.has_closed());
+    }
+
+    /// A pane let go where nothing is open is in a tab of its own there, as it was.
+    #[test]
+    fn a_pane_moves_to_a_new_tab_of_a_place() {
+        let place = Place::here("shop", "/shop-fix");
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
+        assert!(tabs.rename(1, "Api"));
+        assert!(tabs.move_pane_to_new_tab(1, place.clone()));
+        assert_eq!((tabs.count(), tabs.active_index()), (2, 1));
+        assert_eq!((panes(tabs.active()), tabs.name_of(1)), (vec![1], Some("Api")));
+        assert!(tabs.place(1).is_some_and(|at| at.same(&place, false)));
+        // The last one of its tab takes that along.
+        assert!(tabs.move_pane_to_new_tab(2, place.clone()));
+        assert_eq!(tabs.count(), 2);
+        assert!(tabs.place(1).is_some_and(|at| at.same(&place, false)));
+        assert!(!tabs.move_pane_to_new_tab(9, place));
     }
 
     /// #940: a block pane moved to another tab still shows its block.

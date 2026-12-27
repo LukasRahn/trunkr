@@ -631,6 +631,24 @@ fn is_bare(w: &Value) -> bool {
             .is_none_or(|tree| all_leaves(&tree).into_iter().all(plain))
 }
 
+/// `text` for sorting, its numbers by their value: "step-2" is before "step-10".
+fn numbers_by_value(text: &str) -> Vec<(usize, String)> {
+    let mut parts: Vec<(bool, String)> = Vec::new();
+    for c in text.chars() {
+        let digit = c.is_ascii_digit();
+        match parts.last_mut().filter(|part| part.0 == digit) {
+            Some((_, part)) => part.push(c),
+            None => parts.push((digit, c.into())),
+        }
+    }
+    // The longer number is the larger one.
+    let key = |(digit, part): (bool, String)| match part.trim_start_matches('0') {
+        number if digit => (number.len(), number.to_owned()),
+        _ => (0, part),
+    };
+    parts.into_iter().map(key).collect()
+}
+
 /// The projects of the config, in the order the sidebar has them: as the user dragged them, then
 /// the pinned ones, then as the list has them. Every entry is in exactly one.
 pub fn build(look: &Look) -> Vec<Project> {
@@ -738,6 +756,11 @@ pub fn build(look: &Look) -> Vec<Project> {
             .is_some_and(|l| l.state == GitState::Repo && l.error.is_none());
         let folder = place.folder.clone();
         project.checkouts.push(Checkout { folder, gone: answered, ..Checkout::default() });
+    }
+
+    for project in &mut projects {
+        let key = |c: &Checkout| numbers_by_value(&path_key(&c.folder, look.windows));
+        project.checkouts[1..].sort_by_cached_key(key);
     }
 
     let used = |folder: &str| look.used.iter().any(|place| same(&place.folder, folder));
@@ -1154,6 +1177,18 @@ mod tests {
         assert_eq!(all[0].folder, "/new/shop");
         let back = relink(&moved, &all[0], &HashSet::new(), "/code/shop", false);
         assert_eq!(back["pathLinks"]["links"], json!({"workspace:mine": "/own"}));
+    }
+
+    #[test]
+    fn worktrees_stand_by_the_value_of_the_numbers_in_their_names() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        let names = ["zoo", "step-1", "step-10", "step-2", "main-2"];
+        let rows = names.map(|name| row(&format!("/code/shop.worktrees/{name}"), name, false));
+        let rows = [row("/code/shop", "main", true)].into_iter().chain(rows).collect();
+        let all = built(&c, &listed(vec![("/code/shop", repo(rows))]));
+        let names = all[0].checkouts.iter().filter_map(|c| c.branch.as_deref());
+        let want = ["main", "main-2", "step-1", "step-2", "step-10", "zoo"];
+        assert_eq!(names.collect::<Vec<_>>(), want);
     }
 
     #[test]

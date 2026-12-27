@@ -32,6 +32,7 @@ use trunkr_ui::{
     open_dropdown_above, turn, ui_font,
 };
 
+use super::projects::tile;
 use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, RenameAt, Renamed, Workspace};
 use crate::config::AppConfig;
@@ -75,6 +76,9 @@ pub(super) struct SidebarState {
     left_at: Cell<Pixels>,
     /// The user has had their hand on the list since: scrolled it, or folded something in it.
     by_hand: Cell<bool>,
+    /// The row that was pressed last, and the one that the click there keeps where it is.
+    pressed: Option<Pressed>,
+    holds: Cell<Option<(RowIs, Pixels)>>,
     /// Which tabs of no project list their panes against the rule, by key, so a fold stays with its tab
     /// through a reorder or a close (#891). Session-only.
     pub(super) tabs: Folds<TabKey>,
@@ -106,6 +110,8 @@ impl SidebarState {
             looked: Cell::default(),
             left_at: Cell::default(),
             by_hand: Cell::default(),
+            pressed: None,
+            holds: Cell::default(),
             tabs: Folds::default(),
             hidden_open: false,
             keys: Keys::new(cx),
@@ -127,6 +133,14 @@ impl SidebarState {
     /// The row of what the user is in is brought into view whatever they did to the list.
     pub(super) fn look_again(&self) {
         self.looked.take();
+    }
+
+    /// How far down from where it was clicked the last frame drew the row that is to stay there.
+    fn shift_of_held(&self) -> Pixels {
+        let held = self.holds.take();
+        let shift = held.as_ref().and_then(|(row, top)| Some(self.keys.top_of(row)? - *top));
+        self.holds.set(held);
+        shift.unwrap_or_default()
     }
 
     /// Below the list, which knows its size and its end only once it is laid out: the sidebar is
@@ -170,6 +184,13 @@ fn goes_on(list: &gpui::ScrollHandle) -> (bool, bool) {
 
 /// What the user is in: the active pane, or the checkout chosen without one.
 type Spot = (PaneId, Option<(usize, usize)>);
+
+/// A row at the press on it: where its top was, and what the user was in.
+struct Pressed {
+    row: RowIs,
+    top: Pixels,
+    active: Spot,
+}
 
 /// The list when it brought the row of what the user is in into view.
 #[derive(Clone, Copy, PartialEq)]
@@ -216,14 +237,19 @@ fn dragged_row(title: SharedString, cx: &App) -> Div {
 }
 
 impl Workspace {
+    fn spot_now(&self) -> Spot {
+        (self.active, self.chosen_spot().filter(|_| self.on_empty_place()))
+    }
+
     /// The row of what the user is in is scrolled to, just enough to show it whole: when they come to
     /// something else (#1187), when the list has another height, and when it has other rows (at the
-    /// start they come one after the other), until the user has a hand on the list themselves.
-    fn keep_active_in_view(&self, cx: &mut Context<Self>) {
-        let empty = self.chosen_spot().filter(|_| self.on_empty_place());
-        let (active, side) = ((self.active, empty), &self.sidebar);
+    /// start they come one after the other), until the user has a hand on the list themselves. What
+    /// unfolds and folds there with a click moves the rows: the clicked one goes back by `shift`
+    /// first, to where the pointer is, as far as the list scrolls.
+    fn keep_active_in_view(&self, shift: Pixels, cx: &mut Context<Self>) {
+        let (active, side) = (self.spot_now(), &self.sidebar);
         let list = &side.scroll;
-        let row = side.active_row.take();
+        let mut row = side.active_row.take();
         let drawn = side.drawn.replace(Some(active)) == Some(active);
         let now = Looked { active, size: list.bounds().size, end: list.max_offset().y };
         let before = side.looked.get();
@@ -240,6 +266,12 @@ impl Workspace {
             return cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
         }
         side.looked.set(Some(now));
+        if side.holds.take().is_some() {
+            let from = list.offset();
+            let to = (from.y - shift).clamp(-list.max_offset().y, px(0.0));
+            list.set_offset(gpui::point(from.x, to));
+            row.origin.y += to - from.y;
+        }
         if !row.is_empty() {
             side.bring_into_view(row);
         }
@@ -252,12 +284,13 @@ impl Workspace {
         let tabs = self.panes_by_tab();
         let rail = Rail { keys: true, ..Rail::new(&self.sidebar.at, cx) };
         let t = rail.t;
+        let shift = self.sidebar.shift_of_held();
         self.sidebar.keys.begin();
         let rows = rail_list()
             .children(self.project_rows(&tabs, &rail, cx))
             .children(self.other_tabs(&tabs, &rail, cx))
             .children(self.hidden_rows(&tabs, &rail, cx));
-        self.keep_active_in_view(cx);
+        self.keep_active_in_view(shift, cx);
         let library =
             Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
         let account = div()
@@ -487,7 +520,7 @@ impl Workspace {
         let tip = ("tab-row-tip", index);
         let left = match several {
             true => rail.tip(tip, vec![Said::cut(title.clone(), &cut)], left),
-            false => rail.look(tip, first, left, cx),
+            false => rail.look(tip, vec![first], left, cx),
         };
         let key_of = SharedString::from(format!("tab-row-{index}"));
         let row = row_in(("tab-row", index), Inset::PANE, fill, rail)
@@ -657,7 +690,7 @@ impl Workspace {
             .child(self.mark_in_list(id, cx).draw_own(tokens::ICON, glyph, t))
             .child(body)
             .children(own_window);
-        rail.look(("pane-row-tip", id), id, row, cx).into_any_element()
+        rail.look(("pane-row-tip", id), vec![id], row, cx).into_any_element()
     }
 
     pub(super) fn pick_pane_row(
@@ -949,12 +982,6 @@ fn boxed(rail: &Rail, here: bool, rows: Vec<AnyElement>) -> Div {
         .border_color(hsla(t.box_line(here)))
         .bg(hsla(ground))
         .children(rows)
-}
-
-/// The picture a box goes by, before what is on it.
-fn tile(on: impl IntoElement) -> Div {
-    let tile = div().flex().flex_none().items_center().justify_center().size(px(TILE));
-    tile.rounded(trunkr_ui::rpx(tokens::RADIUS_XS)).child(on)
 }
 
 /// The name of a box, which heads what is under it.

@@ -51,7 +51,7 @@ mod watch;
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
-pub(super) use picture::Picture;
+pub(crate) use picture::{Picture, tile};
 pub(super) use there::{There, agents_there, from_disk, on_disk};
 
 const WINDOWS: bool = cfg!(windows);

@@ -7,17 +7,21 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{Context, DevicePixels, PathPromptOptions, RenderImage, SvgRenderer, SvgSize, Window};
+use gpui::{
+    Context, DevicePixels, Div, FontWeight, PathPromptOptions, RenderImage, SvgRenderer, SvgSize,
+    Window, div, prelude::*, px,
+};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
 use sha2::{Digest as _, Sha256};
 use trunkr_config::atomic::write_atomic;
+use trunkr_core::chrome::tokens;
 use trunkr_core::project_picture::{
     self, Ground, JUST_A_LETTER, MAX_ASPECT, MAX_SIDE, ground_of, plain_svg,
 };
 use trunkr_core::projects::{GitState, Project, listing_key};
 use trunkr_git::preflight;
-use trunkr_ui::flash_refused;
+use trunkr_ui::{flash_refused, hsla};
 
 use super::WINDOWS;
 use crate::workspace::Workspace;
@@ -44,13 +48,41 @@ pub(super) struct Pictures {
 }
 
 /// What a project's picture is.
-pub(in crate::workspace) enum Picture {
+pub(crate) enum Picture {
     Chosen(Arc<RenderImage>),
     Found(Arc<RenderImage>),
     /// Its letter; `hides`: it has a logo, which the user does not want.
     Letter {
         hides: bool,
     },
+}
+
+/// The place of a picture, before what is on it.
+pub(crate) fn tile(on: impl IntoElement) -> Div {
+    let tile = div().flex().flex_none().items_center().justify_center();
+    let tile = tile.size(px(project_picture::SIDE));
+    tile.rounded(trunkr_ui::rpx(tokens::RADIUS_XS)).child(on)
+}
+
+impl Picture {
+    /// It, as every place shows the project `name`.
+    pub(crate) fn draw(&self, name: &str) -> Div {
+        match self {
+            Picture::Chosen(picture) | Picture::Found(picture) => {
+                let picture = gpui::img(gpui::ImageSource::Render(picture.clone()));
+                let corner = trunkr_ui::rpx(tokens::RADIUS_XS);
+                tile(picture.size_full().rounded(corner)).debug_selector(|| "picture".into())
+            }
+            Picture::Letter { .. } => {
+                let (ground, letter) = project_picture::tile(name);
+                tile(letter)
+                    .bg(hsla(ground))
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::white())
+            }
+        }
+    }
 }
 
 /// `work` on a stack of its own: a broken picture that brings the decoder down is no picture, and

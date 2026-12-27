@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{FocusHandle, KeyDownEvent, point};
+use gpui::{FocusHandle, KeyDownEvent, MouseUpEvent, point};
 use trunkr_ui::{RowKey, open_menu, row_ring};
 
 use super::projects::RowMenu;
@@ -70,6 +70,10 @@ impl Keys {
         rows.sort_by_key(|row| row.at.get().top());
         rows
     }
+
+    pub(super) fn top_of(&self, is: &RowIs) -> Option<Pixels> {
+        self.rows().into_iter().find(|row| row.is == *is).map(|row| row.at.get().top())
+    }
 }
 
 impl Workspace {
@@ -99,7 +103,54 @@ impl Workspace {
     pub(super) fn with_list_keys(&self, list: Div, cx: &mut Context<Self>) -> Div {
         list.track_focus(&self.sidebar.keys.focus)
             .on_key_down(cx.listener(Self::list_key))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sidebar.by_hand.set(true)))
+            .capture_any_mouse_down(cx.listener(Self::pressed_in_list))
+            .capture_any_mouse_up(cx.listener(Self::let_go_in_list))
+    }
+
+    /// A click can move the rows: the second press of a double click then lies on what the user did
+    /// not point at, and does nothing. On a place's row its buttons and its chips changed places.
+    fn pressed_in_list(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.by_hand.set(true);
+        if e.button != MouseButton::Left {
+            return;
+        }
+        let mut rows = self.sidebar.keys.rows().into_iter();
+        let row = rows.find(|row| row.at.get().contains(&e.position));
+        let active = self.spot_now();
+        if e.click_count < 2 {
+            let pressed = |row: Listed| Pressed { top: row.at.get().top(), row: row.is, active };
+            self.sidebar.pressed = row.map(pressed);
+            return;
+        }
+        let same = match (&self.sidebar.pressed, &row) {
+            (Some(first), Some(row)) => {
+                let stays = matches!(row.is, RowIs::Pane(_) | RowIs::Tab(_));
+                first.row == row.is && (stays || first.active == active)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            cx.stop_propagation();
+        }
+    }
+
+    /// After a click no look comes up until the pointer moves: it would lie over what the click
+    /// opened. And where that is something else, the row stays under the pointer.
+    fn let_go_in_list(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button != MouseButton::Left {
+            return;
+        }
+        trunkr_ui::rest_pointer(window, cx);
+        let this = cx.entity();
+        // By then the click is done.
+        cx.defer(move |cx| {
+            this.update(cx, |this, _| {
+                let now = this.spot_now();
+                let went = this.sidebar.pressed.as_ref().filter(|first| first.active != now);
+                this.sidebar.holds.set(went.map(|first| (first.row.clone(), first.top)));
+            });
+        });
     }
 
     /// The list's ring comes and goes with the keyboard.
@@ -260,20 +311,7 @@ impl Workspace {
     /// As a click on it.
     fn open_row(&mut self, row: &RowIs, window: &mut Window, cx: &mut Context<Self>) {
         match row {
-            RowIs::Place(menu) => {
-                let all = &self.projects.built;
-                let spot = match menu {
-                    RowMenu::Project(id) => all.iter().position(|p| p.id == *id).map(|at| (at, 0)),
-                    RowMenu::Checkout(id, folder) => {
-                        all.iter().enumerate().find(|(_, p)| p.id == *id).and_then(|(at, p)| {
-                            Some((at, p.checkouts.iter().position(|c| c.folder == *folder)?))
-                        })
-                    }
-                };
-                if let Some(place) = spot.and_then(|spot| self.place_at(spot)) {
-                    self.choose(place, window, cx);
-                }
-            }
+            RowIs::Place(menu) => self.open_place(menu, window, cx),
             RowIs::Pane(id) => self.pick_pane_row(*id, false, window, cx),
             RowIs::Tab(first) => self.show_tab_of(*first, window, cx),
             RowIs::Saved(id) => self.open_or_focus(id, window, cx),
@@ -288,6 +326,40 @@ impl Workspace {
                 self.projects.all_shown.insert(project.clone());
                 cx.notify();
             }
+        }
+    }
+
+    /// A click on the row of a project or a checkout chooses that. A folded project stands for all of
+    /// its worktrees: the one used last comes up, or the project unfolds where none has anything open
+    /// or the user is in it already.
+    pub(super) fn open_place(
+        &mut self,
+        menu: &RowMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (RowMenu::Project(id) | RowMenu::Checkout(id, _)) = menu;
+        let Some(at) = self.projects.built.iter().position(|p| p.id == *id) else { return };
+        let project = &self.projects.built[at];
+        let spot = match menu {
+            RowMenu::Project(_) => {
+                if project.checkouts.len() > 1 && self.projects.kept.is_folded(project) {
+                    let in_it = |spot: Option<(usize, usize)>| spot.is_some_and(|s| s.0 == at);
+                    let here = self.page.is_none() && in_it(self.chosen_spot());
+                    let open = (0..self.tabs.count()).any(|index| in_it(self.spot_of_tab(index)));
+                    return match open && !here {
+                        true => self.go_to_project(id, window, cx),
+                        false => self.fold_project(id, cx),
+                    };
+                }
+                Some(0)
+            }
+            RowMenu::Checkout(_, folder) => {
+                project.checkouts.iter().position(|c| c.folder == *folder)
+            }
+        };
+        if let Some(place) = spot.and_then(|c| self.place_at((at, c))) {
+            self.choose(place, window, cx);
         }
     }
 

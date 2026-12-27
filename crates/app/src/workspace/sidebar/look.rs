@@ -1,6 +1,7 @@
 //! A look into a pane, right of the list while the pointer rests on its chip or its row: what runs
-//! there, how it stands and the end of its screen, or its page's address. It takes no click and no
-//! key. While it is up it looks at the pane twice a second and draws again only what is another.
+//! there, how it stands and the end of its screen, or its page's address. Of several, behind the chip
+//! that stands for them, a line each. It takes no click and no key. While it is up it looks at them
+//! twice a second and draws again only what is another.
 
 use std::time::Duration;
 
@@ -16,11 +17,13 @@ const WIDTH: f32 = 380.0;
 /// How many lines of the screen it shows, and how large they are.
 const LINES: usize = 12;
 const LINE_FONT: f32 = 11.0;
+/// How many panes it lists.
+const MOST: usize = 14;
 
 pub(super) struct PaneLook {
     ws: WeakEntity<Workspace>,
-    pane: PaneId,
-    shown: Shown,
+    panes: Vec<PaneId>,
+    shown: Vec<Shown>,
     _again: Task<()>,
 }
 
@@ -48,6 +51,37 @@ fn held(ms: u64) -> Option<String> {
 }
 
 impl Shown {
+    /// The one of `panes`, or of several what a line says. Empty: they are gone.
+    fn all(ws: &Workspace, panes: &[PaneId], cx: &App) -> Vec<Shown> {
+        match panes {
+            &[pane] => Shown::of(ws, pane, cx).into_iter().collect(),
+            _ => {
+                let all = panes.iter().filter_map(|&pane| Shown::of(ws, pane, cx));
+                all.map(|s| Shown { doing: None, address: None, screen: None, ..s }).collect()
+            }
+        }
+    }
+
+    /// Its mark, its name and how it stands.
+    fn line(&self, name: Div, t: &ChromeTheme) -> Div {
+        let words = self.says.as_ref().map(|says| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.0))
+                .children(self.state.map(|state| state_mark(state, t.bg_elev, MARK, t)))
+                .child(div().text_color(hsla(t.text_dim)).child(says.clone()))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .child(self.mark.draw_own(tokens::ICON, t.text_dim, t))
+            .child(name.flex_1().min_w(px(0.0)).child(self.name.clone()))
+            .children(words)
+    }
+
     /// `None`: the pane is gone.
     fn of(ws: &Workspace, pane: PaneId, cx: &App) -> Option<Shown> {
         ws.leaf(pane)?;
@@ -77,15 +111,18 @@ impl Shown {
 }
 
 impl PaneLook {
-    /// The look into `pane`: the one that is up, where that is into the same.
-    fn into(ws: &Entity<Workspace>, pane: PaneId, cx: &mut App) -> Option<Entity<PaneLook>> {
+    /// The look into `panes`: the one that is up, where that is into the same.
+    fn into(ws: &Entity<Workspace>, panes: &[PaneId], cx: &mut App) -> Option<Entity<PaneLook>> {
         let up = ws.read(cx).sidebar.look.borrow().upgrade();
-        if let Some(up) = up.filter(|up| up.read(cx).pane == pane) {
+        if let Some(up) = up.filter(|up| up.read(cx).panes == panes) {
             return Some(up);
         }
-        let shown = Shown::of(ws.read(cx), pane, cx)?;
-        let of = ws.downgrade();
-        let look = cx.new(|cx| PaneLook { ws: of, pane, shown, _again: Self::goes_on(cx) });
+        let shown = Shown::all(ws.read(cx), panes, cx);
+        if shown.is_empty() {
+            return None;
+        }
+        let (ws_of, panes) = (ws.downgrade(), panes.to_vec());
+        let look = cx.new(|cx| PaneLook { ws: ws_of, panes, shown, _again: Self::goes_on(cx) });
         ws.read(cx).sidebar.look.replace(look.downgrade());
         Some(look)
     }
@@ -103,41 +140,19 @@ impl PaneLook {
     }
 
     fn look_again(&mut self, cx: &mut Context<Self>) {
-        let now = self.ws.upgrade().and_then(|ws| Shown::of(ws.read(cx), self.pane, cx));
-        if let Some(now) = now.filter(|now| *now != self.shown) {
+        let now = self.ws.upgrade().map(|ws| Shown::all(ws.read(cx), &self.panes, cx));
+        if let Some(now) = now.filter(|now| !now.is_empty() && *now != self.shown) {
             self.shown = now;
             cx.notify();
         }
     }
 }
 
-impl Render for PaneLook {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = chrome(cx);
-        let Shown { mark, name, state, says, doing, address, screen } = &self.shown;
-        let words = says.as_ref().map(|says| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.0))
-                .children(state.map(|state| state_mark(state, t.bg_elev, MARK, t)))
-                .child(div().text_color(hsla(t.text_dim)).child(says.clone()))
-        });
-        let first = div()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_SM))
-            .child(mark.draw_own(tokens::ICON, t.text_dim, t))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(tokens::UI_FONT_MD))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name.clone()),
-            )
-            .children(words);
+impl PaneLook {
+    /// The one pane: its line, what is behind that, and its screen.
+    fn one(shown: &Shown, t: &ChromeTheme, cx: &App) -> Vec<Div> {
+        let Shown { doing, address, screen, .. } = shown;
+        let name = div().text_size(px(tokens::UI_FONT_MD)).font_weight(FontWeight::SEMIBOLD);
         // Under the name, not under the mark.
         let below = |text: &String| {
             let text = div().line_clamp(2).text_ellipsis().child(text.clone());
@@ -151,7 +166,7 @@ impl Render for PaneLook {
             .min_h(px(LOOK_HEAD))
             .px(px(tokens::SPACE_MD))
             .py(px(tokens::SPACE_XS))
-            .child(first)
+            .child(shown.line(name, t))
             .children(doing.as_ref().map(below))
             .children(address.as_ref().map(below));
         let screen = screen.as_ref().map(|screen| {
@@ -167,6 +182,37 @@ impl Render for PaneLook {
                 .bg(hsla(screen.ground()))
                 .child(screen.draw(LINE_FONT, cx))
         });
+        [head].into_iter().chain(screen).collect()
+    }
+
+    /// Several, a line each.
+    fn list(&self, t: &ChromeTheme) -> Vec<Div> {
+        // "1 more" takes the place that one has.
+        let most = if self.shown.len() > MOST { MOST - 1 } else { MOST };
+        let name = || {
+            let name = div().text_size(px(tokens::UI_FONT_SM));
+            name.overflow_hidden().whitespace_nowrap().text_ellipsis()
+        };
+        let lines = self.shown.iter().take(most).map(|shown| shown.line(name(), t));
+        let more = self.shown.len().saturating_sub(most);
+        let more = (more > 0).then(|| {
+            div()
+                .text_color(hsla(t.text_faint))
+                .pl(px(tokens::ICON + tokens::SPACE_SM))
+                .child(SharedString::from(format!("{more} more")))
+        });
+        let all = div().flex().flex_col().gap(px(6.0)).px(px(tokens::SPACE_MD));
+        vec![all.py(px(tokens::SPACE_SM)).children(lines).children(more)]
+    }
+}
+
+impl Render for PaneLook {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = chrome(cx);
+        let inside = match (self.panes.len(), self.shown.first()) {
+            (1, Some(shown)) => Self::one(shown, t, cx),
+            _ => self.list(t),
+        };
         div()
             .w(px(WIDTH))
             .flex()
@@ -180,24 +226,23 @@ impl Render for PaneLook {
             .text_size(px(tokens::UI_FONT_XS))
             .line_height(gpui::relative(tokens::LINE_HEIGHT))
             .text_color(hsla(t.text))
-            .child(head)
-            .children(screen)
+            .children(inside)
     }
 }
 
 impl Rail {
-    /// `over`, a pane's chip or its row, with the look into that pane right of the list.
+    /// `over`, a chip or the row of `panes`, with the look into them right of the list.
     pub(super) fn look(
         &self,
         id: impl Into<gpui::ElementId>,
-        pane: PaneId,
+        panes: Vec<PaneId>,
         over: impl IntoElement,
         cx: &Context<Workspace>,
     ) -> Tip {
         let ws = cx.weak_entity();
         let look = move |_: &mut Window, cx: &mut App| -> Option<AnyView> {
             let ws = ws.upgrade()?;
-            Some(PaneLook::into(&ws, pane, cx)?.into())
+            Some(PaneLook::into(&ws, &panes, cx)?.into())
         };
         Tip::look(id, over, look).beside(&self.column)
     }
@@ -227,16 +272,21 @@ mod tests {
         ask_approval(&view, 2, cx);
         waited(&view, 2, 5 * 60_000, cx);
         cx.update(|_, cx| {
-            let look = PaneLook::into(&view, 2, cx).unwrap();
-            let shown = look.read(cx).shown.clone();
+            let look = PaneLook::into(&view, &[2], cx).unwrap();
+            let shown = look.read(cx).shown[0].clone();
             assert_eq!(shown.name, view.read(cx).pane_label(2, cx));
             assert_eq!(shown.says.as_deref(), Some("Needs you \u{b7} 5 min"));
             assert_eq!(shown.doing.as_deref(), Some("wants your approval"));
-            assert_eq!(PaneLook::into(&view, 2, cx).as_ref(), Some(&look));
-            let other = PaneLook::into(&view, 1, cx).unwrap();
+            assert_eq!(PaneLook::into(&view, &[2], cx).as_ref(), Some(&look));
+            let other = PaneLook::into(&view, &[1], cx).unwrap();
             assert_ne!(other, look);
-            assert_eq!(other.read(cx).shown.says.as_deref(), Some("Ended"));
-            assert!(PaneLook::into(&view, 9, cx).is_none());
+            assert_eq!(other.read(cx).shown[0].says.as_deref(), Some("Ended"));
+            assert!(PaneLook::into(&view, &[9], cx).is_none());
+            // Behind one chip: each by its name and how it stands, no more.
+            let both = PaneLook::into(&view, &[1, 2, 9], cx).unwrap().read(cx).shown.clone();
+            let says: Vec<_> = both.iter().map(|shown| shown.says.as_deref()).collect();
+            assert_eq!(says, [Some("Ended"), Some("Needs you \u{b7} 5 min")]);
+            assert!(both.iter().all(|shown| shown.doing.is_none() && shown.screen.is_none()));
         });
     }
 }
