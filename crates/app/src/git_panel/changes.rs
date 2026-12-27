@@ -511,7 +511,7 @@ impl GitPanel {
                     None => this.press_tick(&path, e.modifiers().shift, cx),
                 }
             }));
-        let says = why.or((tick == Tick::Half).then_some("Only the staged part goes in"));
+        let says = why.or((tick == Tick::Half).then_some("Only a part of it goes in"));
         match says {
             Some(says) => {
                 Tip::new(SharedString::from(format!("{id}-tip")), says, cell).into_any_element()
