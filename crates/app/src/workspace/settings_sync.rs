@@ -17,6 +17,7 @@ use trunkr_sync::copy::{
     details_toggle_label, foreign_label, memory_asks, section, status_label, status_level,
     status_tip,
 };
+use trunkr_sync::manager::SyncState;
 use trunkr_sync::report::{self, Area, Level};
 use trunkr_ui::{Button, ButtonVariant, Size, Tip, cut_text, hsla, pressable};
 
@@ -62,7 +63,7 @@ fn dot(level: Level, t: &ChromeTheme) -> Div {
 fn status_value(
     text: String,
     settled: bool,
-    state: &trunkr_sync::manager::SyncState,
+    state: &SyncState,
     signed_out: bool,
     t: &ChromeTheme,
 ) -> AnyElement {
@@ -103,6 +104,17 @@ fn status_value(
     }
 }
 
+/// The state as the Sync row says it: "Synced" is no word for now while the server is away (it may
+/// be from the start, before any round), as the account's row above it says.
+fn said(state: &SyncState, account: AuthStatus, reached: bool) -> SyncState {
+    let away = account == AuthStatus::Offline || !reached;
+    let mut said = state.clone();
+    if away && said.status == report::Status::Synced {
+        said.status = report::Status::Offline;
+    }
+    said
+}
+
 /// A row of its own content, padded as the card's rows are.
 fn plain(content: impl IntoElement) -> AnyElement {
     row_box().child(div().flex_1().min_w(px(0.0)).child(content)).into_any_element()
@@ -134,15 +146,17 @@ pub(super) fn sync_section(
 ) -> Option<Div> {
     let sync = cx.try_global::<SettingsSync>()?;
     let state = &sync.state;
-    let signed_out = crate::account::state(cx).status == AuthStatus::LoggedOut;
+    let account = crate::account::state(cx).status;
+    let signed_out = account == AuthStatus::LoggedOut;
     let s = section(state, signed_out, sync.unlock_failed);
+    let said = said(state, account, crate::account::reached(cx));
     if s.sign_in {
         return None;
     }
     let now = epoch_now_ms();
     let status = match sync.doing {
         Some(doing) => doing.to_owned(),
-        None => status_label(state, signed_out, |at| {
+        None => status_label(&said, signed_out, |at| {
             relative_time(at as i64, now as i64, crate::account::date_label)
         }),
     };
@@ -163,6 +177,7 @@ pub(super) fn sync_section(
     });
     // By itself it syncs anyway: no main button.
     let now = s.now.map(|label| {
+        let label = if said.status == report::Status::Offline { "Try again" } else { label };
         let now = Button::new("set-sync-now", label).size(Size::Compact).disabled(busy);
         now.on_press(|_, window, cx| flows::sync_now(window, cx))
     });
@@ -170,7 +185,7 @@ pub(super) fn sync_section(
         .flex()
         .items_center()
         .gap(px(tokens::SPACE_SM))
-        .child(status_value(status, sync.doing.is_none(), state, signed_out, t))
+        .child(status_value(status, sync.doing.is_none(), &said, signed_out, t))
         .children(unlock)
         .children(setup)
         .children(now);
@@ -239,7 +254,9 @@ fn details_rows(
         .text_color(hsla(t.text))
         .child(details_toggle_label(open, trouble));
     let press = |_: &mut Window, cx: &mut App| {
-        cx.update_global::<SettingsSync, _>(|s, _| s.details_open = !s.details_open)
+        cx.update_global::<SettingsSync, _>(|s, _| s.details_open = !s.details_open);
+        // Opened or closed, the user has read what the rows say of a conflict.
+        crate::sync::run(cx, |m| m.conflicts_seen()).detach();
     };
     let mut rows =
         vec![fold_box("set-sync-details", label, div(), open, t, press).into_any_element()];
@@ -568,7 +585,7 @@ mod tests {
     }
 
     /// The Sync row with one state's status, in a narrow card.
-    struct StatusRow(trunkr_sync::manager::SyncState);
+    struct StatusRow(SyncState);
 
     impl Render for StatusRow {
         fn render(
@@ -588,19 +605,8 @@ mod tests {
     /// row's label keeps its room; a synced one has no dot.
     #[gpui::test]
     fn a_failed_sync_is_a_short_line_with_a_red_dot(cx: &mut gpui::TestAppContext) {
-        use trunkr_sync::manager::{Note, SyncState};
-        let synced = SyncState {
-            status: report::Status::Synced,
-            last_synced_at: None,
-            conflicts: Vec::new(),
-            unavailable: Vec::new(),
-            trusted: false,
-            note: None,
-            areas: None,
-            foreign: Vec::new(),
-            memory: None,
-            held_back: 0,
-        };
+        use trunkr_sync::manager::Note;
+        let synced = synced();
         let failed = SyncState {
             status: report::Status::Error,
             note: Some(Note::BadPayload),
@@ -623,5 +629,35 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |v, _| v.0 = synced));
         draw(cx);
         assert!(cx.debug_bounds("sync-status-dot").is_none(), "no dot while synced");
+    }
+
+    fn synced() -> SyncState {
+        SyncState {
+            status: report::Status::Synced,
+            last_synced_at: None,
+            conflicts: Vec::new(),
+            unavailable: Vec::new(),
+            trusted: false,
+            note: None,
+            areas: None,
+            foreign: Vec::new(),
+            memory: None,
+            held_back: 0,
+        }
+    }
+
+    /// Without the server the row never says "Synced", which a start says before any round; what
+    /// needs the user keeps its word.
+    #[test]
+    fn the_sync_row_is_offline_while_the_server_is_away() {
+        use report::Status;
+        let row = |status, account, reached| {
+            said(&SyncState { status, ..synced() }, account, reached).status
+        };
+        assert_eq!(row(Status::Synced, AuthStatus::LoggedIn, true), Status::Synced);
+        assert_eq!(row(Status::Synced, AuthStatus::LoggedIn, false), Status::Offline);
+        assert_eq!(row(Status::Synced, AuthStatus::Offline, true), Status::Offline);
+        assert_eq!(row(Status::Conflict, AuthStatus::Offline, false), Status::Conflict);
+        assert_eq!(row(Status::Locked, AuthStatus::Offline, false), Status::Locked);
     }
 }

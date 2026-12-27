@@ -12,6 +12,8 @@ pause 1s
 type "Now the rest."
 keys enter
 wait "Switching to Work" 30s
+# The terminal makes room for the line under it first.
+pause 1s
 picture card
 wait "Limit reached. Now on Work" 60s
 wait "limit: went on" 30s

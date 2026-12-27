@@ -129,6 +129,11 @@ impl Transport for HttpTransport {
                 .header("content-type", "application/json")
                 .body(body.to_string())
                 .map(|r| self.run(r, req.timeout)),
+            // Said to be empty: ureq sends a body it knows no length of in chunks, and the server
+            // refuses chunks without a content type.
+            None if req.method != Method::Get => {
+                builder.header("content-length", "0").body(()).map(|r| self.run(r, req.timeout))
+            }
             None => builder.body(()).map(|r| self.run(r, req.timeout)),
         };
         let Ok(Ok(mut res)) = result else { return Response::no_answer() };
@@ -235,8 +240,8 @@ mod tests {
             }
             let mut sent = Vec::new();
             if head.iter().any(|h| h == "transfer-encoding: chunked") {
-                // ureq sends a POST without a body chunked: read it to its end. Closed with the
-                // last chunk unread, the socket resets, and a client that has not read the answer
+                // Read to its end, or a body in chunks fails here and not in its test. Closed with
+                // the last chunk unread, the socket resets, and a client that has not read the answer
                 // yet gets no answer: status 0, a test that fails now and then.
                 loop {
                     let mut size = String::new();
@@ -329,6 +334,9 @@ mod tests {
         assert_eq!((r.status, r.json), (200, json!({})));
         let (head, sent) = rx.recv().unwrap();
         assert!(head.iter().all(|h| !h.starts_with("content-type")), "{head:?}");
+        // Sent in chunks, the server refuses it: signing out would fail.
+        assert!(head.iter().all(|h| !h.starts_with("transfer-encoding")), "{head:?}");
+        assert_eq!(head.iter().filter(|h| *h == "content-length: 0").count(), 1, "{head:?}");
         assert!(sent.is_empty());
     }
 

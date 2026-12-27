@@ -1,6 +1,9 @@
 # Installs a skill and a plugin through their dialogs in the Library (run.sh). The files come from
 # GitHub, so each has a minute.
 wait "Projects" 30s
+# The start screen lies over the window until the shell answered, and fades then.
+wait "$" 30s
+pause 500ms
 action library::InstallItem={"kind":"skill","id":"anthropics-pdf"}
 wait "github.com/anthropics/skills/skills/pdf" 10s
 picture skill

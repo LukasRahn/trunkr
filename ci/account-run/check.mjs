@@ -62,7 +62,15 @@ check('sync: with "Theme files" off on B, a theme change on A does not reach B',
   roundsOk.length ? `start ${roundsOk.join(', ')} failed (its script.txt)`
     : `B has fontSize ${b2?.settings?.fontSize}, syncOn ${JSON.stringify(b2?.ui?.syncOn)}, runner.json ${read('b-theme-2.json') === read('theme-one.json') ? 'unchanged' : 'changed'}, A's second theme ${pushed ? 'pushed' : 'not on a third device'}`)
 
-// 4. Nothing left 127.0.0.1, and only the run's own accounts were used.
+// 4. The account's page shows its devices and ways in, and the API knows all the app asks for: a
+// route the app has and this API lacks would go untested unseen.
+const pages = inOrder(['GET /v1/account/methods 200'])
+  ?? inOrder(['GET /v1/sessions 200'])
+const unknown = [...new Set(requests.filter((r) => r.unknown).map((r) => `${r.method} ${r.path}`))]
+check('account: the devices and sign-in methods were read, and the API had every route asked for',
+  !pages && !unknown.length, pages ?? `api.mjs has no ${unknown.join(', ')}`)
+
+// 5. Nothing left 127.0.0.1, and only the run's own accounts were used.
 const outside = lines('proxy.jsonl')
 const strangers = mails.filter((m) => !m.to.endsWith('@example.test'))
 check('no request left 127.0.0.1 and no real account was used',

@@ -30,6 +30,9 @@ pub struct StoredAuth {
     /// The provider the session signed in through (`oauth::PROVIDERS`), so a re-proof goes the same
     /// way; `None` = the password. Older stores lack it.
     pub provider: Option<String>,
+    /// The leaderboard name as the server last said it, so a start without the server still shows
+    /// who is signed in; `None` = none chosen, or an older store.
+    pub username: Option<String>,
 }
 
 /// Never the token.
@@ -58,6 +61,9 @@ impl StoredAuth {
         if let Some(p) = &self.provider {
             v.insert("provider".into(), p.clone().into());
         }
+        if let Some(name) = &self.username {
+            v.insert("username".into(), name.clone().into());
+        }
         let v = Value::Object(v);
         let text = Zeroizing::new(v.to_string());
         // The token's copy inside `v` goes unwiped with it: serde_json cannot zeroize.
@@ -75,6 +81,7 @@ impl StoredAuth {
             last_refresh_ok_at: ms("lastRefreshOkAt")?,
             max_seen_at: ms("maxSeenAt"),
             provider: v.get("provider").and_then(Value::as_str).map(Into::into),
+            username: v.get("username").and_then(Value::as_str).map(Into::into),
         })
     }
 }
@@ -119,6 +126,7 @@ mod tests {
             last_refresh_ok_at: 5,
             max_seen_at: None,
             provider: None,
+            username: None,
         }
     }
 

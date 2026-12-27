@@ -240,7 +240,7 @@ impl AccountPage {
         if !known {
             rows.push(note_row(self.waiting(), t));
         }
-        let devices = device_rows(&self.devices, account::date_label);
+        let devices = device_rows(&self.devices, account::used_label);
         rows.extend(devices.into_iter().map(|row| self.device_row(row, cx)));
         if self.devices.iter().any(|d| !d.current) {
             let everywhere = Button::new("set-devices-others", "Sign out everywhere else")
@@ -315,9 +315,10 @@ fn trunkr_account(
     // Who (the leaderboard name over the email), and whether the server answers.
     let m = crate::account::button_model(cx);
     let under = match &state.username {
-        Some(Some(_)) => email,
         Some(None) => "No username yet".into(),
-        None => String::new(),
+        // The name itself is the address while no other is known.
+        _ if m.name == email => String::new(),
+        _ => email,
     };
     // With Premium (#695): the ring, whose tooltip says which Premium and its term, and
     // a small label beside the name.
@@ -341,8 +342,8 @@ fn trunkr_account(
         div().min_w(px(0.0)).flex().flex_col().gap(px(2.0)).child(name).child(
             div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(under),
         );
-    let online = if state.status == AuthStatus::Offline { "Offline" } else { "Online" };
-    let online = Tip::new("set-account-online", status_line(&state), value(online, t));
+    let (online, tip) = status_line(&state, crate::account::reached(cx));
+    let online = Tip::new("set-account-online", tip, value(online, t));
     let identity = row_box()
         .justify_between()
         .child(div().flex().items_center().gap(px(12.0)).min_w(px(0.0)).child(avatar).child(words))

@@ -7,7 +7,7 @@
 use crate::kwallet::{self, Daemon};
 use crate::{SecretsError, Zeroizing};
 use futures_lite::future::block_on;
-use oo7::dbus::{Collection, Item, Service};
+use oo7::dbus::{Collection, Error, Item, Service};
 use trunkr_core::names;
 
 const SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
@@ -134,14 +134,22 @@ async fn unlock(collection: &Collection) -> Result<(), SecretsError> {
     Ok(())
 }
 
-fn unavailable(e: oo7::dbus::Error) -> SecretsError {
+fn unavailable(e: Error) -> SecretsError {
     log::debug!("secret service: {e}");
-    SecretsError::NoKeystore
+    said(e, SecretsError::NoKeystore)
 }
 
-fn unreadable(e: oo7::dbus::Error) -> SecretsError {
+fn unreadable(e: Error) -> SecretsError {
     log::debug!("secret service item: {e}");
-    SecretsError::KeyUnreadable
+    said(e, SecretsError::KeyUnreadable)
+}
+
+/// The user closed the keystore's own question, or `other`.
+fn said(e: Error, other: SecretsError) -> SecretsError {
+    match e {
+        Error::Dismissed => SecretsError::Refused,
+        _ => other,
+    }
 }
 
 /// Where the password is kept on this desktop.
@@ -196,7 +204,16 @@ pub(crate) fn store(var: &dyn Fn(&str) -> Option<String>) -> Option<Store> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Daemon, Store, store};
+    use super::{Daemon, Error, SecretsError, Store, store, unavailable, unreadable};
+
+    #[test]
+    fn a_closed_question_is_a_refusal_and_nothing_else_is() {
+        for refused in [unavailable(Error::Dismissed), unreadable(Error::Dismissed)] {
+            assert!(matches!(refused, SecretsError::Refused), "{refused:?}");
+        }
+        assert!(matches!(unavailable(Error::Deleted), SecretsError::NoKeystore));
+        assert!(matches!(unreadable(Error::Deleted), SecretsError::KeyUnreadable));
+    }
 
     fn on(vars: &[(&str, &str)]) -> Option<Store> {
         store(&|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()))

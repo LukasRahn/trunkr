@@ -56,6 +56,12 @@ pub fn state(cx: &App) -> AuthState {
     cx.try_global::<Account>().map_or_else(AuthState::logged_out, |a| a.state.clone())
 }
 
+/// The server answered the last request the account sent; `true` without an account.
+pub fn reached(cx: &App) -> bool {
+    let manager = cx.try_global::<Account>().and_then(|a| a.manager.as_ref());
+    manager.is_none_or(|m| m.reached())
+}
+
 /// The manager and its state listener, for a service that talks to the server through the
 /// account (Settings Sync).
 pub(crate) fn manager(cx: &App) -> Option<(Arc<AuthManager>, AuthHook)> {
@@ -128,6 +134,13 @@ pub fn date_label(ms: i64) -> String {
         .timestamp_millis_opt(ms)
         .single()
         .map_or_else(String::new, |t| t.format("%-d %b %Y").to_string())
+}
+
+/// When a device was last used: today the time, which tells apart two devices of the same system,
+/// else the date.
+pub fn used_label(ms: i64) -> String {
+    let now = trunkr_core::clock::epoch_now_ms() as i64;
+    if date_label(ms) == date_label(now) { clock_label(ms) } else { date_label(ms) }
 }
 
 /// This device in the account's device list (#634): "Windows · Trunkr 0.63.0".
@@ -225,6 +238,7 @@ impl Global for Beat {}
 /// while the server does not answer), whichever of them it was: a focus that found no network
 /// must not leave the next try to a beat that was set while there was one.
 pub(crate) fn refresh(cx: &mut App, call: fn(&AuthManager)) {
+    let was_reached = reached(cx);
     let task = run(cx, move |m| {
         // Online all along, with a refresh in between that the server did not answer: no status
         // changes when it answers again, so Settings Sync is told here (`sync::server_back`).
@@ -238,6 +252,10 @@ pub(crate) fn refresh(cx: &mut App, call: fn(&AuthManager)) {
         cx.update(|cx| {
             if back == Some(true) {
                 crate::sync::server_back(cx);
+            }
+            // Settings shows it, and no state comes of a server that stopped answering.
+            if reached(cx) != was_reached {
+                cx.update_global::<Account, _>(|_, _| {});
             }
             arm(cx);
         });
@@ -503,6 +521,14 @@ mod tests {
         // Under test a call runs at once (`off_thread`).
         cx.update(|_, cx| run(cx, |m| m.login("ann@b.de", "a-long-password", true)).detach());
         (down, refreshes, dir, cx)
+    }
+
+    #[test]
+    fn a_device_used_today_shows_the_time() {
+        let now = trunkr_core::clock::epoch_now_ms() as i64;
+        assert_eq!(used_label(now), clock_label(now));
+        let earlier = now - 48 * 3_600_000;
+        assert_eq!(used_label(earlier), date_label(earlier));
     }
 
     fn after(secs: u64, cx: &mut gpui::VisualTestContext) {

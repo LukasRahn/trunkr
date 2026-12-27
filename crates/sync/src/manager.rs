@@ -400,7 +400,7 @@ pub struct SyncState {
 }
 
 impl SyncState {
-    fn of(status: Status) -> SyncState {
+    pub(crate) fn of(status: Status) -> SyncState {
         SyncState {
             status,
             last_synced_at: None,
@@ -464,6 +464,15 @@ impl SetupError {
     }
 }
 
+/// Why an unlock did not open the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockError {
+    /// The secret opens nothing here, or a later change took the unlock's place.
+    Refused,
+    /// This device holds no vault and the server could not be asked: the secret may be right.
+    Unreachable,
+}
+
 /// Which secret an unlock tries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Secret {
@@ -490,9 +499,9 @@ struct Inner {
     bound: Option<String>,
     state: SyncState,
     last_focus_sync_at: Option<u64>,
-    /// The clashes of a round whose push has not landed: the base moved past them, so the next
-    /// merge sees none, and they are still said.
-    unreported: Vec<Conflict>,
+    /// The clashes the user has not looked at yet ([`SyncManager::conflicts_seen`]): the base
+    /// moved past them, so the next merge sees none, and every round's state still says them.
+    unseen: Vec<Conflict>,
     /// What the last memory round said, carried into every state.
     memory: Option<MemoryState>,
     /// The memory folders the last memory round synced, each as it was when that round read it
@@ -518,7 +527,7 @@ impl Inner {
         self.last_rev = 0;
         self.device_wrap = None;
         self.bound = None;
-        self.unreported.clear();
+        self.unseen.clear();
         self.memory = None;
         self.notes_seen.clear();
         self.theme_failed.clear();
@@ -767,7 +776,7 @@ impl SyncManager {
                 bound: None,
                 state: SyncState::of(Status::Off),
                 last_focus_sync_at: None,
-                unreported: Vec::new(),
+                unseen: Vec::new(),
                 memory: None,
                 notes_seen: Vec::new(),
                 theme_failed: Failed::new(),
@@ -1316,10 +1325,16 @@ impl SyncManager {
     /// config with the vault: nothing local is deleted, settings come from the vault. `false` on
     /// a wrong secret, with nothing changed; never a passphrase rule here (old vaults must open).
     pub fn unlock(&self, secret: &str, kind: Secret) -> bool {
+        self.try_unlock(secret, kind).is_ok()
+    }
+
+    /// [`SyncManager::unlock`], with why it did not.
+    pub fn try_unlock(&self, secret: &str, kind: Secret) -> Result<(), UnlockError> {
+        use UnlockError::Refused;
         let _chain = self.chain.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(owner) = self.lock().account.clone() else { return false };
+        let owner = self.lock().account.clone().ok_or(Refused)?;
         if self.lock().state.note == Some(Note::StoreUnreadable) {
-            return false;
+            return Err(Refused);
         }
         let proof = match kind {
             Secret::Recovery => normalize_recovery_key(secret),
@@ -1329,16 +1344,16 @@ impl SyncManager {
             Secret::Passphrase => vault::unlock_with_passphrase(e, &proof),
             Secret::Recovery => vault::unlock_with_recovery(e, &proof),
         };
-        let Some(opened) = self.open_vault(&owner, &derive) else { return false };
-        let Some(mut inner) = self.lock_for(&owner) else { return false };
+        let opened = self.open_vault(&owner, &derive)?;
+        let mut inner = self.lock_for(&owner).ok_or(Refused)?;
         let payload = match open_payload(&opened.envelope, &opened.vmk) {
             Ok(p) if payload::validate(&p) => p,
             // Decrypted but not a payload this version can read: say so, not "wrong secret".
             Ok(_) => {
                 self.emit(&mut inner, SyncState::noted(Status::Error, Note::BadPayload));
-                return false;
+                return Err(Refused);
             }
-            Err(_) => return false,
+            Err(_) => return Err(Refused),
         };
         self.adopt_opened(&mut inner, opened);
         let mut areas = None;
@@ -1348,17 +1363,15 @@ impl SyncManager {
             inner.base = Some(payload::known_only(payload.clone()));
             let vmk_gen_at = inner.vmk_gen;
             drop(inner);
-            let Some((a, n, saved)) = self.merge_first_unlock(&owner, vmk_gen_at, &payload) else {
-                return false;
-            };
+            let (a, n, saved) =
+                self.merge_first_unlock(&owner, vmk_gen_at, &payload).ok_or(Refused)?;
             areas = Some(a);
             no_keystore = n;
             // Changed: the base goes back to none, so the next round joins again.
             let answer = answer_in_time(&saved);
-            let Some(again) = self.lock_for(&owner) else { return false };
-            inner = again;
+            inner = self.lock_for(&owner).ok_or(Refused)?;
             if inner.vmk_gen != vmk_gen_at {
-                return false;
+                return Err(Refused);
             }
             inner.settle(saved, answer);
         }
@@ -1372,7 +1385,7 @@ impl SyncManager {
             ..SyncState::of(Status::Synced)
         };
         self.emit(&mut inner, state);
-        true
+        Ok(())
     }
 
     /// The envelope `derive` opens: the local one, else the server's. On a local envelope that
@@ -1382,38 +1395,39 @@ impl SyncManager {
         &self,
         owner: &str,
         derive: &dyn Fn(&Value) -> Result<Vmk, VaultError>,
-    ) -> Option<Opened> {
+    ) -> Result<Opened, UnlockError> {
+        use UnlockError::Refused;
         let (local, rev) = {
             let inner = self.lock();
             (inner.envelope.clone(), inner.last_rev)
         };
         let Some(local) = local else {
             let (envelope, rev) = self.pull_for_unlock(owner)?;
-            let vmk = derive(&envelope).ok()?;
-            return Some(Opened { vmk, envelope, rev, foreign: false });
+            let vmk = derive(&envelope).map_err(|_| Refused)?;
+            return Ok(Opened { vmk, envelope, rev, foreign: false });
         };
         if let Ok(vmk) = derive(&local) {
-            return Some(Opened { vmk, envelope: local, rev, foreign: false });
+            return Ok(Opened { vmk, envelope: local, rev, foreign: false });
         }
         // Offline, no vault, a blob that is not one, or the same vault (same salts: the secret
-        // really is wrong): a plain false, nothing said, nothing touched. Saying "offline" here
+        // really is wrong): a plain refusal, nothing said, nothing touched. Saying "offline" here
         // would take the Unlock button away from a user who mistyped while offline.
-        let SyncGet::Vault { envelope, rev } = self.deps.api.get() else { return None };
+        let SyncGet::Vault { envelope, rev } = self.deps.api.get() else { return Err(Refused) };
         // Only a check: the caller adopts under its own lock, after checking again.
-        drop(self.lock_for(owner)?);
-        let fresh = parse_envelope(&envelope)?;
+        drop(self.lock_for(owner).ok_or(Refused)?);
+        let fresh = parse_envelope(&envelope).ok_or(Refused)?;
         if same_salts(&fresh, &local) {
-            return None;
+            return Err(Refused);
         }
-        let vmk = derive(&fresh).ok()?;
-        Some(Opened { vmk, envelope: fresh, rev, foreign: true })
+        let vmk = derive(&fresh).map_err(|_| Refused)?;
+        Ok(Opened { vmk, envelope: fresh, rev, foreign: true })
     }
 
-    /// The first pull of a device without a local envelope; `None` = nothing to unlock (the
+    /// The first pull of a device without a local envelope; `Refused` = nothing to unlock (the
     /// state says why where the user needs to know: offline, or a blob that is no envelope).
-    fn pull_for_unlock(&self, owner: &str) -> Option<(Value, u64)> {
+    fn pull_for_unlock(&self, owner: &str) -> Result<(Value, u64), UnlockError> {
         let pulled = self.deps.api.get();
-        let mut inner = self.lock_for(owner)?;
+        let mut inner = self.lock_for(owner).ok_or(UnlockError::Refused)?;
         match pulled {
             SyncGet::Network | SyncGet::Unauthorized => {
                 // A device locked by a reset elsewhere has no envelope either: it stays locked,
@@ -1421,14 +1435,14 @@ impl SyncManager {
                 if inner.state.status != Status::Locked {
                     self.emit(&mut inner, SyncState::of(Status::Offline));
                 }
-                None
+                Err(UnlockError::Unreachable)
             }
-            SyncGet::Empty => None,
+            SyncGet::Empty => Err(UnlockError::Refused),
             SyncGet::Vault { envelope, rev } => match parse_envelope(&envelope) {
-                Some(e) => Some((e, rev)),
+                Some(e) => Ok((e, rev)),
                 None => {
                     self.emit(&mut inner, SyncState::noted(Status::Error, Note::BadPayload));
-                    None
+                    Err(UnlockError::Refused)
                 }
             },
         }
@@ -1602,6 +1616,11 @@ impl SyncManager {
         self.sync_now();
     }
 
+    /// The user looked at the clashes the state says: the next round's says them no more.
+    pub fn conflicts_seen(&self) {
+        self.lock().unseen.clear();
+    }
+
     /// The Sync now / Try again button: a round, or, where a failed unlock left a state with no
     /// key behind it (offline, a payload it cannot read), back to where Unlock is on offer: no
     /// round ever ends those. Only the button does this: a focus or a save must not take away
@@ -1743,16 +1762,17 @@ impl SyncManager {
         if off.contains(&Area::ClaudeAccounts) && !off.contains(&Area::ClaudeSessions) {
             held_off.push(Area::ClaudeSessions);
         }
+        let unseen = self.lock_if(vmk_gen_at).map(|i| i.unseen.clone()).unwrap_or_default();
         let Some(remote) = remote else {
             // The live config, not a stale base: the server may have lost what we pushed before.
             // An area kept off goes up as the vault last had it here.
             let last = open_payload(&envelope, vmk).ok().filter(payload::validate);
             let mine = payload::hold_off(&mine, last.as_ref().unwrap_or(&mine), &held_off);
-            let (mut areas, unavailable) = self.area_facts(&mine, &mine, &[]);
+            let (mut areas, unavailable) = self.area_facts(&mine, &mine, &unseen);
             kept_here(&mut areas, read.as_ref());
             let round = Round {
                 merged: mine,
-                conflicts: Vec::new(),
+                conflicts: unseen,
                 areas,
                 unavailable,
                 off,
@@ -1780,8 +1800,7 @@ impl SyncManager {
         }
         .ok_or(Internal)?;
         let mut conflicts = merged.conflicts;
-        let unreported = self.lock_if(vmk_gen_at).map(|i| i.unreported.clone()).unwrap_or_default();
-        for clash in unreported {
+        for clash in unseen {
             if !conflicts.contains(&clash) {
                 conflicts.push(clash);
             }
@@ -1880,7 +1899,7 @@ impl SyncManager {
             let next = round.base(remote, inner.base.as_ref());
             inner.base = Some(next);
             inner.last_rev = rev;
-            inner.unreported = round.conflicts.clone();
+            inner.unseen = round.conflicts.clone();
         }
         self.push(envelope, rev, round, vmk_gen_at, vmk, no_keystore)
     }
@@ -1943,7 +1962,6 @@ impl SyncManager {
     /// The state of a completed round, which is also where a config reset counts as reconciled:
     /// only here is the round's result on the server and our base.
     fn emit_synced(&self, inner: &mut Inner, round: Round, no_keystore: bool) {
-        inner.unreported.clear();
         if let Some(r) = &self.deps.config_reset {
             r.reconciled(inner.bound.as_deref().unwrap_or_default());
         }

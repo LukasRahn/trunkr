@@ -17,9 +17,9 @@ use trunkr_core::dialog::ChoiceKind;
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
 use trunkr_sync::copy::{
     FOREIGN_NOT_REMOVED, FOREIGN_TIP, Flow, MemoryAction, MovedQuestion, REPLACE_BODY,
-    foreign_label, moved_question, passphrase_problem, setup_error_text,
+    foreign_label, moved_question, passphrase_problem, setup_error_text, unlock_error_text,
 };
-use trunkr_sync::manager::{Moved, Note, Secret, SetupError, SyncManager};
+use trunkr_sync::manager::{Moved, Note, Secret, SetupError, SyncManager, UnlockError};
 use trunkr_sync::report;
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
@@ -115,7 +115,7 @@ fn passphrase_dialog(
     cx: &mut App,
     work: impl Fn(Zeroizing<String>, CardHandle, &mut Window, &mut App) + 'static,
     on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
+) -> Option<CardHandle> {
     let (pass, again) = (masked("Passphrase", cx), masked("Confirm passphrase", cx));
     let content = cx.new(|_| PassphraseContent { pass: pass.clone(), confirm: again.clone() });
     let mut opts = DialogOptions::new(
@@ -147,7 +147,7 @@ fn passphrase_dialog(
         card.starts_in(field, cx);
         card.fail(problem, window, cx);
     };
-    open_work(window, cx, opts, take, on_dismiss);
+    open_work(window, cx, opts, take, on_dismiss)
 }
 
 // The recovery key, shown once.
@@ -440,22 +440,22 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
                        cx: &mut App| {
         doing(cx, Some("Unlocking\u{2026}"));
         card.working("Unlocking\u{2026}", cx);
-        // Signed out (or only on the ticket), the server cannot be asked: a plain no.
-        let task = signed_in(cx).then(|| sync::run(cx, move |m| m.unlock(&secret, kind)));
+        // Signed out (or only on the ticket), the server cannot be asked: nothing is tried.
+        let task = signed_in(cx).then(|| sync::run(cx, move |m| m.try_unlock(&secret, kind)));
         let asked = task.is_some();
         let (window, flow) = (window.window_handle(), flow.clone());
         cx.spawn(async move |cx| {
-            let ok = match task {
-                Some(task) => task.await.unwrap_or(false),
-                None => false,
+            let r = match task {
+                Some(task) => task.await.unwrap_or(Err(UnlockError::Refused)),
+                None => Err(UnlockError::Unreachable),
             };
             cx.update(|cx| {
                 doing(cx, None);
-                if ok {
+                let Err(why) = r else {
                     over(&flow, cx);
                     in_a_window(window, cx, move |window, cx| card.close(window, cx));
                     return sync::run(cx, |m| m.sync_now()).detach();
-                }
+                };
                 // A wrong secret while off leaves the state off: this is what brings the reset
                 // link up on a fresh device. Any other state has a reason of its own (offline, a
                 // newer vault), and the secret may well be right, as it may when nobody could be
@@ -463,8 +463,7 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
                 cx.update_global::<SettingsSync, _>(|s, _| {
                     s.unlock_failed = asked && s.state.status == report::Status::Off;
                 });
-                let why = "Could not unlock. Check your passphrase or recovery key";
-                not_done(why.into(), &flow, Some(card), window, cx);
+                not_done(unlock_error_text(why).into(), &flow, Some(card), window, cx);
             });
         })
         .detach();
@@ -488,15 +487,22 @@ pub fn reset(window: &mut Window, cx: &mut App) {
         if !ok {
             return end(flow, cx);
         }
-        let flow = Once::new(flow);
-        let gave_up = flow.clone();
-        let chosen =
-            move |pass: Zeroizing<String>, card: CardHandle, window: &mut Window, cx: &mut App| {
-                card.close(window, cx);
-                prove_and_reset(flow.clone(), pass, window, cx);
-            };
-        passphrase_dialog(window, cx, chosen, move |_, cx| over(&gave_up, cx));
+        choose_passphrase(Once::new(flow), None, window, cx);
     });
+}
+
+/// The reset's new passphrase; `refused`: why the last one was not taken.
+fn choose_passphrase(flow: FlowLock, refused: Option<String>, window: &mut Window, cx: &mut App) {
+    let gave_up = flow.clone();
+    let chosen =
+        move |pass: Zeroizing<String>, card: CardHandle, window: &mut Window, cx: &mut App| {
+            card.close(window, cx);
+            prove_and_reset(flow.clone(), pass, window, cx);
+        };
+    let card = passphrase_dialog(window, cx, chosen, move |_, cx| over(&gave_up, cx));
+    if let (Some(card), Some(why)) = (card, refused) {
+        card.fail(why, window, cx);
+    }
 }
 
 /// The proof comes last: the dialog that takes the password stays until the reset went through. An
@@ -555,6 +561,18 @@ fn run_reset(
                         crate::account_dialogs::finish_totp_sign_in(window, cx, then)
                     });
                 }
+                // Another passphrase is what is asked for, so it is asked for again: the
+                // password's dialog has no field for it.
+                card if matches!(r, Some(Err(SetupError::PassphraseIsPassword))) => {
+                    doing(cx, None);
+                    let why = setup_error_text(Flow::Reset, SetupError::PassphraseIsPassword);
+                    return in_a_window(window, cx, move |window, cx| {
+                        if let Some(card) = card {
+                            card.close(window, cx);
+                        }
+                        choose_passphrase(flow, Some(why), window, cx);
+                    });
+                }
                 card => card,
             };
             new_vault(r, Flow::Reset, &flow, card, window, cx);
@@ -563,10 +581,11 @@ fn run_reset(
     .detach();
 }
 
-/// Sync now, which is also the retry after a round that did not land.
+/// Sync now, which is also the retry after a round that did not land. While the account is offline
+/// that one is asked first: once the server answers, a round starts by itself.
 pub fn sync_now(_: &mut Window, cx: &mut App) {
     if !signed_in(cx) {
-        return;
+        return account::refresh(cx, |m| m.refresh_now());
     }
     let Some(flow) = begin(cx) else { return };
     doing(cx, Some("Syncing\u{2026}"));
@@ -938,6 +957,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(sync(cx, |s| s.state.status), Status::Offline);
         assert!(!sync(cx, |s| s.unlock_failed), "the secret may well be right");
+        assert_eq!(problem(cx).as_deref(), Some("Server unreachable. Check your connection"));
         cx.simulate_keystrokes("escape");
         vault.lock().unwrap().down = false;
         cx.update(sync_now);
@@ -956,6 +976,7 @@ mod tests {
         cx.simulate_input("some passphrase");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        assert_eq!(problem(cx).as_deref(), Some("Server unreachable. Check your connection"));
         cx.simulate_keystrokes("escape");
         assert!(!sync(cx, |s| s.unlock_failed || s.busy()));
     }
@@ -986,6 +1007,35 @@ mod tests {
         let ran = setup_error_text(Flow::Reset, SetupError::Network);
         assert_eq!(problem(cx), Some(ran));
         assert!(sync(cx, |s| s.busy()), "the flow waits for another try");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(dialogs(cx), 0);
+        assert!(!sync(cx, |s| s.busy()));
+    }
+
+    /// A new passphrase that is the account password is refused where another can be typed: the
+    /// passphrase dialog comes back, and the reset goes on from there.
+    #[gpui::test]
+    fn a_reset_with_the_account_password_asks_for_another_passphrase(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(reset);
+        cx.simulate_keystrokes("tab enter");
+        for typed in ["one long password", "one long password", "one long password"] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        assert_eq!(dialogs(cx), 1);
+        let why = setup_error_text(Flow::Reset, SetupError::PassphraseIsPassword);
+        assert_eq!(problem(cx), Some(why));
+        assert!(sync(cx, |s| s.busy()), "the reset goes on");
+        // Typed there twice, another one gets to the account password again.
+        for typed in ["another passphrase", "another passphrase", "one long password"] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        // The fake server has no reset route: the reset itself was tried.
+        assert_eq!(problem(cx), Some(setup_error_text(Flow::Reset, SetupError::Network)));
         cx.simulate_keystrokes("escape");
         assert_eq!(dialogs(cx), 0);
         assert!(!sync(cx, |s| s.busy()));

@@ -198,6 +198,7 @@ fn remembered(token: &str, now: i64) -> StoredAuth {
         last_refresh_ok_at: now,
         max_seen_at: Some(now),
         provider: None,
+        username: None,
     }
 }
 
@@ -1934,6 +1935,59 @@ fn an_explicit_null_username_is_kept_and_a_string_too() {
     h.sign_in();
     assert_eq!(h.m.state().username, Some(Some("max".into())));
     assert_eq!(h.m.state().leaderboard_hidden, Some(true));
+}
+
+/// A start without the server still knows the name the server last said, and claims no more: the
+/// profile stays unknown. A new name is kept at once; another account's never shows.
+#[test]
+fn a_start_without_the_server_shows_the_last_username() {
+    let answers = Arc::new(AtomicBool::new(true));
+    let up = answers.clone();
+    let h = harness(move |c| match (up.load(Ordering::SeqCst), c.path.as_str()) {
+        (false, _) => Response::no_answer(),
+        (_, "/v1/profile") => resp(200, json!({ "ok": true })),
+        _ if c.json()["email"] == "b@b.de" => resp(
+            200,
+            json!({
+                "session": { "token": "tok", "expiresAt": T0 + DAY },
+                "ticket": ticket("b@b.de", T0 + DAY),
+                "user": { "email": "b@b.de" }
+            }),
+        ),
+        _ => with_user(json!({ "email": "a@b.de", "username": "max" })),
+    });
+    let next_start = |h: &H| {
+        answers.store(false, Ordering::SeqCst);
+        let m = h.relaunch();
+        m.start();
+        answers.store(true, Ordering::SeqCst);
+        let s = m.state();
+        assert_eq!((s.username, s.leaderboard_hidden), (None, None));
+        s.last_username
+    };
+    h.sign_in();
+    assert_eq!(h.m.state().last_username, None, "known: `username` says it");
+    assert_eq!(next_start(&h).as_deref(), Some("max"));
+    assert_eq!(h.m.set_profile(Some("maxi"), None), Ok(()));
+    assert_eq!(next_start(&h).as_deref(), Some("maxi"));
+    let other = h.relaunch();
+    assert_eq!(other.login("b@b.de", "longenough1", true), Ok(LoginOk::SignedIn));
+    assert_eq!(next_start(&h), None, "another account's name");
+}
+
+/// `reached` follows the last request, whichever it was: no answer and a proxy's 5xx are both a
+/// server that is not there, a refusal is an answer.
+#[test]
+fn reached_says_whether_the_server_answered_the_last_request() {
+    let status = Arc::new(AtomicI64::new(200));
+    let s = status.clone();
+    let h = stored_session("tok", move |_| resp(s.load(Ordering::SeqCst) as u16, json!({})));
+    assert!(h.m.reached(), "nothing asked yet");
+    for (code, reached) in [(0, false), (404, true), (502, false), (200, true)] {
+        status.store(code, Ordering::SeqCst);
+        let _ = h.m.account_methods();
+        assert_eq!(h.m.reached(), reached, "{code}");
+    }
 }
 
 #[test]

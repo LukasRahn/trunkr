@@ -119,13 +119,14 @@ impl Wallet {
     }
 
     /// Opens the network wallet for `app` (window id 0, as Chromium). This is what may prompt,
-    /// and what creates the wallet when there is none. A refusal is `KeyUnreadable`.
+    /// and what creates the wallet when there is none. No handle comes back where the user closed
+    /// the prompt or denied the app.
     async fn open(&self, app: &str) -> Result<Handle<'_>, SecretsError> {
         let id: i32 =
             self.call("open", &(self.name.as_str(), 0i64, app)).await.map_err(unavailable)?;
         if id == INVALID_HANDLE || id < 0 {
             log::debug!("kwallet: open refused ({id})");
-            return Err(SecretsError::KeyUnreadable);
+            return Err(SecretsError::Refused);
         }
         Ok(Handle { wallet: self, id, app: app.to_owned() })
     }

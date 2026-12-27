@@ -585,6 +585,10 @@ impl SettingsPanel {
                 None => self.account_page = Some(cx.new(super::settings_account::AccountPage::new)),
             }
             self.follow_discord(cx);
+            // What synced starts folded: opening it is what ends a conflict's mark.
+            if cx.has_global::<crate::sync::SettingsSync>() {
+                cx.update_global::<crate::sync::SettingsSync, _>(|s, _| s.details_open = false);
+            }
         }
         if cat == Cat::Servers && Flags::this_build().port_forwards {
             match &self.forwards {

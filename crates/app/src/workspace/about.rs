@@ -36,8 +36,10 @@ const NAME: &str = "Project note";
 /// The dialog's content: the field, and under it a faint hint while it says nothing itself.
 pub(super) struct AboutForm {
     area: Entity<TextArea>,
-    /// Who wrote the text last, and that the user's other devices get it.
+    /// Who wrote the text last, and that the user's other devices get it; while the field holds
+    /// another text only the first.
     hint: Option<String>,
+    unsaved_hint: Option<String>,
     /// The About's version when the dialog opened: an agent's update since then is said once
     /// before Save writes over it.
     opened: String,
@@ -49,6 +51,18 @@ pub(super) struct AboutForm {
 /// What Save says once when an agent changed the About while the dialog was open.
 const CHANGED_MEANWHILE: &str = "An agent changed it meanwhile: Save again to replace that";
 
+impl AboutForm {
+    /// The field holds another text than it opened with.
+    fn edited(&self, cx: &App) -> bool {
+        let typed = self.area.read(cx).text(cx);
+        workspace_about::normalize(&typed) != workspace_about::normalize(&self.initial)
+    }
+
+    fn hint(&self, cx: &App) -> Option<String> {
+        if self.edited(cx) { self.unsaved_hint.clone() } else { self.hint.clone() }
+    }
+}
+
 impl Render for AboutForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
@@ -58,7 +72,7 @@ impl Render for AboutForm {
                 .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
-                .children(self.hint.clone())
+                .children(self.hint(cx))
         });
         let form = div().flex().flex_col().gap(px(tokens::SPACE_XS)).mb(px(tokens::SPACE_MD));
         form.child(self.area.clone()).children(hint)
@@ -150,9 +164,11 @@ pub(super) fn note_there(
     Some(There::of(config, entry.unwrap_or(lead), name.unwrap_or_default(), may))
 }
 
-/// Who wrote the note of saved entry `id` last, as the line under it.
+/// Who wrote the note of saved entry `id` last, as the line under it, and that it syncs, which a
+/// note that is not there cannot.
 fn changed_line(config: &Config, id: &str, synced: bool) -> Option<String> {
     let who = workspace_about::changed(config, id).line(epoch_now_ms());
+    let synced = synced && workspace_about::text(config, id).is_some();
     let synced = synced.then(|| "Synced".to_owned());
     let line: Vec<String> = who.into_iter().chain(synced).collect();
     (!line.is_empty()).then(|| line.join(" \u{b7} "))
@@ -175,7 +191,11 @@ pub(super) fn ask_about(id: &str, window: &mut Window, cx: &mut App) -> Option<E
     });
     let config = &cx.try_global::<AppConfig>()?.0.config;
     let hint = changed_line(config, id, crate::sync::shown(cx).is_some());
-    let form = cx.new(|_| AboutForm { area, hint, opened, warned: false, initial: current });
+    let unsaved_hint = changed_line(config, id, false);
+    let form = cx.new(|_| {
+        let warned = false;
+        AboutForm { area, hint, unsaved_hint, opened, warned, initial: current }
+    });
     show(id, name, form.clone(), window, cx);
     Some(form)
 }
@@ -216,8 +236,7 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
             let text = area.read(cx).text(cx).to_string();
             return save_about(&id, &text, &Changed::by_user(epoch_now_ms()), cx);
         }
-        let typed = workspace_about::normalize(&area.read(cx).text(cx));
-        if typed == workspace_about::normalize(&form.read(cx).initial) {
+        if !form.read(cx).edited(cx) {
             return;
         }
         let title = "Discard unsaved changes?";
@@ -281,6 +300,33 @@ mod tests {
         cx.update(|_, cx| area.update(cx, |a, cx| a.set_text(text, cx)));
         click(cx, "button:dialog-choice-1");
         cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
+    }
+
+    /// "Synced" is said of a note the user's other devices have: not of one that was never
+    /// written, nor of words in the field nobody saved yet.
+    #[gpui::test]
+    fn a_note_says_synced_only_of_what_is_saved(cx: &mut gpui::TestAppContext) {
+        let none = Config::default();
+        assert_eq!(changed_line(&none, "a", true), None);
+        let written = workspace_about::set(&none, "a", "Agent's line.", &by_agent());
+        assert!(changed_line(&written, "a", true).is_some_and(|line| line.ends_with(" Synced")));
+
+        let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+        let form = cx.update(|_, cx| {
+            let area = cx.new(|cx| TextArea::new(8, "Agent's line.", cx));
+            let (hint, unsaved_hint) = (Some("Synced".to_owned()), None);
+            let (opened, warned) = (String::new(), false);
+            let initial = "Agent's line.".into();
+            cx.new(|_| AboutForm { area, hint, unsaved_hint, opened, warned, initial })
+        });
+        let hint = |text: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                form.read(cx).area.clone().update(cx, |a, cx| a.set_text(text, cx));
+                form.read(cx).hint(cx)
+            })
+        };
+        assert_eq!(hint("Mine.", cx), None);
+        assert_eq!(hint("Agent's line. ", cx).as_deref(), Some("Synced"));
     }
 
     /// #1091: the user reads and edits a saved workspace's About in a plain field; Save keeps
