@@ -224,6 +224,34 @@ test("OpenCode's exit frees the pane: idle", async () => {
   mod.TrunkrPulse.pulseHooks({}, tty(), proc)
 })
 
+// It runs its plugins in a worker, whose process says nothing of the exit.
+test('/exit in OpenCode says so, through the only call that it makes: dispose', async () => {
+  const { hooks, out, proc } = plugin()
+  await hooks.event(status('s', 'busy'))
+  await hooks.dispose()
+  // The turn it breaks off, and an exit that does come.
+  await hooks.event(status('s', 'idle'))
+  await hooks.event(idle('s'))
+  proc.exit()
+  const got = lines(out).map((l) => [l.k, l.sid])
+  assert.deepEqual(got, [['ready', undefined], ['thinking', 's'], ['idle', 's']])
+})
+
+test('plugins loaded anew (a new provider) go on with the conversation', async () => {
+  const [out, kept] = [tty(), {}]
+  const load = () => mod.TrunkrPulse.pulseHooks(PANE, out, proc(), false, kept)
+  const before = load()
+  await before.event(status('s', 'busy'))
+  await before.event(status('s', 'idle'))
+  await before.dispose()
+  const after = load()
+  await after.event(status('t', 'busy'))
+  await before.event(status('s', 'busy'))
+  const got = lines(out).map((l) => [l.k, l.sid])
+  const first = [['ready', undefined], ['thinking', 's'], ['done', 's'], ['idle', 's']]
+  assert.deepEqual(got, [...first, ['ready', 's'], ['thinking', 't']])
+})
+
 test('an idle without a turn says nothing; junk events are ignored', async () => {
   const { hooks, out } = plugin()
   for (const event of [undefined, null, 'x', {}, { type: 'session.status' }, { type: 'message.updated' }]) {

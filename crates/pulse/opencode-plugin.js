@@ -87,7 +87,8 @@ function limitOf(status) {
 
 // The hooks for one OpenCode process, writing to `out` (its stdout) with `env` (its environment);
 // `proc` (the process) says when it exits, `formerBeside` whether the former plugin runs too.
-function pulseHooks(env, out, proc, formerBeside) {
+// `kept`: the conversation (`main`) that the hooks of the same process before these were in.
+function pulseHooks(env, out, proc, formerBeside, kept = {}) {
   // As in the Claude Code hook: this app takes the former variables out of its own panes, so a pane
   // that has them is not one of them.
   const former = !!(env && env.MANIFOLD_PANE_ID)
@@ -105,15 +106,17 @@ function pulseHooks(env, out, proc, formerBeside) {
   // time, which is no work before an answer comes.
   const limited = new Set()
   // The conversation the pane is in: the one whose turn began last, never a subagent's.
-  let main = ''
+  let main = kept.main || ''
   let last = ''
+  // OpenCode is done with these hooks: a turn it breaks off for that says nothing more.
+  let over = false
   // What OpenCode calls its sessions, and the state said last: a title that comes later is told
   // with that one again.
   const titles = new Map()
   let said = null
 
   function send(k, extra) {
-    if (!live) return
+    if (!live || over) return
     said = [k, extra]
     const state = Object.assign({ k, label: LABELS[k] || k, agent: 'opencode' }, extra || {})
     if (main) state.sid = main
@@ -176,7 +179,7 @@ function pulseHooks(env, out, proc, formerBeside) {
   }
 
   function working(sid, k, extra) {
-    if (sid && !busy.has(sid)) main = sid
+    if (sid && !busy.has(sid)) main = kept.main = sid
     if (!busy.has(sid)) failed.delete(sid)
     busy.add(sid)
     limited.delete(sid)
@@ -198,11 +201,20 @@ function pulseHooks(env, out, proc, formerBeside) {
     else send('done', broke ? { failed: true } : undefined)
   }
 
+  // OpenCode quits: the pane is free for the next agent (Codex is read off the title only in a
+  // pane no other agent holds), and its conversation does not come back by itself. A killed OpenCode
+  // says nothing. It tells of its quit through `dispose`: plugins run in a worker, which hears of no
+  // exit (1.18.32). It calls that before it loads its plugins anew too (a new provider); the first
+  // word of the next hooks is then that the conversation goes on.
+  function end() {
+    send('idle')
+    over = true
+  }
+
   send('ready')
-  // OpenCode ended: the pane is free for the next agent (Codex is read off the title only in a
-  // pane no other agent holds). Best effort: a killed OpenCode says nothing.
-  if (proc && typeof proc.on === 'function') proc.on('exit', () => send('idle'))
+  if (proc && typeof proc.on === 'function') proc.on('exit', end)
   return {
+    dispose: async () => end(),
     event: async ({ event }) => onEvent(event),
     'shell.env': async (input, output) => {
       if (output && output.env) Object.assign(output.env, shellEnv(env))
@@ -221,8 +233,10 @@ function formerPluginBeside() {
   try { return existsSync(new URL('./manifold-pulse.js', import.meta.url)) } catch { return false }
 }
 
+const kept = {}
+
 export const TrunkrPulse = async () =>
-  pulseHooks(process.env, process.stdout, process, formerPluginBeside())
+  pulseHooks(process.env, process.stdout, process, formerPluginBeside(), kept)
 
 // For the tests: a property, not an export (see above).
 TrunkrPulse.pulseHooks = pulseHooks
