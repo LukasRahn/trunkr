@@ -20,7 +20,7 @@ use trunkr_core::agents::{AgentDef, StateFrom, of_line};
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
-    has_unsent, model_switch_input, model_switch_sequence,
+    has_unsent, model_switch_input, model_switch_sequence, prompt_row,
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::command_name;
@@ -1355,6 +1355,12 @@ impl TerminalView {
         composer_row(&self.terminal.screen_rows()).is_some()
     }
 
+    /// Whether the user writes to Claude Code here, so that Enter sends it: at its composer, in Bash
+    /// mode and in a draft too tall for the screen as well.
+    fn writes_to_claude(&self) -> bool {
+        prompt_row(&self.terminal.screen_rows()).is_some()
+    }
+
     /// What was typed into the pane since the last call.
     #[cfg(test)]
     pub(crate) fn take_sent(&self) -> String {
@@ -1814,7 +1820,7 @@ impl TerminalView {
         // In an agent's prompt Shift+Enter breaks the line instead of sending it half-written. One
         // that turned the Kitty keyboard protocol on hears the key itself.
         let line_break = (keyboard & input::KITTY_DISAMBIGUATE == 0)
-            .then(|| input::line_break(&key, self.agent(), || self.shows_claude_composer()))
+            .then(|| input::line_break(&key, self.agent(), || self.writes_to_claude()))
             .flatten();
         let sent = line_break.or_else(|| input::encode_for(&key, app_cursor, keyboard));
         if let Some(sent) = sent {
@@ -1824,7 +1830,7 @@ impl TerminalView {
             let bytes = plain.filter(|plain| plain != b"\r").unwrap_or_else(|| sent.clone());
             // The screen says whether it answers a dialog, not Pulse: its word of a permission
             // prompt comes seconds late and stays until the allowed tool ends (#778).
-            let prompted = bytes == b"\r" && self.shows_claude_composer();
+            let prompted = bytes == b"\r" && self.writes_to_claude();
             self.note_typed(&bytes);
             self.terminal.input(&sent);
             // Only a key that reaches the program makes the pane the user's (#860).
@@ -3678,6 +3684,16 @@ mod window_tests {
         screen(&[&rule, "\u{276f} half a sentence", &rule, "  ? for shortcuts"], cx);
         assert_eq!(press("shift-enter", cx), line_break);
         assert_eq!(press("enter", cx), ("\r".to_owned(), 1), "Enter sends the message");
+        let (named, more) = (format!("{} my-session ─", "─".repeat(67)), "─── ↑ 1 more ───");
+        for (over, first, what) in [
+            (named.as_str(), "\u{276f} half a sentence", "a named session"),
+            (rule.as_str(), "! echo one", "its Bash mode"),
+            (more, "  the rest of it", "a tall draft"),
+        ] {
+            screen(&[over, first, &rule, "  ? for shortcuts"], cx);
+            assert_eq!(press("shift-enter", cx), line_break, "{what}");
+            assert_eq!(press("enter", cx), ("\r".to_owned(), 1), "{what}");
+        }
         cx.update(|_, cx| {
             pane.update(cx, |p, cx| p.set_status(info(Agent::Claude, Key::Tool), cx))
         });
