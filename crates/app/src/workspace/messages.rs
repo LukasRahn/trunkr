@@ -811,8 +811,8 @@ impl Workspace {
     }
 
     /// A press on message `id`, on its button or its ×, takes it away and returns it. In the title
-    /// bar the next one comes up in its place, its button under the pointer: a second click is not
-    /// for that one. The column leaves the room of one that went empty ([`Column`]).
+    /// bar the next one comes up in its place, its button under the pointer: a second click right after
+    /// is not for that one. The column leaves the room of one that went empty ([`Column`]).
     fn press_message(
         &mut self,
         id: u64,
@@ -820,7 +820,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Card<Run>> {
         let clicked = !window.last_input_was_keyboard();
-        if clicked && self.message_under_rest(window, cx) {
+        if clicked && self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx) {
             return None;
         }
         if clicked && !self.messages.line_at.get().is_empty() {
@@ -830,7 +830,7 @@ impl Workspace {
     }
 
     /// Whether the pointer still rests where it pressed another message or a ×, on what came up
-    /// there since: that takes no press until it moves.
+    /// there since: nobody pointed at that.
     pub(super) fn message_under_rest(&self, window: &Window, cx: &App) -> bool {
         let under = self.messages.at.get().contains(&window.mouse_position());
         under && trunkr_ui::pointer_rests(window, cx)
@@ -1920,6 +1920,35 @@ mod tests {
         assert_eq!(*pressed.borrow(), ["three"], "and presses no button");
         click(cx);
         assert_eq!(*pressed.borrow(), ["three", "one"]);
+    }
+
+    /// WHEN a message comes up where the one before was pressed, and the user presses its button there
+    /// a second later without having moved THEN it is meant for this one ("Try again", again).
+    #[gpui::test]
+    fn a_click_a_second_later_is_for_the_message_that_is_there(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        let pressed = Rc::new(RefCell::new(0));
+        let failed = |cx: &mut VisualTestContext| {
+            let pressed = pressed.clone();
+            let again = Message::failed("shop", "Not cloned")
+                .action("Try again", move |_, _, _| *pressed.borrow_mut() += 1);
+            tell(&view, again, cx);
+            draw(cx);
+            let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+            at(format!("button:message-action-{id}").leak(), cx).expect("its button").center()
+        };
+        let first = failed(cx);
+        cx.simulate_click(first, gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(*pressed.borrow(), 1);
+        assert!((failed(cx) - first).magnitude() < 4.0);
+        cx.simulate_click(first, gpui::Modifiers::none());
+        assert_eq!(*pressed.borrow(), 1, "the second click of the one before");
+        cx.executor().advance_clock(trunkr_ui::PRESS_REST);
+        cx.simulate_click(first, gpui::Modifiers::none());
+        assert_eq!(*pressed.borrow(), 2);
     }
 
     /// WHEN an Undo's time ends while the pointer is on a question's line, and an older question that

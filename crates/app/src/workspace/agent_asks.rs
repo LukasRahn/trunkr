@@ -1783,8 +1783,8 @@ impl Workspace {
         }
         // The next frame tells again, and shows its seconds.
         cx.notify();
-        // As a line of the messages it is all there is to read of it, and there its Cancel takes no
-        // press yet while the pointer rests where another one's button was.
+        // As a line of the messages it is all there is to read of it, and there nobody pointed at it
+        // yet while the pointer rests where another one's button was.
         let away = self.asks[at].away;
         let unpressed =
             if away { self.message_under_rest(window, cx) } else { self.yes_waits(pane) };
