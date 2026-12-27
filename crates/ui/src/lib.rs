@@ -46,7 +46,7 @@ pub fn tabbing<E: InteractiveElement>(el: E) -> E {
 }
 
 pub use button::{Button, ButtonVariant, IconButton, IconKind, Pressable, Pressed, pressable};
-pub use checkbox::Checkbox;
+pub use checkbox::{BoxState, Checkbox, tick_box};
 pub use dialog::{
     CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
     OneField, PromptOptions, Validate, agree, agree_later, confirm, one_field, open_card,
