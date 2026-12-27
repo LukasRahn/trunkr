@@ -26,11 +26,12 @@ const LINES: usize = 5;
 const WRITER: &str = "claude";
 
 /// What a note's writer is asked.
-const ASK: &str = "Write this project's note, which every agent here reads at its start. Read its \
-    README, CLAUDE.md or AGENTS.md and its build files briefly, then save a short overview with \
-    your update_workspace_about tool: what the project is, how it is built, tested and released, \
-    and where the important things are. Plain sentences, at most 1200 characters, no progress, no \
-    to-dos and no secrets. Change nothing else.";
+const ASK: &str = "Write this project's note: Claude Code and OpenCode start with it here, Codex \
+    has to ask for it. Read the project's README, CLAUDE.md or AGENTS.md and its build files \
+    briefly, then save a short overview with your update_workspace_about tool: what the project \
+    is, how it is built, tested and released, and where the important things are. Plain \
+    sentences, at most 1200 characters, no progress, no to-dos and no secrets. Change nothing \
+    else.";
 
 /// The project note the Memory tab shows: that of the project the user is in.
 pub(in crate::workspace) struct Note {
@@ -84,8 +85,8 @@ impl Workspace {
                 "Agents read it through Trunkr's agent tools: switch them on in Settings, Agent tools",
             ),
             _ => (
-                "Agents read it at their start",
-                "Claude Code and OpenCode hear it when they start. Codex can ask for it.",
+                "Agents start with it, Codex asks",
+                "Claude Code and OpenCode start with the note. Codex has to ask for it.",
             ),
         };
         Some(Note {
@@ -203,7 +204,7 @@ pub(in crate::workspace) fn note_card(
     let words =
         |text: String| div().line_height(px(19.0)).text_size(px(tokens::UI_FONT_SM)).child(text);
     let body = match &note.text {
-        None => words("Tell every agent what this project is".into())
+        None => words("Tell your agents what this project is".into())
             .text_color(hsla(t.text_dim))
             .into_any_element(),
         Some(text) => {

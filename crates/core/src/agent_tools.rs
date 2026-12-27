@@ -1617,13 +1617,13 @@ pub fn handle_refused(line: &str, why: &str) -> Option<String> {
 fn about_tool() -> Value {
     json!({
         "name": UPDATE_ABOUT,
-        "description": "Rewrite this project's note: the short text every agent \
-            started here is told, whichever Claude account or device runs it. Send the whole \
-            new text, which replaces the old one (nothing keeps it), with the version you read. \
-            Use it at the end of a task, and only when something lasting changed. A stale \
-            version is refused with the current text; so is one over 2 KB, an unchanged one, and \
-            one that looks like it holds a password or key. One that drops more than half of the \
-            lines is shown to the user first, and changes once they agree.",
+        "description": "Rewrite this project's note: the short text Claude Code and OpenCode \
+            start with here, whichever account or device runs them; Codex has to ask for it. \
+            Send the whole new text, which replaces the old one (nothing keeps it), with the \
+            version you read. Use it at the end of a task, and only when something lasting \
+            changed. A stale version is refused with the current text; so is one over 2 KB, an \
+            unchanged one, and one that looks like it holds a password or key. One that drops \
+            more than half of the lines is shown to the user first, and changes once they agree.",
         "inputSchema": {
             "type": "object",
             "properties": {
