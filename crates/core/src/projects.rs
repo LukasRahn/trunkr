@@ -1594,9 +1594,9 @@ mod tests {
             [
                 "shop \u{b7} main",
                 "shop \u{b7} fix",
+                "shop \u{b7} cart",
                 "shop \u{b7} 1a2b3c4",
-                "shop \u{b7} x\\u{202E}y",
-                "shop \u{b7} cart"
+                "shop \u{b7} x\\u{202E}y"
             ]
         );
     }
