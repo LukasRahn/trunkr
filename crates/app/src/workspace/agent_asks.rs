@@ -7333,6 +7333,7 @@ pub(super) mod tests {
         helper_of_1(&view, cx);
         let gemini = trunkr_core::agents::find("gemini");
         change(&view, cx, |ws, _, cx| {
+            ws.panes[&2].view.update(cx, |view, _| view.pretend_silent());
             ws.started_with(2, gemini, cx);
             ws.typed_in_started(2, cx);
             assert!(ws.started_by_pane(1, 2), "it lives");

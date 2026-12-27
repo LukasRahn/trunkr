@@ -1296,6 +1296,13 @@ impl TerminalView {
         self.pretended_pid = Some(EMPTY_SHELL);
     }
 
+    /// As if its shell were there and nobody had said anything yet: one that never started says that
+    /// it ended.
+    #[cfg(test)]
+    pub(crate) fn pretend_silent(&mut self) {
+        self.pulse = None;
+    }
+
     /// The program's exit code, once it has ended.
     pub fn exit_code(&self) -> Option<u32> {
         self.terminal.exit_code()
