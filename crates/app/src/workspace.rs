@@ -300,7 +300,7 @@ const BOOT_FADE_MS: u64 = 250;
 struct Kept {
     /// The conversation its agent was in, or that waited there.
     talk: Option<Thread>,
-    /// The prompts that waited in its queue.
+    /// The prompts of the user's that still waited for its agent, from an older version.
     queued: Vec<String>,
 }
 
@@ -318,7 +318,7 @@ struct Pane {
     pulse: pulse::PanePulse,
     /// Why it runs without its Claude account, which its header's tooltip says.
     account_error: Option<String>,
-    /// Its agent's model and queued prompts, for its header's tooltip and its menu.
+    /// Its agent's model and the rest its header's tooltip and its menu say.
     agent: agent::PaneAgent,
     /// Whether its agent met the limit of its plan.
     limit: limits::PaneLimit,

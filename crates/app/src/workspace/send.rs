@@ -1,9 +1,9 @@
 //! A text into a pane's agent. [`Workspace::deliver`] is the way for every text a part of the app
-//! puts there; [`send_line`] types one line for whoever waits for the outcome (a hand-off, an
-//! agent's message): at the agent's own prompt, queued while it works. A brief for a
-//! pane just opened is typed in once its agent reports ready.
+//! puts there, one at work included: its prompt takes text then too. [`send_line`] types one line
+//! for whoever waits for the outcome (a hand-off, an agent's message): at the agent's own prompt,
+//! and it waits for the turn's end while the agent works. A brief for a pane just opened is typed in
+//! once its agent reports ready.
 
-use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AsyncWindowContext, ClipboardItem, Context, Window, WindowHandle};
@@ -45,7 +45,6 @@ pub(super) enum Delivered {
     Inserted,
     /// Typed in; its Enter follows a moment later, and a flash says so if it could not.
     Sent,
-    Queued,
 }
 
 /// A pane with a live agent, as a menu lists it.
@@ -90,10 +89,10 @@ impl Workspace {
     /// without a running agent is refused, and only the characters of a plain text go through.
     ///
     /// An Enter goes to Claude Code alone, whose prompt can be told on the screen: [`Put::Send`]
-    /// types the text at its composer and presses Enter, puts it in its queue while it works or
-    /// asks, and leaves it without an Enter where the user's own words wait there. Any other agent
-    /// gets it inserted, as one bracketed paste, and none while it needs the user, whose question
-    /// the paste could answer.
+    /// types the text at its composer and presses Enter, while it works too (it reads that at its
+    /// next step), and leaves it without an Enter where the user's own words wait there. Any other
+    /// agent gets it inserted, as one bracketed paste. None gets it while it needs the user, whose
+    /// question the paste could answer.
     ///
     /// The text's first words are to be the app's or the user's own: `!` or `/` in front is a
     /// command to some agents.
@@ -113,12 +112,8 @@ impl Workspace {
         if self.agent_gone(pane, cx) {
             return Err(NOT_RUNNING);
         }
-        let route = self.send_route(pane, cx).filter(|_| put == Put::Send);
-        if route == Some(Route::Queue) {
-            return self.queue_text(pane, &text, cx);
-        }
-        let asks = self.pane_state(pane, cx) == Some(AgentState::NeedsYou)
-            || wait_kind_of(view.pulse()).is_some();
+        let sends = put == Put::Send && self.send_route(pane, cx).is_some();
+        let asks = self.asks_user(pane, cx);
         if self.agent_of(pane, cx).is_some_and(|def| def.prompt_ready) {
             // A Pulse line is output any program can print: the screen must show the composer too
             // (#510).
@@ -143,12 +138,10 @@ impl Workspace {
         }
         view.paste_whole(&text);
         // An Enter would send the user's words with it.
-        let main = self.main_window.downcast::<Workspace>().filter(|_| !draft);
-        let Some(main) = main.filter(|_| route == Some(Route::Type)) else {
-            return Ok(Delivered::Inserted);
-        };
+        let main = self.main_window.downcast::<Workspace>().filter(|_| sends && !draft);
+        let Some(main) = main else { return Ok(Delivered::Inserted) };
         cx.spawn_in(window, async move |_, cx| {
-            if let Err(why) = press_enter(main, pane, None, cx).await.said() {
+            if let Err(why) = press_enter(main, pane, Enter::AtWorkToo, cx).await.said() {
                 let _ = cx.update(|window, cx| flash_refused(window, cx, why));
             }
         })
@@ -168,8 +161,13 @@ impl Workspace {
         self.deliver(pane, text, Put::Send, window, cx).map(|delivered| match delivered {
             Delivered::Inserted => "Inserted",
             Delivered::Sent => "Sent",
-            Delivered::Queued => "Queued",
         })
+    }
+
+    /// Whether `pane`'s agent waits for the user's answer, which a text or an Enter could give.
+    fn asks_user(&self, pane: PaneId, cx: &App) -> bool {
+        self.pane_state(pane, cx) == Some(AgentState::NeedsYou)
+            || wait_kind_of(self.pulse_of(pane, cx).as_ref()).is_some()
     }
 
     /// Whether `pane`'s shell runs nothing any more: an agent that was killed leaves its last report
@@ -178,26 +176,6 @@ impl Workspace {
     fn agent_gone(&self, pane: PaneId, cx: &App) -> bool {
         let here = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none());
         here.is_some_and(|p| p.view.read(cx).runs_program(Instant::now()) == Some(false))
-    }
-
-    /// `text` into `pane`'s prompt queue, with its lines, for [`Workspace::deliver`].
-    fn queue_text(
-        &mut self,
-        pane: PaneId,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> Result<Delivered, &'static str> {
-        let root = self.launcher.queue_root().ok_or("Queue not available")?;
-        let added = queue::enqueue(&root, &layout::leaf_id(pane), text);
-        self.refresh_queue(pane, cx);
-        match added {
-            Ok(_) => Ok(Delivered::Queued),
-            Err(Cow::Borrowed(why)) => Err(why),
-            Err(Cow::Owned(e)) => {
-                log::warn!("a text for the agent was not queued: {e}");
-                Err("Not queued")
-            }
-        }
     }
 
     /// `line` into `pane`'s prompt queue, which Claude Code's Stop hook delivers.
@@ -366,7 +344,7 @@ impl Sent {
     /// How it went, in a few words.
     pub(super) fn words(&self) -> &'static str {
         match self {
-            Sent::Queued(_) => "Queued for the agent",
+            Sent::Queued(_) => "The agent gets it when it is done",
             Sent::Typed => "Sent to the agent",
             Sent::NoAgent => NO_AGENT,
             Sent::NoPrompt => NO_PROMPT,
@@ -375,7 +353,7 @@ impl Sent {
         }
     }
 
-    /// Its words, `Err` unless it reached the agent or its queue.
+    /// Its words, `Err` unless it reached the agent or waits for it.
     pub(super) fn said(&self) -> Result<&'static str, &'static str> {
         match self {
             Sent::Queued(_) | Sent::Typed => Ok(self.words()),
@@ -386,7 +364,7 @@ impl Sent {
 
 /// One line ([`agent_line`]) to the agent in `pane` (`sendToAgent`): typed only while it sits at
 /// its own prompt, with the Enter on its own a moment later and only if it still sits there;
-/// through its prompt queue otherwise.
+/// through its prompt queue otherwise. Not what the user sends ([`Workspace::deliver`]).
 pub(super) async fn send_line(
     main: WindowHandle<Workspace>,
     pane: PaneId,
@@ -416,30 +394,49 @@ pub(super) async fn send_line(
                 Ok(Some(false)) => return Sent::NoPrompt,
                 _ => return Sent::NoAgent,
             }
-            press_enter(main, pane, echoed.then_some(line), cx).await
+            let when = if echoed { Enter::Echoed(line) } else { Enter::AtPrompt };
+            press_enter(main, pane, when, cx).await
         }
     }
 }
 
+/// When the Enter after a text of ours goes.
+#[derive(Clone, Copy)]
+enum Enter<'a> {
+    /// The agent sits at its prompt.
+    AtPrompt,
+    /// And Claude's prompt row shows this line, which an agent wrote (#761): a frame a dead Claude
+    /// left over its shell would take the line as a command.
+    Echoed(&'a str),
+    /// At its prompt or at work, whose prompt takes text of the user's then too.
+    AtWorkToo,
+}
+
 /// The Enter after text in the agent's input: on its own a moment later, and only if the agent
-/// still sits at its prompt. With `echo` (a line an agent wrote, #761) only once Claude's prompt
-/// row shows it: a frame a dead Claude left over its shell would take the line as a command.
-pub(super) async fn press_enter(
+/// still is as `when` says, and never while it waits for the user's answer.
+async fn press_enter(
     main: WindowHandle<Workspace>,
     pane: PaneId,
-    echo: Option<&str>,
+    when: Enter<'_>,
     cx: &mut AsyncWindowContext,
 ) -> Sent {
     let typed = trunkr_core::clock::epoch_now_ms();
     cx.background_executor().timer(Duration::from_millis(SUBMIT_GAP_MS)).await;
-    // An Enter only ever goes to an agent at its own prompt, at the moment of the Enter, and not
-    // when the user typed there meanwhile: it would send their half-typed words too (#761).
+    // An Enter only ever goes to an agent whose own prompt takes it, at the moment of the Enter,
+    // and not when the user typed there meanwhile: it would send their half-typed words too (#761).
     let sent = main.update(cx, |ws, _, cx| {
         let user = ws.typed_at.get(&pane).is_some_and(|at| *at >= typed);
-        let still = !user && ws.send_route(pane, cx) == Some(Route::Type);
+        let takes = match ws.send_route(pane, cx) {
+            Some(Route::Type) => true,
+            Some(Route::Queue) => matches!(when, Enter::AtWorkToo) && !ws.asks_user(pane, cx),
+            None => false,
+        };
+        let still = !user && takes;
         let view = ws.panes.get(&pane).map(|p| p.view.read(cx));
-        let echoed =
-            |v: &crate::pane::TerminalView| echo.is_none_or(|line| v.composer_echoes(line));
+        let echoed = |v: &crate::pane::TerminalView| match when {
+            Enter::Echoed(line) => v.composer_echoes(line),
+            _ => true,
+        };
         let ready = view.filter(|v| still && v.shows_claude_composer() && echoed(v));
         if let Some(view) = ready {
             view.type_text("\r");
@@ -540,8 +537,10 @@ pub(super) mod tests {
         assert_eq!((said, sent.as_str()), (Ok(Delivered::Inserted), "two"));
     }
 
+    /// WHEN the user sends a text to an agent at work THEN it goes into its prompt and is submitted
+    /// right away; none goes to one that asks something, nor an Enter behind the user's own words.
     #[gpui::test]
-    fn a_working_claude_gets_it_queued_and_a_question_no_paste(cx: &mut TestAppContext) {
+    fn a_working_claude_gets_it_at_once_and_a_question_no_paste(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let home = tempfile::TempDir::new().unwrap();
         let root = cx.update(|_, cx| {
@@ -550,13 +549,52 @@ pub(super) mod tests {
                 ws.launcher.queue_root().unwrap()
             })
         });
+        let works = || reports(Agent::Claude, Status::Working, Key::Tool);
+        let (said, sent) = delivered(&view, (CLAUDE, works()), ("fix it", Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Ok(Delivered::Sent), "fix it\r"));
+        assert!(queue::list(&root, &layout::leaf_id(1)).is_empty(), "it waits as well");
+        let (said, sent) = delivered(&view, ("\x1b[2J\x1b[H$ ", works()), ("rm x", Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Err(NO_PROMPT), ""), "no prompt of Claude's there");
+        for put in [Put::Insert, Put::Send] {
+            let input = reports(Agent::Claude, Status::Waiting, Key::Input);
+            let allow = PulseInfo { needs_approval: true, ..works() };
+            for asks in [input, allow] {
+                let (said, sent) = delivered(&view, (CLAUDE, asks), ("1", put), cx);
+                assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""));
+            }
+        }
+        // The user's own words wait there.
+        let (said, _) = delivered(&view, (CLAUDE, works()), ("one", Put::Insert), cx);
+        assert_eq!(said, Ok(Delivered::Inserted));
+        let (said, sent) = delivered(&view, (CLAUDE, works()), ("two", Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Ok(Delivered::Inserted), "two"));
+    }
+
+    /// A question that comes up between a text and its Enter gets no Enter.
+    #[gpui::test]
+    fn no_enter_for_a_question_that_came_up_at_work(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
         let works = reports(Agent::Claude, Status::Working, Key::Tool);
-        let (said, sent) = delivered(&view, (CLAUDE, works), ("a\nb", Put::Send), cx);
-        assert_eq!((said, sent.as_str()), (Ok(Delivered::Queued), ""));
-        assert_eq!(queue::list(&root, &layout::leaf_id(1))[0].text, "a\nb");
-        let asks = || reports(Agent::Claude, Status::Waiting, Key::Input);
-        let (said, sent) = delivered(&view, (CLAUDE, asks()), ("1", Put::Insert), cx);
-        assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""));
+        let asks = PulseInfo { needs_approval: true, ..works.clone() };
+        cx.update(|window, cx| {
+            let pane = view.read(cx).panes[&1].view.clone();
+            pane.update(cx, |pane, cx| {
+                pane.feed_output(CLAUDE.as_bytes());
+                pane.set_status(works, cx);
+                pane.take_sent();
+            });
+            let said = view.update(cx, |ws, cx| ws.deliver(1, "yes", Put::Send, window, cx));
+            assert_eq!(said, Ok(Delivered::Sent));
+            pane.update(cx, |pane, cx| pane.set_status(asks, cx));
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(SUBMIT_GAP_MS));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.panes[&1].view.read(cx).take_sent(), "yes", "an Enter answered it");
+            assert_eq!(ws.overlay.read(cx).last_flash().as_deref(), Some(NOT_SUBMITTED));
+        });
     }
 
     #[gpui::test]

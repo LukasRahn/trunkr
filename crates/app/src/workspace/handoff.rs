@@ -1,6 +1,6 @@
 //! "Continue in a new chat" (#290): a pane's agent writes a summary, and a new pane beside it, under
 //! any account, is told to read it. In the code that is a handoff and its brief. The rules are `trunkr_pulse::handoff`'s. The request is
-//! typed at its prompt, or queued while the agent works (`send::send_line`); the follow-up is typed
+//! typed at its prompt, or waits for its turn's end while the agent works (`send::send_line`); the follow-up is typed
 //! once the new agent is ready, never on a command line. The old pane is never touched after the
 //! request, and no brief is ever deleted.
 
@@ -272,7 +272,7 @@ async fn await_brief(
         Sent::Queued(entry) => Some(entry),
         Sent::NoAgent => return Err("the agent has ended"),
         Sent::NoPrompt => return Err("the agent's prompt is not on screen"),
-        Sent::NotQueued => return Err("too much is queued already"),
+        Sent::NotQueued => return Err("too much waits for the agent already"),
         Sent::NotSubmitted => return Err("the request is still in its prompt"),
     };
     if let Some(entry) = queued.clone() {

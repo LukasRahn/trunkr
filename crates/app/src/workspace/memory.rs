@@ -1174,8 +1174,7 @@ impl MemoryPanel {
         items
     }
 
-    /// The line that points the agent in `pane` at the note: typed at its prompt, else through its
-    /// queue.
+    /// The line that points the agent in `pane` at the note, sent at its prompt.
     fn send_note(
         &mut self,
         slug: String,

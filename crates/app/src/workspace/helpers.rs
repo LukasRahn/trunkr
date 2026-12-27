@@ -1,6 +1,6 @@
 //! More work for a pane an agent started, and its end (#761): `send_to_pane` types a message into
 //! its agent's prompt (`send::send_line`: typed at its own prompt
-//! and sent, queued while it works), `wait_for_pane` answers once it is done, needs the user or
+//! and sent; while that one works it waits for its turn's end), `wait_for_pane` answers once it is done, needs the user or
 //! has ended. Pull only: nothing is pushed into the asking agent's own prompt, it asks when it
 //! wants to know. A pane it did not start gets a card first; one that waits for the user is not
 //! sent to, its question being theirs; and nothing is typed while the user may be typing there.
@@ -95,13 +95,13 @@ fn sent_outcome(name: &str, sent: &Sent) -> Outcome {
     match sent {
         Sent::Typed => Outcome::ok(format!("Sent to pane \"{name}\".")),
         Sent::Queued(_) => Outcome::ok(format!(
-            "Queued for pane \"{name}\": its agent is at work and gets it once its turn ends. \
+            "On its way to pane \"{name}\": its agent is at work and gets it once its turn ends. \
              If the user gives that pane a task of their own first, it is taken back; sending \
              again asks them."
         )),
         Sent::NoAgent => Outcome::error(NO_AGENT),
         Sent::NoPrompt => Outcome::error("Not sent: Claude's prompt is not on screen there."),
-        Sent::NotQueued => Outcome::error("Not sent: its prompt queue refused it."),
+        Sent::NotQueued => Outcome::error("Not sent: too much waits for that agent already."),
         Sent::NotSubmitted => Outcome::error(
             "Not sent: the agent moved on, the user typed, or its prompt did not show the text, \
             before the Enter; the text waits there.",
@@ -157,7 +157,6 @@ impl Workspace {
                         if matches!(sent, Sent::Typed | Sent::Queued(_)) {
                             let _ = this.update(cx, |ws, cx| {
                                 ws.mark_sent(pane, target, &sent);
-                                // Its menu and its tooltip count the waiting line at once.
                                 ws.refresh_queue(target, cx);
                             });
                         }

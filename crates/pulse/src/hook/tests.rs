@@ -240,7 +240,7 @@ fn a_turn_that_ends_on_an_error_is_done_and_a_queued_prompt_waits_for_a_real_sto
     pane.event("subagent-stop", agent("a1"));
     let ended = pane.event("stop", json!({}));
     assert_eq!(ended.state.get("failed"), None);
-    assert_eq!(ended.out["reason"], "Queued by the user in Trunkr:\n\nnext");
+    assert_eq!(ended.out["reason"], "Sent to you in Trunkr while you were at work:\n\nnext");
 }
 
 #[test]
@@ -392,7 +392,10 @@ fn a_stop_that_hands_over_a_prompt_reports_thinking_and_its_own_stop_the_done() 
     let keys: Vec<&String> = handed.out.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["suppressOutput", "terminalSequence", "decision", "reason"]);
     assert_eq!(handed.out["decision"], "block");
-    assert_eq!(handed.out["reason"], "Queued by the user in Trunkr:\n\nretry \u{e4}\n");
+    assert_eq!(
+        handed.out["reason"],
+        "Sent to you in Trunkr while you were at work:\n\nretry \u{e4}\n"
+    );
     let thinking = json!({"k": "thinking", "label": "Thinking", "mode": "PLAN", "sid": "sid-1"});
     assert_eq!(handed.state, thinking);
     assert_eq!(pane.queued(), 1);

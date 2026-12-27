@@ -7270,7 +7270,7 @@ pub(super) mod tests {
         };
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         let said = done(&view, send_2(&name), cx);
-        assert!(said.text.starts_with("Queued for pane"), "{}", said.text);
+        assert!(said.text.starts_with("On its way to pane"), "{}", said.text);
         assert_eq!(queued(cx), 1);
         user_enters(&view, cx);
         assert_eq!(queued(cx), 0, "it would go after their prompt, with no card");
@@ -7292,7 +7292,7 @@ pub(super) mod tests {
         };
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         let said = done(&view, send_2(&name), cx);
-        assert!(said.text.starts_with("Queued for pane"), "{}", said.text);
+        assert!(said.text.starts_with("On its way to pane"), "{}", said.text);
         assert_eq!(queued(cx), 1);
         pulse(&view, 2, Status::Idle, Key::Idle, cx);
         change(&view, cx, |ws, _, cx| ws.typed_in_started(2, cx));
@@ -7303,7 +7303,7 @@ pub(super) mod tests {
             ws.typed_at.remove(&2);
         });
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
-        assert!(done(&view, send_2(&name), cx).text.starts_with("Queued for pane"));
+        assert!(done(&view, send_2(&name), cx).text.starts_with("On its way to pane"));
         assert_eq!(queued(cx), 1);
         change(&view, cx, |ws, _, _| ws.forget_started(2));
         assert_eq!(queued(cx), 0, "the pane's new session would get it");
@@ -7311,7 +7311,7 @@ pub(super) mod tests {
         change(&view, cx, |ws, _, _| {
             ws.started.insert(2, Started { by: 1, helper: true, ..Default::default() });
         });
-        assert!(done(&view, send_2(&name), cx).text.starts_with("Queued for pane"));
+        assert!(done(&view, send_2(&name), cx).text.starts_with("On its way to pane"));
         assert_eq!(queued(cx), 1);
         change(&view, cx, |ws, _, _| ws.forget_started(1));
         assert_eq!(queued(cx), 0, "nothing would take it back at the user's own prompt");
@@ -7319,7 +7319,7 @@ pub(super) mod tests {
         change(&view, cx, |ws, _, _| {
             ws.started.insert(2, Started { by: 1, helper: true, ..Default::default() });
         });
-        assert!(done(&view, send_2(&name), cx).text.starts_with("Queued for pane"));
+        assert!(done(&view, send_2(&name), cx).text.starts_with("On its way to pane"));
         assert_eq!(queued(cx), 1);
         change(&view, cx, |ws, _, cx| ws.flush(cx));
         assert_eq!(queued(cx), 0, "the restored pane's next Claude would get it");

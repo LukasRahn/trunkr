@@ -20,10 +20,10 @@ use trunkr_pulse::prompts::{
     text_of, unfilled,
 };
 use trunkr_pulse::send::Route;
-use trunkr_ui::{PickerRow, ScrollArea, flash, flash_refused, hsla};
+use trunkr_ui::{PickerRow, ScrollArea, flash_refused, hsla};
 
 use super::Workspace;
-use super::send::{Delivered, Put};
+use super::send::Put;
 use crate::pane::clipboard_text;
 use crate::prompt_list::{PromptList, PromptListEvent};
 
@@ -76,14 +76,12 @@ impl Workspace {
             return flash_refused(window, cx, "Nothing to send");
         };
         if self.runs_agent(pane, cx) {
-            // A working Claude gets it through its queue, wished Enter or not.
-            let queue = self.send_route(pane, cx) == Some(Route::Queue);
-            let put = if action.send || queue { Put::Send } else { Put::Insert };
-            match self.deliver(pane, &text, put, window, cx) {
-                Ok(Delivered::Queued) => flash(window, cx, "Queued"),
-                // It stands in the pane.
-                Ok(Delivered::Inserted | Delivered::Sent) => {}
-                Err(why) => return flash_refused(window, cx, why),
+            // A working Claude gets it sent, wished Enter or not.
+            let works = self.send_route(pane, cx) == Some(Route::Queue);
+            let put = if action.send || works { Put::Send } else { Put::Insert };
+            // What went in stands in the pane.
+            if let Err(why) = self.deliver(pane, &text, put, window, cx) {
+                return flash_refused(window, cx, why);
             }
         } else {
             // The user's own prompt may go into a shell, as a paste of theirs: several lines ask
@@ -313,7 +311,7 @@ mod tests {
     use trunkr_core::shell::PaneLaunch;
     use trunkr_pulse::prompts::create;
     use trunkr_pulse::send::SUBMIT_GAP_MS;
-    use trunkr_pulse::{Key, PulseInfo, Status, queue};
+    use trunkr_pulse::{Key, PulseInfo, Status};
 
     const PANE: PaneId = 1;
 
@@ -477,17 +475,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn no_enter_for_an_agent_that_moved_on_during_the_gap(cx: &mut TestAppContext) {
+    fn no_enter_for_an_agent_that_asks_since_the_gap(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         save(dir.path(), "Fix it");
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Idle, Key::Ready, cx);
         show_composer(&view, cx);
         use_it(&view, &fix(true, &[]), cx);
-        set_status(&view, Status::Working, Key::Tool, cx);
+        set_status(&view, Status::Waiting, Key::Input, cx);
         after_the_gap(cx);
         let said = flash_of(&view, cx).unwrap();
         assert!(said.starts_with("Not submitted"), "{said}");
+        assert_eq!(sent(&view, cx), "Fix it", "an Enter answered its question");
     }
 
     #[gpui::test]
@@ -534,36 +533,31 @@ mod tests {
         assert_eq!(recent(dir.path()), ["fix"]);
     }
 
-    /// A working agent gets it through its queue, with its lines, wished Enter or not.
+    /// A working agent gets it at once, wished Enter or not.
     #[gpui::test]
-    fn a_working_agent_gets_the_prompt_through_its_queue(cx: &mut TestAppContext) {
-        let dir = TempDir::new().unwrap();
-        save(dir.path(), "one\ntwo");
-        let (view, cx) = setup(dir.path(), cx);
-        let home = dir.path().join("home");
-        let root = cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.launcher.set_queues(home, "key");
-                ws.launcher.queue_root().unwrap()
-            })
-        });
-        set_status(&view, Status::Working, Key::Tool, cx);
-        use_it(&view, &fix(false, &[]), cx);
-        cx.run_until_parked();
-        assert_eq!(flash_of(&view, cx).as_deref(), Some("Queued"));
-        let queued = queue::list(&root, &layout::leaf_id(PANE));
-        assert_eq!(queued.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["one\ntwo"]);
-        assert_eq!(recent(dir.path()), ["fix"]);
-    }
-
-    #[gpui::test]
-    fn a_prompt_that_found_no_queue_says_so_and_does_not_count(cx: &mut TestAppContext) {
+    fn a_working_agent_gets_the_prompt_at_once(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         save(dir.path(), "Fix it");
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Working, Key::Tool, cx);
+        show_composer(&view, cx);
         use_it(&view, &fix(false, &[]), cx);
-        assert_eq!(flash_of(&view, cx).as_deref(), Some("Queue not available"));
+        after_the_gap(cx);
+        assert_eq!((flash_of(&view, cx), sent(&view, cx)), (None, "Fix it\r".into()));
+        assert_eq!(recent(dir.path()), ["fix"]);
+    }
+
+    #[gpui::test]
+    fn a_prompt_for_an_agent_that_asks_says_so_and_does_not_count(cx: &mut TestAppContext) {
+        let dir = TempDir::new().unwrap();
+        save(dir.path(), "Fix it");
+        let (view, cx) = setup(dir.path(), cx);
+        set_status(&view, Status::Waiting, Key::Input, cx);
+        show_composer(&view, cx);
+        use_it(&view, &fix(true, &[]), cx);
+        after_the_gap(cx);
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("The agent does not take text now"));
+        assert_eq!(sent(&view, cx), "");
         assert!(recent(dir.path()).is_empty(), "nothing was used");
     }
 

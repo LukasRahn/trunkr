@@ -741,12 +741,12 @@ fn helper_tools() -> [Value; 2] {
             "name": SEND_TO_PANE,
             "description": "Send a message to the agent (Claude Code) in a pane you started with \
                 hand_off or run_in_pane, to give it more work: it is typed into that agent's \
-                prompt and sent, or queued while it works. A pane that waits for the user (a \
+                prompt and sent, or handed to it once its turn ends while it works. A pane that waits for the user (a \
                 question, a permission prompt) is refused: that is theirs to answer. While the \
                 user is typing there, the message waits until they stop (up to about 45 \
                 seconds). For a pane you did not start, or one the user gave a task of their own \
-                since, Trunkr asks the user first; a queued message is taken back when the user \
-                gives the pane a task of their own first. \
+                since, Trunkr asks the user first; a message that still waits is taken back when \
+                the user gives the pane a task of their own first. \
                 wait_for_pane then waits for its answer, and read_output shows it.",
             "inputSchema": {
                 "type": "object",

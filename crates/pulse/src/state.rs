@@ -112,11 +112,10 @@ pub struct TipFacts {
     pub connection: Option<String>,
     /// Nothing there keeps the pane's program running without the connection.
     pub ends_with_it: bool,
-    pub queued: usize,
 }
 
 /// The tooltip's lines, each only where it says something: the name, the state, where the pane is,
-/// its folder, its agent, what that has used, its server, its queue.
+/// its folder, its agent, what that has used, its server.
 pub fn tip(facts: &TipFacts) -> String {
     let dots = |parts: [Option<String>; 3]| {
         let parts: Vec<String> = parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
@@ -130,11 +129,6 @@ pub fn tip(facts: &TipFacts) -> String {
         let mut chars = line.chars();
         chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
     });
-    let queued = match facts.queued {
-        0 => None,
-        1 => Some("1 prompt queued".to_owned()),
-        n => Some(format!("{n} prompts queued")),
-    };
     let lines = [
         facts.name.clone(),
         state,
@@ -145,7 +139,6 @@ pub fn tip(facts: &TipFacts) -> String {
         used,
         facts.connection.as_ref().map(|on| format!("On {on}")),
         facts.ends_with_it.then(|| "Ends with the connection".to_owned()),
-        queued,
     ];
     let lines: Vec<String> = lines.into_iter().flatten().filter(|l| !l.is_empty()).collect();
     lines.join("\n")
@@ -230,7 +223,6 @@ mod tests {
             plan: Some("week 41% · 5 h 12%".into()),
             connection: Some("build-box".into()),
             ends_with_it: true,
-            queued: 2,
         };
         let said = [
             "api tests",
@@ -242,14 +234,13 @@ mod tests {
             "Context 62% · week 41% · 5 h 12%",
             "On build-box",
             "Ends with the connection",
-            "2 prompts queued",
         ];
         assert_eq!(tip(&all), said.join("\n"));
         assert_eq!(tip(&TipFacts::default()), "");
         let shell = TipFacts { folder: Some("~/code".into()), ..TipFacts::default() };
         assert_eq!(tip(&shell), "~/code");
-        let plan = TipFacts { plan: Some("week 41%".into()), queued: 1, ..TipFacts::default() };
-        assert_eq!(tip(&plan), "Week 41%\n1 prompt queued");
+        let plan = TipFacts { plan: Some("week 41%".into()), ..TipFacts::default() };
+        assert_eq!(tip(&plan), "Week 41%");
     }
 
     /// #815: the colours theme files change, and what the built-in themes have there.

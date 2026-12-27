@@ -421,13 +421,12 @@ impl Workspace {
         let mark = self.rolled_up(panes, ground, t, cx).filter(|_| !listing);
         let age = (!lists).then(|| self.waiting_for(first, ground, t, cx)).flatten();
         let words = if lists { Vec::new() } else { self.row_says(first, cx) };
-        let queued = (!lists).then(|| self.queued_pill(first, t)).flatten();
         let cut = Cut::default();
         let body = match self.renamed_in_row(Renamed::Tab(first)) {
             Some(field) => field,
             None => {
                 let label = |folded| name(title.clone(), &cut, folded, t);
-                body(label, folded, queued_and_age(queued, age), Some(close), mark)
+                body(label, folded, age.map(|age| age.into_any_element()), Some(close), mark)
                     .id(("tab-title", index))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.click_count() == 2 {
@@ -553,7 +552,6 @@ impl Workspace {
             let mark = div().debug_selector(move || format!("pane-row-mark-{id}")).child(mark);
             mark.into_any_element()
         });
-        let queued = self.queued_pill(id, t);
         let hover = hover_on(fill, t);
         // One that needs the user stands out among its neighbours, as the active one does.
         let (colour, glyph) = match (active || waits, ended) {
@@ -566,7 +564,8 @@ impl Workspace {
         let body = self.renamed_in_row(Renamed::Pane(id)).unwrap_or_else(|| {
             let label = |_| name(label.clone(), &cut, false, t);
             let close = (!detached).then_some(close);
-            body(label, false, queued_and_age(queued, age), close, mark).into_any_element()
+            body(label, false, age.map(|age| age.into_any_element()), close, mark)
+                .into_any_element()
         });
         let key = SharedString::from(format!("pane-row-{id}"));
         let row = row(("pane-row", id), inset, fill, t)
@@ -614,30 +613,9 @@ impl Workspace {
         }
     }
 
-    /// What the tooltip of pane `id`'s row says after its name: its state, and what waits for it.
+    /// What the tooltip of pane `id`'s row says after its name: its state.
     fn row_says(&self, id: PaneId, cx: &App) -> Vec<String> {
-        let queued = self.queued_said(id).map(|(n, _)| format!("{n} queued"));
-        self.state_in_words(id, cx).into_iter().chain(queued).collect()
-    }
-
-    /// How many prompts wait for pane `id`'s agent.
-    fn queued_pill(&self, id: PaneId, t: &ChromeTheme) -> Option<Div> {
-        let (n, _) = self.queued_said(id)?;
-        let pill = div()
-            .debug_selector(move || format!("pane-row-queued-{id}"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .min_w(px(16.0))
-            .h(px(16.0))
-            .px(px(5.0))
-            .rounded_full()
-            .bg(hsla(t.bg_active))
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_dim))
-            .child(n.to_string());
-        Some(pill)
+        self.state_in_words(id, cx).into_iter().collect()
     }
 
     /// How long pane `id` has waited, only while it needs the user (#753), and from the first minute
@@ -938,14 +916,6 @@ pub(super) fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme)
         .gap(px(6.0))
         .child(cut.text(text))
         .children(more)
-}
-
-/// What a pane's row says behind its name: how many prompts wait for its agent, and how long that
-/// has waited itself.
-fn queued_and_age(queued: Option<Div>, age: Option<Stateful<Div>>) -> Option<AnyElement> {
-    let says = div().flex().items_center().gap(px(tokens::SPACE_SM));
-    let any = queued.is_some() || age.is_some();
-    any.then(|| says.children(queued).children(age).into_any_element())
 }
 
 /// What stands behind a row's icon, or fills a tab's chip. At rest the name with what else there is to say

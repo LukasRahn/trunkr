@@ -1,4 +1,4 @@
-//! A flash: the answer to what the user just did ("Copied", "Queued", "No room for another pane
+//! A flash: the answer to what the user just did ("Copied", "Sent", "No room for another pane
 //! here"). It looks like a tooltip beside the press it answers and goes after its reading time.
 //! After a key it hangs under the top dialog, or under the window's home
 //! ([`OverlayHost::set_home`]). What comes later than the click, or without one, is no flash.

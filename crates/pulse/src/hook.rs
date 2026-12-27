@@ -316,7 +316,7 @@ impl Hook {
             "suppressOutput": true,
             "terminalSequence": pane.line(&state),
             "decision": "block",
-            "reason": format!("Queued by the user in Trunkr:\n\n{prompt}"),
+            "reason": format!("Sent to you in Trunkr while you were at work:\n\n{prompt}"),
         }))
     }
 

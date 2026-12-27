@@ -1,13 +1,11 @@
 //! What a pane's agent has to say and to be told beside its state: the tooltip of the pane's
-//! header, and in its menu the model (`/model` typed into the pane) and the queue. A queued prompt
-//! is delivered by the Pulse hook at the agent's Stop, never typed into the pty
-//! (`trunkr_pulse::queue`), so model and queue are Claude Code's alone.
+//! header, and in its menu the model (`/model` typed into the pane), which is Claude Code's alone.
+//! Agents' lines to one that works wait for its turn's end, unseen (`trunkr_pulse::queue`).
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
-use gpui::{App, Context, Pixels, Point, Task, Window};
+use gpui::{App, Context, Task, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
@@ -15,26 +13,16 @@ use trunkr_core::session::Conversation;
 use trunkr_core::sftp::visible_name;
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::context::{ContextSchedule, context_readout};
-use trunkr_pulse::send::Route;
 use trunkr_pulse::state::{TipFacts, tip};
 use trunkr_pulse::usage::plan::plan_reading_fresh;
 use trunkr_pulse::{Agent, PulseInfo, Status, queue};
-use trunkr_ui::{
-    CheckText, MenuFamily, MenuItem, PromptOptions, flash, flash_refused, mono_ms, open_dropdown,
-    prompt,
-};
+use trunkr_ui::{MenuItem, flash_refused, mono_ms};
 
 use super::Workspace;
 use super::agent_place::AgentPlace;
 use super::conversation::CodexTurn;
 use super::projects::shown_folder;
-use super::send::{Delivered, Put};
 use crate::icons;
-
-/// A queued prompt in the queue menu: its first line, cut beyond this.
-const QUEUE_ITEM_CHARS: usize = 60;
-/// A queued prompt's tooltip shows this much of it.
-const QUEUE_TIP_CHARS: usize = 600;
 
 /// What the workspace keeps of a pane's agent beside its status.
 #[derive(Default)]
@@ -42,7 +30,7 @@ pub(super) struct PaneAgent {
     /// The model's label (`currentModel`): from the status that reported one, or from a switch
     /// here. Latched: it may go stale when the user types `/model` in the pane.
     pub(super) model: Option<String>,
-    /// Its queued prompts, as last read.
+    /// What waits for its turn's end, as last read.
     queued: Vec<queue::Entry>,
     /// The reads of the queue started so far: only the latest one's answer is taken, so a read
     /// from before a removal cannot bring the removed prompt back.
@@ -134,7 +122,6 @@ impl Workspace {
         let held = self.held_ms(pane, mono_ms()).unwrap_or(0);
         facts.state = self.pane_state(pane, cx).map(|state| (state, held));
         facts.doing = self.pane_doing(pane, cx);
-        facts.queued = self.queued(pane).count();
         if p.launch.ssh.is_some() {
             facts.connection = Some(p.ssh_label.clone().unwrap_or_else(|| "ssh".into()));
             facts.folder = p.launch.ssh_folder.as_deref().map(visible_name);
@@ -211,7 +198,7 @@ impl Workspace {
                 let news = was.len() != queued.len() || was.iter().zip(&queued).any(changed);
                 if p.agent.queue_reads == read_no && news {
                     p.agent.queued = queued;
-                    // The header and the row say how many wait.
+                    // A header says that a new chat waits for the agent.
                     cx.notify();
                 }
             });
@@ -219,34 +206,9 @@ impl Workspace {
         .detach();
     }
 
-    /// The prompts of the user's that wait in `pane`'s queue, as last read.
-    fn queued(&self, pane: PaneId) -> impl Iterator<Item = &queue::Entry> {
-        let queued = self.panes.get(&pane).map(|p| p.agent.queued.as_slice()).unwrap_or_default();
-        queued.iter().filter(move |entry| !self.is_request(pane, &entry.name))
-    }
-
     /// Whether prompt `entry` still waits in `pane`'s queue, as last read.
     pub(super) fn has_queued(&self, pane: PaneId, entry: &str) -> bool {
         self.panes.get(&pane).is_some_and(|p| p.agent.queued.iter().any(|e| e.name == entry))
-    }
-
-    /// "2 queued", and what is, a line each; `None` while nothing waits.
-    pub(super) fn queued_said(&self, pane: PaneId) -> Option<(usize, String)> {
-        let lines: Vec<String> = self.queued(pane).map(|entry| first_line(&entry.text)).collect();
-        (!lines.is_empty()).then(|| (lines.len(), lines.join("\n")))
-    }
-
-    /// The list a click on "2 queued" opens.
-    pub(super) fn open_queue(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((items, _)) = self.queue_rows(pane, cx) {
-            open_dropdown(window, cx, MenuFamily::Floating, at, items);
-        }
     }
 
     /// The menu's "Model": every choice, the pane's own marked. Only while a live Claude session is
@@ -298,116 +260,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The menu's "Queue" ([`Self::queue_rows`]).
-    pub(super) fn queue_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
-        let (items, count) = self.queue_rows(pane, cx)?;
-        let row = MenuItem::submenu("Queue", items);
-        Some(if count == 0 { row } else { row.right(count.to_string()) })
-    }
-
-    /// `pane`'s queue as it is now, and how many wait in it: "Add…", each prompt with an × that
-    /// removes it (hover shows it whole, a click on it does nothing), then Clear. Adding is only for
-    /// a live local Claude with the status on: the hook that delivers a prompt runs inside it.
-    fn queue_rows(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<(Vec<MenuItem>, usize)> {
-        let p = self.panes.get(&pane)?;
-        let root = self.launcher.queue_root()?;
-        let mut queued = queue::list(&root, &layout::leaf_id(pane));
-        queued.retain(|entry| !self.is_request(pane, &entry.name));
-        let claude = self.agent_of(pane, cx).is_some_and(|a| a.id == Agent::Claude.name());
-        let live = p.launch.ssh.is_none() && p.view.read(cx).exit_code().is_none();
-        let this = cx.entity().downgrade();
-        let mut items = Vec::new();
-        if claude && live && crate::pulse::enabled(cx) {
-            let this = this.clone();
-            let ask = move |window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |ws, cx| ws.ask_follow_up(pane, String::new(), window, cx));
-            };
-            let tip = "Sent when the agent finishes its turn, at once if it is at rest";
-            items.push(MenuItem::item("Add\u{2026}", ask).tip(tip));
-        }
-        if !queued.is_empty() {
-            if !items.is_empty() {
-                items.push(MenuItem::Separator);
-            }
-            for entry in &queued {
-                let this = this.clone();
-                let (root, name) = (root.clone(), entry.name.clone());
-                let remove = move |_: &mut Window, cx: &mut App| {
-                    if let Err(e) = queue::remove(&root, &layout::leaf_id(pane), &name) {
-                        log::warn!("queue: pane {pane}: {e}");
-                    }
-                    let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
-                };
-                // The whole prompt on hover, cut where a pasted wall would outgrow the window.
-                let text: String = entry.text.chars().take(QUEUE_TIP_CHARS).collect();
-                let whole = text.len() == entry.text.len();
-                let text = if whole { text } else { format!("{text}\u{2026}") };
-                let item = MenuItem::item(first_line(&entry.text), |_, _| {}).inert().tip(text);
-                items.push(item.removable(remove));
-            }
-            items.push(MenuItem::Separator);
-            let clear = move |_: &mut Window, cx: &mut App| {
-                queue::clear(&root, &layout::leaf_id(pane));
-                let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
-            };
-            items.push(MenuItem::item("Clear queue", clear).danger());
-        }
-        (!items.is_empty()).then_some((items, queued.len()))
-    }
-
-    /// Asks for the agent's next prompt, `initial` in the field, and sends it: into the queue while
-    /// the agent works, at once to one at rest, which no turn's end would hand it to. One that
-    /// cannot take it now says why, over the dialog that still holds the text.
-    fn ask_follow_up(
-        &mut self,
-        pane: PaneId,
-        initial: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let rests = self.send_route(pane, cx) == Some(Route::Type);
-        let (title, ok) = match rests {
-            true => ("Prompt for this agent", "Send"),
-            false => ("Prompt for when it is done", "Queue"),
-        };
-        let this = cx.entity().downgrade();
-        let validate: CheckText = Rc::new(|text: &str| match text.is_empty() {
-            true => Err("Write the prompt".into()),
-            false => Ok(()),
-        });
-        let opts = PromptOptions {
-            title: title.into(),
-            initial: initial.into(),
-            placeholder: "e.g. now run the tests and fix what fails".into(),
-            ok_label: ok.into(),
-            cancel_label: "Cancel".into(),
-            validate: Some(validate),
-        };
-        prompt(window, cx, opts, move |text, window, cx| {
-            let Some(text) = text else { return };
-            let _ = this.update(cx, |ws, cx| ws.follow_up(pane, text, window, cx));
-        });
-    }
-
-    fn follow_up(
-        &mut self,
-        pane: PaneId,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.deliver(pane, &text, Put::Send, window, cx) {
-            // Its header says that it waits; a sent one stands in the pane.
-            Ok(Delivered::Queued | Delivered::Sent) => {}
-            Ok(Delivered::Inserted) => flash(window, cx, "Added to your own text there"),
-            Err(why) => {
-                self.ask_follow_up(pane, text, window, cx);
-                flash_refused(window, cx, why);
-            }
-        }
-    }
-
-    /// The prompts of the user's that wait in `pane`'s queue now, oldest first.
+    /// The prompts of the user's that an older version left waiting for `pane`'s agent, oldest first:
+    /// the hook still delivers them.
     pub(super) fn queued_texts(&self, pane: PaneId) -> Vec<String> {
         let Some(root) = self.launcher.queue_root() else { return Vec::new() };
         let mut queued = queue::list(&root, &layout::leaf_id(pane));
@@ -442,20 +296,9 @@ fn fresh_plan(info: &PulseInfo, status_at: u64, now: u64) -> Option<String> {
     plan_readout(info.wk, info.s5).filter(|_| fresh)
 }
 
-/// A queued prompt in the menu: its first line, cut with an ellipsis.
-fn first_line(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default();
-    if line.chars().count() > QUEUE_ITEM_CHARS {
-        let kept: String = line.chars().take(QUEUE_ITEM_CHARS - 3).collect();
-        format!("{kept}\u{2026}")
-    } else {
-        line.to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{PulseInfo, first_line, fresh_plan};
+    use super::{PulseInfo, fresh_plan};
     use trunkr_pulse::usage::plan::PLAN_FRESH_MS;
 
     /// #419: the readout ages with the status it came on.
@@ -504,53 +347,6 @@ mod tests {
         assert_eq!(switch(held, "haiku", cx), (Some("Opus".into()), true), "typed beside a stash");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
         cx.run_until_parked();
-    }
-
-    /// WHEN a prompt is queued for an agent at rest THEN it is sent at once; for one at work it waits,
-    /// and the pane says so.
-    #[gpui::test]
-    fn a_prompt_for_an_agent_at_rest_does_not_wait(cx: &mut gpui::TestAppContext) {
-        use super::super::send::tests::{CLAUDE, reports, setup};
-        use trunkr_pulse::{Agent, Key, Status};
-        let (view, cx) = setup(cx);
-        let home = tempfile::TempDir::new().unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.launcher.set_queues(home.path().to_path_buf(), "key"))
-        });
-        // What its program got, and what waits.
-        let mut next = |status, key, text: &str| {
-            cx.update(|window, cx| {
-                let pane = view.read(cx).panes[&1].view.clone();
-                pane.update(cx, |pane, cx| {
-                    pane.feed_output(CLAUDE.as_bytes());
-                    pane.set_status(reports(Agent::Claude, status, key), cx);
-                    pane.take_sent();
-                });
-                view.update(cx, |ws, cx| ws.follow_up(1, text.into(), window, cx));
-            });
-            for _ in 0..3 {
-                cx.run_until_parked();
-                cx.executor().advance_clock(std::time::Duration::from_secs(1));
-            }
-            cx.update(|_, cx| {
-                let ws = view.read(cx);
-                (ws.panes[&1].view.read(cx).take_sent(), ws.queued_said(1))
-            })
-        };
-        assert_eq!(
-            next(Status::Idle, Key::Ready, "run the tests"),
-            ("run the tests\r".into(), None)
-        );
-        let waits = Some((1, "write the notes".to_owned()));
-        assert_eq!(next(Status::Working, Key::Tool, "write the notes"), (String::new(), waits));
-    }
-
-    #[test]
-    fn a_queued_prompt_shows_its_first_line_cut_to_the_menu() {
-        assert_eq!(first_line("run the tests\nthen fix them"), "run the tests");
-        assert_eq!(first_line(&"x".repeat(60)), "x".repeat(60));
-        assert_eq!(first_line(&"é".repeat(61)), format!("{}\u{2026}", "é".repeat(57)));
-        assert_eq!(first_line(""), "");
     }
 
     /// The session snapshot records the Claude session a local pane runs, for a resume at the next
