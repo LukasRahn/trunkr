@@ -73,6 +73,17 @@ impl Kind {
         }
     }
 
+    /// Why a file it staged stays.
+    pub(crate) fn came_with(self) -> &'static str {
+        match self {
+            Kind::Rebase => "it came with the rebase",
+            Kind::Am => "it came with the patches",
+            Kind::Merge => "it came with the merge",
+            Kind::CherryPick => "it came with the cherry-pick",
+            Kind::Revert => "it came with the revert",
+        }
+    }
+
     /// git's command, which also ends it.
     fn command(self) -> &'static str {
         match self {

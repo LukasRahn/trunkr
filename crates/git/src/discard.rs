@@ -29,6 +29,7 @@ use crate::changes::{
 use crate::preflight;
 use crate::run::{Call, HOOKS, Watch};
 use crate::service::{Disk, Git, NOT_ON_A_SERVER, RepoAt, failure, lock, not_run};
+use crate::status::RepoStatus;
 
 /// The store's name in git's folder. Each discard is a folder in it, named by its time.
 const STORE: &str = "trunkr-discarded";
@@ -93,11 +94,17 @@ enum What {
     New,
     /// It was deleted: git's version comes back, and there is nothing to keep.
     Deleted,
+    /// Only what was staged of it goes: the file itself is as git has it, or is not there.
+    Staged,
 }
 
 impl What {
-    const ALL: [(What, &'static str); 3] =
-        [(What::Changed, "changed"), (What::New, "new"), (What::Deleted, "deleted")];
+    const ALL: [(What, &'static str); 4] = [
+        (What::Changed, "changed"),
+        (What::New, "new"),
+        (What::Deleted, "deleted"),
+        (What::Staged, "staged"),
+    ];
 
     fn name(self) -> &'static str {
         What::ALL.iter().find(|(what, _)| *what == self).map_or("", |(_, name)| name)
@@ -128,14 +135,23 @@ struct Item {
     what: What,
     /// The file git wrote in its place. An undo replaces that one and no other.
     wrote: Option<Written>,
+    /// Something of it was staged, and is again once it is back ([`Before`]).
+    staged: bool,
     /// It is back where it was: nothing left to undo.
     back: bool,
 }
 
 impl Item {
     fn new(path: &str, what: What) -> Item {
-        Item { path: path.to_owned(), what, wrote: None, back: false }
+        Item { path: path.to_owned(), what, wrote: None, staged: false, back: false }
     }
+}
+
+/// What was staged before a discard, for its way back: the index as a tree, and the commit then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Before {
+    tree: String,
+    head: String,
 }
 
 /// One discard in the store.
@@ -146,25 +162,113 @@ struct Shelf {
     root: String,
     branch: Option<String>,
     items: Vec<Item>,
+    before: Option<Before>,
+}
+
+/// Rows whose staging is gone, on their way to be discarded.
+#[derive(Default)]
+struct Unstaged {
+    before: Option<Before>,
+    /// As they are listed now.
+    rows: Vec<Entry>,
+    /// Where nothing but the staging was.
+    alone: Vec<Item>,
+    /// What was shown of them, with the staging.
+    shown: Vec<Entry>,
 }
 
 impl Git {
-    /// Takes back what is not staged of `shown`: a changed or deleted file becomes the staged
-    /// version again, a new one goes. A row that is not as it was shown any more stays as it is, and
+    /// Takes `shown` back to the last commit: a changed or deleted file becomes git's version again,
+    /// staged or not, a new one goes. A row that is not as it was shown any more stays as it is, and
     /// so does a file that cannot be moved. `Err` when nothing was discarded.
     pub fn discard(&self, at: &RepoAt, shown: &[Entry]) -> Result<Discarded, String> {
         self.gate(&at.root)?;
         only_here(at)?;
         let _one = lock(&IN_USE);
-        let root = Path::new(&at.root);
         let now = self.changes(at, &Watch::default())?;
         let as_shown: HashSet<&Entry> = now.entries.iter().collect();
-        let (mut items, mut left, mut added) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut rows, mut staged, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for row in shown {
-            let planned = if as_shown.contains(row) { plan(root, row) } else { Err(CHANGED) };
-            match planned {
+            match if as_shown.contains(row) { can_go(row) } else { Err(CHANGED) } {
+                Err(why) => left.push(Left::new(&row.path, why)),
+                Ok(()) if row.is_staged() => staged.push(row.clone()),
+                Ok(()) => rows.push(row.clone()),
+            }
+        }
+        let unstaged = self.unstage_first(at, &now.status, staged, &mut left)?;
+        let (before, was) = (unstaged.before.clone(), unstaged.shown.clone());
+        let done = self.discard_rows(at, now.status.branch, rows, unstaged, left);
+        // What stays is staged as it was.
+        if let Some(before) = before {
+            let stays = |row: &&Entry| match &done {
+                Ok(done) => done.left.iter().any(|left| left.path == row.path),
+                Err(_) => true,
+            };
+            let stays: Vec<Entry> = was.iter().filter(stays).cloned().collect();
+            self.put_back(at, &before.tree, &stays)?;
+        }
+        done
+    }
+
+    /// Unstages the rows `staged`, and says what is left to discard of them then.
+    fn unstage_first(
+        &self,
+        at: &RepoAt,
+        status: &RepoStatus,
+        staged: Vec<Entry>,
+        left: &mut Vec<Left>,
+    ) -> Result<Unstaged, String> {
+        if staged.is_empty() {
+            return Ok(Unstaged::default());
+        }
+        // Without them the merge would come out as if the other side had not touched these files.
+        if let Some(open) = self.operation(at)? {
+            left.extend(staged.iter().map(|row| Left::new(&row.path, open.kind.came_with())));
+            return Ok(Unstaged::default());
+        }
+        let watch = Watch::default();
+        let tree = self.ask_tree(at, &watch)?;
+        let before = Before { tree, head: status.oid.clone() };
+        let then = self.unstage(at, &staged, &watch).and_then(|_| self.changes(at, &watch));
+        let then = then.or_else(|why| {
+            self.put_back(at, &before.tree, &staged)?;
+            Err(why)
+        })?;
+        let row_of = |path: &str| then.entries.iter().find(|row| row.path == path).cloned();
+        let (mut rows, mut alone) = (Vec::new(), Vec::new());
+        for row in &staged {
+            let came = matches!(row.index, 'A' | 'C' | 'R');
+            let file = look(Path::new(&at.root), &row.path);
+            match row_of(&row.path) {
+                Some(row) => rows.push(row),
+                // git ignores it, and knew it only as it was staged.
+                None if came && matches!(file, Ok(Some(_))) => {
+                    rows.push(Entry { index: '?', tree: '?', from: None, ..row.clone() });
+                }
+                None => alone.push(Item::new(&row.path, What::Staged)),
+            }
+            // Its old name, unless somebody made another file of that name.
+            let from = row.from.as_deref().filter(|_| row.index == 'R');
+            rows.extend(from.and_then(row_of).filter(|row| row.tree == 'D'));
+        }
+        Ok(Unstaged { before: Some(before), rows, alone, shown: staged })
+    }
+
+    fn discard_rows(
+        &self,
+        at: &RepoAt,
+        branch: Option<String>,
+        rows: Vec<Entry>,
+        unstaged: Unstaged,
+        mut left: Vec<Left>,
+    ) -> Result<Discarded, String> {
+        let root = Path::new(&at.root);
+        let (mut items, mut added) = (Vec::new(), Vec::new());
+        let own = rows.iter().map(|row| (row, false));
+        for (row, staged) in own.chain(unstaged.rows.iter().map(|row| (row, true))) {
+            match plan(root, row) {
                 Ok(found) => {
-                    items.extend(found);
+                    items.extend(found.into_iter().map(|item| Item { staged, ..item }));
                     // Known to git by name only (`add -N`): it has no version to write there.
                     added.extend((!row.is_new() && "ACR".contains(row.tree)).then_some(&*row.path));
                 }
@@ -174,6 +278,7 @@ impl Git {
         let nothing = |left: &[Left]| {
             Err(say_left(left).unwrap_or_else(|| "There is nothing to discard".into()))
         };
+        items.extend(unstaged.alone.into_iter().map(|item| Item { staged: true, ..item }));
         if items.is_empty() {
             return nothing(&left);
         }
@@ -181,7 +286,7 @@ impl Git {
         self.over_paths(at, &["reset", "-q"], &added, &Watch::default())?;
 
         // The list is on the disk before the first file moves.
-        let mut shelf = Shelf::make(at, now.status.branch.clone(), items)
+        let mut shelf = Shelf::make(at, branch, items, unstaged.before)
             .map_err(|_| "Could not keep a copy, so nothing was discarded".to_owned())?;
         for item in std::mem::take(&mut shelf.items) {
             match shelf.keep(root, &item) {
@@ -208,7 +313,8 @@ impl Git {
         left: &mut Vec<Left>,
     ) -> Result<(), String> {
         let root = Path::new(&at.root);
-        let tracked = shelf.items.iter().filter(|item| item.what != What::New);
+        let written = |item: &&Item| matches!(item.what, What::Changed | What::Deleted);
+        let tracked = shelf.items.iter().filter(written);
         let paths: Vec<&str> = tracked.map(|item| item.path.as_str()).collect();
         if paths.is_empty() {
             return Ok(());
@@ -248,7 +354,7 @@ impl Git {
                 continue;
             }
             if failed.is_none() {
-                if item.what == What::New {
+                if !written(&&*item) {
                     continue;
                 }
                 item.wrote =
@@ -304,21 +410,44 @@ impl Git {
             return Err("These files are not kept any more".into());
         };
         let root = Path::new(&at.root);
-        let (mut files, mut left) = (0, Vec::new());
+        let (mut files, mut left, mut staged) = (0, Vec::new(), Vec::new());
         let mut items = std::mem::take(&mut shelf.items);
         for item in items.iter_mut().filter(|item| !item.back) {
             match shelf.undo(root, item) {
                 Ok(moved) => {
                     item.back = true;
                     files += usize::from(moved);
+                    staged.extend((moved && item.staged).then_some(&*item.path));
                 }
                 Err(why) => left.push(Left::new(&item.path, why)),
             }
+        }
+        if let Some(before) = &shelf.before {
+            self.stage_as_before(at, before, &staged)?;
         }
         shelf.items = items;
         // Should this fail, the next undo finds the copies gone and says the same.
         let _ = shelf.write();
         Ok(Undone { files, left, folder: shelf.folder.join(FILES) })
+    }
+
+    /// Stages `paths` as they were before they were discarded: only while that commit is still the
+    /// last one and nobody staged anything of them since.
+    fn stage_as_before(&self, at: &RepoAt, before: &Before, paths: &[&str]) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let now = self.changes(at, &Watch::default())?;
+        let taken = |row: &Entry| {
+            (row.is_staged() || row.conflict.is_some()) && {
+                let from = row.from.as_deref().unwrap_or(&row.path);
+                paths.contains(&&*row.path) || paths.contains(&from)
+            }
+        };
+        if now.status.oid != before.head || now.entries.iter().any(taken) {
+            return Ok(());
+        }
+        self.over_paths(at, &["reset", "-q", &before.tree], paths, &Watch::default())
     }
 
     /// Deletes what was discarded more than [`KEEP_MS`] ago. Every discard does this too; so once a
@@ -351,7 +480,7 @@ impl Git {
             return write();
         }
         let mut item = Item::new(path, if goes { What::New } else { What::Changed });
-        let mut shelf = Shelf::make(at, branch, vec![item.clone()])
+        let mut shelf = Shelf::make(at, branch, vec![item.clone()], None)
             .map_err(|_| "Could not keep a copy, so nothing was changed".to_owned())?;
         let done = shelf.keep(root, &item).and_then(|()| {
             write().inspect_err(|_| {
@@ -374,8 +503,8 @@ fn only_here(at: &RepoAt) -> Result<(), String> {
     if at.disk == Disk::Here { Ok(()) } else { Err(NOT_ON_A_SERVER.into()) }
 }
 
-/// What has to go and come for one row. `Err`: why it stays as it is.
-fn plan(root: &Path, row: &Entry) -> Result<Vec<Item>, &'static str> {
+/// Whether a row can go at all, or why not.
+fn can_go(row: &Entry) -> Result<(), &'static str> {
     if row.conflict.is_some() {
         return Err(CONFLICT);
     }
@@ -383,10 +512,14 @@ fn plan(root: &Path, row: &Entry) -> Result<Vec<Item>, &'static str> {
         return Err(BAD_NAME);
     }
     match row.kind {
-        EntryKind::File => {}
-        EntryKind::Submodule => return Err(OWN_REPOSITORY),
-        EntryKind::Folder => return Err("a whole folder"),
+        EntryKind::File => Ok(()),
+        EntryKind::Submodule | EntryKind::Repository => Err(OWN_REPOSITORY),
+        EntryKind::Folder => Err("a whole folder"),
     }
+}
+
+/// What has to go and come for one row with nothing staged of it. `Err`: why it stays as it is.
+fn plan(root: &Path, row: &Entry) -> Result<Vec<Item>, &'static str> {
     let item = |path: &str, what: What| {
         // The status is a moment old.
         let there = look(root, path)?.is_some();
@@ -401,7 +534,7 @@ fn plan(root: &Path, row: &Entry) -> Result<Vec<Item>, &'static str> {
         }
         'D' => Ok(vec![item(&row.path, What::Deleted)?]),
         'M' | 'T' => Ok(vec![item(&row.path, What::Changed)?]),
-        _ => Err("unstage it first"),
+        _ => Err(CHANGED),
     }
 }
 
@@ -446,7 +579,12 @@ pub(crate) fn is_plain_path(path: &str) -> bool {
 
 impl Shelf {
     /// A new folder in the store with the list of `items`, none of which is there yet.
-    fn make(at: &RepoAt, branch: Option<String>, items: Vec<Item>) -> io::Result<Shelf> {
+    fn make(
+        at: &RepoAt,
+        branch: Option<String>,
+        items: Vec<Item>,
+        before: Option<Before>,
+    ) -> io::Result<Shelf> {
         let store = at.common_dir.join(STORE);
         match fs::create_dir(&store) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
@@ -462,7 +600,8 @@ impl Shelf {
                 Err(e) => return Err(e),
             }
         };
-        let shelf = Shelf { folder, id: id.to_string(), root: at.root.clone(), branch, items };
+        let (id, root) = (id.to_string(), at.root.clone());
+        let shelf = Shelf { folder, id, root, branch, items, before };
         shelf.write()?;
         Ok(shelf)
     }
@@ -486,12 +625,19 @@ impl Shelf {
                 path: v["path"].as_str()?.to_owned(),
                 what: What::from_name(v["what"].as_str()?)?,
                 wrote: wrote.map(|(len, at)| Written { len, at }),
+                staged: v["staged"] == true,
                 back: v["back"] == true,
             })
         };
         let items = list["items"].as_array()?.iter().filter_map(item).collect();
         let branch = list["branch"].as_str().map(str::to_owned);
-        Some(Shelf { folder, id, root: its_root, branch, items })
+        let before = &list["before"];
+        let before = before["tree"].as_str().zip(before["head"].as_str());
+        // They go to git as arguments.
+        let is_id = |id: &str| id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let before = before.filter(|(tree, _)| is_id(tree));
+        let before = before.map(|(tree, head)| Before { tree: tree.into(), head: head.into() });
+        Some(Shelf { folder, id, root: its_root, branch, items, before })
     }
 
     fn write(&self) -> io::Result<()> {
@@ -501,12 +647,16 @@ impl Shelf {
                 "what": item.what.name(),
                 "length": item.wrote.map(|w| w.len),
                 "written": item.wrote.map(|w| w.at),
+                "staged": item.staged,
                 "back": item.back,
             })
         };
         let items: Vec<Value> = self.items.iter().map(item).collect();
-        let list =
-            json!({ "version": 1, "root": self.root, "branch": self.branch, "items": items });
+        let before = self.before.as_ref().map(|it| json!({ "tree": it.tree, "head": it.head }));
+        let list = json!({
+            "version": 1, "root": self.root, "branch": self.branch, "items": items,
+            "before": before,
+        });
         write_atomic(&self.folder.join(LIST), list.to_string().as_bytes())
     }
 
@@ -517,7 +667,7 @@ impl Shelf {
 
     /// Moves one file here from the checkout.
     fn keep(&self, root: &Path, item: &Item) -> Result<(), String> {
-        if item.what == What::Deleted {
+        if matches!(item.what, What::Deleted | What::Staged) {
             return Ok(());
         }
         look(root, &item.path)?;
@@ -527,6 +677,9 @@ impl Shelf {
     /// Brings one file back, if what stands in its place is what the discard left there. False:
     /// there was nothing to move.
     fn undo(&self, root: &Path, item: &Item) -> Result<bool, String> {
+        if item.what == What::Staged {
+            return Ok(true);
+        }
         let there = look(root, &item.path)?.map(|meta| Written::of(&meta));
         // The app ended before it was moved.
         if item.what != What::Deleted && fs::symlink_metadata(self.copy(&item.path)).is_err() {
@@ -541,6 +694,9 @@ impl Shelf {
 
     /// Puts the checkout at this path back to how it was. What stands there moves into the store.
     fn bring_back(&self, root: &Path, item: &Item) -> io::Result<()> {
+        if item.what == What::Staged {
+            return Ok(());
+        }
         let path = root.join(&item.path);
         let aside = self.folder.join(REPLACED).join(&item.path);
         let there = fs::symlink_metadata(&path).is_ok();

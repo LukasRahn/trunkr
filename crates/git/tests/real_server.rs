@@ -12,6 +12,7 @@ use trunkr_git::operation::{Choice, Go, Kind, Resolved};
 use trunkr_git::remote::Ended;
 use trunkr_git::run::{Call, Failed, Output, Watch, run_git};
 use trunkr_git::service::{Disk, Git, NoRepo, NoRoot, RepoAt};
+use trunkr_git::ticks::{Ticked, Ticks};
 use trunkr_git::trust::ServerTrust;
 
 use common::{filter, new_worktree, plain, repo, spelled, trap};
@@ -71,6 +72,12 @@ fn changes(git: &Git, at: &RepoAt) -> Changes {
     git.changes(at, &Watch::default()).unwrap()
 }
 
+/// Everything there is, ticked.
+fn all(git: &Git, at: &RepoAt) -> Ticked {
+    let merging = git.operation(at).unwrap().is_some();
+    Ticks::default().of(&changes(git, at), merging)
+}
+
 #[test]
 fn a_repository_on_a_server_runs_nothing_of_its_own_before_it_is_trusted() {
     let tmp = tempfile::tempdir().unwrap();
@@ -113,7 +120,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     assert_eq!(git.discard(&at, &shown.entries), Err("Does not work on a server yet".into()));
     assert_eq!(git.stage(&at, &shown.entries, &Watch::default()), Ok(vec![]));
     assert!(git.counts(&at, &changes(&git, &at), &watch).unwrap().staged.len() == 4);
-    git.commit(&at, "Four", &changes(&git, &at), false, &watch).unwrap();
+    git.commit(&at, "Four", &all(&git, &at), false, &watch).unwrap();
 
     // A conflict with `other`: the merge shows, is not over with marks left, and goes back.
     plain(&dir, &["switch", "-qc", "other", "HEAD~"]);
@@ -137,7 +144,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     fs::write(dir.join("a.txt"), "mine\n").unwrap();
     assert_eq!(resolve(Choice::AsItIs), Ok(Resolved::Done));
     // It changes no file, and is a commit all the same.
-    git.commit(&at, "Merged", &changes(&git, &at), false, &watch).unwrap();
+    git.commit(&at, "Merged", &all(&git, &at), false, &watch).unwrap();
     assert_eq!(plain(&dir, &["rev-list", "--count", "--merges", "HEAD"]), "1");
 }
 

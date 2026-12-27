@@ -239,6 +239,17 @@ pub struct CommitFile {
     pub lines: Option<Lines>,
 }
 
+/// The commits `git log <args>` lists. `args` are the app's own, or refs it knows.
+pub(crate) fn log_of(git: &Git, at: &RepoAt, args: &[&str]) -> Result<Vec<Commit>, String> {
+    let own = LOG.iter().filter(|arg| **arg != "--stdin");
+    let args: Vec<&str> = own.chain(args).copied().collect();
+    let out = git.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
+    if out.code != 0 {
+        return Err(failure(&out.stderr, "git log failed"));
+    }
+    Ok(parse(&out.stdout))
+}
+
 impl Git {
     /// The refs as they are now. `head`: the commit checked out, for where no branch says it.
     pub fn refs(&self, at: &RepoAt, head: Option<Oid>, watch: &Watch) -> Result<Refs, String> {

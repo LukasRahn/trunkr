@@ -45,7 +45,7 @@ pub fn is_linked_git_dir(git_dir: &str, common: &str, windows: bool) -> bool {
 pub const MAX_DIFF_BYTES: usize = FILE.max_out;
 
 /// Behind [`DIFF_ARGS`] for a diff that is read here: the user's own settings change neither what
-/// the parser reads nor what [`Git::stage_hunk`] hands back to git. The whole ids say later whether
+/// the parser reads nor what [`Git::stage_hunks`] hands back to git. The whole ids say later whether
 /// the file is still the one that was shown.
 const PATCH_ARGS: [&str; 6] =
     ["--full-index", "-U3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "-M"];
@@ -202,20 +202,20 @@ impl Git {
         Ok(diff)
     }
 
-    /// Stages the hunk number `hunk` of an unstaged diff, or takes that one of a staged diff back.
-    /// Nothing happens when what is staged is not what the diff was read with.
-    pub fn stage_hunk(
+    /// Stages `hunks` of an unstaged diff, or takes those of a staged diff back. Nothing happens when
+    /// what is staged is not what the diff was read with.
+    pub fn stage_hunks(
         &self,
         at: &RepoAt,
         side: &Side,
         path: &str,
         diff: &FileDiff,
-        hunk: usize,
+        hunks: Hunks,
     ) -> Result<(), String> {
         self.gate(&at.root)?;
-        let patch = diff.patch.as_deref();
-        let Some((patch, one)) = patch.and_then(|patch| Some((patch, hunk_patch(patch, hunk)?)))
-        else {
+        let (patch, back) = (diff.patch.as_deref(), *side == Side::Staged);
+        let part = patch.and_then(|patch| Some((patch, part_of(patch, hunks, back)?)));
+        let Some((patch, part)) = part else {
             return Err("This cannot be staged in parts".into());
         };
         let apply = ["apply", "--cached", "--whitespace=nowarn", "--no-ignore-whitespace"];
@@ -233,7 +233,7 @@ impl Git {
             return Err(FILE_MOVED.into());
         }
         let args = [&apply[..], reverse].concat();
-        let call = Call { stdin: Some(one.as_bytes()), ..Call::new(&args, &at.root, &WRITE) };
+        let call = Call { stdin: Some(part.as_bytes()), ..Call::new(&args, &at.root, &WRITE) };
         let out = self.write(&call).map_err(not_run)?;
         if out.code == 0 {
             return Ok(());
@@ -299,14 +299,57 @@ fn blob_ids(patch: &str) -> Option<(&str, &str)> {
     index.split(' ').next()?.split_once("..")
 }
 
-/// The file's header and its hunk number `hunk`: a patch of its own.
-pub fn hunk_patch(patch: &str, hunk: usize) -> Option<String> {
+/// Which of a diff's hunks a step is about, counted as the headers in [`FileDiff::rows`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hunks {
+    One(usize),
+    AllBut(usize),
+}
+
+impl Hunks {
+    fn holds(self, hunk: usize) -> bool {
+        match self {
+            Hunks::One(one) => one == hunk,
+            Hunks::AllBut(one) => one != hunk,
+        }
+    }
+}
+
+/// `hunks` alone of git's `patch`, fit for `git apply`, or for `git apply --reverse` (`back`). `None`:
+/// there are none. git looks for a hunk first where its header has it, so the ones behind a hunk that
+/// is left out say where they are without it: the same lines may stand somewhere else in the file.
+fn part_of(patch: &str, hunks: Hunks, back: bool) -> Option<String> {
     // Every line of a hunk has a marker in front, so an `@@` there is a header.
     let mut starts: Vec<usize> = patch.match_indices("\n@@").map(|(at, _)| at + 1).collect();
-    let head = &patch[..*starts.first()?];
+    let mut part = patch[..*starts.first()?].to_owned();
+    let head = part.len();
     starts.push(patch.len());
-    let (from, to) = (*starts.get(hunk)?, *starts.get(hunk + 1)?);
-    Some(format!("{head}{}", &patch[from..to]))
+    // By how many lines the ones that are in move what comes behind them.
+    let mut moved = 0;
+    let bounds = starts.windows(2).enumerate().filter(|(at, _)| hunks.holds(*at));
+    for (_, range) in bounds {
+        let hunk = &patch[range[0]..range[1]];
+        let (header, lines) = hunk.split_once('\n')?;
+        let (ranges, inside) = header.strip_prefix("@@ -")?.split_once(" @@")?;
+        let (old, new) = ranges.split_once(" +")?;
+        let ((old_at, old_n), (new_at, new_n)) = (span(old)?, span(new)?);
+        // A range without a line names the one before it.
+        let first = |at: i64, n: i64| if n == 0 { at + 1 } else { at };
+        let named = |at: i64, n: i64| if n == 0 { at - 1 } else { at };
+        let (old_at, new_at) = match back {
+            false => (old_at, named(first(old_at, old_n) + moved, new_n)),
+            true => (named(first(new_at, new_n) - moved, old_n), new_at),
+        };
+        moved += new_n - old_n;
+        part.push_str(&format!("@@ -{old_at},{old_n} +{new_at},{new_n} @@{inside}\n{lines}"));
+    }
+    (part.len() > head).then_some(part)
+}
+
+/// `a` and `b` of `a,b` in a hunk's header; without a `b` it is one line.
+fn span(range: &str) -> Option<(i64, i64)> {
+    let (at, n) = range.split_once(',').unwrap_or((range, "1"));
+    Some((at.parse().ok()?, n.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -380,14 +423,36 @@ mod tests {
     ];
 
     #[test]
-    fn one_hunk_is_cut_out_with_the_header() {
+    fn a_part_of_the_hunks_says_where_they_are_without_the_others() {
         let patch = format!("{HEAD}{}", HUNKS.concat());
-        for (n, hunk) in HUNKS.iter().enumerate() {
-            assert_eq!(hunk_patch(&patch, n), Some(format!("{HEAD}{hunk}")));
-        }
-        assert_eq!(hunk_patch(&patch, 3), None);
-        assert_eq!(hunk_patch(HEAD, 0), None);
+        let headers = |hunks, back| -> Vec<String> {
+            let part = part_of(&patch, hunks, back).unwrap_or_default();
+            part.lines().filter(|line| line.starts_with("@@ -")).map(str::to_owned).collect()
+        };
+        let one = |n| headers(Hunks::One(n), false);
+        assert_eq!(one(0), ["@@ -1,2 +1,2 @@"]);
+        assert_eq!(one(1), ["@@ -9,1 +9,1 @@ fn x"]);
+        assert_eq!(one(2), ["@@ -20,0 +21,1 @@"]);
+        assert_eq!(one(3), [""; 0]);
+        assert_eq!(part_of(HEAD, Hunks::One(0), false), None);
+        let whole = part_of(&patch, Hunks::One(2), false).unwrap();
+        assert_eq!(whole, format!("{HEAD}@@ -20,0 +21,1 @@\n+f\n\\ No newline at end of file\n"));
         assert_eq!(blob_ids(&patch), Some(("aaa", "bbb")));
+        // Two lines more in the first, one less in the second.
+        let patch = concat!(
+            "h\n@@ -1,1 +1,3 @@\n a\n+b\n+c\n",
+            "@@ -10,2 +12,1 @@\n d\n-e\n@@ -30,1 +31,1 @@\n-f\n+g\n",
+        );
+        let headers = |hunks, back| -> Vec<String> {
+            let part = part_of(patch, hunks, back).unwrap();
+            part.lines().filter(|line| line.starts_with("@@ -")).map(str::to_owned).collect()
+        };
+        let but = |n| headers(Hunks::AllBut(n), false);
+        assert_eq!(but(0), ["@@ -10,2 +10,1 @@", "@@ -30,1 +29,1 @@"]);
+        assert_eq!(but(1), ["@@ -1,1 +1,3 @@", "@@ -30,1 +32,1 @@"]);
+        // Taken back out of the new file, the ones before it stay in.
+        assert_eq!(headers(Hunks::One(1), true), ["@@ -12,2 +12,1 @@"]);
+        assert_eq!(headers(Hunks::One(2), true), ["@@ -31,1 +31,1 @@"]);
     }
 
     #[test]

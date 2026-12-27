@@ -1,11 +1,13 @@
 //! Git for the app: how a call runs ([`run`]), the trust gate that keeps a folder the user merely
 //! opened from running code through git ([`service`], [`trust`], [`preflight`]), and what is asked
 //! of a repository: its status, branches, worktrees and diffs, its changes and what is done with
-//! them (stage, commit, discard, stash), its history, what goes to and comes from its remotes, its pull
-//! request at GitHub ([`github`], [`checks`]), and the notes on its changes for an agent.
+//! them (tick, commit, discard, stash), its history, what goes to and comes from its remotes, what is
+//! next there and doing it ([`steps`]), its pull request at GitHub ([`github`], [`checks`]), and the
+//! notes on its changes for an agent.
 
 pub mod agent_folder;
 pub mod branches;
+pub mod brief;
 pub mod changes;
 pub mod checks;
 pub mod clone;
@@ -15,6 +17,8 @@ pub mod drafts;
 pub mod github;
 pub mod graph;
 pub mod history;
+pub mod ignore;
+pub mod news;
 pub mod notes;
 pub mod operation;
 pub mod preflight;
@@ -25,5 +29,8 @@ pub mod run;
 pub mod service;
 pub mod stash;
 pub mod status;
+pub mod steps;
+pub mod ticks;
 pub mod trust;
+pub mod unpushed;
 pub mod worktrees;

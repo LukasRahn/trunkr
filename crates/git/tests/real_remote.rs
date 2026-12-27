@@ -9,6 +9,7 @@ use trunkr_git::operation::{self, Choice, Go, Kind, Operation, Resolved};
 use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step, There};
 use trunkr_git::run::{Watch, run_git};
 use trunkr_git::stash::Back;
+use trunkr_git::ticks::Ticks;
 
 mod common;
 use common::{Checkout, filter, path, plain, real, repo, service, spelled, trap};
@@ -214,7 +215,7 @@ fn both_sides_with_commits_are_told_apart_merged_and_pushed() {
     here.commit("more");
     push(here).unwrap();
     other.write("mine.txt", "not yet committed\n");
-    assert_eq!(pull(&other), Err("Commit or stash your changes first".into()));
+    assert_eq!(pull(&other), Err("Commit your changes or put them aside first".into()));
     assert_eq!(other.read("mine.txt"), "not yet committed\n");
 }
 
@@ -359,7 +360,8 @@ fn a_merge_is_resolved_side_by_side_and_committed() {
     assert_eq!(resolve(here, "gone.txt", Choice::Delete), Ok(Resolved::Done));
     assert!(!here.has("gone.txt"));
     let commit = |here: &Checkout| {
-        here.git.commit(&here.at, "Both", &here.changes(), false, &Watch::default())
+        let shown = Ticks::default().of(&here.changes(), true);
+        here.git.commit(&here.at, "Both", &shown, false, &Watch::default())
     };
     commit(here).unwrap();
     assert_eq!(open(here), None);
@@ -492,14 +494,14 @@ fn a_stash_comes_back_as_it_was_and_a_dropped_one_too() {
     let tmp = tempfile::tempdir().unwrap();
     let here = &Checkout::new(tmp.path());
     let stash = || here.git.stash(&here.at, &here.changes());
-    assert_eq!(stash(), Err("There is nothing to stash".into()));
+    assert_eq!(stash(), Err("There is nothing to put aside".into()));
     here.write("a.txt", "staged\n");
     plain(&here.dir, &["add", "a.txt"]);
     here.write("new.txt", "n\n");
     let before = here.states();
-    stash().unwrap();
+    let first = stash().unwrap().unwrap();
     assert!(here.states().is_empty() && !here.has("new.txt"));
-    let first = here.git.stashes(&here.at).unwrap().remove(0);
+    assert_eq!(here.git.stashes(&here.at).unwrap(), std::slice::from_ref(&first));
     assert_eq!(first.text, "On main: a.txt and 1 more");
     // Another one takes its place in the list.
     here.write("a.txt", "second\n");
@@ -530,7 +532,7 @@ fn a_stash_that_does_not_fit_is_kept() {
     let stash = here.git.stashes(&here.at).unwrap().remove(0);
     here.write("a.txt", "in the way\n");
     let refused = here.git.unstash(&here.at, &stash).unwrap_err();
-    assert_eq!(refused, "Commit or stash your changes first");
+    assert_eq!(refused, "Commit your changes or put them aside first");
     here.commit("moved on");
     assert_eq!(here.git.unstash(&here.at, &stash), Ok(Back::Conflicts));
     assert_eq!(here.states(), ["UU a.txt"]);
@@ -547,7 +549,7 @@ fn a_stash_that_does_not_fit_is_kept() {
     here.write("new.txt", "another\n");
     let stash = here.git.stashes(&here.at).unwrap().remove(0);
     let refused = here.git.unstash(&here.at, &stash).unwrap_err();
-    assert_eq!(refused, "New files stand in its way. The stash is kept");
+    assert_eq!(refused, "New files stand in the way. It is still put aside");
     assert_eq!(here.read("new.txt"), "another\n");
     assert_eq!(here.git.stashes(&here.at).unwrap().len(), 1);
 }

@@ -191,6 +191,15 @@ impl RepoAt {
             Disk::Server(profile) => format!("{THERE}{profile}:{}", self.root),
         }
     }
+
+    /// [`Self::key`] of its repository, the same for all worktrees.
+    pub fn repository(&self) -> String {
+        let common = self.common_dir.to_string_lossy();
+        match &self.disk {
+            Disk::Here => common.into_owned(),
+            Disk::Server(profile) => format!("{THERE}{profile}:{common}"),
+        }
+    }
 }
 
 /// Why git is not asked about a folder.
@@ -1212,10 +1221,13 @@ mod tests {
     use crate::changes::{self, BRANCH_MOVED, Changes};
     use crate::graph::Oid;
     use crate::history::{NoPage, Part};
+    use crate::ignore::Ignore;
     use crate::operation::{Choice, Go, Kind, Operation, UNCHECKED};
-    use crate::remote::{Apart, Overwrites, Pulled, Pushed, There};
+    use crate::remote::{Apart, Overwrites, Pulled, Pushed, Standing, There};
     use crate::stash::Stash;
     use crate::status::RepoStatus;
+    use crate::steps::{Plan, ToCommit};
+    use crate::ticks::Ticked;
     use crate::trust::{ServerTrust, trust_key};
     use crate::worktrees::SHOW_UNTRACKED;
     use std::time::Instant;
@@ -1534,6 +1546,22 @@ mod tests {
             apart: None,
         };
         assert_eq!(git.push(&at, "main", &to, true, &watch).err(), refused);
+        assert_eq!(git.fetch_quietly(&at, "origin", &watch).err(), refused);
+        assert_eq!(git.unpushed(&at, &Standing::default()).err(), refused);
+        assert_eq!(git.undo_commit(&at, Oid::parse(ID).unwrap()).err(), refused);
+        assert_eq!(git.brief(&at, &Ticked::default(), &watch).err(), refused);
+        assert_eq!(git.commit(&at, "x", &Ticked::default(), false, &watch).err(), refused);
+        let new = changes::parse("? a.log\0").entries.remove(0);
+        assert_eq!(git.ignore(&at, &new, Ignore::One, &[]).err(), refused);
+        let commit = ToCommit { message: "x".into(), shown: Ticked::default(), amend: false };
+        for plan in [
+            Plan { commit: Some(commit), ..Plan::default() },
+            Plan { pull: Some(to.clone()), branch: Some("main".into()), ..Plan::default() },
+            Plan { push: Some((to.clone(), true)), branch: Some("main".into()), ..Plan::default() },
+        ] {
+            let report = git.carry_out(&at, &plan, &watch, &|_| {});
+            assert_eq!(report.stopped.map(|stopped| stopped.why), refused);
+        }
         assert_eq!(git.overwrites(&at, "main", &to, &watch).err(), refused);
         let shown = overwrites(1);
         assert_eq!(git.force_push(&at, "main", &to, false, &shown, &watch).err(), refused);
@@ -1748,7 +1776,7 @@ mod tests {
         let open = git.operation(&at).unwrap().unwrap();
         assert_eq!(git.go(&at, &open, Go::On), Err(UNCHECKED.into()));
         assert_eq!(only(&calls, "rebase").len(), 1);
-        let commit = git.commit(&at, "x", &Changes::default(), false, &Watch::default());
+        let commit = git.commit(&at, "x", &Ticked::default(), false, &Watch::default());
         assert_eq!(commit, Err("Connection lost".into()));
         assert_eq!(git.merge(&at, "main", FAR), Err("Connection lost".into()));
     }
@@ -2023,7 +2051,7 @@ mod tests {
         assert_eq!(lines(&calls), ["checkout feat/x --", &track, "checkout -b new --"]);
         let dirty = "error: Your local changes would be overwritten by checkout.";
         let (git, _) = make(&["/repo"], move |_, _| fail(1, dirty));
-        let commit = "Commit or stash your changes first".to_owned();
+        let commit = "Commit your changes or put them aside first".to_owned();
         assert_eq!(git.switch(&at, &branch("feat/x")), Err(commit));
     }
 

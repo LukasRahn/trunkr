@@ -4,16 +4,18 @@
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use trunkr_core::diff_lines::DiffKind;
-use trunkr_git::changes::{Changes, Committed, EntryKind, Left, Lines, NO_IDENTITY};
-use trunkr_git::diff::{FileDiff, Side};
+use trunkr_git::changes::{Changes, Entry, EntryKind, Left, Lines, NO_IDENTITY};
+use trunkr_git::diff::{FileDiff, Hunks, Side};
 use trunkr_git::operation::{self, Kind};
 use trunkr_git::refresh::Stamp;
 use trunkr_git::run::{Failed, Output, Watch, run_git};
 use trunkr_git::service::{Disk, RepoAt};
+use trunkr_git::ticks::{Tick, Ticked, Ticks};
 
 mod common;
 use common::{Checkout, around, filter, path, plain, repo, service, spelled, trap, with_global};
@@ -81,12 +83,13 @@ fn whoever_git_does_not_know_is_asked_before_anything_is_staged() {
     }
     open.write("b.txt", "b\n");
     let shown = open.changes();
-    let commit = || open.git.commit_all(&open.at, "Add b", &shown, &watch());
-    assert_eq!(commit().map(|done| done.left), Err(NO_IDENTITY.to_owned()));
+    let all = at_start(&open);
+    let commit = || open.git.commit(&open.at, "Add b", &all, false, &watch());
+    assert_eq!(commit(), Err(NO_IDENTITY.to_owned()));
     assert_eq!(open.changes(), shown, "a file was staged for a commit that was not made");
     assert!(open.git.set_identity(&open.at, "--unset-all", "ada@example.org").is_err());
     assert_eq!(open.git.set_identity(&open.at, " Ada L ", "ada@example.org"), Ok(()));
-    assert_eq!(commit().map(|done| done.left), Ok(vec![]));
+    assert!(commit().is_ok());
     assert_eq!(plain(&open.dir, &["log", "-1", "--format=%an <%ae>"]), "Ada L <ada@example.org>");
     assert!(fs::read_to_string(&theirs).unwrap().contains("Ada L"));
 }
@@ -122,7 +125,7 @@ fn a_repository_inside_and_a_file_gone_meanwhile_are_left_out() {
     open.write("gone.txt", "g\n");
     open.write("new.txt", "n\n");
     let shown = open.changes().entries;
-    assert_eq!(shown[1].kind, EntryKind::Folder);
+    assert_eq!(shown[1].kind, EntryKind::Repository);
     fs::remove_file(open.dir.join("gone.txt")).unwrap();
     let left = open.git.stage(&open.at, &shown, &watch()).unwrap();
     let left: Vec<_> = left.iter().map(|l| (l.path.as_str(), l.why.as_str())).collect();
@@ -131,46 +134,174 @@ fn a_repository_inside_and_a_file_gone_meanwhile_are_left_out() {
     assert_eq!(open.states(), ["A. new.txt", "?? nested/"]);
 }
 
+/// The rows as they are now with a tick for each, `x` whole, `-` its staged part and nothing for none.
+fn ticked(open: &Checkout, marks: &[(&str, char)]) -> Ticked {
+    let changes = open.changes();
+    let tick = |entry: &Entry| match marks.iter().find(|(path, _)| *path == entry.path) {
+        Some((_, 'x')) => Tick::On,
+        Some(_) => Tick::Half,
+        None => Tick::Off,
+    };
+    let ticks = changes.entries.iter().map(tick).collect();
+    Ticked { changes, ticks }
+}
+
+/// As at the start: everything goes in, or what is staged.
+fn at_start(open: &Checkout) -> Ticked {
+    let merging = open.git.operation(&open.at).unwrap().is_some();
+    Ticks::default().of(&open.changes(), merging)
+}
+
+/// What a commit changed, each file as `M a.txt`.
+fn last_commit(open: &Checkout) -> Vec<String> {
+    let args = ["show", "--format=", "--name-status", "--no-renames", "HEAD"];
+    plain(&open.dir, &args).lines().map(|line| line.replace('\t', " ")).collect()
+}
+
 #[test]
-fn a_commit_takes_what_was_shown_and_nothing_else() {
+fn a_commit_takes_the_ticked_files_and_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();
     let open = Checkout::new(tmp.path());
-    let commit = |message: &str, shown: &Changes, amend: bool| {
+    let commit = |message: &str, shown: &Ticked, amend: bool| {
         open.git.commit(&open.at, message, shown, amend, &watch())
     };
-    let log = || plain(&open.dir, &["log", "--format=%s", "--name-only", "-1"]);
-    open.write("a.txt", "one\n");
-    assert_eq!(commit("x", &open.changes(), false), Err("Nothing is staged".into()));
-    open.git.stage(&open.at, &open.rows(&["a.txt"]), &watch()).unwrap();
-    let shown = open.changes();
-    assert_eq!(commit(" \n ", &shown, false), Err("Write a message first".into()));
+    for name in ["staged.txt", "both.txt", "gone.txt"] {
+        open.write(name, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n");
+    }
+    open.commit("more files");
+    open.write("a.txt", "mine\n");
+    assert_eq!(commit("x", &ticked(&open, &[]), false), Err("Tick the files to commit".into()));
+    assert_eq!(commit(" \n ", &at_start(&open), false), Err("Write a message first".into()));
 
-    // An agent stages a file, then another version of the same one.
-    let moved = Err("Staged files changed. Look again".to_owned());
-    open.write("b.txt", "b\n");
-    plain(&open.dir, &["add", "b.txt"]);
-    assert_eq!(commit("x", &shown, false), moved);
-    plain(&open.dir, &["reset", "-q", "b.txt"]);
-    open.write("a.txt", "two\n");
-    plain(&open.dir, &["add", "a.txt"]);
-    assert_eq!(commit("x", &shown, false), moved);
-    // A change that is not staged is none of the commit's.
-    let shown = open.changes();
-    open.write("a.txt", "three\n");
+    // An agent staged one, and a part of another. Both stay out of this commit.
+    open.write("staged.txt", "the agent's\n");
+    open.write("both.txt", "the agent's part\n");
+    plain(&open.dir, &["add", "staged.txt", "both.txt"]);
+    open.write("both.txt", "and what it did since\n");
+    open.write("src/new.txt", "n\n");
+    open.write("src/late.txt", "l\n");
+    fs::remove_file(open.dir.join("gone.txt")).unwrap();
+    let shown = ticked(&open, &[("a.txt", 'x'), ("gone.txt", 'x'), ("src/new.txt", 'x')]);
+    let index = plain(&open.dir, &["ls-files", "-s", "staged.txt", "both.txt"]);
     let id = commit("# 1 is no comment\n\nWhy.  \n", &shown, false).unwrap();
     assert_eq!(id, plain(&open.dir, &["rev-parse", "HEAD"]));
-    assert_eq!(log(), "# 1 is no comment\n\na.txt");
+    assert_eq!(last_commit(&open), ["M a.txt", "D gone.txt", "A src/new.txt"]);
     assert_eq!(open.git.last_message(&open.at).unwrap(), "# 1 is no comment\n\nWhy.");
-    assert_eq!(open.states(), [".M a.txt", "?? b.txt"]);
+    assert_eq!(open.states(), ["MM both.txt", "M. staged.txt", "?? src/late.txt"]);
+    assert_eq!(plain(&open.dir, &["ls-files", "-s", "staged.txt", "both.txt"]), index);
 
-    // Another word for it, and an agent's commit in between, whose message that must not take.
-    let shown = open.changes();
-    commit("First", &shown, true).unwrap();
+    // The part of the one alone, then the rest of it with the other one.
+    commit("part", &ticked(&open, &[("both.txt", '-')]), false).unwrap();
+    assert_eq!(plain(&open.dir, &["show", "HEAD:both.txt"]), "the agent's part");
+    assert_eq!(open.states(), [".M both.txt", "M. staged.txt", "?? src/late.txt"]);
+    commit("rest", &ticked(&open, &[("both.txt", 'x'), ("staged.txt", 'x')]), false).unwrap();
+    assert_eq!(plain(&open.dir, &["show", "HEAD:both.txt"]), "and what it did since");
+    assert_eq!(open.states(), ["?? src/late.txt"]);
+}
+
+#[test]
+fn a_commit_that_is_not_made_leaves_everything_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The agent does something while the files are staged for the commit.
+    let agent = Arc::new(Mutex::new(None::<fn(&Path)>));
+    let act = agent.clone();
+    let open = around(tmp.path(), move |verb, dir, real| {
+        let ran = real();
+        if verb == "add"
+            && let Some(act) = act.lock().unwrap().take()
+        {
+            act(dir);
+        }
+        ran
+    });
+    let commit = |shown: &Ticked| open.git.commit(&open.at, "x", shown, false, &watch());
+    open.write("b.txt", "b\n");
+    open.write("c.txt", "c\n");
+    open.write("a.txt", "staged\n");
+    plain(&open.dir, &["add", "a.txt"]);
+    open.write("a.txt", "since\n");
+    let before = open.states();
+    assert_eq!(before, ["MM a.txt", "?? b.txt", "?? c.txt"]);
+    let shown = ticked(&open, &[("b.txt", 'x'), ("c.txt", 'x')]);
+
+    // It stages a file of its own, and commits something.
+    let moved = Err("The files changed. Look again".to_owned());
+    *agent.lock().unwrap() = Some(|dir| {
+        fs::write(dir.join("late.txt"), "l\n").unwrap();
+        plain(dir, &["add", "late.txt"]);
+    });
+    assert_eq!(commit(&shown), moved);
+    assert_eq!(open.states(), ["MM a.txt", "A. late.txt", "?? b.txt", "?? c.txt"]);
+    plain(&open.dir, &["rm", "-qf", "late.txt"]);
+    // It staged another version of a file after it was shown.
+    open.write("a.txt", "staged again\n");
+    plain(&open.dir, &["add", "a.txt"]);
+    assert_eq!(commit(&shown), moved);
+    // One of the files is gone by now.
+    let shown = ticked(&open, &[("b.txt", 'x'), ("c.txt", 'x')]);
+    fs::remove_file(open.dir.join("c.txt")).unwrap();
+    assert_eq!(commit(&shown), moved);
+    assert_eq!(open.states(), ["M. a.txt", "?? b.txt"]);
+
+    // The hook says no.
+    let hook = open.dir.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho 'a.txt: no newline'\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let index = plain(&open.dir, &["ls-files", "-s"]);
+    assert_eq!(commit(&ticked(&open, &[("b.txt", 'x')])), Err("a.txt: no newline".into()));
+    assert_eq!(open.states(), ["M. a.txt", "?? b.txt"]);
+    assert_eq!(plain(&open.dir, &["ls-files", "-s"]), index);
+    assert_eq!(plain(&open.dir, &["log", "--format=%s"]), "first");
+}
+
+#[test]
+fn the_first_commit_takes_only_what_is_ticked_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("new");
+    fs::create_dir(&dir).unwrap();
+    let dir = common::real(&dir);
+    plain(&dir, &["-c", "init.defaultBranch=main", "init", "-q"]);
+    let open = Checkout::at(&dir, Box::new(run_git));
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        open.write(name, "x\n");
+    }
+    plain(&open.dir, &["add", "a.txt", "b.txt"]);
+    let shown = ticked(&open, &[("a.txt", 'x'), ("c.txt", 'x')]);
+    open.git.commit(&open.at, "Start", &shown, false, &watch()).unwrap();
+    assert_eq!(last_commit(&open), ["A a.txt", "A c.txt"]);
+    assert_eq!(open.states(), ["A. b.txt"]);
+}
+
+#[test]
+fn an_amend_replaces_the_last_commit_with_or_without_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    open.write("a.txt", "two\n");
+    open.commit("Second");
+    open.write("a.txt", "three\n");
+    open.write("b.txt", "b\n");
+    let amend =
+        |message: &str, shown: &Ticked| open.git.commit(&open.at, message, shown, true, &watch());
+    // Another word for it.
+    plain(&open.dir, &["add", "b.txt"]);
+    amend("Other word", &ticked(&open, &[])).unwrap();
+    assert_eq!(plain(&open.dir, &["log", "--format=%s"]), "Other word\nfirst");
+    assert_eq!(
+        (last_commit(&open), open.states()),
+        (vec!["M a.txt".to_owned()], vec![".M a.txt".to_owned(), "A. b.txt".to_owned()])
+    );
+    amend("With b", &ticked(&open, &[("b.txt", 'x')])).unwrap();
+    assert_eq!(last_commit(&open), ["M a.txt", "A b.txt"]);
     assert_eq!(plain(&open.dir, &["rev-list", "--count", "HEAD"]), "2");
-    assert_eq!(log(), "First\n\na.txt");
-    let shown = open.changes();
+    // An agent's commit in between is not the one that was meant.
+    let shown = ticked(&open, &[]);
     open.commit("The agent's");
-    assert_eq!(commit("Mine", &shown, true), Err("The branch moved on. Look again".into()));
+    assert_eq!(amend("Mine", &shown), Err("The branch moved on. Look again".into()));
     assert_eq!(open.git.last_message(&open.at).unwrap(), "The agent's");
 }
 
@@ -201,17 +332,20 @@ fn a_commit_that_waited_for_another_git_looks_again_first() {
     let log = |open: &Checkout| plain(&open.dir, &["log", "--format=%s"]);
     // The commit an amend was to replace is not the last one any more.
     let (_tmp, open) = agent(&[&["commit", "-qm", "the agent's"]]);
-    let amend = open.git.commit(&open.at, "mine", &open.changes(), true, &watch());
+    let shown = ticked(&open, &[("a.txt", 'x')]);
+    let amend = open.git.commit(&open.at, "mine", &shown, true, &watch());
     assert_eq!(amend, Err("The branch moved on. Look again".into()));
     assert_eq!(log(&open), "the agent's\nfirst");
     // Something else is staged beside it.
     let (_tmp, open) = agent(&[&["add", "b.txt"]]);
-    let commit = open.git.commit(&open.at, "mine", &open.changes(), false, &watch());
-    assert_eq!(commit, Err("Staged files changed. Look again".into()));
+    let shown = ticked(&open, &[("a.txt", 'x')]);
+    let commit = open.git.commit(&open.at, "mine", &shown, false, &watch());
+    assert_eq!(commit, Err("The files changed. Look again".into()));
     assert_eq!(log(&open), "first");
     // It only looked.
     let (_tmp, open) = agent(&[&["status"]]);
-    open.git.commit(&open.at, "mine", &open.changes(), false, &watch()).unwrap();
+    let shown = ticked(&open, &[("a.txt", 'x')]);
+    open.git.commit(&open.at, "mine", &shown, false, &watch()).unwrap();
     assert_eq!(log(&open), "mine\nfirst");
 }
 
@@ -260,53 +394,31 @@ fn a_stage_that_was_ended_leaves_no_lock_and_one_left_by_another_git_is_named() 
 fn all_that_is_shown_goes_into_one_commit_and_no_file_made_since() {
     let tmp = tempfile::tempdir().unwrap();
     let open = Checkout::new(tmp.path());
-    let all = |shown: &Changes| open.git.commit_all(&open.at, "All", shown, &watch());
+    let all = |shown: &Ticked| open.git.commit(&open.at, "All", shown, false, &watch());
     open.write("gone.txt", "g\n");
     open.commit("two");
     open.write("a.txt", "changed\n");
     open.write("src/new.txt", "n\n");
     fs::remove_file(open.dir.join("gone.txt")).unwrap();
     repo(&open.dir, "nested");
-    let shown = open.changes();
+    let shown = at_start(&open);
+    assert_eq!(shown.count(), 3, "a repository inside has no tick");
     open.write("src/late.txt", "l\n");
-    let done = all(&shown).unwrap();
-    let left = Left { path: "nested/".into(), why: "a repository of its own".into() };
-    let id = plain(&open.dir, &["rev-parse", "HEAD"]);
-    assert_eq!(done, Committed { id: id.clone(), left: vec![left] });
-    let files = plain(&open.dir, &["show", "--format=", "--name-status", "HEAD"]);
-    assert_eq!(files, "M\ta.txt\nD\tgone.txt\nA\tsrc/new.txt");
+    let id = all(&shown).unwrap();
+    assert_eq!(id, plain(&open.dir, &["rev-parse", "HEAD"]));
+    assert_eq!(last_commit(&open), ["M a.txt", "D gone.txt", "A src/new.txt"]);
     assert_eq!(open.states(), ["?? nested/", "?? src/late.txt"]);
 
     // Something is staged by now: that is not all that was shown.
     open.write("a.txt", "again\n");
-    let shown = open.changes();
+    let shown = at_start(&open);
     plain(&open.dir, &["add", "src/late.txt"]);
-    assert_eq!(all(&shown), Err("Staged files changed. Look again".into()));
-    plain(&open.dir, &["reset", "-q"]);
-    // Only what cannot be staged is there.
-    plain(&open.dir, &["checkout", "-q", "a.txt"]);
-    fs::remove_file(open.dir.join("src/late.txt")).unwrap();
-    assert_eq!(all(&open.changes()), Err("nested: a repository of its own".into()));
-    assert_eq!(plain(&open.dir, &["rev-parse", "HEAD"]), id);
-}
-
-#[test]
-fn a_refused_commit_says_what_the_hook_said_and_keeps_the_files_staged() {
-    let tmp = tempfile::tempdir().unwrap();
-    let open = Checkout::new(tmp.path());
-    let hook = open.dir.join(".git/hooks/pre-commit");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\necho 'a.txt: no newline'\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    open.write("a.txt", "x");
-    open.git.stage(&open.at, &open.changes().entries, &watch()).unwrap();
-    let refused = open.git.commit(&open.at, "x", &open.changes(), false, &watch());
-    assert_eq!(refused, Err("a.txt: no newline".into()));
-    assert_eq!(open.states(), ["M. a.txt"]);
+    assert_eq!(all(&shown), Err("The files changed. Look again".into()));
+    // A file moved by hand goes in as one that was moved.
+    plain(&open.dir, &["reset", "-q", "--hard"]);
+    fs::rename(open.dir.join("a.txt"), open.dir.join("moved.txt")).unwrap();
+    all(&at_start(&open)).unwrap();
+    assert_eq!(last_commit(&open), ["D a.txt", "A moved.txt"]);
 }
 
 /// A checkout on `main` whose `a.txt` differs from the one on `other`.
@@ -337,8 +449,8 @@ fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
     assert_eq!(open.git.unstage(&open.at, &shown.entries, &watch()), Ok(vec![]));
     let refused = open.git.discard(&open.at, &shown.entries);
     assert_eq!(refused, Err("a.txt: resolve its conflict first".into()));
-    let commit = |shown: &Changes| open.git.commit(&open.at, "Merged", shown, false, &watch());
-    assert_eq!(commit(&shown), Err("Resolve the conflicts first".into()));
+    let commit = |shown: &Ticked| open.git.commit(&open.at, "Merged", shown, false, &watch());
+    assert_eq!(commit(&at_start(&open)), Err("Resolve the conflicts first".into()));
     assert_eq!(open.git.counts(&open.at, &shown, &watch()).unwrap().unstaged.len(), 0);
     let message = operation::merge_message(&open.at);
     assert_eq!(message.as_deref(), Some("Merge branch 'other'"));
@@ -347,7 +459,7 @@ fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
     open.write("a.txt", "mine\n");
     plain(&open.dir, &["add", "a.txt"]);
     assert_eq!(open.states(), Vec::<String>::new());
-    commit(&open.changes()).unwrap();
+    commit(&at_start(&open)).unwrap();
     assert_eq!(plain(&open.dir, &["rev-list", "--count", "--merges", "HEAD"]), "1");
     assert_eq!(open.git.operation(&open.at), Ok(None));
 }
@@ -356,12 +468,7 @@ fn a_merge_waits_for_its_conflicts_and_ends_with_a_commit() {
 fn no_commit_is_made_in_the_middle_of_a_rebase_or_a_pick() {
     let tmp = tempfile::tempdir().unwrap();
     let open = two_branches(tmp.path());
-    let refused = || {
-        let shown = open.changes();
-        let one = open.git.commit(&open.at, "x", &shown, false, &watch()).unwrap_err();
-        assert_eq!(open.git.commit_all(&open.at, "x", &shown, &watch()), Err(one.clone()));
-        one
-    };
+    let refused = || open.git.commit(&open.at, "x", &at_start(&open), false, &watch()).unwrap_err();
     plain(&open.dir, &["switch", "-q", "other"]);
     plain(&open.dir, &["rebase", "main"]);
     let rebase = open.git.operation(&open.at).unwrap().unwrap();
@@ -425,7 +532,7 @@ fn one_hunk_of_three_is_staged_and_taken_back_alone() {
             run_git(&out).unwrap().stdout
         };
         let step = |side: Side, shown: &FileDiff, hunk: usize| {
-            open.git.stage_hunk(&open.at, &side, "a.txt", shown, hunk)
+            open.git.stage_hunks(&open.at, &side, "a.txt", shown, Hunks::One(hunk))
         };
 
         let shown = diff(Side::Unstaged).unwrap();
@@ -467,9 +574,33 @@ fn a_hunk_never_lands_on_the_same_lines_elsewhere() {
     let shown = open.git.file_diff(&open.at, &Side::Unstaged, "a.txt", None, &watch()).unwrap();
     // The agent stages the first block; the second one still has the lines the hunk wants.
     plain(&open.dir, &["add", "a.txt"]);
-    let again = open.git.stage_hunk(&open.at, &Side::Unstaged, "a.txt", &shown, 0);
+    let again = open.git.stage_hunks(&open.at, &Side::Unstaged, "a.txt", &shown, Hunks::One(0));
     assert_eq!(again, Err("The file changed. Look again".into()));
     assert_eq!(plain(&open.dir, &["show", ":a.txt"]), format!("{edited}{block}").trim());
+}
+
+#[test]
+fn all_but_one_hunk_goes_in_each_where_it_belongs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    // The same lines over and over, and hunks that move what is behind them.
+    let block = "{\n  a\n  b\n  c\n  d\n  e\n  f\n  g\n}\n";
+    open.write("a.txt", block.repeat(6));
+    open.commit("the same six times");
+    let grown = block.replace("  d\n", "  d\n  new\n  new\n  new\n  new\n  new\n  new\n");
+    let edited = block.replace("  d\n", "  D\n");
+    let all = |second: &str| [block, &grown, block, second, block, &edited].concat();
+    open.write("a.txt", all(&edited));
+    let diff = |side: Side| open.git.file_diff(&open.at, &side, "a.txt", None, &watch()).unwrap();
+    let shown = diff(Side::Unstaged);
+    assert_eq!(texts(&shown, DiffKind::Hunk).len(), 3);
+    open.git.stage_hunks(&open.at, &Side::Unstaged, "a.txt", &shown, Hunks::AllBut(1)).unwrap();
+    let index = || plain(&open.dir, &["show", ":a.txt"]);
+    assert_eq!(index(), all(block).trim());
+    // And out again, the first of the two that are in.
+    let staged = diff(Side::Staged);
+    open.git.stage_hunks(&open.at, &Side::Staged, "a.txt", &staged, Hunks::One(1)).unwrap();
+    assert_eq!(index(), [block, &grown, block, block, block, block].concat().trim());
 }
 
 #[test]
@@ -613,12 +744,11 @@ fn nothing_runs_in_a_repository_nobody_trusts() {
         git.counts(&at, &shown, &watch()).err(),
         git.stage(&at, &shown.entries, &watch()).err(),
         git.unstage(&at, &shown.entries, &watch()).err(),
-        git.commit(&at, "x", &shown, false, &watch()).err(),
-        git.commit_all(&at, "x", &shown, &watch()).err(),
+        git.commit(&at, "x", &Ticks::default().of(&shown, false), false, &watch()).err(),
         git.last_message(&at).err(),
         git.file_diff(&at, &Side::Unstaged, "a.txt", None, &watch()).err(),
         git.file_diff(&at, &Side::New, "a.txt", None, &watch()).err(),
-        git.stage_hunk(&at, &Side::Unstaged, "a.txt", &diff, 0).err(),
+        git.stage_hunks(&at, &Side::Unstaged, "a.txt", &diff, Hunks::One(0)).err(),
         git.discard(&at, &shown.entries).err(),
         git.undo_discard(&at, &kept.id).err(),
     ];
