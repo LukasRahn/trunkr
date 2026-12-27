@@ -178,7 +178,9 @@ fn probe(git: &Git, asks: Vec<Ask>) -> Vec<Answer> {
     let roots: Vec<Result<String, NoRoot>> = asks
         .iter()
         .map(|ask| match &ask.root {
-            None | Some(Err(NoRoot::Unknown | NoRoot::Owner)) => git.resolve_root(&ask.cwd),
+            None | Some(Err(NoRoot::Unknown | NoRoot::Owner | NoRoot::Failed(_))) => {
+                git.resolve_root(&ask.cwd)
+            }
             Some(root) => root.clone(),
         })
         .collect();

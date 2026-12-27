@@ -185,6 +185,7 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
         // Without git nobody knows what the folder is.
         Err(NoRoot::NoGit | NoRoot::NoFolder) => return (state(GitState::Unknown), None, None),
         Err(NoRoot::Unknown) => return (kept(NO_ANSWER.into()), None, None),
+        Err(NoRoot::Failed(why)) => return (kept(why), None, None),
         Err(why @ NoRoot::Owner) => {
             let error = Some(why.message().to_owned());
             return (Listing { error, ..state(GitState::Folder) }, None, None);

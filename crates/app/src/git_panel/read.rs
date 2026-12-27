@@ -81,6 +81,7 @@ impl Off {
             NoRepo::No(NoRoot::Unsafe) => Off::Outside,
             NoRepo::No(NoRoot::Owner) => Off::Owner,
             NoRepo::No(NoRoot::NoFolder) => Off::Gone,
+            NoRepo::No(NoRoot::Failed(why)) => Off::Failed(why),
             NoRepo::Untrusted { root } => Off::Untrusted { root },
             NoRepo::OldGit => Off::OldGit(git.version(path)),
         }
