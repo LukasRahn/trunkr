@@ -157,14 +157,19 @@ impl History {
     }
 }
 
+/// "1,234 files". `more`: than the list takes.
+fn how_many(files: usize, more: bool) -> String {
+    match files {
+        _ if more => format!("Only the first {} files", grouped(files)),
+        1 => "1 file".into(),
+        _ => format!("{} files", grouped(files)),
+    }
+}
+
 /// How many files there are and how many lines, over them.
 fn files_head(found: &Found, t: &ChromeTheme) -> AnyElement {
     let files = &found.picked.files;
-    let said = match (found.more, files.len()) {
-        (true, _) => format!("Showing {} files", grouped(files.len())),
-        (false, 1) => "1 file".into(),
-        (false, count) => format!("{} files", grouped(count)),
-    };
+    let said = how_many(files.len(), found.more);
     let (added, removed) = files
         .iter()
         .filter_map(|file| file.lines.flatten())
@@ -177,7 +182,7 @@ fn files_head(found: &Found, t: &ChromeTheme) -> AnyElement {
             Tip::new("git-history-merge", tip, said).into_any_element()
         }
         None if found.more => {
-            let tip = format!("The list ends at {}", grouped(MAX_FILES));
+            let tip = "There are more. The list ends here";
             Tip::new("git-history-more", tip, said).into_any_element()
         }
         None => said.into_any_element(),
@@ -194,4 +199,16 @@ fn files_head(found: &Found, t: &ChromeTheme) -> AnyElement {
             .child(said)
             .child(lines(Some(Some((added, removed))), t)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In the words of the list of changes.
+    #[test]
+    fn a_list_of_files_that_is_cut_says_so() {
+        let said = [(1, false), (2_000, false), (2_000, true)].map(|(n, more)| how_many(n, more));
+        assert_eq!(said, ["1 file", "2,000 files", "Only the first 2,000 files"]);
+    }
 }

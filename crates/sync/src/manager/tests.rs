@@ -910,6 +910,26 @@ fn an_unlock_says_whether_the_server_could_be_asked() {
     assert_eq!(unlock(&b, PASS), Ok(()));
 }
 
+/// The server's 401 signs this device out in the middle of the unlock: that is what it says then,
+/// whether the device holds the vault or not. An answer that leaves it signed in comes from
+/// something in front of the server.
+#[test]
+fn an_unlock_says_that_the_session_ended() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    setup(&a, PASS);
+    let b = device(&s, &c, "ocean");
+    s.answer_get(|| SyncGet::Unauthorized);
+    let unlock = |mgr: &SyncManager| mgr.try_unlock("a-new-passphrase", Secret::Passphrase);
+    assert_eq!(unlock(&b.mgr), Err(UnlockError::Unreachable));
+    for mgr in [b.mgr.clone(), a.reboot(ACCOUNT)] {
+        let asked = mgr.clone();
+        s.on_get(move || asked.set_account(None));
+        assert_eq!(unlock(&mgr), Err(UnlockError::SignedOut));
+        assert_eq!(unlock(&mgr), Err(UnlockError::SignedOut), "nor is it signed in after that");
+    }
+}
+
 #[test]
 fn wrong_secrets_are_refused_and_change_nothing() {
     let (s, c) = (Arc::new(Server::default()), clock());

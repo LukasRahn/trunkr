@@ -442,12 +442,15 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
         card.working("Unlocking\u{2026}", cx);
         // Signed out (or only on the ticket), the server cannot be asked: nothing is tried.
         let task = signed_in(cx).then(|| sync::run(cx, move |m| m.try_unlock(&secret, kind)));
-        let asked = task.is_some();
+        let not_asked = match account::state(cx).status {
+            AuthStatus::LoggedOut => UnlockError::SignedOut,
+            _ => UnlockError::Unreachable,
+        };
         let (window, flow) = (window.window_handle(), flow.clone());
         cx.spawn(async move |cx| {
             let r = match task {
                 Some(task) => task.await.unwrap_or(Err(UnlockError::Refused)),
-                None => Err(UnlockError::Unreachable),
+                None => Err(not_asked),
             };
             cx.update(|cx| {
                 doing(cx, None);
@@ -461,7 +464,8 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
                 // newer vault), and the secret may well be right, as it may when nobody could be
                 // asked. Should that state land after this, it takes the flag back.
                 cx.update_global::<SettingsSync, _>(|s, _| {
-                    s.unlock_failed = asked && s.state.status == report::Status::Off;
+                    let refused = why == UnlockError::Refused;
+                    s.unlock_failed = refused && s.state.status == report::Status::Off;
                 });
                 not_done(unlock_error_text(why).into(), &flow, Some(card), window, cx);
             });
@@ -970,8 +974,9 @@ mod tests {
     #[gpui::test]
     fn an_unlock_no_server_could_answer_offers_no_reset(cx: &mut TestAppContext) {
         let (_, _dir, cx) = signed_in_with_sync(cx);
-        cx.update(crate::account::logout);
-        cx.run_until_parked();
+        cx.update(|_, cx| {
+            cx.update_global::<account::Account, _>(|a, _| a.state.status = AuthStatus::Offline)
+        });
         cx.update(unlock);
         cx.simulate_input("some passphrase");
         cx.simulate_keystrokes("enter");
@@ -979,6 +984,25 @@ mod tests {
         assert_eq!(problem(cx).as_deref(), Some("Server unreachable. Check your connection"));
         cx.simulate_keystrokes("escape");
         assert!(!sync(cx, |s| s.unlock_failed || s.busy()));
+    }
+
+    /// The server ended this device's session, as another device asked it to: neither the
+    /// passphrase nor the connection is to blame, and a reset would help nothing.
+    #[gpui::test]
+    fn an_unlock_whose_session_ended_says_to_sign_in_again(cx: &mut TestAppContext) {
+        let (vault, _dir, cx) = signed_in_with_sync(cx);
+        vault.lock().unwrap().ended = true;
+        cx.update(unlock);
+        // The first try hears of it, the second one has no session to ask with.
+        for typed in ["some passphrase", " once more"] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(problem(cx).as_deref(), Some("Sign in again"));
+            assert!(!sync(cx, |s| s.unlock_failed));
+        }
+        cx.simulate_keystrokes("escape");
+        assert!(!sync(cx, |s| s.busy()));
     }
 
     /// #652: signed in through a provider, an account that has a password confirms the reset with

@@ -27,8 +27,7 @@ use trunkr_core::placement::Align;
 use trunkr_git::github::Remote;
 use trunkr_git::graph::{Graph, Oid, Row};
 use trunkr_git::history::{
-    Commit, CommitFile, Label, LabelKind, MAX_FILES, NoPage, Page, Part, Refs, Scope, refs_stamp,
-    rest_of,
+    Commit, CommitFile, Label, LabelKind, NoPage, Page, Part, Refs, Scope, refs_stamp, rest_of,
 };
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};

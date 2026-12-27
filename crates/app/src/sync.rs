@@ -645,6 +645,8 @@ pub(crate) mod tests {
         pub notes: Option<(String, u64)>,
         /// The sync routes answer as a server in trouble does.
         pub down: bool,
+        /// Another device ended this one's session.
+        pub ended: bool,
         /// How often the settings' vault was read: once per round.
         pub reads: usize,
     }
@@ -793,6 +795,7 @@ pub(crate) mod tests {
             let mut v = server.lock().unwrap();
             match path {
                 "/v1/login" => session(),
+                _ if v.ended => resp(401, json!({})),
                 "/v1/refresh" if v.down => resp(502, json!({})),
                 "/v1/refresh" => session(),
                 "/v1/sync" | "/v1/sync/memory" if v.down => resp(500, json!({})),

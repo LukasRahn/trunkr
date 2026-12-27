@@ -68,6 +68,7 @@ pub fn unlock_error_text(error: UnlockError) -> &'static str {
     match error {
         UnlockError::Refused => "Could not unlock. Check your passphrase or recovery key",
         UnlockError::Unreachable => "Server unreachable. Check your connection",
+        UnlockError::SignedOut => "Sign in again",
     }
 }
 
