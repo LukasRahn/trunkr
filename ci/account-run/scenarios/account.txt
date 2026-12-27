@@ -29,6 +29,16 @@ wait "Log out…" 20s
 see "flowrunner"
 picture signed-in
 
+# The page reads both lists again when it opens.
+click "Sign-in methods"
+wait "Password" 20s
+click "Devices"
+wait "This device" 20s
+picture devices
+# Folded again, or Log out lies below the window.
+click "Devices"
+click "Sign-in methods"
+
 click "Log out…"
 wait "Sync pauses on this device."
 click "Log out"
@@ -55,7 +65,7 @@ keys enter
 wait "Enter your Trunkr account password."
 type "second-pass-5678"
 keys enter
-# "Account deleted" is a message under Settings, so the run waits for the signed-out state;
+# "Deleted" is a message under Settings, so the run waits for the signed-out state;
 # check.mjs reads the delete in api.jsonl.
 wait "Optional" 20s
 picture deleted
