@@ -1,4 +1,4 @@
-// A releases feed on 127.0.0.1 for the update test (ci.yml `installer`): serves the folder in
+// A releases feed on 127.0.0.1 for the update test (update-test/run.mjs): serves the folder in
 // argv[2] on the port in argv[3], so `<folder>/releases/latest/download/latest.yml` and
 // `<folder>/releases/download/v<version>/<installer>` answer as GitHub's two URL shapes do
 // (crates/update/src/feed.rs). Nothing outside the folder is served. node: builtins only.

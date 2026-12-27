@@ -1,5 +1,5 @@
 // The release path's scripts (changelog.mjs, check-release-tag.mjs, publish-github-release.mjs),
-// driven with fakes and against real temporary repositories. ci.yml runs it on every push:
+// driven with fakes and against real temporary repositories:
 //
 //   node --test ci/installer/release.test.mjs
 import { test } from 'node:test'
