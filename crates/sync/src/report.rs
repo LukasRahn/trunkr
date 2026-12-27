@@ -303,9 +303,9 @@ pub fn facts(input: &FactsInput) -> AreaFacts {
 }
 
 /// The area a reported clash belongs to, and the name it is shown under. A setting's clash is
-/// named as Settings names it, else by its key; a list entry's by its name, else its id; a favorite's by its label, a
-/// legacy one's (whose label is its path) by the path's last segment, and by nothing when the
-/// favorite is gone, never by the path it is keyed by.
+/// named as Settings names it, else by its key; a list entry's by its name, else its id; a
+/// favorite's by its label, a legacy one's (whose label is its path) by the path's last segment,
+/// and by nothing when the favorite is gone, never by the path it is keyed by.
 fn conflict_target(c: &Conflict, merged: &Value) -> (Area, Option<String>) {
     // The last entry under that key.
     let last = |field: &str, key: &str| {
