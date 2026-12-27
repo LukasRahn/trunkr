@@ -92,7 +92,7 @@ impl Workspace {
         let here = keys.on && keys.mark.as_ref().is_some_and(|(mark, _)| *mark == is);
         let at = Rc::<Cell<Bounds<Pixels>>>::default();
         let probe = onboarding::probe(&at).into_any_element();
-        keys.rows.borrow_mut().push(Listed { is, folds, left: inset.left, at });
+        keys.rows.borrow_mut().push(Listed { is, folds, left: rail.step(inset.left), at });
         let ring = || {
             let ring = row_ring(tokens::RADIUS_SM, &rail.t);
             ring.debug_selector(|| "row-keys".into()).into_any_element()

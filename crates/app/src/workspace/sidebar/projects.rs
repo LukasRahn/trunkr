@@ -365,7 +365,7 @@ impl Workspace {
             let t = &rail.t;
             let id = project.id.clone();
             // Under the names, without an icon.
-            let inset = Inset { left: NAME_AT, ..Inset::WORKTREE };
+            let inset = Inset::WORKTREE.past_icon();
             let more = row_in(SharedString::from(format!("more-{id}")), inset, None, rail)
                 .debug_selector({
                     let id = id.clone();
@@ -960,9 +960,6 @@ const LEAST_WORD: f32 = 40.0;
 
 /// On both sides of a word that can be clicked, and between a row's name and its chips.
 const AROUND_WORD: f32 = PAD - END;
-
-/// Where the names of a project and of its worktrees begin in their box.
-const NAME_AT: f32 = 6.0 + TILE + GAP;
 
 /// Whose menu a row opens.
 #[derive(Clone, Debug, PartialEq)]

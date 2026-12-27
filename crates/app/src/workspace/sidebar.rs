@@ -832,9 +832,13 @@ impl Rail {
         Rail { t, column: self.column.clone(), ..*self }
     }
 
+    fn step(&self, (usual, narrow): Step) -> f32 {
+        if self.narrow { narrow } else { usual }
+    }
+
     /// How much of a row is left behind its `inset`.
     fn room(&self, inset: Inset) -> f32 {
-        self.width - inset.out(self) - inset.left - BEHIND
+        self.width - inset.out(self) - self.step(inset.left) - BEHIND
     }
 
     /// `row` with a tooltip right of the list, level with it, of what the row itself does not say; none
@@ -911,27 +915,37 @@ impl Cut {
     }
 }
 
-/// Where a row stands: how far in its box it begins, and where in it its icon does.
+/// Where a row stands: how far in its box it begins, and where in it its icon does; in a narrow list
+/// it is less.
 #[derive(Clone, Copy)]
 struct Inset {
-    steps: u8,
-    left: f32,
+    out: Step,
+    left: Step,
 }
+
+/// In a list of the usual width, and in a narrow one.
+type Step = (f32, f32);
 
 impl Inset {
     /// On the sidebar itself.
-    const TOP: Inset = Inset { steps: 0, left: PAD };
-    const PROJECT: Inset = Inset { steps: 0, left: 6.0 };
-    /// A worktree, whose name begins where its project's does.
-    const WORKTREE: Inset = Inset { steps: 0, left: 12.0 };
+    const TOP: Inset = Inset { out: (0.0, 0.0), left: (PAD, PAD) };
+    const PROJECT: Inset = Inset { out: (0.0, 0.0), left: (6.0, 6.0) };
+    /// A worktree, whose name begins further in than its project's: it is part of that.
+    const WORKTREE: Inset = Inset { out: (0.0, 0.0), left: (24.0, 18.0) };
     /// A pane, or a tab.
-    const PANE: Inset = Inset { steps: 1, left: 8.0 };
+    const PANE: Inset = Inset { out: (36.0, 20.0), left: (8.0, 8.0) };
     /// A pane of a tab that has a row itself.
-    const IN_TAB: Inset = Inset { steps: 2, left: 8.0 };
+    const IN_TAB: Inset = Inset { out: (60.0, 32.0), left: (8.0, 8.0) };
 
     /// How far from the left of its box the row is.
     fn out(self, rail: &Rail) -> f32 {
-        f32::from(self.steps) * if rail.narrow { 12.0 } else { 24.0 }
+        rail.step(self.out)
+    }
+
+    /// The same with nothing in the place of the icon.
+    fn past_icon(self) -> Inset {
+        let past = |left: f32| left + tokens::ICON + GAP;
+        Inset { left: (past(self.left.0), past(self.left.1)), ..self }
     }
 }
 
@@ -965,7 +979,7 @@ fn row_in(
     rail: &Rail,
 ) -> Stateful<Div> {
     let left = px(inset.out(rail));
-    row(id, fill, &rail.t).ml(left).pl(px(inset.left)).pr(px(BEHIND))
+    row(id, fill, &rail.t).ml(left).pl(px(rail.step(inset.left))).pr(px(BEHIND))
 }
 
 /// A surface of its own in the list, for what belongs together; `here`: the user is in it.
