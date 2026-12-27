@@ -108,6 +108,60 @@ fn dialogs(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| root.read(cx).overlay.read(cx).dialog_count())
 }
 
+/// What had the focus went, and nothing has it yet: the next key and the next menu entry reach the
+/// window all the same, not nowhere. Under an open dialog they still do nothing.
+#[gpui::test]
+fn a_key_or_an_entry_right_after_the_focus_went_is_not_lost(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let closed = |cx: &mut VisualTestContext| root.read_with(cx, |r, _| r.closed.take());
+    let key = Keystroke::parse("ctrl-w").unwrap();
+    // Drawn nowhere, as what a closed card gave the focus back to can be.
+    let gone = cx.update(|_, cx| cx.focus_handle());
+    let lose_and = |cx: &mut VisualTestContext, then: &dyn Fn(&mut Window, &mut App)| {
+        cx.update(|window, cx| {
+            window.focus(&gone, cx);
+            then(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let act = |window: &mut Window, cx: &mut App| {
+        window.dispatch_action(Box::new(CloseSomething), cx);
+    };
+    let press = |window: &mut Window, cx: &mut App| {
+        window.dispatch_keystroke(key.clone(), cx);
+    };
+    lose_and(cx, &act);
+    assert_eq!(closed(cx), 1, "the entry");
+    lose_and(cx, &press);
+    assert_eq!(closed(cx), 1, "the key");
+
+    let card = cx.update(|window, cx| {
+        let content = cx.new(|cx| Content { focus: cx.focus_handle(), pressed: Rc::default() });
+        let opts = CardOptions {
+            title: "Card".into(),
+            focus: content.read(cx).focus.clone(),
+            content: content.into(),
+            width: 380.0,
+            form: true,
+            can_dismiss: None,
+            close_button: false,
+        };
+        open_card(window, cx, opts, |_, _| {}).unwrap()
+    });
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 1);
+    lose_and(cx, &act);
+    lose_and(cx, &press);
+    assert_eq!(closed(cx), 0, "behind a dialog");
+    // The card just went, and no frame was drawn since.
+    lose_and(cx, &|window, cx| {
+        card.close(window, cx);
+        window.focus(&gone, cx);
+        act(window, cx);
+    });
+    assert_eq!(closed(cx), 1, "right after a dialog");
+}
+
 /// The button "Under" sits in the window's top-left corner; a dialog's card is centred.
 const UNDER: Point<Pixels> = Point { x: px(6.0), y: px(6.0) };
 

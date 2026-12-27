@@ -1262,6 +1262,8 @@ pub struct Window {
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
+    /// Trunkr: see [`Window::set_focus_fallback`].
+    focus_fallback: Option<FocusId>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
@@ -2177,6 +2179,7 @@ impl Window {
             focus_listeners: SubscriberSet::new(),
             focus_lost_listeners: SubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
+            focus_fallback: None,
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
@@ -2434,6 +2437,12 @@ impl Window {
         self.clear_pending_keystrokes(cx);
 
         self.refresh();
+    }
+
+    /// Trunkr: what keys and actions go to while the focused element is not in the drawn frame, or
+    /// nothing has the focus. Without one they go to the window's root node, which handles none.
+    pub fn set_focus_fallback(&mut self, handle: Option<&FocusHandle>) {
+        self.focus_fallback = handle.map(|handle| handle.id);
     }
 
     /// Remove focus from all elements within this context's window.
@@ -6509,8 +6518,11 @@ impl Window {
     }
 
     fn focus_node_id_in_rendered_frame(&self, focus_id: Option<FocusId>) -> DispatchNodeId {
-        focus_id
-            .and_then(|focus_id| {
+        // Trunkr: the fallback comes after the focus itself.
+        [focus_id, self.focus_fallback]
+            .into_iter()
+            .flatten()
+            .find_map(|focus_id| {
                 self.rendered_frame
                     .dispatch_tree
                     .focusable_node_id(focus_id)

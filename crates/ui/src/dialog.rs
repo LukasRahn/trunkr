@@ -282,7 +282,11 @@ impl DialogView {
         let id = self.id;
         let mut top = true;
         if let Some(host) = OverlayHost::for_window(window, cx) {
-            top = host.update(cx, |h, cx| h.remove_dialog(id, cx));
+            top = host.update(cx, |h, cx| {
+                let top = h.remove_dialog(id, cx);
+                h.catch_lost_keys(window);
+                top
+            });
         }
         // Closed under another dialog (a card its work closed): that one keeps the focus.
         if !top && !self.card_focus.contains_focused(window, cx) {
