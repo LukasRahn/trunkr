@@ -335,7 +335,8 @@ pub fn codex_config_without(config: &str) -> Result<Option<String>, String> {
 pub enum InCodex {
     #[default]
     Missing,
-    /// It starts another Trunkr: the one from before the rename, or one of another folder.
+    /// It starts another app than this one: that from before the rename, or a Trunkr of another
+    /// folder.
     Old,
     There,
 }

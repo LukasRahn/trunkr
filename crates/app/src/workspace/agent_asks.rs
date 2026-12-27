@@ -19,10 +19,10 @@ use gpui::{
 };
 use trunkr_askpass::peer;
 use trunkr_core::agent_tools::{
-    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
-    OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, READ_PAGE,
-    RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD, STILL_ASKING,
-    STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
+    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, InCodex,
+    NOTHING_STARTED, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE,
+    READ_PAGE, RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD,
+    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
     opens_on_allow, output_text, ssh_command_whole, ssh_host_user, ssh_login, ssh_profile_there,
     ssh_profiles_text, ssh_run_outcome, ssh_run_status, ssh_test_outcome,
 };
@@ -64,12 +64,18 @@ const ASK_GUARD: Duration = Duration::from_millis(500);
 /// The device's note (`ui`, never synced) that Codex was offered Trunkr's tools once.
 const CODEX_OFFERED: &str = "codexToolsOffered";
 
+/// The same of the update of an entry Codex has from before. A note of its own: who had the tools
+/// from the app under its former name was offered them there, and this app took that note over.
+const CODEX_UPDATE_OFFERED: &str = "codexToolsUpdateOffered";
+
 /// The device's note (`ui`, never synced) that Claude Code's rules were looked at for the tools'
 /// former name.
 const RULES_LOOKED_AT: &str = "claudeToolRulesLookedAt";
 
-/// The message that offers Codex the tools.
+/// The message that offers Codex the tools, and the one where its entry starts another app than
+/// this one, so that it has none.
 const CODEX_OFFER: &str = "Let Codex name panes, open files and start agents here?";
+const CODEX_UPDATE: &str = "Codex's entry for Trunkr's tools is out of date";
 
 /// What the user hears once where such a rule was found.
 const CLAUDE_ASKS_AGAIN: &str = "Claude will ask again for Trunkr's tools";
@@ -98,6 +104,16 @@ pub(super) fn noted_on_device(key: &str, note: impl Into<serde_json::Value>, cx:
 pub(super) fn add_to_codex() -> Result<(bool, String), String> {
     let written = crate::agent_tools::add_tools_to_codex()?;
     Ok((written.changed, written.file.display().to_string()))
+}
+
+/// An entry Codex has from before made this app's, and the Library's in the same file with it where
+/// the user agreed to those there: they name the same helper that is gone.
+pub(super) fn update_codex(cx: &mut App) -> Result<(bool, String), String> {
+    // Before the entry is this app's: that alone is no yes to the Library's.
+    crate::agent_files::first_look(cx);
+    let done = add_to_codex()?;
+    crate::agent_files::write_again(cx, "codex");
+    Ok(done)
 }
 
 /// The card's width at its pane: the update notice's. In the stack it is a message's.
@@ -1504,8 +1520,9 @@ impl Workspace {
     }
 
     /// Codex in pane `id` finished its first turn: a message offers it Trunkr's tools, once on this
-    /// device and only while Codex's config does not name Trunkr's server yet. No question of the
-    /// agent: nothing about the pane changes. Settings has the button for later.
+    /// device and only while Codex's config does not name Trunkr's server yet; or once the update of
+    /// an entry that starts another app, as an install under the former name left one. No question
+    /// of the agent: nothing about the pane changes. Settings has the button for later.
     pub(super) fn offer_codex_tools(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.codex_offered || !self.launcher.agent_tools().is_some_and(|t| t.is_on()) {
             return;
@@ -1521,24 +1538,31 @@ impl Workspace {
             return;
         }
         self.codex_offered = true;
-        if !crate::agent_tools::codex_has_tools() {
-            self.say_codex_offer(cx);
+        match crate::agent_tools::codex_tools() {
+            InCodex::There => {}
+            InCodex::Missing => self.say_codex_offer(false, cx),
+            InCodex::Old => self.say_codex_offer(true, cx),
         }
     }
 
-    fn say_codex_offer(&mut self, cx: &mut Context<Self>) {
-        if noted_on_device(CODEX_OFFERED, true, cx) {
+    /// `old`: Codex has an entry, of another app than this one.
+    fn say_codex_offer(&mut self, old: bool, cx: &mut Context<Self>) {
+        let (note, offer, does, label) = match old {
+            false => (CODEX_OFFERED, CODEX_OFFER, "Adds one entry to", "Add"),
+            true => (CODEX_UPDATE_OFFERED, CODEX_UPDATE, "Changes Trunkr's entries in", "Update"),
+        };
+        if noted_on_device(note, true, cx) {
             return;
         }
-        note_on_device(CODEX_OFFERED, true, cx);
+        note_on_device(note, true, cx);
         let file = crate::agent_tools::codex_config_path().map(|file| file.display().to_string());
-        let offer = Message::news("", CODEX_OFFER)
-            .why(format!("Adds one entry to {}", file.unwrap_or("Codex's config.toml".into())))
-            .action("Add", |ws, _, cx| {
-                let said = match add_to_codex() {
+        let offer = Message::news("", offer)
+            .why(format!("{does} {}", file.unwrap_or("Codex's config.toml".into())))
+            .action(label, move |ws, _, cx| {
+                let said = match if old { update_codex(cx) } else { add_to_codex() } {
                     Ok((changed, file)) => {
                         let now = if changed { "from its next start on" } else { "already" };
-                        Message::news("Codex", format!("Can do that {now}")).why(file)
+                        Message::news("Codex", format!("Has Trunkr's tools {now}")).why(file)
                     }
                     Err(why) => Message::failed("Codex", why),
                 };
@@ -11499,7 +11523,7 @@ steps"
         let offers = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
-                    ws.say_codex_offer(cx);
+                    ws.say_codex_offer(false, cx);
                     ws.messages().iter().filter(|(_, line)| line == CODEX_OFFER).count()
                 })
             })
@@ -11513,6 +11537,30 @@ steps"
         assert_eq!(offers(cx), 1, "offered again");
         cx.update(|_, cx| view.update(cx, |ws, _| ws.messages = Default::default()));
         assert_eq!(offers(cx), 0, "asked on this device already");
+    }
+
+    /// WHEN Codex was offered the tools under the app's former name and its entry still starts that
+    /// app THEN the update is offered, once; nothing was said, and Codex had no tools.
+    #[gpui::test]
+    fn codex_is_offered_the_update_of_its_entry_once(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        cx.update(|_, cx| note_on_device(CODEX_OFFERED, true, cx));
+        let mut offers = |old: bool| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.messages = Default::default();
+                    ws.say_codex_offer(old, cx);
+                    let shown = ws.messages.stack.visible();
+                    let button =
+                        |c: &&trunkr_pulse::bell::Card<_>| Some(c.action.as_ref()?.0.clone());
+                    shown.iter().map(|c| (c.line.clone(), button(c))).collect::<Vec<_>>()
+                })
+            })
+        };
+        assert_eq!(offers(false), [], "it was offered there");
+        assert_eq!(offers(true), [(CODEX_UPDATE.to_owned(), Some("Update".to_owned()))]);
+        assert_eq!(offers(true), [], "once");
     }
 
     /// A project's rule for the tools' former name is told of once on this device; without one
