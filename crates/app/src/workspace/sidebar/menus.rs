@@ -67,13 +67,18 @@ fn start_row(
     MenuItem::item(label, starts(def, account, place, cx)).lead(agent_lead(def.id, cx))
 }
 
-/// What a row that starts `def` under account `id` (`None`: its own login) says of the plan, as far
-/// as it is known.
-fn with_room(row: MenuItem, def: &AgentDef, id: Option<&str>, cx: &App) -> MenuItem {
-    match room_label(def.id, id, None, cx) {
-        Some(left) => row.right(left),
-        None => row,
-    }
+/// `row` starts `def` under account `id` (`None`: its own login): its right end says `account`, for
+/// a row whose name does not, and what is left of the plan, as far as that is known.
+fn with_room(
+    row: MenuItem,
+    def: &AgentDef,
+    id: Option<&str>,
+    account: Option<&str>,
+    cx: &App,
+) -> MenuItem {
+    let says = account.map(tag_text).into_iter().chain(room_label(def.id, id, None, cx));
+    let says = says.collect::<Vec<_>>().join(" \u{b7} ");
+    if says.is_empty() { row } else { row.right(says) }
 }
 
 fn copy(label: &'static str, text: String) -> MenuItem {
@@ -130,25 +135,18 @@ impl Workspace {
     ) -> MenuItem {
         let accounts = self.accounts_to_start(def);
         let Some((id, default)) = accounts.first() else {
-            return with_room(start_row(def.name, def, None, place, cx), def, None, cx);
+            return with_room(start_row(def.name, def, None, place, cx), def, None, None, cx);
         };
         let place = place.cloned();
         let start = starts(def, None, place.as_ref(), cx);
-        let own = id.is_empty();
-        let left = room_label(def.id, (!own).then_some(id), None, cx);
-        let says = match left {
-            Some(left) if own => left,
-            Some(left) => format!("{} \u{b7} {left}", tag_text(default)),
-            None => tag_text(default),
-        };
-        self.accounts_list(def.name, vec![def], false, place, cx)
-            .lead(agent_lead(def.id, cx))
-            .right(says)
-            .chooses(start)
+        let list = self.accounts_list(def.name, vec![def], false, place, cx);
+        let list = list.lead(agent_lead(def.id, cx)).chooses(start);
+        with_room(list, def, Some(id.as_str()).filter(|id| !id.is_empty()), Some(default), cx)
     }
 
     /// The row `label` with a list beside it: the accounts of `agents` to start one in `place` under,
-    /// each with what is left of its plan. `named`: a row says which agent it is.
+    /// each with what is left of its plan. `named`: a row's name is its agent's, and its right end
+    /// says the account too, as [`Self::agent_row`]'s does.
     fn accounts_list(
         &self,
         label: &'static str,
@@ -180,15 +178,16 @@ impl Workspace {
     ) -> Vec<MenuItem> {
         let accounts = self.accounts_to_start(def);
         if accounts.is_empty() {
-            return vec![with_room(start_row(def.name, def, None, place, cx), def, None, cx)];
+            let row = start_row(def.name, def, None, place, cx);
+            return vec![with_room(row, def, None, None, cx)];
         }
         let row = |(id, name): (String, String)| {
             let own = id.is_empty();
             // A name too long for the menu is whole in the tip.
             let tip = if own { own_login::which(def.name) } else { name.clone() };
-            let label = if named { format!("{} \u{b7} {name}", def.name) } else { name };
+            let (label, account) = if named { (def.name.into(), Some(name)) } else { (name, None) };
             let row = start_row(label, def, Some(id.clone()), place, cx).tip(tip);
-            with_room(row, def, (!own).then_some(&id), cx)
+            with_room(row, def, (!own).then_some(&id), account.as_deref(), cx)
         };
         accounts.into_iter().map(row).collect()
     }
@@ -462,7 +461,7 @@ impl Workspace {
         items.extend(folder_items(&folder, missing, cx));
         items.push(MenuItem::Separator);
         let remove = item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx);
-        items.push(remove.icon(icons::CLOSE));
+        items.push(remove.icon(icons::TRASH).danger());
         items
     }
 
@@ -578,7 +577,8 @@ impl Workspace {
             .icon(icons::SHELL),
             MenuItem::Separator,
             item("Delete saved tab\u{2026}", on(Workspace::ask_delete_saved), cx)
-                .icon(icons::TRASH),
+                .icon(icons::TRASH)
+                .danger(),
         ]
     }
 
@@ -772,7 +772,14 @@ mod tests {
         let rows = list(false, cx);
         let full = format!("{own} [full]");
         assert_eq!(read(rows.clone()), ["Work", &full, "Play [40 % left]"]);
-        assert_eq!(read(list(true, cx))[0], "Claude Code \u{b7} Work");
+        // A flat list has the shape of the agents' own: the agent, then the account with its plan.
+        let full = format!("Claude Code [{own} \u{b7} full]");
+        let play = "Claude Code [Play \u{b7} 40 % left]";
+        assert_eq!(read(list(true, cx)), ["Claude Code [Work]", &full, play]);
+        cx.update(|_, cx| crate::config::set_setting(cx, "defaultClaudeAccountId", json!("p")));
+        let rows_of = |cx: &mut _| change(&view, cx, |ws, _, cx| read(ws.agent_items(None, cx)));
+        assert_eq!(rows_of(cx)[1], play);
+        cx.update(|_, cx| crate::config::set_setting(cx, "defaultClaudeAccountId", json!("w")));
 
         // Each start notes the folder of its account; the agent's own login has none.
         let under = |started: usize, cx: &mut gpui::VisualTestContext| {

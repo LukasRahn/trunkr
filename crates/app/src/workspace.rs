@@ -1050,6 +1050,7 @@ impl Workspace {
         // A look for the installed agents ended: the panes started from here on type what it found.
         cx.observe_global::<crate::agents::Agents>(|this, cx| {
             this.launcher.set_agents(crate::agents::found(cx));
+            this.look_at_plans(cx);
         })
         .detach();
         // The account button follows a sign-in, a sign-out and the clock.
