@@ -29,9 +29,9 @@ use crate::net::{Respond, Server, ask, listen, listen_former, listen_named};
 use crate::service::HelperAt;
 use crate::{Opts, new_token};
 
-/// What the app does with a call: (pane, tool, arguments) to its outcome. Called on the
-/// connection's own thread, which waits for it.
-pub type Handler = Box<dyn Fn(u64, &str, &Value) -> Outcome + Send + Sync>;
+/// What the app does with a call: (pane, tool, arguments, the process that calls) to its outcome.
+/// Called on the connection's own thread, which waits for it.
+pub type Handler = Box<dyn Fn(u64, &str, &Value, Option<u32>) -> Outcome + Send + Sync>;
 
 /// How long a call may take, the helper's wait for the app's answer included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -104,7 +104,7 @@ impl Tools {
             return Outcome::error(OUTSIDE_PANE);
         }
         // A handler that panics fails this call; the listener goes on.
-        catch_unwind(AssertUnwindSafe(|| (self.handler)(pane, &tool, &args)))
+        catch_unwind(AssertUnwindSafe(|| (self.handler)(pane, &tool, &args, peer)))
             .unwrap_or_else(|_| Outcome::error("Trunkr could not do that."))
     }
 }
@@ -313,7 +313,7 @@ mod tests {
     }
 
     fn tools() -> Tools {
-        Tools::new(Box::new(|pane, tool, args| {
+        Tools::new(Box::new(|pane, tool, args, _| {
             if tool == "boom" {
                 panic!("a handler that panics");
             }
@@ -412,7 +412,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let name = crate::random_hex(16).unwrap();
         let handler =
-            || -> Handler { Box::new(|pane, tool, _| Outcome::ok(format!("{pane}:{tool}"))) };
+            || -> Handler { Box::new(|pane, tool, _, _| Outcome::ok(format!("{pane}:{tool}"))) };
         let first = ToolServer::start_at(
             dir.path(),
             Some(&name),
@@ -470,7 +470,7 @@ mod tests {
         use trunkr_core::names::{ASKPASS_PIPE, OLD_ASKPASS_PIPE, OLD_SOCKET_DIR, SOCKET_DIR};
         let dir = tempfile::tempdir().unwrap();
         let name = crate::random_hex(16).unwrap();
-        let handler: Handler = Box::new(|pane, tool, _| Outcome::ok(format!("{pane}:{tool}")));
+        let handler: Handler = Box::new(|pane, tool, _, _| Outcome::ok(format!("{pane}:{tool}")));
         let short = dir.path().join(format!("{SOCKET_DIR}key"));
         let helper = || Some(PathBuf::from("helper"));
         let server = ToolServer::start_at(&short, Some(&name), helper, handler).unwrap();
@@ -512,7 +512,7 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
             at.lock().unwrap().clone()
         };
-        let handler: Handler = Box::new(|pane, tool, _| Outcome::ok(format!("{pane}:{tool}")));
+        let handler: Handler = Box::new(|pane, tool, _, _| Outcome::ok(format!("{pane}:{tool}")));
         let server = ToolServer::start(dir.path(), helper, handler).unwrap();
         let root = crate::peer::root(std::process::id()).unwrap();
         assert!(server.restore(1, server.address(), &"ab".repeat(32), root));
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn a_call_over_the_pipe_comes_back() {
         let dir = tempfile::tempdir().unwrap();
-        let handler: Handler = Box::new(|pane, tool, _| Outcome::ok(format!("{pane}:{tool}")));
+        let handler: Handler = Box::new(|pane, tool, _, _| Outcome::ok(format!("{pane}:{tool}")));
         let server =
             ToolServer::start(dir.path(), || Some(PathBuf::from("helper")), handler).unwrap();
         let env = server.pane_env(3).unwrap();

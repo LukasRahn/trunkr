@@ -17,6 +17,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Pixels, Stateful, Task, Window,
     div, prelude::*, px, relative,
 };
+use trunkr_askpass::peer;
 use trunkr_core::agent_tools::{
     ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
     OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, READ_PAGE,
@@ -1669,6 +1670,7 @@ impl Workspace {
         if let Some(left) = countdown.clone() {
             self.run_notice(pane, left, cx);
         }
+        let asker = reply.as_ref().and_then(|reply| reply.asker);
         self.asks.push(AgentAsk {
             pane,
             card,
@@ -1693,7 +1695,7 @@ impl Workspace {
             servers,
             countdown,
             talk: self.panes.get(&pane).and_then(|p| p.agent.remembered.clone()),
-            _asker: self.watch_asker(pane, cx),
+            _asker: self.watch_asker(pane, asker, cx),
         });
         if auto {
             let (this, main) = (cx.entity().downgrade(), self.main_window);
@@ -3828,17 +3830,23 @@ impl Workspace {
         }
     }
 
-    /// As long as pane `pane`'s question is up: looks every [`STILL_THERE`] whether its shell still
-    /// runs a program. The agent that asked runs in there (`peer::made_for`), so without one it is
-    /// gone, also when it was ended before it could say so.
-    fn watch_asker(&self, pane: PaneId, cx: &mut Context<Self>) -> Task<()> {
+    /// As long as pane `pane`'s question is up: looks every [`STILL_THERE`] whether `asker`, the
+    /// agent that asked, still runs, as its end may go unsaid. It runs in the pane's shell
+    /// (`peer::made_for`), so without a program in there it is gone too, whoever it was.
+    fn watch_asker(
+        &self,
+        pane: PaneId,
+        asker: Option<(u32, u64)>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(STILL_THERE).await;
                 let pid = this.update(cx, |ws, cx| ws.panes.get(&pane)?.view.read(cx).pid());
                 let Ok(Some(pid)) = pid else { return };
                 let since = lately(LIST_AGE);
-                let runs = async move { trunkr_askpass::peer::has_children(pid, since) };
+                let runs =
+                    async move { peer::has_children(pid, since) && asker.is_none_or(peer::runs) };
                 if !cx.background_executor().spawn(runs).await {
                     let _ = this.update(cx, |ws, cx| ws.asker_gone(pane, cx));
                     return;
@@ -4950,7 +4958,12 @@ pub(super) mod tests {
     }
 
     /// A request as the listener sends it, its pane marked as asking.
-    fn ask(view: &Entity<Workspace>, pane: u64, path: PathBuf, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn ask(
+        view: &Entity<Workspace>,
+        pane: u64,
+        path: PathBuf,
+        cx: &mut VisualTestContext,
+    ) {
         send(view, ToolRequest::OpenFolder { pane, path, reply: noreply() }, cx);
     }
 
@@ -5005,7 +5018,7 @@ pub(super) mod tests {
     /// A click on the button `label` of pane `pane`'s card, once the card has been up long enough
     /// to take one. Drawn first, twice: a card at its pane waits from the frame that put the pane
     /// in place, and the frame after it decides where the card goes (#557).
-    fn click_of(pane: u64, label: &str, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn click_of(pane: u64, label: &str, cx: &mut VisualTestContext) {
         draw(cx);
         draw(cx);
         std::thread::sleep(ASK_GUARD);
@@ -5030,7 +5043,7 @@ pub(super) mod tests {
 
     /// A reply nobody waits for.
     fn noreply() -> crate::agent_tools::Reply {
-        std::sync::mpsc::sync_channel(1).0
+        std::sync::mpsc::sync_channel(1).0.into()
     }
 
     /// What a call hears while its card waits for the click.
@@ -5044,7 +5057,7 @@ pub(super) mod tests {
         cx: &mut VisualTestContext,
     ) -> std::sync::mpsc::Receiver<Outcome> {
         let (reply, outcome) = std::sync::mpsc::sync_channel(1);
-        let request = make(reply);
+        let request = make(reply.into());
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.agent_asks(request, window, cx)));
         cx.run_until_parked();
         outcome
@@ -5196,9 +5209,64 @@ pub(super) mod tests {
     fn a_question_goes_once_its_shell_runs_nothing(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        // Pane 1's shell runs a program, as an agent is one, and pane 2's none.
+        one_is_busy(&view, cx);
+        for pane in [1, 2] {
+            change(&view, cx, |ws, _, cx| ws.put_card(pane, question(), Some(noreply()), cx));
+        }
+        assert_eq!(asks(&view, cx), [1, 2]);
+        some_looks(cx);
+        assert_eq!(asks(&view, cx), [1]);
+        for pane in [1, 2] {
+            change(&view, cx, |ws, window, cx| ws.close_pane(pane, window, cx));
+        }
+    }
+
+    /// WHEN a second agent in a pane asks and ends THEN its question goes, though the first runs
+    /// on; WHEN the one that asked waits on, a minute and more, THEN the question stays.
+    #[gpui::test]
+    fn a_question_goes_with_the_agent_that_asked_though_another_runs(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
+        // What pane 1's shell runs is its first agent, and this is the second.
+        one_is_busy(&view, cx);
         let runs = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" };
-        change(&view, cx, |ws, window, cx| {
+        let (program, args) = runs.split_once(' ').unwrap();
+        let mut second = std::process::Command::new(program);
+        let second = second.args(args.split(' ')).stdout(std::process::Stdio::null());
+        let mut second = second.spawn().unwrap();
+        let asker = peer::root(second.id());
+        let mut reply = noreply();
+        reply.asker = asker;
+        change(&view, cx, |ws, _, cx| ws.put_card(1, question(), Some(reply), cx));
+        for _ in 0..12 {
+            some_looks(cx);
+        }
+        let stayed = asks(&view, cx);
+        let _ = second.kill();
+        let _ = second.wait();
+        assert_eq!((asker.is_some(), stayed), (true, vec![1]), "it waits for its answer");
+        some_looks(cx);
+        assert_eq!(asks(&view, cx), Vec::<PaneId>::new());
+        change(&view, cx, |ws, window, cx| ws.close_pane(1, window, cx));
+    }
+
+    /// The panes whose question is up.
+    fn asks(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PaneId> {
+        cx.update(|_, cx| view.read(cx).asks.iter().map(|a| a.pane).collect())
+    }
+
+    /// Time for three looks at who still runs.
+    pub(in crate::workspace) fn some_looks(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.executor().advance_clock(STILL_THERE);
+            cx.run_until_parked();
+        }
+    }
+
+    /// Pane 1's shell runs a program, as an agent is one, and pane 2's none.
+    pub(in crate::workspace) fn one_is_busy(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let runs = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" };
+        change(view, cx, |ws, window, cx| {
             let start_command = Some(runs.to_owned());
             let launch = PaneLaunch { start_command, ..PaneLaunch::default() };
             ws.start_once(&[runs.to_owned()], window, cx, |ws, window, cx| {
@@ -5206,31 +5274,22 @@ pub(super) mod tests {
                 ws.start_pane(2, PaneLaunch::default(), window, cx);
             });
         });
-        let busy = |pane: PaneId, cx: &mut VisualTestContext| {
-            let pid = cx.update(|_, cx| view.read(cx).panes[&pane].view.read(cx).pid());
-            pid.map(|pid| trunkr_askpass::peer::has_children(pid, Instant::now()))
-        };
         let settled = (0..500).any(|_| {
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(20));
-            (busy(1, cx), busy(2, cx)) == (Some(true), Some(false))
+            (busy(view, 1, cx), busy(view, 2, cx)) == (Some(true), Some(false))
         });
         assert!(settled, "the shells did not start in 10 s");
-        for pane in [1, 2] {
-            change(&view, cx, |ws, _, cx| ws.put_card(pane, question(), Some(noreply()), cx));
-        }
-        let asks = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).asks.iter().map(|a| a.pane).collect::<Vec<_>>())
-        };
-        assert_eq!(asks(cx), [1, 2]);
-        for _ in 0..3 {
-            cx.executor().advance_clock(STILL_THERE);
-            cx.run_until_parked();
-        }
-        assert_eq!(asks(cx), [1]);
-        for pane in [1, 2] {
-            change(&view, cx, |ws, window, cx| ws.close_pane(pane, window, cx));
-        }
+    }
+
+    /// Whether pane `pane`'s shell runs a program.
+    pub(in crate::workspace) fn busy(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        cx: &mut VisualTestContext,
+    ) -> Option<bool> {
+        let pid = cx.update(|_, cx| view.read(cx).panes[&pane].view.read(cx).pid());
+        pid.map(|pid| peer::has_children(pid, Instant::now()))
     }
 
     #[gpui::test]
@@ -5573,7 +5632,11 @@ pub(super) mod tests {
         let asks = |cx: &mut VisualTestContext| {
             let (reply, heard) = std::sync::mpsc::sync_channel(1);
             let cwd = here.path().to_path_buf();
-            send(&view, ToolRequest::RunInPane { pane: 1, command: "ls".into(), cwd, reply }, cx);
+            send(
+                &view,
+                ToolRequest::RunInPane { pane: 1, command: "ls".into(), cwd, reply: reply.into() },
+                cx,
+            );
             std::thread::sleep(ASK_GUARD);
             heard
         };
@@ -10478,7 +10541,7 @@ steps"
             place: None,
         };
         let (reply, outcome) = std::sync::mpsc::sync_channel(1);
-        change(&view, cx, |ws, _, cx| ws.put_card(10, card, Some(reply), cx));
+        change(&view, cx, |ws, _, cx| ws.put_card(10, card, Some(reply.into()), cx));
         draw(cx);
         let below = cx.debug_bounds("agent-ask-10-Cancel").is_none_or(|b| b.top() > px(480.0));
         assert!(below, "the notice starts below the window");
@@ -10740,7 +10803,7 @@ steps"
             let name = label(&view, target, cx);
             let card = Card::ClosePane { target, name, command: Some(command), place: None };
             let (reply, outcome) = std::sync::mpsc::sync_channel(1);
-            change(&view, cx, |ws, _, cx| ws.put_card(by, card, Some(reply), cx));
+            change(&view, cx, |ws, _, cx| ws.put_card(by, card, Some(reply.into()), cx));
             outcome
         };
         let title = |left: u64, cx: &mut VisualTestContext| closes_in(&view, 2, left, cx);
@@ -11058,7 +11121,7 @@ steps"
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 fail_to_start(ws, window, cx);
-                ws.agent_asks(ToolRequest::GetContext { pane: 1, reply }, window, cx);
+                ws.agent_asks(ToolRequest::GetContext { pane: 1, reply: reply.into() }, window, cx);
             })
         });
         let context: serde_json::Value =
