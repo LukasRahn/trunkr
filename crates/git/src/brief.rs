@@ -37,7 +37,8 @@ pub struct Brief {
 pub fn is_secret(path: &str) -> bool {
     let path = path.to_lowercase();
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
-    let private = ["secret", "secrets", "credentials", ".ssh", ".aws", ".gnupg"];
+    let private =
+        ["secret", "secrets", "credentials", ".ssh", ".aws", ".gnupg", ".kube", ".docker"];
     if folders.split('/').any(|folder| private.contains(&folder)) {
         return true;
     }
@@ -70,12 +71,19 @@ pub fn is_secret(path: &str) -> bool {
         ".dockercfg",
         "wp-config.php",
     ];
-    let within = ["password", "passwd", "private_key", "private-key", "service-account", "api_key"];
+    // However its words are joined: `api_key`, `apiKey`, `api-key`.
+    let within = ["password", "passwd", "privatekey", "serviceaccount", "apikey"];
+    let joined: String = name.chars().filter(|c| !matches!(c, '-' | '_' | '.')).collect();
+    let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
+    // Not the tokens of a design or a language, which are code.
+    let holds_text = ["", "txt", "json", "yaml", "yml", "toml", "ini", "cfg", "conf"];
+    let token = holds_text.contains(&end) && (stem.ends_with("token") || stem.ends_with("tokens"));
     !sample
-        && (starts.iter().any(|start| name.starts_with(start))
+        && (token
+            || starts.iter().any(|start| name.starts_with(start))
             || ends.iter().any(|end| name.ends_with(end))
             || whole.contains(&name)
-            || within.iter().any(|part| name.contains(part)))
+            || within.iter().any(|part| joined.contains(part)))
 }
 
 /// What happens to the file, in a word.
@@ -251,10 +259,24 @@ mod tests {
             ".npmrc",
             "my-passwords.txt",
             "deploy/secrets/a.txt",
+            "service_account.json",
+            "serviceAccountKey.json",
+            "apikey.txt",
+            "token.txt",
+            "github-tokens.json",
+            ".kube/config",
+            "home/.docker/config.json",
         ] {
             assert!(is_secret(name), "{name}");
         }
-        for name in [".env.example", "src/environment.rs", "keyboard.rs", "src/sign_in.rs"] {
+        for name in [
+            ".env.example",
+            "src/environment.rs",
+            "keyboard.rs",
+            "src/sign_in.rs",
+            "src/tokens.rs",
+            "tokenizer.json",
+        ] {
             assert!(!is_secret(name), "{name}");
         }
     }
