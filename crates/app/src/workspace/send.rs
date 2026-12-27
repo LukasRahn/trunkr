@@ -167,7 +167,7 @@ impl Workspace {
     }
 
     /// Whether `pane`'s agent waits for the user's answer, which a text or an Enter could give.
-    fn asks_user(&self, pane: PaneId, cx: &App) -> bool {
+    pub(super) fn asks_user(&self, pane: PaneId, cx: &App) -> bool {
         self.pane_state(pane, cx) == Some(AgentState::NeedsYou)
             || wait_kind_of(self.pulse_of(pane, cx).as_ref()).is_some()
     }

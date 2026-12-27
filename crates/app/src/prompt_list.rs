@@ -290,8 +290,12 @@ impl PromptList {
             .path(first.to_owned())
             .selected(selected);
         if selected {
-            let sends = self.workspace.read_with(cx, |ws, cx| ws.sends_prompt(self.pane, cx));
-            let enter = if sends.unwrap_or(false) { "Send" } else { "Insert" };
+            let enter = if unfilled(&prompt.body, &self.auto).is_empty() {
+                let enter = self.workspace.read_with(cx, |ws, cx| ws.prompt_enter(self.pane, cx));
+                enter.unwrap_or_default()
+            } else {
+                "Fill in"
+            };
             let enter = div().text_size(px(tokens::UI_FONT_XS)).child(enter);
             row = row.end(enter.text_color(hsla(chrome(cx).text_faint)).into_any_element());
         }

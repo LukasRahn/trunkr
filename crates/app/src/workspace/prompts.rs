@@ -93,8 +93,17 @@ impl Workspace {
 
     /// Whether a prompt picked for `pane` is sent at once, not only put into its input: a working
     /// Claude reads it at its next step.
-    pub(crate) fn sends_prompt(&self, pane: PaneId, cx: &App) -> bool {
+    fn sends_prompt(&self, pane: PaneId, cx: &App) -> bool {
         self.ran_agent(pane, cx) && self.send_route(pane, cx) == Some(Route::Queue)
+    }
+
+    /// What an Enter on a prompt without gaps does in `pane`, for its row in the list.
+    pub(crate) fn prompt_enter(&self, pane: PaneId, cx: &App) -> &'static str {
+        match self.sends_prompt(pane, cx) {
+            _ if self.asks_user(pane, cx) => "Not now",
+            true => "Send",
+            false => "Insert",
+        }
     }
 
     /// Whether a prompt can go to `pane`: a terminal in the tab on screen.
@@ -389,6 +398,11 @@ mod tests {
         cx.update(|_, cx| view.read(cx).overlay.read(cx).last_flash().map(|t| t.to_string()))
     }
 
+    /// What the list says an Enter does.
+    fn enter_on_a_row(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> &'static str {
+        cx.update(|_, cx| view.read(cx).prompt_enter(PANE, cx))
+    }
+
     /// What reached the pane's program since the last call.
     fn sent(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
         cx.update(|_, cx| view.read(cx).panes[&PANE].view.read(cx).take_sent())
@@ -501,7 +515,7 @@ mod tests {
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Idle, Key::Ready, cx);
         show_composer(&view, cx);
-        assert!(!cx.update(|_, cx| view.read(cx).sends_prompt(PANE, cx)), "the list says Send");
+        assert_eq!(enter_on_a_row(&view, cx), "Insert");
         use_it(&view, &fix(false, &[]), cx);
         after_the_gap(cx);
         assert_eq!(flash_of(&view, cx), None);
@@ -547,7 +561,7 @@ mod tests {
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Working, Key::Tool, cx);
         show_composer(&view, cx);
-        assert!(cx.update(|_, cx| view.read(cx).sends_prompt(PANE, cx)), "the list says Insert");
+        assert_eq!(enter_on_a_row(&view, cx), "Send");
         use_it(&view, &fix(false, &[]), cx);
         after_the_gap(cx);
         assert_eq!((flash_of(&view, cx), sent(&view, cx)), (None, "Fix it\r".into()));
@@ -561,6 +575,7 @@ mod tests {
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Waiting, Key::Input, cx);
         show_composer(&view, cx);
+        assert_eq!(enter_on_a_row(&view, cx), "Not now");
         use_it(&view, &fix(true, &[]), cx);
         after_the_gap(cx);
         assert_eq!(flash_of(&view, cx).as_deref(), Some("The agent does not take text now"));
