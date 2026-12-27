@@ -1057,6 +1057,11 @@ impl Servers {
         on(id, cx, |server| server.files.fake = Some(reached));
     }
 
+    /// Server `id` has tmux, or is known to have none.
+    pub(crate) fn fake_tmux(id: &str, has: bool, cx: &mut App) {
+        on(id, cx, |server| server.tmux = Some(has));
+    }
+
     /// A login shell on server `id` finds the agents `commands`.
     pub(crate) fn fake_agents(id: &str, commands: &[&str], cx: &mut App) {
         let found = commands.iter().map(|command| (*command).to_owned()).collect();

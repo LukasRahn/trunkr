@@ -21,7 +21,7 @@ use trunkr_core::ssh_reconnect::{
     Decision, Evidence, Reconnect, STABLE_MS, Stopped, ended_message, exit_reason_from_log,
     is_before_login, why_not,
 };
-use trunkr_pulse::{PulseInfo, Status};
+use trunkr_pulse::{Agent, PulseInfo, Status};
 use trunkr_ui::{Button, ButtonVariant, ForcedState, Tip, focus_visible, hsla};
 
 use super::pulse::PanePulse;
@@ -87,6 +87,8 @@ pub(super) struct SshPaneState {
     was_in: bool,
     /// Its shell on the server ended: nothing of it runs on there.
     pub(super) over: bool,
+    /// Its Claude Code went with the connection, and a new one starts: said once it has.
+    lost_talk: bool,
     /// What the user has seen and heard of its agent, whose session runs on on the server: the
     /// state it still has after the reconnect is no news.
     known: Option<PanePulse>,
@@ -153,6 +155,7 @@ impl Workspace {
         tail: String,
         cx: &mut Context<Self>,
     ) {
+        let lost_talk = code != Some(0) && self.loses_talk(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let connected_ms = pane.started.elapsed().as_millis() as u64;
         let reason = last_visible_line(&tail).filter(|_| code != Some(0));
@@ -171,6 +174,7 @@ impl Workspace {
         entry.known = known;
         entry.over = code == Some(0) && !left_tmux(&tail);
         entry.was_in |= was_in;
+        entry.lost_talk |= lost_talk;
         // It never connected: it says why and waits for the button.
         if let Some(message) = refusal {
             let (never, label) = match entry.was_in {
@@ -282,13 +286,40 @@ impl Workspace {
             }
         }
         for (id, server) in through {
-            self.ssh_panes.entry(id).or_default().was_in = true;
+            self.came_in(id, cx);
             let Some(server) = server else { continue };
             self.server_answers(&server, cx);
             if self.servers_in_use().any(|open| open == server) {
                 servers::follow(&server, cx);
             }
         }
+    }
+
+    /// Pane `id` got through the login.
+    fn came_in(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let state = self.ssh_panes.entry(id).or_default();
+        state.was_in = true;
+        if std::mem::take(&mut state.lost_talk) {
+            let line = "/resume brings the conversation back";
+            self.say(Message::news("Claude Code started again", line).pane(id), cx);
+        }
+    }
+
+    /// Whether what runs in pane `id` ends with its connection: its server has no tmux.
+    pub(super) fn ends_with_connection(&self, id: PaneId, cx: &App) -> bool {
+        let there = self.panes.get(&id).and_then(|pane| pane.launch.server_place());
+        there.is_some_and(|at| servers::has_no_tmux(&at.profile, cx))
+    }
+
+    /// Whether a new connection of pane `id` starts Claude Code anew, instead of the one in it now.
+    fn loses_talk(&self, id: PaneId, cx: &App) -> bool {
+        let claude = Agent::Claude.name();
+        let starts = self.panes.get(&id).and_then(|pane| pane.by_line);
+        let runs = self
+            .pulse_of(id, cx)
+            .is_some_and(|info| info.agent == Agent::Claude && info.status != Status::Exited)
+            && self.agent_of(id, cx).is_some();
+        runs && starts.is_some_and(|def| def.id == claude) && self.ends_with_connection(id, cx)
     }
 
     /// The servers a terminal here is logged in to.
@@ -1090,6 +1121,53 @@ mod tests {
         // It ended while nobody was connected.
         let ended = r#"{"k":"idle","label":"Idle"}"#;
         assert_eq!(reports(ended, false, cx), (None, false, 1));
+    }
+
+    /// A server without tmux ends the agent with the connection. A new, empty one took its place, and
+    /// nothing said where the conversation was.
+    #[gpui::test]
+    fn a_claude_that_starts_again_with_its_connection_says_how_to_go_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::servers::Servers;
+        let (view, cx) = setup(cx);
+        cx.update(|window, cx| {
+            Servers::install(window.window_handle().downcast::<super::Workspace>().unwrap(), cx);
+        });
+        let comes_back = |line: &str, tmux: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::config::update(cx, |c| {
+                    let mut c = c.clone();
+                    let of = json!([{"id": "a", "name": "Box", "host": "-x", "keepAlive": true}]);
+                    c.insert("sshProfiles".into(), of);
+                    c
+                });
+                Servers::fake_tmux("a", tmux, cx);
+                view.update(cx, |ws, cx| {
+                    ws.panes.get_mut(&1).unwrap().refusal = None;
+                    ws.panes.get_mut(&1).unwrap().launch = PaneLaunch {
+                        start_command: Some("claude".into()),
+                        ssh_session: Some("abcd1234".into()),
+                        ..PaneLaunch::on_server(&place("a"))
+                    };
+                    ws.started_with(1, trunkr_core::agents::find("claude"), cx);
+                    let info = trunkr_pulse::parse_pulse_osc(&format!("trunkr;{line}")).unwrap();
+                    ws.panes[&1].view.update(cx, |pane, cx| pane.set_status(info, cx));
+                    ws.messages = Default::default();
+                    ws.ssh_ended_with(1, Some(255), String::new(), cx);
+                    // The first try finds no way, the next one does.
+                    ws.ssh_ended_with(1, Some(255), String::new(), cx);
+                    ws.came_in(1, cx);
+                    ws.came_in(1, cx);
+                    ws.messages().into_iter().map(|(title, _)| title).collect::<Vec<_>>()
+                })
+            })
+        };
+        let done = r#"{"k":"done","label":"Done"}"#;
+        assert_eq!(comes_back(done, false, cx), ["Claude Code started again"]);
+        assert_eq!(comes_back(done, true, cx), [""; 0], "tmux kept it");
+        let left = r#"{"k":"idle","label":"Idle"}"#;
+        assert_eq!(comes_back(left, false, cx), [""; 0], "it had ended before");
     }
 
     /// Pane 1 in a window, its shell one that never started (the test runs it again itself).
