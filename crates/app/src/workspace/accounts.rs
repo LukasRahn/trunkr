@@ -46,7 +46,8 @@ impl Workspace {
     }
 
     /// Reads quietly what Claude Code's accounts have left, so a menu that starts one says it when it
-    /// opens. Codex has to be asked for that, which only its own list does.
+    /// opens. Codex tells it with each turn in a pane, and has to be asked before that, which only its
+    /// own list does.
     pub(super) fn look_at_plans(&self, cx: &mut Context<Self>) {
         self.read_plans(Agent::Claude, None, self.main_window, |_, _| false, |_, _, _, _| (), cx);
     }

@@ -353,6 +353,9 @@ pub enum Which {
 
 /// How far apart a turn's first rows and the pane's word of it may be.
 const APART: Duration = Duration::from_secs(3);
+/// How much later than its first rows that word may come on a busy computer. Another turn may have
+/// begun in that time as well: see [`begun_in`].
+const LATE: Duration = Duration::from_secs(10);
 
 /// Which conversation of the Codex folder `home` the pane's `turn` is in. Touches the disk, all of
 /// the conversations' folders the first time: never on the UI's thread.
@@ -365,20 +368,26 @@ pub fn thread_in(home: &Path, turn: &Turn) -> Which {
     }
 }
 
-/// The conversations the pane's `turn` may have begun in.
+/// The conversations the pane's `turn` may have begun in. Where none began within [`APART`] of the
+/// pane's word, that word came late ([`LATE`]): then only the one the pane was in before or, for a
+/// pane that was in none, the only one of the folder that began at all.
 fn begun_in(home: &Path, turn: &Turn) -> Vec<String> {
     let dir = home.join(SESSIONS);
-    let mut found: Vec<String> = Vec::new();
+    let (mut found, mut late): (Vec<String>, Vec<String>) = Default::default();
     let mut look = |only: Option<&str>| {
         rollouts(&dir, DATE_FOLDERS, &mut |file, id| {
             let asked = only.is_none_or(|only| only == id);
             let open =
                 asked && !turn.taken.iter().any(|t| t == id) && !found.iter().any(|f| f == id);
-            if open && began_in(file, id, turn).unwrap_or(false) {
-                found.push(id.to_owned());
-                if only.is_some() {
-                    return ControlFlow::Break(());
+            match open.then(|| began_in(file, id, turn)).flatten() {
+                Some(true) => {
+                    found.push(id.to_owned());
+                    if only.is_some() {
+                        return ControlFlow::Break(());
+                    }
                 }
+                Some(false) if !late.iter().any(|l| l == id) => late.push(id.to_owned()),
+                _ => {}
             }
             ControlFlow::Continue(())
         })
@@ -390,6 +399,12 @@ fn begun_in(home: &Path, turn: &Turn) -> Vec<String> {
         return vec![known.clone()];
     }
     let _ = look(None);
+    if found.is_empty() {
+        late.retain(|id| turn.known.as_ref().is_none_or(|known| known == id));
+        if late.len() == 1 {
+            return late;
+        }
+    }
     found
 }
 
@@ -441,15 +456,7 @@ pub fn turn_end(home: &Path, turn: &Turn) -> TurnEnd {
 /// or for one that ended before `since`. For a conversation whose turn nobody saw end. As
 /// [`thread_in`] never on the UI's thread.
 pub fn ended(home: &Path, id: &str, since: SystemTime) -> Option<(TurnEnd, u64)> {
-    let mut newest = None;
-    let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
-        if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
-            return ControlFlow::Continue(());
-        }
-        newest = Some(file.to_path_buf());
-        ControlFlow::Break(())
-    });
-    let text = limits::end_of(&newest?)?;
+    let text = end_of_thread(home, id)?;
     let mut events = limits::rows(&text, "\"event_msg\"").filter(|row| row["type"] == "event_msg");
     let kind_of = |row: &Value| row["payload"]["type"].as_str().unwrap_or_default().to_owned();
     let last = events.find(|row| {
@@ -483,6 +490,38 @@ pub fn ended(home: &Path, id: &str, since: SystemTime) -> Option<(TurnEnd, u64)>
     Some((TurnEnd::Limit(hit), at as u64))
 }
 
+/// What the pane's `turn`, which is over, says that its account has used of its plan: Codex writes
+/// into the conversation what its server told it with that turn. `None` where it says nothing, or
+/// nobody can tell which conversation that is. As [`thread_in`] never on the UI's thread.
+pub fn used_after(home: &Path, turn: &Turn) -> Option<plan::Used> {
+    let id = match thread_in(home, turn) {
+        Which::One(id) => id,
+        // It may have begun before the pane was looked at.
+        Which::Nothing => turn.known.clone()?,
+        Which::Several => return None,
+    };
+    let text = end_of_thread(home, &id)?;
+    let began = turn.began.checked_sub(APART)?.duration_since(UNIX_EPOCH).ok()?.as_millis() as f64;
+    let mut counts = limits::rows(&text, "\"token_count\"")
+        .filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "token_count");
+    // The rows before the turn may be from another account.
+    let own = |row: &Value| limits::time_of(row).filter(|at| *at >= began);
+    counts.find_map(|row| plan::told(&row["payload"]["rate_limits"], own(&row)?))
+}
+
+/// The last rows of conversation `id`.
+fn end_of_thread(home: &Path, id: &str) -> Option<Vec<u8>> {
+    let mut newest = None;
+    let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
+        if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
+            return ControlFlow::Continue(());
+        }
+        newest = Some(file.to_path_buf());
+        ControlFlow::Break(())
+    });
+    limits::end_of(&newest?)
+}
+
 /// Of the two windows in `limits` the one that is used up, or nearly; of two such the one that
 /// lasts longer. Its meter, and when it resets if that lies after `at`.
 fn spent_window(limits: &Value, at: f64) -> Option<(String, Option<u64>)> {
@@ -497,13 +536,14 @@ fn spent_window(limits: &Value, at: f64) -> Option<(String, Option<u64>)> {
     Some((key, (resets > at).then_some(resets as u64)))
 }
 
-/// Whether `turn` began in `file`, a part of conversation `id`; `None` where that cannot be read.
+/// Whether `turn` began in `file`, a part of conversation `id`, within [`APART`] of the pane's word;
+/// `false`: longer before that, within [`LATE`]. `None`: neither, or it cannot be read.
 fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
     // Codex keeps the file open, and Windows' folder listing then says when it was opened: only
     // the file itself knows when it was written last.
     let written = fs::metadata(file).ok()?.modified().ok()?;
-    if file.extension().is_none_or(|ext| ext != "jsonl") || written < turn.began - APART {
-        return Some(false);
+    if file.extension().is_none_or(|ext| ext != "jsonl") || written < turn.began - LATE {
+        return None;
     }
     let first = first_row(file)?;
     let meta = &first["payload"];
@@ -511,11 +551,11 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
     let source = &meta["source"];
     let own = source.is_null() || source.as_str().is_some_and(|s| !matches!(s, "exec" | "mcp"));
     if !own || meta["id"].as_str().is_some_and(|other| other != id) {
-        return Some(false);
+        return None;
     }
     let ms = |at: SystemTime| at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as f64);
-    let window = ms(turn.began - APART)?..=ms(turn.began + APART)?;
-    let Some(began) = turn_in(file, &window).ok()? else { return Some(false) };
+    let window = ms(turn.began - LATE)?..=ms(turn.began + APART)?;
+    let began = turn_in(file, &window).ok()??;
     // A resumed conversation can go on in another folder than it began in.
     let folder = began.folder.or_else(|| Some(meta["cwd"].as_str()?.to_owned()))?;
     let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
@@ -523,7 +563,8 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
         home::same_path(&own.to_string_lossy(), folder, cfg!(windows))
             || same_path(own, Path::new(folder))
     };
-    Some(turn.folders.iter().any(same))
+    let near = began.at >= ms(turn.began - APART)?;
+    turn.folders.iter().any(same).then_some(near)
 }
 
 /// A first row holds Codex's own instructions, some 20 KB.
@@ -612,6 +653,8 @@ pub(crate) fn folder_of(file: &Path) -> Option<PathBuf> {
 
 /// A turn as its first rows tell it.
 struct Began {
+    /// When the last of them was written (ms).
+    at: f64,
     folder: Option<String>,
 }
 
@@ -653,7 +696,8 @@ fn turn_in(file: &Path, window: &RangeInclusive<f64>) -> io::Result<Option<Began
                     Some("task_started" | "turn_started" | "user_message")
                 );
             if context || event {
-                let began = began.get_or_insert(Began { folder: None });
+                let began = began.get_or_insert(Began { at, folder: None });
+                began.at = at;
                 if let Some(folder) = payload["cwd"].as_str().filter(|_| context) {
                     began.folder = Some(folder.to_owned());
                 }
@@ -980,6 +1024,29 @@ trust_level = \"trusted\"
         assert_eq!(c.seen(None, &[A]), one(B));
     }
 
+    /// WHEN Codex's rows start 6 s before a busy computer notes the turn THEN the pane knows its
+    /// conversation as long as no other began in that time.
+    #[test]
+    fn a_turn_that_is_noted_late_is_the_only_one_that_began_then() {
+        let c = Conversations::new();
+        let (mut a, mut b) = (c.begin(A, json!("cli")), c.begin(B, json!("cli")));
+        c.turn(&mut a, -12, &c.web);
+        assert_eq!(c.seen(None, &[]), Which::Nothing, "too long before");
+        c.turn(&mut a, -6, &c.web);
+        assert_eq!(c.seen(None, &[]), one(A));
+        assert_eq!(c.seen(Some(A), &[]), one(A));
+        assert_eq!(c.seen(None, &[A]), Which::Nothing, "another pane's");
+        assert_eq!(c.seen(Some(B), &[]), Which::Nothing, "the pane stays in its own");
+        c.event(&mut a, 3, json!({"type": "task_complete"}));
+        assert_eq!(c.ends(None), TurnEnd::Fine);
+        c.turn(&mut b, -8, &c.web);
+        assert_eq!(c.seen(None, &[]), Which::Nothing, "one of two");
+        assert_eq!(c.seen(Some(B), &[]), one(B));
+        // One that began as the pane did is it, whatever began before.
+        c.turn(&mut b, -1, &c.web);
+        assert_eq!(c.seen(None, &[]), one(B));
+    }
+
     #[test]
     fn a_turn_that_met_the_limit_says_so_and_when_it_resets() {
         let c = Conversations::new();
@@ -1011,6 +1078,42 @@ trust_level = \"trusted\"
         assert_eq!(ends((100.0, 60), (100.0, 9000)), ("seven_day".into(), Some(c.at(9000))));
         assert_eq!(ends((100.0, -60), (12.0, 9000)), ("five_hour".into(), None), "it has passed");
         assert_eq!(ends((40.0, 60), (12.0, 9000)), (String::new(), None));
+    }
+
+    /// What a turn's rows say of the plan is the account's own: never what the conversation brought
+    /// along from another one, nor what one model has a limit of its own for.
+    #[test]
+    fn a_turn_tells_what_its_account_has_used() {
+        let c = Conversations::new();
+        let used = |known: Option<&str>| {
+            let used = used_after(&c.home, &c.pane(known, &[]))?;
+            let limits = used.usage.unwrap().limits;
+            let limits = limits.into_iter().map(|limit| (limit.key, limit.pct, limit.resets_at));
+            Some((used.plan, limits.collect::<Vec<_>>()))
+        };
+        let mut a = c.begin(A, json!("cli"));
+        c.event(&mut a, -60, c.used((100.0, 7200), (62.0, 90_000)));
+        c.turn(&mut a, 0, &c.web);
+        assert_eq!(used(None), None, "another account's");
+        let mut counts = c.used((41.0, 7200), (12.0, 90_000));
+        counts["rate_limits"]["plan_type"] = json!("plus");
+        c.event(&mut a, 2, counts);
+        let mut other = c.used((3.0, 7200), (3.0, 90_000));
+        other["rate_limits"]["limit_id"] = json!("one_model");
+        c.event(&mut a, 3, other);
+        c.event(&mut a, 3, json!({"type": "token_count", "info": {}, "rate_limits": null}));
+        c.event(&mut a, 4, json!({"type": "task_complete"}));
+        let resets = |secs: i64| {
+            let at = chrono::DateTime::from_timestamp(c.at(secs) as i64 / 1000, 0).unwrap();
+            Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        let (day, week) = ("five_hour".to_owned(), "seven_day".to_owned());
+        let limits = vec![(day, 41, resets(7200)), (week, 12, resets(90_000))];
+        assert_eq!(used(None), Some((Some("Plus".into()), limits.clone())));
+        assert_eq!(used(Some(A)).unwrap().1, limits);
+        // Two conversations: nobody can tell.
+        c.turn(&mut c.begin(B, json!("cli")), 0, &c.web);
+        assert_eq!(used(None), None);
     }
 
     #[test]

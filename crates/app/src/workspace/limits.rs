@@ -14,7 +14,7 @@ use gpui::{Context, Window};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::PaneId;
 use trunkr_pulse::accounts::account_key;
-use trunkr_pulse::codex::{TurnEnd, turn_end};
+use trunkr_pulse::codex::{TurnEnd, turn_end, used_after};
 use trunkr_pulse::display::Notice;
 use trunkr_pulse::failover::reset_line;
 use trunkr_pulse::limits::{Hit, claude_hit, opencode_hit};
@@ -243,6 +243,19 @@ impl Workspace {
         .detach();
     }
 
+    /// The turn of `began` in pane `pane`'s Codex is over: what it says of its account's plan.
+    fn learn_used(&self, pane: PaneId, began: SystemTime, cx: &mut Context<Self>) {
+        let look = self.panes.get(&pane).and_then(|p| self.codex_look(pane, p.started, began));
+        let Some(((home, turn), key)) = look.zip(self.plan_of(pane, Agent::Codex)) else { return };
+        let read = cx.background_executor().spawn(async move { used_after(&home, &turn) });
+        cx.spawn(async move |_, cx| {
+            if let Some(used) = read.await {
+                cx.update(|cx| agents::codex_told(&key, used, cx));
+            }
+        })
+        .detach();
+    }
+
     /// The look at the turn of `began` found `end`; `kept` was not told until now.
     fn turn_ended(
         &mut self,
@@ -253,6 +266,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Only Codex's turns end so here.
+        if matches!(end, TurnEnd::Fine | TurnEnd::Broken) {
+            self.learn_used(pane, began, cx);
+        }
         match end {
             TurnEnd::Limit(hit) => return self.limit_met(pane, &hit, window, cx),
             // Whose it is nobody can tell, only that the account they share is full.
