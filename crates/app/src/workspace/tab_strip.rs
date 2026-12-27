@@ -653,7 +653,7 @@ mod tests {
         let (view, _, cx) = three_places(&root, cx);
         change(&view, cx, |ws, window, cx| ws.rename_in_strip(3, window, cx));
         draw(cx);
-        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("Server");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

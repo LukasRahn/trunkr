@@ -888,7 +888,7 @@ mod tests {
         let (view, cx) = window(entries, vec![tab(1, "Net", "/x", Some("a"))], cx);
         let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));
         pick(items, "Rename\u{2026}", cx);
-        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("Web");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

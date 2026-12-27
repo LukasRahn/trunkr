@@ -1348,7 +1348,7 @@ mod tests {
             [(" ", None), ("totals", Some("A branch name has no spaces")), ("/", None)]
         {
             if more == "/" {
-                cx.simulate_keystrokes("ctrl-a");
+                cx.simulate_keystrokes("secondary-a");
                 cx.simulate_input("cart");
             }
             cx.simulate_input(more);

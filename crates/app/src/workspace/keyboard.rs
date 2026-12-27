@@ -4,6 +4,7 @@
 use gpui::{Entity, FocusHandle, TestAppContext, VisualTestContext, Window, px, size};
 use serde_json::json;
 use trunkr_core::doc_tabs::DocKind;
+use trunkr_core::keybindings::Action;
 
 use super::Workspace;
 use super::projects::tests::{change, folders, real_repository, repository, tab, window};
@@ -23,6 +24,13 @@ fn keys(keys: &str, cx: &mut VisualTestContext) {
         cx.simulate_keystrokes(key);
         draw(cx);
     }
+}
+
+/// The shortcut of `action` as Settings lists it on this system: Cmd on a Mac where it is Ctrl
+/// elsewhere.
+fn press(action: Action, cx: &mut VisualTestContext) {
+    let stroke = crate::stroke_of(&crate::resolved_bindings(None), action);
+    keys(&stroke.expect("it has no key"), cx);
 }
 
 /// The window in front with the keyboard in its active pane.
@@ -75,7 +83,7 @@ fn the_menu_key_opens_the_menu_of_the_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn ctrl_tab_is_the_next_tab_and_a_key_of_its_own_the_next_pane(cx: &mut TestAppContext) {
+fn the_next_tab_and_the_next_pane_have_a_key_each(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let [shop] = &folders(&root, ["shop"]);
     let mut first = tab(1, "One", shop, None);
@@ -89,16 +97,16 @@ fn ctrl_tab_is_the_next_tab_and_a_key_of_its_own_the_next_pane(cx: &mut TestAppC
         read(&view, cx, |ws, _, _| (ws.tabs.active_index(), ws.active))
     };
     assert_eq!(at(cx), (0, 1));
-    keys("alt-pagedown", cx);
+    press(Action::NextPane, cx);
     assert_eq!(at(cx), (0, 3));
-    keys("ctrl-tab", cx);
+    press(Action::NextSession, cx);
     assert_eq!(at(cx), (1, 2));
-    keys("ctrl-shift-tab", cx);
+    press(Action::PrevSession, cx);
     assert_eq!(at(cx), (0, 3));
     assert!(in_pane(&view, cx));
 }
 
-/// Ctrl+Shift+B shows the list and goes into it, at the row of what the user is in.
+/// "Go to projects" shows the list and goes into it, at the row of what the user is in.
 #[gpui::test]
 fn the_project_list_works_by_key(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
@@ -113,14 +121,15 @@ fn the_project_list_works_by_key(cx: &mut TestAppContext) {
     let in_list = |cx: &mut VisualTestContext| {
         read(&view, cx, |ws, window, _| ws.list_has_keys(window).is_some())
     };
-    keys("ctrl-shift-b", cx);
+    press(Action::ProjectList, cx);
     assert!(in_list(cx) && read(&view, cx, |ws, _, _| ws.sidebar.visible));
     assert!(cx.debug_bounds("row-keys").is_some(), "no row shows that it has the keys");
     keys("escape", cx);
     assert!(in_pane(&view, cx) && cx.debug_bounds("row-keys").is_none());
 
     // The menu of a row, and back in the list after it.
-    keys("ctrl-shift-b menu", cx);
+    press(Action::ProjectList, cx);
+    keys("menu", cx);
     menu_of_the_row(cx);
     keys("escape", cx);
     assert!(cx.debug_bounds("menu").is_none() && in_list(cx));
@@ -132,8 +141,8 @@ fn the_project_list_works_by_key(cx: &mut TestAppContext) {
     assert!(in_pane(&view, cx), "an opened row leaves the keyboard in the list");
 }
 
-/// The right panel: Ctrl+Shift+J goes in, Enter opens a file's changes, closing them leads back to
-/// the list, and Esc to the terminal.
+/// "Go to right sidebar" goes in, Enter opens a file's changes, closing them leads back to the
+/// list, and Esc to the terminal.
 #[gpui::test]
 fn the_right_panel_works_by_key(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
@@ -150,7 +159,7 @@ fn the_right_panel_works_by_key(cx: &mut TestAppContext) {
     let has = |cx: &mut VisualTestContext| cx.debug_bounds("row-keys").is_some();
     let front = |cx: &mut VisualTestContext| read(&view, cx, |ws, _, _| ws.side.front());
 
-    keys("ctrl-shift-j", cx);
+    press(Action::PanelKeys, cx);
     // git answers on threads of its own.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !has(cx) {
@@ -169,9 +178,9 @@ fn the_right_panel_works_by_key(cx: &mut TestAppContext) {
     assert!(in_pane(&view, cx));
 
     // Put away with the keyboard in it, the terminal has it again.
-    keys("ctrl-shift-j", cx);
+    press(Action::PanelKeys, cx);
     assert!(has(cx));
-    keys("ctrl-j", cx);
+    press(Action::SidePanel, cx);
     assert!(!has(cx));
     assert!(in_pane(&view, cx), "the keyboard went with the panel");
 }
@@ -186,7 +195,7 @@ fn home_and_the_library_are_left_by_key(cx: &mut TestAppContext) {
     let (view, cx) = window(entries, vec![tab(1, "Shop", shop, Some("shop"))], cx);
     begin(&view, cx);
     for tabs in [0, 1, 4, 15] {
-        keys("ctrl-shift-h", cx);
+        press(Action::Home, cx);
         assert!(read(&view, cx, |ws, _, _| ws.on_home()));
         for _ in 0..tabs {
             keys("tab", cx);
