@@ -889,11 +889,14 @@ impl GitPanel {
     /// agent sees.
     fn subjects(&self, path: &str) -> Vec<Subject> {
         let Some(open) = self.open() else { return Vec::new() };
-        let subject = |group: Group| {
-            let entry = find_file(open, group, path).1?.clone();
-            Some(Subject { at: open.at.clone(), group, entry, commit: None })
+        let Some(entry) = open.changes.entries.iter().find(|entry| entry.path == path) else {
+            return Vec::new();
         };
-        [Group::Conflicts, Group::Changes, Group::Staged].into_iter().filter_map(subject).collect()
+        let groups = [Group::Conflicts, Group::Changes, Group::Staged].into_iter();
+        let groups = groups.filter(|group| group.holds(entry));
+        let subject =
+            |group| Subject { at: open.at.clone(), group, entry: entry.clone(), commit: None };
+        groups.map(subject).collect()
     }
 
     /// The list a press on the count opens: a row for each note, which leads to its lines.
@@ -946,7 +949,7 @@ impl GitPanel {
         let Some(subject) = subjects.into_iter().next() else {
             return flash_refused(window, cx, "This file has no changes left");
         };
-        let place = self.open().map(|open| find_file(open, subject.group, &note.path).0);
+        let place = self.open().map(|open| find_file(open, &note.path).0);
         self.show_diff(subject, place.unwrap_or_default(), cx);
         self.doc.update(cx, |doc, cx| doc.show_note(id, cx));
     }

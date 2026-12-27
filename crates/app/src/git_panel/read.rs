@@ -19,6 +19,7 @@ use trunkr_git::remote::Standing;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::RepoStatus;
+use trunkr_git::unpushed::Unpushed;
 use trunkr_git::worktrees::within;
 
 use crate::servers::{self, Link};
@@ -183,6 +184,8 @@ pub(super) struct Found {
     pub(super) operation: Option<Option<Operation>>,
     /// `None`: git did not say.
     pub(super) standing: Option<Standing>,
+    /// What a push would take along. `None`: git did not say.
+    pub(super) unpushed: Option<Unpushed>,
     /// The message git has for the merge that is open.
     pub(super) merge_message: Option<String>,
     /// When something was fetched last.
@@ -238,6 +241,7 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let same = status.branch == last.branch && status.upstream == last.upstream;
     let stamp = if same { before } else { Stamp::read(&at, status) };
     let standing = git.standing(&at, status.branch.as_deref()).ok();
+    let unpushed = standing.as_ref().and_then(|standing| git.unpushed(&at, standing).ok());
     let operation = git.operation(&at).ok();
     let merging = operation.iter().flatten().any(|open| open.kind == Kind::Merge);
     let merge_message = merging.then(|| merge_message(&at)).flatten();
@@ -246,7 +250,7 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let fetched =
         (at.disk == Disk::Here).then(|| when(&at.git_dir).max(when(&at.common_dir))).flatten();
     let changes = Arc::new(changes);
-    Ok(Found { changes, at, operation, standing, merge_message, fetched, stamp })
+    Ok(Found { changes, at, operation, standing, unpushed, merge_message, fetched, stamp })
 }
 
 #[cfg(test)]

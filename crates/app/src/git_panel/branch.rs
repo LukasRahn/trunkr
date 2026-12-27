@@ -1,7 +1,7 @@
 //! The line over the changes: the branch with its list, what is to push and to pull, and the menu
 //! for what is done now and then. And what the list does: switch, make a branch, delete one.
 
-use gpui::{AnyElement, Context, Div, SharedString, Window, deferred, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Window, canvas, deferred, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::{epoch_ms, epoch_now_ms};
 use trunkr_core::home::age;
@@ -9,25 +9,29 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::Branch;
 use trunkr_git::graph::Oid;
-use trunkr_git::remote::{Apart, Standing, There};
+use trunkr_git::remote::{Apart, Standing, Step, There};
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::status::RepoStatus;
+use trunkr_git::steps::Order;
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Place, Popup, Pressed, PromptOptions,
-    Tip, cut_text, hsla, menu_anchor, mono_ms, motion, open_dialog, open_dropdown, pressable,
-    prompt, rpx, walk,
+    Tip, cut_text, hsla, menu_anchor, motion, open_dialog, open_dropdown, pressable, prompt, rpx,
+    walk,
 };
 
 use super::branch_list::{BranchList, Pick};
 use super::changes::grouped;
 use super::remote::{why_not_force, why_not_pull, why_not_push};
-use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
+use super::{GitPanel, Job, Open, Part, Shows, keeps_keys, with_icon};
 use crate::icons::{self, icon};
 use crate::servers::{self, Servers};
 use crate::workspace::onboarding::probe;
 use crate::workspace::projects::shown_folder_on;
 use crate::workspace::side_panel::GitWhere;
 use crate::workspace::{BUTTON, branch_check, git_on, nav_button};
+
+/// From here on the parts have their pictures beside their words.
+const PARTS_WIDE: f32 = 290.0;
 
 /// The branch, else the commit a detached HEAD is at.
 fn head(status: &RepoStatus) -> String {
@@ -37,15 +41,20 @@ fn head(status: &RepoStatus) -> String {
     }
 }
 
-/// `↑2 ↓1`, and what it says in full. `None`: nothing to push or pull, or nowhere.
-fn to_sync(standing: &Standing, fetched: Option<String>) -> Option<(String, String)> {
+/// `↑2 ↓1`, and what it says in full, of the sides `wanted`: what is to push, and to pull. `None`:
+/// nothing, or nowhere.
+fn to_sync(
+    standing: &Standing,
+    fetched: Option<String>,
+    wanted: (bool, bool),
+) -> Option<(String, String)> {
     type Of = fn(&Apart) -> u32;
     fn count(there: Option<&There>, of: Of) -> Option<(u32, &There)> {
         let there = there?;
         Some((of(there.apart.as_ref()?), there)).filter(|(n, _)| *n > 0)
     }
-    let push = count(standing.target.as_ref(), |apart| apart.ahead);
-    let pull = count(standing.pull_from(), |apart| apart.behind);
+    let push = count(standing.target.as_ref(), |apart| apart.ahead).filter(|_| wanted.0);
+    let pull = count(standing.pull_from(), |apart| apart.behind).filter(|_| wanted.1);
     let join = |parts: [Option<String>; 2], between: &str| {
         parts.into_iter().flatten().collect::<Vec<_>>().join(between)
     };
@@ -92,7 +101,7 @@ impl GitPanel {
             .debug_selector(|| "git-branch".into())
             .flex()
             .items_center()
-            .gap(px(tokens::SPACE_XS))
+            .gap(px(6.0))
             .min_w(px(0.0))
             .h(px(tokens::SIDE_ROW_H))
             .px(px(tokens::SPACE_SM))
@@ -102,6 +111,7 @@ impl GitPanel {
             .when(listed, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(t.hover_on(if listed { t.bg_active } else { t.bg }))))
             .child(probe(&self.name_at))
+            .child(icon(icons::BRANCH, 16.0).flex_none().text_color(hsla(t.text_dim)))
             .child(cut_text("git-branch-name", head(status)).min_w(px(0.0)))
             .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)));
         let name = pressable(
@@ -114,10 +124,19 @@ impl GitPanel {
             }),
         );
         let name = name.focus_handle(&self.name_focus);
-        let fetched = open.fetched.and_then(|at| age(epoch_ms(at), epoch_now_ms()));
-        let end = match self.job().filter(|job| job.shows == Shows::Line) {
+        let fetched = self.fetched(open).and_then(|at| age(epoch_ms(at), epoch_now_ms()));
+        // Among the changes the button and what is under it say the rest.
+        let changes = self.part == Part::Changes;
+        let pulls = matches!(open.standing.next_step(), Some(Step::Pull(_)));
+        let wanted = (!changes, !(changes && pulls && open.ticked.count() == 0));
+        let on_line = |job: &&Job| match job.shows {
+            Shows::Line => true,
+            Shows::Button => !changes,
+            Shows::Nowhere | Shows::Late | Shows::Bar => false,
+        };
+        let end = match self.job().filter(on_line) {
             Some(job) => Some(self.render_running(job, t, cx)),
-            None => to_sync(&open.standing, fetched.clone())
+            None => to_sync(&open.standing, fetched.clone(), wanted)
                 .map(|(short, long)| Tip::new("git-to-sync", long, short).into_any_element()),
         };
         let end = end.map(|end| div().flex_none().text_color(hsla(t.text_dim)).child(end));
@@ -148,10 +167,32 @@ impl GitPanel {
 
     /// The parts of the tab under the branch.
     pub(super) fn render_parts(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        // In a narrow panel the words alone still fit in one line.
+        let narrow = self.narrow;
+        let this = cx.weak_entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let now = bounds.size.width < px(PARTS_WIDE);
+                if now != narrow {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.narrow = now;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        );
         // The changes carry their own counts.
         let count = open.changes.entries.len();
         let count = (self.part != Part::Changes && count > 0).then(|| grouped(count));
-        let part = |id: &'static str, label: &'static str, part: Part, count: Option<Div>| {
+        let part = |id: &'static str,
+                    glyph: &'static [u8],
+                    label: &'static str,
+                    part: Part,
+                    count: Option<Div>| {
             let on = self.part == part;
             let el = div()
                 .id(id)
@@ -168,14 +209,21 @@ impl GitPanel {
                     true => d.bg(hsla(t.bg_active)),
                     false => d.hover(|s| s.bg(hsla(t.hover))),
                 })
+                .when(!narrow, |d| {
+                    let colour = hsla(if on { t.text } else { t.text_dim });
+                    d.child(icon(glyph, 14.0).text_color(colour))
+                })
                 .child(label)
                 .children(count);
             let show = cx.listener(move |this, _: &Pressed, _, cx| this.show_part(part, cx));
             pressable(id, el, tokens::RADIUS_XS, show)
         };
         let faint = |text: String| div().text_color(hsla(t.text_faint)).child(text);
-        let changes = part("git-part-changes", "Changes", Part::Changes, count.map(faint));
+        let count = count.map(faint);
+        let changes = part("git-part-changes", icons::GIT_DIFF, "Changes", Part::Changes, count);
+        let (history, pull) = (Part::History, Part::PullRequest);
         div()
+            .relative()
             .flex()
             .flex_none()
             .flex_wrap()
@@ -184,9 +232,10 @@ impl GitPanel {
             .px(px(tokens::SPACE_XS))
             .pb(px(tokens::SPACE_MD))
             .text_size(px(tokens::UI_FONT_XS))
+            .child(measure.absolute().inset_0())
             .child(changes)
-            .child(part("git-part-history", "History", Part::History, None))
-            .child(part("git-part-pull", "Pull request", Part::PullRequest, None))
+            .child(part("git-part-history", icons::GIT_HISTORY, "History", history, None))
+            .child(part("git-part-pull", icons::GIT_PULL, "Pull request", pull, None))
     }
 
     /// ⟳: what is new at the remote and of the pull request. Without a remote it looks at the files
@@ -267,7 +316,7 @@ impl GitPanel {
                         });
                         this.branches = Some((list, before, heard));
                     }
-                    Err(why) => this.problem.set(why),
+                    Err(why) => this.say_trouble(why, cx),
                 }
                 cx.notify();
             });
@@ -444,7 +493,7 @@ impl GitPanel {
 
     fn branch_at(&mut self, name: String, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.open().map(|open| open.at.clone()) else { return };
-        let (said, began) = (format!("Created {}", visible_name(&name)), mono_ms());
+        let said = format!("Created {}", visible_name(&name));
         let work = move |git: &Git, at: &RepoAt| git.branch_at(at, &name, id);
         self.run(
             at,
@@ -453,7 +502,7 @@ impl GitPanel {
             cx,
             work,
             move |this, done, here, window, cx| match done {
-                Ok(()) => this.worked("New branch", &said, began, here, window, cx),
+                Ok(()) => this.worked("New branch", said, here, window, cx),
                 Err(why) => this.failed("New branch", why, here, window, cx),
             },
         );
@@ -464,13 +513,10 @@ impl GitPanel {
     fn switch_now(&mut self, to: To, sure: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
         let detached = self.open().is_some_and(|open| open.changes.status.branch.is_none());
-        let (name, began) = (
-            match &to {
-                To::Branch(branch) => visible_name(&branch.name),
-                To::New(name) => visible_name(name),
-            },
-            mono_ms(),
-        );
+        let name = match &to {
+            To::Branch(branch) => visible_name(&branch.name),
+            To::New(name) => visible_name(name),
+        };
         let work = {
             let to = to.clone();
             move |git: &Git, at: &RepoAt| {
@@ -490,7 +536,7 @@ impl GitPanel {
             Ok(false) => {}
             Ok(true) => {
                 let said = format!("Switched to {name}");
-                this.worked("Switch branch", &said, began, here, window, cx)
+                this.worked("Switch branch", said, here, window, cx)
             }
             Err(why) => this.failed("Switch branch", why, here, window, cx),
         });
@@ -501,23 +547,23 @@ impl GitPanel {
         if !self.may_start(&at, window, cx) {
             return;
         }
-        let (branch, began) = (name.clone(), mono_ms());
+        let branch = name.clone();
         let work = move |git: &Git, at: &RepoAt| git.delete_branch(at, &branch);
         let job = Job::new(Shows::Line, "Deleting\u{2026}");
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
             Ok(()) => {
                 let said = format!("Deleted {}", visible_name(&name));
-                this.worked("Delete branch", &said, began, here, window, cx)
+                this.worked("Delete branch", said, here, window, cx)
             }
             Err(why) => this.failed("Delete branch", why, here, window, cx),
         });
     }
 
-    fn more_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    fn more_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
         let Some(open) = self.open() else { return Vec::new() };
-        let (status, standing) = (&open.changes.status, &open.standing);
+        let standing = &open.standing;
         let this = cx.weak_entity();
-        let item = |label: &str, why_not: Option<&'static str>, press: PressMenu| {
+        let item = |label: &str, glyph, why_not: Option<&'static str>, press: PressMenu| {
             let (this, at) = (this.clone(), open.at.clone());
             let item = MenuItem::item(SharedString::from(label.to_owned()), move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -526,6 +572,7 @@ impl GitPanel {
                     }
                 });
             });
+            let item = with_icon(item, glyph, cx);
             match why_not {
                 Some(why) => item.disabled().tip(why),
                 None => item,
@@ -540,44 +587,34 @@ impl GitPanel {
         let mut items = Vec::new();
         if standing.has_remote() {
             let why = in_the_way.or(why_not_pull(standing));
-            let pull = item("Pull", why, |this, window, cx| this.pull(Shows::Line, window, cx));
+            let pull = item("Pull", icons::DOWN, why, |this, window, cx| this.pull(window, cx));
             let why = in_the_way.or(why_not_push(standing));
-            let push = item("Push", why, |this, window, cx| this.push(Shows::Line, window, cx));
+            let push = item("Push", icons::UP, why, |this, window, cx| this.push(window, cx));
             let why = in_the_way.or(why_not_force(standing));
             let new = apart(standing.pull_from()).map(|apart| apart.behind);
             let out = apart(standing.target.as_ref()).map(|apart| apart.ahead);
             items.extend([
-                item("Fetch", None, |this, window, cx| this.fetch(window, cx)),
+                item("Fetch", icons::RELOAD, None, |this, window, cx| this.fetch(window, cx))
+                    .tip("Asks the remote what is new, and changes no file"),
                 count(pull, "\u{2193}", new),
                 match &standing.target {
                     None if standing.branch.is_some() && in_the_way.is_none() => {
-                        self.push_to_menu(standing, cx)
+                        let push = Order { push: true, ..Order::default() };
+                        MenuItem::submenu("Push to", self.remote_items(push, cx))
                     }
                     _ => count(push, "\u{2191}", out),
                 },
-                item("Force push\u{2026}", why, |this, window, cx| {
-                    this.ask_force(Shows::Line, window, cx)
+                item("Force push\u{2026}", icons::BOLT, why, |this, window, cx| {
+                    this.ask_force(window, cx)
                 }),
                 MenuItem::Separator,
             ]);
         }
-        let amending = self.draft().is_some_and(|draft| draft.amend.is_some());
-        let no_amend = match &open.operation {
-            Some(operation) => Some(operation.kind.finish_first()),
-            None if status.oid.is_empty() => Some("No commit yet"),
-            None => None,
-        };
-        let amend = item("Amend last commit", no_amend, Self::start_amend).current(amending);
-        items.extend([if amending { amend.inert() } else { amend }, MenuItem::Separator]);
-        let no_stash = match in_the_way {
-            None if open.is_clean() => Some("There is nothing to stash"),
-            None if status.oid.is_empty() => Some("No commit yet"),
-            why => why,
-        };
-        items.push(item("Stash all changes", no_stash, Self::stash_all));
+        items.extend([self.amend_item(open, cx), MenuItem::Separator, self.aside_item(open, cx)]);
         items.extend(self.stashes_menu(cx));
         items.extend(self.discarded_menu(cx));
-        let distrust = item("Stop trusting this repository", None, |this, window, cx| {
+        let stop = "Stop trusting this repository";
+        let distrust = item(stop, icons::LOCK, None, |this, window, cx| {
             let Some(at) = this.checkout().cloned() else { return };
             let _ = this.workspace.update(cx, |ws, cx| ws.stop_trusting(at, window, cx));
         });
@@ -585,7 +622,8 @@ impl GitPanel {
         if let GitWhere::Server(place) = &self.at {
             let (name, profile) = (servers::name(&place.profile, cx), place.profile.clone());
             let label = format!("Disconnect from {}", name.unwrap_or_default());
-            items.push(MenuItem::item(label, move |_, cx| Servers::disconnect(&profile, cx)));
+            let leave = MenuItem::item(label, move |_, cx| Servers::disconnect(&profile, cx));
+            items.push(with_icon(leave, icons::PLUG, cx));
         }
         items
     }
@@ -623,21 +661,27 @@ mod tests {
         };
         let both = there("origin", "feat/login", 2, 1);
         let both = on(both.clone(), both);
-        let (short, long) = to_sync(&both, Some("12 min ago".into())).unwrap();
+        const ALL: (bool, bool) = (true, true);
+        let (short, long) = to_sync(&both, Some("12 min ago".into()), ALL).unwrap();
         assert_eq!(short, "\u{2191}2 \u{2193}1");
         let expected = "2 to push, 1 to pull \u{b7} origin/feat/login \u{b7} fetched 12 min ago";
         assert_eq!(long, expected);
+        // Where the rest of the tab says one of the two.
+        let (short, long) = to_sync(&both, None, (false, true)).unwrap();
+        assert_eq!((&*short, &*long), ("\u{2193}1", "1 to pull \u{b7} origin/feat/login"));
+        assert_eq!(to_sync(&both, None, (false, false)), None);
         let behind = there("origin", "x", 0, 1);
-        let (short, long) = to_sync(&on(behind.clone(), behind), None).unwrap();
+        let (short, long) = to_sync(&on(behind.clone(), behind), None, ALL).unwrap();
         assert_eq!((&*short, &*long), ("\u{2193}1", "1 to pull \u{b7} origin/x"));
         let fork = on(there("fork", "x", 2, 0), there("origin", "main", 5, 3));
-        let (short, long) = to_sync(&fork, None).unwrap();
+        let (short, long) = to_sync(&fork, None, ALL).unwrap();
         assert_eq!(short, "\u{2191}2 \u{2193}3");
         assert_eq!(long, "2 to push to fork/x, 3 to pull from origin/main");
         let level = there("origin", "x", 0, 0);
-        assert_eq!(to_sync(&on(level.clone(), level), None), None);
-        assert_eq!(to_sync(&Standing::default(), None), None);
+        assert_eq!(to_sync(&on(level.clone(), level), None, ALL), None);
+        assert_eq!(to_sync(&Standing::default(), None, ALL), None);
         // Not published yet: nothing says how much there is to push.
-        assert_eq!(to_sync(&on(There::new("origin", "x"), There::new("origin", "x")), None), None);
+        let new = on(There::new("origin", "x"), There::new("origin", "x"));
+        assert_eq!(to_sync(&new, None, ALL), None);
     }
 }

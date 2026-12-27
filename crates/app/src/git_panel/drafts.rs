@@ -1,5 +1,6 @@
 //! What was written for a commit or a pull request outlasts the app: until it is sent it stands in
-//! `git-drafts.json`, which is written with the session, and once more when the app ends.
+//! `git-drafts.json`, which is written with the session, and once more when the app ends. So does what
+//! the one button does behind a commit, by repository.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -67,13 +68,16 @@ impl GitPanel {
         commits.sort_by(|a, b| a.root.cmp(&b.root));
         let mut pulls = self.pulls.read(cx).written();
         pulls.sort_by(|a, b| (&a.root, &a.branch).cmp(&(&b.root, &b.branch)));
-        self.draft_file.unsaved(Drafts { commits, pulls }.to_json())
+        let mut ways: Vec<_> = self.ways.iter().map(|(at, way)| (at.clone(), *way)).collect();
+        ways.sort_by(|a, b| a.0.cmp(&b.0));
+        self.draft_file.unsaved(Drafts { commits, pulls, ways }.to_json())
     }
 
     /// The checkout `root` is gone. Another one may get its folder, and what was written is not for
     /// it.
     pub(crate) fn forget_drafts(&mut self, root: &str, cx: &mut Context<Self>) {
         self.drafts.retain(|key, _| !same_checkout(key, root));
+        self.ticks.retain(|key, _| !same_checkout(key, root));
         self.pulls.update(cx, |pulls, _| pulls.forget(root));
     }
 }

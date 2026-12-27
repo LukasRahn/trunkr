@@ -1,5 +1,5 @@
-//! Discarding changes: the question that says what goes, and the two ways back, Undo on the message
-//! and "Discarded files" in the menu. git's side of it, which keeps every file, is
+//! Discarding changes: the question that says what goes, and the two ways back, Undo where it says
+//! that it is done and "Discarded files" in the menu. git's side of it, which keeps every file, is
 //! [`trunkr_git::discard`].
 
 use std::ops::Range;
@@ -13,11 +13,12 @@ use trunkr_git::changes::{Entry, EntryKind, say_left};
 use trunkr_git::discard::{Discarded, Kept, Undone};
 use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, MenuItem, UniformScroll, chrome, cut_text, flash,
-    flash_refused, hsla, open_dialog,
+    Choice, ChoiceKind, DialogOptions, MenuItem, UniformScroll, chrome, cut_text, flash_refused,
+    hsla, open_dialog,
 };
 
-use super::changes::{Group, Later, NO_NAME, letter_mark, split};
+use super::changes::{Later, NO_NAME, letter, letter_mark, split};
+use super::next::Offer;
 use super::{GitPanel, Job, Shows};
 use crate::workspace::{Message, git_on, say};
 
@@ -33,12 +34,14 @@ pub(super) fn why_not_discard(entry: &Entry, at: &RepoAt) -> Option<&'static str
         _ if !entry.has_valid_name() => Some(NO_NAME),
         _ if entry.conflict.is_some() => Some("Resolve the conflict first"),
         EntryKind::Folder => Some("A whole folder is not discarded here"),
-        EntryKind::Submodule => Some("This is a repository of its own"),
+        EntryKind::Submodule | EntryKind::Repository => Some("This is a repository of its own"),
         EntryKind::File => None,
     }
 }
 
 const WHOLE: &str = "The whole file is deleted. You can bring it back for 7 days.";
+const BACK: &str =
+    "The file goes back to the last commit. You can bring your changes back for 7 days.";
 const GONE: &str = "The file comes back. You can undo this for 7 days.";
 const UNDO: &str = "You can undo this for 7 days.";
 
@@ -51,54 +54,60 @@ fn files(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
+/// What a discard means for a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goes {
+    New,
+    Deleted,
+    Renamed,
+    Changed,
+}
+
+impl Goes {
+    fn of(entry: &Entry) -> Goes {
+        match (entry.index, letter(entry).0) {
+            // Staged as a new one, and maybe deleted since: the last commit does not have it.
+            ('A', _) | (_, 'N') => Goes::New,
+            (_, 'D') => Goes::Deleted,
+            (_, 'R') => Goes::Renamed,
+            _ => Goes::Changed,
+        }
+    }
+}
+
 /// The question before `rows` are discarded: its title, and what goes and what comes back. `stay`:
 /// rows of the list that cannot be discarded.
 fn question(rows: &[Entry], stay: &[Entry], agent: bool) -> (String, String) {
     let (title, goes) = match rows {
         [one] => {
             let name = name(&one.path);
-            let (title, goes) = match one.tree {
-                '?' | 'A' | 'C' => (format!("Discard the new file {name}?"), WHOLE.to_owned()),
-                'D' => (format!("Discard the deletion of {name}?"), GONE.to_owned()),
-                'R' => {
+            match Goes::of(one) {
+                Goes::New => (format!("Discard the new file {name}?"), WHOLE.to_owned()),
+                Goes::Deleted => (format!("Discard the deletion of {name}?"), GONE.to_owned()),
+                Goes::Renamed => {
                     let old = one.from.as_deref().map(self::name).unwrap_or_default();
                     let goes = format!("The file is called {old} again. {UNDO}");
                     (format!("Discard the new name of {name}?"), goes)
                 }
-                _ => {
-                    let to = if one.is_staged() { "what is staged" } else { "the last commit" };
-                    let back = "You can bring your changes back for 7 days.";
-                    let goes = format!("The file goes back to {to}. {back}");
-                    (format!("Discard changes in {name}?"), goes)
-                }
-            };
-            (title, goes)
+                Goes::Changed => (format!("Discard changes in {name}?"), BACK.to_owned()),
+            }
         }
         rows => {
-            let count =
-                |letters: &str| rows.iter().filter(|row| letters.contains(row.tree)).count();
-            let (new, deleted, renamed) = (count("?AC"), count("D"), count("R"));
-            let changed = rows.len() - new - deleted - renamed;
-            let edited = || rows.iter().filter(|row| !"?ACDR".contains(row.tree));
-            let to = match (edited().any(Entry::is_staged), edited().all(Entry::is_staged)) {
-                (false, _) => "the last commit",
-                (true, true) => "what is staged",
-                (true, false) => "what is staged or committed",
-            };
-            let say = |n: usize, one: &str, more: &str| match n {
+            let count = |what| rows.iter().filter(|row| Goes::of(row) == what).count();
+            let say = |what: Goes, one: &str, more: &str| match count(what) {
                 0 => None,
                 1 => Some(format!("1 {one}")),
                 n => Some(format!("{n} {more}")),
             };
+            let (one, more) = (
+                "changed file goes back to the last commit",
+                "changed files go back to the last commit",
+            );
             let goes = [
-                say(
-                    changed,
-                    &format!("changed file goes back to {to}"),
-                    &format!("changed files go back to {to}"),
-                ),
-                say(new, "new file is deleted", "new files are deleted"),
-                say(deleted, "deleted file comes back", "deleted files come back"),
-                say(renamed, "file gets its old name back", "files get their old names back"),
+                say(Goes::Changed, one, more),
+                say(Goes::New, "new file is deleted", "new files are deleted"),
+                say(Goes::Deleted, "deleted file comes back", "deleted files come back"),
+                say(Goes::Renamed, "file gets its old name back", "files get their old names back"),
             ];
             let goes = goes.into_iter().flatten().collect::<Vec<_>>().join(", ");
             let title = format!("Discard {}?", files(rows.len()));
@@ -115,11 +124,13 @@ fn question(rows: &[Entry], stay: &[Entry], agent: bool) -> (String, String) {
     (title, body.into_iter().flatten().collect::<Vec<_>>().join(" "))
 }
 
-/// What the message with Undo says.
+/// What is said of it once it is done.
 fn done_title(rows: &[Entry], done: &Discarded) -> String {
     let mut gone = rows.iter().filter(|row| !done.left.iter().any(|left| left.path == row.path));
     match (gone.next(), gone.count()) {
-        (Some(one), 0) if one.tree == 'M' => format!("Discarded changes in {}", name(&one.path)),
+        (Some(one), 0) if Goes::of(one) == Goes::Changed => {
+            format!("Discarded changes in {}", name(&one.path))
+        }
         (Some(one), 0) => format!("Discarded {}", name(&one.path)),
         (_, more) => format!("Discarded {}", files(more + 1)),
     }
@@ -171,7 +182,7 @@ impl GitPanel {
         ask.body = Some(body.into());
         if rows.len() > 1 {
             let rows = rows.clone();
-            ask.content = Some(cx.new(|_| Goes { rows, list: Default::default() }).into());
+            ask.content = Some(cx.new(|_| Files { rows, list: Default::default() }).into());
         }
         let this = cx.weak_entity();
         open_dialog(window, cx, ask, move |yes, window, cx| {
@@ -199,18 +210,27 @@ impl GitPanel {
                 Ok(done) => done,
                 Err(why) => return this.failed("Discard", why, here, window, cx),
             };
-            let (panel, id) = (cx.weak_entity(), done.id.clone());
+            let (title, left) = (done_title(&rows, &done), say_left(&done.left));
             let first = rows.first().map(|row| row.path.clone()).unwrap_or_default();
-            let undo = Message::news(done_title(&rows, &done), "Kept for 7 days").action(
-                "Undo",
-                move |_, window, cx| {
-                    let undo = Later::Undo { id: id.clone(), first: first.clone() };
-                    let _ = panel.update(cx, |this, cx| this.start(back.clone(), undo, window, cx));
-                },
-            );
-            say(window, cx, undo);
-            if let Some(why) = say_left(&done.left) {
-                this.failed("Discard", why, here, window, cx);
+            let undo = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let undo = Later::Undo { id: done.id.clone(), first: first.clone() };
+                this.start(back.clone(), undo, window, cx)
+            };
+            match (here && this.in_panel, left) {
+                (true, None) => this.say_done(title, Some(Offer::new("Undo", undo)), cx),
+                (true, Some(why)) => {
+                    this.say_trouble(format!("{title}. {why}"), cx);
+                    this.offer(Offer::new("Undo", undo), cx)
+                }
+                (false, left) => {
+                    let panel = cx.weak_entity();
+                    let line = left.unwrap_or_else(|| "Kept for 7 days".into());
+                    let message =
+                        Message::news(title, line).action("Undo", move |_, window, cx| {
+                            let _ = panel.update(cx, |this, cx| undo(this, window, cx));
+                        });
+                    say(window, cx, message)
+                }
             }
         });
     }
@@ -232,12 +252,19 @@ impl GitPanel {
                 Err(why) => return this.failed("Undo", why, here, window, cx),
             };
             match undone_line(&first, &undone) {
-                Ok(line) => flash(window, cx, line),
+                Ok(line) => this.worked("Undo", line, here, window, cx),
                 Err((title, line)) => {
-                    let folder = undone.folder;
-                    let show = Message::failed(title, line)
-                        .action("Show folder", move |_, _, cx| cx.open_with_system(&folder));
-                    say(window, cx, show);
+                    let (folder, show) = (undone.folder, "Show folder");
+                    if here && this.in_panel {
+                        this.say_trouble(format!("{title}. {line}"), cx);
+                        let open = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                            cx.open_with_system(&folder)
+                        };
+                        return this.offer(Offer::new(show, open), cx);
+                    }
+                    let message = Message::failed(title, line)
+                        .action(show, move |_, _, cx| cx.open_with_system(&folder));
+                    say(window, cx, message);
                 }
             }
         });
@@ -245,7 +272,7 @@ impl GitPanel {
 
     /// "Discarded files": what can still be brought back here, the last one first. None on a server,
     /// where nothing can be discarded.
-    pub(super) fn discarded_menu(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
+    pub(super) fn discarded_menu(&self, cx: &Context<Self>) -> Option<MenuItem> {
         let at = self.open()?.at.clone();
         if at.disk != Disk::Here {
             return None;
@@ -288,12 +315,12 @@ fn or_none(rows: Vec<MenuItem>) -> Vec<MenuItem> {
 }
 
 /// The files the question is about.
-struct Goes {
+struct Files {
     rows: Vec<Entry>,
     list: UniformListScrollHandle,
 }
 
-impl Render for Goes {
+impl Render for Files {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = cx.processor(|this, range: Range<usize>, _, cx| {
             let t = *chrome(cx);
@@ -307,7 +334,7 @@ impl Render for Goes {
                     .gap(px(tokens::SPACE_SM))
                     .h(px(ROW))
                     .w_full()
-                    .child(letter_mark(mark, entry, Group::Changes, &t))
+                    .child(letter_mark(mark, entry, &t))
                     .child(path.flex_1().text_ellipsis_start())
                     .into_any_element()
             };
@@ -341,15 +368,14 @@ mod tests {
     fn the_question_says_what_goes() {
         let one = |record: &str| question(&entries(&[record]), &[], false);
         let said = |title: &str, body: &str| (title.to_owned(), body.to_owned());
-        let changes = "You can bring your changes back for 7 days.";
-        let committed = format!("The file goes back to the last commit. {changes}");
-        assert_eq!(
-            one(&changed(".M", "src/app.rs")),
-            said("Discard changes in app.rs?", &committed)
-        );
-        let staged = format!("The file goes back to what is staged. {changes}");
-        assert_eq!(one(&changed("MM", "src/app.rs")), said("Discard changes in app.rs?", &staged));
-        assert_eq!(one("? a.md"), said("Discard the new file a.md?", WHOLE));
+        // Staged or not: all of it goes.
+        for xy in [".M", "M.", "MM"] {
+            let title = "Discard changes in app.rs?";
+            assert_eq!(one(&changed(xy, "src/app.rs")), said(title, BACK), "{xy}");
+        }
+        for new in ["? a.md", &changed("A.", "a.md"), &changed("AD", "a.md")] {
+            assert_eq!(one(new), said("Discard the new file a.md?", WHOLE), "{new}");
+        }
         assert_eq!(one(&changed(".D", "b.rs")), said("Discard the deletion of b.rs?", GONE));
 
         let many = [&*changed(".M", "a"), &changed("MM", "b"), &changed(".D", "c"), "? d", "? e"];
@@ -357,7 +383,7 @@ mod tests {
         assert_eq!(title, "Discard 5 files?");
         assert_eq!(
             body,
-            "2 changed files go back to what is staged or committed, 2 new files are deleted, \
+            "2 changed files go back to the last commit, 2 new files are deleted, \
              1 deleted file comes back. You can bring them back for 7 days. kit/ stays as it is. \
              An agent is working here."
         );

@@ -21,7 +21,7 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::names;
 use trunkr_core::shell::find_in_path;
 use trunkr_process::{Io, Launch, spawn};
-use trunkr_pulse::accounts::{SystemHomes, Usage};
+use trunkr_pulse::accounts::{SystemHomes, Usage, Vars};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex;
 use trunkr_pulse::codex::plan::{self, Answer, Used};
@@ -342,6 +342,29 @@ pub fn ask_codex(accounts: Vec<(String, PathBuf)>, cx: &mut App) {
     }
 }
 
+/// The environment of an agent's program that runs in no pane, before its account's.
+fn alone() -> Vars {
+    let mut env = home_env();
+    // Never the way into the Trunkr this app was started from.
+    let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
+    env.extend(ways_in.map(|key| (key.to_owned(), None)));
+    // From npm it is a script that looks for `node` there.
+    env.push(("PATH".to_owned(), Some(whole_path())));
+    env
+}
+
+/// The Claude Code installed here, to run in no pane, and its environment with `account`'s
+/// ([`crate::launch::Launcher::account_vars`]). `None`: there is none.
+pub fn claude_alone(account: Vars) -> Option<(PathBuf, Vars)> {
+    // The one on this PC is the user's, and a test starts nothing of theirs.
+    if cfg!(test) {
+        return None;
+    }
+    let mut env = alone();
+    env.extend(account);
+    Some((on_whole_path("claude")?, env))
+}
+
 /// What the Codex installed here says that the account in `folder` has used. Blocks for up to
 /// [`CODEX_WAIT`]; what it started has ended by then.
 fn ask_codex_here(folder: &Path) -> Option<Used> {
@@ -350,12 +373,7 @@ fn ask_codex_here(folder: &Path) -> Option<Used> {
         return None;
     }
     let program = on_whole_path("codex")?;
-    let mut env = home_env();
-    // Never the way into the Trunkr this app was started from.
-    let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
-    env.extend(ways_in.map(|key| (key.to_owned(), None)));
-    // From npm it is a script that looks for `node` there.
-    env.push(("PATH".to_owned(), Some(whole_path())));
+    let mut env = alone();
     env.push((codex::HOME_VAR.to_owned(), Some(folder.to_string_lossy().into_owned())));
     let launch = Launch { program, args: plan::ARGS.map(str::to_owned).to_vec() };
     let codex = match spawn(&launch, folder, &env) {

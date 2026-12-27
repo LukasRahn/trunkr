@@ -26,6 +26,7 @@ use trunkr_git::run::run_git;
 use trunkr_git::service::{Disk, Git, NoRoot, PaneRoot, RepoAt, Trust};
 use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
+use trunkr_pulse::accounts::Vars;
 use trunkr_ui::{CheckText, MenuItem, agree, agree_later, flash_refused};
 
 use super::Workspace;
@@ -561,6 +562,12 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Claude Code of this PC with the account a new agent here would have, for a text it writes.
+    /// `None`: there is none.
+    pub(crate) fn claude_alone(&self) -> Result<Option<(PathBuf, Vars)>, String> {
+        Ok(crate::agents::claude_alone(self.launcher.account_vars("claude")?))
+    }
+
     fn project_on(&self, folder: &str) -> Option<&Project> {
         self.projects.built.iter().find(|p| same_path(&p.folder, folder, cfg!(windows)))
     }
@@ -870,6 +877,7 @@ mod tests {
     use trunkr_git::trust::ServerTrust;
     use trunkr_pulse::Status;
 
+    use crate::git_panel::use_writer;
     use crate::servers::Link;
     use crate::workspace::side_panel::SideContext;
 
@@ -910,7 +918,7 @@ mod tests {
         format!("{CLEAN}{records}")
     }
 
-    /// A git for repositories on real folders. What is added is staged and what is committed gone.
+    /// A git for repositories on real folders.
     fn pretend(repositories: &[(&String, String)], cx: &mut TestAppContext) -> Arc<Mutex<Pretend>> {
         let status =
             repositories.iter().map(|(root, status)| (root.replace('\\', "/"), status.clone()));
@@ -918,12 +926,12 @@ mod tests {
         let known = all.clone();
         let run = move |call: &Call| {
             let mut known = known.lock().unwrap();
-            let verb = ["worktree", "rev-parse", "status", "add", "commit", "diff"];
+            let verb = ["worktree", "rev-parse", "status", "diff"];
             let verb = verb.into_iter().find(|verb| call.args.contains(verb)).unwrap_or("");
             let said = call.stdin.map(String::from_utf8_lossy).unwrap_or_default().into_owned();
             known.calls.push(format!("{verb} {said}").replace('\0', " ").trim().to_owned());
             let cwd = call.cwd.replace('\\', "/");
-            let Some(status) = known.status.get_mut(&cwd) else {
+            let Some(status) = known.status.get(&cwd) else {
                 return Ok(Output { code: 128, ..Output::default() });
             };
             let stdout = match verb {
@@ -935,14 +943,6 @@ mod tests {
                     format!("worktree {cwd}\0HEAD a1\0branch refs/heads/main\0\0")
                 }
                 "status" => status.clone(),
-                "add" => {
-                    *status = status.replace("1 .M", "1 M.");
-                    String::new()
-                }
-                "commit" => {
-                    *status = CLEAN.replace("a1", "b2");
-                    String::new()
-                }
                 _ => String::new(),
             };
             Ok::<_, Failed>(Output { stdout, ..Output::default() })
@@ -971,6 +971,51 @@ mod tests {
         draw(cx);
         cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
     }
+
+    fn panel<T>(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        read: impl FnOnce(&crate::git_panel::GitPanel, &App) -> T,
+    ) -> T {
+        draw(cx);
+        cx.update(|_, cx| read(view.read(cx).git_panel.as_ref().unwrap().read(cx), cx))
+    }
+
+    /// What the one button says, or the line in its place.
+    fn button(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+        panel(view, cx, |panel, cx| panel.button(cx)).expect("no checkout shows")
+    }
+
+    /// What was done or went wrong, as it is said under the button.
+    fn said(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        let said = panel(view, cx, |panel, _| panel.said());
+        let shows = |selector| cx.debug_bounds(selector).is_some();
+        assert_eq!(said.is_some(), ["git-said", "git-problem"].into_iter().any(shows));
+        said
+    }
+
+    fn message(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+        panel(view, cx, |panel, cx| panel.message_says(cx))
+    }
+
+    fn to_push(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        panel(view, cx, |panel, _| panel.to_push())
+    }
+
+    /// The left button, down and up, as the `count`-th press in a row.
+    fn press(
+        position: gpui::Point<gpui::Pixels>,
+        count: usize,
+    ) -> (gpui::MouseDownEvent, gpui::MouseUpEvent) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        let (click_count, first_mouse) = (count, false);
+        (
+            gpui::MouseDownEvent { button, position, modifiers, click_count, first_mouse },
+            gpui::MouseUpEvent { button, position, modifiers, click_count },
+        )
+    }
+
+    const ENTER: &str = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
 
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
         let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
@@ -1020,7 +1065,7 @@ mod tests {
         let (view, cx) = tabs_in(&[shop], cx);
         change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
         change(&view, cx, |ws, window, cx| ws.git_fetch(&GitFetch, window, cx));
-        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        assert_eq!(says(&view, cx), ["Files", "src/app.rs"]);
         cx.update(|_, cx| assert!(view.read(cx).page.is_none(), "Home covers the panel"));
     }
 
@@ -1043,7 +1088,7 @@ mod tests {
         let [shop, docs, plain] = &folders(&dir, ["shop", "docs", "plain"]);
         pretend(&[(shop, with("? new.rs\0")), (docs, with(CHANGED))], cx);
         let (view, cx) = tabs_in(&[shop, docs, plain], cx);
-        assert_eq!(says(&view, cx), ["Changes 1", "new.rs"]);
+        assert_eq!(says(&view, cx), ["Files", "new.rs"]);
         // Both are told before git answered for the first.
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
@@ -1056,7 +1101,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        assert_eq!(says(&view, cx), ["Files", "src/app.rs"]);
         change(&view, cx, |ws, window, cx| ws.select_tab_of(3, window, cx));
         assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
     }
@@ -1075,7 +1120,7 @@ mod tests {
         click("button:git-trust", cx);
         assert_eq!(says(&view, cx), ["Git is off here"], "only a question so far");
         cx.simulate_keystrokes("enter");
-        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        assert_eq!(says(&view, cx), ["Files", "src/app.rs"]);
         // And back.
         let at = |view: &Entity<Workspace>, cx: &App| {
             view.read(cx).git_panel.as_ref().unwrap().read(cx).checkout().unwrap().clone()
@@ -1138,7 +1183,7 @@ mod tests {
         assert!(calls.lock().unwrap().iter().all(|call| call.contains("rev-parse")), "{calls:?}");
         click("button:git-trust", cx);
         cx.simulate_keystrokes("enter");
-        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        assert_eq!(says(&view, cx), ["Files", "src/app.rs"]);
         // Nothing on this disk says that a ref there moved: its git is asked with every read.
         click("git-part-history", cx);
         let looks = || {
@@ -1150,48 +1195,287 @@ mod tests {
         assert_eq!(looks(), before + 1);
         click("git-part-changes", cx);
         let at = Link::Retry { at: std::time::Instant::now() };
-        let rows = ["Reconnecting to build-box\u{2026}", "Changes 1", "src/app.rs"];
+        let rows = ["Reconnecting to build-box\u{2026}", "Files", "src/app.rs"];
         assert_eq!(link(at, None, cx), rows);
         assert_eq!(link(Link::Held, None, cx), ["Not connected to build-box"]);
     }
 
-    /// A row's + stages it, Ctrl+Enter commits what is staged with the message, and then the
-    /// keyboard is back in the pane.
+    /// Every file comes ticked. A press on a tick takes one out, with Shift all up to it, Space does
+    /// it for the row the keys are at and the heading's for all. Ctrl+Enter commits what is ticked and
+    /// nothing else, and with nothing left the keyboard is back in the pane.
     #[gpui::test]
-    fn a_file_is_staged_and_committed(cx: &mut TestAppContext) {
+    fn a_commit_takes_what_is_ticked(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let [shop] = &folders(&dir, ["shop"]);
-        let git = pretend(&[(shop, with(CHANGED))], cx);
+        real_repository(shop, &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")], cx);
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            std::fs::write(PathBuf::from(shop).join(name), "mine\n").unwrap();
+        }
         let (view, cx) = tabs_in(&[shop], cx);
-        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
-        std::fs::create_dir(PathBuf::from(shop).join("src")).unwrap();
-        std::fs::write(PathBuf::from(shop).join("src/app.rs"), "x").unwrap();
-        // Its button shows under the mouse.
-        assert!(cx.debug_bounds("git-step-Changes-src/app.rs").is_none());
-        let row = cx.debug_bounds("git-row-Changes-src/app.rs").expect("no row");
-        cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt", "c.txt", "d.txt"]);
+        assert_eq!(button(&view, cx), "Commit 4 files");
+        click("git-tick-b.txt", cx);
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt out", "c.txt", "d.txt"]);
+        let last = cx.debug_bounds("git-tick-d.txt").unwrap().center();
+        cx.simulate_click(last, Modifiers::shift());
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt out", "c.txt out", "d.txt out"]);
+        assert_eq!(button(&view, cx), "Commit 1 file");
+        assert_eq!(diff(&view, cx), None, "a tick is not the row");
+        change(&view, cx, |ws, window, cx| {
+            let list = ws.git_panel.as_ref().unwrap().read(cx).focus();
+            window.focus(&list, cx);
+        });
         draw(cx);
-        click("git-step-Changes-src/app.rs", cx);
-        assert_eq!(says(&view, cx), ["Staged 1", "src/app.rs"]);
-        // Without a message nothing happens.
-        change(&view, cx, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
-        draw(cx);
-        let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
-        cx.simulate_keystrokes(enter);
-        assert_eq!(says(&view, cx), ["Staged 1", "src/app.rs"]);
+        cx.simulate_keystrokes("down down space");
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt out", "c.txt", "d.txt out"]);
+        assert_eq!(git(shop, &["diff", "--cached", "--name-only"]), "", "nothing is staged yet");
+
+        // Without a message nothing happens but that the keyboard is in its field.
+        cx.simulate_keystrokes(ENTER);
+        assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Write a message first");
         cx.simulate_input("Fix the login");
-        cx.simulate_keystrokes(enter);
-        cx.run_until_parked();
+        cx.simulate_keystrokes(ENTER);
+        draw(cx);
+        let last = || git(shop, &["log", "-1", "--name-only", "--format=%s"]);
+        assert_eq!(last(), "Fix the login\n\na.txt\nc.txt");
+        assert_eq!(said(&view, cx).as_deref(), Some("Committed 2 files"));
+        // What was left out stays out, until it is taken in.
+        assert_eq!(says(&view, cx), ["Files", "b.txt out", "d.txt out"]);
+        assert_eq!(button(&view, cx), "No file is ticked");
+        click("git-tick-all", cx);
+        assert_eq!(says(&view, cx), ["Files", "b.txt", "d.txt"]);
+        cx.simulate_input("The rest");
+        cx.simulate_keystrokes(ENTER);
+        draw(cx);
+        assert_eq!(last(), "The rest\n\nb.txt\nd.txt");
         assert_eq!(says(&view, cx), Vec::<String>::new());
-        let calls = git.lock().unwrap().calls.clone();
-        let wrote = |call: &&String| call.starts_with("add") || call.starts_with("commit");
-        let wrote: Vec<&String> = calls.iter().filter(wrote).collect();
-        assert_eq!(wrote, ["add src/app.rs", "commit Fix the login"]);
         assert!(cx.debug_bounds("git-message").is_none(), "there is nothing left to commit");
         cx.update(|window, cx| {
             let ws = view.read(cx);
             assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));
         });
+    }
+
+    /// The arrow has the other ways, and the one that was picked is the button's from then on. What is
+    /// committed and not pushed stands under the files, and its Undo brings the changes and the
+    /// message back.
+    #[gpui::test]
+    fn the_button_does_what_was_picked_last(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, _] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        let first = head(shop);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        assert_eq!(button(&view, cx), "Commit 1 and push");
+        click("git-message", cx);
+        cx.simulate_input("Mine");
+        // Commit, Commit and push, with a pull request (not at GitHub), a line, Change last commit.
+        click("git-ways", cx);
+        click("menu-row-0", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Committed 1 file"));
+        assert_eq!(git(far, &["rev-parse", "main"]), first, "it was pushed");
+        assert_eq!(
+            (button(&view, cx).as_str(), to_push(&view, cx)),
+            ("Push 1", vec!["Mine".into()])
+        );
+
+        click("git-undo-commit", cx);
+        assert_eq!(head(shop), first);
+        assert_eq!(says(&view, cx), ["Files", "a.txt"]);
+        assert_eq!(message(&view, cx), "Mine");
+        assert_eq!(to_push(&view, cx), Vec::<String>::new());
+        assert_eq!(button(&view, cx), "Commit 1 file");
+        click("git-ways", cx);
+        click("menu-row-1", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Pushed 1 commit to main"));
+        assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
+        assert_eq!(git(far, &["log", "-1", "--format=%s", "main"]), "Mine");
+        assert_eq!(button(&view, cx), "Everything is pushed");
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "c\n").unwrap();
+        look_again(&view, cx);
+        assert_eq!(button(&view, cx), "Commit 1 and push");
+    }
+
+    /// Somebody else pushed meanwhile, and nobody here knew: the push says so and offers to take that
+    /// in first.
+    #[gpui::test]
+    fn a_push_that_is_refused_offers_to_pull_first(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, other] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        git(other, &["pull", "-q", "origin", "main"]);
+        commit(other, "b.txt", "b\n", "Theirs");
+        git(other, &["push", "-q", "origin", "HEAD:main"]);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "mine\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-message", cx);
+        cx.simulate_input("Mine");
+        cx.simulate_keystrokes(ENTER);
+        draw(cx);
+        let why = "Committed 1 file. Not pushed: origin/main has new commits";
+        assert_eq!(said(&view, cx).as_deref(), Some(why));
+        assert_eq!(message(&view, cx), "", "its commit is made");
+        click("button:git-offer", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Pulled 1, pushed 2 to main"));
+        assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
+        assert_eq!(git(shop, &["log", "-1", "--format=%s", "HEAD^2"]), "Theirs");
+    }
+
+    /// The tab asks the remote by itself when it comes into view: what is new there is the button's
+    /// next step, and nothing is said of it, nor when there is no answer.
+    #[gpui::test]
+    fn the_tab_looks_for_news_by_itself(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, other] = all;
+        git(shop, &["push", "-q", "-u", "origin", "main"]);
+        git(other, &["pull", "-q", "origin", "main"]);
+        commit(other, "b.txt", "b\n", "Theirs");
+        git(other, &["push", "-q", "origin", "HEAD:main"]);
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        assert_eq!(button(&view, cx), "Everything is pushed");
+        cx.update(|window, _| window.activate_window());
+        cx.executor().advance_clock(Duration::from_secs(3));
+        assert_eq!((button(&view, cx).as_str(), said(&view, cx)), ("Pull 1", None));
+        assert!(!PathBuf::from(shop).join(".git/FETCH_HEAD").exists(), "an agent's own is lost");
+        // No answer.
+        std::fs::rename(far, dir.path().join("gone")).unwrap();
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "files".into() }, window, cx)
+        });
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+        });
+        cx.executor().advance_clock(Duration::from_secs(3));
+        assert_eq!((button(&view, cx).as_str(), said(&view, cx)), ("Pull 1", None));
+    }
+
+    /// "Write" puts a message for the ticked files into the field, and undo what stood there. A second
+    /// press ends it.
+    #[gpui::test]
+    fn claude_writes_the_message(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n"), ("b.txt", "b\n")], cx);
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(PathBuf::from(shop).join(name), "mine\n").unwrap();
+        }
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        assert!(cx.debug_bounds("git-write").is_none(), "there is no Claude Code here");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let briefs = asked.clone();
+        cx.update(|_, cx| {
+            let write = move |brief: &trunkr_git::brief::Brief, _: &_| {
+                briefs.lock().unwrap().push(brief.clone());
+                match briefs.lock().unwrap().len() {
+                    1 => Ok("Take mine".to_owned()),
+                    _ => Err("Claude is not signed in".to_owned()),
+                }
+            };
+            use_writer(write, cx);
+        });
+        click("git-tick-b.txt", cx);
+        click("git-message", cx);
+        cx.simulate_input("so far");
+        draw(cx);
+        // Pressed twice before it began.
+        let write = cx.debug_bounds("git-write").expect("no Write").center();
+        cx.update(|window, cx| {
+            for _ in 0..2 {
+                let (down, up) = press(write, 1);
+                window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+            }
+        });
+        draw(cx);
+        assert_eq!(message(&view, cx), "so far");
+        assert!(asked.lock().unwrap().is_empty() && said(&view, cx).is_none());
+
+        click("git-write", cx);
+        assert_eq!(message(&view, cx), "Take mine");
+        let text = asked.lock().unwrap()[0].changes.clone();
+        assert!(text.contains("a.txt") && !text.contains("b.txt"), "{text}");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+        assert_eq!(message(&view, cx), "so far");
+        click("git-write", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Claude is not signed in"));
+        assert_eq!(message(&view, cx), "so far");
+        assert_eq!(git(shop, &["status", "--porcelain"]), "M a.txt\n M b.txt", "it was staged");
+    }
+
+    /// "Change last commit" puts its message into the field and the ticked files into it; the × at the
+    /// button leaves it as it is.
+    #[gpui::test]
+    fn the_last_commit_is_changed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        for change in [false, true] {
+            // Commit, two that have no remote, a line, and this.
+            click("git-ways", cx);
+            click("menu-row-4", cx);
+            assert_eq!(message(&view, cx), "first");
+            assert_eq!(button(&view, cx), "Add 1 file to last commit");
+            if change {
+                cx.simulate_keystrokes(ENTER);
+            } else {
+                click("git-amend-cancel", cx);
+                assert_eq!(
+                    (message(&view, cx).as_str(), &*button(&view, cx)),
+                    ("", "Commit 1 file")
+                );
+            }
+        }
+        assert_eq!(said(&view, cx).as_deref(), Some("Changed the last commit"));
+        assert_eq!(git(shop, &["log", "--format=%s"]), "first");
+        assert_eq!(git(shop, &["show", "HEAD:a.txt"]), "b");
+        assert_eq!(says(&view, cx), Vec::<String>::new());
+    }
+
+    /// A new file's menu has git ignore it or all of its kind, and a double click opens a file.
+    #[gpui::test]
+    fn a_file_is_ignored_and_opened(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        std::fs::write(PathBuf::from(shop).join("run.log"), "x\n").unwrap();
+        std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+        // Staged by an agent, or by a commit that was taken back.
+        git(shop, &["add", "run.log"]);
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Files", "a.txt out", "run.log"]);
+        let row = cx.debug_bounds("git-row-run.log").unwrap().center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        draw(cx);
+        // Open diff, Open file, a line, Ignore this file, Ignore *.log.
+        click("menu-row-4", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Added *.log to .gitignore"));
+        assert_eq!(says(&view, cx), ["Files", ".gitignore", "a.txt"]);
+        let row = cx.debug_bounds("git-row-a.txt").unwrap().center();
+        for time in [1, 2] {
+            let (down, up) = press(row, time);
+            cx.simulate_event(down);
+            cx.simulate_event(up);
+        }
+        draw(cx);
+        let open = cx.update(|_, cx| {
+            let doc = view.read(cx).files.as_ref()?.read(cx).doc_for_test();
+            doc.read(cx).path().map(str::to_owned)
+        });
+        assert_eq!(open.as_deref(), Some("a.txt"));
     }
 
     /// What git says in `folder`.
@@ -1258,8 +1542,8 @@ mod tests {
         std::fs::write(file("b.txt"), "b\nc\n").unwrap();
         std::fs::write(file("new.txt"), "n\n").unwrap();
         let (view, cx) = tabs_in(&[shop], cx);
-        assert_eq!(says(&view, cx), ["Changes 3", "a.txt", "b.txt", "new.txt"]);
-        click("git-row-Changes-a.txt", cx);
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt", "new.txt"]);
+        click("git-row-a.txt", cx);
         let shown = |rows: &[&str]| Some(rows.iter().map(|row| (*row).to_owned()).collect());
         assert_eq!(diff(&view, cx), shown(&["@Line 1", " one", "-two", "+2"]));
         let front = |cx: &mut VisualTestContext| {
@@ -1269,7 +1553,7 @@ mod tests {
             })
         };
         let said = |title: &str, tip: &str| Some((title.to_owned(), tip.to_owned(), true));
-        assert_eq!(front(cx), said("a.txt", "a.txt \u{b7} Unstaged"));
+        assert_eq!(front(cx), said("a.txt", "a.txt \u{b7} Changed"));
         // On through the list, where it ends too.
         cx.simulate_keystrokes("alt-right");
         assert_eq!(diff(&view, cx), shown(&["@Line 1", " b", "+c"]));
@@ -1277,7 +1561,7 @@ mod tests {
         assert_eq!(diff(&view, cx), shown(&["+n"]));
         assert_eq!(front(cx), said("new.txt", "new.txt \u{b7} New"));
         cx.simulate_keystrokes("alt-left");
-        assert_eq!(front(cx), said("b.txt", "b.txt \u{b7} Unstaged"));
+        assert_eq!(front(cx), said("b.txt", "b.txt \u{b7} Changed"));
         // An agent goes on writing.
         std::fs::write(file("b.txt"), "b\nc\nd\n").unwrap();
         look_again(&view, cx);
@@ -1309,7 +1593,7 @@ mod tests {
         real_repository(shop, &[("a.txt", "one\n\ttwo\n")], cx);
         std::fs::write(PathBuf::from(shop).join("a.txt"), "one\n\t2 and 3\n").unwrap();
         let (_view, cx) = tabs_in(&[shop], cx);
-        click("git-row-Changes-a.txt", cx);
+        click("git-row-a.txt", cx);
         // The rows are the heading, "one", the line taken away and the new one.
         let right_of = |row: &'static str, cx: &mut VisualTestContext| {
             let gutter = cx.debug_bounds(row).unwrap_or_else(|| panic!("no {row}"));
@@ -1450,7 +1734,7 @@ mod tests {
         click("menu-row-1", cx);
         assert_eq!(rows(cx), ["Changes 1", "[main] first"]);
         click("git-history-changes", cx);
-        assert!(cx.debug_bounds("git-row-Changes-a.txt").is_some());
+        assert!(cx.debug_bounds("git-row-a.txt").is_some());
         // Committed here: the changes are gone from above it.
         git(shop, &["commit", "-qam", "Mine"]);
         look_again(&view, cx);
@@ -1490,7 +1774,7 @@ mod tests {
         real_repository(shop, &[("a.txt", "a\n")], cx);
         std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
         let (view, cx) = tabs_in(&[shop], cx);
-        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        assert_eq!(says(&view, cx), ["Files", "a.txt"]);
         let commit_by_key = |message: &str, cx: &mut VisualTestContext| {
             change(&view, cx, |ws, window, cx| {
                 let list = ws.git_panel.as_ref().unwrap().read(cx).focus();
@@ -1569,19 +1853,19 @@ mod tests {
         cx.update(|cx| use_git(Git::new(with_global(&theirs), store), cx));
         std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
         let (view, cx) = tabs_in(&[shop, plain], cx);
-        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        assert_eq!(says(&view, cx), ["Files", "a.txt"]);
         click("git-message", cx);
         cx.simulate_input("Fix the cart");
         draw(cx);
         let commits = |cx: &mut VisualTestContext| {
-            click("button:git-commit", cx);
+            click("git-next", cx);
             assert_eq!(question(cx).as_deref(), Some("Who commits?"));
         };
         commits(cx);
         cx.simulate_keystrokes("escape");
         draw(cx);
         assert_eq!(question(cx), None);
-        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"], "something is staged");
+        assert_eq!(says(&view, cx), ["Files", "a.txt"], "something is staged");
 
         commits(cx);
         cx.simulate_input("Ada L");
@@ -1590,7 +1874,7 @@ mod tests {
         assert!(question(cx).is_some(), "an email is missing");
         std::fs::write(PathBuf::from(shop).join(".env"), "KEY=1\n").unwrap();
         look_again(&view, cx);
-        assert_eq!(says(&view, cx), ["Changes 2", ".env", "a.txt"]);
+        assert_eq!(says(&view, cx), ["Files", ".env", "a.txt"]);
         change(&view, cx, |ws, window, cx| {
             ws.select_tab_of(2, window, cx);
             let context = ws.side_context(SideTab::Git);
@@ -1693,31 +1977,37 @@ mod tests {
         assert_eq!(history(&view, cx).0, ["[main] first"]);
     }
 
-    /// "Stage hunk" stages the change it stands over and leaves the others, and "Unstage hunk" takes
-    /// it back.
+    /// A button at each change leaves it out of the commit or takes it in: git's index has what goes
+    /// in, the file itself stays as it is.
     #[gpui::test]
-    fn one_change_of_a_file_is_staged(cx: &mut TestAppContext) {
+    fn one_change_of_a_file_is_left_out(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let [shop] = &folders(&dir, ["shop"]);
         let text: String = (1..=30).map(|n| format!("{n}\n")).collect();
-        real_repository(shop, &[("a.txt", &text)], cx);
+        real_repository(shop, &[("a.txt", &text), ("b.txt", "b\n")], cx);
         let edited = text.replace("\n2\n", "\ntwo\n").replace("\n29\n", "\nlast\n");
         std::fs::write(PathBuf::from(shop).join("a.txt"), &edited).unwrap();
+        std::fs::write(PathBuf::from(shop).join("b.txt"), "c\n").unwrap();
         let (view, cx) = tabs_in(&[shop], cx);
-        click("git-row-Changes-a.txt", cx);
+        draw(cx);
+        click("git-row-a.txt", cx);
         let changed = |cx: &mut VisualTestContext| {
             let rows = diff(&view, cx).unwrap().into_iter();
             rows.filter(|row| row.starts_with(['+', '-'])).collect::<Vec<_>>()
         };
         assert_eq!(changed(cx), ["-2", "+two", "-29", "+last"]);
         click("diff-hunk-1", cx);
-        assert_eq!(changed(cx), ["-2", "+two"]);
-        assert_eq!(says(&view, cx), ["Staged 1", "a.txt", "Changes 1", "a.txt"]);
-        click("git-row-Staged-a.txt", cx);
+        assert_eq!(changed(cx), ["-2", "+two"], "what goes in still");
+        // The other file is as it was: ticked, and nothing of it staged.
+        assert_eq!(says(&view, cx), ["Files", "a.txt in part", "b.txt"]);
+        assert_eq!(git(shop, &["diff", "--cached", "--name-only"]), "a.txt");
+        click("diff-side-out", cx);
         assert_eq!(changed(cx), ["-29", "+last"]);
         click("diff-hunk-0", cx);
-        assert_eq!(diff(&view, cx).unwrap(), ["No changes left"]);
-        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt"]);
+        assert_eq!(changed(cx), ["-2", "+two", "-29", "+last"], "all of it goes in again");
+        click("git-tick-a.txt", cx);
+        assert_eq!(says(&view, cx), ["Files", "a.txt out", "b.txt"]);
         assert_eq!(std::fs::read_to_string(PathBuf::from(shop).join("a.txt")).unwrap(), edited);
     }
 
@@ -1740,26 +2030,25 @@ mod tests {
         let text = |text: &str| Some(text.to_owned());
         let mine = (text("mine\n"), text("all mine\n"), None);
         let (view, cx) = tabs_in(&[shop], cx);
-        let rows = ["Changes 3", "a.txt", "gone.txt", "new.txt"];
+        let rows = ["Files", "a.txt", "gone.txt", "new.txt"];
         assert_eq!(says(&view, cx), rows);
-        click("git-discard-all-Changes", cx);
+        click("git-discard-all", cx);
         // Cancel has the keyboard.
         cx.simulate_keystrokes("enter");
         assert_eq!(all(cx), mine);
-        click("git-discard-all-Changes", cx);
+        click("git-discard-all", cx);
         cx.simulate_keystrokes("tab enter");
         assert_eq!(all(cx), (text("a\n"), None, text("g\n")));
         assert_eq!(says(&view, cx), Vec::<String>::new());
-        let message = cx.update(|_, cx| view.read(cx).messages());
-        assert_eq!(message, [("Discarded 3 files".to_owned(), "Kept for 7 days".to_owned())]);
-        click("button:message-action-1", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Discarded 3 files"));
+        click("git-offer", cx);
         assert_eq!(all(cx), mine);
         assert_eq!(says(&view, cx), rows);
         // A row's own.
-        let row = cx.debug_bounds("git-row-Changes-a.txt").expect("no row");
+        let row = cx.debug_bounds("git-row-a.txt").expect("no row");
         cx.simulate_mouse_move(row.center(), None, Modifiers::none());
         draw(cx);
-        click("git-discard-Changes-a.txt", cx);
+        click("git-discard-a.txt", cx);
         cx.simulate_keystrokes("tab enter");
         assert_eq!(all(cx), (text("a\n"), text("all mine\n"), None));
     }
@@ -1798,8 +2087,7 @@ mod tests {
         overlay(|host, cx| host.top_dialog_title(cx).map(|title| title.to_string()), cx)
     }
 
-    /// The button beside the commit's leads from a branch nobody else has to one that is in step
-    /// with the remote.
+    /// The one button leads from a branch nobody else has to one that is in step with the remote.
     #[gpui::test]
     fn a_branch_is_published_pushed_and_pulled(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1807,29 +2095,36 @@ mod tests {
         with_remote(all, cx);
         let [shop, far, other] = all;
         let (view, cx) = tabs_in(&[shop], cx);
-        draw(cx);
-        click("button:git-next", cx);
+        assert_eq!(button(&view, cx), "Publish branch");
+        click("git-next", cx);
         assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
         assert_eq!(git(shop, &["rev-parse", "--abbrev-ref", "main@{upstream}"]), "origin/main");
-        assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Published");
-        assert!(cx.debug_bounds("button:git-next").is_none(), "nothing is next");
+        assert_eq!(said(&view, cx).as_deref(), Some("Published main"));
+        assert_eq!(button(&view, cx), "Everything is pushed");
 
         commit(shop, "a.txt", "b\n", "Mine");
         look_again(&view, cx);
-        click("button:git-next", cx);
+        assert_eq!(
+            (button(&view, cx).as_str(), to_push(&view, cx)),
+            ("Push 1", vec!["Mine".into()])
+        );
+        click("git-next", cx);
         assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
+        assert_eq!(said(&view, cx).as_deref(), Some("Pushed 1 commit to main"));
 
         // Somebody else goes on. The panel learns of it by a fetch only.
         git(other, &["pull", "-q", "origin", "main"]);
         commit(other, "a.txt", "c\n", "Theirs");
         git(other, &["push", "-q", "origin", "HEAD:main"]);
         look_again(&view, cx);
-        assert!(cx.debug_bounds("button:git-next").is_none());
+        assert_eq!(button(&view, cx), "Everything is pushed");
         click("git-fetch", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("1 commit new on origin/main"));
         assert_ne!(head(shop), head(other), "a fetch changes no file");
-        click("button:git-next", cx);
+        assert_eq!(button(&view, cx), "Pull 1");
+        click("git-next", cx);
         assert_eq!(head(shop), head(other));
-        assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Pulled 1 commit");
+        assert_eq!(said(&view, cx).as_deref(), Some("Pulled 1 commit"));
         assert_eq!(says(&view, cx), Vec::<String>::new());
     }
 
@@ -1857,7 +2152,7 @@ mod tests {
         };
         let flash = |cx: &mut VisualTestContext| overlay(|host, _| host.last_flash(), cx).unwrap();
         to(1, cx);
-        // "Stash all changes", as the tab goes along with the agent.
+        // "Put aside for later", as the tab goes along with the agent.
         let stash = "menu-row-7";
         click("git-more", cx);
         to(2, cx);
@@ -1875,7 +2170,7 @@ mod tests {
         git(shop, &["checkout", "-q", "-b", "login"]);
         commit(shop, "a.txt", "b\n", "Login");
         look_again(&view, cx);
-        click("button:git-next", cx);
+        click("git-next", cx);
         git(shop, &["checkout", "-q", "-b", "other"]);
         look_again(&view, cx);
         click("menu-row-0", cx);
@@ -1883,14 +2178,15 @@ mod tests {
         assert_eq!(git(far, &["branch"]), "");
     }
 
-    /// Both sides changed the same line: a pull asks, a merge stops at the conflict, and the row's
-    /// menu and the commit button end it. Nothing else starts meanwhile.
+    /// Both sides changed the same line: a pull stops at the conflict and says so, the row's menu
+    /// resolves it, and the button makes the merge's commit and pushes it. Nothing else starts
+    /// meanwhile.
     #[gpui::test]
     fn a_pull_that_meets_other_commits_is_merged(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let all = &folders(&dir, ["shop", "far", "other"]);
         with_remote(all, cx);
-        let [shop, _, other] = all;
+        let [shop, far, other] = all;
         git(shop, &["push", "-q", "-u", "origin", "main"]);
         git(other, &["pull", "-q", "origin", "main"]);
         commit(other, "a.txt", "theirs\n", "Theirs");
@@ -1902,30 +2198,21 @@ mod tests {
             draw(cx);
         };
         pull(cx);
-        assert_eq!(question(cx).as_deref(), Some("Both sides have new commits"));
-        let came = std::time::Instant::now();
-        crate::workspace::pulse::tests::activate_window(cx);
-        // Cancel, Rebase, Merge: too soon at first, as it came by itself.
-        cx.simulate_keystrokes("tab tab enter");
-        // On a busy computer the keys themselves may take as long as it waits.
-        let slow = came.elapsed() >= trunkr_ui::GUARD;
-        let asks = question(cx).is_some();
-        assert!(asks || slow, "it took an Enter that was not meant for it");
-        if asks {
-            std::thread::sleep(trunkr_ui::GUARD);
-            cx.simulate_keystrokes("enter");
-        }
-        assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
+        assert_eq!(said(&view, cx).as_deref(), Some("Both sides changed the same lines"));
+        assert_eq!(says(&view, cx), ["Problem", "Conflicts 1", "a.txt"]);
+        assert_eq!(button(&view, cx), "Resolve the conflicts first");
         pull(cx);
         assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Finish the merge first");
-        hover("git-row-Conflicts-a.txt", cx);
-        click("button:git-resolve-Conflicts-a.txt", cx);
+        hover("git-row-a.txt", cx);
+        click("button:git-resolve-a.txt", cx);
         click("menu-row-1", cx);
         assert_eq!(std::fs::read_to_string(PathBuf::from(shop).join("a.txt")).unwrap(), "theirs\n");
-        assert_eq!(says(&view, cx), ["Staged 1", "a.txt"]);
+        assert_eq!(says(&view, cx), ["Files", "a.txt"]);
         // The message is git's.
-        click("button:git-commit", cx);
+        assert_eq!(button(&view, cx), "Commit merge and push");
+        click("git-next", cx);
         assert_eq!(git(shop, &["rev-parse", "HEAD^2"]), head(other));
+        assert_eq!(git(far, &["rev-parse", "main"]), head(shop));
         assert_eq!(says(&view, cx), Vec::<String>::new());
     }
 
@@ -1946,9 +2233,11 @@ mod tests {
         let (view, cx) = tabs_in(&[shop], cx);
         draw(cx);
         let rebase = |cx: &mut VisualTestContext| {
-            click("button:git-next", cx);
+            // Merge and push, Rebase and push.
+            assert_eq!(button(&view, cx), "Sync");
+            click("git-ways", cx);
             click("menu-row-1", cx);
-            assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
+            assert_eq!(says(&view, cx), ["Problem", "Conflicts 1", "a.txt"]);
             assert!(cx.debug_bounds("git-message").is_none(), "the commits are git's");
         };
         rebase(cx);
@@ -1959,15 +2248,15 @@ mod tests {
         assert_eq!((head(shop), says(&view, cx)), (before, Vec::new()));
         rebase(cx);
         // Marked resolved with the marks still in it: that is asked.
-        hover("git-row-Conflicts-a.txt", cx);
-        click("button:git-resolve-Conflicts-a.txt", cx);
+        hover("git-row-a.txt", cx);
+        click("button:git-resolve-a.txt", cx);
         click("menu-row-2", cx);
         assert_eq!(question(cx).as_deref(), Some("Conflict marks are still in a.txt"));
         cx.simulate_keystrokes("escape");
         assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
         // My commit's side.
-        hover("git-row-Conflicts-a.txt", cx);
-        click("button:git-resolve-Conflicts-a.txt", cx);
+        hover("git-row-a.txt", cx);
+        click("button:git-resolve-a.txt", cx);
         click("menu-row-1", cx);
         click("button:git-continue", cx);
         assert_eq!(git(shop, &["log", "--format=%s"]), "Mine\nTheirs\nfirst");
@@ -1975,7 +2264,8 @@ mod tests {
         assert_eq!(git(shop, &["status", "--porcelain"]), "");
     }
 
-    /// Commits at the remote are overwritten only after a question, whose first answer is no.
+    /// Commits at the remote that were changed here are overwritten only after a question, whose first
+    /// answer is no.
     #[gpui::test]
     fn a_push_is_forced_after_a_question(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1988,12 +2278,12 @@ mod tests {
         let before = head(shop);
         git(shop, &["commit", "-q", "--amend", "-m", "Sign in"]);
         let (view, cx) = tabs_in(&[shop], cx);
-        draw(cx);
-        // Merge, Rebase, a line, Force push. The first two change files, so an agent at work asks.
+        assert_eq!(button(&view, cx), "Push and overwrite");
+        // Merge, Rebase, Force push. The first two change files, so an agent at work asks.
         works_here(&view, shop, cx);
         let mine = head(shop);
         for row in ["menu-row-0", "menu-row-1"] {
-            click("button:git-next", cx);
+            click("git-ways", cx);
             click(row, cx);
             assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
             cx.simulate_keystrokes("escape");
@@ -2001,18 +2291,18 @@ mod tests {
             assert_eq!((question(cx), head(shop)), (None, mine.clone()));
         }
         let there = || git(far, &["rev-parse", "login"]);
-        click("button:git-next", cx);
-        click("menu-row-3", cx);
+        click("git-next", cx);
         assert_eq!(question(cx).as_deref(), Some("Overwrite origin/login?"));
         cx.simulate_keystrokes("enter");
         draw(cx);
         assert_eq!((question(cx), there()), (None, before));
-        click("button:git-next", cx);
-        click("menu-row-3", cx);
+        click("git-ways", cx);
+        click("menu-row-2", cx);
         cx.simulate_keystrokes("tab enter");
         draw(cx);
         assert_eq!(there(), head(shop));
-        assert!(cx.debug_bounds("button:git-next").is_none());
+        assert_eq!(said(&view, cx).as_deref(), Some("origin/login is as it is here now"));
+        assert_eq!(button(&view, cx), "Everything is pushed");
     }
 
     /// The list makes a branch of a new name, switches to the one that is clicked, and gives the
@@ -2069,8 +2359,8 @@ mod tests {
         real_repository(shop, &[("a.txt", "a\n")], cx);
         std::fs::write(PathBuf::from(shop).join("a.txt"), "a\nb\n").unwrap();
         let (view, cx) = tabs_in(&[shop], cx);
-        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
-        click("git-row-Changes-a.txt", cx);
+        assert_eq!(says(&view, cx), ["Files", "a.txt"]);
+        click("git-row-a.txt", cx);
         let in_front = |cx: &mut VisualTestContext| {
             draw(cx);
             cx.update(|_, cx| view.read(cx).side.front().is_some())
@@ -2162,9 +2452,9 @@ mod tests {
         std::fs::write(PathBuf::from(shop).join("a.txt"), "mine\n").unwrap();
         std::fs::write(PathBuf::from(shop).join("new.txt"), "new\n").unwrap();
         let (view, cx) = tabs_in(&[shop], cx);
-        let changed = ["Changes 2", "a.txt", "new.txt"];
+        let changed = ["Files", "a.txt", "new.txt"];
         assert_eq!(says(&view, cx), changed);
-        // Amend, a line, Stash all, Stashes.
+        // Change last commit, a line, Put aside, Bring back.
         let stash = |cx: &mut VisualTestContext| {
             click("git-more", cx);
             click("menu-row-2", cx);
@@ -2177,16 +2467,21 @@ mod tests {
             draw(cx);
         };
         stash(cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Put aside for later"));
+        click("git-offer", cx);
+        assert_eq!(said(&view, cx).as_deref(), Some("Brought back"));
+        assert_eq!(says(&view, cx), changed);
+        stash(cx);
         stashes(cx);
-        click("submenu-row-1", cx);
+        click("submenu-row-0", cx);
         assert_eq!(says(&view, cx), changed);
         assert_eq!(git(shop, &["stash", "list"]), "");
         stash(cx);
         stashes(cx);
-        hover("submenu-row-1", cx);
-        click("submenu-remove-1", cx);
+        hover("submenu-row-0", cx);
+        click("submenu-remove-0", cx);
         assert_eq!(git(shop, &["stash", "list"]), "");
-        click("button:message-action-1", cx);
+        click("git-offer", cx);
         let listed = "stash@{0}: On main: a.txt and 1 more";
         assert_eq!(git(shop, &["stash", "list"]), listed);
         works_here(&view, shop, cx);
@@ -2198,11 +2493,11 @@ mod tests {
             }
         };
         stashes(cx);
-        click("submenu-row-1", cx);
+        click("submenu-row-0", cx);
         asked("", cx);
         assert_eq!((says(&view, cx), git(shop, &["stash", "list"])), (Vec::new(), listed.into()));
         stashes(cx);
-        click("submenu-row-1", cx);
+        click("submenu-row-0", cx);
         asked("button:dialog-choice-1", cx);
         assert_eq!(says(&view, cx), changed);
         click("git-more", cx);
@@ -2247,7 +2542,6 @@ mod tests {
     /// listed over all files, and goes to the agent of the checkout.
     #[gpui::test]
     fn a_note_on_lines_reaches_the_agent(cx: &mut TestAppContext) {
-        let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
         let dir = tempfile::tempdir().unwrap();
         let [shop] = &folders(&dir, ["shop"]);
         real_repository(shop, &[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "b\n")], cx);
@@ -2258,8 +2552,8 @@ mod tests {
         write("b.txt", "b\nc\n");
         let (view, cx) = tabs_in(&[shop], cx);
         wait_until_ended(&view, cx);
-        assert_eq!(says(&view, cx), ["Changes 2", "a.txt", "b.txt"]);
-        click("git-row-Changes-a.txt", cx);
+        assert_eq!(says(&view, cx), ["Files", "a.txt", "b.txt"]);
+        click("git-row-a.txt", cx);
         let rows = ["@Line 1", " one", "-two", "-three", "+2", "+3"].map(str::to_owned);
         assert_eq!(diff(&view, cx), Some(rows.to_vec()));
         assert!(cx.debug_bounds("button:notes-list").is_none(), "there are none yet");
@@ -2283,7 +2577,7 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         draw(cx);
         cx.simulate_input("Say it in words");
-        cx.simulate_keystrokes(enter);
+        cx.simulate_keystrokes(ENTER);
         draw(cx);
         assert!(cx.debug_bounds("diff-card").is_none());
         assert!(cx.debug_bounds("diff-dot-5").is_some());
@@ -2332,7 +2626,7 @@ mod tests {
         let (view, cx) = tabs_in(&[shop], cx);
         wait_until_ended(&view, cx);
         draw(cx);
-        click("git-row-Changes-a.txt", cx);
+        click("git-row-a.txt", cx);
         click("diff-gutter-1", cx);
         let text = "Why? ".repeat(500) + "End";
         cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())));
@@ -2372,7 +2666,7 @@ mod tests {
         let (view, cx2) = started(data.path(), shop, cx);
         change(&view, cx2, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
         draw(cx2);
-        cx2.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+        cx2.simulate_keystrokes(ENTER);
         cx2.run_until_parked();
         assert_eq!(git(shop, &["log", "-1", "--format=%s"]), "Fix the login");
         change(&view, cx2, |ws, _, cx| ws.flush(cx));

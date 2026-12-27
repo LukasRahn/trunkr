@@ -461,6 +461,20 @@ impl Launcher {
         Ok(Prepare::of(account, &homes, &self.system))
     }
 
+    /// What of the environment makes a new `agent` here run under its account: for one that runs in
+    /// no pane. An error says why it cannot.
+    pub fn account_vars(&self, agent: &str) -> Result<Vars, String> {
+        let id = self.default_account(agent);
+        let account = id.as_deref().and_then(|id| self.account(id));
+        let homes = self.home.join(home_name());
+        let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
+        let own = account_env(account, &homes, &self.system, decrypt)?;
+        let mut env = Vars::new();
+        self.scrub(&mut env, &own);
+        env.extend(own);
+        Ok(env)
+    }
+
     /// The agents' folders in a test's own home, never the user's.
     #[cfg(test)]
     pub fn set_home(&mut self, home: PathBuf) {

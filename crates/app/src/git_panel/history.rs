@@ -38,9 +38,9 @@ use trunkr_ui::{
     row_ring, rpx,
 };
 
-use super::changes::{Group, grouped, letter_mark, lines, name};
+use super::changes::{grouped, letter_mark, lines, name};
 use super::graph::{Dot, Look, paint_row};
-use super::{PATIENCE, middle, running};
+use super::{PATIENCE, middle, running, with_icon};
 use crate::account::{clock_label, date_label};
 use crate::icons::{self, icon};
 use crate::pane::open_link;
@@ -872,25 +872,27 @@ impl History {
                 }
             }
         };
+        let branch = MenuItem::item("New branch here\u{2026}", {
+            let repo = repo.clone();
+            move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(HistoryOut::Branch(repo.clone(), id)));
+            }
+        });
         let mut items = vec![
-            MenuItem::item("Copy hash", hash).right(id.short()),
-            MenuItem::item("Copy message", message),
+            with_icon(MenuItem::item("Copy hash", hash).right(id.short()), icons::GIT_COPY, cx),
+            with_icon(MenuItem::item("Copy message", message), icons::GIT_COPY, cx),
             MenuItem::Separator,
-            MenuItem::item("New branch here\u{2026}", {
-                let repo = repo.clone();
-                move |_, cx| {
-                    let _ = this.update(cx, |_, cx| cx.emit(HistoryOut::Branch(repo.clone(), id)));
-                }
-            }),
+            with_icon(branch, icons::BRANCH, cx),
         ];
         if !read.remotes.is_empty() {
             let remotes = read.remotes.clone();
-            items.push(MenuItem::item("Open on GitHub", move |window, cx| {
+            let page = MenuItem::item("Open on GitHub", move |window, cx| {
                 let (repo, remotes) = (repo.clone(), remotes.clone());
                 let git = git_on(&repo.disk, cx);
                 let page = move || git.commit_page(&repo, &remotes, id);
                 then(window, cx, page, |page, _, cx| open_link(&page, cx));
-            }));
+            });
+            items.push(with_icon(page, icons::OUTSIDE, cx));
         }
         items.extend(self.ways_down(commit, read, cx));
         open_menu(window, cx, MenuFamily::Floating, at, items);
@@ -908,7 +910,7 @@ impl History {
                     this.go_to(id, cx);
                 });
             });
-            let item = item.right(id.short());
+            let item = with_icon(item.right(id.short()), icons::DOWN, cx);
             match read.row_of(id).is_none() && read.at_end() {
                 true => item.disabled().tip(OLDER),
                 false => item,

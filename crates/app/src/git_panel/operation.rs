@@ -10,11 +10,12 @@ use trunkr_git::operation::{Choice, Go, Kind, Operation, Resolved};
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, agree_later, confirm,
-    cut_text, hsla, menu_anchor, mono_ms, open_dropdown,
+    cut_text, hsla, menu_anchor, open_dropdown,
 };
 
 use super::changes::{Later, NO_NAME, split};
-use super::{GitPanel, Job, Open, Shows, keeps_keys};
+use super::{GitPanel, Job, Open, Shows, keeps_keys, with_icon};
+use crate::icons;
 
 /// What an operation other than a plain commit is at: "Merging · 2 conflicts",
 /// "Rebasing feat/login · 3 of 7".
@@ -74,7 +75,7 @@ fn sides(during: Option<Kind>) -> (&'static str, &'static str) {
         Some(Kind::Am) => ("Keep mine", "Keep the patch's"),
         Some(Kind::CherryPick) => ("Keep mine", "Keep the commit's"),
         Some(Kind::Revert) => ("Keep mine", "Keep the revert's"),
-        None => ("Keep the branch's", "Keep the stash's"),
+        None => ("Keep the branch's", "Keep what was put aside"),
     }
 }
 
@@ -161,8 +162,6 @@ impl GitPanel {
                 .flex_wrap()
                 .gap(px(tokens::SPACE_XS))
                 .pb(px(tokens::SPACE_SM))
-                // On the edge of the message and of the commit button below.
-                .ml(px(-tokens::SPACE_XS))
                 .children(steps.into_iter().flatten())
                 .children(ask)
         });
@@ -223,7 +222,6 @@ impl GitPanel {
             return;
         }
         let Some(operation) = self.open().and_then(|open| open.operation.clone()) else { return };
-        let began = mono_ms();
         let (_, what, over) = words(operation.kind);
         let (says, said) = match how {
             Go::On => ("Continuing\u{2026}", over),
@@ -233,7 +231,7 @@ impl GitPanel {
         let work = move |git: &Git, at: &RepoAt| git.go(at, &operation, how);
         let job = Job::new(Shows::Bar, says);
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            this.ended(what, said, done, began, here, window, cx)
+            this.ended(what, said, done, here, window, cx)
         });
     }
 
@@ -251,6 +249,13 @@ impl GitPanel {
                 let _ =
                     this.update(cx, |this, cx| this.resolve(at, entry, choice, false, window, cx));
             });
+            let glyph = match choice {
+                Choice::Ours => icons::BACK,
+                Choice::Theirs => icons::FORWARD,
+                Choice::Delete => icons::GIT_DELETE,
+                Choice::AsItIs => icons::CHECK,
+            };
+            let item = with_icon(item, glyph, cx);
             if named { item } else { item.disabled().tip(NO_NAME) }
         };
         choices(conflict, entry.kind, during).into_iter().map(item).collect()

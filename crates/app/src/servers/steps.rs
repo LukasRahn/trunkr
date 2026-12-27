@@ -125,7 +125,7 @@ fn named<'a>(args: &[&'a str]) -> (&'static str, &'a str) {
         ("commit", _) => "the commit",
         ("add" | "reset" | "rm", _) => STAGING,
         ("checkout", _) => "the branch switch",
-        ("stash", _) => "the stash",
+        ("stash", _) => "changes to be put aside",
         ("merge", _) => "the merge",
         ("rebase", _) => "the rebase",
         ("worktree", "add") => "the new worktree",
