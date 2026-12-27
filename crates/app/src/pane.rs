@@ -1733,9 +1733,24 @@ impl TerminalView {
         }
     }
 
-    /// What a Claude Code in this pane works on, by the title it gave the terminal.
+    /// What a Claude Code in this pane works on, by the title it gave the terminal. Where it reports
+    /// itself (OSC 7501) that has no mark: it is no other program's while it is in a turn.
     pub fn claude_topic(&self) -> Option<&str> {
-        self.title.as_deref().and_then(claude_topic)
+        let title = self.title.as_deref()?;
+        let in_turn = |info: &PulseInfo| {
+            info.agent == Agent::Claude && matches!(info.status, Status::Working | Status::Waiting)
+        };
+        let own = || {
+            let says = self.asking.speaks() && self.pulse.as_ref().is_some_and(in_turn);
+            (says && may_say_topic(title)).then(|| unmarked(title))
+        };
+        claude_topic(title).or_else(own)
+    }
+
+    /// The title without a mark, which may be another program's.
+    pub fn other_title(&self) -> Option<&str> {
+        let title = self.title.as_deref()?;
+        (may_say_topic(title) && claude_topic(title).is_none()).then(|| unmarked(title))
     }
 
     /// Whether the title of a Claude Code in this pane may say what it works on.

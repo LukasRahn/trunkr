@@ -50,8 +50,9 @@ pub fn claude_topic(title: &str) -> Option<&str> {
     (topic != title.trim() && may_say_topic(title)).then_some(topic)
 }
 
-/// Whether the `title` of a terminal with Claude Code in it may say a topic. On Windows there is no
-/// mark while it works (2.1.358), so it may as well be the shell's: good for a sign, not for a name.
+/// Whether the `title` of a terminal with Claude Code in it may say a topic. It leaves the mark out
+/// where the terminal hears its state (OSC 7501, 2.1.358), so without one it may as well be the
+/// shell's: good for a sign, and for a name only while Claude Code is in a turn.
 pub fn may_say_topic(title: &str) -> bool {
     let words = unmarked(title);
     !words.is_empty() && !words.eq_ignore_ascii_case("Claude Code")
@@ -153,7 +154,7 @@ mod tests {
         ] {
             assert_eq!(claude_topic(none), None, "{none}");
         }
-        // What it shows on Windows while it works, and before it has a topic.
+        // What it shows where it reports its state itself, and before it has a topic.
         for (title, may) in [("Fix the login", true), ("Claude Code", false), ("", false)] {
             assert_eq!((claude_topic(title), may_say_topic(title)), (None, may), "{title}");
         }
