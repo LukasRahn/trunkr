@@ -40,7 +40,7 @@ use super::{
 };
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
-use crate::icons::{self, agent_mark};
+use crate::icons::{self, agent_colour, agent_mark};
 use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
@@ -682,7 +682,8 @@ impl AgentsPage {
             super::add_account::ask(page.clone(), def, window, cx);
         }));
         let title = div().flex().items_center().gap(px(tokens::SPACE_SM));
-        let title = title.child(agent_mark(def.id, tokens::ICON, t.text_dim)).child(def.name);
+        let title =
+            title.child(agent_mark(def.id, tokens::ICON, agent_colour(def.id, t))).child(def.name);
         Some(div().child(heading(title, false, t)).child(cards(vec![general, rows], t)))
     }
 
@@ -786,10 +787,11 @@ impl AgentsPage {
     /// An agent's mark and name on a row of its own; one that is not `here` is dimmed.
     fn agent_line(def: &AgentDef, here: bool, t: &ChromeTheme) -> Div {
         let colour = if here { t.text } else { t.text_dim };
+        let mark = if here { agent_colour(def.id, t) } else { t.text_dim };
         row_box()
             .when(!here, |d| d.min_h(px(40.0)).py(px(tokens::SPACE_XS)))
             .gap(px(tokens::SPACE_MD))
-            .child(agent_mark(def.id, tokens::ICON, t.text_dim))
+            .child(agent_mark(def.id, tokens::ICON, mark))
             .child(
                 div()
                     .flex_1()

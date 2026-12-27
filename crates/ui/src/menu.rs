@@ -865,6 +865,11 @@ fn two_lines(
     Tip::new(id, tip, text).flex_1().min_w(px(0.0)).into_any_element()
 }
 
+/// An icon or a picture at rest: quieter than the label, clearer than what is faint.
+fn at_rest(t: ChromeTheme) -> Rgba {
+    t.text.mix(t.text_dim, 0.55)
+}
+
 /// What stands before a row's label: its icon, or in a menu of icons the room of one, with the
 /// state's mark in it of a row that has no icon.
 fn before_label(
@@ -975,7 +980,7 @@ fn title(look: Look, art: &Lead, name: &SharedString, under: Option<&SharedStrin
         .justify_center()
         .size(px(TITLE_TILE))
         .rounded(crate::rpx(tokens::RADIUS_SM))
-        .bg(hsla(t.button()))
+        .bg(hsla(t.hover_on(t.bg_elev)))
         .child(art);
     let name = cut_text("menu-title-name", name.clone())
         .text_size(px(tokens::UI_FONT_MD))
@@ -1005,7 +1010,7 @@ fn tiles(look: Look, i: usize, tiles: &[Tile], marked: Option<usize>, nested: bo
     let prefix = look.prefix;
     let tile = |(n, tile): (usize, &Tile)| {
         let lit = marked == Some(n);
-        let colour = if lit { t.text } else { t.text_dim };
+        let colour = if lit { t.text } else { at_rest(t) };
         let on_select = tile.on_select.clone();
         let face = div()
             .id(ElementId::NamedInteger(format!("{prefix}-tile-{i}").into(), n as u64))
@@ -1017,7 +1022,7 @@ fn tiles(look: Look, i: usize, tiles: &[Tile], marked: Option<usize>, nested: bo
             .pt(px(tokens::SPACE_SM))
             .pb(px(tokens::MENU_ITEM_PAD_Y))
             .rounded(crate::rpx(tokens::RADIUS_SM))
-            .bg(hsla(if lit { t.button_hover() } else { t.button() }))
+            .bg(hsla(if lit { t.button_hover() } else { t.hover_on(t.bg_elev) }))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(colour))
             .cursor_pointer()
@@ -1102,7 +1107,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             });
             let (before, after) = if lead.is_some() { (None, mark) } else { (mark, None) };
             let lit = marked && !in_submenu && enabled;
-            let art = if lit || *disabled || *danger { colour } else { t.text_dim };
+            let art = if lit || *disabled || *danger { colour } else { at_rest(t) };
             let text = match under {
                 Some(under) => two_lines(look, i, label, under, tip.clone()),
                 None => {
@@ -1160,7 +1165,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
         MenuItem::Submenu { label, lead, right, current, on_select, .. } => {
             let open = !nested && menu.hover.open() == Some(i);
             let lit = open || marked && !in_submenu && !nested;
-            let art = hsla(if lit { t.text } else { t.text_dim });
+            let art = hsla(if lit { t.text } else { at_rest(t) });
             let body = div()
                 .flex()
                 .flex_1()
