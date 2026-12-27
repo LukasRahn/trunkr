@@ -16,7 +16,7 @@ use trunkr_ui::flash_refused;
 use super::Workspace;
 use super::projects::agents_there;
 use crate::agents::{default_agent, found, look_if_old};
-use crate::pane::{LIST_AGE, TerminalView, lately};
+use crate::pane::{LIST_AGE, TerminalView, lately, runs_one};
 use crate::servers;
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
@@ -105,10 +105,19 @@ impl Workspace {
         }
     }
 
+    /// Whether the agent of pane `pane` was seen to run and does not now: the watch looks only every
+    /// 2 s.
+    pub(super) fn just_ended(&self, pane: PaneId, cx: &App) -> bool {
+        let p = self.panes.get(&pane).filter(|p| p.agent.seen);
+        let pid = p.and_then(|p| p.view.read(cx).pid());
+        pid.is_some_and(|pid| !runs_one(pid, Instant::now()))
+    }
+
     /// The agent of pane `pane` is gone, whatever it said last, and its shell is back: its mark goes,
-    /// and its limit. What it finished stays to be seen. The conversation it was in waits for the
-    /// pane's next start, unless it took its leave.
+    /// its limit, and the switch to another account that nobody picked. What it finished stays to be
+    /// seen. The conversation it was in waits for the pane's next start, unless it took its leave.
     pub(super) fn agent_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.switch_over(pane, cx);
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.by_line = None;
         p.agent.gone(p.view.read(cx).took_leave());
@@ -376,6 +385,9 @@ mod tests {
         let asks_user = (claude, Some(AgentState::NeedsYou));
         assert_eq!(shows(1, cx), asks_user);
         assert_eq!(shows(2, cx), asks_user);
+        let just_ended =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).just_ended(1, cx));
+        assert!(!just_ended(cx), "it runs");
         let shell = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).pid()).unwrap();
         end_what_runs_in(shell);
         let ended = (0..500).any(|_| {
@@ -383,6 +395,7 @@ mod tests {
             asks::busy(&view, 1, cx) == Some(false)
         });
         assert!(ended, "it runs on");
+        assert!(just_ended(cx), "a countdown need not wait for the next look");
         asks::some_looks(cx);
         assert_eq!(shows(1, cx), (None, None));
         let one = Thread::new(Agent::Claude, "one");

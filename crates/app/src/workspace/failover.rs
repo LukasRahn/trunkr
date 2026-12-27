@@ -26,6 +26,7 @@ use trunkr_pulse::accounts::Prepare;
 pub(super) use trunkr_pulse::agent_session::Say;
 use trunkr_pulse::agent_session::{Thread, move_lines, starts_agent};
 use trunkr_pulse::carry::{Move, Refused, Side};
+use trunkr_pulse::program;
 
 use super::{Message, Workspace};
 use crate::agents::settle_switch;
@@ -465,6 +466,25 @@ impl Workspace {
             Some(Phase::Checking(_)) | None => false,
         };
         held || self.panes.get(&pane).is_some_and(|p| p.limit.is_met())
+    }
+
+    /// Pane `pane`'s agent is gone: a switch nobody picked ends with it, the countdown to one too.
+    pub(super) fn switch_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        match self.failover.get(&pane) {
+            None | Some(Phase::Moving { say: Say::Nothing, .. }) => {}
+            // The account it was to go on under says nothing any more: that is told, if it was not.
+            Some(Phase::Arriving { .. }) => {
+                let (this, main) = (cx.weak_entity(), self.main_window);
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        this.update(cx, |ws, cx| {
+                            ws.heard_after_switch(pane, &program::gone(), true, window, cx)
+                        })
+                    });
+                });
+            }
+            Some(_) => self.leave_switch(pane, cx),
+        }
     }
 
     /// Pane `pane` goes to no other account any more: its agent works again or is gone, or the user
