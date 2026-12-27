@@ -272,31 +272,6 @@
       ]
     },
     {
-      "id": "browserbase",
-      "name": "Browserbase",
-      "description": "A cloud browser the agent drives.",
-      "category": "Browser",
-      "homepage": "https://github.com/browserbase/mcp-server-browserbase",
-      "command": "npx",
-      "args": [
-        "-y",
-        "@browserbasehq/mcp-server-browserbase@2.4.3"
-      ],
-      "inputs": [
-        {
-          "key": "BROWSERBASE_API_KEY",
-          "label": "API key",
-          "secret": true,
-          "required": true
-        },
-        {
-          "key": "BROWSERBASE_PROJECT_ID",
-          "label": "Project ID",
-          "required": true
-        }
-      ]
-    },
-    {
       "id": "fetch",
       "name": "Fetch",
       "description": "Fetches a web page and hands it over as Markdown.",
@@ -676,31 +651,6 @@
           "key": "QDRANT_API_KEY",
           "label": "API key",
           "secret": true
-        }
-      ]
-    },
-    {
-      "id": "elasticsearch",
-      "name": "Elasticsearch",
-      "description": "Search indices and read their mappings.",
-      "category": "Data",
-      "homepage": "https://github.com/elastic/mcp-server-elasticsearch",
-      "command": "npx",
-      "args": [
-        "-y",
-        "@elastic/mcp-server-elasticsearch@0.3.1"
-      ],
-      "inputs": [
-        {
-          "key": "ES_URL",
-          "label": "URL",
-          "required": true
-        },
-        {
-          "key": "ES_API_KEY",
-          "label": "API key",
-          "secret": true,
-          "required": true
         }
       ]
     },

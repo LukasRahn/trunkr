@@ -4698,33 +4698,6 @@
    }
   },
   {
-   "id": "postman",
-   "name": "postman",
-   "description": "Work with Postman from your agent: bootstrap a repo's Postman setup, mock an API before it's implemented, run collection and governance checks in CI, monitor a live endpoint, deploy and debug Postman Flows, and publish generated API documentation.",
-   "category": "development",
-   "homepage": "https://github.com/postmanlabs/postman-plugin",
-   "repo": "postmanlabs/postman-plugin",
-   "sha": "1fdd3f1e2736c7cb83780a221cb9f83641215ab7",
-   "path": "",
-   "files": 172,
-   "bytes": 1114514,
-   "manifestSha256": "085d6929d49f6ac5353ab34e057c1a9f071f5aaa6cbda7cd65b14d6d6179e5cb",
-   "allowedTools": [
-    "Bash(node .claude/skills/release-installer/scripts/release.mjs:*), Bash(git fetch:*), Bash(git status:*), Bash(git ls-remote:*), Bash(git show:*), Bash(node scripts/route-versions.js:*), Bash(git worktree list:*), Bash(git worktree add:*), Bash(npm ci:*), Bash(npm test:*), Bash(npm audit:*), Bash(npm pack:*), Bash(npm run test:pi-harness:*), Bash(gh run list:*), Bash(gh run view:*), Bash(git push -u origin release/*), Bash(gh pr create:*), Bash(gh pr view:*)"
-   ],
-   "has": {
-    "skills": 19,
-    "commands": 0,
-    "agents": 0,
-    "hooks": true,
-    "mcp": true,
-    "lsp": false,
-    "monitors": false,
-    "bin": false,
-    "loadCommands": false
-   }
-  },
-  {
    "id": "pr-review-toolkit",
    "name": "pr-review-toolkit",
    "description": "Comprehensive PR review agents specializing in comments, tests, error handling, type design, code quality, and code simplification",
@@ -5917,30 +5890,6 @@
    }
   },
   {
-   "id": "sumup",
-   "name": "sumup",
-   "description": "SumUp payment integrations across terminal and online checkout flows. Build Android and iOS POS apps with SumUp card readers, online checkout with server SDKs and the checkout widget, and control card readers remotely via Cloud API.",
-   "category": "development",
-   "homepage": "https://www.sumup.com/",
-   "repo": "sumup/sumup-skills",
-   "sha": "6922c7052ae9d0be834f27361b785bd80e0829cc",
-   "path": "",
-   "files": 80,
-   "bytes": 162454,
-   "manifestSha256": "0fa31362a4d8c292741f445eaec7981122fa80e7c01d354f9a31436dcb6b8c9c",
-   "has": {
-    "skills": 6,
-    "commands": 0,
-    "agents": 0,
-    "hooks": false,
-    "mcp": true,
-    "lsp": false,
-    "monitors": false,
-    "bin": false,
-    "loadCommands": false
-   }
-  },
-  {
    "id": "supabase",
    "name": "supabase",
    "description": "Supabase MCP integration for database operations, authentication, storage, and real-time subscriptions. Manage your Supabase projects, run SQL queries, and interact with your backend directly.",
@@ -6392,31 +6341,6 @@
     "agents": 0,
     "hooks": false,
     "mcp": true,
-    "lsp": false,
-    "monitors": false,
-    "bin": false,
-    "loadCommands": false
-   }
-  },
-  {
-   "id": "vibe-prospecting",
-   "name": "vibe-prospecting",
-   "description": "Vibe Prospecting connects Claude to live B2B company and contact data so users can search, match, enrich, filter, and export prospects at scale. It turns natural-language requests into structured GTM workflows for lead generation, CRM enrichment, company research, executive discovery, and multi-ste…",
-   "category": "productivity",
-   "homepage": "https://www.vibeprospecting.ai/product/claude-plugin",
-   "author": "vibeprospecting.ai",
-   "repo": "explorium-ai/vibeprospecting-plugin",
-   "sha": "ca43f6d92395462d8915dc31364bbce6a83e4006",
-   "path": "",
-   "files": 29,
-   "bytes": 149495,
-   "manifestSha256": "369e3f7bc0909aebbd19b18af38d6c3b0141e28d11ac21af8d2c24a9ebbfe1f6",
-   "has": {
-    "skills": 1,
-    "commands": 1,
-    "agents": 0,
-    "hooks": false,
-    "mcp": false,
     "lsp": false,
     "monitors": false,
     "bin": false,
