@@ -86,6 +86,8 @@ const STATUS_EVERY: Duration = Duration::from_secs(60);
 /// trusted, pass the gate, and point every menu action at it.
 const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work-tree"];
 
+/// Said where the user was asked about another state of the folder than it is in.
+const ANOTHER_BY_NOW: &str = "The folder changed. Try again";
 const COULD_NOT_RUN: &str = "Could not run git";
 const DID_NOT_FINISH: &str = "git did not finish";
 const LOCKED: &str = "Another git command is running here. Try again";
@@ -620,6 +622,28 @@ impl Git {
             return Trust::Refused("This folder cannot be trusted");
         }
         Trust::Trusted(at.root.clone())
+    }
+
+    /// Makes a repository in `folder`, which is in none. That trusts nothing: whoever asked the user
+    /// goes on with [`Self::trust`].
+    pub fn init(&self, folder: &str) -> Result<(), String> {
+        // Somebody made one meanwhile, there or above it, or left git files there that git takes up
+        // now: the user was asked about a folder without any.
+        let other = || Err(ANOTHER_BY_NOW.into());
+        match self.resolve_root(folder) {
+            Err(NoRoot::NotRepo) => {}
+            Err(why) => return Err(why.message().into()),
+            Ok(_) => return other(),
+        }
+        // Where the look went, as the root probe.
+        let real = if self.is_here() { preflight::real(Path::new(folder)) } else { folder.into() };
+        let real = real.to_str().ok_or(NoRoot::Unsafe.message())?;
+        let out = self.run(&Call::new(&["init"], real, &WRITE)).map_err(not_run)?;
+        match out.code {
+            0 if out.stdout.starts_with("Reinitialized") => other(),
+            0 => Ok(()),
+            _ => Err(failure(&out.stderr, "git init failed")),
+        }
     }
 
     /// Records the trust under the lock and writes it after: a slow disk must not hold up every
@@ -1389,6 +1413,28 @@ mod tests {
         assert_eq!(git.resolve_root("/repo/sub"), Ok("/repo".into()));
         assert_eq!(lines(&calls), ["rev-parse --show-toplevel --is-inside-work-tree"]);
         assert_eq!(calls.lock().unwrap()[0].cwd, "/repo/sub");
+    }
+
+    #[test]
+    fn a_repository_is_made_only_where_there_is_none() {
+        let git = |root: fn() -> Result<Output, Failed>, init: &'static str| {
+            make(&[], move |args, _| if args == ["init"] { ok(init) } else { root() })
+        };
+        let none = || fail(128, "fatal: not a git repository");
+        let new = "Initialized empty Git repository in /x/.git/\n";
+        let (new_one, calls) = git(none, new);
+        assert_eq!(new_one.init("/x"), Ok(()));
+        assert_eq!(lines(&calls), ["rev-parse --show-toplevel --is-inside-work-tree", "init"]);
+        assert!(calls.lock().unwrap().iter().all(|c| c.argv[..2] == UNTRUSTED_REPO_ARGS));
+        assert!(!new_one.is_trusted("/x"), "nobody vouched for it here");
+        // Somebody was faster, before the look or after it.
+        let (there, calls) = git(|| ok("/x\ntrue\n"), new);
+        assert_eq!(there.init("/x"), Err(ANOTHER_BY_NOW.into()));
+        assert_eq!(lines(&calls).len(), 1, "git init ran in a repository");
+        let (there, _) = git(none, "Reinitialized existing Git repository in /x/.git/\n");
+        assert_eq!(there.init("/x"), Err(ANOTHER_BY_NOW.into()));
+        let (no_git, _) = git(|| Err(Failed::TimedOut), new);
+        assert_eq!(no_git.init("/x"), Err(NoRoot::Unknown.message().into()));
     }
 
     #[test]

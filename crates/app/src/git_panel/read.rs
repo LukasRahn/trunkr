@@ -67,6 +67,8 @@ pub(crate) enum Off {
 pub(crate) enum Help {
     TryAgain,
     Trust,
+    /// A repository in the project's folder.
+    Create,
     Connect,
     /// Connecting no more.
     Cancel,
@@ -115,13 +117,21 @@ impl Off {
         }
     }
 
+    /// The way on, as a line under it.
+    pub(crate) fn way_on(&self) -> Option<&'static str> {
+        (*self == Off::NoGit).then_some("Install git, then start Trunkr again")
+    }
+
     /// What its tooltip adds, for the folder `path`.
     pub(crate) fn tip(&self, path: &str) -> Option<String> {
         let shown = || visible_name(path);
         match self {
-            Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) | Off::NoGitOn(_) => {
-                None
-            }
+            Off::Nowhere
+            | Off::NoAnswer
+            | Off::Failed(_)
+            | Off::NoGit
+            | Off::OldGit(None)
+            | Off::NoGitOn(_) => None,
             Off::Elsewhere => Some("Changes show for a project's folder on a server".into()),
             Off::Offline(name) | Off::Connecting(name) | Off::Reconnecting(name) => {
                 Some(format!("On {name}: {}", shown()))
@@ -131,7 +141,6 @@ impl Off {
             Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
             Off::Gone | Off::NotRepo => Some(shown()),
-            Off::NoGit => Some("Install git, then start Trunkr again".into()),
             Off::OldGit(Some(found)) => Some(format!("Found {}", visible_name(found))),
             Off::Outside => Some("Its git files name a path outside this folder".into()),
             Off::Owner => Some(format!("git config --global --add safe.directory \"{}\"", shown())),
@@ -149,6 +158,7 @@ impl Off {
             Off::Offline(_) | Off::NotYet(_) | Off::NoConnection(_) => Some(Help::Connect),
             Off::Connecting(_) | Off::Reconnecting(_) => Some(Help::Cancel),
             Off::Untrusted { .. } => Some(Help::Trust),
+            Off::NotRepo => Some(Help::Create),
             _ => None,
         }
     }
@@ -260,6 +270,15 @@ mod tests {
     use trunkr_config::repair::Platform;
     use trunkr_git::run::{Call, Failed, Output};
     use trunkr_git::trust::TrustStore;
+
+    /// What to do without git was said on hover only.
+    #[test]
+    fn without_git_the_tab_says_what_to_do() {
+        assert_eq!(Off::NoGit.line(), "git not found");
+        assert_eq!(Off::NoGit.way_on(), Some("Install git, then start Trunkr again"));
+        assert_eq!(Off::NotRepo.way_on(), None);
+        assert_eq!((Off::NoGit.tip("/shop"), Off::NoGit.help()), (None, None));
+    }
 
     /// What `look` finds in `path` when git says that its checkout is `root`; `old`: a git from before
     /// 2.31. And how often git ran.

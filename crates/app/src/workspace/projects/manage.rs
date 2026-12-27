@@ -62,6 +62,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask_to_vouch(id, follows, false, window, cx);
+    }
+
+    /// "Create repository" in the tab Git: makes one in the project on `folder`, which the user vouches
+    /// for as for one that is there.
+    pub(crate) fn ask_new_repository(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.project_on(folder).map(|project| project.id.clone()) {
+            self.ask_to_vouch(&id, false, true, window, cx);
+        }
+    }
+
+    /// [`Self::ask_trust_of`]; `new`: the repository is still to be made.
+    fn ask_to_vouch(
+        &mut self,
+        id: &str,
+        follows: bool,
+        new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self.project_of_entry(id) else { return };
         let (id, folder) = (id.to_owned(), project.folder.clone());
         // A sync can bring one, or point its server at another machine.
@@ -70,7 +95,7 @@ impl Workspace {
         let which = there.map_or_else(|| shown_folder(&path), |there| there.folder(&path));
         let this = cx.weak_entity();
         ask_trust(which, follows, window, cx, move |window, cx| {
-            let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
+            let _ = this.update(cx, |ws, cx| ws.vouch(&id, folder, new, window, cx));
         });
     }
 
@@ -82,20 +107,35 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.vouch(id, folder, false, window, cx);
+    }
+
+    /// [`Self::trust_project`]; `new`: the repository is made first.
+    fn vouch(
+        &mut self,
+        id: &str,
+        folder: String,
+        new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let there = self.project_of_entry(id).is_some_and(|p| p.folder == folder);
         if !there {
             return flash_refused(window, cx, REMOVED);
         }
         let (disk, on) = on_disk(&folder);
         let work = move |git: &Git| {
+            if new {
+                git.init(&on)?;
+            }
             let root = git.resolve_root(&on).map_err(|why| why.message())?;
             if !is_whole(git, &root, &on) {
-                return Err("The folder changed. Try again");
+                return Err("The folder changed. Try again".to_owned());
             }
             match git.trust(&PaneRoot { root, reported: false }, None) {
                 Trust::Trusted(_) => Ok(()),
-                Trust::Refused(why) => Err(why),
-                Trust::Confirm(_) => Err("The folder changed. Try again"),
+                Trust::Refused(why) => Err(why.into()),
+                Trust::Confirm(_) => Err("The folder changed. Try again".into()),
             }
         };
         let shown = self.git_shows(&folder);

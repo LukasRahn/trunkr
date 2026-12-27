@@ -1617,7 +1617,7 @@ impl FilesPanel {
                 });
                 Some(Button::new("files-cancel", "Cancel").on_press(press))
             }
-            Some(Help::Trust) | None => None,
+            Some(Help::Trust | Help::Create) | None => None,
         };
         let button = button.map(|button| button.size(Size::Compact));
         middle().text_size(px(tokens::UI_FONT_SM)).child(line).children(button)

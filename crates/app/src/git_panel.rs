@@ -1260,12 +1260,27 @@ impl GitPanel {
             None => cut_text("git-off", line),
         };
         let line = line.max_w_full().text_color(hsla(t.text_faint));
-        let button = off.help().map(|help| match help {
+        let way_on = off.way_on().map(|line| {
+            let line = cut_text("git-off-way", line).max_w_full().text_size(px(tokens::UI_FONT_SM));
+            line.text_color(hsla(t.text_faint))
+        });
+        // A repository is made in a project's own folder, and nowhere else.
+        let own = self.makes_repository_in(cx).is_some();
+        let help = off.help().filter(|help| *help != Help::Create || own);
+        let button = help.map(|help| match help {
             Help::TryAgain => Button::new("git-try-again", "Try again")
                 .on_press(cx.listener(|this, _: &trunkr_ui::Pressed, _, cx| this.refresh(cx))),
             Help::Trust => Button::new("git-trust", "Trust this folder\u{2026}").on_press(
                 cx.listener(|this, _: &trunkr_ui::Pressed, window, cx| this.ask_trust(window, cx)),
             ),
+            Help::Create => Button::new("git-create", "Create repository").on_press(cx.listener(
+                |this, _: &trunkr_ui::Pressed, window, cx| {
+                    let Some(folder) = this.makes_repository_in(cx) else { return };
+                    let _ = this
+                        .workspace
+                        .update(cx, |ws, cx| ws.ask_new_repository(&folder, window, cx));
+                },
+            )),
             Help::Connect => {
                 Button::new("git-connect", "Connect").on_press(cx.listener(
                     |this, _: &trunkr_ui::Pressed, _, cx| this.server(Servers::connect, cx),
@@ -1275,7 +1290,13 @@ impl GitPanel {
                 |this, _: &trunkr_ui::Pressed, _, cx| this.server(Servers::disconnect, cx),
             )),
         });
-        middle().child(line).children(button.map(|button| button.size(Size::Compact)))
+        let button = button.map(|button| button.size(Size::Compact));
+        middle().child(line).children(way_on).children(button)
+    }
+
+    /// The folder "Create repository" would make one in ([`Workspace::makes_repository_in`]).
+    fn makes_repository_in(&self, cx: &App) -> Option<String> {
+        self.workspace.upgrade()?.read(cx).makes_repository_in(&self.at)
     }
 
     /// The server is connected: that it was not is no longer why nothing shows.
@@ -1356,7 +1377,9 @@ impl GitPanel {
     pub(crate) fn says(&self) -> Vec<String> {
         let open = match &self.state {
             State::Reading => return vec!["Reading".into()],
-            State::Off(off) => return vec![off.line()],
+            State::Off(off) => {
+                return std::iter::once(off.line()).chain(off.way_on().map(Into::into)).collect();
+            }
             State::Open(open) => open,
         };
         let row = |row: &Row| match *row {
