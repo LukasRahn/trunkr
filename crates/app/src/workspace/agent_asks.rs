@@ -6398,8 +6398,9 @@ pub(super) mod tests {
                 body: "Fix {{what}}".into(),
             };
             let (dir, prompts) = (here.path().to_path_buf(), (0..12).map(prompt).collect());
-            let list = cx
-                .new(|cx| PromptList::new(2, dir, prompts, vec![], Default::default(), window, cx));
+            let (this, all) = (cx.entity(), (prompts, vec![]));
+            let list =
+                cx.new(|cx| PromptList::new(2, &this, dir, all, Default::default(), window, cx));
             let events = cx.subscribe_in(&list, window, Workspace::prompts_closed);
             ws.open.prompts = Some((list, events));
         });

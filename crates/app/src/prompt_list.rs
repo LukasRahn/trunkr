@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton,
-    MouseDownEvent, ScrollHandle, Subscription, WeakFocusHandle, Window, div, prelude::*, px,
+    MouseDownEvent, ScrollHandle, Subscription, WeakEntity, WeakFocusHandle, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::layout::PaneId;
@@ -19,7 +20,7 @@ use trunkr_ui::{PickerRow, TextFieldEvent, TextInput, Tip, chrome, cut_text, hsl
 use crate::picker::{
     Dismiss, PageDown, PageUp, SelectDown, SelectUp, field_box, heading, list_box, place_card,
 };
-use crate::workspace::UsePrompt;
+use crate::workspace::{UsePrompt, Workspace};
 
 const CONTEXT: &str = "PromptList";
 const PLACEHOLDER: &str = "Search prompts\u{2026}";
@@ -60,8 +61,9 @@ struct Asking {
 
 pub struct PromptList {
     input: Entity<TextInput>,
-    /// The pane a pick goes to.
+    /// The pane a pick goes to, in this workspace.
     pane: PaneId,
+    workspace: WeakEntity<Workspace>,
     /// The library's folder, for the line an empty library shows.
     dir: PathBuf,
     all: Vec<Prompt>,
@@ -85,13 +87,15 @@ impl PromptList {
     /// recent first; `auto`: the clipboard's and the selection's text, where there is some.
     pub fn new(
         pane: PaneId,
+        workspace: &Entity<Workspace>,
         dir: PathBuf,
-        prompts: Vec<Prompt>,
-        recent: Vec<String>,
+        (prompts, recent): (Vec<Prompt>, Vec<String>),
         auto: HashMap<String, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The row says what Enter does, which its agent's next word can change.
+        cx.observe(workspace, |_, _, cx| cx.notify()).detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, "", cx);
             input.set_placeholder(PLACEHOLDER.into(), cx);
@@ -103,6 +107,7 @@ impl PromptList {
         let mut this = PromptList {
             input,
             pane,
+            workspace: workspace.downgrade(),
             dir,
             all: prompts,
             recent,
@@ -280,9 +285,16 @@ impl PromptList {
 
     fn row(&self, at: usize, prompt: &Prompt, cx: &mut Context<Self>) -> AnyElement {
         let first = prompt.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-        let row = PickerRow::new(("prompt-row", at), prompt.title.clone())
+        let selected = self.selected == Some(at);
+        let mut row = PickerRow::new(("prompt-row", at), prompt.title.clone())
             .path(first.to_owned())
-            .selected(self.selected == Some(at));
+            .selected(selected);
+        if selected {
+            let sends = self.workspace.read_with(cx, |ws, cx| ws.sends_prompt(self.pane, cx));
+            let enter = if sends.unwrap_or(false) { "Send" } else { "Insert" };
+            let enter = div().text_size(px(tokens::UI_FONT_XS)).child(enter);
+            row = row.end(enter.text_color(hsla(chrome(cx).text_faint)).into_any_element());
+        }
         let mut tip: String = prompt.body.chars().take(TIP_CHARS).collect();
         if tip.len() < prompt.body.len() {
             tip.push('\u{2026}');

@@ -76,9 +76,8 @@ impl Workspace {
             return flash_refused(window, cx, "Nothing to send");
         };
         if self.runs_agent(pane, cx) {
-            // A working Claude gets it sent, wished Enter or not.
-            let works = self.send_route(pane, cx) == Some(Route::Queue);
-            let put = if action.send || works { Put::Send } else { Put::Insert };
+            let send = action.send || self.sends_prompt(pane, cx);
+            let put = if send { Put::Send } else { Put::Insert };
             // What went in stands in the pane.
             if let Err(why) = self.deliver(pane, &text, put, window, cx) {
                 return flash_refused(window, cx, why);
@@ -90,6 +89,12 @@ impl Workspace {
         }
         // Only now: a prompt that went nowhere must not climb the recent list.
         mark_used(&data_dir, &action.id);
+    }
+
+    /// Whether a prompt picked for `pane` is sent at once, not only put into its input: a working
+    /// Claude reads it at its next step.
+    pub(crate) fn sends_prompt(&self, pane: PaneId, cx: &App) -> bool {
+        self.ran_agent(pane, cx) && self.send_route(pane, cx) == Some(Route::Queue)
     }
 
     /// Whether a prompt can go to `pane`: a terminal in the tab on screen.
@@ -171,8 +176,8 @@ impl Workspace {
             .into_iter()
             .filter_map(|name| Some((name.to_owned(), self.auto_value(pane, name, cx)?)))
             .collect();
-        let (prompts, recent) = (list(&dir), recent(&data_dir));
-        let view = cx.new(|cx| PromptList::new(pane, dir, prompts, recent, auto, window, cx));
+        let (this, found) = (cx.entity(), (list(&dir), recent(&data_dir)));
+        let view = cx.new(|cx| PromptList::new(pane, &this, dir, found, auto, window, cx));
         let events = cx.subscribe_in(&view, window, Self::prompts_closed);
         self.open.prompts = Some((view, events));
         cx.notify();
@@ -496,6 +501,7 @@ mod tests {
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Idle, Key::Ready, cx);
         show_composer(&view, cx);
+        assert!(!cx.update(|_, cx| view.read(cx).sends_prompt(PANE, cx)), "the list says Send");
         use_it(&view, &fix(false, &[]), cx);
         after_the_gap(cx);
         assert_eq!(flash_of(&view, cx), None);
@@ -541,6 +547,7 @@ mod tests {
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Working, Key::Tool, cx);
         show_composer(&view, cx);
+        assert!(cx.update(|_, cx| view.read(cx).sends_prompt(PANE, cx)), "the list says Insert");
         use_it(&view, &fix(false, &[]), cx);
         after_the_gap(cx);
         assert_eq!((flash_of(&view, cx), sent(&view, cx)), (None, "Fix it\r".into()));
