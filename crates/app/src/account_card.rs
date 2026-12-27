@@ -17,7 +17,7 @@ use gpui::{
 use trunkr_account::contract::Code;
 use trunkr_account::copy::{
     self, Mode, RESET_CODE_FAILED, Stage, Typed, error_text, login_error_text, precheck,
-    provider_error_text, reset_precheck, reset_sent, submit_label, totp_value,
+    provider_error_text, reset_precheck, reset_sent, submit_label, totp_value, wrong_password_text,
 };
 use trunkr_account::manager::link_kept;
 use trunkr_account::oauth::provider_name;
@@ -44,6 +44,24 @@ const SHAKE_MS: u64 = 320;
 struct OpenCard(WeakEntity<AccountCard>);
 
 impl gpui::Global for OpenCard {}
+
+/// The address whose password was refused last and how many times in a row, over every card of
+/// this run: the server's lock counts so too.
+#[derive(Default)]
+struct WrongPasswords(String, u32);
+
+impl gpui::Global for WrongPasswords {}
+
+/// One more password refused for `address`: how many that makes.
+fn count_wrong(address: &str, cx: &mut App) -> u32 {
+    let address = address.trim().to_lowercase();
+    let wrong = cx.default_global::<WrongPasswords>();
+    if wrong.0 != address {
+        *wrong = WrongPasswords(address, 0);
+    }
+    wrong.1 += 1;
+    wrong.1
+}
 
 /// Opens the card on `mode`'s tab, unless one is up or the account is signed in already.
 pub fn open(mode: Mode, window: &mut Window, cx: &mut App) {
@@ -119,6 +137,8 @@ pub struct AccountCard {
     waiting: Option<Arc<AtomicBool>>,
     /// The provider of the last browser sign-in, for the link step's line.
     via: Option<&'static str>,
+    /// The address the link step asks the password of.
+    link_to: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -208,6 +228,7 @@ impl AccountCard {
             providers: Vec::new(),
             waiting: None,
             via: None,
+            link_to: String::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -296,6 +317,7 @@ impl AccountCard {
     }
 
     fn enter_totp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.set_global(WrongPasswords::default());
         self.busy = None;
         self.stage = Stage::Totp;
         self.set_backup(false, cx);
@@ -320,6 +342,7 @@ impl AccountCard {
             return;
         }
         self.settled = true;
+        cx.set_global(WrongPasswords::default());
         if let Some(handle) = self.handle.take() {
             handle.close(window, cx);
         }
@@ -389,6 +412,10 @@ impl AccountCard {
             }
             // A newer submit owns the card.
             Some(Err(e)) if e.code == Code::Superseded => {}
+            Some(Err(e)) if e.code == Code::InvalidCredentials => {
+                let tries = count_wrong(&Self::text(&self.email, cx), cx);
+                self.refuse((Typed::Password, wrong_password_text(tries, false)), window, cx);
+            }
             Some(Err(e)) if copy::field_of(&e.code).is_some() => {
                 let field = copy::field_of(&e.code).unwrap_or(Typed::Email);
                 self.refuse((field, error_text(&e.code)), window, cx);
@@ -595,6 +622,7 @@ impl AccountCard {
                 self.busy = None;
                 self.stage = Stage::Link;
                 let name = self.via.and_then(provider_name).unwrap_or("it");
+                self.link_to = email.clone().unwrap_or_default();
                 // Whose password it asks for (#654).
                 let who = email.unwrap_or_else(|| "This email".into());
                 self.hint =
@@ -637,7 +665,8 @@ impl AccountCard {
             // The link is still held: stay on the password.
             Some(Err(e)) if e.code == Code::InvalidCredentials => {
                 self.password.update(cx, |f, cx| f.set_text("", cx));
-                self.refuse((Typed::Password, "Wrong password. Try again."), window, cx);
+                let tries = count_wrong(&self.link_to.clone(), cx);
+                self.refuse((Typed::Password, wrong_password_text(tries, true)), window, cx);
             }
             // Too many tries (#654), or no decision: held too, for a try later.
             Some(Err(e)) if link_kept(&e.code) => {
@@ -1095,6 +1124,56 @@ mod tests {
         settle(cx, |cx| idle_card(cx) && said(cx).is_some());
         assert_eq!(error(cx).as_deref(), Some("Invalid email or password."));
         assert!(cx.update(|_, cx| !signed_in(cx)));
+    }
+
+    /// After five wrong passwords the server locks the account for a while and refuses the right
+    /// one too, with the same answer: from the fifth on the card says to wait, a card opened anew
+    /// too, and for that address only.
+    #[gpui::test]
+    fn the_fifth_wrong_password_says_to_wait(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = setup(cx, |_, _| resp(401, json!({ "error": "invalid-credentials" })));
+        let refused = |email: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| open(Mode::Login, window, cx));
+            type_into(cx, |c| &c.email, email);
+            type_into(cx, |c| &c.password, "a-wrong-password");
+            submit(cx);
+            settle(cx, |cx| idle_card(cx) && said(cx).is_some());
+            let line = error(cx).expect("a line");
+            let up = card(cx).read_with(cx, |c, _| c.handle.clone()).expect("its handle");
+            cx.update(|window, cx| up.close(window, cx));
+            cx.run_until_parked();
+            line
+        };
+        for _ in 0..4 {
+            assert_eq!(refused("ann@b.de", cx), "Invalid email or password.");
+        }
+        let wait = "Too many tries. Wait a few minutes.";
+        assert_eq!(refused("Ann@b.de ", cx), wait);
+        assert_eq!(refused("ann@b.de", cx), wait);
+        assert_eq!(refused("bob@b.de", cx), "Invalid email or password.");
+    }
+
+    /// A password the server took ends the count.
+    #[gpui::test]
+    fn a_right_password_ends_the_count_of_wrong_ones(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = setup(cx, |_, _| resp(404, json!({})));
+        assert_eq!(cx.update(|_, cx| (count_wrong("a", cx), count_wrong("A ", cx))), (1, 2));
+        cx.update(|window, cx| open(Mode::Login, window, cx));
+        card(cx).update_in(cx, |c, window, cx| c.enter_totp(window, cx));
+        assert_eq!(cx.update(|_, cx| count_wrong("a", cx)), 1);
+    }
+
+    /// The link step's password counts on the same lock.
+    #[gpui::test]
+    fn the_fifth_wrong_password_of_a_link_says_to_wait(cx: &mut TestAppContext) {
+        let (_dir, cx) = on_the_link_step(cx);
+        for tries in 1..=5 {
+            let wrong = link_failed(Code::InvalidCredentials);
+            card(cx).update_in(cx, |c, window, cx| c.linked(wrong, window, cx));
+            let wait = "Too many tries. Wait a few minutes.";
+            let line = if tries < 5 { "Wrong password. Try again." } else { wait };
+            assert_eq!(error(cx).as_deref(), Some(line), "try {tries}");
+        }
     }
 
     #[gpui::test]

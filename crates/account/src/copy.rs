@@ -45,6 +45,21 @@ pub fn error_text(code: &Code) -> &'static str {
     }
 }
 
+/// From this many wrong passwords in a row on, the server locks the account for a while.
+const LOCKED_FROM: u32 = 5;
+
+/// The line of the `tries`th password in a row refused for one address, at the sign-in or, with
+/// `linking`, at the link step. A locked account gets the same answer as a wrong password, so once
+/// this device alone may have locked it, the line says to wait: until then the right one is
+/// refused too.
+pub fn wrong_password_text(tries: u32, linking: bool) -> &'static str {
+    match linking {
+        _ if tries >= LOCKED_FROM => "Too many tries. Wait a few minutes.",
+        true => "Wrong password. Try again.",
+        false => error_text(&Code::InvalidCredentials),
+    }
+}
+
 /// [`error_text`] for a sign-in through a provider (#654): its `invalid-code` is the browser's
 /// one-time code, which ran out or was used up, not a two-factor code.
 pub fn provider_error_text(code: &Code) -> &'static str {
