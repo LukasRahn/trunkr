@@ -567,6 +567,27 @@ impl Render for AddDialog {
             Way::Server => self.server.clone().into_any_element(),
             Way::Clone => self.clone.clone().into_any_element(),
         };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_LG))
+            .child(div().flex().gap(px(tokens::SPACE_SM)).children(tiles))
+            // The tiles stay where they are, whatever is under them.
+            .child(div().min_h(px(HEIGHT)).child(asks))
+    }
+}
+
+/// The dialog's buttons: in view however long the server's form is.
+struct Buttons(Entity<AddDialog>);
+
+impl Render for Buttons {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0.update(cx, |dialog, cx| dialog.buttons(cx))
+    }
+}
+
+impl AddDialog {
+    fn buttons(&self, cx: &mut Context<Self>) -> Div {
         let yes = match self.way {
             Way::Here => "Add",
             Way::Server => self.server.read(cx).yes().unwrap_or("Add"),
@@ -580,14 +601,8 @@ impl Render for AddDialog {
             .variant(ButtonVariant::Primary)
             .disabled(!self.can_add(cx))
             .on_press(cx.listener(|this, _, window, cx| this.add(window, cx)));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::SPACE_LG))
-            .child(div().flex().gap(px(tokens::SPACE_SM)).children(tiles))
-            // The tiles stay where they are, whatever is under them.
-            .child(div().min_h(px(HEIGHT)).child(asks))
-            .child(div().flex().justify_end().gap(px(tokens::SPACE_SM)).child(cancel).child(add))
+        let buttons = div().mt(px(tokens::SPACE_LG)).flex().justify_end();
+        buttons.gap(px(tokens::SPACE_SM)).child(cancel).child(add)
     }
 }
 
@@ -722,6 +737,9 @@ impl Workspace {
             close_button: false,
         };
         let card = open_card(window, cx, opts, |_, _| {});
+        if let Some(card) = &card {
+            card.footer(cx.new(|_| Buttons(dialog.clone())), cx);
+        }
         dialog.update(cx, |dialog, _| dialog.card = card);
 
         let worked = crate::workspace::home::worked_folders(WORKED, cx);

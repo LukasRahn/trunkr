@@ -687,6 +687,15 @@ impl CardHandle {
         });
     }
 
+    /// Buttons under the content and outside its scroll, so a low window has them in view too.
+    pub fn footer(&self, footer: impl Into<AnyView>, cx: &mut App) {
+        let footer = footer.into();
+        let _ = self.0.update(cx, |d, cx| {
+            d.footer = Some(footer);
+            cx.notify();
+        });
+    }
+
     /// Its content became another question, called `title`.
     pub fn retitle(&self, title: impl Into<SharedString>, cx: &mut App) {
         let title = title.into();

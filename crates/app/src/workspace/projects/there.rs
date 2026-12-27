@@ -401,7 +401,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
     use serde_json::{Value, json};
     use trunkr_core::projects::last_listings;
     use trunkr_core::session::Tab;
@@ -1094,6 +1094,17 @@ mod tests {
         assert_eq!(saved[0]["host"], json!("shop.example"));
         let lines = shown(cx);
         assert!(has(&lines, "Folder") && !has(&lines, "Host"), "{lines:?}");
+    }
+
+    /// In a low window the form scrolls and the buttons stay in view.
+    #[gpui::test]
+    fn a_low_window_has_the_dialogs_buttons_in_view(cx: &mut TestAppContext) {
+        let (view, cx) = window(json!([]), vec![tab(1, "1", "/elsewhere", None)], cx);
+        cx.simulate_resize(size(px(900.0), px(420.0)));
+        change(&view, cx, |ws, window, cx| ws.add_server_project(&AddServerProject, window, cx));
+        assert!(has(&shown(cx), "Host"));
+        let add = cx.debug_bounds("button:add-add").unwrap();
+        assert!(add.bottom() < px(380.0), "{add:?}");
     }
 
     /// Another server for a project: its entries, its tabs and their places go along, a worktree
