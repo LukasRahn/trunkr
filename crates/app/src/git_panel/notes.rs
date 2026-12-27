@@ -35,6 +35,7 @@ use super::changes::{Group, find as find_file, grouped, split};
 use super::diff::{Columns, DiffDoc, DiffOut, LINE, Subject};
 use super::history::Picked;
 use super::{GitPanel, keeps_keys};
+use crate::icons;
 use crate::workspace::git_on;
 
 actions!(git_notes, [SaveNote, DropNote]);
@@ -640,9 +641,13 @@ impl GitPanel {
         let (this, send) = (cx.weak_entity(), Rc::new(send));
         let item = |(pane, name): (PaneId, SharedString)| {
             let (this, send) = (this.clone(), send.clone());
-            MenuItem::item(visible_name(&name), move |window, cx| {
+            let row = MenuItem::item(visible_name(&name), move |window, cx| {
                 let _ = this.update(cx, |this, cx| send(this, pane, window, cx));
-            })
+            });
+            match self.workspace.upgrade() {
+                Some(ws) => ws.read(cx).pane_mark(pane, cx).lead(row, cx),
+                None => row,
+            }
         };
         let items = agents.into_iter().map(item).collect();
         opens(window, cx, MenuFamily::Floating, window.mouse_position(), items);
@@ -921,6 +926,7 @@ impl GitPanel {
                 });
                 let commit = note.commit.as_ref().and_then(|commit| Oid::parse(&commit.id));
                 let item = item
+                    .icon(icons::NOTE)
                     .about(short(&note.text))
                     .tip(whole)
                     .removable(move |_, cx| change(cx, |notes| notes.remove(id)));

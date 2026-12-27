@@ -24,7 +24,7 @@ use super::diff::{Place, Subject};
 use super::discard::why_not_discard;
 use super::operation::conflict_text;
 use super::read::native;
-use super::{GitPanel, Job, Open, Part, with_icon};
+use super::{GitPanel, Job, Open, Part};
 use crate::icons;
 use crate::workspace::{BUTTON, ROW, nav_button, row_button, swap};
 
@@ -553,8 +553,7 @@ impl GitPanel {
         let item = |label: SharedString,
                     glyph: &'static [u8],
                     why_not: Option<&'static str>,
-                    press: PressRow,
-                    cx: &gpui::App| {
+                    press: PressRow| {
             let (this, at, entry) = (this.clone(), checkout.clone(), entry.clone());
             let item = MenuItem::item(label, move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -563,7 +562,7 @@ impl GitPanel {
                     }
                 });
             });
-            let item = with_icon(item, glyph, cx);
+            let item = item.icon(glyph);
             match why_not {
                 Some(why) => item.disabled().tip(why),
                 None => item,
@@ -575,10 +574,10 @@ impl GitPanel {
             items.push(MenuItem::Separator);
         } else {
             let why = why_no_diff(&entry);
-            items.push(item("Open diff".into(), icons::GIT_DIFF, why, Self::open_diff, cx));
+            items.push(item("Open diff".into(), icons::GIT_DIFF, why, Self::open_diff));
         }
         let why = why_not_open(&entry);
-        items.push(item("Open file".into(), icons::FILE, why, Self::open_file, cx));
+        items.push(item("Open file".into(), icons::FILE, why, Self::open_file));
         if entry.conflict.is_none() {
             items.push(MenuItem::Separator);
             let merging = self.open().is_some_and(Open::is_merging);
@@ -593,16 +592,16 @@ impl GitPanel {
                 let kind: PressRow =
                     |this, entry, window, cx| this.ignore(entry.clone(), Ignore::Kind, window, cx);
                 let bad_name = (!entry.has_valid_name()).then_some(NO_NAME);
-                items.push(item(this.into(), icons::OFF, why.or(bad_name), one, cx));
+                items.push(item(this.into(), icons::OFF, why.or(bad_name), one));
                 if let Some(line) = ignore_line(&entry.path, Ignore::Kind) {
                     let label = format!("Ignore {}", visible_name(&line));
-                    items.push(item(label.into(), icons::OFF, why, kind, cx));
+                    items.push(item(label.into(), icons::OFF, why, kind));
                 }
             }
             let why = why_not_discard(&entry, &checkout);
             let discard: PressRow =
                 |this, entry, window, cx| this.ask_discard(vec![entry.clone()], window, cx);
-            items.push(item("Discard\u{2026}".into(), icons::DISCARD, why, discard, cx));
+            items.push(item("Discard\u{2026}".into(), icons::DISCARD, why, discard));
         }
         let path = format!("{}/{}", checkout.root.trim_end_matches('/'), entry.path);
         let path = native(&path);
@@ -610,7 +609,7 @@ impl GitPanel {
             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
             flash(window, cx, "Copied");
         });
-        let copy = with_icon(copy, icons::FOLDER, cx);
+        let copy = copy.icon(icons::COPY);
         items.push(MenuItem::Separator);
         items.push(match entry.has_valid_name() {
             false => copy.disabled().tip(NO_NAME),

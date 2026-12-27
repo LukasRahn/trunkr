@@ -24,7 +24,7 @@ use trunkr_ui::{
 use super::projects::Level;
 use super::{Message, Workspace};
 use crate::config::AppConfig;
-use crate::icons::{NOTE, icon};
+use crate::icons;
 
 type Config = serde_json::Map<String, serde_json::Value>;
 
@@ -90,9 +90,7 @@ impl Workspace {
         let row = MenuItem::item(format!("{NAME}\u{2026}"), move |window, cx| {
             let _ = this.update(cx, |_, cx| ask_about(&id, window, cx));
         });
-        let colour = hsla(chrome(cx).text_dim);
-        let note = move || icon(NOTE, 15.0).text_color(colour).into_any_element();
-        Some(row.lead(note))
+        Some(row.icon(icons::NOTE))
     }
 
     /// The saved entry whose note the agents of `level` hear and keep: the one its tab shows if that

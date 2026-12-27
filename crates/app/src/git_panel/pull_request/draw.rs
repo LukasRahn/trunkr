@@ -225,7 +225,7 @@ impl PullRequests {
             let item = MenuItem::item(visible_name(name), move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.choose_base(base.clone(), cx));
             });
-            item.current(*name == form.new.base)
+            item.icon(icons::BRANCH).current(*name == form.new.base)
         };
         let items = blank.bases.iter().take(MOST).map(item).collect();
         open_dropdown(window, cx, MenuFamily::Floating, at, items);

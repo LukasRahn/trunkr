@@ -16,6 +16,7 @@ use trunkr_pulse::wait::wait_kind_of;
 use trunkr_ui::{flash_refused, mono_ms};
 
 use super::{Message, Workspace};
+use crate::icons::PaneMark;
 
 const NO_AGENT: &str = "Not sent: no agent";
 /// Pulse says Claude waits at its prompt, but its composer is not on the pane's screen.
@@ -51,6 +52,7 @@ pub(super) enum Delivered {
 pub(super) struct AgentPane {
     pub pane: PaneId,
     pub name: String,
+    pub mark: PaneMark,
     pub tab: String,
     /// A line would reach it now: not one on another machine, nor another agent than Claude Code.
     pub can_send: bool,
@@ -200,6 +202,7 @@ impl Workspace {
                     agents.push(AgentPane {
                         pane,
                         name: self.pane_label(pane, cx).to_string(),
+                        mark: self.pane_mark(pane, cx),
                         tab: self.tab_label(index, cx).to_string(),
                         can_send: self.send_route(pane, cx).is_some(),
                     });

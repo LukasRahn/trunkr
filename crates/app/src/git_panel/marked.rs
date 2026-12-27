@@ -14,6 +14,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_ui::{MenuFamily, MenuItem, open_menu};
 
 use super::diff::{DiffDoc, LINE};
+use crate::icons;
 
 /// A place in the text: a row, and a byte of what it shows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -250,12 +251,19 @@ impl DiffDoc {
         let copy = MenuItem::item(label, move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         });
+        let copy = copy.icon(icons::COPY);
         let copy = if label == "Copy" { copy.right(COPY_KEY) } else { copy };
         let this = cx.weak_entity();
         let all = MenuItem::item("Select all", move |_, cx| {
             let _ = this.update(cx, |this, cx| this.mark_all(cx));
         });
-        open_menu(window, cx, MenuFamily::Context, at, vec![copy, all.right(ALL_KEY)]);
+        open_menu(
+            window,
+            cx,
+            MenuFamily::Context,
+            at,
+            vec![copy, all.icon(icons::SELECT_ALL).right(ALL_KEY)],
+        );
     }
 }
 

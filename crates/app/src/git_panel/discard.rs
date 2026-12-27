@@ -20,6 +20,7 @@ use trunkr_ui::{
 use super::changes::{Later, NO_NAME, letter, letter_mark, split};
 use super::next::Offer;
 use super::{GitPanel, Job, Shows};
+use crate::icons;
 use crate::workspace::{Message, git_on, say};
 
 /// The list in the question.
@@ -278,7 +279,7 @@ impl GitPanel {
             return None;
         }
         let this = cx.weak_entity();
-        Some(MenuItem::submenu_lazy("Discarded files", move |menu, window, cx| {
+        let list = MenuItem::submenu_lazy("Discarded files", move |menu, window, cx| {
             let (git, on) = (git_on(&at.disk, cx), at.clone());
             let kept = cx.background_executor().spawn(async move { git.discarded(&on) });
             let (this, at) = (this.clone(), at.clone());
@@ -292,7 +293,8 @@ impl GitPanel {
                     });
                 })
                 .detach();
-        }))
+        });
+        Some(list.icon(icons::DISCARD))
     }
 }
 
@@ -303,6 +305,7 @@ fn kept_row(kept: Kept, at: &RepoAt, this: &gpui::WeakEntity<GitPanel>) -> MenuI
         let undo = Later::Undo { id: kept.id.clone(), first: kept.first.clone() };
         let _ = this.update(cx, |this, cx| this.start(at.clone(), undo, window, cx));
     })
+    .icon(icons::FILE)
     .right(when)
 }
 

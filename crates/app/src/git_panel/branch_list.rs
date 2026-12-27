@@ -18,7 +18,6 @@ use trunkr_ui::{
     chrome, hsla, open_menu, rpx, shadow,
 };
 
-use super::with_icon;
 use crate::icons::{self, icon};
 use crate::picker::{
     Dismiss, PageDown, PageUp, SelectDown, SelectUp, field_box, heading, list_box,
@@ -256,7 +255,7 @@ impl BranchList {
         let delete = MenuItem::item("Delete branch", move |_, cx| {
             let _ = this.update(cx, |_, cx| cx.emit(Pick::Delete(name.clone())));
         });
-        let delete = with_icon(delete, icons::GIT_DELETE, cx);
+        let delete = delete.icon(icons::TRASH);
         let why_not = match &branch.worktree {
             _ if Some(&branch.full) == self.here.as_ref() => Some("You are on this branch"),
             Some(_) => Some("It is checked out in a worktree"),

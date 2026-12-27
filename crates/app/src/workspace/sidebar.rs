@@ -685,7 +685,7 @@ impl Workspace {
 impl Workspace {
     /// The mark pane `id` shows in its sidebar row, its header and Ctrl+K: what it is, an agent's
     /// own, else a server's or a shell's.
-    pub(super) fn pane_mark(&self, id: PaneId, cx: &App) -> PaneMark {
+    pub(crate) fn pane_mark(&self, id: PaneId, cx: &App) -> PaneMark {
         let glyph = if self.is_browser(id) {
             icons::GLOBE
         } else if let Some(block) = self.block_of(id) {

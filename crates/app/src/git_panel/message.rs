@@ -7,7 +7,7 @@ use trunkr_git::graph::Oid;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{MenuItem, agree};
 
-use super::{GitPanel, Job, Open, Part, Shows, with_icon};
+use super::{GitPanel, Job, Open, Part, Shows};
 use crate::icons;
 use crate::workspace::git_on;
 
@@ -57,7 +57,8 @@ impl GitPanel {
             });
         });
         let amending = self.is_amending();
-        let item = with_icon(item, icons::PENCIL, cx)
+        let item = item
+            .icon(icons::PENCIL)
             .tip("Its message, and more files into it. git calls this amend");
         let why_not = match &open.operation {
             Some(operation) => Some(operation.kind.finish_first()),

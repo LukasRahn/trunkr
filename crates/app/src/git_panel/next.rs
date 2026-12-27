@@ -23,9 +23,7 @@ use trunkr_ui::{
 };
 
 use super::remote::{both_sides, why_not_force};
-use super::{
-    CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys, with_icon,
-};
+use super::{CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::workspace::onboarding::probe;
 use crate::workspace::{Message, say};
@@ -549,7 +547,7 @@ impl GitPanel {
                     }
                 });
             });
-            let item = with_icon(item, glyph, cx);
+            let item = item.icon(glyph);
             match why_not {
                 Some(why) => item.disabled().tip(why),
                 None if after == now => item.right(with_key(None)),
@@ -577,6 +575,7 @@ impl GitPanel {
             (None, true) => {
                 let order = Order { commit: true, push: true, ..Order::default() };
                 MenuItem::submenu("Commit and push to", self.remote_items(order, cx))
+                    .icon(icons::UP)
             }
             _ => way(After::Push, "Commit and push", icons::UP, no_push),
         };
@@ -599,7 +598,7 @@ impl GitPanel {
                     }
                 });
             });
-            with_icon(item, glyph, cx).tip(tip)
+            item.icon(glyph).tip(tip)
         };
         let merge = "Takes their commits in with a merge commit";
         let rebase = "Puts your commits on top of theirs";
@@ -616,7 +615,7 @@ impl GitPanel {
                 }
             });
         });
-        let force = with_icon(force, icons::BOLT, cx);
+        let force = force.icon(icons::BOLT);
         let force = match why_not_force(&open.standing) {
             Some(why) => force.disabled().tip(why),
             None => force,

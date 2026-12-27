@@ -17,7 +17,7 @@ use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuItem, chrome, cut_text, hsla, mono_ms, open_dialog,
 };
 
-use super::{GitPanel, Job, Open, Shows, with_icon};
+use super::{GitPanel, Job, Open, Shows};
 use crate::icons;
 use crate::workspace::{Message, git_on, say};
 
@@ -235,7 +235,7 @@ impl GitPanel {
                     this.begin(order, Join::AsSet, Some(to), window, cx)
                 });
             });
-            with_icon(item, icons::UP, cx)
+            item.icon(icons::UP)
         };
         open.standing.remotes.iter().map(item).collect()
     }

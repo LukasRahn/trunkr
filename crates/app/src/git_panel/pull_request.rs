@@ -42,7 +42,7 @@ use trunkr_ui::{
     pressable,
 };
 
-use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running, with_icon};
+use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
 use crate::account::clock_label;
 use crate::icons::{self, icon};
 use crate::pane::open_link;
@@ -700,13 +700,18 @@ impl PullRequests {
         let Some(shown) = self.now().and_then(Kept::shown) else { return };
         let item = |&way: &Way| {
             let (this, key) = (cx.weak_entity(), self.key());
-            MenuItem::item(way_name(way), move |window, cx| {
+            let item = MenuItem::item(way_name(way), move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     // The tab may have gone along with an agent to another branch.
                     if this.key() == key {
                         this.ask_merge(way, window, cx)
                     }
                 });
+            });
+            item.icon(match way {
+                Way::Squash => icons::PIECE,
+                Way::Merge => icons::GIT_PULL,
+                Way::Rebase => icons::UP,
             })
         };
         let items = shown.rules.ways.iter().map(item).collect();
@@ -838,23 +843,23 @@ impl PullRequests {
             let log = MenuItem::item("Open log", move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.open_check(&own, window, cx));
             });
-            items.push(with_icon(log, icons::NOTE, cx));
+            items.push(log.icon(icons::NOTE));
             let (this, pull) = (cx.weak_entity(), shown.pull.clone());
             let again = MenuItem::item(AGAIN, move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.again(&pull, job, cx));
             });
-            items.push(with_icon(again, icons::RELOAD, cx));
+            items.push(again.icon(icons::RELOAD));
         }
         if let Some(page) = check.page.clone() {
             let page = MenuItem::item("Open in the browser", move |_, cx| open_link(&page, cx));
-            items.push(with_icon(page, icons::OUTSIDE, cx));
+            items.push(page.icon(icons::OUTSIDE));
         }
         let name = check.name.clone();
         let copy = MenuItem::item("Copy name", move |window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
             flash(window, cx, "Copied");
         });
-        items.push(with_icon(copy, icons::GIT_COPY, cx));
+        items.push(copy.icon(icons::COPY));
         open_menu(window, cx, MenuFamily::Floating, at, items);
     }
 

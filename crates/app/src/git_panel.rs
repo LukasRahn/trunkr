@@ -55,11 +55,10 @@ use trunkr_git::steps::{After, Next, next};
 use trunkr_git::ticks::{Tick, Ticked, Ticks};
 use trunkr_git::unpushed::Unpushed;
 use trunkr_ui::{
-    AreaLook, Button, MenuItem, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text,
-    flash_by, flash_refused, hsla, mono_ms, motion, tabbing_in,
+    AreaLook, Button, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text, flash_by,
+    flash_refused, hsla, mono_ms, motion, tabbing_in,
 };
 
-use crate::icons::icon;
 use crate::list_keys::ListKeys;
 use crate::servers::Servers;
 use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
@@ -1423,12 +1422,6 @@ fn explained(why: String) -> String {
         true => format!("{why}: load the key with ssh-add, or connect once in a terminal"),
         false => why,
     }
-}
-
-/// `item` with a picture in front.
-fn with_icon(item: MenuItem, glyph: &'static [u8], cx: &App) -> MenuItem {
-    let colour = hsla(chrome(cx).text_dim);
-    item.lead(move || icon(glyph, 14.0).text_color(colour).into_any_element())
 }
 
 /// Tab comes to it last: to a branch, a refresh or another part one goes now and then, from the

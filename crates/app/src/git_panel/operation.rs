@@ -14,7 +14,7 @@ use trunkr_ui::{
 };
 
 use super::changes::{Later, NO_NAME, split};
-use super::{GitPanel, Job, Open, Shows, keeps_keys, with_icon};
+use super::{GitPanel, Job, Open, Shows, keeps_keys};
 use crate::icons;
 
 /// What an operation other than a plain commit is at: "Merging · 2 conflicts",
@@ -252,10 +252,10 @@ impl GitPanel {
             let glyph = match choice {
                 Choice::Ours => icons::BACK,
                 Choice::Theirs => icons::FORWARD,
-                Choice::Delete => icons::GIT_DELETE,
+                Choice::Delete => icons::TRASH,
                 Choice::AsItIs => icons::CHECK,
             };
-            let item = with_icon(item, glyph, cx);
+            let item = item.icon(glyph);
             if named { item } else { item.disabled().tip(NO_NAME) }
         };
         choices(conflict, entry.kind, during).into_iter().map(item).collect()

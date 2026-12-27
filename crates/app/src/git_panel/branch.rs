@@ -22,7 +22,7 @@ use trunkr_ui::{
 use super::branch_list::{BranchList, Pick};
 use super::changes::grouped;
 use super::remote::{why_not_force, why_not_pull, why_not_push};
-use super::{GitPanel, Job, Open, Part, Shows, keeps_keys, with_icon};
+use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::servers::{self, Servers};
 use crate::workspace::onboarding::probe;
@@ -572,7 +572,7 @@ impl GitPanel {
                     }
                 });
             });
-            let item = with_icon(item, glyph, cx);
+            let item = item.icon(glyph);
             match why_not {
                 Some(why) => item.disabled().tip(why),
                 None => item,
@@ -600,7 +600,7 @@ impl GitPanel {
                 match &standing.target {
                     None if standing.branch.is_some() && in_the_way.is_none() => {
                         let push = Order { push: true, ..Order::default() };
-                        MenuItem::submenu("Push to", self.remote_items(push, cx))
+                        MenuItem::submenu("Push to", self.remote_items(push, cx)).icon(icons::UP)
                     }
                     _ => count(push, "\u{2191}", out),
                 },
@@ -623,7 +623,7 @@ impl GitPanel {
             let (name, profile) = (servers::name(&place.profile, cx), place.profile.clone());
             let label = format!("Disconnect from {}", name.unwrap_or_default());
             let leave = MenuItem::item(label, move |_, cx| Servers::disconnect(&profile, cx));
-            items.push(with_icon(leave, icons::PLUG, cx));
+            items.push(leave.icon(icons::PLUG));
         }
         items
     }

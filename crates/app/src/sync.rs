@@ -579,7 +579,7 @@ pub fn memory_switch(key: Option<&str>, cx: &App) -> Option<MenuItem> {
     let signed_out = account.status == AuthStatus::LoggedOut;
     let off = |why: &'static str| {
         let row = MenuItem::item(copy::MEMORY_SWITCH, |_, _| {});
-        Some(row.icon(icons::NOTE).disabled().tip(why))
+        Some(row.icon(icons::TURN).disabled().tip(why))
     };
     if let Some(why) = copy::memory_switch_block(&sync.state, signed_out, sync.keystore) {
         return off(why);
@@ -589,7 +589,7 @@ pub fn memory_switch(key: Option<&str>, cx: &App) -> Option<MenuItem> {
     let on = memory_switched(config, email, sync.state.memory.as_ref(), key);
     let key = key.to_owned();
     let item = MenuItem::item(copy::MEMORY_SWITCH, move |_, cx| set_memory_switch(cx, &key, !on));
-    Some(item.icon(icons::NOTE).current(on).tip(copy::MEMORY_SWITCH_TIP))
+    Some(item.icon(icons::TURN).current(on).tip(copy::MEMORY_SWITCH_TIP))
 }
 
 /// Switches the bucket `key`'s memory sync for the signed-in account, on this device only

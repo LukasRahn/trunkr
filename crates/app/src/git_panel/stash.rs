@@ -11,7 +11,7 @@ use trunkr_ui::MenuItem;
 
 use super::changes::Later;
 use super::next::Offer;
-use super::{GitPanel, Job, Open, Shows, with_icon};
+use super::{GitPanel, Job, Open, Shows};
 use crate::icons;
 use crate::workspace::{Message, git_on, say};
 
@@ -37,7 +37,7 @@ impl GitPanel {
             None if open.changes.status.oid.is_empty() => Some("No commit yet"),
             why => why,
         };
-        let item = with_icon(item, icons::GIT_ASIDE, cx);
+        let item = item.icon(icons::GIT_ASIDE);
         match why_not {
             Some(why) => item.disabled().tip(why),
             None => item.tip("All changes, until you bring them back. git calls this a stash"),
@@ -145,7 +145,7 @@ impl GitPanel {
     pub(super) fn stashes_menu(&self, cx: &Context<Self>) -> Option<MenuItem> {
         let at = self.open()?.at.clone();
         let this = cx.weak_entity();
-        Some(MenuItem::submenu_lazy("Bring back", move |menu, window, cx| {
+        let list = MenuItem::submenu_lazy("Bring back", move |menu, window, cx| {
             let (git, on) = (git_on(&at.disk, cx), at.clone());
             let stashes = cx.background_executor().spawn(async move { git.stashes(&on) });
             let (this, at) = (this.clone(), at.clone());
@@ -158,7 +158,8 @@ impl GitPanel {
                     });
                 })
                 .detach();
-        }))
+        });
+        Some(list.icon(icons::BRING_BACK))
     }
 }
 
@@ -186,6 +187,7 @@ fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<Me
             let ((this, stash), at) = (back.clone(), on.clone());
             let _ = this.update(cx, |this, cx| this.unstash(at, stash, window, cx));
         })
+        .icon(icons::GIT_ASIDE)
         .right(age(when, epoch_now_ms()).unwrap_or_default())
         .tip(format!("{}\n{SHARED}", visible_name(&stash.text)))
         .removable(move |window, cx| {

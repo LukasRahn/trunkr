@@ -1095,6 +1095,7 @@ impl MemoryPanel {
                 MenuItem::item("All memories", move |window, cx| {
                     let _ = this.update(cx, |p, cx| p.show_all(window, cx));
                 })
+                .icon(icons::NOTE)
                 .current(self.all.is_some()),
             );
         }
@@ -1128,7 +1129,11 @@ impl MemoryPanel {
         if self.buckets.iter().any(|b| b.id != from) {
             for copy in [true, false] {
                 let rows = self.target_rows(slug.clone(), from.clone(), copy, cx);
-                items.push(MenuItem::submenu(if copy { "Copy to" } else { "Move to" }, rows));
+                let list = match copy {
+                    true => MenuItem::submenu("Copy to", rows).icon(icons::COPY),
+                    false => MenuItem::submenu("Move to", rows).icon(icons::FORWARD),
+                };
+                items.push(list);
             }
         }
         items.push(MenuItem::Separator);
@@ -1137,6 +1142,7 @@ impl MemoryPanel {
                 let (slug, from) = (slug.clone(), from.clone());
                 let _ = this.update(cx, |p, cx| p.delete(slug, from, window, cx));
             })
+            .icon(icons::TRASH)
             .danger(),
         );
         // Wide, as the bucket lists were: a long folder path wraps instead of being cut.
@@ -1155,9 +1161,9 @@ impl MemoryPanel {
         cx: &mut Context<Self>,
     ) -> MenuItem {
         if self.agent_panes(cx).is_empty() {
-            return MenuItem::item("Send to pane", |_, _| {}).disabled();
+            return MenuItem::item("Send to pane", |_, _| {}).icon(icons::PROMPT).disabled();
         }
-        MenuItem::submenu("Send to pane", self.send_rows(&slug, &from, cx))
+        MenuItem::submenu("Send to pane", self.send_rows(&slug, &from, cx)).icon(icons::PROMPT)
     }
 
     /// A row per agent, its tab beside it; one nothing can reach now is greyed out.
@@ -1176,6 +1182,7 @@ impl MemoryPanel {
                 let _ = this.update(cx, |p, cx| p.send_note(slug, from, pane, window, cx));
             })
             .meta(agent.tab);
+            let item = agent.mark.lead(item, cx);
             items.push(if agent.can_send { item } else { item.disabled() });
         }
         items
@@ -1273,7 +1280,7 @@ impl MemoryPanel {
                 let on = pick(row.id.clone());
                 let name = self.names.get(&row.id.project).cloned().unwrap_or(row.name);
                 let mut item = MenuItem::item(name, move |window, cx| on(window, cx));
-                item = item.current(mark);
+                item = item.icon(icons::FOLDER).current(mark);
                 if !meta.is_empty() {
                     item = item.meta(meta.join(" · "));
                 }
