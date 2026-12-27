@@ -335,7 +335,7 @@ impl GitPanel {
                 Ok(Pushed::Sent) => format!("{there} is as it is here now"),
                 Ok(Pushed::UpToDate) => "It is there already".into(),
                 Err(why) => {
-                    let until = Until::Pushed;
+                    let until = Until::Level;
                     return this.failed_until(until, "Force push", why, here, window, cx);
                 }
             };

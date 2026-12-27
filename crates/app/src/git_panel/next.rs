@@ -12,7 +12,7 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
 use trunkr_git::operation::Kind;
-use trunkr_git::remote::{Standing, Step, There, is_no_answer};
+use trunkr_git::remote::{Apart, Standing, Step, There, is_no_answer};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::steps::{
@@ -102,6 +102,8 @@ pub(super) enum Until {
     Closed,
     /// Nothing is left to push.
     Pushed,
+    /// Both sides are the same: a forced push can have nothing to push, but commits to take away.
+    Level,
     /// The remote answered after this, a fetch or a push of the commits that were left then.
     Heard(SystemTime, u32),
     /// No file is in conflict.
@@ -438,6 +440,7 @@ impl GitPanel {
         let over = match word.until {
             Until::Closed => false,
             Until::Pushed => open.to_push() == Some(0),
+            Until::Level => open.apart() == Some(Apart::default()),
             Until::Heard(said, left) => {
                 self.fetched(open) > Some(said) || open.to_push().is_some_and(|now| now < left)
             }

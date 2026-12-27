@@ -48,7 +48,7 @@ use trunkr_git::diff::Hunks;
 use trunkr_git::graph::Oid;
 use trunkr_git::operation::{Kind, Operation};
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
-use trunkr_git::remote::{SSH_SIGN_IN, Standing};
+use trunkr_git::remote::{Apart, SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::steps::{After, Next, next};
@@ -164,9 +164,14 @@ impl Open {
         self.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge)
     }
 
-    /// How many commits are not where a push would bring them, where that is known.
+    /// How far the branch is from where a push would bring it, where that is known.
+    fn apart(&self) -> Option<Apart> {
+        self.standing.target.as_ref()?.apart
+    }
+
+    /// How many commits a push would bring there.
     fn to_push(&self) -> Option<u32> {
-        self.standing.target.as_ref()?.apart.map(|apart| apart.ahead)
+        self.apart().map(|apart| apart.ahead)
     }
 
     /// Why the branch and its files stay as they are for now.

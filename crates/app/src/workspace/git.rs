@@ -2596,6 +2596,37 @@ mod tests {
         assert_eq!(button(&view, cx), "Everything is pushed");
     }
 
+    /// WHEN a push that only takes a commit away at the remote fails THEN why is said until both sides
+    /// are the same: that nothing is left to push was so before.
+    #[gpui::test]
+    fn why_a_forced_push_failed_stays(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let all = &folders(&dir, ["shop", "far", "other"]);
+        with_remote(all, cx);
+        let [shop, far, _] = all;
+        git(shop, &["checkout", "-q", "-b", "login"]);
+        commit(shop, "a.txt", "b\n", "Login");
+        git(shop, &["push", "-q", "-u", "origin", "main", "login"]);
+        git(shop, &["reset", "-q", "--hard", "HEAD~1"]);
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(button(&view, cx), "Pull 1");
+        click("git-more", cx);
+        click("menu-row-3", cx);
+        assert_eq!(question(cx).as_deref(), Some("Overwrite origin/login?"));
+        let away = dir.path().join("away");
+        std::fs::rename(far, &away).unwrap();
+        cx.simulate_keystrokes("tab enter");
+        draw(cx);
+        let none = Some("The remote was not found");
+        assert_eq!(said(&view, cx).as_deref(), none);
+        look_again(&view, cx);
+        assert_eq!(said(&view, cx).as_deref(), none);
+        std::fs::rename(&away, far).unwrap();
+        git(shop, &["push", "-q", "--force"]);
+        look_again(&view, cx);
+        assert_eq!((said(&view, cx), &*button(&view, cx)), (None, "Everything is pushed"));
+    }
+
     /// The list makes a branch of a new name, switches to the one that is clicked, and gives the
     /// keyboard back.
     #[gpui::test]
