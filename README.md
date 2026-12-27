@@ -127,4 +127,5 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Everyone taking part follows the
 ## License
 
 [AGPL-3.0-only](LICENSE). The optional account and Settings Sync run on a server that is not part
-of this repository.
+of this repository. The name Trunkr and the logo are not covered by the AGPL: a changed version
+that you give to others needs a [name and a logo of its own](assets/brand/README.md).
