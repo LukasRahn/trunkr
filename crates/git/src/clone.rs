@@ -15,6 +15,7 @@ use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::folder_name_problem;
 
 use crate::preflight;
+use crate::remote::{NOT_TRUSTED, REFUSES};
 use crate::run::{CLONE, CLONE_BATCH, Call, Failed, Watch};
 use crate::service::{Git, error_line, not_run};
 
@@ -23,13 +24,16 @@ const NOT_CLONED: &str = "git could not clone it";
 const UNKNOWN_SERVER: &str = "Unknown server. Connect with ssh once first.";
 const CHANGED_SERVER: &str = "This server's ssh key has changed. Check it.";
 const NO_ACCESS: &str = "No access. Sign in with git or gh first.";
+/// Signed in, and still not let in.
+const NO_RIGHTS: &str = "This account has no access there.";
 const NO_REPOSITORY: &str = "No repository at this address.";
+const BAD_CERTIFICATE: &str = "The server's certificate is not trusted.";
 /// Said with the server's name in front.
 const NO_SERVER: &str = "can't be reached";
 
 /// What git and ssh say for each cause, the first that fits: ssh says that a server's key changed
 /// in more lines than that it cannot check one.
-const CAUSES: [(&str, &[&str]); 5] = [
+const CAUSES: [(&str, &[&str]); 7] = [
     (CHANGED_SERVER, &["REMOTE HOST IDENTIFICATION HAS CHANGED"]),
     (UNKNOWN_SERVER, &["Host key verification failed"]),
     (
@@ -50,9 +54,10 @@ const CAUSES: [(&str, &[&str]); 5] = [
             "could not read Username",
             "could not read Password",
             "error: 401",
-            "error: 403",
         ],
     ),
+    (NO_RIGHTS, &REFUSES),
+    (BAD_CERTIFICATE, &NOT_TRUSTED),
     (
         NO_SERVER,
         &[
@@ -253,6 +258,9 @@ mod tests {
             NO_ACCESS
         );
         assert_eq!(of("git@example.test: Permission denied (publickey).\n"), NO_ACCESS);
+        let reach = |why: &str| of(&format!("fatal: unable to access '{address}/': {why}\n"));
+        assert_eq!(reach("The requested URL returned error: 403"), NO_RIGHTS);
+        assert_eq!(reach("SSL certificate problem: self-signed certificate"), BAD_CERTIFICATE);
         // git's own line stands below ours, without the address, which can hold a password.
         let odd = format!("fatal: unable to access '{address}/': CONNECT tunnel failed\n");
         let ours = "example.test can't be reached";

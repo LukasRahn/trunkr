@@ -1145,6 +1145,10 @@ pub(crate) fn failure(stderr: &str, fallback: &str) -> String {
         let line = stderr.lines().rev().find_map(|line| line.strip_prefix(LEFT_OVER));
         return line.map_or(LOCKED.into(), one_line);
     }
+    // It signs the commits of whoever set that.
+    if ["cannot run gpg:", "cannot spawn gpg:"].iter().any(|sign| stderr.contains(sign)) {
+        return "gpg was not found".into();
+    }
     let line = error_line(stderr);
     if line.is_empty() { fallback.into() } else { line }
 }

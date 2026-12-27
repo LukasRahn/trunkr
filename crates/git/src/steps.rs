@@ -95,6 +95,14 @@ pub enum Next {
     Say(&'static str),
 }
 
+const ALL_COMMITTED: &str = "Everything is committed";
+const ALL_PUSHED: &str = "Everything is pushed";
+
+/// Whether `line`, one of [`Next::Say`], says that all is done.
+pub fn is_done(line: &str) -> bool {
+    [ALL_COMMITTED, ALL_PUSHED].contains(&line)
+}
+
 /// "1 file", "3 files".
 fn of(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
@@ -200,10 +208,10 @@ pub fn next(scene: &Scene) -> Next {
     Next::Say(match () {
         _ if scene.files > 0 => "No file is ticked",
         _ if !scene.begun => "Nothing to commit yet",
-        _ if standing.branch.is_none() || !standing.has_remote() => "Everything is committed",
+        _ if standing.branch.is_none() || !standing.has_remote() => ALL_COMMITTED,
         _ if standing.removed => "This branch is gone from the remote",
         _ if standing.fresh => "Nothing on this branch yet",
-        _ => "Everything is pushed",
+        _ => ALL_PUSHED,
     })
 }
 

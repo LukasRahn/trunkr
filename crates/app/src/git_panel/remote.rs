@@ -17,6 +17,7 @@ use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuItem, chrome, cut_text, hsla, mono_ms, open_dialog,
 };
 
+use super::next::Until;
 use super::{GitPanel, Job, Open, Shows};
 use crate::icons;
 use crate::workspace::{Message, git_on, say};
@@ -75,16 +76,19 @@ pub(super) fn both_sides(apart: Apart, there: &str) -> String {
     format!("{} here, {} on {there}", apart.ahead, apart.behind)
 }
 
-/// What a fetch brought, for a branch that stands as `now` after it.
+/// What a fetch brought, for a branch that stands as `now` after it. It brings the other branches too:
+/// what is said names this one.
 fn fetched(now: &Standing) -> String {
-    let there = now.pull_from().and_then(|there| Some((there.apart?.behind, there)));
-    match there {
-        Some((n, there)) if n > 0 => {
-            format!("{} new on {}", commits(n), visible_name(there.shown()))
-        }
-        _ => match now.fetch_from() {
-            Some(remote) => format!("Nothing new on {}", visible_name(remote)),
-            None => "Nothing new".into(),
+    if now.removed {
+        return "Fetched. This branch is gone from the remote".into();
+    }
+    let there = now.pull_from().filter(|there| there.remote.is_some());
+    match there.and_then(|there| Some((there.apart?.behind, visible_name(there.shown())))) {
+        Some((0, there)) => format!("Nothing new on {there}"),
+        Some((n, there)) => format!("{} new on {there}", commits(n)),
+        None => match now.fetch_from() {
+            Some(remote) => format!("Fetched {}", visible_name(remote)),
+            None => "Fetched".into(),
         },
     }
 }
@@ -106,7 +110,7 @@ impl GitPanel {
         // What is new there may be a check or a review alone.
         self.pulls.update(cx, |pulls, cx| pulls.refresh(cx));
         let job = Job::watched(Shows::Line, "Fetching\u{2026}", &watch);
-        let work = move |git: &Git, at: &RepoAt| {
+        let work = move |git: &Git, at: &RepoAt| -> Result<String, String> {
             git.fetch(at, from.as_deref(), &watch)?;
             Ok(git.standing(at, branch.as_deref()).map_or("Fetched".into(), |now| fetched(&now)))
         };
@@ -121,7 +125,10 @@ impl GitPanel {
                     this.heard_from(&at);
                     this.worked("Fetch", said, here, window, cx)
                 }
-                Err(why) => this.failed("Fetch", why, here, window, cx),
+                Err(why) => {
+                    let until = this.until_answered(&why);
+                    this.failed_until(until, "Fetch", why, here, window, cx)
+                }
             },
         );
     }
@@ -327,7 +334,10 @@ impl GitPanel {
             let said = match done {
                 Ok(Pushed::Sent) => format!("{there} is as it is here now"),
                 Ok(Pushed::UpToDate) => "It is there already".into(),
-                Err(why) => return this.failed("Force push", why, here, window, cx),
+                Err(why) => {
+                    let until = Until::Level;
+                    return this.failed_until(until, "Force push", why, here, window, cx);
+                }
             };
             this.heard_from(&at);
             this.worked("Force push", said, here, window, cx)
@@ -399,10 +409,16 @@ mod tests {
 
     #[test]
     fn a_fetch_says_what_it_brought() {
-        assert_eq!(fetched(&at(1, 0)), "Nothing new on origin");
+        assert_eq!(fetched(&at(1, 0)), "Nothing new on origin/feat/login");
         assert_eq!(fetched(&at(0, 1)), "1 commit new on origin/feat/login");
         assert_eq!(fetched(&at(4, 3)), "3 commits new on origin/feat/login");
-        assert_eq!(fetched(&Standing::default()), "Nothing new");
+        // Of a branch that is not there nobody can say whether that is all.
+        assert_eq!(fetched(&Standing::default()), "Fetched");
+        let mut new = Standing { target: Some(There::new("origin", "x")), ..at(0, 0) };
+        new.upstream = None;
+        assert_eq!(fetched(&new), "Fetched origin");
+        let gone = Standing { removed: true, ..new };
+        assert_eq!(fetched(&gone), "Fetched. This branch is gone from the remote");
     }
 
     #[test]

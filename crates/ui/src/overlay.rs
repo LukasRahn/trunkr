@@ -150,8 +150,8 @@ pub struct OverlayHost {
     root_focus: Option<FocusHandle>,
     /// The text that was drawn last with the keys, and the row its caret stands in.
     caret: RefCell<Option<(FocusHandle, Bounds<Pixels>)>>,
-    /// Where the pointer rested as something under it went ([`rest_pointer`]).
-    rests: Option<Point<Pixels>>,
+    /// Where the pointer rested as something under it went ([`rest_pointer`]), and since when.
+    rests: Option<(Point<Pixels>, Instant)>,
     /// Counts the frames this layer was drawn in.
     frame: u64,
     _subscriptions: Vec<Subscription>,
@@ -234,11 +234,12 @@ pub(crate) fn types_for(cx: &App) -> Option<Duration> {
 
 /// What was under the pointer is gone (a pane closed by its ×, a message by its button), and what
 /// moved there is not what the user pointed at: until the pointer moves no tooltip shows, and such a
-/// button asks [`pointer_rests`] before it does anything.
+/// button asks [`press_rests`] or [`pointer_rests`] before it does anything.
 pub fn rest_pointer(window: &Window, cx: &mut App) {
     if let Some(host) = OverlayHost::for_window(window, cx) {
+        let now = cx.background_executor().now();
         host.update(cx, |h, cx| {
-            h.rests = Some(window.mouse_position());
+            h.rests = Some((window.mouse_position(), now));
             h.tip = None;
             cx.notify();
         });
@@ -247,8 +248,22 @@ pub fn rest_pointer(window: &Window, cx: &mut App) {
 
 /// Whether the pointer has not moved since [`rest_pointer`].
 pub fn pointer_rests(window: &Window, cx: &App) -> bool {
-    let host = OverlayHost::for_window(window, cx);
-    host.is_some_and(|h| h.read(cx).rests.is_some_and(|at| !moved(at, window.mouse_position())))
+    rests_since(window, cx).is_some()
+}
+
+/// How long after a press the next one at the same place may still be its second click.
+pub const PRESS_REST: Duration = Duration::from_secs(1);
+
+/// Whether a press now may be meant for what was here before: the pointer has not moved since
+/// [`rest_pointer`], and that was just now.
+pub fn press_rests(window: &Window, cx: &App) -> bool {
+    let now = cx.background_executor().now();
+    rests_since(window, cx).is_some_and(|since| now.duration_since(since) < PRESS_REST)
+}
+
+fn rests_since(window: &Window, cx: &App) -> Option<Instant> {
+    let (at, since) = OverlayHost::for_window(window, cx)?.read(cx).rests?;
+    (!moved(at, window.mouse_position())).then_some(since)
 }
 
 /// Whether the pointer went from `a` to `b`, by more than a hand's tremble.
@@ -912,7 +927,7 @@ impl Render for OverlayHost {
                 window.on_mouse_event(|e: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && let Some(host) = OverlayHost::for_window(window, cx)
-                        && host.read(cx).rests.is_some_and(|at| moved(at, e.position))
+                        && host.read(cx).rests.is_some_and(|(at, _)| moved(at, e.position))
                     {
                         host.update(cx, |h, _| h.rests = None);
                         window.refresh();

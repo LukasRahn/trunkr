@@ -42,6 +42,7 @@ use trunkr_ui::{
     pressable,
 };
 
+use super::next::Until;
 use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
 use crate::account::clock_label;
 use crate::icons::{self, icon};
@@ -959,7 +960,7 @@ impl GitPanel {
             this.pulls.update(cx, |pulls, cx| pulls.pushed(target, done.is_ok(), cx));
             match done {
                 Ok(_) => this.heard_from(&at),
-                Err(why) => this.failed("Push", why, here, window, cx),
+                Err(why) => this.failed_until(Until::Pushed, "Push", why, here, window, cx),
             }
         });
     }

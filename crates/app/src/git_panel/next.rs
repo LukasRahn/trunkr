@@ -3,7 +3,7 @@
 //! other ways, and the line under it says what happened.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{App, Context, Div, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
@@ -12,16 +12,16 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
 use trunkr_git::operation::Kind;
-use trunkr_git::remote::{Standing, Step, There};
+use trunkr_git::remote::{Apart, Standing, Step, There, is_no_answer};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::steps::{
-    After, Join, Next, Order, Plan, Pull, Report, Scene, Stage, Stopped, ToCommit, next,
+    After, Join, Next, Order, Plan, Pull, Report, Scene, Stage, Stopped, ToCommit, is_done, next,
 };
 use trunkr_ui::{
     Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, PromptOptions, Size, Tip,
     cut_text, flash_by, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off, pressable,
-    prompt, rpx,
+    prompt, rest_pointer, rpx,
 };
 
 use super::remote::{both_sides, why_not_force};
@@ -79,13 +79,35 @@ impl Offer {
     }
 }
 
-/// The line under the button: what was done, for a while, or what went wrong, until it is closed or
-/// the next thing begins.
+/// The line under the button: what was done, for a while, or what went wrong, until it is closed, the
+/// next thing begins, or it is not true any more.
 pub(super) struct Word {
     pub(super) text: SharedString,
     pub(super) bad: bool,
     offer: Option<Offer>,
+    until: Until,
     _over: Option<gpui::Task<()>>,
+}
+
+impl Word {
+    pub(super) fn new(text: impl Into<SharedString>, bad: bool, until: Until) -> Word {
+        Word { text: text.into(), bad, offer: None, until, _over: None }
+    }
+}
+
+/// When what went wrong is over without a step in the panel: somebody did it in a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Until {
+    /// Nothing that is read says so.
+    Closed,
+    /// Nothing is left to push.
+    Pushed,
+    /// Both sides are the same: a forced push can have nothing to push, but commits to take away.
+    Level,
+    /// The remote answered after this, a fetch or a push of the commits that were left then.
+    Heard(SystemTime, u32),
+    /// No file is in conflict.
+    Resolved,
 }
 
 /// The button's picture.
@@ -315,7 +337,7 @@ impl GitPanel {
         }
         let what = press.name();
         let (done, trouble) = (report.done(), report.trouble());
-        let Some(Stopped { why, ahead, .. }) = report.stopped else {
+        let Some(Stopped { why, ahead, at: stage, conflicts }) = report.stopped else {
             if let Some(done) = done {
                 self.worked(what, done, here, window, cx);
             }
@@ -334,7 +356,13 @@ impl GitPanel {
             }
             return;
         }
-        self.failed(what, trouble.unwrap_or(why), here, window, cx);
+        let until = match stage {
+            Stage::Push | Stage::Publish => Until::Pushed,
+            _ if conflicts => Until::Resolved,
+            Stage::Pull => self.until_answered(&why),
+            Stage::Branch | Stage::Commit => Until::Closed,
+        };
+        self.failed_until(until, what, trouble.unwrap_or(why), here, window, cx);
         // What the push met was not known here: it is taken in first, and then it goes out.
         let Some((to, set_upstream)) = press.plan.push.filter(|_| ahead) else { return };
         let plan = Plan {
@@ -389,14 +417,50 @@ impl GitPanel {
                 cx.notify();
             });
         });
-        self.word = Some(Word { text: said.into(), bad: false, offer, _over: Some(over) });
+        let word = Word::new(said, false, Until::Closed);
+        self.word = Some(Word { offer, _over: Some(over), ..word });
         cx.notify();
     }
 
     /// Says what went wrong, until it is closed.
     pub(super) fn say_trouble(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.word = Some(Word { text: why.into(), bad: true, offer: None, _over: None });
+        self.word = Some(Word::new(why, true, Until::Closed));
         cx.notify();
+    }
+
+    /// For a fetch, or the pull behind it, that failed with `why` just now.
+    pub(super) fn until_answered(&self, why: &str) -> Until {
+        let left = self.open().and_then(Open::to_push).unwrap_or(0);
+        if is_no_answer(why) { Until::Heard(SystemTime::now(), left) } else { Until::Closed }
+    }
+
+    /// Says no more what went wrong once a read of the checkout shows that it is over.
+    pub(super) fn end_word(&mut self) {
+        let Some((open, word)) = self.open().zip(self.word.as_ref()) else { return };
+        let over = match word.until {
+            Until::Closed => false,
+            Until::Pushed => open.to_push() == Some(0),
+            Until::Level => open.apart() == Some(Apart::default()),
+            Until::Heard(said, left) => {
+                self.fetched(open) > Some(said) || open.to_push().is_some_and(|now| now < left)
+            }
+            Until::Resolved => open.changes.status.conflicts == 0,
+        };
+        if over {
+            self.word = None;
+        }
+    }
+
+    /// The button is back where a pointer may still rest that pressed it: nobody asks what it does.
+    pub(super) fn button_is_back(&self, window: &Window, cx: &mut App) {
+        if self.button_at.get().contains(&window.mouse_position()) {
+            rest_pointer(window, cx);
+        }
+    }
+
+    /// `tip`, of the button, above it while the line under it says something: it would lie on that.
+    fn clear_of_word(&self, tip: Tip) -> Tip {
+        if self.word.is_some() { tip.above() } else { tip }
     }
 
     /// Something to press beside what went wrong.
@@ -518,8 +582,9 @@ impl GitPanel {
                 };
                 let face =
                     pressable("git-next", face(accent, Some((glyph(order), label))), 8.0, press);
-                let face = Tip::new("git-next-tip", tip, face).flex_1().min_w(px(0.0));
-                joined(accent, face, Some(end.flex_none()))
+                let face = self.clear_of_word(Tip::new("git-next-tip", tip, face));
+                let face = face.flex_1().min_w(px(0.0));
+                joined(accent, face, Some(self.clear_of_word(end).flex_none()))
             }
             (None, Next::Overwrite) => {
                 let label = "Push and overwrite\u{2026}".to_owned();
@@ -527,20 +592,26 @@ impl GitPanel {
                     pressable("git-next", face(accent, Some((icons::UP, label))), 8.0, press);
                 let tip =
                     "You changed commits that are pushed already. Shows first what is replaced";
-                let face = Tip::new("git-next-tip", tip, face).flex_1().min_w(px(0.0));
-                joined(accent, face, Some(self.render_ways(accent, cx).flex_none()))
+                let face = self.clear_of_word(Tip::new("git-next-tip", tip, face));
+                let face = face.flex_1().min_w(px(0.0));
+                let end = self.clear_of_word(self.render_ways(accent, cx));
+                joined(accent, face, Some(end.flex_none()))
             }
             (None, Next::Pull(number, word)) => {
                 let label = format!("{word} #{number}");
                 let face =
                     pressable("git-next", face(quiet, Some((icons::GIT_PULL, label))), 8.0, press);
                 let tip = with_key(Some("Shows the pull request".into()));
-                let face = Tip::new("git-next-tip", tip, face).flex_1().min_w(px(0.0));
-                joined(quiet, face, Some(self.render_ways(quiet, cx).flex_none()))
+                let face = self.clear_of_word(Tip::new("git-next-tip", tip, face));
+                let face = face.flex_1().min_w(px(0.0));
+                let end = self.clear_of_word(self.render_ways(quiet, cx));
+                joined(quiet, face, Some(end.flex_none()))
             }
             (None, Next::Say(line)) => {
-                let done = scene.files == 0 && scene.begun;
-                let mark = done.then(|| icon(icons::CHECK, 14.0).text_color(hsla(t.text_faint)));
+                let mark = is_done(line).then(|| {
+                    let mark = icon(icons::CHECK, 14.0).text_color(hsla(t.text_faint));
+                    div().debug_selector(|| "git-all-done".into()).flex_none().child(mark)
+                });
                 div()
                     .debug_selector(|| "git-nothing".into())
                     .flex()

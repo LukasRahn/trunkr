@@ -9,6 +9,7 @@ use crate::changes::BRANCH_MOVED;
 use crate::operation::UNCHECKED;
 use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
+use trunkr_core::sftp::visible_name;
 
 /// The branch itself, what it follows and where git would push it, each with how far apart they are.
 const FORMAT: &str = "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00\
@@ -25,9 +26,29 @@ const NOT_ON_DEFAULT: &str = "Not on the default branch. Use a terminal";
 pub const COMMIT_FIRST: &str = "Commit your changes or put them aside first";
 pub const SIGN_IN: &str = "Sign-in failed. Push once in a terminal";
 pub const SSH_SIGN_IN: &str = "SSH sign-in failed";
+/// Said of a push as of a fetch.
+const NO_RIGHTS: &str = "This account has no rights there";
+const BAD_CERTIFICATE: &str = "The server's certificate is not trusted";
 
-/// What git and the programs it asks say for each cause, the first that fits.
-const CAUSES: [(&str, &[&str]); 5] = [
+/// What a server says to one who is signed in and may not do it: with its answer's number, or before
+/// it ends the ssh.
+pub(crate) const REFUSES: [&str; 3] =
+    ["error: 403", "ERROR: Permission to ", "has been marked as read only"];
+/// What the libraries git reaches a server with say of its certificate, Windows' own by a number.
+pub(crate) const NOT_TRUSTED: [&str; 7] = [
+    "SSL certificate problem",
+    "SSL certificate OpenSSL verify result",
+    "certificate verification failed",
+    // It is another server's.
+    "certificate subject name",
+    "SEC_E_UNTRUSTED_ROOT",
+    "SEC_E_WRONG_PRINCIPAL",
+    "SEC_E_CERT_EXPIRED",
+];
+
+/// What git and the programs it asks say for each cause, the first that fits. All but the last say
+/// that the remote gave no answer ([`is_no_answer`]).
+const CAUSES: [(&str, &[&str]); 7] = [
     (
         SIGN_IN,
         &[
@@ -36,15 +57,16 @@ const CAUSES: [(&str, &[&str]); 5] = [
             "Authentication failed",
             "terminal prompts disabled",
             "error: 401",
-            "error: 403",
         ],
     ),
+    (NO_RIGHTS, &REFUSES),
     (SSH_SIGN_IN, &["Permission denied (", "Host key verification failed"]),
     // A server says the same to one who may not see it.
     (
         "The remote was not found",
         &["does not appear to be a git repository", "epository not found", "/' not found"],
     ),
+    (BAD_CERTIFICATE, &NOT_TRUSTED),
     (
         "The remote was not reached",
         &[
@@ -509,7 +531,19 @@ impl Git {
 
     /// Merges `from` into `branch`, the one checked out.
     pub fn merge(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Ended, String> {
-        self.join(at, branch, &["merge", "--no-edit", from])
+        self.gate(&at.root)?;
+        let short = self.short_name(at, from);
+        self.join(at, branch, &["merge", "--no-edit", short.unwrap_or(from)])
+    }
+
+    /// `origin/main` for the ref `full`, where git takes that for this ref and no other. A merge
+    /// writes the name it is given into its message, which goes into everybody's history, and into the
+    /// marks of a conflict.
+    fn short_name<'a>(&self, at: &RepoAt, full: &'a str) -> Option<&'a str> {
+        let short = |start| full.strip_prefix(start);
+        let short = short("refs/remotes/").or_else(|| short("refs/heads/"))?;
+        let means = self.ask(at, &["rev-parse", "--symbolic-full-name", short]).ok()?;
+        (means.trim() == full).then_some(short)
     }
 
     /// Puts the commits of `branch`, the one checked out, on top of `onto`.
@@ -672,7 +706,7 @@ fn answer(out: &Output) -> Result<Pushed, String> {
     });
     let said = lines.find(|(flag, refs, _)| flag.chars().count() == 1 && refs.contains(':'));
     match said {
-        Some(("!", _, summary)) => Err(refused(summary, &out.stderr)),
+        Some(("!", refs, summary)) => Err(refused(refs, summary, &out.stderr)),
         Some(("=", ..)) if out.code == 0 => Ok(Pushed::UpToDate),
         _ if out.code == 0 => Ok(Pushed::Sent),
         // A hook of the repository, or no way to the remote.
@@ -680,7 +714,16 @@ fn answer(out: &Output) -> Result<Pushed, String> {
     }
 }
 
-fn refused(summary: &str, stderr: &str) -> String {
+/// What servers say of a branch nobody pushes to: each has words of its own.
+const PROTECTED: [&str; 5] = [
+    "protected branch",
+    "protected ref",
+    "through a pull request",
+    "through pull requests",
+    "use a pull request",
+];
+
+fn refused(refs: &str, summary: &str, stderr: &str) -> String {
     let reason = summary.rsplit_once(" (").map_or(summary, |(_, reason)| reason);
     let reason = reason.trim().trim_end_matches(')');
     if ["fetch first", "non-fast-forward", "needs force"].contains(&reason) {
@@ -695,9 +738,22 @@ fn refused(summary: &str, stderr: &str) -> String {
     // A hook there says why in lines of its own, git only that there was one.
     let said = stderr.lines().filter_map(|line| line.strip_prefix("remote:")).map(str::trim);
     let said: Vec<&str> = said.filter(|line| !line.is_empty()).collect();
+    let all = [&said[..], &[summary]].concat().join("\n").to_lowercase();
+    if PROTECTED.iter().any(|sign| all.contains(sign)) {
+        let to = refs.rsplit(':').next().unwrap_or_default();
+        let branch = visible_name(to.strip_prefix("refs/heads/").unwrap_or(to));
+        let instead = if all.contains("pull request") { ". Use a pull request" } else { "" };
+        return format!("{branch} is protected{instead}");
+    }
     let error = said.iter().find(|line| line.starts_with("error:")).or(said.last());
     let reason = error.filter(|_| reason.ends_with("hook declined")).copied().unwrap_or(reason);
     format!("Refused by the server: {}", one_line(reason.trim_start_matches("error:").trim()))
+}
+
+/// Whether `why`, of a fetch or a pull, says that the remote gave no answer, or none to this account:
+/// that is over once it gives one.
+pub fn is_no_answer(why: &str) -> bool {
+    CAUSES[..CAUSES.len() - 1].iter().any(|(cause, _)| why.ends_with(cause))
 }
 
 /// What to say of a call that failed, without the remote's address, which may hold a password.
@@ -839,6 +895,26 @@ mod tests {
         let two = "remote: error: main is protected\nremote: See the rules\n";
         assert_eq!(no(declined, two), "Refused by the server: main is protected");
         assert_eq!(no("[remote rejected] (locked)", hook), "Refused by the server: locked");
+        // A branch nobody pushes to, as GitHub and others say it.
+        let old = "remote: error: GH006: Protected branch update failed for refs/heads/x.\nremote: \
+                   error: Changes must be made through a pull request.\n";
+        let by_hook = "[remote rejected] (protected branch hook declined)";
+        assert_eq!(no(by_hook, old), "x is protected. Use a pull request");
+        let rules = "remote: error: GH013: Repository rule violations found for refs/heads/x.\n\
+                     remote: - Changes must be made through a pull request.\n";
+        let by_rules = "[remote rejected] (push declined due to repository rule violations)";
+        assert_eq!(no(by_rules, rules), "x is protected. Use a pull request");
+        let other = "remote: GitLab: You are not allowed to push code to protected branches on this \
+                     project.\n";
+        assert_eq!(no(declined, other), "x is protected");
+        let locked = "remote: error: GH013: Repository rule violations found for refs/heads/x.\n\
+                      remote: - Cannot update this protected ref.\n";
+        assert_eq!(no(by_rules, locked), "x is protected");
+        // A rule about something else.
+        let secret = "remote: error: GH013: Repository rule violations found for refs/heads/x.\n\
+                      remote: - Push cannot contain secrets\n";
+        let line = "Refused by the server: push declined due to repository rule violations";
+        assert_eq!(no(by_rules, secret), line);
     }
 
     #[test]
@@ -849,6 +925,26 @@ mod tests {
         assert_eq!(why(read, "x"), SIGN_IN);
         assert_eq!(why("git@example.com: Permission denied (publickey).", "x"), SSH_SIGN_IN);
         assert_eq!(why("ssh: Could not resolve host", "x"), "The remote was not reached");
+        // Signed in, and not allowed to: signing in again helps nobody.
+        let reach =
+            |why: &str| format!("fatal: unable to access 'https://me@example.com/x': {why}");
+        let forbidden = reach("The requested URL returned error: 403");
+        let over_ssh = "ERROR: Permission to a/b.git denied to me.\nfatal: Could not read from remote \
+                        repository.";
+        assert_eq!([&forbidden, over_ssh].map(|said| why(said, "x")), [NO_RIGHTS; 2]);
+        assert_eq!(why(&reach("The requested URL returned error: 401"), "x"), SIGN_IN);
+        for library in [
+            "server certificate verification failed. CAfile: none CRLfile: none",
+            "SSL certificate problem: self-signed certificate",
+            "SSL certificate OpenSSL verify result: self-signed certificate (18)",
+            "schannel: next InitializeSecurityContext failed: SEC_E_UNTRUSTED_ROOT (0x80090325)",
+            "schannel: next InitializeSecurityContext failed: SEC_E_CERT_EXPIRED (0x80090328)",
+            // Another server's.
+            "SSL: no alternative certificate subject name matches target hostname 'example.com'",
+            "SSL: certificate subject name (a.test) does not match target hostname 'example.com'",
+        ] {
+            assert_eq!(why(&reach(library), "x"), BAD_CERTIFICATE);
+        }
         let gone = "fatal: '/tmp/far.git' does not appear to be a git repository\nfatal: Could not \
                     read from remote repository.";
         assert_eq!(why(gone, "x"), "The remote was not found");
@@ -857,6 +953,8 @@ mod tests {
         let merge = "error: Your local changes to the following files would be overwritten by \
                      merge:\n\ta.txt";
         assert_eq!(why(merge, "x"), COMMIT_FIRST);
+        assert!(is_no_answer(&format!("Committed 1 file. {SIGN_IN}")));
+        assert!(!is_no_answer(COMMIT_FIRST) && !is_no_answer("tests are red"));
         // A hook here says why, and git only that it failed.
         let hook = format!("tests are red\n{address}\n");
         assert_eq!(why(&hook, "x"), "tests are red");
