@@ -4,7 +4,7 @@
 //! bounded: a test never hangs.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -622,25 +622,78 @@ impl Drop for Reap {
     }
 }
 
-/// #765: `launch::start` starts a holder apart from the app and says its pid and its program's;
-/// an app attaches with the token, and its kill ends the holder: through a terminal on it once
-/// the shell answered (`settle`), at once, or before anything read what the holder sent. A spec
-/// it refuses is an error.
-fn launch_and_kill(read: bool, settle: bool) {
-    let folder = tempfile::tempdir().unwrap();
-    let mut spec = Spec {
-        address: launch::new_address(&[folder.path().join("holders")]).unwrap(),
+/// A shell in `folder`, on an address and a token of its own.
+fn spec_in(folder: &Path) -> Spec {
+    Spec {
+        address: launch::new_address(&[folder.join("holders")]).unwrap(),
         token: launch::new_token().unwrap(),
         program: shell(),
         args: Vec::new(),
-        cwd: folder.path().to_owned(),
+        cwd: folder.to_owned(),
         env: Vec::new(),
         cols: 80,
         rows: 24,
         cell_width: 8,
         cell_height: 16,
         theme: "graphite".into(),
+    }
+}
+
+/// Names the folder of [`an_app_that_ends`]'s shell.
+const APP_FOLDER: &str = "TRUNKR_TEST_APP_FOLDER";
+
+/// Not a test: the app of the next one, in a process of its own. It starts a holder, says its pid
+/// and ends.
+#[test]
+fn an_app_that_ends() {
+    let Some(folder) = std::env::var_os(APP_FOLDER) else { return };
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-holder"));
+    let started = launch::start(&binary, || Some(spec_in(Path::new(&folder)))).expect("it starts");
+    println!("\nholder {}", started.holder);
+    started.keep();
+}
+
+/// Who reads what the app prints hears its end when the app ends, not when the last terminal it
+/// keeps running does.
+#[test]
+fn the_apps_output_ends_with_the_app_and_not_with_its_holder() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["an_app_that_ends", "--exact", "--nocapture"])
+        .env(APP_FOLDER, folder.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = BufReader::new(app.stdout.take().unwrap());
+    let (tell, lines) = mpsc::channel();
+    thread::spawn(move || out.lines().map_while(Result::ok).try_for_each(|line| tell.send(line)));
+    let holder = loop {
+        let line = lines.recv_timeout(WAIT).expect("no holder started");
+        if let Some(pid) = line.strip_prefix("holder ") {
+            break pid.parse().unwrap();
+        }
     };
+    let alive = process(holder);
+    let _reap = Reap(alive);
+    assert!(app.wait().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        match lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(_) => {}
+            Err(e) => break e == RecvTimeoutError::Disconnected,
+        }
+    };
+    assert!(alive.is_some() && process(holder) == alive, "the holder ended first");
+    assert!(ended, "the holder has the app's output");
+}
+
+/// #765: `launch::start` starts a holder apart from the app and says its pid and its program's;
+/// an app attaches with the token, and its kill ends the holder: through a terminal on it once
+/// the shell answered (`settle`), at once, or before anything read what the holder sent. A spec
+/// it refuses is an error.
+fn launch_and_kill(read: bool, settle: bool) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut spec = spec_in(folder.path());
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-holder"));
     let unwanted = launch::start(&binary, || None).err().expect("not wanted");
     assert_eq!(unwanted.kind(), std::io::ErrorKind::Interrupted);
