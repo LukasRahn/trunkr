@@ -2,6 +2,7 @@
 //! buttons, the brand mark and the sign-in providers' logos, as SVG. gpui paints an SVG as a mask
 //! in the element's own `text_color`, so every icon needs one set on it.
 
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
@@ -10,7 +11,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::contrast::relative_luminance;
 use trunkr_core::palette::Rgb;
-use trunkr_ui::{MenuItem, hsla};
+use trunkr_ui::{MenuItem, SelectLead, hsla};
 
 macro_rules! line_icon {
     ($($shape:literal),*) => {
@@ -140,6 +141,19 @@ pub fn agent_colour(id: &str, t: &ChromeTheme) -> Rgba {
 pub fn agent_lead(id: &'static str, cx: &App) -> impl Fn() -> AnyElement + 'static {
     let colour = agent_colour(id, trunkr_ui::chrome(cx));
     move || agent_mark(id, tokens::ICON, colour)
+}
+
+/// The same for an entry of a select, which may outlive a change of theme.
+pub fn agent_entry(id: &'static str) -> SelectLead {
+    Rc::new(move |cx| agent_lead(id, cx)())
+}
+
+/// An icon for an entry of a select.
+pub fn icon_entry(data: &'static [u8]) -> SelectLead {
+    Rc::new(move |cx| {
+        let colour = hsla(trunkr_ui::chrome(cx).text_dim);
+        icon(data, tokens::ICON).text_color(colour).into_any_element()
+    })
 }
 
 /// What the rows and headers show a pane as: one of the icons here, or its agent by its id.

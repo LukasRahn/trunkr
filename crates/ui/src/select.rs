@@ -3,11 +3,13 @@
 //! ([`Select::with_search`]) has a field over its list instead, which leaves the entries that hold
 //! what is typed.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnimationExt, App, Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, KeyBinding, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
-    Pixels, ScrollHandle, SharedString, Subscription, Window, actions, canvas, deferred, div,
-    point, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, Context, Div, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, KeyBinding, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    PathBuilder, Pixels, ScrollHandle, SharedString, Subscription, Window, actions, canvas,
+    deferred, div, point, prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::typeahead::TypeAhead;
@@ -84,6 +86,9 @@ pub struct OptionLine {
     pub warns: bool,
 }
 
+/// Draws the icon of an entry, 16 px at most.
+pub type SelectLead = Rc<dyn Fn(&App) -> AnyElement>;
+
 /// The field over an open list.
 struct Search {
     field: Entity<TextField>,
@@ -92,6 +97,8 @@ struct Search {
 
 pub struct Select {
     options: Vec<SharedString>,
+    /// What stands before the names: none, or one for each.
+    leads: Vec<SelectLead>,
     /// What stands behind an entry's name, each in its place.
     ends: Vec<Option<SharedString>>,
     /// What stands under each entry, for those that have a line.
@@ -128,6 +135,7 @@ impl Select {
         let selected = selected.min(options.len().saturating_sub(1));
         Select {
             options,
+            leads: Vec::new(),
             ends: Vec::new(),
             lines: Vec::new(),
             headings: Vec::new(),
@@ -144,6 +152,12 @@ impl Select {
             window_active: false,
             opened: 0,
         }
+    }
+
+    /// With an icon before each name, as a menu's rows have.
+    pub fn with_leads(mut self, leads: Vec<SelectLead>) -> Self {
+        self.leads = leads;
+        self
     }
 
     /// With something behind the names ("Work \u{b7} 40 % left"): it stays whole where a name is cut.
@@ -206,11 +220,14 @@ impl Select {
     }
 
     /// Entry `i` by its name, which gives way to what stands behind it.
-    fn entry(&self, id: impl Into<ElementId>, i: usize) -> Div {
+    fn entry(&self, id: impl Into<ElementId>, i: usize, cx: &App) -> Div {
+        let lead = self.leads.get(i).map(|draw| draw(cx));
+        let lead = lead.map(|lead| div().flex_none().mr(px(tokens::SPACE_SM)).child(lead));
         let name = crate::cut_text(id, self.options.get(i).cloned().unwrap_or_default());
         let end = self.ends.get(i).cloned().flatten();
         let end = end.map(|end| div().flex_none().child(format!("\u{a0}\u{b7} {end}")));
-        div().min_w(px(0.0)).flex().whitespace_nowrap().child(name).children(end)
+        let row = div().min_w(px(0.0)).flex().items_center().whitespace_nowrap();
+        row.children(lead).child(name).children(end)
     }
 
     pub fn selected(&self) -> usize {
@@ -446,7 +463,7 @@ impl Select {
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .child(self.entry(("select-option-label", i), i))
+                            .child(self.entry(("select-option-label", i), i, cx))
                             .children(line),
                     )
                     // Its room is every row's, so the list is as wide whichever is chosen.
@@ -583,7 +600,7 @@ impl Render for Select {
             .text_color(hsla(t.text))
             .cursor_pointer()
             .when(focus_visible(&self.focus, window), |d| d.child(focus_ring(radius, 1.0, &t)))
-            .child(self.entry("select-label", self.selected).flex_1())
+            .child(self.entry("select-label", self.selected, cx).flex_1())
             .child(
                 // `polyline 6 9 12 15 18 9` in 24 units, 12 px, 2.5 wide.
                 canvas(

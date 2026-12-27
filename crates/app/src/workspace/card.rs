@@ -957,7 +957,7 @@ fn header_fill(cx: &gpui::App) -> Option<Div> {
 
 /// The left end of a pane's header: its icon.
 pub(super) fn header_icon(kind: PaneMark, t: &ChromeTheme) -> Div {
-    let icon = div().flex_none().child(kind.draw(HEADER_ICON, t.text_faint));
+    let icon = div().flex_none().child(kind.draw_own(HEADER_ICON, t.text_faint, t));
     div().flex().items_center().min_w(px(0.0)).child(icon)
 }
 

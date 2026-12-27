@@ -417,7 +417,9 @@ impl AgentsPage {
             let names = found.iter().map(|(def, _)| def.name.into()).collect();
             let now = crate::agents::default_agent(cx).map(|def| def.id);
             let at = ids.iter().position(|id| now == Some(*id)).unwrap_or(0);
-            Self::pick(names, at, window, cx, move |_, i, _, cx| {
+            let leads = found.iter().map(|(def, _)| icons::agent_entry(def.id)).collect();
+            let select = cx.new(|cx| Select::new(Size::Compact, names, at, cx).with_leads(leads));
+            Self::listen(select, window, cx, move |_, i, _, cx| {
                 if let Some(id) = ids.get(i) {
                     set_setting(cx, "defaultAgent", json!(id));
                 }

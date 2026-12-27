@@ -26,9 +26,9 @@ use trunkr_pulse::Agent;
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
 use trunkr_ui::{
-    AreaLook, Button, ButtonVariant, CardHandle, CardOptions, Problem, Select, SelectEvent, Size,
-    TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, flash_refused,
-    hsla, open_card,
+    AreaLook, Button, ButtonVariant, CardHandle, CardOptions, Problem, Select, SelectEvent,
+    SelectLead, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text,
+    flash_refused, hsla, open_card,
 };
 
 use super::clone::Stand;
@@ -38,6 +38,7 @@ use super::there::NOT_CONNECTED;
 use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder_on, with_ui};
 use crate::agents;
 use crate::config::{self, AppConfig};
+use crate::icons;
 use crate::servers::{self, Link, Servers};
 use crate::workspace::accounts::room_label;
 use crate::workspace::git::service_on;
@@ -89,6 +90,14 @@ impl Start {
             Start::Agent(def) => def.name,
             Start::Terminal => "Terminal",
             Start::Nothing => "Nothing",
+        }
+    }
+
+    fn lead(self) -> SelectLead {
+        match self {
+            Start::Agent(def) => icons::agent_entry(def.id),
+            Start::Terminal => icons::icon_entry(icons::SHELL),
+            Start::Nothing => icons::icon_entry(icons::BRANCH),
         }
     }
 
@@ -256,7 +265,8 @@ impl NewDialog {
         let first = form.start.or_else(|| last_start(&starts, cx)).unwrap_or(starts[0]);
         let at = starts.iter().position(|start| start.id() == first.id()).unwrap_or(0);
         let labels = starts.iter().map(|start| start.label().into()).collect();
-        let start = cx.new(|cx| Select::new(Size::Regular, labels, at, cx));
+        let leads = starts.iter().map(|start| start.lead()).collect();
+        let start = cx.new(|cx| Select::new(Size::Regular, labels, at, cx).with_leads(leads));
         let message = cx.new(|cx| {
             let mut area = TextArea::new(1, &form.message, cx)
                 .look(AreaLook::Dialog)
