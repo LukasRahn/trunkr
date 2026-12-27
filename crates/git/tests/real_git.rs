@@ -79,6 +79,19 @@ fn a_repository_is_made_in_a_plain_folder_and_only_there() {
     assert!(git.init(path(&part)).is_err() && !part.join(".git").exists());
 }
 
+/// Git files without a HEAD are no repository to git, but git init would keep their config and hooks.
+#[test]
+fn a_repository_takes_up_no_git_files_somebody_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join(".git");
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("config"), "[filter \"x\"]\n\tclean = cat\n").unwrap();
+    let git = service(&[]);
+    assert_eq!(git.resolve_root(path(tmp.path())), Err(NoRoot::NotRepo));
+    assert_eq!(git.init(path(tmp.path())), Err("This folder has git files already".into()));
+    assert!(!left.join("HEAD").exists());
+}
+
 /// A bare repository, and a folder that keeps its worktrees beside one: git init would turn it into
 /// one with files, all of them deleted.
 #[test]
