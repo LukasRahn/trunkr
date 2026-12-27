@@ -56,6 +56,11 @@ impl Pace {
         self.next = Some(now + pause.min(Self::LONGEST));
     }
 
+    /// The question was called off here: it says nothing about the remote, and is asked again.
+    pub fn called_off(&mut self) {
+        self.running = false;
+    }
+
     /// The user's own fetch, pull or push reached it.
     pub fn heard(&mut self, now: u64) {
         (self.misses, self.next) = (0, Some(now + Self::EVERY));
@@ -202,5 +207,10 @@ mod tests {
         // The user reached it.
         pace.heard(now);
         assert!(!pace.due(now + 4 * MINUTE) && pace.due(now + 5 * MINUTE));
+        // Called off for a press of the user's: no miss, and it is due as before.
+        pace.called_off();
+        assert!(pace.due(now + 5 * MINUTE + 1));
+        pace.done(now + 5 * MINUTE + 2, false);
+        assert!(pace.due(now + 16 * MINUTE), "the first miss in a row");
     }
 }

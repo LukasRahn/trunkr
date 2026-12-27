@@ -171,11 +171,15 @@ impl GitPanel {
             let metered = !cfg!(test) && is_metered();
             !metered && git.fetch_quietly(&on, &remote, &watch).is_ok()
         });
+        let asked = news.watch.clone();
         cx.spawn(async move |this, cx| {
             let heard = ask.await;
             let _ = this.update(cx, |this, cx| {
                 let news = this.news.entry(at.repository()).or_default();
-                news.pace.done(mono_ms(), heard);
+                match !heard && asked.cancelled() {
+                    true => news.pace.called_off(),
+                    false => news.pace.done(mono_ms(), heard),
+                }
                 if heard {
                     news.heard = Some(SystemTime::now());
                     if this.is_at(&at) {
