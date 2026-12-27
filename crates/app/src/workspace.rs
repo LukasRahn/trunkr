@@ -1288,7 +1288,8 @@ impl Workspace {
         let Some(p) = self.panes.get(&pane) else { return false };
         let kind = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
         let tells = p.launch.ssh.is_none() && kind != ShellKind::Wsl;
-        !tells || p.view.read(cx).runs_program(since).unwrap_or(true)
+        // A pane whose shell is still starting has none that could run something.
+        !tells || p.view.read(cx).runs_program(since) == Some(true)
     }
 
     /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
