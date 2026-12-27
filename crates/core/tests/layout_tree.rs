@@ -1,6 +1,7 @@
 //! `trunkr_core::tree` against frozen answers: the generator's random trees and operations from
-//! `FIXTURE_SEED`, compared as the text the config file would hold with the answers of the app's
-//! first version, in `fixtures/layout-tree.json`.
+//! `FIXTURE_SEED`, compared as the text the config file would hold with the answers in
+//! `fixtures/layout-tree.json`. Those are from the day a pane's colour went, which the generator knew
+//! until then; the ones from before agreed in every case without one.
 
 mod common;
 
