@@ -662,16 +662,6 @@ pub fn codex_config_path() -> Option<PathBuf> {
     home_dir().map(|_| crate::agents::system_homes().codex.join("config.toml"))
 }
 
-/// Whether Codex's config names this app's helper as Trunkr's server already; no file counts as
-/// not.
-pub fn codex_has_tools() -> bool {
-    let helper = app_helper();
-    let helper = helper.as_deref().and_then(Path::to_str);
-    codex_text()
-        .zip(helper)
-        .is_some_and(|(text, helper)| trunkr_core::agent_tools::codex_config_has(&text, helper))
-}
-
 /// How Trunkr's tools stand in Codex's config; no file counts as without them.
 pub fn codex_tools() -> InCodex {
     let helper = app_helper();

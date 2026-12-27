@@ -109,7 +109,7 @@ pub(crate) fn load_from(native: &Path, p: Platform) -> ConfigFile {
     match file.fallback {
         Fallback::None => {}
         Fallback::Missing => log::warn!("no config yet, running on defaults"),
-        Fallback::Repaired { .. } => {
+        Fallback::Repaired { .. } | Fallback::Newer { .. } => {
             log::error!("config: {:?}, a part is the default", file.fallback)
         }
         // Visible without RUST_LOG (env_logger shows errors only by default).
@@ -119,29 +119,33 @@ pub(crate) fn load_from(native: &Path, p: Platform) -> ConfigFile {
 }
 
 /// What the window says once it opens when the config it runs on is not the user's, or not all of
-/// it: the file could not be read or was damaged. The log has the details; `None` when all is well.
-pub fn load_warning(cx: &gpui::App) -> Option<String> {
-    startup_warning(&cx.try_global::<AppConfig>()?.0.fallback)
+/// it: the file could not be read or was damaged; and whether nothing is saved in this run, which
+/// holds for as long as that. The log has the details; `None` when all is well.
+pub fn load_warning(cx: &gpui::App) -> Option<(String, bool)> {
+    let fallback = &cx.try_global::<AppConfig>()?.0.fallback;
+    Some((startup_warning(fallback)?, fallback.keeps_file()))
 }
 
+/// The words after the message's title, which says "Settings".
 fn startup_warning(fallback: &Fallback) -> Option<String> {
     match fallback {
-        Fallback::Unreadable => {
-            Some("Settings file not readable. Using defaults, not saving".into())
-        }
+        Fallback::Unreadable => Some("File not readable. Using defaults, not saving".into()),
         Fallback::Corrupt { backup: None } => {
-            Some("Settings file damaged. Using defaults, not saving".into())
+            Some("File damaged. Using defaults, not saving".into())
         }
         Fallback::Corrupt { backup: Some(bak) } => {
             let name = bak.file_name().map(|n| n.to_string_lossy().into_owned());
-            Some(format!("Settings file damaged. Using defaults, old one kept as {}", name?))
+            Some(format!("File damaged. Using defaults, old one kept as {}", name?))
         }
-        Fallback::Repaired { backup: None } => {
-            Some("Part of the settings file is damaged. Not saving".into())
-        }
+        Fallback::Repaired { backup: None } => Some("File partly damaged. Not saving".into()),
         Fallback::Repaired { backup: Some(bak) } => {
             let name = bak.file_name().map(|n| n.to_string_lossy().into_owned());
-            Some(format!("Part of the settings file was damaged. Old one kept as {}", name?))
+            Some(format!("File partly damaged. Old one kept as {}", name?))
+        }
+        Fallback::Newer { backup: None } => Some("From a newer version. Not saving".into()),
+        Fallback::Newer { backup: Some(bak) } => {
+            let name = bak.file_name().map(|n| n.to_string_lossy().into_owned());
+            Some(format!("From a newer version. Old one kept as {}", name?))
         }
         Fallback::None | Fallback::Missing => None,
     }
@@ -303,11 +307,14 @@ pub(crate) mod tests {
         assert!(kept.contains("damaged") && kept.contains("not saving"));
         let bak = PathBuf::from("dir").join(format!("{CONFIG_FILE}.bak"));
         let copied = Fallback::Repaired { backup: Some(bak.clone()) };
-        for kept in [Fallback::Corrupt { backup: Some(bak) }, copied] {
+        let newer = Fallback::Newer { backup: Some(bak.clone()) };
+        for kept in [Fallback::Corrupt { backup: Some(bak) }, copied, newer] {
             let said = startup_warning(&kept).unwrap();
             assert!(said.ends_with(&format!("kept as {CONFIG_FILE}.bak")), "{said}");
         }
-        assert!(startup_warning(&Fallback::Repaired { backup: None }).unwrap().contains("Not sav"));
+        for alone in [Fallback::Repaired { backup: None }, Fallback::Newer { backup: None }] {
+            assert!(startup_warning(&alone).unwrap().ends_with("Not saving"));
+        }
     }
 
     /// #1127: WHEN the app starts on a computer that has the data folder of the app before this one THEN it

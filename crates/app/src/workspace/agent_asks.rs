@@ -19,10 +19,10 @@ use gpui::{
 };
 use trunkr_askpass::peer;
 use trunkr_core::agent_tools::{
-    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
-    OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, READ_PAGE,
-    RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD, STILL_ASKING,
-    STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
+    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, InCodex,
+    NOTHING_STARTED, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE,
+    READ_PAGE, RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD,
+    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
     opens_on_allow, output_text, ssh_command_whole, ssh_host_user, ssh_login, ssh_profile_there,
     ssh_profiles_text, ssh_run_outcome, ssh_run_status, ssh_test_outcome,
 };
@@ -64,12 +64,18 @@ const ASK_GUARD: Duration = Duration::from_millis(500);
 /// The device's note (`ui`, never synced) that Codex was offered Trunkr's tools once.
 const CODEX_OFFERED: &str = "codexToolsOffered";
 
+/// The same of the update of an entry Codex has from before. A note of its own: who had the tools
+/// from the app under its former name was offered them there, and this app took that note over.
+const CODEX_UPDATE_OFFERED: &str = "codexToolsUpdateOffered";
+
 /// The device's note (`ui`, never synced) that Claude Code's rules were looked at for the tools'
 /// former name.
 const RULES_LOOKED_AT: &str = "claudeToolRulesLookedAt";
 
-/// The message that offers Codex the tools.
+/// The message that offers Codex the tools, and the one where its entry starts another app than
+/// this one, so that it has none.
 const CODEX_OFFER: &str = "Let Codex name panes, open files and start agents here?";
+const CODEX_UPDATE: &str = "Codex's entry for Trunkr's tools is out of date";
 
 /// What the user hears once where such a rule was found.
 const CLAUDE_ASKS_AGAIN: &str = "Claude will ask again for Trunkr's tools";
@@ -98,6 +104,16 @@ pub(super) fn noted_on_device(key: &str, note: impl Into<serde_json::Value>, cx:
 pub(super) fn add_to_codex() -> Result<(bool, String), String> {
     let written = crate::agent_tools::add_tools_to_codex()?;
     Ok((written.changed, written.file.display().to_string()))
+}
+
+/// An entry Codex has from before made this app's, and the Library's in the same file with it where
+/// the user agreed to those there: they name the same helper that is gone.
+pub(super) fn update_codex(cx: &mut App) -> Result<(bool, String), String> {
+    // Before the entry is this app's: that alone is no yes to the Library's.
+    crate::agent_files::first_look(cx);
+    let done = add_to_codex()?;
+    crate::agent_files::write_again(cx, "codex");
+    Ok(done)
 }
 
 /// The card's width at its pane: the update notice's. In the stack it is a message's.
@@ -1504,8 +1520,9 @@ impl Workspace {
     }
 
     /// Codex in pane `id` finished its first turn: a message offers it Trunkr's tools, once on this
-    /// device and only while Codex's config does not name Trunkr's server yet. No question of the
-    /// agent: nothing about the pane changes. Settings has the button for later.
+    /// device and only while Codex's config does not name Trunkr's server yet; or once the update of
+    /// an entry that starts another app, as an install under the former name left one. No question
+    /// of the agent: nothing about the pane changes. Settings has the button for later.
     pub(super) fn offer_codex_tools(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.codex_offered || !self.launcher.agent_tools().is_some_and(|t| t.is_on()) {
             return;
@@ -1521,24 +1538,31 @@ impl Workspace {
             return;
         }
         self.codex_offered = true;
-        if !crate::agent_tools::codex_has_tools() {
-            self.say_codex_offer(cx);
+        match crate::agent_tools::codex_tools() {
+            InCodex::There => {}
+            InCodex::Missing => self.say_codex_offer(false, cx),
+            InCodex::Old => self.say_codex_offer(true, cx),
         }
     }
 
-    fn say_codex_offer(&mut self, cx: &mut Context<Self>) {
-        if noted_on_device(CODEX_OFFERED, true, cx) {
+    /// `old`: Codex has an entry, of another app than this one.
+    fn say_codex_offer(&mut self, old: bool, cx: &mut Context<Self>) {
+        let (note, offer, does, label) = match old {
+            false => (CODEX_OFFERED, CODEX_OFFER, "Adds one entry to", "Add"),
+            true => (CODEX_UPDATE_OFFERED, CODEX_UPDATE, "Changes Trunkr's entries in", "Update"),
+        };
+        if noted_on_device(note, true, cx) {
             return;
         }
-        note_on_device(CODEX_OFFERED, true, cx);
+        note_on_device(note, true, cx);
         let file = crate::agent_tools::codex_config_path().map(|file| file.display().to_string());
-        let offer = Message::news("", CODEX_OFFER)
-            .why(format!("Adds one entry to {}", file.unwrap_or("Codex's config.toml".into())))
-            .action("Add", |ws, _, cx| {
-                let said = match add_to_codex() {
+        let offer = Message::news("", offer)
+            .why(format!("{does} {}", file.unwrap_or("Codex's config.toml".into())))
+            .action(label, move |ws, _, cx| {
+                let said = match if old { update_codex(cx) } else { add_to_codex() } {
                     Ok((changed, file)) => {
                         let now = if changed { "from its next start on" } else { "already" };
-                        Message::news("Codex", format!("Can do that {now}")).why(file)
+                        Message::news("Codex", format!("Has Trunkr's tools {now}")).why(file)
                     }
                     Err(why) => Message::failed("Codex", why),
                 };
@@ -1610,11 +1634,14 @@ impl Workspace {
         }
     }
 
-    /// The panes that started without `command` and still wait for it.
+    /// The panes that started without `command` and still wait for it, by their ids.
     fn held_by(&self, command: &str) -> Vec<PaneId> {
         let print = fingerprint(command);
         let holds = |p: &&super::Pane| p.held.as_deref().is_some_and(|c| fingerprint(c) == print);
-        self.panes.iter().filter(|(_, p)| holds(p)).map(|(&id, _)| id).collect()
+        let mut held: Vec<PaneId> =
+            self.panes.iter().filter(|(_, p)| holds(p)).map(|(&id, _)| id).collect();
+        held.sort_unstable();
+        held
     }
 
     /// Pane `id` again as it was, which now types its confirmed command. An SSH pane on a session
@@ -2179,9 +2206,11 @@ impl Workspace {
             // One answer for every pane that holds the same command now, its card up or not.
             let print = fingerprint(command);
             self.asks.retain(|a| !matches!(&a.card, Card::Held(c) if fingerprint(c) == print));
-            let panes = self.held_by(command);
+            let mut panes = self.held_by(command);
             if yes {
                 self.confirm_commands([command.as_str()], cx);
+                // The one whose card was clicked last: a pane that starts anew is the active one.
+                panes.sort_by_key(|&p| p == pane);
                 for p in panes {
                     self.run_held(p, window, cx);
                 }
@@ -4365,6 +4394,9 @@ impl Workspace {
                 .debug_selector(move || format!("agent-ask-{pane}-Once"))
                 .child(unread_tip("agent-ask-once-tip", once))
         });
+        // One that is wider than the card wraps, and leaves the ⓘ its room.
+        let title =
+            div().debug_selector(move || format!("agent-ask-title-{pane}")).min_w_0().child(title);
         let title = div()
             .mb(px(6.0))
             .text_size(px(tokens::UI_FONT_LG))
@@ -4372,7 +4404,10 @@ impl Workspace {
             .line_height(relative(1.35))
             .text_color(hsla(t.text))
             .child(title)
-            .when_some(tip, |row, tip| row.flex().items_center().child(tip));
+            .when_some(tip, |row, tip| {
+                let info = div().debug_selector(move || format!("agent-ask-info-{pane}"));
+                row.flex().items_center().child(info.flex_none().child(tip))
+            });
         // A row's label in a column of its own and another weight (#740): a value's wrap stays
         // under the value, and never reads as a row of its own.
         let line = |line: &Line| {
@@ -11536,7 +11571,7 @@ steps"
         let offers = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
-                    ws.say_codex_offer(cx);
+                    ws.say_codex_offer(false, cx);
                     ws.messages().iter().filter(|(_, line)| line == CODEX_OFFER).count()
                 })
             })
@@ -11550,6 +11585,30 @@ steps"
         assert_eq!(offers(cx), 1, "offered again");
         cx.update(|_, cx| view.update(cx, |ws, _| ws.messages = Default::default()));
         assert_eq!(offers(cx), 0, "asked on this device already");
+    }
+
+    /// WHEN Codex was offered the tools under the app's former name and its entry still starts that
+    /// app THEN the update is offered, once; nothing was said, and Codex had no tools.
+    #[gpui::test]
+    fn codex_is_offered_the_update_of_its_entry_once(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        cx.update(|_, cx| note_on_device(CODEX_OFFERED, true, cx));
+        let mut offers = |old: bool| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.messages = Default::default();
+                    ws.say_codex_offer(old, cx);
+                    let shown = ws.messages.stack.visible();
+                    let button =
+                        |c: &&trunkr_pulse::bell::Card<_>| Some(c.action.as_ref()?.0.clone());
+                    shown.iter().map(|c| (c.line.clone(), button(c))).collect::<Vec<_>>()
+                })
+            })
+        };
+        assert_eq!(offers(false), [], "it was offered there");
+        assert_eq!(offers(true), [(CODEX_UPDATE.to_owned(), Some("Update".to_owned()))]);
+        assert_eq!(offers(true), [], "once");
     }
 
     /// A project's rule for the tools' former name is told of once on this device; without one
@@ -11664,6 +11723,8 @@ steps"
             let ws = view.read(cx);
             let after: Vec<_> = panes.iter().map(|p| ws.panes[p].view.entity_id()).collect();
             assert!(after.iter().zip(&before).all(|(a, b)| a != b), "both started again");
+            // Which one the user is in then is theirs to say, not the last start's.
+            assert_eq!(ws.active, card, "the one whose card was clicked");
         });
         // The next start: what was saved opens with this device's key, and its panes type it.
         let saved = cx.update(|_, cx| cx.global::<AppConfig>().0.config.clone());
@@ -11696,6 +11757,30 @@ steps"
             view.update(cx, |ws, cx| panes.iter().for_each(|&p| ws.close_pane(p, window, cx)))
         });
         cx.run_until_parked();
+    }
+
+    /// WHEN several panes hold a command, so that the card's title is wider than the card THEN the
+    /// title wraps and its info mark stays on the card.
+    #[gpui::test]
+    fn a_long_title_leaves_a_held_commands_card_its_info(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 12, None);
+        change(&view, cx, |ws, _, cx| ws.put_card(1, Card::Held("make".into()), None, cx));
+        let title = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let title = cx.debug_bounds("agent-ask-title-1").expect("its title is drawn");
+            let info = cx.debug_bounds("agent-ask-info-1").expect("its info mark is drawn");
+            let text = cx.debug_bounds("agent-ask-text-probe-1").expect("its text is drawn");
+            assert!(info.right() <= text.right(), "cut: {info:?} {text:?}");
+            assert!(title.right() <= info.left(), "over the info: {title:?} {info:?}");
+            title.size.height
+        };
+        let one_row = title(cx);
+        // "(12 panes)" more.
+        change(&view, cx, |ws, _, _| {
+            ws.panes.values_mut().for_each(|p| p.held = Some("make".into()));
+        });
+        assert!(title(cx) > one_row, "the title fits: nothing was shown here");
     }
 
     /// #500: the card shows a held command as it is: a bidi control cannot reorder it into

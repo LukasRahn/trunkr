@@ -126,6 +126,12 @@ pub fn repair(parsed: &Value, p: Platform) -> Config {
     merged
 }
 
+/// Whether a newer version of the app wrote `parsed`: [`repair`] makes a file of this version's of
+/// it, without what this one does not know.
+pub fn is_newer(parsed: &Value) -> bool {
+    parsed["version"].as_f64().is_some_and(|version| version > CONFIG_VERSION as f64)
+}
+
 /// Whether [`repair`] throws away a part of `parsed`: the whole, the settings, a list or the saved
 /// session, in a shape none of them has (a hand edit, another program). A single element of a list
 /// that is junk does not count.

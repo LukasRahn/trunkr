@@ -65,6 +65,9 @@ impl User {
         put(&data.join("sync-vaults/ann.memory"), "sealed");
         put(&data.join(names::OLD_SKILLS_DIR).join("skills/tidy/SKILL.md"), "tidy");
         put(&data.join(names::OLD_PLUGINS_DIR).join("lint/plugin.json"), "{}");
+        // What the app writes for itself at each start.
+        put(&data.join(names::OLD_TOOLS_DIR).join(".mcp.json"), "{}");
+        put(&data.join(names::OLD_TOOLS_SETS_DIR).join("0a/tools/.mcp.json"), "{}");
         let work = home.join(PROFILES).join("work");
         put(&work.join(".credentials.json"), "a login");
         let plugins = work.join("plugins");
@@ -86,6 +89,9 @@ impl User {
         let key = |dir: &Path| instance_key(dir);
         let mut all = BTreeMap::new();
         for (name, text) in files(self.root.path()) {
+            if name.contains(&format!("/{}", names::OLD_TOOLS_DIR)) {
+                continue;
+            }
             let mut name = name.clone();
             if !name.contains(&format!("/{}/", names::PREDECESSOR_DIR)) {
                 for (old, new) in old.iter().zip(new).chain([
@@ -107,6 +113,31 @@ impl User {
             all.insert(name, text);
         }
         all
+    }
+
+    /// Accounts of the app's in the new folder already: one of its own, and one that is in both.
+    fn with_new_accounts(&self) {
+        let login = |home: &Path, id: &str| home.join(PROFILES).join(id).join(".credentials.json");
+        put(&login(&self.places.home, "mine"), "my login");
+        put(&login(&self.places.home, "both"), "the newer login");
+        put(&login(&self.places.old_home, "both"), "the older login");
+        put(&self.places.old_home.join("pasted-images/1.png"), "a picture");
+        let key = instance_key(&self.places.old_data);
+        put(&self.places.home.join(QUEUES).join(key).join("pane-2/1.json"), "another prompt");
+    }
+
+    /// A start whose process ends right after its `left`th change; whether it got to its end.
+    fn start_that_ends_after(&self, mut left: usize) -> bool {
+        catch_unwind(AssertUnwindSafe(|| {
+            settle(&self.places, false, &|_| false, &mut |_| {
+                if left == 0 {
+                    std::panic::resume_unwind(Box::new("the power goes"));
+                }
+                left -= 1;
+            })
+            .map(|run| run.data_dir)
+        }))
+        .is_ok()
     }
 
     fn start(&self) -> Settled {
@@ -143,16 +174,10 @@ fn a_stop_after_any_change_is_finished_by_the_next_start() {
         // With all there is in the way.
         put(&user.places.home.join("pasted-images/1.png"), "a picture");
         fs::create_dir(&user.places.data).unwrap();
-        let mut left = stops;
-        let stopped = catch_unwind(AssertUnwindSafe(|| {
-            settle(&user.places, false, &|_| false, &mut |_| {
-                if left == 0 {
-                    std::panic::resume_unwind(Box::new("the power goes"));
-                }
-                left -= 1;
-            })
-            .map(|run| run.data_dir)
-        }));
+        // A write the power went in the middle of.
+        let plugins = user.places.old_home.join(PROFILES).join("work/plugins");
+        put(&plugins.join("installed_plugins.json.4242.0.tmp"), "{\"plug");
+        let finished = user.start_that_ends_after(stops);
         // Wherever it stopped, the config is there with its marker, and the login with it.
         let (data, old_home) = user.places.in_use();
         let config = config_path(&data);
@@ -168,12 +193,96 @@ fn a_stop_after_any_change_is_finished_by_the_next_start() {
         let picture = now.keys().find(|name| aside(name)).cloned().expect("the picture's folder");
         assert_eq!(now.remove(&picture).as_deref(), Some("a picture"));
         assert_eq!(now, want, "after {stops}");
-        if stopped.is_ok() {
+        if finished {
             break;
         }
         stops += 1;
     }
-    assert!(stops >= 11, "only {stops} changes");
+    assert!(stops >= 13, "only {stops} changes");
+}
+
+/// This app has accounts already, so the old folder in the home cannot take its place: what is only
+/// in there comes over, and wherever such a start ends, no login and no prompt is lost.
+#[test]
+fn accounts_join_those_that_are_there() {
+    let mut stops = 0;
+    loop {
+        let user = User::with_older_install();
+        user.with_new_accounts();
+        let texts = || files(user.root.path()).into_values().collect::<Vec<_>>();
+        let finished = user.start_that_ends_after(stops);
+        let logins = ["a login", "my login", "the newer login", "the older login"];
+        for text in logins.into_iter().chain(["a prompt", "another prompt", "a picture"]) {
+            assert!(texts().iter().any(|t| t == text), "after {stops}: {text}");
+        }
+
+        let run = user.start();
+        assert_eq!(run.data_dir, user.places.data, "after {stops}");
+        assert!(!run.old_home);
+        let login = |home: &Path, id: &str| {
+            fs::read_to_string(home.join(PROFILES).join(id).join(".credentials.json")).ok()
+        };
+        let (new, old) = (&user.places.home, &user.places.old_home);
+        assert_eq!(login(new, "work").as_deref(), Some("a login"), "after {stops}");
+        assert_eq!(login(new, "mine").as_deref(), Some("my login"));
+        assert_eq!(login(new, "both").as_deref(), Some("the newer login"));
+        let left = files(old);
+        let both = format!("{PROFILES}/both/.credentials.json");
+        let picture = "pasted-images/1.png".to_owned();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [&both, &picture], "after {stops}");
+        assert_eq!(left[&both], "the older login");
+        let queue = new.join(QUEUES).join(instance_key(&user.places.data));
+        for (pane, prompt) in [("pane-1", "a prompt"), ("pane-2", "another prompt")] {
+            let text = fs::read_to_string(queue.join(pane).join("1.json"));
+            assert_eq!(text.ok().as_deref(), Some(prompt), "after {stops}");
+        }
+        // The account's plugins are where it is now.
+        let plugins = new.join(PROFILES).join("work/plugins/installed_plugins.json");
+        assert!(!fs::read_to_string(plugins).unwrap().contains(names::OLD_HOME_DIR));
+        if finished {
+            break;
+        }
+        stops += 1;
+    }
+    assert!(stops >= 4, "only {stops} changes");
+}
+
+/// An account a program works in stays for this start, and the data folder with it: once that is
+/// moved, no start would look for the account again.
+#[cfg(windows)]
+#[test]
+fn an_account_in_use_joins_at_a_later_start() {
+    let user = User::with_older_install();
+    user.with_new_accounts();
+    let work = |home: &Path| home.join(PROFILES).join("work/.credentials.json");
+    let open = fs::File::open(work(&user.places.old_home)).unwrap();
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.old_data);
+    assert!(!run.old_home && run.instance.is_some());
+    drop((run, open));
+    assert_eq!(user.start().data_dir, user.places.data);
+    assert_eq!(fs::read_to_string(work(&user.places.home)).unwrap(), "a login");
+}
+
+/// An accounts folder that cannot be listed is not taken for an empty one: nothing moves on without
+/// it, and the next start brings its accounts over.
+#[cfg(windows)]
+#[test]
+fn accounts_that_cannot_be_listed_join_at_a_later_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS, with which a folder opens.
+    const FOLDER: u32 = 0x0200_0000;
+    let user = User::with_older_install();
+    user.with_new_accounts();
+    let mut alone = fs::OpenOptions::new();
+    alone.read(true).share_mode(0).custom_flags(FOLDER);
+    let held = alone.open(user.places.old_home.join(PROFILES)).unwrap();
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.old_data);
+    drop((run, held));
+    assert_eq!(user.start().data_dir, user.places.data);
+    let work = user.places.home.join(PROFILES).join("work/.credentials.json");
+    assert_eq!(fs::read_to_string(work).unwrap(), "a login");
 }
 
 /// A kept terminal runs from the old data folder, and its programs work in the old home: all of it
@@ -324,6 +433,29 @@ fn a_pages_store_moves_to_the_new_bundles_folder() {
     assert_eq!(cookies("new", claude).unwrap(), "signed in since");
     assert_eq!(cookies(old, claude).unwrap(), "signed in before");
     assert!(cookies(old, other).is_ok() && !store("new", other).exists());
+}
+
+/// Another app's folder that is linked in one of them is not this app's to delete.
+#[test]
+fn an_unused_folder_goes_without_what_it_links_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (unused, theirs) = (dir.path().join("unused"), dir.path().join("theirs"));
+    put(&unused.join("pending/setup.exe"), "a setup");
+    put(&theirs.join("a.txt"), "theirs");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&theirs, unused.join("link")).unwrap();
+    #[cfg(windows)]
+    std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/j"])
+        .args([&unused.join("link"), &theirs])
+        .output()
+        .unwrap();
+    assert!(unused.join("link/a.txt").is_file(), "no link to try it with");
+    let mut said = Vec::new();
+    remove_unused(&unused, &mut |line| said.push(line));
+    assert!(!unused.exists() && theirs.join("a.txt").is_file());
+    remove_unused(&unused, &mut |line| said.push(line));
+    assert_eq!(said.len(), 1, "{said:?}");
 }
 
 #[test]

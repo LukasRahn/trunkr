@@ -72,15 +72,20 @@ pub enum Refused {
 /// What a run did.
 #[derive(Debug, Default)]
 pub struct Report {
-    /// What is gone (or was never there).
+    /// What is gone. What was never there is not in it.
     pub deleted: Vec<PathBuf>,
     /// What could not be deleted, and why.
     pub failed: Vec<(PathBuf, String)>,
 }
 
 impl Report {
-    fn note(&mut self, path: PathBuf, done: io::Result<()>) {
-        match done {
+    /// Deletes what is at `path` ([`remove_tree_within`]) and notes it, where something is there.
+    fn delete(&mut self, path: PathBuf, wait: Duration) {
+        let nothing = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+        if fs::symlink_metadata(&path).is_err_and(nothing) {
+            return;
+        }
+        match remove_tree_within(&path, wait) {
             Ok(()) => self.deleted.push(path),
             Err(e) => self.failed.push((path, e.to_string())),
         }
@@ -124,7 +129,7 @@ pub fn delete_user_data(targets: &Targets) -> Result<Report, Refused> {
         [(homes, Duration::ZERO), (data_dirs, IN_USE_WAIT), (updater_dirs, Duration::ZERO)]
     {
         for path in paths {
-            report.note(path.clone(), remove_tree_within(path, wait));
+            report.delete(path.clone(), wait);
         }
     }
     Ok(report)
@@ -173,7 +178,7 @@ fn unhook(targets: &Targets, report: &mut Report) {
             for dir in hook_dirs(targets).into_iter().filter(there) {
                 match &kept {
                     // A hook may run just now, or its worker, a few seconds at most.
-                    None => report.note(dir.clone(), remove_tree_within(&dir, IN_USE_WAIT)),
+                    None => report.delete(dir, IN_USE_WAIT),
                     Some(why) => report.failed.push((dir, why.clone())),
                 }
             }
@@ -341,6 +346,10 @@ mod tests {
         let report = delete_user_data(&u.targets).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         let t = &u.targets;
+        // Only what was there is said to be deleted: nothing of the former name was.
+        let hook = u.claude.join(names::PULSE_DIR);
+        let was = [&hook, &t.homes[0], &t.data_dirs[0], &t.updater_dirs[0]];
+        assert_eq!(report.deleted.iter().collect::<Vec<_>>(), was);
         for gone in [&t.data_dirs, &t.updater_dirs, &t.homes].into_iter().flatten() {
             assert!(!gone.exists(), "{gone:?} is still there");
         }
@@ -480,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_places_count_as_deleted() {
+    fn missing_places_are_no_failure_and_not_called_deleted() {
         let root = tempfile::tempdir().unwrap();
         let t = Targets {
             data_dirs: vec![root.path().join(names::DATA_DIR)],
@@ -492,6 +501,7 @@ mod tests {
         };
         let report = delete_user_data(&t).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert!(report.deleted.is_empty(), "{:?}", report.deleted);
         // A user without Claude Code gets no Claude folder from it.
         assert!(!root.path().join(".claude").exists());
     }

@@ -138,6 +138,11 @@ pub const CHANGELOG: &[Release] = &[
                     "Say once what a project is about. Claude Code and OpenCode start with it.",
                 ),
             },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "Gone: agent lanes, repeating a prompt, pane colours",
+                body: Some("The bell in the title bar took the place of Activity."),
+            },
         ],
     },
     Release {

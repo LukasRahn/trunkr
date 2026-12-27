@@ -73,6 +73,8 @@ pub fn uses_old_home(seen: &Seen) -> bool {
 
 /// The renames that end with everything outside the data folder in place, in this order. The next
 /// one only when the last one was done: a program that holds a file keeps the rest waiting too.
+/// Where both folders in the home have accounts, there is no rename for the whole: before these,
+/// `trunkr_config::rename` moves what is only in the old one.
 pub fn plan(seen: &Seen) -> Vec<Step> {
     let mut steps = Vec::new();
     if !uses_old(seen) || seen.data == Data::Other {

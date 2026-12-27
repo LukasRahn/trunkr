@@ -189,16 +189,16 @@ impl SettingsPanel {
         let file = crate::agent_files::shown(cx, "codex").unwrap_or_else(|| "its config".into());
         let line = match has {
             InCodex::Missing => format!("Adds an entry to {file}"),
-            InCodex::Old => "Its entry starts another Trunkr".into(),
+            InCodex::Old => "Its entry is out of date".into(),
             InCodex::There => format!("Has an entry in {file}"),
         };
         let button = |id: &'static str,
                       label: &'static str,
                       done: &'static str,
-                      write: fn() -> Result<bool, String>| {
+                      write: fn(&mut App) -> Result<bool, String>| {
             let panel = cx.weak_entity();
             Button::new(id, label).size(Size::Compact).on_press(move |_, window, cx| {
-                match write() {
+                match write(cx) {
                     Ok(_) => flash(window, cx, done),
                     Err(why) => page_failed(Cat::Tools.label(), why, window, cx),
                 }
@@ -208,19 +208,24 @@ impl SettingsPanel {
                 });
             })
         };
-        let add = |label| {
-            let add = || agent_asks::add_to_codex().map(|(changed, _)| changed);
-            button("set-codex-tools", label, "Added: from Codex's next start", add).disabled(gone)
-        };
+        let add = |label, done, write| button("set-codex-tools", label, done, write).disabled(gone);
         let remove = || {
             let (id, done) = ("set-codex-remove", "Removed: from Codex's next start");
-            button(id, "Remove", done, crate::agent_tools::remove_tools_from_codex)
+            button(id, "Remove", done, |_| crate::agent_tools::remove_tools_from_codex())
                 .variant(ButtonVariant::Ghost)
         };
         let right = div().flex().items_center().gap(px(tokens::SPACE_SM));
         let right = match has {
-            InCodex::Missing => right.child(add("Add to Codex")),
-            InCodex::Old => right.child(remove()).child(add("Update")),
+            InCodex::Missing => {
+                right.child(add("Add to Codex", "Added: from Codex's next start", |_| {
+                    agent_asks::add_to_codex().map(|(changed, _)| changed)
+                }))
+            }
+            InCodex::Old => right.child(remove()).child(add(
+                "Update",
+                "Updated: from Codex's next start",
+                |cx| agent_asks::update_codex(cx).map(|(changed, _)| changed),
+            )),
             InCodex::There => right.child(value("Added", t)).child(remove()),
         };
         irow_with("set-codex", Some(line), right, t)

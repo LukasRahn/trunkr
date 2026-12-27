@@ -302,6 +302,34 @@ mod tests {
         assert_eq!(config::tests::snapshot(&older), before);
     }
 
+    /// WHEN the settings file cannot be read THEN the start says so for as long as nothing is saved:
+    /// news that comes after it takes it away neither from the column nor from the title bar.
+    #[gpui::test]
+    fn a_start_that_saves_nothing_says_so_all_along(cx: &mut gpui::TestAppContext) {
+        use super::super::messages::Message;
+        use trunkr_pulse::bell::Room;
+        let native = tempfile::tempdir().unwrap();
+        // A folder in its place, which nobody reads as a file.
+        std::fs::create_dir(native.path().join(trunkr_config::paths::CONFIG_FILE)).unwrap();
+        let file = config::load_from(native.path(), trunkr_config::repair::Platform::current());
+        assert_eq!(file.fallback, Fallback::Unreadable);
+        let (view, cx) = window_on(file, true, cx);
+        let warning = "File not readable. Using defaults, not saving".to_owned();
+        let warning = ("Settings".to_owned(), warning);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                assert_eq!(ws.messages(), std::slice::from_ref(&warning));
+                ws.say(Message::news("Terminals", "3 terminals are back"), cx);
+                assert!(ws.messages().contains(&warning));
+                ws.messages.stack.set_room(Room::Line, 0);
+                assert_eq!(ws.messages(), std::slice::from_ref(&warning));
+                // Not by its time either.
+                ws.messages.stack.expire(u64::MAX / 2);
+                assert_eq!(ws.messages(), [warning]);
+            })
+        });
+    }
+
     const NOTE: &[ReleaseNote] =
         &[ReleaseNote { kind: NoteKind::Feature, title: "A new thing", body: None }];
     const LOG: &[Release] =

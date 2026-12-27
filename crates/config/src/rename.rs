@@ -4,9 +4,10 @@
 //!
 //! There is no record of how far a start came: every step is a rename that happens only while its
 //! new name is free, so a start that ended anywhere leaves what the next one goes on from. Nothing
-//! is copied, deleted or written over. While something cannot move (a kept terminal runs from the
-//! folder, a program holds a file in it), the app works in the old folder, whose config keeps its
-//! old name (the older app may be started on it again), and the next start tries again.
+//! is copied or written over, and nothing of the user's deleted. While something cannot move (a
+//! kept terminal runs from the folder, a program holds a file in it), the app works in the old
+//! folder, whose config keeps its old name (the older app may be started on it again), and the next
+//! start tries again.
 //! [`LOG_FILE`] in the data folder says afterwards what happened when; nothing reads it.
 
 use std::fs;
@@ -175,6 +176,11 @@ pub fn settle(
             said("kept terminals run: the folders move once none does".to_owned());
             return Ok(in_old(places, instance, said));
         }
+        // Before the data folder: without that one here, no later start would look at the accounts.
+        let both = seen.home == Home::App && seen.old_home == Home::App;
+        if both && !join_homes(places, said) {
+            return Ok(in_old(places, instance, said));
+        }
         for step in plan(&seen) {
             let now = epoch_now_ms();
             let (from, to) = match step {
@@ -248,8 +254,24 @@ fn in_new(places: &Places, instance: Option<Instance>, said: &mut dyn FnMut(Stri
         let key = |dir: &Path| queues.join(paths::instance_key(dir));
         move_queues(&key(&places.old_data), &key(data), said);
         plugin_paths(&places.old_home.join(PROFILES), &places.home.join(PROFILES), said);
+        // Only the app's own files, which it writes anew at each start, under the names of now.
+        for old in [names::OLD_TOOLS_DIR, names::OLD_TOOLS_SETS_DIR] {
+            remove_unused(&data.join(old), said);
+        }
     }
     Settled { data_dir: data.clone(), old_home: false, instance }
+}
+
+/// Folder `dir`, which only the former app used, goes with all that is in it (a link in it is not
+/// followed). What cannot go now, a later start takes.
+pub fn remove_unused(dir: &Path, said: &mut dyn FnMut(String)) {
+    if free(dir) {
+        return;
+    }
+    match fs::remove_dir_all(dir) {
+        Ok(()) => said(format!("{} is gone, nothing uses it", dir.display())),
+        Err(e) => said(format!("{} did not go: {e}", dir.display())),
+    }
 }
 
 /// The config file and what belongs to it in data folder `dir` get the names of now, the sync reset
@@ -313,6 +335,44 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Both folders in the home have accounts or prompt queues: what is only in the old one goes to the
+/// new one, account by account. One that is in both stays where it is. `false` once something could
+/// not move, for the next start to go on.
+fn join_homes(places: &Places, said: &mut dyn FnMut(String)) -> bool {
+    for name in [PROFILES, QUEUES] {
+        let (from, to) = (places.old_home.join(name), places.home.join(name));
+        if !from.is_dir() {
+            continue;
+        }
+        if let Err(e) = paths::create_private_dir(&to) {
+            said(format!("{} is not to be had: {e}", to.display()));
+            return false;
+        }
+        // Taken for empty, its accounts would stay behind for good.
+        let entries = match fs::read_dir(&from) {
+            Ok(entries) => entries,
+            Err(e) => {
+                said(format!("{} cannot be read: {e}", from.display()));
+                return false;
+            }
+        };
+        for entry in entries.flatten() {
+            let (old, new) = (entry.path(), to.join(entry.file_name()));
+            if name == QUEUES {
+                move_queues(&old, &new, said);
+            } else if !free(&new) {
+                said(format!("{} stays: there is {} already", old.display(), new.display()));
+            } else if !move_if_free(&old, &new, said) {
+                return false;
+            }
+        }
+        // Only once it is empty.
+        let _ = fs::remove_dir(&from);
+    }
+    let _ = fs::remove_dir(&places.old_home);
+    true
+}
+
 /// The prompt queues of the instance with the old data folder's key go to the new one's: whole, or
 /// pane by pane where a start that could not move them made the new folder already.
 fn move_queues(from: &Path, to: &Path, said: &mut dyn FnMut(String)) {
@@ -342,6 +402,8 @@ fn plugin_paths(from: &Path, to: &Path, said: &mut dyn FnMut(String)) {
         let old = from.join(profile.file_name());
         for file in ["installed_plugins.json", "known_marketplaces.json"] {
             let file = profile.path().join("plugins").join(file);
+            // What a start that ended in the middle of the write below left.
+            sweep_orphan_tmps(&file);
             let Ok(text) = fs::read_to_string(&file) else { continue };
             if !text.contains(names::OLD_HOME_DIR) {
                 continue;
@@ -404,6 +466,7 @@ pub fn keep_log(dir: &Path, said: &[String]) {
     }
     lines.drain(..lines.len().saturating_sub(LOG_LINES));
     let text = to_pretty(json!({ "lines": lines }).as_object().expect("an object"));
+    sweep_orphan_tmps(&file);
     // Not worth a word more than what it would say.
     let _ = write_atomic(&file, text.as_bytes());
 }

@@ -9,6 +9,7 @@ use trunkr_config::instance::{self, Instance};
 use trunkr_config::paths;
 use trunkr_config::rename::{self, Places, Settled};
 use trunkr_config::repair::Config;
+use trunkr_core::names;
 
 /// What the start works on.
 pub struct Start {
@@ -43,6 +44,14 @@ pub fn start(data_dir: Option<&Path>, owns: bool, relaunched: bool) -> Start {
                 let webkit = home.join("Library").join("WebKit");
                 let panes = settled.data_dir.join(crate::browser_pane::FOLDER);
                 rename::move_page_stores(&webkit, crate::APP_ID, &panes, &mut say);
+            }
+            // The setups the former app downloaded: with it gone, nobody else would delete them.
+            // The one that brought this app may still run from there; the next start takes it.
+            if settled.data_dir == places.data
+                && !crate::pulse::former_app_here()
+                && let Some(local) = paths::local_data_dir()
+            {
+                rename::remove_unused(&local.join(names::OLD_UPDATER_DIR), &mut say);
             }
             (settled.data_dir, settled.instance, moved)
         }
